@@ -2039,21 +2039,18 @@ impl SceneRenderer {
             });
             if casters {
                 let mut state = BatchPassState::default();
-                let size = (self.shadow_size / local_shadows::ATLAS_COLUMNS) as f32;
+                let tile_u = self.shadow_size / local_shadows::ATLAS_COLUMNS;
+                let size = tile_u as f32;
                 for (index, (_, group)) in self
                     .local_shadow_uniforms
                     .iter()
                     .take(self.local_shadow_faces)
                     .enumerate()
                 {
-                    pass.set_viewport(
-                        (index as u32 % 4) as f32 * size,
-                        (index as u32 / 4) as f32 * size,
-                        size,
-                        size,
-                        0.,
-                        1.,
-                    );
+                    let tile_x = (index as u32 % local_shadows::ATLAS_COLUMNS) * tile_u;
+                    let tile_y = (index as u32 / local_shadows::ATLAS_COLUMNS) * tile_u;
+                    pass.set_viewport(tile_x as f32, tile_y as f32, size, size, 0., 1.);
+                    pass.set_scissor_rect(tile_x, tile_y, tile_u, tile_u);
                     pass.set_bind_group(0, group, &[]);
                     for batch in batches
                         .iter()

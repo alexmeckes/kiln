@@ -311,9 +311,35 @@ pub struct LightDefinition {
     pub enabled: bool,
     #[serde(default)]
     pub cast_shadows: bool,
+    /// Constant depth bias for local shadow comparisons (`0..=0.05`, default `0.0003`).
+    #[serde(
+        default = "default_shadow_bias",
+        skip_serializing_if = "is_default_shadow_bias"
+    )]
+    pub shadow_bias: f32,
+    /// Slope-scaled depth bias for local shadow comparisons (`0..=0.05`, default `0.0012`).
+    #[serde(
+        default = "default_shadow_normal_bias",
+        skip_serializing_if = "is_default_shadow_normal_bias"
+    )]
+    pub shadow_normal_bias: f32,
     /// Rectangle width/height in metres; scale does not resize the emitter.
     #[serde(default = "default_area_size")]
     pub area_size: [f32; 2],
+}
+pub const DEFAULT_SHADOW_BIAS: f32 = 0.0003;
+pub const DEFAULT_SHADOW_NORMAL_BIAS: f32 = 0.0012;
+pub fn default_shadow_bias() -> f32 {
+    DEFAULT_SHADOW_BIAS
+}
+pub fn default_shadow_normal_bias() -> f32 {
+    DEFAULT_SHADOW_NORMAL_BIAS
+}
+fn is_default_shadow_bias(value: &f32) -> bool {
+    *value == DEFAULT_SHADOW_BIAS
+}
+fn is_default_shadow_normal_bias(value: &f32) -> bool {
+    *value == DEFAULT_SHADOW_NORMAL_BIAS
 }
 pub fn default_area_size() -> [f32; 2] {
     [1., 1.]
@@ -337,6 +363,11 @@ impl LightDefinition {
         }
         if self.area_size.iter().any(|v| !bounded(*v, 0.01, 100.)) {
             return Err("Area size requires finite width/height in [0.01,100] metres".into());
+        }
+        if !bounded(self.shadow_bias, 0., 0.05) || !bounded(self.shadow_normal_bias, 0., 0.05) {
+            return Err(
+                "Light shadow_bias and shadow_normal_bias must be finite and in [0,0.05]".into(),
+            );
         }
         if self.cast_shadows
             && self.kind == LightKind::Spot
@@ -662,7 +693,9 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "outer_cone":{"type":"number","minimum":0,"maximum":0,"default":0},
             "area_size":{"type":"number_array","length":2,"minimum":0.01,"maximum":100,"default":[1,1]},
             "enabled":{"type":"boolean","default":true},
-            "cast_shadows":{"type":"boolean","default":false,"description":"12 atlas faces per scene: point costs six, spot one, rect four. Shadowed spot outer_cone must be 0.01..1.55."}
+            "cast_shadows":{"type":"boolean","default":false,"description":"12 atlas faces per scene: point costs six, spot one, rect four. Shadowed spot outer_cone must be 0.01..1.55."},
+            "shadow_bias":{"type":"number","minimum":0,"maximum":0.05,"default":0.0003,"description":"Constant depth bias for local shadow comparisons."},
+            "shadow_normal_bias":{"type":"number","minimum":0,"maximum":0.05,"default":0.0012,"description":"Slope-scaled depth bias for local shadow comparisons."}
         }
     }"#,
             );
@@ -719,4 +752,61 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             }
         })
         .expect("unique light capacity validator");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn wave24_light_shadow_bias_defaults_roundtrip_and_bounds() {
+        let legacy: LightDefinition = serde_json::from_value(json!({
+            "kind": "spot",
+            "color": [1.0, 0.9, 0.8],
+            "intensity": 12.0,
+            "range": 18.0,
+            "outer_cone": 0.6,
+            "cast_shadows": true
+        }))
+        .unwrap();
+        assert!(legacy.validate().is_ok());
+        assert_eq!(legacy.shadow_bias, DEFAULT_SHADOW_BIAS);
+        assert_eq!(legacy.shadow_normal_bias, DEFAULT_SHADOW_NORMAL_BIAS);
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json.get("shadow_bias").is_none());
+        assert!(legacy_json.get("shadow_normal_bias").is_none());
+
+        let custom: LightDefinition = serde_json::from_value(json!({
+            "kind": "spot",
+            "color": [1.0, 1.0, 1.0],
+            "intensity": 20.0,
+            "range": 15.0,
+            "outer_cone": 0.7,
+            "cast_shadows": true,
+            "shadow_bias": 0.002,
+            "shadow_normal_bias": 0.004
+        }))
+        .unwrap();
+        assert!(custom.validate().is_ok());
+        assert_eq!(custom.shadow_bias, 0.002);
+        assert_eq!(custom.shadow_normal_bias, 0.004);
+        let roundtrip: LightDefinition =
+            serde_json::from_value(serde_json::to_value(&custom).unwrap()).unwrap();
+        assert_eq!(roundtrip, custom);
+
+        for (bias, normal_bias) in [
+            (-0.0001, DEFAULT_SHADOW_NORMAL_BIAS),
+            (0.0501, DEFAULT_SHADOW_NORMAL_BIAS),
+            (f32::NAN, DEFAULT_SHADOW_NORMAL_BIAS),
+            (DEFAULT_SHADOW_BIAS, -0.001),
+            (DEFAULT_SHADOW_BIAS, 0.06),
+            (DEFAULT_SHADOW_BIAS, f32::INFINITY),
+        ] {
+            let mut bad = custom.clone();
+            bad.shadow_bias = bias;
+            bad.shadow_normal_bias = normal_bias;
+            assert!(bad.validate().is_err());
+        }
+    }
 }

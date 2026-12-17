@@ -57,8 +57,8 @@ pub(super) fn extract(
                 light.intensity,
             ],
             direction_outer: direction.extend(light.outer_cone.cos()).to_array(),
-            area_x: area_x.extend(0.).to_array(),
-            area_y: area_y.extend(0.).to_array(),
+            area_x: area_x.extend(light.shadow_bias).to_array(),
+            area_y: area_y.extend(light.shadow_normal_bias).to_array(),
             inner_kind: [
                 light.inner_cone.cos(),
                 match light.kind {

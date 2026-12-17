@@ -1137,6 +1137,8 @@ fn punctual_lights_use_composed_position_direction_and_enforce_capacity() {
     let mut light = sprite_entity("light", 0, 0.);
     light.light = Some(Box::new(engine_core::RenderLight {
         cast_shadows: false,
+        shadow_bias: engine_model::DEFAULT_SHADOW_BIAS,
+        shadow_normal_bias: engine_model::DEFAULT_SHADOW_NORMAL_BIAS,
         area_size: [1., 1.],
         kind: engine_core::LightKind::Spot,
         color: [0.2, 0.4, 0.8],
@@ -1179,6 +1181,8 @@ fn point_light_admission_does_not_require_an_unused_direction() {
     entity.world_matrix = Some(glam::Mat4::from_scale(Vec3::new(1., 1., 0.)).to_cols_array_2d());
     entity.light = Some(Box::new(engine_core::RenderLight {
         cast_shadows: false,
+        shadow_bias: engine_model::DEFAULT_SHADOW_BIAS,
+        shadow_normal_bias: engine_model::DEFAULT_SHADOW_NORMAL_BIAS,
         area_size: [1., 1.],
         kind: engine_core::LightKind::Point,
         color: [1.; 3],
@@ -1528,6 +1532,8 @@ fn local_shadow_planner_covers_six_point_faces_and_bounds_capacity() {
         outer_cone: 0.5,
         enabled: true,
         cast_shadows: true,
+        shadow_bias: engine_model::DEFAULT_SHADOW_BIAS,
+        shadow_normal_bias: engine_model::DEFAULT_SHADOW_NORMAL_BIAS,
         area_size: [1., 1.],
     }));
     let entities = [entity.clone()];
@@ -2402,5 +2408,31 @@ fn arena_wgsl_with_two_cascade_shadows_translates_to_wgsl_and_webgl2_glsl_es_300
     let shader = program_shader::mesh(&program_shader::default_program());
     assert!(shader.contains("light_projection_far"));
     assert!(shader.contains("_engine_shadow_atlas_sample"));
+    validate_shader(&shader);
+}
+
+#[test]
+fn wave24_local_light_shadow_bias_packs_into_uniforms_and_validates_in_glsl() {
+    let mut spot = sprite_entity("spot-bias", 0, 0.);
+    spot.light = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "kind": "spot",
+            "color": [1.0, 0.8, 0.6],
+            "intensity": 16.0,
+            "range": 15.0,
+            "outer_cone": 0.65,
+            "cast_shadows": true,
+            "shadow_bias": 0.0025,
+            "shadow_normal_bias": 0.0045
+        }))
+        .unwrap(),
+    ));
+    let (uniforms, count) = lighting::extract(&[spot]).unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(uniforms[0].area_x[3], 0.0025);
+    assert_eq!(uniforms[0].area_y[3], 0.0045);
+
+    let shader = program_shader::mesh(&program_shader::default_program());
+    assert!(shader.contains("max(light.area_x.w, light.area_y.w * (1.0 - ndotl))"));
     validate_shader(&shader);
 }

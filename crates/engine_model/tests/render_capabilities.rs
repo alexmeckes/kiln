@@ -76,3 +76,44 @@ fn area_emitters_have_explicit_shape_and_shadow_cost() {
         );
     }
 }
+
+#[test]
+fn local_shadow_bias_fields_validate_bounds_and_preserve_defaults() {
+    let registry = builtin_registry();
+    let mut light = json!({
+        "kind": "spot",
+        "color": [1, 1, 1],
+        "intensity": 10,
+        "range": 20,
+        "outer_cone": 0.7,
+        "cast_shadows": true,
+        "shadow_bias": 0.001,
+        "shadow_normal_bias": 0.003
+    });
+    assert!(
+        registry
+            .validate_component("engine.light@1", &light)
+            .is_empty()
+    );
+    for (field, bad) in [
+        ("shadow_bias", json!(-0.001)),
+        ("shadow_bias", json!(0.06)),
+        ("shadow_normal_bias", json!(-0.001)),
+        ("shadow_normal_bias", json!(0.06)),
+    ] {
+        let mut invalid = light.clone();
+        invalid[field] = bad;
+        assert!(
+            !registry
+                .validate_component("engine.light@1", &invalid)
+                .is_empty()
+        );
+    }
+    light["shadow_bias"] = json!(0.0);
+    light["shadow_normal_bias"] = json!(0.05);
+    assert!(
+        registry
+            .validate_component("engine.light@1", &light)
+            .is_empty()
+    );
+}

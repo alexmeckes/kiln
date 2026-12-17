@@ -372,7 +372,7 @@ fn _engine_local_shadow_visibility(light: _engine_LocalLight, world: vec3<f32>, 
     let low = origin + vec2<f32>(texel * 0.5);
     let high = origin + vec2<f32>(0.25 - texel * 0.5);
     let uv = origin + face_uv * 0.25;
-    let depth = p.z - max(0.0003, 0.0012 * (1.0 - ndotl));
+    let depth = p.z - max(light.area_x.w, light.area_y.w * (1.0 - ndotl));
     let pcf = _engine_camera.lights_info.w;
     let outside = any(face_uv < vec2<f32>(0.0)) || any(face_uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0 || clip.w <= 0.0;
     // Explicit level avoids implicit-derivative uniformity requirements inside
