@@ -920,6 +920,34 @@ impl McpAdapter {
                     max_entities,
                 )
             }
+            "engine_find_entities" => {
+                let label = take_field(&mut args, "label")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let component = take_field(&mut args, "component")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let scene_path = take_field(&mut args, "scene_path")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let limit = take_field(&mut args, "limit")
+                    .map(serde_json::from_value::<usize>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(crate::find::DEFAULT_FIND_LIMIT);
+                crate::find::find_project_entities(
+                    self.project.root(),
+                    &crate::find::FindOptions {
+                        label: label.as_deref(),
+                        component: component.as_deref(),
+                        scene: scene_path.as_deref(),
+                        limit,
+                    },
+                )
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1388,6 +1416,18 @@ fn build_tool_definitions() -> Vec<Value> {
             json!({
                 "scene_path": {"type": "string", "description": "Optional project-relative scene path to inspect instead of engine.toml entry_scene"},
                 "max_entities": {"type": "integer", "minimum": 1, "maximum": 256, "default": 64, "description": "Maximum entry-scene entities to include"}
+            }),
+            vec![],
+            true,
+        ),
+        (
+            "engine_find_entities",
+            "Find entities across project scenes. Filters by label substring, component kind, or scene_path without compiling.",
+            json!({
+                "label": {"type": "string", "description": "Optional case-insensitive label/ID substring"},
+                "component": {"type": "string", "description": "Optional exact component kind (e.g. engine.script@1)"},
+                "scene_path": {"type": "string", "description": "Optional project-relative scene path"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 256, "default": 64, "description": "Maximum matches to return"}
             }),
             vec![],
             true,

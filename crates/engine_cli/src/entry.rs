@@ -198,6 +198,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                     Command::ImageDiff { compact: true, .. }
                         | Command::ScriptCheck { compact: true, .. }
                         | Command::Context { compact: true, .. }
+                        | Command::Find { compact: true, .. }
                 );
             let cli = Cli {
                 command: parsed.command,
@@ -319,6 +320,7 @@ pub(crate) fn execute_with_application(
             | Command::ImageDiff { .. }
             | Command::ScriptCheck { .. }
             | Command::Context { .. }
+            | Command::Find { .. }
     ) {
         return execute(cli);
     }
@@ -627,6 +629,38 @@ mod tests {
                 ..
             }
         ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "--compact",
+            "find",
+            "--project",
+            ".",
+            "--label",
+            "sentinel",
+            "--component",
+            "engine.script@1",
+            "--scene",
+            "scenes/citadel.scene.json",
+            "--limit",
+            "16",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        let Command::Find {
+            label,
+            component,
+            scene,
+            limit,
+            ..
+        } = parsed.command
+        else {
+            panic!("expected find");
+        };
+        assert_eq!(label.as_deref(), Some("sentinel"));
+        assert_eq!(component.as_deref(), Some("engine.script@1"));
+        assert_eq!(scene.as_deref(), Some("scenes/citadel.scene.json"));
+        assert_eq!(limit, 16);
 
         let parsed = EntryCli::try_parse_from([
             "engine",

@@ -25,6 +25,7 @@ pub mod discovery;
 pub mod doctor;
 pub mod effects;
 pub mod export;
+pub mod find;
 pub mod image_diff;
 pub mod material;
 pub mod mcp;
@@ -514,6 +515,27 @@ pub enum Command {
         /// Maximum number of entry-scene entities to return (`1..=256`, default `64`).
         #[arg(long, default_value_t = context::DEFAULT_MAX_ENTITIES)]
         max_entities: usize,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Search authored entities across project scenes by label and/or component kind without compiling.
+    Find {
+        /// Project directory containing `engine.toml` or `scenes/` (defaults to `.`).
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Optional case-insensitive substring filter against entity label or ID.
+        #[arg(long)]
+        label: Option<String>,
+        /// Optional exact component kind filter (e.g. `engine.script@1`).
+        #[arg(long)]
+        component: Option<String>,
+        /// Optional project-relative scene path to restrict search to one scene.
+        #[arg(long)]
+        scene: Option<String>,
+        /// Maximum number of matches to return (`1..=256`, default `64`).
+        #[arg(long, default_value_t = find::DEFAULT_FIND_LIMIT)]
+        limit: usize,
         /// Emit single-line compact JSON output.
         #[arg(long)]
         compact: bool,
@@ -1286,6 +1308,22 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             max_entities,
             compact: _,
         } => context::build_project_context_with_options(&project, scene.as_deref(), max_entities),
+        Command::Find {
+            project,
+            label,
+            component,
+            scene,
+            limit,
+            compact: _,
+        } => find::find_project_entities(
+            &project,
+            &find::FindOptions {
+                label: label.as_deref(),
+                component: component.as_deref(),
+                scene: scene.as_deref(),
+                limit,
+            },
+        ),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {

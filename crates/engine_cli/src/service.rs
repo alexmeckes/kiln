@@ -177,7 +177,8 @@ impl ProjectService {
                     | "change_job_not_found"
                     | "discovery_not_found"
                     | "script_check_missing_file"
-                    | "context_scene_not_found" => 404,
+                    | "context_scene_not_found"
+                    | "find_scene_not_found" => 404,
                     "revision_conflict"
                     | "stale_query_observation"
                     | "stale_query_cursor"
@@ -281,6 +282,23 @@ impl ProjectService {
                     self.project.root(),
                     scene.as_deref(),
                     max_entities,
+                )?;
+                Ok(Reply::Json(value))
+            }
+            ("GET", "/api/find") => {
+                let label = query_optional_filter(query, "label")?;
+                let component = query_optional_filter(query, "component")?;
+                let scene = query_optional_string(query, "scene")?;
+                let limit = query_optional_usize(query, "limit")?
+                    .unwrap_or(crate::find::DEFAULT_FIND_LIMIT);
+                let value = crate::find::find_project_entities(
+                    self.project.root(),
+                    &crate::find::FindOptions {
+                        label: label.as_deref(),
+                        component: component.as_deref(),
+                        scene: scene.as_deref(),
+                        limit,
+                    },
                 )?;
                 Ok(Reply::Json(value))
             }
@@ -824,6 +842,25 @@ fn query_bool(query: &str, name: &str) -> Result<Option<bool>, CliError> {
         format!("{name} requires one true/false value"),
         json!({}),
     ))
+}
+fn query_optional_filter(query: &str, name: &str) -> Result<Option<String>, CliError> {
+    let mut values = form_urlencoded::parse(query.as_bytes())
+        .filter(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned());
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(CliError::new(
+            "invalid_query",
+            format!("{name} may be supplied at most once"),
+            json!({}),
+        ));
+    }
+    if first.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(first))
 }
 fn query_optional_string(query: &str, name: &str) -> Result<Option<String>, CliError> {
     let mut values = form_urlencoded::parse(query.as_bytes())
@@ -1384,6 +1421,92 @@ mod tests {
 
         // 7. Cross-origin Origin header -> 403 forbidden_origin.
         let (status, resp) = get_json(&service, "/api/context", Some("http://evil.example"));
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "forbidden_origin");
+    }
+
+    #[test]
+    fn http_find_searches_across_scenes_and_enforces_bounds_and_confinement() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::create_dir_all(dir.path().join("scenes")).unwrap();
+        std::fs::write(
+            dir.path().join("engine.toml"),
+            "format_version = 1\nname = \"HttpFind\"\nentry_scene = \"scenes/main.scene.json\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("scenes/main.scene.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "entities": {
+                    "e1": { "label": "Alpha Guard", "components": { "engine.script@1": { "source": "tick();" } } },
+                    "e2": { "label": "Main Floor", "components": { "engine.transform3d@1": {} } }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("scenes/boss.scene.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "entities": {
+                    "b1": { "label": "Boss Guard", "components": { "engine.script@1": { "source": "tick();" }, "engine.light@1": {} } }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let service = ProjectService::bind(dir.path(), &web, 0).unwrap();
+
+        // 1. Component filter across scenes (`engine.script%401`).
+        let (status, resp) = get_json(&service, "/api/find?component=engine.script%401", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["scenes_scanned"], 2);
+        assert_eq!(resp["result"]["total_matches"], 2);
+        assert_eq!(resp["result"]["truncated"], false);
+        assert_eq!(resp["result"]["matches"][0]["id"], "b1");
+        assert_eq!(resp["result"]["matches"][1]["id"], "e1");
+
+        // 2. Label filter + limit=1 truncation.
+        let (status, resp) = get_json(&service, "/api/find?label=guard&limit=1", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["total_matches"], 2);
+        assert_eq!(resp["result"]["truncated"], true);
+        assert_eq!(resp["result"]["matches"].as_array().unwrap().len(), 1);
+
+        // 3. Traversal -> 403 path_outside_project.
+        let (status, resp) = get_json(&service, "/api/find?scene=..%2Foutside.scene.json", None);
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "path_outside_project");
+
+        // 4. Missing scene -> 404 find_scene_not_found.
+        let (status, resp) = get_json(
+            &service,
+            "/api/find?scene=scenes%2Fmissing.scene.json",
+            None,
+        );
+        assert_eq!(status, 404);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "find_scene_not_found");
+
+        // 5. Invalid limit -> 400.
+        let (status, resp) = get_json(&service, "/api/find?limit=0", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_find_options");
+
+        let (status, resp) = get_json(&service, "/api/find?limit=abc", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_query");
+
+        // 6. Cross-origin Origin header -> 403 forbidden_origin.
+        let (status, resp) = get_json(&service, "/api/find", Some("http://evil.example"));
         assert_eq!(status, 403);
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error"]["code"], "forbidden_origin");
