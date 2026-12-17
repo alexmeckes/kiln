@@ -31,13 +31,12 @@ mod hud;
 #[path = "window_script.rs"]
 mod script;
 #[cfg(test)]
-use hud::stamp_perf_overlay;
-#[cfg(test)]
 use hud::{
-    PERF_HISTORY_LEN, PERF_SPARKLINE_GREEN, PERF_SPARKLINE_RED, PERF_SPARKLINE_REF_LINE,
-    PERF_SPARKLINE_YELLOW, format_coop_hud_line, format_udp_coop_hud_lines,
+    FrameTimePercentiles, PERF_HISTORY_LEN, PERF_SPARKLINE_GREEN, PERF_SPARKLINE_LEN,
+    PERF_SPARKLINE_RED, PERF_SPARKLINE_REF_LINE, PERF_SPARKLINE_YELLOW, format_coop_hud_line,
+    format_udp_coop_hud_lines, present_mode_short_tag, stamp_perf_overlay,
 };
-use hud::{PerfOverlay, PreparedPerfHud};
+use hud::{PerfOverlay, PreparedPerfHud, frame_time_stats_json};
 #[cfg(test)]
 use script::parse_script_bytes;
 use script::{Operation, build_trace_entry, measured_json_size, read_script, write_report};
@@ -1491,8 +1490,8 @@ impl Player {
         let overlay = frame.surface_overlay(device.surface);
         self.renderer
             .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
+        self.perf_overlay.observe_presented_frame(Instant::now());
         if self.perf_overlay.enabled {
-            self.perf_overlay.observe_frame(Instant::now());
             let stats = self.renderer.frame_stats();
             let prepared = PreparedPerfHud::prepare(
                 overlay.size,
@@ -2197,6 +2196,7 @@ impl HostLoop {
                 "frames":self.frames, "presented_frames":self.player.renderer.as_ref().map_or(0, SceneRenderer::frame_count),
                 "device_recoveries":self.player.device_recoveries,
                 "renderer":self.player.renderer.as_ref().and_then(|r| serde_json::from_str::<Value>(&r.capabilities_json()).ok()).unwrap_or(Value::Null),
+                "frame_time_stats":frame_time_stats_json(&self.player.perf_overlay, self.player.renderer.as_ref().map(|r| present_mode_label(r.present_mode()))),
                 "ui":NativeUi::capabilities(), "ui_stats":self.player.ui.stats(), "audio":self.player.audio.stats(), "trace":self.player.trace,
                 "trace_bytes":self.player.trace_bytes, "trace_truncated":self.player.trace_truncated,
                 "paused":self.player.paused(), "host_pause_fallback":self.player.runtime.engine().player_controls().is_none(),

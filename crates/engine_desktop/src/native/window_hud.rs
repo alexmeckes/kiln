@@ -1,12 +1,59 @@
 //! Host-only F3 diagnostics HUD (frame/tick telemetry, sparkline, co-op and hot-reload status).
 use super::*;
 
-pub(super) const PERF_HISTORY_LEN: usize = 60;
+pub(super) const PERF_HISTORY_LEN: usize = 120;
+/// Compact sparkline bar count rendered on the F3 HUD (newest frames from the 120-frame ring).
+pub(super) const PERF_SPARKLINE_LEN: usize = 60;
 pub(super) const PERF_SPARKLINE_MAX_MS: f32 = 50.0;
 pub(super) const PERF_SPARKLINE_GREEN: [u8; 4] = [72, 224, 120, 255];
 pub(super) const PERF_SPARKLINE_YELLOW: [u8; 4] = [245, 205, 65, 255];
 pub(super) const PERF_SPARKLINE_RED: [u8; 4] = [240, 82, 82, 255];
 pub(super) const PERF_SPARKLINE_REF_LINE: [u8; 4] = [70, 140, 175, 220];
+
+/// Zero-allocation frame-time summary computed from the rolling 120-frame ring buffer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+pub(super) struct FrameTimePercentiles {
+    pub(super) samples: usize,
+    pub(super) avg_ms: f32,
+    pub(super) p50_ms: f32,
+    pub(super) p95_ms: f32,
+    pub(super) p99_ms: f32,
+    pub(super) fps_avg: f32,
+    pub(super) fps_1pct_low: f32,
+}
+
+fn nearest_rank(sorted: &[f32], percentile: f64) -> f32 {
+    let rank = ((percentile / 100.0) * (sorted.len() as f64))
+        .ceil()
+        .max(1.0) as usize;
+    sorted[(rank - 1).min(sorted.len() - 1)]
+}
+
+/// Compact 3–4 char present-mode badge for the F3 diagnostics HUD.
+pub(super) fn present_mode_short_tag(label: &str) -> &'static str {
+    match label {
+        "mailbox" => "MBX",
+        "immediate" => "IMM",
+        "fifo" => "FIFO",
+        "fifo_relaxed" => "FIFR",
+        _ => "AUTO",
+    }
+}
+
+/// Structured JSON payload for `frame_time_stats` in native `--report` output.
+pub(super) fn frame_time_stats_json(perf: &PerfOverlay, present_mode: Option<&str>) -> Value {
+    let stats = perf.percentiles();
+    json!({
+        "samples": stats.samples,
+        "avg_ms": stats.avg_ms,
+        "p50_ms": stats.p50_ms,
+        "p95_ms": stats.p95_ms,
+        "p99_ms": stats.p99_ms,
+        "fps_avg": stats.fps_avg,
+        "fps_1pct_low": stats.fps_1pct_low,
+        "present_mode": present_mode,
+    })
+}
 
 /// Host-only performance overlay telemetry. Never enters simulation state or checkpoints.
 pub(super) struct PerfOverlay {
@@ -52,16 +99,24 @@ impl PerfOverlay {
         }
     }
 
-    pub(super) fn observe_frame(&mut self, now: Instant) {
-        if !self.enabled {
-            self.last_draw = None;
-            return;
-        }
+    /// Record a presented frame timestamp into the 120-frame rolling ring buffer
+    /// even when the visual F3 HUD is hidden (zero heap allocation), so toggling
+    /// F3 or exporting `--report` always has live P50/P95/P99 & 1% low telemetry.
+    pub(super) fn observe_presented_frame(&mut self, now: Instant) {
         if let Some(previous) = self.last_draw {
             let dt_ms = now.duration_since(previous).as_secs_f64() * 1000.0;
             self.record_frame_ms(dt_ms);
         }
         self.last_draw = Some(now);
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe_frame(&mut self, now: Instant) {
+        if !self.enabled {
+            self.last_draw = None;
+            return;
+        }
+        self.observe_presented_frame(now);
     }
 
     pub(super) fn observe_tick(&mut self, elapsed_ms: f64) {
@@ -80,6 +135,48 @@ impl PerfOverlay {
     pub(super) fn history_samples(&self) -> impl Iterator<Item = f32> + '_ {
         let start = (self.history_head + PERF_HISTORY_LEN - self.history_len) % PERF_HISTORY_LEN;
         (0..self.history_len).map(move |i| self.history_ms[(start + i) % PERF_HISTORY_LEN])
+    }
+
+    /// Zero-allocation stack-sorted frame-time percentiles and 1% low FPS over
+    /// the rolling 120-frame window.
+    pub(super) fn percentiles(&self) -> FrameTimePercentiles {
+        let count = self.history_len;
+        if count == 0 {
+            return FrameTimePercentiles::default();
+        }
+        let mut sorted = [0.0f32; PERF_HISTORY_LEN];
+        let mut sum_ms = 0.0_f64;
+        for (dst, sample) in sorted[..count].iter_mut().zip(self.history_samples()) {
+            *dst = sample;
+            sum_ms += f64::from(sample);
+        }
+        sorted[..count].sort_unstable_by(f32::total_cmp);
+
+        let avg_ms = (sum_ms / count as f64) as f32;
+        let p50_ms = nearest_rank(&sorted[..count], 50.0);
+        let p95_ms = nearest_rank(&sorted[..count], 95.0);
+        let p99_ms = nearest_rank(&sorted[..count], 99.0);
+
+        // Industry-standard 1% low: average frame time of the slowest 1% frames (at least 1).
+        let slow_count = ((count as f64) * 0.01).ceil().max(1.0) as usize;
+        let slow_slice = &sorted[count - slow_count..count];
+        let slow_avg_ms =
+            slow_slice.iter().map(|&v| f64::from(v)).sum::<f64>() / slow_slice.len() as f64;
+        let fps_avg = if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 };
+        let fps_1pct_low = if slow_avg_ms > 0.0 {
+            (1000.0 / slow_avg_ms) as f32
+        } else {
+            0.0
+        };
+        FrameTimePercentiles {
+            samples: count,
+            avg_ms,
+            p50_ms,
+            p95_ms,
+            p99_ms,
+            fps_avg,
+            fps_1pct_low,
+        }
     }
 
     pub(super) fn fps(&self) -> f64 {
@@ -134,6 +231,8 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
         b'.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
         b':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
         b'-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        b'%' => [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13],
+        b'/' => [0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10],
         _ => [0x00; 7],
     }
 }
@@ -214,12 +313,27 @@ impl PreparedPerfHud {
         if width == 0 || height == 0 {
             return None;
         }
-        let mut lines = Vec::with_capacity(6);
+        let mut lines = Vec::with_capacity(7);
         lines.push(format!(
             "FPS {:5.1}  FRAME {:5.2}MS",
             perf.fps(),
             perf.frame_ms
         ));
+        let pct = perf.percentiles();
+        if let Some(stats) = frame_stats {
+            lines.push(format!(
+                "P50 {:4.1} P95 {:4.1} 1% {:4.0} {}",
+                pct.p50_ms,
+                pct.p95_ms,
+                pct.fps_1pct_low,
+                present_mode_short_tag(stats.present_mode),
+            ));
+        } else {
+            lines.push(format!(
+                "P50 {:4.1} P95 {:4.1} 1% {:4.0}",
+                pct.p50_ms, pct.p95_ms, pct.fps_1pct_low,
+            ));
+        }
         lines.push(format!("TICK {:5.2}MS  ENT {:4}", perf.tick_ms, entities));
         if let Some(stats) = frame_stats {
             let mode = match stats.ui_upload_mode {
@@ -252,7 +366,7 @@ impl PreparedPerfHud {
         let char_w = 6 * scale;
         let line_h = 9 * scale;
         let bar_w = 2 * scale;
-        let graph_w = (PERF_HISTORY_LEN as u32) * bar_w;
+        let graph_w = (PERF_SPARKLINE_LEN as u32) * bar_w;
         let graph_h = 24 * scale;
         let graph_gap = 4 * scale;
         let max_chars = lines.iter().map(String::len).max().unwrap_or(0) as u32;
@@ -310,7 +424,7 @@ impl PreparedPerfHud {
         let char_w = 6 * scale;
         let line_h = 9 * scale;
         let bar_w = 2 * scale;
-        let graph_w = (PERF_HISTORY_LEN as u32) * bar_w;
+        let graph_w = (PERF_SPARKLINE_LEN as u32) * bar_w;
         let graph_h = 24 * scale;
         let graph_gap = 4 * scale;
         let text_h = line_h * self.lines.len() as u32;
@@ -384,8 +498,10 @@ impl PreparedPerfHud {
                 }
             }
         }
-        let slot_offset = PERF_HISTORY_LEN - perf.history_len;
-        for (index, ms) in perf.history_samples().enumerate() {
+        let skip = perf.history_len.saturating_sub(PERF_SPARKLINE_LEN);
+        let visible_len = perf.history_len.min(PERF_SPARKLINE_LEN);
+        let slot_offset = PERF_SPARKLINE_LEN - visible_len;
+        for (index, ms) in perf.history_samples().skip(skip).enumerate() {
             let bar_x = graph_x + ((slot_offset + index) as u32) * bar_w;
             let bar_h = ((ms / PERF_SPARKLINE_MAX_MS).clamp(0.0, 1.0) * (graph_h as f32))
                 .round()
