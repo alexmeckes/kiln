@@ -1840,3 +1840,114 @@ fn mcp_engine_project_context_lists_and_returns_bounded_onboarding_snapshot() {
     assert_eq!(cli_traversal_json["ok"], false);
     assert_eq!(cli_traversal_json["error"]["code"], "path_outside_project");
 }
+
+#[test]
+fn mcp_and_cli_engine_find_entities_searches_across_scenes_and_enforces_confinement() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("scenes")).unwrap();
+    fs::write(
+        dir.path().join("engine.toml"),
+        "format_version = 1\nname = \"FindDemo\"\nentry_scene = \"scenes/main.scene.json\"\n",
+    )
+    .unwrap();
+    let mut main_entities = sample_entities();
+    main_entities["00000000-0000-4000-8000-000000000003"] = json!({
+        "label": "Gate Sentinel",
+        "components": {
+            "engine.transform3d@1": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]},
+            "engine.script@1": {"source": "tick();"}
+        }
+    });
+    write_scene(dir.path(), "scenes/main.scene.json", main_entities);
+
+    let mut alt_entities = sample_entities();
+    alt_entities["00000000-0000-4000-8000-000000000004"] = json!({
+        "label": "Boss Sentinel",
+        "components": {
+            "engine.script@1": {"source": "tick();"}
+        }
+    });
+    write_scene(dir.path(), "scenes/alt.scene.json", alt_entities);
+
+    // Appears in both full and compact definitions (and compact list remains < 30 KiB via existing budget test).
+    assert!(
+        tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_find_entities")
+    );
+    assert!(
+        compact_tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_find_entities")
+    );
+
+    let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    init_mcp(&mut adapter);
+
+    let found = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 60,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_find_entities",
+                "arguments": {
+                    "label": "sentinel",
+                    "component": "engine.script@1",
+                    "limit": 1
+                }
+            }
+        }))
+        .unwrap();
+    assert_ne!(found["result"]["isError"], true, "{found}");
+    let res = &found["result"]["structuredContent"]["result"];
+    assert_eq!(res["scenes_scanned"], 2);
+    assert_eq!(res["total_matches"], 2);
+    assert_eq!(res["truncated"], true);
+    assert_eq!(res["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(res["matches"][0]["scene"], "scenes/alt.scene.json");
+    assert_eq!(res["matches"][0]["label"], "Boss Sentinel");
+
+    let traversal = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 61,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_find_entities",
+                "arguments": { "scene_path": "../outside.scene.json" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(traversal["result"]["isError"], true);
+    assert_eq!(
+        traversal["result"]["structuredContent"]["error"]["code"],
+        "path_outside_project"
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "find", "--project"])
+        .arg(dir.path())
+        .args([
+            "--label",
+            "sentinel",
+            "--component",
+            "engine.script@1",
+            "--scene",
+            "scenes/main.scene.json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout_text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout_text.trim_end().lines().count(), 1);
+    let parsed: Value = serde_json::from_str(&stdout_text).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["result"]["scenes_scanned"], 1);
+    assert_eq!(parsed["result"]["total_matches"], 1);
+    assert_eq!(parsed["result"]["matches"][0]["label"], "Gate Sentinel");
+}
