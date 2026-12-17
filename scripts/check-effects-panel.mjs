@@ -19,6 +19,7 @@ import {
   patchSkySettings,
   patchToneMapping,
   readFogSunScatter,
+  readPostBloomKnee,
   readPostDither,
   readPostFx,
   readPostSharpen,
@@ -892,11 +893,157 @@ for (const marker of ['id="fxDither"', 'data-effect="fxDither"']) {
   assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 33 marker: ${marker}`);
 }
 
+// ---------------------------------------------------------------------------
+// Wave 34: Studio Soft-Knee HDR Bloom Slider (#fxBloomKnee / #fxBloomKneeVal)
+// ---------------------------------------------------------------------------
+assert.deepEqual(POST_FX_BOUNDS.bloomKnee, [0, 1]);
+assert.equal(POST_FX_DEFAULTS.bloomKnee, 0);
+
+// readPostBloomKnee / readPostFx defaults & clamping to [0, 1]
+assert.equal(readPostBloomKnee({}), 0);
+assert.equal(readPostBloomKnee({ post: { bloom: { knee: 0.5 } } }), 0.5);
+assert.equal(readPostBloomKnee({ post: { bloom: { knee: -0.3 } } }), 0);
+assert.equal(readPostBloomKnee({ post: { bloom: { knee: 4.0 } } }), 1);
+assert.equal(readPostBloomKnee({ post: { bloom: { knee: Number.NaN } } }), 0);
+assert.equal(readPostFx({ post: { bloom: { knee: 2.5 } } }).bloomKnee, 1);
+assert.equal(readPostFx({}).bloomKnee, 0);
+
+// Validation bounds enforcement
+assert.equal(validatePostFxValues({ bloomKnee: 0 }).ok, true);
+assert.equal(validatePostFxValues({ bloomKnee: 0.5 }).ok, true);
+assert.equal(validatePostFxValues({ bloomKnee: 1 }).ok, true);
+assert.equal(validatePostFxValues({ bloom: { knee: 0.35 } }).ok, true);
+assert.equal(validatePostFxValues({ bloomKnee: -0.05 }).ok, false);
+assert.equal(validatePostFxValues({ bloomKnee: 1.05 }).ok, false);
+assert.equal(validatePostFxValues({ bloomKnee: Number.NaN }).ok, false);
+
+// Default 0 omission & non-zero serialization preserving sibling bloom fields
+const kneeZeroPatch = buildPostFxPatch(
+  { post: { bloom: { enabled: true, threshold: 1.0, strength: 0.35 } } },
+  { bloomKnee: 0 },
+);
+assert.equal(
+  'knee' in kneeZeroPatch.post.bloom,
+  false,
+  'bloom.knee == 0 must be omitted on serialization',
+);
+assert.equal(kneeZeroPatch.post.bloom.enabled, true);
+assert.equal(kneeZeroPatch.post.bloom.threshold, 1.0);
+
+const kneeActivePatch = buildPostFxPatch(
+  { post: { bloom: { enabled: true, threshold: 1.0 } } },
+  { bloomKnee: 0.5 },
+);
+assert.equal(kneeActivePatch.post.bloom.knee, 0.5);
+assert.equal(kneeActivePatch.post.bloom.enabled, true);
+assert.equal(kneeActivePatch.post.bloom.threshold, 1.0);
+
+// Resetting bloomKnee to 0 strips knee while keeping sibling bloom settings
+const kneeResetWithSiblings = buildPostFxPatch(kneeActivePatch, POST_FX_DEFAULTS);
+assert.equal('knee' in kneeResetWithSiblings.post.bloom, false);
+assert.equal(kneeResetWithSiblings.post.bloom.enabled, true);
+
+// Resetting bloomKnee on a knee-only bloom object drops empty post.bloom
+const kneeOnlyReset = buildPostFxPatch({ post: { bloom: { knee: 0.5 } } }, POST_FX_DEFAULTS);
+assert.equal(kneeOnlyReset.post.bloom, undefined);
+
+// EffectsPanel DOM sync, input, apply & reset for fxBloomKnee / fxBloomKneeVal
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => ({
+    dataset: { effect: name },
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    addEventListener(type, fn) {
+      if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+      listeners.get(`${name}:${type}`).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+    },
+  });
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'fxBloomKnee',
+    'fxBloomKneeVal',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: { querySelectorAll: () => Object.values(controls) },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxBloomKnee.value, '0');
+  assert.equal(controls.fxBloomKneeVal.textContent, '0.00');
+
+  panel.syncPostFxFromScene(
+    {
+      entities: {
+        world: {
+          components: {
+            'engine.render_pipeline@1': {
+              post: { bloom: { enabled: true, knee: 0.5 } },
+            },
+          },
+        },
+      },
+    },
+    'world',
+  );
+  assert.equal(controls.fxBloomKnee.value, '0.5');
+  assert.equal(controls.fxBloomKneeVal.textContent, '0.50');
+  assert.match(controls.fxStatus.textContent, /Bloom Knee 0\.50/);
+
+  controls.fxBloomKnee.value = '0.75';
+  await controls.fxBloomKnee.emit('input');
+  assert.equal(controls.fxBloomKneeVal.textContent, '0.75');
+  assert.match(controls.fxStatus.textContent, /Bloom Knee 0\.75/);
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.bloomKnee, 0.75);
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxBloomKnee.value, '0');
+  assert.equal(controls.fxBloomKneeVal.textContent, '0.00');
+  assert.match(controls.fxStatus.textContent, /Bloom Knee 0\.00/);
+}
+
+// Verify web/index.html Wave 34 #fxBloomKnee & #fxBloomKneeVal slider markup
+for (const marker of ['id="fxBloomKnee"', 'data-effect="fxBloomKnee"', 'id="fxBloomKneeVal"']) {
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 34 marker: ${marker}`);
+}
+
 console.log(
   JSON.stringify({
     ok: true,
-    checks: 80,
+    checks: 96,
     scope:
-      'effect-preview-guards-sky-dome-shadow-cascades-tone-mapping-fog-sun-scatter-sharpen-and-dither',
+      'effect-preview-guards-sky-dome-shadow-cascades-tone-mapping-fog-sun-scatter-sharpen-dither-and-bloom-knee',
   }),
 );
