@@ -4320,3 +4320,145 @@ fn wave31_group_list_pool_preserves_order_and_reuses_buffers_zero_alloc_past_256
     assert_eq!(pool.next.capacity(), 0);
     assert_eq!(pool.spans.capacity(), 0);
 }
+
+#[test]
+fn wave32_post_cas_sharpen_boosts_edge_contrast_and_stays_bit_exact_at_zero_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 10.0,
+                "ortho_height": 4.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 50.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let pixel_r = |frame: &CapturedFrame, x: usize, y: usize| -> f32 {
+        f32::from(frame.rgba[(y * frame.width as usize + x) * 4])
+    };
+
+    let left_box: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8320000-0000-4000-8000-000000000002",
+        "label": "LeftDarkPanel",
+        "kind": "box",
+        "translation": [-1.5, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [3.0, 6.0, 1.0],
+        "color": [0.22, 0.22, 0.22],
+        "roughness": 1.0,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let right_box: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8320000-0000-4000-8000-000000000003",
+        "label": "RightBrightPanel",
+        "kind": "box",
+        "translation": [1.5, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [3.0, 6.0, 1.0],
+        "color": [0.72, 0.72, 0.72],
+        "roughness": 1.0,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_pipe = |sharpen: Option<f64>| -> RenderEntity {
+        let mut post = serde_json::json!({
+            "exposure": 1.0,
+            "tone_mapping": "aces"
+        });
+        if let Some(val) = sharpen {
+            post["sharpen"] = serde_json::json!(val);
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8320000-0000-4000-8000-000000000001",
+            "label": "SharpenPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": {
+                    "light_direction": [0.0, 0.0, 1.0],
+                    "light_color": [1.5, 1.5, 1.5],
+                    "ambient": [0.15, 0.15, 0.15],
+                    "fog_density": 0.0,
+                    "shadows": false
+                },
+                "post": post
+            }
+        }))
+        .unwrap()
+    };
+
+    let render = |renderer: &mut SceneRenderer, sharpen: Option<f64>| -> CapturedFrame {
+        let entities = [make_pipe(sharpen), left_box.clone(), right_box.clone()];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    let f_omitted = render(&mut renderer, None);
+    let f_zero = render(&mut renderer, Some(0.0));
+    assert_eq!(
+        sha(&f_omitted),
+        sha(&f_zero),
+        "post.sharpen=0.0 must be 100% bit-exact with omitted sharpen"
+    );
+
+    let f_sharp = render(&mut renderer, Some(0.75));
+    assert_ne!(
+        sha(&f_zero),
+        sha(&f_sharp),
+        "post.sharpen=0.75 must alter edge pixels"
+    );
+
+    // Flat interiors and pixels 2 texels away from the edge must stay untouched (no ringing).
+    for x in [20usize, 62, 65, 108] {
+        assert_eq!(
+            pixel_r(&f_sharp, x, 64),
+            pixel_r(&f_zero, x, 64),
+            "flat/non-adjacent pixel x={x} must remain untouched by 5-tap CAS-lite"
+        );
+    }
+
+    // Immediate edge pixels (63 dark side, 64 bright side) must show a clean contrast boost
+    // without clipping to 0 or 255.
+    let zero_left = pixel_r(&f_zero, 63, 64);
+    let zero_right = pixel_r(&f_zero, 64, 64);
+    let sharp_left = pixel_r(&f_sharp, 63, 64);
+    let sharp_right = pixel_r(&f_sharp, 64, 64);
+    let base_step = zero_right - zero_left;
+    let sharp_step = sharp_right - sharp_left;
+    assert!(
+        sharp_left < zero_left && sharp_right > zero_right && sharp_step > base_step + 10.0,
+        "CAS-lite must boost edge contrast cleanly: zero=({zero_left}, {zero_right}), sharp=({sharp_left}, {sharp_right})"
+    );
+    assert!(
+        sharp_left > 20.0 && sharp_right < 250.0,
+        "CAS-lite edge must not clip/ring: sharp=({sharp_left}, {sharp_right})"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

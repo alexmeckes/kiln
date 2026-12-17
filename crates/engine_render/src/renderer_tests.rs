@@ -2467,3 +2467,10 @@ fn wave31_sky_and_arena_wgsl_halo_and_shadow_edge_fade_translate_to_wgsl_and_web
     assert!(mesh.contains("smoothstep(0.9, 1.0, edge)"));
     validate_shader(&mesh);
 }
+
+#[test]
+fn wave32_tone_wgsl_with_cas_sharpen_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    assert!(program_shader::TONE.contains("fn cas_sharpen("));
+    assert!(program_shader::TONE.contains("if settings.ssao_eye.w > 0.0"));
+    validate_shader(program_shader::TONE);
+}

@@ -9,7 +9,7 @@ struct ToneSettings {
     view: vec4<f32>, // overscan in internal pixels, grain time seconds, ssao px/m scale, ssao perspective flag
     feel: vec4<f32>, // vignette, chromatic_aberration, film_grain, crt_scanlines
     ssao: vec4<f32>, // radius, bias, intensity, enabled
-    ssao_eye: vec4<f32>,
+    ssao_eye: vec4<f32>, // eye.xyz, post.sharpen (CAS-lite strength 0..1)
     ssao_forward: vec4<f32>,
     ssao_inv_vp: mat4x4<f32>,
 };
@@ -102,6 +102,44 @@ fn compute_ssao(pixel: vec2<i32>) -> f32 {
     return clamp(1.0 - (occ * 0.125) * intensity * 1.8, 0.0, 1.0);
 }
 fn source(uv: vec2<f32>) -> vec3<f32> { return sample_image(source_image,uv).rgb; }
+fn cas_tap(pixel: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
+    let p = clamp(pixel, vec2<i32>(0), dims - vec2<i32>(1));
+    return finite_texel(textureLoad(source_image, p, 0)).rgb;
+}
+fn cas_sharpen(pixel: vec2<i32>, strength: f32) -> vec3<f32> {
+    let dims = vec2<i32>(textureDimensions(source_image, 0));
+    if dims.x <= 1 || dims.y <= 1 {
+        return cas_tap(pixel, max(dims, vec2<i32>(1)));
+    }
+    let e = cas_tap(pixel, dims);
+    let b = cas_tap(pixel + vec2<i32>(0, -1), dims);
+    let d = cas_tap(pixel + vec2<i32>(-1, 0), dims);
+    let f = cas_tap(pixel + vec2<i32>(1, 0), dims);
+    let h = cas_tap(pixel + vec2<i32>(0, 1), dims);
+    // Compress HDR linear taps into [0, 1) for contrast-adaptive local range weighting.
+    let be = e / (vec3<f32>(1.0) + e);
+    let bb = b / (vec3<f32>(1.0) + b);
+    let bd = d / (vec3<f32>(1.0) + d);
+    let bf = f / (vec3<f32>(1.0) + f);
+    let bh = h / (vec3<f32>(1.0) + h);
+    let mn = min(min(min(bb, bd), min(bf, bh)), be);
+    let mx = max(max(max(bb, bd), max(bf, bh)), be);
+    let d_min = min(mn, vec3<f32>(1.0) - mx);
+    let amp = sqrt(clamp(
+        d_min / max(mx, vec3<f32>(1e-5)),
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    ));
+    let w = amp * (-0.20 * clamp(strength, 0.0, 1.0));
+    let denom = max(vec3<f32>(1.0) + 4.0 * w, vec3<f32>(0.2));
+    let sharpened = ((b + d + f + h) * w + e) / denom;
+    let flat = (mx - mn) < vec3<f32>(1e-5);
+    return select(
+        clamp(sharpened, vec3<f32>(0.0), vec3<f32>(65504.0)),
+        e,
+        flat,
+    );
+}
 fn aces(color: vec3<f32>) -> vec3<f32> {
     let finite = finite_texel(vec4(color,1.)).rgb;
     return clamp((finite*(2.51*finite+vec3(0.03)))/(finite*(2.43*finite+vec3(0.59))+vec3(0.14)),vec3(0.),vec3(1.));
@@ -163,6 +201,9 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
 }
 @fragment fn tone_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
     var color = source(input.uv);
+    if settings.ssao_eye.w > 0.0 {
+        color = cas_sharpen(vec2<i32>(floor(input.position.xy)), settings.ssao_eye.w);
+    }
     if settings.ssao.w > 0.5 && settings.ssao.z > 0.0 {
         color *= compute_ssao(vec2<i32>(floor(input.position.xy)));
     }
