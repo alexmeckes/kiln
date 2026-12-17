@@ -429,4 +429,60 @@ mod tests {
         assert!((wmin.x + std::f32::consts::SQRT_2).abs() < 1e-5);
         assert!((wmax.y - 1.).abs() < 1e-5);
     }
+
+    #[test]
+    fn wave27_perspective_spot_and_point_frustum_culling_accepts_inside_and_rejects_outside() {
+        // Perspective spot light at [0, 6, 0] pointing down -Y with outer_cone = 0.6 rad, range = 20.
+        let spot_proj = Mat4::perspective_rh(1.2, 1.0, 0.02, 20.0)
+            * Mat4::look_at_rh(
+                glam::Vec3::new(0.0, 6.0, 0.0),
+                glam::Vec3::new(0.0, 5.0, 0.0),
+                glam::Vec3::Z,
+            );
+        let spot_frustum = FrustumPlanes::new(spot_proj);
+        // Inside cone.
+        assert!(spot_frustum.intersects_aabb(
+            glam::Vec3::new(-0.5, 1.5, -0.5),
+            glam::Vec3::new(0.5, 2.5, 0.5),
+        ));
+        // Behind the spot light (+Y above light eye).
+        assert!(!spot_frustum.intersects_aabb(
+            glam::Vec3::new(-0.5, 7.0, -0.5),
+            glam::Vec3::new(0.5, 8.0, 0.5),
+        ));
+        // Laterally outside the cone.
+        assert!(!spot_frustum.intersects_aabb(
+            glam::Vec3::new(11.0, 1.0, -0.5),
+            glam::Vec3::new(12.0, 2.0, 0.5),
+        ));
+        // Beyond the far plane (range = 20 -> far at y = -14).
+        assert!(!spot_frustum.intersects_aabb(
+            glam::Vec3::new(-0.5, -20.0, -0.5),
+            glam::Vec3::new(0.5, -18.0, 0.5),
+        ));
+
+        // 6-face point light at origin (range = 10): caster at [+4, 0, 0] intersects ONLY +X face.
+        let cube_faces = [
+            (glam::Vec3::X, glam::Vec3::NEG_Y),
+            (glam::Vec3::NEG_X, glam::Vec3::NEG_Y),
+            (glam::Vec3::Y, glam::Vec3::Z),
+            (glam::Vec3::NEG_Y, glam::Vec3::NEG_Z),
+            (glam::Vec3::Z, glam::Vec3::NEG_Y),
+            (glam::Vec3::NEG_Z, glam::Vec3::NEG_Y),
+        ];
+        let caster_min = glam::Vec3::new(3.5, -0.5, -0.5);
+        let caster_max = glam::Vec3::new(4.5, 0.5, 0.5);
+        let visible_faces: Vec<usize> = cube_faces
+            .iter()
+            .enumerate()
+            .filter_map(|(face, &(dir, up))| {
+                let proj = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.01, 10.0)
+                    * Mat4::look_at_rh(glam::Vec3::ZERO, dir, up);
+                FrustumPlanes::new(proj)
+                    .intersects_aabb(caster_min, caster_max)
+                    .then_some(face)
+            })
+            .collect();
+        assert_eq!(visible_faces, vec![0]);
+    }
 }

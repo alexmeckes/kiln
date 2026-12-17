@@ -157,10 +157,11 @@ impl SceneRenderer {
         pass.draw_indexed(0..mesh.count, 0, range);
     }
 
-    /// Record all shadow-casting batches intersecting `projection`'s frustum.
+    /// Record all shadow-casting batches intersecting `projection`'s frustum
+    /// (orthographic directional cascade or perspective local light face).
     /// Skinned, morphed, and vertex-deformed batches carry `shadow_bounds = None`
     /// and are drawn conservatively without culling. Returns `(culled_draws, culled_instances)`.
-    fn draw_directional_shadow_cascade(
+    fn draw_shadow_frustum_batches(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[Batch],
@@ -2070,7 +2071,7 @@ impl SceneRenderer {
                     pass.set_viewport(0., 0., tile, tile, 0., 1.);
                     pass.set_scissor_rect(0, 0, directional_size, directional_size);
                     pass.set_bind_group(0, &self.camera_group, &[]);
-                    let (cd0, ci0) = self.draw_directional_shadow_cascade(
+                    let (cd0, ci0) = self.draw_shadow_frustum_batches(
                         &mut pass,
                         batches,
                         instances,
@@ -2089,7 +2090,7 @@ impl SceneRenderer {
                             directional_size,
                         );
                         pass.set_bind_group(0, far_group, &[]);
-                        let (cd1, ci1) = self.draw_directional_shadow_cascade(
+                        let (cd1, ci1) = self.draw_shadow_frustum_batches(
                             &mut pass,
                             batches,
                             instances,
@@ -2101,7 +2102,7 @@ impl SceneRenderer {
                     }
                 } else {
                     pass.set_bind_group(0, &self.camera_group, &[]);
-                    let (cd, ci) = self.draw_directional_shadow_cascade(
+                    let (cd, ci) = self.draw_shadow_frustum_batches(
                         &mut pass,
                         batches,
                         instances,
@@ -2118,6 +2119,8 @@ impl SceneRenderer {
                 self.shadow_depth_dirty = false;
             }
         }
+        self.local_shadow_culled_draws = 0;
+        self.local_shadow_culled_instances = 0;
         if self.shadows && self.local_shadow_faces > 0 && (casters || self.local_shadow_depth_dirty)
         {
             if casters {
@@ -2176,6 +2179,8 @@ impl SceneRenderer {
             });
             if casters {
                 let mut state = BatchPassState::default();
+                let mut local_culled_draws = 0u32;
+                let mut local_culled_instances = 0u32;
                 let tile_u = self.shadow_size / local_shadows::ATLAS_COLUMNS;
                 let size = tile_u as f32;
                 for (index, (_, group)) in self
@@ -2189,13 +2194,19 @@ impl SceneRenderer {
                     pass.set_viewport(tile_x as f32, tile_y as f32, size, size, 0., 1.);
                     pass.set_scissor_rect(tile_x, tile_y, tile_u, tile_u);
                     pass.set_bind_group(0, group, &[]);
-                    for batch in batches
-                        .iter()
-                        .filter(|batch| !batch.blended && batch.casts_shadow)
-                    {
-                        self.draw_geometry_batch_stateful(&mut pass, batch, true, &mut state);
-                    }
+                    let face_projection = Mat4::from_cols_array_2d(&local_plan.projections[index]);
+                    let (cd, ci) = self.draw_shadow_frustum_batches(
+                        &mut pass,
+                        batches,
+                        instances,
+                        face_projection,
+                        &mut state,
+                    );
+                    local_culled_draws = local_culled_draws.saturating_add(cd);
+                    local_culled_instances = local_culled_instances.saturating_add(ci);
                 }
+                self.local_shadow_culled_draws = local_culled_draws;
+                self.local_shadow_culled_instances = local_culled_instances;
                 self.local_shadow_depth_dirty = true;
             } else {
                 self.local_shadow_depth_dirty = false;
