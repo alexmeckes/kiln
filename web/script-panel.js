@@ -302,6 +302,16 @@ export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
     ]),
   }),
   Object.freeze({
+    category: 'Cooldowns, Reflection & Int RNG (VM v6)',
+    builtins: Object.freeze([
+      'rand_int(min, max)',
+      'vec_length(v)',
+      'reflect(v, normal)',
+      'angle_between(a, b)',
+      'cooldown_ready(name, interval_ticks)',
+    ]),
+  }),
+  Object.freeze({
     category: 'State, Signals & Input',
     builtins: Object.freeze([
       'tick()',

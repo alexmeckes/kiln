@@ -284,6 +284,19 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     keeping visible shadows 100% pixel-identical while skipping off-frustum
     draws and reporting `shadow_culled_draws` in `frame_stats` /
     `capabilities_json()`.
+  - **Main-camera 3D frustum culling & 8× anisotropic 3D filtering (Wave 28)**:
+    `engine_render` generalizes conservative `world_bounds` across all static
+    3D batches (leaving skinned, morphed, and vertex-deformed batches unculled)
+    and culls off-frustum batches and multi-instance runs against
+    `FrustumPlanes::new(view_projection)` across the opaque pass, outline /
+    soft-depth prepass, and transparent pass. `capabilities_json()["culling"]`
+    reports `{ main_culled_draws, main_culled_instances, shadow_culled_draws,
+    shadow_culled_instances, local_shadow_culled_draws,
+    local_shadow_culled_instances }` alongside existing `shadows` fields. Linear
+    mipmapped 3D material samplers enable `anisotropy_clamp: 8` on non-`Gl`
+    backends (keeping `1` on WebGL2 `Backend::Gl` and on all `Nearest`,
+    pixel-art, UI, LUT, and shadow samplers for bit-exactness), reported as
+    `capabilities_json()["anisotropy_clamp"]`.
 - **Cinema AgX & Reinhard tone mapping (`post.tone_mapping`, Wave 26)**:
   `ToneMapping` (`crates/engine_model/src/render_lut.rs`) supports four
   `snake_case` modes — `aces` (default, omitted on serialization), `agx`

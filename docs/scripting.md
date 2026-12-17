@@ -78,9 +78,12 @@ execution remain bit-for-bit identical:
   `floor`, `ceil`, `round` (`lerp` and `move_toward` also accept matching
   `vec2`/`vec3` operands; `smoothstep(edge0, edge1, x)` uses a Hermite S-curve
   and handles equal or inverted edges cleanly without NaN).
-- Vector math: `vec2(x, y)`, `vec3(x, y, z)`, `len(v)`, `dot(a, b)`,
-  `normalize(v)` (zero- and NaN-safe: returns the zero vector when length `< 1e-6`),
-  `distance_2d(ax, az, bx, bz)` / `distance_2d(vec2_a, vec2_b)` (`libm::hypot`).
+- Vector math: `vec2(x, y)`, `vec3(x, y, z)`, `len(v)`, `vec_length(v)`,
+  `dot(a, b)`, `normalize(v)` (zero- and NaN-safe: returns the zero vector when
+  length `< 1e-6`), `reflect(v, normal)` (2D/3D reflection across normalized
+  `normal`; returns `v` if `normal` length `< 1e-6`), `angle_between(a, b)`
+  (radians in `[0, pi]` via `libm::acos`, returning `0.0` if either vector is
+  zero), `distance_2d(ax, az, bx, bz)` / `distance_2d(vec2_a, vec2_b)` (`libm::hypot`).
 
 ### Engine host builtins
 
@@ -101,7 +104,8 @@ execution remain bit-for-bit identical:
 | `get_rotation()` / `set_rotation(yaw_rad)` / `set_rotation_euler(rx, ry, rz)` | Read yaw radians or set deterministic `libm`-backed Y-axis / Euler rotation quaternion. |
 | `get_scale()` / `set_scale(x, y, z)` | Read or mutate entity scale (`Vec3`). |
 | `play_cue(name)` | Record a bounded `ScriptCueRequest { entity_id, cue, tick }` in `ScriptState::last_cues` and dispatch to `AudioMixer` when registered (without requiring `AudioPlugin`). |
-| `rand_f32(seed)` / `rand_range(seed, min, max)` | Deterministic SplitMix64 hash mixing `(seed, tick)` returning `[0.0, 1.0)` or `[min, max)` with zero hidden RNG state and bit-exact native/`wasm32` parity. |
+| `rand_f32(seed)` / `rand_range(seed, min, max)` / `rand_int(min, max)` | Deterministic SplitMix64 RNG returning `[0.0, 1.0)`, `[min, max)`, or an inclusive integer roll in `[min, max]` (rejecting `min > max`, zero hidden RNG state, bit-exact native/`wasm32` parity). |
+| `cooldown_ready(name, interval_ticks)` | Deterministic per-entity tick-stamped cooldown stored in `ScriptState::globals` under `"__cd:<entity_id>:<name>"`; returns `true` and records `current_tick` on first use or when `current_tick - last_tick >= interval_ticks`, surviving checkpoints bit-for-bit. |
 | `entity_count()` | Total number of entities carrying `engine.transform3d@1` in the world snapshot. |
 | `count_entities_in_radius(x, y, z, radius)` | Count of active entities (excluding self) within Euclidean `radius` of `(x, y, z)` (also accepts `(vec3, radius)`). |
 | `find_entity_in_radius(x, y, z, radius, index)` | Return the `index`-th nearest active entity UUID (excluding self) within `radius`, ordered deterministically by `(distance, uuid)`, or `Null` if out of range (also accepts `(vec3, radius, index)`). |
@@ -161,7 +165,7 @@ validate, and hot-apply `engine.script@1` components on the selected entity:
   `runLocalScriptQuickCheck` when offline, labeled `Server VM` vs
   `Local Quick-Check`), showing line/col errors, `max_tick_fuel / fuel_limit`
   utilization bar, emitted event/signal/cue counts, pass/fail badge, and a
-  built-in VM v2–v5 builtin reference cheatsheet.
+  built-in VM v2–v6 builtin reference cheatsheet.
 - Commits changes through guarded Studio document operations (`component.add`
   or field-level `component.set` with `expected` guards), preserving undo
   history and optimistic concurrency checks.

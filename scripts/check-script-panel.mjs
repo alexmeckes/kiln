@@ -14,7 +14,13 @@ import {
   summarizeScriptCheckReport,
   validateScriptSourceClient,
 } from '../web/script-panel.js';
-import { ProjectApi, SCRIPT_CHECK_ENDPOINT, checkScript } from '../web/project-api.js';
+import {
+  PERF_AUDIT_ENDPOINT,
+  ProjectApi,
+  SCRIPT_CHECK_ENDPOINT,
+  checkScript,
+  fetchPerfAudit,
+} from '../web/project-api.js';
 
 function makeMockElement(attrs = {}) {
   const listeners = new Map();
@@ -603,6 +609,130 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
   assert.equal(s5.mode, SCRIPT_CHECK_MODES.LOCAL);
 }
 
+// 5b. Wave 28 VM v6 builtins in cheatsheet + ProjectApi.perfAudit / fetchPerfAudit
+{
+  const allRefBuiltins = SCRIPT_BUILTIN_REFERENCE.flatMap((group) => group.builtins);
+  for (const expected of [
+    'rand_int(min, max)',
+    'vec_length(v)',
+    'reflect(v, normal)',
+    'angle_between(a, b)',
+    'cooldown_ready(name, interval_ticks)',
+  ]) {
+    assert.ok(
+      allRefBuiltins.includes(expected),
+      `SCRIPT_BUILTIN_REFERENCE missing Wave 28 VM v6 builtin: ${expected}`,
+    );
+  }
+
+  assert.equal(PERF_AUDIT_ENDPOINT, '/api/perf-audit');
+
+  // Valid "ok" envelope via ProjectApi.perfAudit
+  const recordedCalls = [];
+  const okApi = new ProjectApi({
+    baseUrl: 'http://127.0.0.1:4199/',
+    fetchImpl: async (url, init) => {
+      recordedCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            status: 'ok',
+            advisory_count: 0,
+            checks: [
+              { id: 'desktop_release_profile', status: 'ok' },
+              { id: 'wasm_release_profile', status: 'ok' },
+              { id: 'physics_solver_stripping', status: 'ok' },
+            ],
+          },
+        }),
+      };
+    },
+  });
+  const okAudit = await okApi.perfAudit();
+  assert.equal(recordedCalls.length, 1);
+  assert.equal(recordedCalls[0].url, 'http://127.0.0.1:4199/api/perf-audit');
+  assert.equal(recordedCalls[0].init.method, 'GET');
+  assert.equal(recordedCalls[0].init.cache, 'no-store');
+  assert.equal(okAudit.status, 'ok');
+  assert.equal(okAudit.advisory_count, 0);
+  assert.equal(okAudit.checks.length, 3);
+
+  // Valid "advisory" envelope via standalone fetchPerfAudit
+  const advAudit = await fetchPerfAudit({
+    baseUrl: 'http://127.0.0.1:4199',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        result: {
+          status: 'advisory',
+          advisory_count: 2,
+          checks: [
+            { id: 'desktop_release_profile', status: 'advisory' },
+            { id: 'wasm_release_profile', status: 'advisory' },
+            { id: 'physics_solver_stripping', status: 'ok' },
+          ],
+        },
+      }),
+    }),
+  });
+  assert.equal(advAudit.status, 'advisory');
+  assert.equal(advAudit.advisory_count, 2);
+
+  // HTTP 404 structured error preserves status & code
+  await assert.rejects(
+    () =>
+      fetchPerfAudit({
+        fetchImpl: async () => ({
+          ok: false,
+          status: 404,
+          statusText: 'Not Found',
+          json: async () => ({
+            ok: false,
+            error: { code: 'not_found', message: 'Endpoint not enabled' },
+          }),
+        }),
+      }),
+    (err) => err.status === 404 && err.code === 'not_found',
+  );
+
+  // Non-JSON HTTP 500 preserves status
+  await assert.rejects(
+    () =>
+      fetchPerfAudit({
+        fetchImpl: async () => ({
+          ok: false,
+          status: 500,
+          json: async () => {
+            throw new SyntaxError('invalid json');
+          },
+        }),
+      }),
+    (err) => err.status === 500,
+  );
+
+  // Network offline sets error.offline = true
+  await assert.rejects(
+    () =>
+      fetchPerfAudit({
+        fetchImpl: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+      }),
+    (err) => err.offline === true,
+  );
+
+  // Missing fetchImpl sets error.offline = true
+  await assert.rejects(
+    () => fetchPerfAudit({ fetchImpl: null }),
+    (err) => err.offline === true,
+  );
+}
+
 // 6. Verify Studio HTML, CSS & app.js markers for Wave 23/24 Sky Dome & Script-Check UI
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 for (const marker of ["from './project-api.js'", 'checkScript:']) {
@@ -647,12 +777,13 @@ console.log(
   JSON.stringify({
     ok: true,
     cases: [
-      'vm v2 snippets & vm v2/v3/v4/v5 builtins cheatsheet',
+      'vm v2 snippets & vm v2/v3/v4/v5/v6 builtins cheatsheet',
       'fuel budget formatting & thresholds',
       'rust script-check report summarization',
       'local quick-check diagnostics & bounds',
       'script panel check & dry-run dom wiring',
       'project-api post /api/script-check & 404/offline fallback',
+      'project-api get /api/perf-audit ok/advisory/error/offline handling',
       'studio html, css & app.js markers',
     ],
   }),
