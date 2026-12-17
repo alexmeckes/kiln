@@ -1,6 +1,13 @@
 //! Per-view batching, sorting, GPU staging uploads, and render-pass recording.
 use super::*;
 
+#[derive(Clone, Copy)]
+enum CameraOpaquePass {
+    Color,
+    SoftDepth,
+    Outline { normals: bool },
+}
+
 impl SceneRenderer {
     pub(super) fn quad_texture(&self, batch: &sprites::QuadBatch<'_>) -> &wgpu::BindGroup {
         match batch.texture {
@@ -31,6 +38,28 @@ impl SceneRenderer {
         weighted: Option<oit::Phase>,
         state: &mut BatchPassState,
     ) {
+        self.draw_mesh_batch_range_stateful(
+            pass,
+            batch,
+            soft,
+            weighted,
+            state,
+            batch.start..batch.end,
+        );
+    }
+
+    fn draw_mesh_batch_range_stateful(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batch: &Batch,
+        soft: bool,
+        weighted: Option<oit::Phase>,
+        state: &mut BatchPassState,
+        range: std::ops::Range<u32>,
+    ) {
+        if range.is_empty() {
+            return;
+        }
         if state.program != Some(batch.material.program) {
             if let Some(id) = batch.material.program {
                 let programs = self.programs.borrow();
@@ -62,16 +91,20 @@ impl SceneRenderer {
             }
             state.program = Some(batch.material.program);
         }
-        self.draw_geometry_batch_stateful(pass, batch, false, state);
+        self.draw_geometry_batch_range_stateful(pass, batch, false, state, range);
     }
 
-    fn draw_outline_batch_stateful(
+    fn draw_outline_batch_range_stateful(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         batch: &Batch,
         normals: bool,
         state: &mut BatchPassState,
+        range: std::ops::Range<u32>,
     ) {
+        if range.is_empty() {
+            return;
+        }
         if state.program != Some(batch.material.program) {
             if let Some(id) = batch.material.program {
                 let programs = self.programs.borrow();
@@ -91,7 +124,85 @@ impl SceneRenderer {
             }
             state.program = Some(batch.material.program);
         }
-        self.draw_geometry_batch_stateful(pass, batch, false, state);
+        self.draw_geometry_batch_range_stateful(pass, batch, false, state, range);
+    }
+
+    /// Draw opaque/cutout 3D batches for the camera color, soft-depth, or outline pass,
+    /// culling conservative `world_bounds` strictly outside `frustum` (when `Some`).
+    /// Returns `(culled_draws, culled_instances)`.
+    fn draw_camera_opaque_batches(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[Batch],
+        instances: &[Instance],
+        frustum: Option<&gpu_bounds::FrustumPlanes>,
+        mode: CameraOpaquePass,
+        state: &mut BatchPassState,
+    ) -> (u32, u32) {
+        let mut culled_draws = 0u32;
+        let mut culled_instances = 0u32;
+        for batch in batches.iter().filter(|batch| !batch.blended) {
+            let draw_range = |pass: &mut wgpu::RenderPass<'_>,
+                              state: &mut BatchPassState,
+                              range: std::ops::Range<u32>| match mode {
+                CameraOpaquePass::Color => {
+                    self.draw_mesh_batch_range_stateful(pass, batch, false, None, state, range);
+                }
+                CameraOpaquePass::SoftDepth => {
+                    self.draw_mesh_batch_range_stateful(pass, batch, true, None, state, range);
+                }
+                CameraOpaquePass::Outline { normals } => {
+                    self.draw_outline_batch_range_stateful(pass, batch, normals, state, range);
+                }
+            };
+            let Some(frustum) = frustum else {
+                draw_range(pass, state, batch.start..batch.end);
+                continue;
+            };
+            let Some((bmin, bmax)) = batch.world_bounds else {
+                draw_range(pass, state, batch.start..batch.end);
+                continue;
+            };
+            if !frustum.intersects_aabb(bmin, bmax) {
+                culled_draws = culled_draws.saturating_add(1);
+                culled_instances =
+                    culled_instances.saturating_add(batch.end.saturating_sub(batch.start));
+                continue;
+            }
+            if batch.static_instances.is_none() && batch.end.saturating_sub(batch.start) > 1 {
+                let (lmin, lmax) = self.geometry(&batch.geometry).local_bounds;
+                let mut run_start: Option<u32> = None;
+                let mut drew_any = false;
+                for idx in batch.start..batch.end {
+                    let (imin, imax) = gpu_bounds::transform_aabb(
+                        lmin,
+                        lmax,
+                        Mat4::from_cols_array_2d(&instances[idx as usize].model),
+                    );
+                    if frustum.intersects_aabb(imin, imax) {
+                        if run_start.is_none() {
+                            run_start = Some(idx);
+                        }
+                    } else {
+                        culled_instances = culled_instances.saturating_add(1);
+                        if let Some(start) = run_start.take() {
+                            draw_range(pass, state, start..idx);
+                            drew_any = true;
+                        }
+                    }
+                }
+                if let Some(start) = run_start {
+                    draw_range(pass, state, start..batch.end);
+                    drew_any = true;
+                }
+                if !drew_any {
+                    culled_draws = culled_draws.saturating_add(1);
+                }
+            } else {
+                draw_range(pass, state, batch.start..batch.end);
+            }
+        }
+        (culled_draws, culled_instances)
     }
 
     /// Color and all shadow passes bind the same immutable vertex sample,
@@ -159,7 +270,7 @@ impl SceneRenderer {
 
     /// Record all shadow-casting batches intersecting `projection`'s frustum
     /// (orthographic directional cascade or perspective local light face).
-    /// Skinned, morphed, and vertex-deformed batches carry `shadow_bounds = None`
+    /// Skinned, morphed, and vertex-deformed batches carry `world_bounds = None`
     /// and are drawn conservatively without culling. Returns `(culled_draws, culled_instances)`.
     fn draw_shadow_frustum_batches(
         &self,
@@ -176,7 +287,7 @@ impl SceneRenderer {
             .iter()
             .filter(|batch| !batch.blended && batch.casts_shadow)
         {
-            let Some((bmin, bmax)) = batch.shadow_bounds else {
+            let Some((bmin, bmax)) = batch.world_bounds else {
                 self.draw_geometry_batch_stateful(pass, batch, true, state);
                 continue;
             };
@@ -1456,7 +1567,7 @@ impl SceneRenderer {
                     .vertex
                     .is_some()
             });
-            let shadow_bounds = if skin.is_some()
+            let world_bounds = if skin.is_some()
                 || matches!(geometry, Geometry::Morphed(..))
                 || has_vertex_program
                 || group_lists[slot].is_empty()
@@ -1480,7 +1591,7 @@ impl SceneRenderer {
             batches.push(Batch {
                 static_instances: None,
                 casts_shadow: true,
-                shadow_bounds,
+                world_bounds,
                 skin,
                 material,
                 material_slot: 0,
@@ -1515,12 +1626,34 @@ impl SceneRenderer {
                 index,
                 item: particles::TransparentItem::Mesh(batches.len()),
             });
+            let has_vertex_program = material.program.is_some_and(|id| {
+                self.programs
+                    .borrow()
+                    .programs
+                    .by_id(id)
+                    .source
+                    .vertex
+                    .is_some()
+            });
+            let world_bounds = if skin.is_some()
+                || matches!(geometry, Geometry::Morphed(..))
+                || has_vertex_program
+            {
+                None
+            } else {
+                let (lmin, lmax) = self.geometry(&geometry).local_bounds;
+                Some(gpu_bounds::transform_aabb(
+                    lmin,
+                    lmax,
+                    Mat4::from_cols_array_2d(&instance.model),
+                ))
+            };
             let start = instances.len() as u32;
             instances.push(instance);
             batches.push(Batch {
                 static_instances: None,
                 casts_shadow: true,
-                shadow_bounds: None,
+                world_bounds,
                 geometry,
                 material,
                 material_slot: 0,
@@ -2219,6 +2352,10 @@ impl SceneRenderer {
             self.soft_depth_projection(target.size),
         );
         let soft_group = &target.soft.group;
+        let camera_frustum = (!self.effective_camera().flat_2d)
+            .then(|| gpu_bounds::FrustumPlanes::new(self.view_projection));
+        let mut main_culled_draws = 0u32;
+        let mut main_culled_instances = 0u32;
         if let Some(outlines) = &target.outline {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Opaque outline packed-depth and identity prepass"),
@@ -2269,14 +2406,16 @@ impl SceneRenderer {
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
             let mut state = BatchPassState::default();
-            for batch in batches.iter().filter(|batch| !batch.blended) {
-                self.draw_outline_batch_stateful(
-                    &mut pass,
-                    batch,
-                    outlines.normals.is_some(),
-                    &mut state,
-                );
-            }
+            let _ = self.draw_camera_opaque_batches(
+                &mut pass,
+                batches,
+                instances,
+                camera_frustum.as_ref(),
+                CameraOpaquePass::Outline {
+                    normals: outlines.normals.is_some(),
+                },
+                &mut state,
+            );
             self.draw_cutout_prepass(&mut pass, &cutout_batches, outlines.normals.is_some());
             self.outline_pass_count += 1;
         } else if (settings.ssao.enabled && settings.ssao.intensity > 0.)
@@ -2323,9 +2462,14 @@ impl SceneRenderer {
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
             let mut state = BatchPassState::default();
-            for batch in batches.iter().filter(|batch| !batch.blended) {
-                self.draw_mesh_batch_stateful(&mut pass, batch, true, None, &mut state);
-            }
+            let _ = self.draw_camera_opaque_batches(
+                &mut pass,
+                batches,
+                instances,
+                camera_frustum.as_ref(),
+                CameraOpaquePass::SoftDepth,
+                &mut state,
+            );
         }
         if self.sky_settings.enabled {
             self.sky_pass.upload(
@@ -2379,9 +2523,16 @@ impl SceneRenderer {
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_bind_group(1, &self.shadow_group, &[]);
                 let mut state = BatchPassState::default();
-                for batch in batches.iter().filter(|batch| !batch.blended) {
-                    self.draw_mesh_batch_stateful(&mut pass, batch, false, None, &mut state);
-                }
+                let (cd, ci) = self.draw_camera_opaque_batches(
+                    &mut pass,
+                    batches,
+                    instances,
+                    camera_frustum.as_ref(),
+                    CameraOpaquePass::Color,
+                    &mut state,
+                );
+                main_culled_draws = main_culled_draws.saturating_add(cd);
+                main_culled_instances = main_culled_instances.saturating_add(ci);
             }
             self.draw_cutout_color(
                 &mut pass,
@@ -2464,6 +2615,19 @@ impl SceneRenderer {
                     transparent_draws.iter().zip(transparent_materials.iter())
                 {
                     if !draw.additive() {
+                        if let TransparentDraw::Mesh(index) = draw
+                            && let Some(frustum) = camera_frustum.as_ref()
+                            && let Some((bmin, bmax)) = batches[*index].world_bounds
+                            && !frustum.intersects_aabb(bmin, bmax)
+                        {
+                            if phase == oit::Phase::Accumulation {
+                                main_culled_draws = main_culled_draws.saturating_add(1);
+                                main_culled_instances = main_culled_instances.saturating_add(
+                                    batches[*index].end.saturating_sub(batches[*index].start),
+                                );
+                            }
+                            continue;
+                        }
                         let (material, material_slot) = match (draw, material_index) {
                             (TransparentDraw::Mesh(index), _) => {
                                 (&batches[*index].material, batches[*index].material_slot)
@@ -2529,6 +2693,17 @@ impl SceneRenderer {
                 transparent_draws.iter().zip(transparent_materials.iter())
             {
                 if !weighted || draw.additive() {
+                    if let TransparentDraw::Mesh(index) = draw
+                        && let Some(frustum) = camera_frustum.as_ref()
+                        && let Some((bmin, bmax)) = batches[*index].world_bounds
+                        && !frustum.intersects_aabb(bmin, bmax)
+                    {
+                        main_culled_draws = main_culled_draws.saturating_add(1);
+                        main_culled_instances = main_culled_instances.saturating_add(
+                            batches[*index].end.saturating_sub(batches[*index].start),
+                        );
+                        continue;
+                    }
                     let (material, material_slot) = match (draw, material_index) {
                         (TransparentDraw::Mesh(index), _) => {
                             (&batches[*index].material, batches[*index].material_slot)
@@ -2610,6 +2785,8 @@ impl SceneRenderer {
                 weighted,
             );
         }
+        self.main_culled_draws = main_culled_draws;
+        self.main_culled_instances = main_culled_instances;
         if let Some(effects) = &target.effects {
             self.queue.write_buffer(
                 &effects.settings,
