@@ -120,10 +120,30 @@ impl NativeInput {
         self.pending_gamepads.clear();
         self.pending_player_gamepads.clear();
     }
+
+    /// Returns `true` when any physical or pending gamepad samples are buffered.
+    pub fn has_gamepad_samples(&self) -> bool {
+        !self.physical.gamepads.is_empty()
+            || !self.physical.player_gamepads.is_empty()
+            || !self.pending_gamepads.is_empty()
+            || !self.pending_player_gamepads.is_empty()
+    }
+
+    /// Clears current physical gamepad samples without allocating or disturbing
+    /// already-latched pending presses for the next fixed sample.
+    pub fn clear_gamepad_samples(&mut self) {
+        self.physical.gamepads.clear();
+        self.physical.player_gamepads.clear();
+    }
+
     pub fn player_gamepads(
         &mut self,
         samples: Vec<engine_features::GamepadSample>,
     ) -> Result<(), String> {
+        if samples.is_empty() {
+            self.physical.player_gamepads.clear();
+            return Ok(());
+        }
         map_inputs(
             &[],
             &InputSample {
@@ -138,6 +158,10 @@ impl NativeInput {
     }
 
     pub fn gamepads(&mut self, samples: Vec<engine_features::GamepadSample>) -> Result<(), String> {
+        if samples.is_empty() {
+            self.physical.gamepads.clear();
+            return Ok(());
+        }
         map_inputs(
             &[],
             &InputSample {
@@ -631,5 +655,87 @@ mod tests {
                 .messages
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn clear_gamepad_samples_and_empty_fast_path_preserve_latched_press_and_clear_physical() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.register_action("fire", "Fire", 0., 1.).unwrap();
+        let engine = builder
+            .build(
+                serde_json::from_value(json!({
+                    "schema_version": 1,
+                    "id": "d1000000-0000-4000-8000-000000000001",
+                    "label": "Idle gamepad fast-path fixture",
+                    "entities": {
+                        "d1000000-0000-4000-8000-000000000002": {
+                            "label": "Input",
+                            "parent": null,
+                            "components": {
+                                INPUT_MAP: {
+                                    "bindings": [{
+                                        "kind": "gamepad_button",
+                                        "gamepad": 0,
+                                        "button": 0,
+                                        "action": "fire"
+                                    }]
+                                }
+                            }
+                        }
+                    }
+                }))
+                .unwrap(),
+                1,
+            )
+            .unwrap();
+
+        let mut input = NativeInput::default();
+        assert!(!input.has_gamepad_samples());
+
+        // Empty fast paths are no-ops when already idle.
+        input.gamepads(Vec::new()).unwrap();
+        input.player_gamepads(Vec::new()).unwrap();
+        input.clear_gamepad_samples();
+        assert!(!input.has_gamepad_samples());
+
+        // Press latches into pending_gamepads; clear_gamepad_samples clears physical only.
+        let pressed = vec![engine_features::GamepadSample {
+            buttons: vec![1.0],
+            axes: vec![],
+        }];
+        input.gamepads(pressed.clone()).unwrap();
+        input.player_gamepads(pressed).unwrap();
+        assert!(input.has_gamepad_samples());
+        input.clear_gamepad_samples();
+        assert!(input.physical.gamepads.is_empty());
+        assert!(input.physical.player_gamepads.is_empty());
+        assert!(input.has_gamepad_samples());
+
+        // Next fixed sample consumes the latched press once, then buffers are empty.
+        let first = input
+            .sample(engine.world(), InputState::default(), false)
+            .unwrap();
+        assert_eq!(first.actions["fire"], 1.0);
+        assert!(!input.has_gamepad_samples());
+        let second = input
+            .sample(engine.world(), InputState::default(), false)
+            .unwrap();
+        assert_eq!(second.actions["fire"], 0.0);
+
+        // Passing empty Vecs matches clear_gamepad_samples; clear_controllers wipes pending too.
+        let pressed = vec![engine_features::GamepadSample {
+            buttons: vec![1.0],
+            axes: vec![],
+        }];
+        input.gamepads(pressed.clone()).unwrap();
+        input.player_gamepads(pressed).unwrap();
+        input.gamepads(Vec::new()).unwrap();
+        input.player_gamepads(Vec::new()).unwrap();
+        assert!(input.physical.gamepads.is_empty());
+        assert!(input.physical.player_gamepads.is_empty());
+        assert!(input.has_gamepad_samples());
+        input.clear_controllers();
+        assert!(!input.has_gamepad_samples());
     }
 }

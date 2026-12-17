@@ -65,8 +65,13 @@ impl NativeGamepads {
                 self.devices[index] = None;
             }
         }
-        let connected: Vec<_> = self.gilrs.gamepads().take(8).map(|(id, _)| id).collect();
-        for id in connected {
+        let mut connected = [None; 8];
+        let mut connected_len = 0usize;
+        for (id, _) in self.gilrs.gamepads().take(8) {
+            connected[connected_len] = Some(id);
+            connected_len += 1;
+        }
+        for id in connected[..connected_len].iter().flatten().copied() {
             if !self.devices.iter().flatten().any(|(known, _)| *known == id)
                 && let Some(index) = self.devices.iter().position(Option::is_none)
             {
@@ -138,7 +143,16 @@ impl NativeGamepads {
                     .sample(connection, GamepadSample { buttons, axes })?;
             }
         }
+        if self.connected_count() == 0 {
+            return Ok(Vec::new());
+        }
         Ok(self.slots.samples())
+    }
+    pub fn connection_slots(&self) -> [Option<ControllerConnection>; 8] {
+        std::array::from_fn(|index| self.devices[index].map(|(_, connection)| connection))
+    }
+    pub fn connected_count(&self) -> usize {
+        self.devices.iter().flatten().count()
     }
     pub fn connections(&self) -> Vec<ControllerConnection> {
         self.devices
@@ -208,16 +222,20 @@ impl NativeGamepads {
             return;
         }
         for index in 0..8 {
-            if !enabled
-                || self.effect_owners[index]
-                    .as_ref()
-                    .is_some_and(|(owner, serial)| {
-                        world.entity_lifetime(&owner.entity_id).as_ref() != Some(owner)
-                            || !intents.is_owner_live(world, *serial)
-                    })
+            if (self.effects[index].is_some() || self.effect_owners[index].is_some())
+                && (!enabled
+                    || self.effect_owners[index]
+                        .as_ref()
+                        .is_some_and(|(owner, serial)| {
+                            world.entity_lifetime(&owner.entity_id).as_ref() != Some(owner)
+                                || !intents.is_owner_live(world, *serial)
+                        }))
             {
                 self.stop(index);
             }
+        }
+        if intents.cursor() == self.feedback_cursor {
+            return;
         }
         let pending: Vec<_> = intents
             .since(world, self.feedback_cursor)
@@ -278,11 +296,17 @@ pub struct ControllerUi {
     repeat: Option<Instant>,
 }
 impl ControllerUi {
+    pub fn is_idle(&self) -> bool {
+        !self.held.iter().any(|v| *v) && self.repeat.is_none()
+    }
     pub fn reset(&mut self) {
         self.held = [false; 7];
         self.repeat = None;
     }
     pub fn update(&mut self, pads: &[GamepadSample], ui: &mut crate::native_ui::NativeUi) {
+        if pads.is_empty() && self.is_idle() {
+            return;
+        }
         let mut down = [false; 7];
         for pad in pads {
             let button = |index: usize| pad.buttons.get(index).is_some_and(|v| *v > 0.5);

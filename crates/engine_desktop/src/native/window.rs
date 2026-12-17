@@ -7,6 +7,7 @@ use super::{
 use crate::{
     Result, SaveStore, VerifiedPackage,
     native_audio::{NativeAudio, PreparedAudio},
+    native_gamepad::ControllerUi,
     native_input::NativeInput,
     native_ui::{NativeUi, PixelFit},
 };
@@ -1472,7 +1473,8 @@ impl Player {
             Default::default()
         };
         let device = self.cached_ui_device();
-        self.ui.set_device(Some(device.clone()));
+        let overlay_surface = device.surface;
+        self.ui.set_device(Some(device));
         let frame = self.ui.render_with_projected_images_cached(
             engine.world(),
             self.size[0],
@@ -1487,7 +1489,7 @@ impl Player {
                 .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
             self.last_ui_views_key = Some(ui_views_key);
         }
-        let overlay = frame.surface_overlay(device.surface);
+        let overlay = frame.surface_overlay(overlay_surface);
         self.renderer
             .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
         self.perf_overlay.observe_presented_frame(Instant::now());
@@ -1661,6 +1663,68 @@ fn logical_size(width: u32, height: u32, scale: f64) -> Result<[u32; 2]> {
     ])
 }
 
+/// Reusable scratch buffer for detecting UI focus transitions (`Option<&str>`)
+/// across controller-UI updates without per-frame `String` allocations.
+#[derive(Default)]
+struct FocusScratch {
+    has_focus: bool,
+    buffer: String,
+}
+
+impl FocusScratch {
+    fn capture(&mut self, focused: Option<&str>) {
+        self.buffer.clear();
+        if let Some(id) = focused {
+            self.buffer.push_str(id);
+            self.has_focus = true;
+        } else {
+            self.has_focus = false;
+        }
+    }
+
+    fn changed(&self, after: Option<&str>) -> bool {
+        self.has_focus.then_some(self.buffer.as_str()) != after
+    }
+}
+
+fn gamepads_are_idle(
+    connected_count: usize,
+    samples: &[engine_features::GamepadSample],
+    controller_ui: &ControllerUi,
+    input: &NativeInput,
+) -> bool {
+    connected_count == 0
+        && samples.is_empty()
+        && controller_ui.is_idle()
+        && !input.has_gamepad_samples()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_gamepad_ui_and_input(
+    focus_scratch: &mut FocusScratch,
+    controller_ui: &mut ControllerUi,
+    ui: &mut NativeUi,
+    input: &mut NativeInput,
+    samples: Vec<engine_features::GamepadSample>,
+    player_samples: impl FnOnce() -> Vec<engine_features::GamepadSample>,
+    paused: bool,
+) -> Result<bool> {
+    focus_scratch.capture(ui.focused());
+    controller_ui.update(&samples, ui);
+    let focus_changed = focus_scratch.changed(ui.focused());
+    if focus_changed {
+        input.clear_controllers();
+    }
+    let suppress_gamepads = paused || ui.input_captured() || focus_changed;
+    if suppress_gamepads {
+        input.clear_gamepad_samples();
+    } else {
+        input.player_gamepads(player_samples())?;
+        input.gamepads(samples)?;
+    }
+    Ok(focus_changed)
+}
+
 struct HostLoop {
     player: Player,
     options: Options,
@@ -1679,6 +1743,7 @@ struct HostLoop {
     cursor_grabbed: bool,
     pointer_lock_acquisitions: u64,
     pointer_lock_releases: u64,
+    focus_scratch: FocusScratch,
 }
 
 impl HostLoop {
@@ -1956,33 +2021,20 @@ impl HostLoop {
                     self.player.input.clear_controllers();
                 }
                 let samples = self.player.scripted_gamepads.samples();
-                let previous_focus = self.player.ui.focused().map(str::to_owned);
-                self.player
-                    .controller_ui
-                    .update(&samples, &mut self.player.ui);
-                if previous_focus != self.player.ui.focused().map(str::to_owned) {
+                let paused = self.player.paused();
+                if sync_gamepad_ui_and_input(
+                    &mut self.focus_scratch,
+                    &mut self.player.controller_ui,
+                    &mut self.player.ui,
+                    &mut self.player.input,
+                    samples,
+                    || self.player.scripted_gamepads.player_samples(),
+                    paused,
+                )? {
                     self.player.gamepads.reset();
                     self.player.scripted_gamepads.reset();
-                    self.player.input.clear_controllers();
                 }
-                let controller_captured = self.player.paused()
-                    || self.player.ui.input_captured()
-                    || previous_focus != self.player.ui.focused().map(str::to_owned);
-                self.player.input.player_gamepads(if controller_captured {
-                    Vec::new()
-                } else {
-                    self.player.scripted_gamepads.player_samples()
-                })?;
-                self.player.input.gamepads(
-                    if self.player.paused()
-                        || self.player.ui.input_captured()
-                        || previous_focus != self.player.ui.focused().map(str::to_owned)
-                    {
-                        Vec::new()
-                    } else {
-                        samples
-                    },
-                )
+                Ok(())
             }
             Operation::Wheel { delta, lines } => {
                 if delta.iter().any(|value| !value.is_finite()) {
@@ -2051,41 +2103,32 @@ impl HostLoop {
         }
         self.update_visibility(window, now)?;
         if self.script.is_none() {
-            let previous = self.player.gamepads.connections();
+            let previous = self.player.gamepads.connection_slots();
             let samples = self.player.gamepads.poll()?;
-            if previous != self.player.gamepads.connections() {
+            if previous != self.player.gamepads.connection_slots() {
                 self.player.input.clear_controllers();
             }
             if self.player.focused && self.player.visible {
-                let previous_focus = self.player.ui.focused().map(str::to_owned);
-                self.player
-                    .controller_ui
-                    .update(&samples, &mut self.player.ui);
-                if previous_focus != self.player.ui.focused().map(str::to_owned) {
-                    self.player.gamepads.reset();
-                    self.player.scripted_gamepads.reset();
-                    self.player.input.clear_controllers();
+                if !gamepads_are_idle(
+                    self.player.gamepads.connected_count(),
+                    &samples,
+                    &self.player.controller_ui,
+                    &self.player.input,
+                ) {
+                    let paused = self.player.paused();
+                    if sync_gamepad_ui_and_input(
+                        &mut self.focus_scratch,
+                        &mut self.player.controller_ui,
+                        &mut self.player.ui,
+                        &mut self.player.input,
+                        samples,
+                        || self.player.gamepads.slots.player_samples(),
+                        paused,
+                    )? {
+                        self.player.gamepads.reset();
+                        self.player.scripted_gamepads.reset();
+                    }
                 }
-                self.player.input.player_gamepads(
-                    if self.player.paused()
-                        || self.player.ui.input_captured()
-                        || previous_focus != self.player.ui.focused().map(str::to_owned)
-                    {
-                        Vec::new()
-                    } else {
-                        self.player.gamepads.slots.player_samples()
-                    },
-                )?;
-                self.player.input.gamepads(
-                    if self.player.paused()
-                        || self.player.ui.input_captured()
-                        || previous_focus != self.player.ui.focused().map(str::to_owned)
-                    {
-                        Vec::new()
-                    } else {
-                        samples
-                    },
-                )?;
             } else {
                 self.player.gamepads.reset();
             }
@@ -2524,6 +2567,7 @@ pub(super) fn run(
         cursor_grabbed: false,
         pointer_lock_acquisitions: 0,
         pointer_lock_releases: 0,
+        focus_scratch: FocusScratch::default(),
     };
     event_loop.run(move |event, _, control| {
         let outcome = match event {
