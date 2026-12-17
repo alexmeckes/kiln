@@ -297,6 +297,14 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     backends (keeping `1` on WebGL2 `Backend::Gl` and on all `Nearest`,
     pixel-art, UI, LUT, and shadow samplers for bit-exactness), reported as
     `capabilities_json()["anisotropy_clamp"]`.
+  - **Front-to-back 3D opaque Early-Z draw ordering (Wave 29)**: for non-`flat_2d`
+    3D views, `order_opaque_batches_front_to_back` in
+    `crates/engine_render/src/renderer_view_pass.rs` deterministically sorts
+    opaque batches with `world_bounds` closest to the camera first so hardware
+    Early-Z rejects occluded fragment shading, while leaving 2D/flat painter
+    order, alpha-blended/transparent passes, and shadow passes untouched.
+    `capabilities_json()["culling"]` reports `"opaque_front_to_back": true` and
+    `"opaque_sorted_draws"`.
 - **Cinema AgX & Reinhard tone mapping (`post.tone_mapping`, Wave 26)**:
   `ToneMapping` (`crates/engine_model/src/render_lut.rs`) supports four
   `snake_case` modes — `aces` (default, omitted on serialization), `agx`

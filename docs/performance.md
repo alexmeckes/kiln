@@ -4078,3 +4078,14 @@ budgets:
   (`frame_time_stats`), while `engine_render` culls off-frustum directional
   shadow casters per cascade (`shadow_culled_draws`) and adds portable `agx`
   and `reinhard` tone mapping alongside `aces` and `none`.
+- **Studio Perf Readiness toolbar pill & zero-advisory flagship showcases (Wave 29)**:
+  Kiln Studio adds a live Perf Readiness toolbar pill (`web/perf-audit-ui.js`,
+  `#perf-audit-pill` / `#perf-audit-popover` wired to `GET /api/perf-audit` via
+  `ProjectApi.perfAudit`, verified by `scripts/check-perf-audit-ui.mjs`)
+  displaying emerald `Perf: OPT-3`, amber `Perf: N advisories`, or muted
+  `Perf: offline` with expandable check cards and a `"Re-check"` trigger without
+  blocking scene load. Both flagship showcases strip their unused Rapier physics
+  solver in `engine.toml` (`examples/sky-citadel/engine.toml` sets
+  `[build] physics2d = false`; `examples/neon-swarm/engine.toml` sets
+  `[build] physics3d = false`) so both score `status: "ok", advisory_count: 0`
+  on `kiln doctor --perf-only`.
