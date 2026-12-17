@@ -1190,6 +1190,7 @@ pub struct SceneRenderer {
     fog_density: f32,
     fog_height_falloff: f32,
     fog_base_height: f32,
+    fog_sun_scatter: f32,
     ibl_specular: f32,
     sky_settings: engine_model::SkySettings,
     sky_pass: sky::Sky,
@@ -2609,6 +2610,7 @@ impl SceneRenderer {
             self.fog_density,
             self.fog_height_falloff,
             self.fog_base_height,
+            self.fog_sun_scatter,
             self.ibl_specular,
             self.sky_settings,
             self.shadows,
@@ -2624,6 +2626,7 @@ impl SceneRenderer {
             self.fog_density = environment.fog_density as f32;
             self.fog_height_falloff = environment.fog.height_falloff;
             self.fog_base_height = environment.fog.base_height;
+            self.fog_sun_scatter = environment.fog.sun_scatter;
             self.ibl_specular = environment.ibl_specular;
             self.sky_settings = environment.sky;
             self.shadows = environment.shadows;
@@ -2769,6 +2772,7 @@ impl SceneRenderer {
             self.fog_density,
             self.fog_height_falloff,
             self.fog_base_height,
+            self.fog_sun_scatter,
             self.ibl_specular,
             self.sky_settings,
             self.shadows,

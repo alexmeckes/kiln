@@ -956,6 +956,7 @@ impl SceneRenderer {
             fog_density: 0.003,
             fog_height_falloff: 0.0,
             fog_base_height: 0.0,
+            fog_sun_scatter: 0.0,
             ibl_specular: 0.0,
             sky_settings: engine_model::SkySettings::default(),
             sky_pass,
