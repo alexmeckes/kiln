@@ -14,13 +14,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Options for checking inline source, a script file, or all scripts in a scene JSON.
+/// Options for checking inline source, a script file, one scene JSON, or all discovered scenes.
 #[derive(Clone, Debug, Default)]
 pub struct ScriptCheckOptions {
     pub project: Option<PathBuf>,
     pub file: Option<PathBuf>,
     pub source: Option<String>,
     pub scene: Option<PathBuf>,
+    pub all_scenes: bool,
     pub dry_run_ticks: u32,
     pub fuel_limit: Option<u32>,
     pub params: BTreeMap<String, ScriptValue>,
@@ -206,20 +207,116 @@ fn check_scene_source(
     }))
 }
 
+/// Discover and validate all `engine.script@1` scripts across every discovered project scene.
+pub fn check_all_project_scenes(
+    project_root: &Path,
+    dry_run_ticks: u32,
+) -> Result<Value, CliError> {
+    check_all_project_scenes_with_fuel(project_root, dry_run_ticks, None)
+}
+
+/// Discover and validate all `engine.script@1` scripts across every discovered project scene,
+/// with an optional per-tick fuel override.
+pub fn check_all_project_scenes_with_fuel(
+    project_root: &Path,
+    dry_run_ticks: u32,
+    fuel_limit: Option<u32>,
+) -> Result<Value, CliError> {
+    validate_common_options(dry_run_ticks, fuel_limit)?;
+    let root = fs::canonicalize(project_root).map_err(|err| CliError::io(project_root, err))?;
+    if !root.is_dir() {
+        return Err(CliError::new(
+            "invalid_project_root",
+            format!(
+                "Project root is not a directory: {}",
+                project_root.display()
+            ),
+            json!({ "project": project_root }),
+        ));
+    }
+
+    let entry_scene = crate::context::read_manifest_entry_scene(&root);
+    let (discovered_scenes, scenes_truncated) =
+        crate::context::discover_project_scenes(&root, entry_scene.as_deref());
+
+    let mut all_ok = true;
+    let mut total_scripts = 0usize;
+    let mut total_passed = 0usize;
+    let mut total_failed = 0usize;
+    let mut scene_reports = Vec::with_capacity(discovered_scenes.len());
+
+    for scene_rel in discovered_scenes {
+        let checked = confined_path(&root, &scene_rel, false)
+            .and_then(|abs| read_regular_text(&abs, "scene", MAX_JSON_BYTES))
+            .and_then(|text| check_scene_source(&text, &scene_rel, dry_run_ticks, fuel_limit));
+        match checked {
+            Ok(report) => {
+                let script_count = report["scripts_checked"].as_u64().unwrap_or(0) as usize;
+                let failed_scripts = report["failed_count"].as_u64().unwrap_or(0) as usize;
+                let passed_scripts = script_count.saturating_sub(failed_scripts);
+                let scene_ok = report["passed"].as_bool().unwrap_or(false);
+                all_ok &= scene_ok;
+                total_scripts += script_count;
+                total_passed += passed_scripts;
+                total_failed += failed_scripts;
+                scene_reports.push(json!({
+                    "scene": scene_rel,
+                    "ok": scene_ok,
+                    "script_count": script_count,
+                    "passed_scripts": passed_scripts,
+                    "failed_scripts": failed_scripts,
+                    "scripts": report["scripts"],
+                }));
+            }
+            Err(err) => {
+                all_ok = false;
+                scene_reports.push(json!({
+                    "scene": scene_rel,
+                    "ok": false,
+                    "script_count": 0,
+                    "passed_scripts": 0,
+                    "failed_scripts": 0,
+                    "scripts": [],
+                    "error": err.code,
+                    "message": err.message,
+                }));
+            }
+        }
+    }
+
+    Ok(json!({
+        "mode": "all_scenes",
+        "ok": all_ok,
+        "passed": all_ok,
+        "scenes_checked": scene_reports.len(),
+        "scenes_truncated": scenes_truncated,
+        "total_scripts": total_scripts,
+        "passed_scripts": total_passed,
+        "failed_scripts": total_failed,
+        "scenes": scene_reports,
+    }))
+}
+
 /// CLI entrypoint for `kiln script-check`.
 pub fn run_script_check(options: ScriptCheckOptions) -> Result<Value, CliError> {
     validate_common_options(options.dry_run_ticks, options.fuel_limit)?;
     let count = usize::from(options.file.is_some())
         + usize::from(options.source.is_some())
-        + usize::from(options.scene.is_some());
+        + usize::from(options.scene.is_some())
+        + usize::from(options.all_scenes);
     if count != 1 {
         return Err(CliError::new(
             "invalid_arguments",
-            "Provide exactly one of --file, --source, or --scene",
+            "Provide exactly one of --file, --source, --scene, or --all-scenes",
             json!({
-                "hint": "Use --source '<code...>', --file <path>, or --scene <scene.json>."
+                "hint": "Use --source '<code...>', --file <path>, --scene <scene.json>, or --all-scenes."
             }),
         ));
+    }
+
+    if options.all_scenes {
+        let root = options.project.as_deref().unwrap_or_else(|| Path::new("."));
+        return check_all_project_scenes_with_fuel(root, options.dry_run_ticks, options.fuel_limit);
     }
 
     let project_root = options
@@ -266,7 +363,7 @@ pub fn run_script_check(options: ScriptCheckOptions) -> Result<Value, CliError> 
     unreachable!("validated single input mode")
 }
 
-/// MCP entrypoint: confines `file` and `scene` strictly inside `project.root()`.
+/// MCP/HTTP entrypoint: confines `file` and `scene` strictly inside `project.root()`.
 pub fn check_project_script(
     project: &Project,
     file: Option<&str>,
@@ -276,15 +373,45 @@ pub fn check_project_script(
     fuel_limit: Option<u32>,
     params: BTreeMap<String, ScriptValue>,
 ) -> Result<Value, CliError> {
+    check_project_script_with_all_scenes(
+        project,
+        file,
+        source,
+        scene,
+        false,
+        dry_run_ticks,
+        fuel_limit,
+        params,
+    )
+}
+
+/// MCP/HTTP entrypoint supporting single-target or whole-project (`all_scenes`) script checks.
+#[allow(clippy::too_many_arguments)]
+pub fn check_project_script_with_all_scenes(
+    project: &Project,
+    file: Option<&str>,
+    source: Option<&str>,
+    scene: Option<&str>,
+    all_scenes: bool,
+    dry_run_ticks: u32,
+    fuel_limit: Option<u32>,
+    params: BTreeMap<String, ScriptValue>,
+) -> Result<Value, CliError> {
     validate_common_options(dry_run_ticks, fuel_limit)?;
-    let count =
-        usize::from(file.is_some()) + usize::from(source.is_some()) + usize::from(scene.is_some());
+    let count = usize::from(file.is_some())
+        + usize::from(source.is_some())
+        + usize::from(scene.is_some())
+        + usize::from(all_scenes);
     if count != 1 {
         return Err(CliError::new(
             "invalid_arguments",
-            "Provide exactly one of file, source, or scene",
+            "Provide exactly one of file, source, scene, or all_scenes",
             json!({}),
         ));
+    }
+
+    if all_scenes {
+        return check_all_project_scenes_with_fuel(project.root(), dry_run_ticks, fuel_limit);
     }
 
     if let Some(source) = source {
@@ -498,5 +625,131 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(both_err.code, "invalid_arguments");
+    }
+
+    #[test]
+    fn script_check_all_scenes_aggregates_pass_fail_empty_and_real_examples() {
+        let make_scene = |id: &str, label: &str, source: &str| {
+            serde_json::to_string_pretty(&Scene {
+                schema_version: 1,
+                id: id.into(),
+                label: label.into(),
+                entities: BTreeMap::from([(
+                    "d3100000-0000-4000-8000-000000000001".into(),
+                    EntityDef {
+                        label: label.into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                            (
+                                SCRIPT.into(),
+                                json!({
+                                    "enabled": true,
+                                    "source": source,
+                                    "fuel_limit": 256
+                                }),
+                            ),
+                        ]),
+                    },
+                )]),
+            })
+            .unwrap()
+        };
+
+        // 1. Empty project -> 0 scenes, ok: true.
+        let empty_dir = TempDir::new().unwrap();
+        let empty_res = check_all_project_scenes(empty_dir.path(), 0).unwrap();
+        assert_eq!(empty_res["mode"], "all_scenes");
+        assert_eq!(empty_res["ok"], true);
+        assert_eq!(empty_res["scenes_checked"], 0);
+        assert_eq!(empty_res["scenes_truncated"], false);
+        assert_eq!(empty_res["total_scripts"], 0);
+        assert_eq!(empty_res["scenes"], json!([]));
+
+        // 2. Multi-scene project with 2 passing scenes.
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("scenes")).unwrap();
+        fs::write(
+            root.join("engine.toml"),
+            "name = \"AllScenesFixture\"\nentry_scene = \"scenes/a.scene.json\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("scenes/a.scene.json"),
+            make_scene(
+                "d3100000-0000-4000-8000-000000000010",
+                "Alpha",
+                "translate(0.5, 0.0, 0.0);",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("scenes/b.scene.json"),
+            make_scene(
+                "d3100000-0000-4000-8000-000000000020",
+                "Beta",
+                "let t = tick(); set_var(\"t\", t);",
+            ),
+        )
+        .unwrap();
+
+        let pass_res = check_all_project_scenes(root, 4).unwrap();
+        assert_eq!(pass_res["mode"], "all_scenes");
+        assert_eq!(pass_res["ok"], true);
+        assert_eq!(pass_res["passed"], true);
+        assert_eq!(pass_res["scenes_checked"], 2);
+        assert_eq!(pass_res["scenes_truncated"], false);
+        assert_eq!(pass_res["total_scripts"], 2);
+        assert_eq!(pass_res["passed_scripts"], 2);
+        assert_eq!(pass_res["failed_scripts"], 0);
+        assert_eq!(pass_res["scenes"][0]["scene"], "scenes/a.scene.json");
+        assert_eq!(pass_res["scenes"][1]["scene"], "scenes/b.scene.json");
+
+        // 3. Broken script in one scene reports per-scene failure accurately.
+        fs::write(
+            root.join("scenes/b.scene.json"),
+            make_scene(
+                "d3100000-0000-4000-8000-000000000020",
+                "BetaBroken",
+                "let broken = ;",
+            ),
+        )
+        .unwrap();
+        let fail_res = check_all_project_scenes(root, 2).unwrap();
+        assert_eq!(fail_res["ok"], false);
+        assert_eq!(fail_res["passed"], false);
+        assert_eq!(fail_res["scenes_checked"], 2);
+        assert_eq!(fail_res["total_scripts"], 2);
+        assert_eq!(fail_res["passed_scripts"], 1);
+        assert_eq!(fail_res["failed_scripts"], 1);
+        assert_eq!(fail_res["scenes"][0]["ok"], true);
+        assert_eq!(fail_res["scenes"][1]["ok"], false);
+        assert_eq!(fail_res["scenes"][1]["failed_scripts"], 1);
+
+        // 4. Conflicting options reject cleanly.
+        let conflict = run_script_check(ScriptCheckOptions {
+            project: Some(root.to_path_buf()),
+            source: Some("let x = 1;".into()),
+            all_scenes: true,
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(conflict.code, "invalid_arguments");
+
+        // 5. Real workspace examples (`sky-citadel` & `action-game`).
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let citadel =
+            check_all_project_scenes(&workspace_root.join("examples/sky-citadel"), 5).unwrap();
+        assert_eq!(citadel["ok"], true);
+        assert!(citadel["scenes_checked"].as_u64().unwrap() >= 1);
+        assert!(citadel["total_scripts"].as_u64().unwrap() >= 1);
+        assert_eq!(citadel["failed_scripts"], 0);
+
+        let action =
+            check_all_project_scenes(&workspace_root.join("examples/action-game"), 5).unwrap();
+        assert_eq!(action["ok"], true);
+        assert_eq!(action["scenes_checked"], 4);
+        assert_eq!(action["failed_scripts"], 0);
     }
 }

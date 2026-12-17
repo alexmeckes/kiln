@@ -863,6 +863,11 @@ impl McpAdapter {
                     .map(serde_json::from_value::<String>)
                     .transpose()
                     .map_err(crate::serialization_error)?;
+                let all_scenes = take_field(&mut args, "all_scenes")
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(false);
                 let dry_run_ticks = take_field(&mut args, "dry_run_ticks")
                     .map(serde_json::from_value::<u32>)
                     .transpose()
@@ -884,11 +889,12 @@ impl McpAdapter {
                     .transpose()
                     .map_err(crate::serialization_error)?
                     .unwrap_or_default();
-                crate::script_check::check_project_script(
+                crate::script_check::check_project_script_with_all_scenes(
                     &self.project,
                     file.as_deref(),
                     source.as_deref(),
                     scene.as_deref(),
+                    all_scenes,
                     dry_run_ticks,
                     fuel_limit,
                     params,
@@ -1356,11 +1362,12 @@ fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_script_check",
-            "Validate and optionally fuel-profile engine.script@1 scripts (inline source, project-confined file, or scene JSON) without booting the game.",
+            "Validate and fuel-profile engine.script@1 scripts (source, file, scene, or all_scenes) without booting.",
             json!({
                 "file": {"type": "string", "description": "Project-relative script file path"},
                 "source": {"type": "string", "description": "Inline script source code"},
                 "scene": {"type": "string", "description": "Project-relative scene JSON path"},
+                "all_scenes": {"type": "boolean", "default": false, "description": "Validate all discovered project scenes"},
                 "dry_run_ticks": {"type": "integer", "minimum": 0, "maximum": 120, "default": 0},
                 "fuel_limit": {"type": "integer", "minimum": 64, "maximum": 16384},
                 "params": {"type": "object"}

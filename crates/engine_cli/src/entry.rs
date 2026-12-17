@@ -608,6 +608,27 @@ mod tests {
         assert_eq!(max_entities, 32);
 
         let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "--compact",
+            "script-check",
+            "--project",
+            ".",
+            "--all-scenes",
+            "--dry-run-ticks",
+            "5",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        assert!(matches!(
+            parsed.command,
+            Command::ScriptCheck {
+                all_scenes: true,
+                dry_run_ticks: 5,
+                ..
+            }
+        ));
+
+        let parsed = EntryCli::try_parse_from([
             "engine",
             "discover",
             "--project",
