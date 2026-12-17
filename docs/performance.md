@@ -4028,3 +4028,30 @@ optional `--sky-citadel-max-test-s`, default `10.0s`, scaled by
 separately from compile time so 3D atmosphere validation, 60-tick Script VM
 execution, and bit-exact Checkpoint parity are continuously guarded alongside
 `--check-neon-swarm` and `--self-test`.
+
+## Native desktop GPU, frame pacing & `opt-level = 3` release profiles (Wave 25)
+
+Wave 25 targets native desktop latency, frame pacing, startup decoding, and
+compiler codegen across `engine_render`, `engine_desktop`, `engine_cli`, and the
+flagship showcases without altering simulation determinism or mobile/Wasm size
+budgets:
+
+- **Renderer (`engine_render`)**: windowed native desktop defaults to
+  `PowerPreference::HighPerformance` (automatic adapter fallback +
+  `KILN_GPU_POWER=low|high` override), swapchain `desired_maximum_frame_latency`
+  drops to `1` for `Mailbox`/`Immediate`/`AutoNoVsync` (`2` for `Fifo`),
+  redundant `surface.configure` and equal `set_ui_views` updates fast-skip, and
+  empty particle/trail frames avoid extra allocations.
+- **Native desktop host (`engine_desktop`)**: adaptive `ControlFlow::Poll`
+  eliminates Windows 15.6 ms timer quantization during active 60–240 Hz play
+  (stepping down to 16 ms paused / 50 ms hidden), per-frame caches eliminate
+  redundant particle/trail/input/UI-view/surface-size work on interpolated
+  frames, F3 HUD uploads only the small union sub-rect via
+  `set_ui_overlay_region`, desktop startup decodes across `2..=8` worker
+  threads in deterministic `BTreeMap` order, and `Mixer::render_chunk` hoists
+  per-voice resampling invariants bit-exact.
+- **Release profiles (`engine_cli`, `examples/neon-swarm/`, `examples/sky-citadel/`)**:
+  desktop `[profile.release]` uses `opt-level = 3`, `lto = "thin"`,
+  `codegen-units = 1`, `strip = "debuginfo"` while `[profile.wasm-release]`
+  retains `opt-level = "s"`, `lto = true`, `strip = "symbols"`. See
+  [desktop performance and frame pacing](native-player.md#desktop-performance-and-frame-pacing).
