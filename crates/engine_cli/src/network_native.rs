@@ -1847,4 +1847,209 @@ mod tests {
         );
         assert!(!serde_json::to_string(&readiness).unwrap().contains(&secret));
     }
+
+    #[test]
+    fn ws_host_end_to_end_loopback_handshake_binary_json_and_clean_shutdown() {
+        use engine_runtime::network::{
+            NetChannel, NetPacket, WsServerEvent, WsWireMode, decode_browser_binary,
+            decode_browser_json, encode_browser_binary, encode_browser_json,
+            ws::{
+                DEFAULT_WS_MAX_FRAME_BYTES, MAX_WS_FRAME_BYTES_LIMIT, WsOpcode, compute_accept_key,
+                decode_frame, encode_masked_frame,
+            },
+        };
+        use std::io::{ErrorKind, Read, Write};
+        use std::net::TcpStream;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        fs::create_dir(&web).unwrap();
+        let web_canon = fs::canonicalize(&web).unwrap();
+        let secret = sample_ticket("ws_e2e_secret_ticket");
+        let ticket_path = dir.path().join("ws_e2e_tickets.json");
+        fs::write(
+            &ticket_path,
+            serde_json::to_string(&json!({ "alice": secret })).unwrap(),
+        )
+        .unwrap();
+
+        let prepared = prepare_ws_host(
+            "127.0.0.1:0",
+            &ticket_path,
+            &web_canon,
+            Some(4),
+            Some(65_536),
+        )
+        .unwrap();
+        let mut ws_server = prepared.bind().unwrap();
+        let addr = ws_server.local_addr();
+        assert_ne!(addr.port(), 0);
+
+        let readiness = prepared.readiness_metadata(addr);
+        let readiness_str = serde_json::to_string(&readiness).unwrap();
+        assert_eq!(readiness["transport"], "websocket");
+        assert_eq!(readiness["ws_bind"], addr.to_string());
+        assert_eq!(readiness["url"], format!("ws://{addr}"));
+        assert_eq!(readiness["max_peers"], 4);
+        assert_eq!(readiness["max_frame_bytes"], 65_536);
+        assert!(!readiness_str.contains(&secret));
+
+        // 1. Raw TCP RFC 6455 HTTP/1.1 Upgrade handshake.
+        let key = "dGhlIHNhbXBsZSBub25jZQ==";
+        let expected_accept = compute_accept_key(key);
+        let mut stream = TcpStream::connect(addr).expect("connect raw tcp to WsNetworkServer");
+        stream
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        stream
+            .write_all(
+                format!(
+                    "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        stream.set_nonblocking(true).unwrap();
+
+        let mut client_buf = Vec::new();
+        let mut connected_peer = None;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut tmp = [0u8; 4096];
+        loop {
+            for ev in ws_server.poll().unwrap() {
+                if let WsServerEvent::Connected { peer_id, .. } = ev {
+                    connected_peer = Some(peer_id);
+                }
+            }
+            match stream.read(&mut tmp) {
+                Ok(0) => panic!("server closed before handshake completed"),
+                Ok(n) => client_buf.extend_from_slice(&tmp[..n]),
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+                Err(err) => panic!("handshake read error: {err}"),
+            }
+            if let Some(end) = client_buf
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .map(|p| p + 4)
+            {
+                let resp_head = std::str::from_utf8(&client_buf[..end]).unwrap();
+                assert!(resp_head.starts_with("HTTP/1.1 101 "));
+                assert!(resp_head.contains(&format!("Sec-WebSocket-Accept: {expected_accept}")));
+                client_buf.drain(..end);
+                break;
+            }
+            assert!(Instant::now() < deadline, "handshake timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let peer_id = connected_peer.expect("Connected event");
+        assert_eq!(ws_server.peer_count(), 1);
+
+        let recv_server_frame = |server: &mut engine_runtime::network::WsNetworkServer,
+                                 sock: &mut TcpStream,
+                                 buf: &mut Vec<u8>| {
+            let dl = Instant::now() + Duration::from_secs(2);
+            let mut chunk = [0u8; 4096];
+            loop {
+                let _ = server.poll().unwrap();
+                if let Some((frame, consumed)) =
+                    decode_frame(buf, MAX_WS_FRAME_BYTES_LIMIT, false).unwrap()
+                {
+                    buf.drain(..consumed);
+                    return frame;
+                }
+                match sock.read(&mut chunk) {
+                    Ok(0) => panic!("EOF before server frame"),
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+                    Err(err) => panic!("socket read failed: {err}"),
+                }
+                assert!(Instant::now() < dl, "timed out waiting for server frame");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+
+        // 2. Masked ENGF v1 Binary NetPacket round-trip.
+        let bin_in = NetPacket::new(
+            NetChannel::UnreliableInput,
+            11,
+            br#"{"move_x":1.0,"jump":1.0}"#.to_vec(),
+        );
+        let bin_engf = encode_browser_binary(&bin_in, DEFAULT_WS_MAX_FRAME_BYTES).unwrap();
+        let masked_bin = encode_masked_frame(WsOpcode::Binary, &bin_engf, [1, 2, 3, 4]).unwrap();
+        stream.write_all(&masked_bin).unwrap();
+
+        let dl = Instant::now() + Duration::from_secs(2);
+        let mut received_bin = None;
+        while received_bin.is_none() {
+            for ev in ws_server.poll().unwrap() {
+                if let WsServerEvent::Packet {
+                    peer_id: got_id,
+                    packet,
+                    wire_mode,
+                } = ev
+                {
+                    assert_eq!(got_id, peer_id);
+                    assert_eq!(wire_mode, WsWireMode::Binary);
+                    received_bin = Some(packet);
+                }
+            }
+            assert!(Instant::now() < dl, "timed out waiting for binary packet");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(received_bin.unwrap(), bin_in);
+
+        let bin_out = NetPacket::new(NetChannel::UnreliableSnapshot, 12, b"state-snap".to_vec());
+        ws_server.send(peer_id, &bin_out).unwrap();
+        let srv_bin = recv_server_frame(&mut ws_server, &mut stream, &mut client_buf);
+        assert_eq!(srv_bin.opcode, WsOpcode::Binary);
+        assert_eq!(
+            decode_browser_binary(&srv_bin.payload, DEFAULT_WS_MAX_FRAME_BYTES).unwrap(),
+            bin_out
+        );
+
+        // 3. Masked JSON Text ENGF v1 NetPacket round-trip.
+        let txt_in = NetPacket::new(NetChannel::ReliableControl, 21, b"join-ok".to_vec());
+        let txt_engf = encode_browser_json(&txt_in, DEFAULT_WS_MAX_FRAME_BYTES).unwrap();
+        let masked_txt =
+            encode_masked_frame(WsOpcode::Text, txt_engf.as_bytes(), [9, 8, 7, 6]).unwrap();
+        stream.write_all(&masked_txt).unwrap();
+
+        let dl = Instant::now() + Duration::from_secs(2);
+        let mut received_txt = None;
+        while received_txt.is_none() {
+            for ev in ws_server.poll().unwrap() {
+                if let WsServerEvent::Packet {
+                    peer_id: got_id,
+                    packet,
+                    wire_mode,
+                } = ev
+                {
+                    assert_eq!(got_id, peer_id);
+                    assert_eq!(wire_mode, WsWireMode::Text);
+                    received_txt = Some(packet);
+                }
+            }
+            assert!(Instant::now() < dl, "timed out waiting for text packet");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(received_txt.unwrap(), txt_in);
+
+        let txt_out = NetPacket::new(NetChannel::Heartbeat, 22, b"hb-ack".to_vec());
+        ws_server.send_text(peer_id, &txt_out).unwrap();
+        let srv_txt = recv_server_frame(&mut ws_server, &mut stream, &mut client_buf);
+        assert_eq!(srv_txt.opcode, WsOpcode::Text);
+        let srv_txt_str = std::str::from_utf8(&srv_txt.payload).unwrap();
+        assert_eq!(
+            decode_browser_json(srv_txt_str, DEFAULT_WS_MAX_FRAME_BYTES).unwrap(),
+            txt_out
+        );
+
+        // 4. Clean shutdown emits RFC 6455 Close (1001 Going Away) and clears peers.
+        ws_server.shutdown();
+        assert_eq!(ws_server.peer_count(), 0);
+        let close_frame = recv_server_frame(&mut ws_server, &mut stream, &mut client_buf);
+        assert_eq!(close_frame.opcode, WsOpcode::Close);
+        assert_eq!(&close_frame.payload[..2], &1001u16.to_be_bytes());
+    }
 }
