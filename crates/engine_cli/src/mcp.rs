@@ -956,6 +956,14 @@ impl McpAdapter {
                     .unwrap_or(crate::asset_audit::DEFAULT_TOP_LARGEST);
                 crate::asset_audit::audit_project_assets(self.project.root(), top_largest)
             }
+            "engine_project_health" => {
+                let dry_run_ticks = take_field(&mut args, "dry_run_ticks")
+                    .map(serde_json::from_value::<u32>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(crate::health::DEFAULT_HEALTH_TICKS);
+                crate::health::build_project_health(self.project.root(), dry_run_ticks)
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1445,6 +1453,15 @@ fn build_tool_definitions() -> Vec<Value> {
             "Audit project asset integrity and sizes. Reports missing references, orphans, extension totals, and largest files without compiling.",
             json!({
                 "top_largest": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10, "description": "Maximum largest asset entries to return"}
+            }),
+            vec![],
+            true,
+        ),
+        (
+            "engine_project_health",
+            "One-shot zero-compile project health gate. Combines scene JSON integrity, all-scene script checks, asset audit, and performance readiness.",
+            json!({
+                "dry_run_ticks": {"type": "integer", "minimum": 0, "maximum": 120, "default": 10, "description": "Script dry-run ticks per scene"}
             }),
             vec![],
             true,

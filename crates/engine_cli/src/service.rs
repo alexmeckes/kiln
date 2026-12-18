@@ -308,6 +308,21 @@ impl ProjectService {
                 let value = crate::asset_audit::audit_project_assets(self.project.root(), top)?;
                 Ok(Reply::Json(value))
             }
+            ("GET", "/api/health") => {
+                let dry_run_ticks = match query_optional_usize(query, "dry_run_ticks")? {
+                    Some(ticks) => u32::try_from(ticks).map_err(|_| {
+                        CliError::new(
+                            "invalid_health_options",
+                            format!("dry_run_ticks {ticks} exceeds maximum"),
+                            json!({ "dry_run_ticks": ticks }),
+                        )
+                    })?,
+                    None => crate::health::DEFAULT_HEALTH_TICKS,
+                };
+                let value =
+                    crate::health::build_project_health(self.project.root(), dry_run_ticks)?;
+                Ok(Reply::Json(value))
+            }
             ("POST", "/api/debug/frame") => {
                 let body: DebugFrameBody = read_json(request)?;
                 Ok(Reply::Json(crate::debug::browser_frame(
@@ -1586,6 +1601,76 @@ mod tests {
 
         // 4. Cross-origin Origin header -> 403 forbidden_origin.
         let (status, resp) = get_json(&service, "/api/asset-audit", Some("http://evil.example"));
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "forbidden_origin");
+    }
+
+    #[test]
+    fn http_health_returns_unified_verdict_and_rejects_bad_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::create_dir_all(dir.path().join("scenes")).unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = []\n\n[profile.release]\nopt-level = 3\nlto = \"thin\"\ncodegen-units = 1\nstrip = \"debuginfo\"\n\n[profile.wasm-release]\ninherits = \"release\"\nopt-level = \"s\"\nlto = true\ncodegen-units = 1\nstrip = \"symbols\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("engine.toml"),
+            "format_version = 1\nname = \"HttpHealth\"\nentry_scene = \"scenes/main.scene.json\"\ngame_crate = \"game\"\nengine_path = \".\"\n\n[build]\nphysics2d = false\nphysics3d = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("scenes/main.scene.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "id": "d4100000-0000-4000-8000-000000000001",
+                "label": "Main",
+                "entities": {
+                    "d4100000-0000-4000-8000-000000000002": {
+                        "label": "Tick",
+                        "parent": null,
+                        "components": {
+                            "engine.transform3d@1": {"translation":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0,1.0],"scale":[1.0,1.0,1.0]},
+                            "engine.script@1": { "enabled": true, "source": "let t = tick();", "fuel_limit": 256 }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let service = ProjectService::bind(dir.path(), &web, 0).unwrap();
+
+        // 1. Default GET /api/health -> 200 OK with status "ok".
+        let (status, resp) = get_json(&service, "/api/health", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["passed"], true);
+        assert_eq!(resp["result"]["status"], "ok");
+        assert_eq!(resp["result"]["scripts"]["dry_run_ticks"], 10);
+        assert_eq!(resp["result"]["scripts"]["total_scripts"], 1);
+
+        // 2. Explicit ?dry_run_ticks=5 -> 200 OK.
+        let (status, resp) = get_json(&service, "/api/health?dry_run_ticks=5", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["scripts"]["dry_run_ticks"], 5);
+
+        // 3. Out-of-bounds ?dry_run_ticks=999 -> 400 invalid_health_options.
+        let (status, resp) = get_json(&service, "/api/health?dry_run_ticks=999", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_health_options");
+
+        // 4. Non-integer ?dry_run_ticks=abc -> 400 invalid_query.
+        let (status, resp) = get_json(&service, "/api/health?dry_run_ticks=abc", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_query");
+
+        // 5. Cross-origin Origin header -> 403 forbidden_origin.
+        let (status, resp) = get_json(&service, "/api/health", Some("http://evil.example"));
         assert_eq!(status, 403);
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error"]["code"], "forbidden_origin");

@@ -2042,3 +2042,95 @@ fn mcp_and_cli_engine_asset_audit_reports_integrity_orphans_and_sizes() {
         2
     );
 }
+
+#[test]
+fn mcp_and_cli_engine_project_health_combines_all_zero_compile_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("scenes")).unwrap();
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[profile.release]\nopt-level = 3\nlto = \"thin\"\ncodegen-units = 1\nstrip = \"debuginfo\"\n\n[profile.wasm-release]\ninherits = \"release\"\nopt-level = \"s\"\nlto = true\ncodegen-units = 1\nstrip = \"symbols\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("engine.toml"),
+        "format_version = 1\nname = \"HealthDemo\"\nentry_scene = \"scenes/main.scene.json\"\ngame_crate = \"game\"\nengine_path = \".\"\n\n[build]\nphysics2d = false\nphysics3d = true\n",
+    )
+    .unwrap();
+    let mut entities = sample_entities();
+    entities["00000000-0000-4000-8000-000000000003"] = json!({
+        "label": "Spinner",
+        "components": {
+            "engine.transform3d@1": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]},
+            "engine.script@1": { "enabled": true, "source": "let t = tick();", "fuel_limit": 256 }
+        }
+    });
+    write_scene(dir.path(), "scenes/main.scene.json", entities);
+
+    assert!(
+        tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_project_health")
+    );
+    assert!(
+        compact_tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_project_health")
+    );
+
+    let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    init_mcp(&mut adapter);
+
+    let health = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 80,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_project_health",
+                "arguments": { "dry_run_ticks": 4 }
+            }
+        }))
+        .unwrap();
+    assert_ne!(health["result"]["isError"], true, "{health}");
+    let res = &health["result"]["structuredContent"]["result"];
+    assert_eq!(res["passed"], true);
+    assert_eq!(res["status"], "ok");
+    assert_eq!(res["issue_count"], 0);
+    assert_eq!(res["advisory_count"], 0);
+    assert_eq!(res["scripts"]["dry_run_ticks"], 4);
+    assert_eq!(res["scripts"]["total_scripts"], 1);
+
+    // Passing `kiln --compact health` exits 0 with single-line JSON.
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "health", "--project"])
+        .arg(dir.path())
+        .args(["--dry-run-ticks", "4"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout_text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout_text.trim_end().lines().count(), 1);
+    let parsed: Value = serde_json::from_str(&stdout_text).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["result"]["passed"], true);
+    assert_eq!(parsed["result"]["status"], "ok");
+
+    // Failing project exits non-zero with structured issues.
+    fs::write(dir.path().join("scenes/bad.scene.json"), "{ broken").unwrap();
+    let bad = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "health", "--project"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    let bad_json: Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(bad_json["ok"], true);
+    assert_eq!(bad_json["result"]["passed"], false);
+    assert_eq!(bad_json["result"]["status"], "failed");
+    assert!(bad_json["result"]["issue_count"].as_u64().unwrap() >= 1);
+}
