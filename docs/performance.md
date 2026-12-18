@@ -4130,3 +4130,10 @@ budgets:
   loops, dispatching large batches (`>= 64` queries) across the shared
   deterministic worker pool (`crate::parallel::for_each_chunk_mut`) with
   bit-exact parity across sequential, parallel, native, and `wasm32`.
+- **Zero-alloc `engine_core` scene projection & hierarchy traversal hot-path pass (Wave 40)**:
+  `crates/engine_core/src/{hierarchy.rs, scene_projection.rs, on_demand_presentation.rs}`
+  introduce reusable scratch buffers across world-matrix hierarchy traversal,
+  dirty-row presentation synchronization, and scene projection, eliminating
+  steady-state per-frame/per-tick temporary allocations while preserving 100%
+  bit-exact native == `wasm32` output across deep hierarchies, reparenting,
+  and entity spawn/despawn.

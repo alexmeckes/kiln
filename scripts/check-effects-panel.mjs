@@ -158,9 +158,16 @@ function fixture() {
 // ---------------------------------------------------------------------------
 // Wave 23: Studio 3D Sky Dome & Shadow Cascade Inspector helpers + DOM wiring
 // ---------------------------------------------------------------------------
-assert.deepEqual(Object.keys(SKY_PRESETS), ['daylight', 'golden_hour', 'twilight', 'overcast']);
+assert.deepEqual(Object.keys(SKY_PRESETS), [
+  'daylight',
+  'golden_hour',
+  'twilight',
+  'overcast',
+  'starlit_night',
+]);
 assert.deepEqual(SKY_BOUNDS.sun_disc_size, [0, 15]);
 assert.deepEqual(SKY_BOUNDS.sun_disc_intensity, [0, 20]);
+assert.deepEqual(SKY_BOUNDS.star_intensity, [0, 4]);
 assert.deepEqual(SKY_BOUNDS.shadow_cascades, [1, 2]);
 assert.deepEqual(SKY_BOUNDS.cascade_split, [0.1, 0.9]);
 assert.deepEqual(SKY_BOUNDS.cascade_blend, [0, 0.5]);
@@ -178,6 +185,7 @@ assert.deepEqual(readSkySettings({}), {
   cloud_coverage: 0,
   cloud_density: 0.75,
   cloud_speed: 0,
+  star_intensity: 0,
 });
 assert.deepEqual(patchSkySettings({}, SKY_DEFAULTS), {});
 assert.deepEqual(
@@ -213,9 +221,10 @@ for (const presetId of Object.keys(SKY_PRESETS)) {
     ground_color: [...SKY_PRESETS[presetId].ground_color],
     sun_disc_size: SKY_PRESETS[presetId].sun_disc_size,
     sun_disc_intensity: SKY_PRESETS[presetId].sun_disc_intensity,
-    cloud_coverage: 0,
-    cloud_density: 0.75,
-    cloud_speed: 0,
+    cloud_coverage: SKY_PRESETS[presetId].cloud_coverage ?? 0,
+    cloud_density: SKY_PRESETS[presetId].cloud_density ?? 0.75,
+    cloud_speed: SKY_PRESETS[presetId].cloud_speed ?? 0,
+    star_intensity: SKY_PRESETS[presetId].star_intensity ?? 0,
   });
 }
 assert.throws(() => applySkyPreset({}, 'mars_storm'), /Unknown sky preset/);
@@ -1220,11 +1229,134 @@ for (const marker of [
   assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 39 marker: ${marker}`);
 }
 
+// ---------------------------------------------------------------------------
+// Wave 40: Studio Sky Dome Starfield Slider (#fxSkyStars) & Starlit Night Preset
+// ---------------------------------------------------------------------------
+assert.deepEqual(SKY_BOUNDS.star_intensity, [0, 4]);
+assert.equal(SKY_DEFAULTS.star_intensity, 0);
+assert.equal(SKY_PRESETS.starlit_night.star_intensity, 2.2);
+assert.equal(SKY_PRESETS.starlit_night.cloud_coverage, 0.25);
+
+// Clamping on readSkySettings
+assert.equal(readSkySettings({ environment: { sky: { star_intensity: 9.0 } } }).star_intensity, 4);
+assert.equal(readSkySettings({ environment: { sky: { star_intensity: -2.0 } } }).star_intensity, 0);
+assert.equal(readSkySettings({ environment: { sky: { starIntensity: 1.8 } } }).star_intensity, 1.8);
+
+// Default omission & non-default serialization + reset stripping
+const skyNoStars = patchSkySettings({}, { enabled: true, star_intensity: 0 });
+assert.equal('star_intensity' in skyNoStars.environment.sky, false);
+
+const skyWithStars = patchSkySettings({}, { enabled: true, star_intensity: 2.5 });
+assert.equal(skyWithStars.environment.sky.star_intensity, 2.5);
+
+const skyStarsStripped = patchSkySettings(skyWithStars, { star_intensity: 0 });
+assert.equal(skyStarsStripped.environment.sky.enabled, true);
+assert.equal('star_intensity' in skyStarsStripped.environment.sky, false);
+
+// Starlit Night preset serialization & switching back to Daylight resets stars/clouds
+const starlitPatched = applySkyPreset({}, 'starlit_night');
+assert.equal(starlitPatched.environment.sky.enabled, true);
+assert.equal(starlitPatched.environment.sky.star_intensity, 2.2);
+assert.equal(starlitPatched.environment.sky.cloud_coverage, 0.25);
+const backToDaylight = applySkyPreset(starlitPatched, 'daylight');
+assert.equal('star_intensity' in backToDaylight.environment.sky, false);
+assert.equal('cloud_coverage' in backToDaylight.environment.sky, false);
+
+// EffectsPanel DOM sync, preset click, input, apply & reset for #fxSkyStars
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => ({
+    dataset: { effect: name },
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    addEventListener(type, fn) {
+      if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+      listeners.get(`${name}:${type}`).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+    },
+  });
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'skyEnabled',
+    'fxSkyCloudCoverage',
+    'fxSkyCloudCoverageVal',
+    'fxSkyStars',
+    'fxSkyStarsVal',
+    'skyPresetStarlitNight',
+    'skyStatus',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: { querySelectorAll: () => Object.values(controls) },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxSkyStars.value, '0');
+  assert.equal(controls.fxSkyStarsVal.textContent, '0.0');
+
+  await controls.skyPresetStarlitNight.emit('click');
+  assert.equal(controls.skyEnabled.checked, true);
+  assert.equal(controls.fxSkyStars.value, '2.2');
+  assert.equal(controls.fxSkyStarsVal.textContent, '2.2');
+  assert.equal(controls.fxSkyCloudCoverage.value, '0.25');
+  assert.equal(panel.observation().sky_preset, 'starlit_night');
+
+  controls.fxSkyStars.value = '3.4';
+  await controls.fxSkyStars.emit('input');
+  assert.equal(controls.fxSkyStarsVal.textContent, '3.4');
+  assert.match(controls.skyStatus.textContent, /stars 3\.4x/);
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.sky.star_intensity, 3.4);
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxSkyStars.value, '0');
+  assert.equal(controls.fxSkyStarsVal.textContent, '0.0');
+}
+
+// Verify web/index.html Wave 40 #fxSkyStars & Starlit Night preset markup
+for (const marker of [
+  'id="fxSkyStars"',
+  'id="fxSkyStarsVal"',
+  'data-effect="skyPresetStarlitNight"',
+  'Starlit Night',
+]) {
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 40 marker: ${marker}`);
+}
+
 console.log(
   JSON.stringify({
     ok: true,
-    checks: 118,
+    checks: 138,
     scope:
-      'effect-preview-guards-sky-dome-clouds-shadow-cascades-tone-mapping-fog-sun-scatter-sharpen-dither-and-bloom-knee',
+      'effect-preview-guards-sky-dome-clouds-stars-shadow-cascades-tone-mapping-fog-sun-scatter-sharpen-dither-and-bloom-knee',
   }),
 );

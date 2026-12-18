@@ -24,9 +24,11 @@ import {
   PERF_AUDIT_ENDPOINT,
   ProjectApi,
   SCENE_TREE_ENDPOINT,
+  SCHEMA_ENDPOINT,
   SCRIPT_CHECK_ENDPOINT,
   assetAudit,
   checkScript,
+  componentSchema,
   fetchPerfAudit,
   fetchProjectContext,
   findEntities,
@@ -1574,6 +1576,105 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
   );
 }
 
+// 5i. Wave 40: ProjectApi.schema / componentSchema (`GET /api/schema`)
+{
+  assert.equal(SCHEMA_ENDPOINT, '/api/schema');
+
+  const schemaCalls = [];
+  const abortController = new AbortController();
+  const schemaApi = new ProjectApi({
+    baseUrl: 'http://127.0.0.1:4199/',
+    fetchImpl: async (url, init) => {
+      schemaCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            mode: url.includes('component=') ? 'component' : 'list',
+            count: 2,
+            components: [
+              { kind: 'engine.material@1', description: 'PBR surface material' },
+              { kind: 'engine.light@1', description: '3D light source' },
+            ],
+          },
+        }),
+      };
+    },
+  });
+
+  const listResult = await schemaApi.schema();
+  assert.equal(schemaCalls[0].url, 'http://127.0.0.1:4199/api/schema');
+  assert.equal(schemaCalls[0].init.method, 'GET');
+  assert.equal(schemaCalls[0].init.cache, 'no-store');
+  assert.equal(listResult.mode, 'list');
+  assert.equal(listResult.count, 2);
+
+  await schemaApi.schema({ filter: 'light', signal: abortController.signal });
+  assert.equal(schemaCalls[1].url, 'http://127.0.0.1:4199/api/schema?filter=light');
+  assert.equal(schemaCalls[1].init.signal, abortController.signal);
+
+  const compResult = await schemaApi.schema({ component: 'engine.material@1' });
+  assert.equal(
+    schemaCalls[2].url,
+    'http://127.0.0.1:4199/api/schema?component=engine.material%401',
+  );
+  assert.equal(compResult.mode, 'component');
+
+  await assert.rejects(
+    () =>
+      componentSchema({
+        component: 'engine.materail@1',
+        fetchImpl: async () => ({
+          ok: false,
+          status: 404,
+          statusText: 'Not Found',
+          json: async () => ({
+            ok: false,
+            error: {
+              code: 'unknown_component_schema',
+              message: 'Unknown component schema',
+              details: { suggestions: ['engine.material@1'] },
+            },
+          }),
+        }),
+      }),
+    (err) =>
+      err.status === 404 &&
+      err.code === 'unknown_component_schema' &&
+      err.details?.suggestions?.[0] === 'engine.material@1',
+  );
+  await assert.rejects(
+    () =>
+      componentSchema({
+        fetchImpl: async () => ({
+          ok: false,
+          status: 403,
+          statusText: 'Forbidden',
+          json: async () => ({
+            ok: false,
+            error: { code: 'forbidden_origin', message: 'Cross-origin denied' },
+          }),
+        }),
+      }),
+    (err) => err.status === 403 && err.code === 'forbidden_origin',
+  );
+  await assert.rejects(
+    () =>
+      componentSchema({
+        fetchImpl: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+      }),
+    (err) => err.offline === true,
+  );
+  await assert.rejects(
+    () => componentSchema({ fetchImpl: null }),
+    (err) => err.offline === true,
+  );
+}
+
 // 6. Verify Studio HTML, CSS & app.js markers for Wave 23/24 Sky Dome & Script-Check UI
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 for (const marker of [
@@ -1641,6 +1742,7 @@ console.log(
       'project-api get /api/health query & error/offline handling',
       'project-api get /api/scene-tree & studio Check All Scenes script button',
       'project-api get /api/budget query & error/offline handling',
+      'project-api get /api/schema query & error/offline handling',
       'studio html, css & app.js markers',
     ],
   }),

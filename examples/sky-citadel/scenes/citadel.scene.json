@@ -38,6 +38,9 @@
             },
             "shadows": true,
             "sky": {
+              "cloud_coverage": 0.42,
+              "cloud_density": 0.85,
+              "cloud_speed": 0.12,
               "enabled": true,
               "ground_color": [0.14, 0.16, 0.22],
               "horizon_color": [0.46, 0.64, 0.88],
