@@ -101,7 +101,15 @@ execution remain bit-for-bit identical:
   and Wave 38 VM v10 vector motion helpers `lerp_vec2(a, b, t)`,
   `lerp_vec3(a, b, t)`, `move_toward_vec2(current, target, max_delta)`, and
   `move_toward_vec3(current, target, max_delta)` (`libm::sqrt`, snapping cleanly
-  when `dist <= max_delta`, rejecting negative `max_delta` or non-finite values).
+  when `dist <= max_delta`, rejecting negative `max_delta` or non-finite values),
+  plus Wave 41 VM v11 deterministic geometry & hit-test builtins
+  `angle_diff(a, b)` (shortest signed angular delta `b - a` wrapped into
+  `(-π, π]`, canonicalizing `-0.0` to `0.0`), `point_in_rect(px, py, rx, ry, rw, rh)`,
+  `point_in_circle(px, py, cx, cy, r)`, `circles_overlap(x1, y1, r1, x2, y2, r2)`,
+  `aabb_overlap_2d(ax, ay, aw, ah, bx, by, bw, bh)`, and
+  `closest_point_on_segment_2d(px, py, ax, ay, bx, by)` (returns clamped `vec2`
+  projection onto segment `AB`, handling degenerate `a == b` cleanly and
+  rejecting negative sizes/radii or non-finite inputs).
 
 ### Engine host builtins
 
@@ -192,7 +200,7 @@ validate, and hot-apply `engine.script@1` components on the selected entity:
   `runLocalScriptQuickCheck` when offline, labeled `Server VM` vs
   `Local Quick-Check`), showing line/col errors, `max_tick_fuel / fuel_limit`
   utilization bar, emitted event/signal/cue counts, pass/fail badge, and a
-  built-in VM v2–v10 builtin reference cheatsheet.
+  built-in VM v2–v11 builtin reference cheatsheet.
 - Commits changes through guarded Studio document operations (`component.add`
   or field-level `component.set` with `expected` guards), preserving undo
   history and optimistic concurrency checks.

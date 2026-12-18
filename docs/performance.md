@@ -4137,3 +4137,10 @@ budgets:
   steady-state per-frame/per-tick temporary allocations while preserving 100%
   bit-exact native == `wasm32` output across deep hierarchies, reparenting,
   and entity spawn/despawn.
+- **Conservative particle frustum culling (`culled_particles`, Wave 41)**:
+  `crates/engine_render/src/{renderer_particles.rs, renderer_view_pass.rs, renderer.rs}`
+  conservatively cull off-screen billboard/mesh particle instances against
+  view `FrustumPlanes` before GPU staging (never culling stretched or
+  non-finite instances), exposing `SceneRenderer::culled_particles()` and
+  `capabilities_json()["culling"]["particle_culled_instances"]` while keeping
+  visible particles 100% bit-exact.

@@ -291,12 +291,18 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   depth buffer with a deterministic 8-direction golden-angle depth-horizon
   kernel to darken concave 3D creases and corners, bypassing the pass completely
   when `!ssao.enabled || ssao.intensity == 0.0`.
-- **Height-based exponential fog & aerial-perspective sun scatter (`environment.fog`)**:
-  `FogSettings { height_falloff: f32, base_height: f32, sun_scatter: f32 }`
+- **Height-based exponential fog, foreground fog start distance & aerial-perspective sun scatter (`environment.fog`)**:
+  `FogSettings { height_falloff: f32, base_height: f32, sun_scatter: f32, start_distance: f32 }`
   (`height_falloff: 0.0` in `0.0..=2.0`, `base_height: 0.0` in
-  `-10000.0..=10000.0`, Wave 30 `sun_scatter: 0.0` in `0.0..=2.0`, each omitted
-  on serialization at its default; preserves existing `environment.fog_color`
-  and `environment.fog_density`). When `height_falloff > 0.0`, `arena.wgsl`
+  `-10000.0..=10000.0`, Wave 30 `sun_scatter: 0.0` in `0.0..=2.0`, Wave 41
+  `start_distance: 0.0` in `0.0..=10000.0`, each omitted on serialization at
+  its default; preserves existing `environment.fog_color` and
+  `environment.fog_density`). When `start_distance > 0.0` (packed into a spare
+  `.w` lane on `_engine_Camera` at zero extra uniform bytes), exponential fog
+  subtracts `start_distance` (`max(sqrt(eye_dist_sq) - fog_start, 0.0)`) so
+  foreground subjects remain crisp and haze-free while distant scenery fogs
+  naturally (`start_distance == 0.0` stays 100% bit-exact across WebGPU and
+  WebGL2 GLSL ES 300). When `height_falloff > 0.0`, `arena.wgsl`
   modulates fog density by `exp(-max(world_pos.y - base_height, 0.0) * height_falloff)`
   so low valleys gather mist while elevated landmarks remain clear. When
   `sun_scatter > 0.0` and `fog_density > 0.0`, `arena.wgsl` adds a directional
@@ -345,7 +351,9 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     painter order or picking, and Wave 38 3D decal & trail viewport frustum
     culling `decal_culled_draws` / `trail_culled_strips` completing frustum
     culling coverage across every render primitive class while keeping visible
-    decals/trails bit-exact) alongside existing `shadows` fields. Linear
+    decals/trails bit-exact, plus Wave 41 conservative particle frustum culling
+    `particle_culled_instances` skipping off-screen billboard/mesh particle
+    staging without culling stretched or non-finite instances) alongside existing `shadows` fields. Linear
     mipmapped 3D material samplers enable `anisotropy_clamp: 8` on non-`Gl`
     backends (keeping `1` on WebGL2 `Backend::Gl` and on all `Nearest`,
     pixel-art, UI, LUT, and shadow samplers for bit-exactness), reported as
@@ -411,7 +419,8 @@ provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
 `reinhard`, `none`), `vignette`, `chromatic_aberration`, `film_grain`,
 `crt_scanlines`, `post.sharpen` (`#fxSharpen`), `post.bloom.knee` (`#fxBloomKnee`),
 `post.dither` (`#fxDither`), `post.ssao`, `environment.fog.height_falloff`,
-`environment.fog.sun_scatter` (`fxFogSunScatter`), `environment.ibl_specular`,
+`environment.fog.sun_scatter` (`fxFogSunScatter`),
+`environment.fog.start_distance` (`#fxFogStart`), `environment.ibl_specular`,
 procedural Sky Dome presets (`daylight`, `golden_hour`, `twilight`, `overcast`,
 `starlit_night`), sky cloud & starfield sliders (`#fxSkyCloudCoverage`,
 `#fxSkyCloudDensity`, `#fxSkyCloudSpeed`, `#fxSkyStars`),

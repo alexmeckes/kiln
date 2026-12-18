@@ -151,6 +151,24 @@ for (const builtin of [
   );
 }
 
+assert.ok(
+  SCRIPT_BUILTIN_REFERENCE.some((g) => g.category === 'Geometry & Hit-Test (VM v11)'),
+  'SCRIPT_BUILTIN_REFERENCE missing Wave 41 VM v11 category',
+);
+for (const builtin of [
+  'angle_diff(a, b)',
+  'point_in_rect(px, py, rx, ry, rw, rh)',
+  'point_in_circle(px, py, cx, cy, r)',
+  'circles_overlap(x1, y1, r1, x2, y2, r2)',
+  'aabb_overlap_2d(ax, ay, aw, ah, bx, by, bw, bh)',
+  'closest_point_on_segment_2d(px, py, ax, ay, bx, by)',
+]) {
+  assert.ok(
+    allRefBuiltins.includes(builtin),
+    `SCRIPT_BUILTIN_REFERENCE missing Wave 41 VM v11 builtin: ${builtin}`,
+  );
+}
+
 const pursuitSnippet = findScriptSnippet('label_pursuit_guard');
 assert.ok(pursuitSnippet, 'expected Wave 27 label_pursuit_guard snippet in SCRIPT_SNIPPETS');
 for (const token of [
@@ -1729,7 +1747,7 @@ console.log(
   JSON.stringify({
     ok: true,
     cases: [
-      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7/v8/v9/v10 builtins cheatsheet',
+      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7/v8/v9/v10/v11 builtins cheatsheet',
       'fuel budget formatting & thresholds',
       'rust script-check report summarization',
       'local quick-check diagnostics & bounds',

@@ -16,6 +16,7 @@ export const POST_FX_BOUNDS = Object.freeze({
   fog_height_falloff: Object.freeze([0, 2.0]),
   fog_base_height: Object.freeze([-10000, 10000]),
   fog_sun_scatter: Object.freeze([0, 2.0]),
+  fog_start_distance: Object.freeze([0, 10000]),
   ibl_specular: Object.freeze([0, 4.0]),
   pcf_radius: Object.freeze([0, 4.0]),
 });
@@ -38,6 +39,7 @@ export const POST_FX_DEFAULTS = Object.freeze({
     height_falloff: 0,
     base_height: 0,
     sun_scatter: 0,
+    start_distance: 0,
   }),
   ibl_specular: 0,
   pcf_radius: 1.0,
@@ -262,6 +264,12 @@ export function validatePostFxValues(input = {}) {
         input.fog_base_height ?? fogInput.base_height ?? POST_FX_DEFAULTS.fog.base_height,
       sun_scatter:
         input.fog_sun_scatter ?? fogInput.sun_scatter ?? POST_FX_DEFAULTS.fog.sun_scatter,
+      start_distance:
+        input.fog_start_distance ??
+        input.fogStartDistance ??
+        fogInput.start_distance ??
+        fogInput.startDistance ??
+        POST_FX_DEFAULTS.fog.start_distance,
     },
     ibl_specular: input.ibl_specular ?? POST_FX_DEFAULTS.ibl_specular,
     pcf_radius: input.pcf_radius ?? POST_FX_DEFAULTS.pcf_radius,
@@ -295,6 +303,12 @@ export function validatePostFxValues(input = {}) {
   );
   checkRange('fog.base_height', normalized.fog.base_height, POST_FX_BOUNDS.fog_base_height, errors);
   checkRange('fog.sun_scatter', normalized.fog.sun_scatter, POST_FX_BOUNDS.fog_sun_scatter, errors);
+  checkRange(
+    'fog.start_distance',
+    normalized.fog.start_distance,
+    POST_FX_BOUNDS.fog_start_distance,
+    errors,
+  );
   checkRange('ibl_specular', normalized.ibl_specular, POST_FX_BOUNDS.ibl_specular, errors);
   checkRange('pcf_radius', normalized.pcf_radius, POST_FX_BOUNDS.pcf_radius, errors);
 
@@ -319,6 +333,11 @@ export function extractPostFxValues(pipelineComponent) {
   if (fog.sun_scatter !== undefined || env.fog_sun_scatter !== undefined) {
     fogValues.sun_scatter = Number(
       fog.sun_scatter ?? env.fog_sun_scatter ?? POST_FX_DEFAULTS.fog.sun_scatter,
+    );
+  }
+  if (fog.start_distance !== undefined || env.fog_start_distance !== undefined) {
+    fogValues.start_distance = Number(
+      fog.start_distance ?? env.fog_start_distance ?? POST_FX_DEFAULTS.fog.start_distance,
     );
   }
   const result = {
@@ -383,6 +402,19 @@ export function readFogSunScatter(pipelineComponent) {
   );
 }
 
+export function readFogStartDistance(pipelineComponent) {
+  const env = pipelineComponent?.environment ?? {};
+  const fog = env.fog ?? {};
+  return clampRange(
+    fog.start_distance ??
+      fog.startDistance ??
+      env.fog_start_distance ??
+      POST_FX_DEFAULTS.fog.start_distance,
+    POST_FX_BOUNDS.fog_start_distance,
+    POST_FX_DEFAULTS.fog.start_distance,
+  );
+}
+
 export function readPostFx(pipelineComponent) {
   const extracted = extractPostFxValues(pipelineComponent);
   return {
@@ -393,6 +425,7 @@ export function readPostFx(pipelineComponent) {
     fog: {
       ...extracted.fog,
       sun_scatter: readFogSunScatter(pipelineComponent),
+      start_distance: readFogStartDistance(pipelineComponent),
     },
   };
 }
@@ -810,6 +843,7 @@ export function buildPostFxPatch(existingPipeline = {}, values = {}) {
     normalized.fog.height_falloff !== 0 ||
     normalized.fog.base_height !== 0 ||
     normalized.fog.sun_scatter !== 0 ||
+    normalized.fog.start_distance !== 0 ||
     normalized.ibl_specular !== 0 ||
     normalized.pcf_radius !== POST_FX_DEFAULTS.pcf_radius ||
     Boolean(next.environment);
@@ -819,7 +853,8 @@ export function buildPostFxPatch(existingPipeline = {}, values = {}) {
     if (
       normalized.fog.height_falloff === 0 &&
       normalized.fog.base_height === 0 &&
-      normalized.fog.sun_scatter === 0
+      normalized.fog.sun_scatter === 0 &&
+      normalized.fog.start_distance === 0
     ) {
       delete environment.fog;
     } else {
@@ -832,6 +867,11 @@ export function buildPostFxPatch(existingPipeline = {}, values = {}) {
         delete fog.sun_scatter;
       } else {
         fog.sun_scatter = normalized.fog.sun_scatter;
+      }
+      if (normalized.fog.start_distance === 0) {
+        delete fog.start_distance;
+      } else {
+        fog.start_distance = normalized.fog.start_distance;
       }
       environment.fog = fog;
     }
@@ -1034,6 +1074,7 @@ export class EffectsPanel {
       'fxSsaoIntensity',
       'fxFogFalloff',
       'fxFogSunScatter',
+      'fxFogStart',
       'fxIblSpecular',
     ];
     if (this.controls.fxToneMapping) {
@@ -1330,6 +1371,12 @@ export class EffectsPanel {
     if (this.controls.fxFogSunScatter) {
       this.controls.fxFogSunScatter.value = String(normalized.fog.sun_scatter);
     }
+    if (this.controls.fxFogStart) {
+      this.controls.fxFogStart.value = String(normalized.fog.start_distance);
+    }
+    if (this.controls.fxFogStartVal) {
+      this.controls.fxFogStartVal.textContent = normalized.fog.start_distance.toFixed(0);
+    }
     if (this.controls.fxIblSpecular) {
       this.controls.fxIblSpecular.value = String(normalized.ibl_specular);
     }
@@ -1361,6 +1408,9 @@ export class EffectsPanel {
         sun_scatter: Number(
           this.controls.fxFogSunScatter?.value ?? POST_FX_DEFAULTS.fog.sun_scatter,
         ),
+        start_distance: Number(
+          this.controls.fxFogStart?.value ?? POST_FX_DEFAULTS.fog.start_distance,
+        ),
       },
       ibl_specular: Number(this.controls.fxIblSpecular?.value ?? POST_FX_DEFAULTS.ibl_specular),
       pcf_radius: POST_FX_DEFAULTS.pcf_radius,
@@ -1379,9 +1429,12 @@ export class EffectsPanel {
     if (this.controls.fxBloomKneeVal && Number.isFinite(normalized.bloomKnee)) {
       this.controls.fxBloomKneeVal.textContent = normalized.bloomKnee.toFixed(2);
     }
+    if (this.controls.fxFogStartVal && Number.isFinite(normalized.fog.start_distance)) {
+      this.controls.fxFogStartVal.textContent = normalized.fog.start_distance.toFixed(0);
+    }
     if (this.controls.fxStatus) {
       this.controls.fxStatus.textContent = validation.ok
-        ? `${tonePrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · Sharpen ${normalized.sharpen.toFixed(2)} · Bloom Knee ${normalized.bloomKnee.toFixed(2)} · Dither ${normalized.dither ? 'on' : 'off'} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · IBL ${normalized.ibl_specular.toFixed(2)}`
+        ? `${tonePrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · Sharpen ${normalized.sharpen.toFixed(2)} · Bloom Knee ${normalized.bloomKnee.toFixed(2)} · Dither ${normalized.dither ? 'on' : 'off'} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · Fog Start ${normalized.fog.start_distance.toFixed(0)} · IBL ${normalized.ibl_specular.toFixed(2)}`
         : validation.errors[0];
     }
     if (this.controls.fxApply) {

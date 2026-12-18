@@ -18,6 +18,7 @@ import {
   patchShadowCascadeSettings,
   patchSkySettings,
   patchToneMapping,
+  readFogStartDistance,
   readFogSunScatter,
   readPostBloomKnee,
   readPostDither,
@@ -1352,11 +1353,135 @@ for (const marker of [
   assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 40 marker: ${marker}`);
 }
 
+// ---------------------------------------------------------------------------
+// Wave 41: Foreground Fog Start Distance Slider (#fxFogStart)
+// ---------------------------------------------------------------------------
+assert.deepEqual(POST_FX_BOUNDS.fog_start_distance, [0, 10000]);
+assert.equal(POST_FX_DEFAULTS.fog.start_distance, 0);
+
+// readFogStartDistance & readPostFx clamping / defaults
+assert.equal(readFogStartDistance({}), 0);
+assert.equal(readFogStartDistance({ environment: { fog: { start_distance: 25 } } }), 25);
+assert.equal(readFogStartDistance({ environment: { fog: { start_distance: -10 } } }), 0);
+assert.equal(readFogStartDistance({ environment: { fog: { start_distance: 99999 } } }), 10000);
+assert.equal(readPostFx({ environment: { fog: { start_distance: 42 } } }).fog.start_distance, 42);
+
+// Validation bounds
+assert.equal(validatePostFxValues({ fog: { start_distance: 15 } }).ok, true);
+assert.equal(validatePostFxValues({ fog: { start_distance: -1 } }).ok, false);
+assert.equal(validatePostFxValues({ fog: { start_distance: 10001 } }).ok, false);
+
+// Default omission & non-zero serialization + reset stripping
+const fogStartDefaultPatch = buildPostFxPatch({}, { fog: { start_distance: 0 } });
+assert.equal(fogStartDefaultPatch.environment, undefined);
+
+const fogStartNonZeroPatch = buildPostFxPatch({}, { fog: { start_distance: 18 } });
+assert.equal(fogStartNonZeroPatch.environment.fog.start_distance, 18);
+
+const fogStartZeroWithFalloff = buildPostFxPatch(fogStartNonZeroPatch, {
+  fog: { height_falloff: 0.3, start_distance: 0 },
+});
+assert.equal(fogStartZeroWithFalloff.environment.fog.height_falloff, 0.3);
+assert.equal('start_distance' in fogStartZeroWithFalloff.environment.fog, false);
+
+const fogAllReset = buildPostFxPatch(fogStartNonZeroPatch, POST_FX_DEFAULTS);
+assert.equal(fogAllReset.environment.fog, undefined);
+
+// EffectsPanel DOM sync, input, apply & reset for #fxFogStart
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => ({
+    dataset: { effect: name },
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    addEventListener(type, fn) {
+      if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+      listeners.get(`${name}:${type}`).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+    },
+  });
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'fxFogStart',
+    'fxFogStartVal',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: { querySelectorAll: () => Object.values(controls) },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxFogStart.value, '0');
+  assert.equal(controls.fxFogStartVal.textContent, '0');
+
+  panel.syncPostFxFromScene(
+    {
+      entities: {
+        world: {
+          components: {
+            'engine.render_pipeline@1': {
+              environment: { fog: { start_distance: 35 } },
+            },
+          },
+        },
+      },
+    },
+    'world',
+  );
+  assert.equal(controls.fxFogStart.value, '35');
+  assert.equal(controls.fxFogStartVal.textContent, '35');
+  assert.match(controls.fxStatus.textContent, /Fog Start 35/);
+
+  controls.fxFogStart.value = '60';
+  await controls.fxFogStart.emit('input');
+  assert.equal(controls.fxFogStartVal.textContent, '60');
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.fog.start_distance, 60);
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxFogStart.value, '0');
+  assert.equal(controls.fxFogStartVal.textContent, '0');
+}
+
+// Verify web/index.html Wave 41 #fxFogStart slider markup
+for (const marker of ['id="fxFogStart"', 'id="fxFogStartVal"', 'data-effect="fxFogStart"']) {
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 41 marker: ${marker}`);
+}
+
 console.log(
   JSON.stringify({
     ok: true,
-    checks: 138,
+    checks: 158,
     scope:
-      'effect-preview-guards-sky-dome-clouds-stars-shadow-cascades-tone-mapping-fog-sun-scatter-sharpen-dither-and-bloom-knee',
+      'effect-preview-guards-sky-dome-clouds-stars-shadow-cascades-tone-mapping-fog-sun-scatter-fog-start-sharpen-dither-and-bloom-knee',
   }),
 );
