@@ -179,7 +179,8 @@ impl ProjectService {
                     | "script_check_missing_file"
                     | "context_scene_not_found"
                     | "find_scene_not_found"
-                    | "scene_tree_not_found" => 404,
+                    | "scene_tree_not_found"
+                    | "budget_scene_not_found" => 404,
                     "revision_conflict"
                     | "stale_query_observation"
                     | "stale_query_cursor"
@@ -336,6 +337,12 @@ impl ProjectService {
                     max_depth,
                     max_nodes,
                 )?;
+                Ok(Reply::Json(value))
+            }
+            ("GET", "/api/budget") => {
+                let scene = query_optional_string(query, "scene")?;
+                let value =
+                    crate::budget::audit_project_budget(self.project.root(), scene.as_deref())?;
                 Ok(Reply::Json(value))
             }
             ("POST", "/api/debug/frame") => {
@@ -1771,6 +1778,80 @@ mod tests {
 
         // 6. Cross-origin Origin header -> 403 forbidden_origin.
         let (status, resp) = get_json(&service, "/api/scene-tree", Some("http://evil.example"));
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "forbidden_origin");
+    }
+
+    #[test]
+    fn http_budget_audits_scenes_and_enforces_confinement_and_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::create_dir_all(dir.path().join("scenes")).unwrap();
+        std::fs::write(
+            dir.path().join("engine.toml"),
+            "format_version = 1\nname = \"HttpBudget\"\nentry_scene = \"scenes/main.scene.json\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("scenes/main.scene.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "entities": {
+                    "e1": { "label": "Lamp", "components": { "engine.light@1": { "kind": "spot", "cast_shadows": true } } }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("scenes/heavy.scene.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "entities": {
+                    "p1": { "label": "P1", "components": { "engine.light@1": { "kind": "point", "cast_shadows": true } } },
+                    "p2": { "label": "P2", "components": { "engine.light@1": { "kind": "point", "cast_shadows": true } } },
+                    "p3": { "label": "P3", "components": { "engine.light@1": { "kind": "point", "cast_shadows": true } } }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let service = ProjectService::bind(dir.path(), &web, 0).unwrap();
+
+        // 1. Whole-project GET /api/budget -> 200 OK with exceeded status from heavy.scene.json.
+        let (status, resp) = get_json(&service, "/api/budget", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["scenes_scanned"], 2);
+        assert_eq!(resp["result"]["passed"], false);
+        assert_eq!(resp["result"]["status"], "exceeded");
+        assert_eq!(resp["result"]["exceeded_count"], 1);
+
+        // 2. Single-scene ?scene=scenes%2Fmain.scene.json -> status "ok".
+        let (status, resp) = get_json(&service, "/api/budget?scene=scenes%2Fmain.scene.json", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["passed"], true);
+        assert_eq!(resp["result"]["status"], "ok");
+
+        // 3. Traversal -> 403 path_outside_project.
+        let (status, resp) = get_json(&service, "/api/budget?scene=..%2Foutside.scene.json", None);
+        assert_eq!(status, 403);
+        assert_eq!(resp["error"]["code"], "path_outside_project");
+
+        // 4. Missing scene -> 404 budget_scene_not_found.
+        let (status, resp) = get_json(
+            &service,
+            "/api/budget?scene=scenes%2Fmissing.scene.json",
+            None,
+        );
+        assert_eq!(status, 404);
+        assert_eq!(resp["error"]["code"], "budget_scene_not_found");
+
+        // 5. Cross-origin Origin header -> 403 forbidden_origin.
+        let (status, resp) = get_json(&service, "/api/budget", Some("http://evil.example"));
         assert_eq!(status, 403);
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error"]["code"], "forbidden_origin");

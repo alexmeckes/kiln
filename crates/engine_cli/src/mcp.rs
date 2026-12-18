@@ -986,6 +986,13 @@ impl McpAdapter {
                     max_nodes,
                 )
             }
+            "engine_scene_budget" => {
+                let scene_path = take_field(&mut args, "scene_path")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                crate::budget::audit_project_budget(self.project.root(), scene_path.as_deref())
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1501,6 +1508,15 @@ fn build_tool_definitions() -> Vec<Value> {
                 "scene_path": {"type": "string", "description": "Optional project-relative scene path"},
                 "max_depth": {"type": "integer", "minimum": 1, "maximum": 32, "default": 16, "description": "Maximum hierarchy depth"},
                 "max_nodes": {"type": "integer", "minimum": 1, "maximum": 512, "default": 128, "description": "Maximum emitted nodes"}
+            }),
+            vec![],
+            true,
+        ),
+        (
+            "engine_scene_budget",
+            "Audit scene GPU and runtime budgets. Checks local lights, shadow faces, scripts, views, and post effects against engine limits without compiling.",
+            json!({
+                "scene_path": {"type": "string", "description": "Optional project-relative scene path"}
             }),
             vec![],
             true,

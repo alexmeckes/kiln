@@ -15,6 +15,7 @@ mod asset_references;
 pub mod audio;
 mod authoring;
 pub mod behavior;
+pub mod budget;
 pub mod changes;
 pub mod character;
 pub mod cloud_progress;
@@ -581,6 +582,18 @@ pub enum Command {
         /// Maximum total nodes to emit (`1..=512`, default `128`).
         #[arg(long, default_value_t = scene_tree::DEFAULT_MAX_NODES)]
         max_nodes: usize,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Audit scene & project GPU/runtime resource counts against engine ceilings without compiling.
+    Budget {
+        /// Project directory containing `engine.toml` or `scenes/` (defaults to `.`).
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Optional project-relative scene path to audit instead of all discovered scenes.
+        #[arg(long)]
+        scene: Option<String>,
         /// Emit single-line compact JSON output.
         #[arg(long)]
         compact: bool,
@@ -1386,6 +1399,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             max_nodes,
             compact: _,
         } => scene_tree::build_scene_tree(&project, scene.as_deref(), max_depth, max_nodes),
+        Command::Budget {
+            project,
+            scene,
+            compact: _,
+        } => budget::audit_project_budget(&project, scene.as_deref()),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {

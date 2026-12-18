@@ -202,6 +202,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                         | Command::AssetAudit { compact: true, .. }
                         | Command::Health { compact: true, .. }
                         | Command::SceneTree { compact: true, .. }
+                        | Command::Budget { compact: true, .. }
                 );
             let cli = Cli {
                 command: parsed.command,
@@ -217,6 +218,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                     | Command::VerifyPackage { .. }
                     | Command::ScriptCheck { .. }
                     | Command::Health { .. }
+                    | Command::Budget { .. }
             );
             output = CommandOutput::for_command(&cli.command, compact);
             execute_with_application(cli, factory)
@@ -328,6 +330,7 @@ pub(crate) fn execute_with_application(
             | Command::AssetAudit { .. }
             | Command::Health { .. }
             | Command::SceneTree { .. }
+            | Command::Budget { .. }
     ) {
         return execute(cli);
     }
@@ -728,6 +731,22 @@ mod tests {
         assert_eq!(scene.as_deref(), Some("scenes/hub.scene.json"));
         assert_eq!(max_depth, 4);
         assert_eq!(max_nodes, 64);
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "--compact",
+            "budget",
+            "--project",
+            ".",
+            "--scene",
+            "scenes/citadel.scene.json",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        let Command::Budget { scene, .. } = parsed.command else {
+            panic!("expected budget");
+        };
+        assert_eq!(scene.as_deref(), Some("scenes/citadel.scene.json"));
 
         let parsed = EntryCli::try_parse_from([
             "engine",
