@@ -25,7 +25,10 @@ pub use dynamics::{
 };
 #[path = "particles_validation.rs"]
 mod validation;
-pub use presentation::{extract_particles, particle_mesh_ids, particle_texture_ids};
+pub use presentation::{
+    ParticleExtractionScratch, extract_particles, extract_particles_into,
+    extract_particles_with_scratch, particle_mesh_ids, particle_texture_ids,
+};
 pub use preview::{ParticlePreview, preview_particles};
 pub use runtime::{
     emit_particles, pause_particles, play_particles, restart_particles, stop_particles,
