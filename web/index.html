@@ -727,6 +727,14 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
                   value="2048"
               /></label>
               <button data-script="check" type="button">Check &amp; Dry-Run</button>
+              <button
+                id="script-check-all-btn"
+                data-script="checkAll"
+                type="button"
+                class="script-check-all-btn"
+              >
+                Check All Scenes
+              </button>
               <button data-script="apply" type="button" class="primary" disabled>
                 Apply to entity
               </button>
@@ -771,6 +779,12 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
               <pre data-script="diagnostics" class="mono script-diagnostics">
 Click Check &amp; Dry-Run to validate syntax and estimate fuel budget.
               </pre>
+              <div
+                id="script-check-all-results"
+                data-script="checkAllResults"
+                class="script-check-all-results"
+                hidden
+              ></div>
               <p data-script="cheatsheet" class="mono script-cheatsheet">
                 VM v2 builtins: entity_id() · get_entity_pos(id) · set_entity_pos(id, x, y, z) ·
                 distance(a, b) · find_nearest_entity(prefix, r) · set_rotation_euler(rx, ry, rz) ·

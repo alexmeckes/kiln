@@ -23,6 +23,7 @@ import {
   checkScript as apiCheckScript,
   findEntities as apiFindEntities,
   projectHealth as apiProjectHealth,
+  scriptCheckAllScenes as apiScriptCheckAllScenes,
 } from './project-api.js';
 import { createPerfAuditController } from './perf-audit-ui.js';
 import { createEntitySearchController } from './entity-search-ui.js';
@@ -604,6 +605,7 @@ const scriptPanel = new ScriptPanel({
       dryRunTicks: dry_run_ticks ?? ticks ?? 60,
       fuelLimit: fuel_limit,
     }),
+  onCheckAllScenes: async ({ dryRunTicks = 10 } = {}) => apiScriptCheckAllScenes({ dryRunTicks }),
   onError: fail,
 });
 // All prepared candidates retain the observation that produced them. commit() owns
