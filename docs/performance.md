@@ -4106,3 +4106,11 @@ budgets:
   recycles dynamic batch `group_lists` scratch vectors inside `ViewContainers`
   (bounded by `staging::PER_BUFFER_LIMIT`) so steady-state frames incur zero
   heap allocations for dynamic draw grouping.
+- **2D sprite frustum culling & zero-alloc parallel particle/trail extraction (Wave 36)**:
+  `crates/engine_render/src/renderer_sprites.rs` culls off-screen 2D sprite and
+  tilemap quads conservatively against view `FrustumPlanes` before GPU instance
+  packing (reporting `sprite_culled_quads` while keeping visible painter order
+  bit-exact), while `crates/engine_features/src/{particles_presentation.rs, trails_presentation.rs}`
+  add reusable `ParticleExtractionScratch`, `extract_particles_into`, and
+  `extract_trails_into` eliminating steady-state per-frame heap allocations with
+  bit-exact parallel multi-emitter extraction.

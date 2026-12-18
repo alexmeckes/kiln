@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import {
   PERF_PILL_CLASSES,
   createPerfAuditController,
+  formatByteSize,
   summarizePerfAudit,
+  summarizeProjectHealth,
 } from '../web/perf-audit-ui.js';
 
 function makeClassList() {
@@ -268,6 +270,130 @@ assert.equal(rOff.tone, 'offline');
 assert.equal(button.textContent, 'Perf: offline');
 assert.equal(controller.observation().error, 'Failed to fetch');
 
+// 2b. Wave 36: summarizeProjectHealth, formatByteSize & XSS-safe healthContainer rendering
+assert.equal(formatByteSize(0), '0 B');
+assert.equal(formatByteSize(512), '512 B');
+assert.equal(formatByteSize(2048), '2.0 KiB');
+assert.equal(formatByteSize(2 * 1024 * 1024), '2.00 MiB');
+
+const healthOk = summarizeProjectHealth({
+  status: 'ok',
+  passed: true,
+  scripts: { total_scripts: 2, passed_scripts: 2, failed_scripts: 0 },
+  assets: { missing_count: 0, orphan_count: 0, orphan_bytes: 0, total_asset_bytes: 4096 },
+  issues: [],
+});
+assert.equal(healthOk.tone, 'ok');
+assert.equal(healthOk.badgeLabel, 'OK');
+assert.equal(healthOk.totalSizeLabel, '4.0 KiB');
+assert.match(healthOk.summaryText, /Scripts 2\/2 \(0 failed\)/);
+
+const healthAdv = summarizeProjectHealth({
+  status: 'ok_with_advisories',
+  passed: true,
+  scripts: { total_scripts: 1, passed_scripts: 1, failed_scripts: 0 },
+  assets: { missing_count: 0, orphan_count: 2, orphan_bytes: 3072, total_asset_bytes: 10240 },
+  issues: [],
+});
+assert.equal(healthAdv.tone, 'advisory');
+assert.equal(healthAdv.badgeLabel, 'ADVISORY');
+assert.equal(healthAdv.orphanSizeLabel, '3.0 KiB');
+
+const healthFail = summarizeProjectHealth({
+  status: 'failed',
+  passed: false,
+  scripts: { total_scripts: 3, passed_scripts: 2, failed_scripts: 1 },
+  assets: { missing_count: 1, orphan_count: 0, orphan_bytes: 0, total_asset_bytes: 1024 },
+  issues: [{ category: 'script', path: 'scenes/main.scene.json', message: 'Syntax error' }],
+});
+assert.equal(healthFail.tone, 'failed');
+assert.equal(healthFail.badgeLabel, 'FAILED');
+assert.equal(healthFail.issues.length, 1);
+
+for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
+  const hOff = summarizeProjectHealth(bad);
+  assert.equal(hOff.tone, 'offline');
+  assert.equal(hOff.badgeLabel, 'OFFLINE');
+}
+
+{
+  const hDoc = makeMockDocument();
+  const hButton = makeMockNode('button', hDoc);
+  const hPopover = makeMockNode('div', hDoc);
+  const hList = makeMockNode('ul', hDoc);
+  const hSummary = makeMockNode('p', hDoc);
+  const hRefresh = makeMockNode('button', hDoc);
+  const hHealth = makeMockNode('div', hDoc);
+
+  let healthMode = 'failed';
+  const hCtrl = createPerfAuditController({
+    button: hButton,
+    popover: hPopover,
+    list: hList,
+    summary: hSummary,
+    refreshButton: hRefresh,
+    healthContainer: hHealth,
+    document: hDoc,
+    fetchAudit: async () => ({ status: 'ok', advisory_count: 0, checks: [] }),
+    loadHealth: async () => {
+      if (healthMode === 'failed') {
+        return {
+          status: 'failed',
+          passed: false,
+          scripts: { total_scripts: 2, passed_scripts: 1, failed_scripts: 1 },
+          assets: {
+            missing_count: 1,
+            orphan_count: 1,
+            orphan_bytes: 2048,
+            total_asset_bytes: 8192,
+          },
+          issues: [
+            {
+              category: 'script',
+              path: 'scenes/<img src=x onerror=alert(1)>.scene.json',
+              message: '<script>alert(1)</script> fuel exhausted',
+            },
+          ],
+        };
+      }
+      if (healthMode === '404') {
+        const err = new Error('404: Not Found');
+        err.status = 404;
+        throw err;
+      }
+      return {
+        status: 'ok',
+        passed: true,
+        scripts: { total_scripts: 2, passed_scripts: 2, failed_scripts: 0 },
+        assets: { missing_count: 0, orphan_count: 0, orphan_bytes: 0, total_asset_bytes: 512 },
+        issues: [],
+      };
+    },
+  });
+
+  await hCtrl.refresh();
+  assert.equal(hHealth.hidden, false);
+  assert.equal(hHealth.innerHtmlWrites, 0);
+  assert.equal(hCtrl.observation().health.tone, 'failed');
+  assert.equal(hHealth.children[0].children[1].textContent, 'FAILED');
+  assert.equal(
+    hHealth.children[2].children[0].textContent,
+    '[script] scenes/<img src=x onerror=alert(1)>.scene.json: <script>alert(1)</script> fuel exhausted',
+  );
+
+  // Health 404 degrades gracefully without breaking perf pill
+  healthMode = '404';
+  await hCtrl.refresh();
+  assert.equal(hCtrl.observation().tone, 'ok');
+  assert.equal(hCtrl.observation().health.tone, 'offline');
+  assert.match(hHealth.children[1].textContent, /404: Not Found/);
+
+  healthMode = 'ok';
+  await hCtrl.refresh();
+  assert.equal(hCtrl.observation().health.tone, 'ok');
+  assert.equal(hHealth.children[0].children[1].textContent, 'OK');
+}
+
 // 3. Studio HTML, CSS & app.js integration markers
 const indexHtml = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 for (const marker of [
@@ -276,8 +402,9 @@ for (const marker of [
   'id="perf-audit-refresh"',
   'id="perf-audit-summary"',
   'id="perf-audit-list"',
+  'id="perf-audit-health"',
 ]) {
-  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 29 marker: ${marker}`);
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 29/36 marker: ${marker}`);
 }
 
 const styleCss = readFileSync(new URL('../web/style.css', import.meta.url), 'utf8');
@@ -286,8 +413,10 @@ for (const marker of [
   '.perf-pill-advisory',
   '.perf-pill-offline',
   '.perf-audit-popover',
+  '.perf-audit-health',
+  '.perf-health-badge-failed',
 ]) {
-  assert.ok(styleCss.includes(marker), `web/style.css missing Wave 29 marker: ${marker}`);
+  assert.ok(styleCss.includes(marker), `web/style.css missing Wave 29/36 marker: ${marker}`);
 }
 
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
@@ -296,8 +425,10 @@ for (const marker of [
   'createPerfAuditController(',
   'perfAudit.refresh()',
   'perfAudit: () => perfAudit.observation()',
+  'healthContainer:',
+  'loadHealth:',
 ]) {
-  assert.ok(appJs.includes(marker), `web/app.js missing Wave 29 marker: ${marker}`);
+  assert.ok(appJs.includes(marker), `web/app.js missing Wave 29/36 marker: ${marker}`);
 }
 
 console.log(
@@ -308,6 +439,7 @@ console.log(
       'createPerfAuditController dom/classList/toggle/re-check',
       'xss-safe textContent rendering without innerHTML',
       '404 and offline graceful fallback',
+      'summarizeProjectHealth & XSS-safe health/assets section in popover',
       'studio html, css & app.js markers',
     ],
   }),

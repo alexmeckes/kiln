@@ -18,6 +18,7 @@ import {
   ASSET_AUDIT_ENDPOINT,
   CONTEXT_ENDPOINT,
   FIND_ENDPOINT,
+  HEALTH_ENDPOINT,
   PERF_AUDIT_ENDPOINT,
   ProjectApi,
   SCRIPT_CHECK_ENDPOINT,
@@ -26,6 +27,7 @@ import {
   fetchPerfAudit,
   fetchProjectContext,
   findEntities,
+  projectHealth,
   scriptCheckAllScenes,
 } from '../web/project-api.js';
 
@@ -1105,6 +1107,89 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
   );
 }
 
+// 5f. Wave 36: ProjectApi.health / projectHealth (`GET /api/health`)
+{
+  assert.equal(HEALTH_ENDPOINT, '/api/health');
+
+  const healthCalls = [];
+  const abortController = new AbortController();
+  const healthApi = new ProjectApi({
+    baseUrl: 'http://127.0.0.1:4199/',
+    fetchImpl: async (url, init) => {
+      healthCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            passed: true,
+            status: 'ok',
+            issue_count: 0,
+            advisory_count: 0,
+            issues: [],
+            scripts: { ok: true, total_scripts: 2, passed_scripts: 2, failed_scripts: 0 },
+            assets: { status: 'ok', missing_count: 0, orphan_count: 0, total_asset_bytes: 0 },
+          },
+        }),
+      };
+    },
+  });
+
+  const defaultHealth = await healthApi.health();
+  assert.equal(healthCalls[0].url, 'http://127.0.0.1:4199/api/health');
+  assert.equal(healthCalls[0].init.method, 'GET');
+  assert.equal(healthCalls[0].init.cache, 'no-store');
+  assert.equal(defaultHealth.passed, true);
+  assert.equal(defaultHealth.status, 'ok');
+
+  await healthApi.health({ dryRunTicks: 15, signal: abortController.signal });
+  assert.equal(healthCalls[1].url, 'http://127.0.0.1:4199/api/health?dry_run_ticks=15');
+  assert.equal(healthCalls[1].init.signal, abortController.signal);
+
+  await assert.rejects(
+    () =>
+      projectHealth({
+        dryRunTicks: 999,
+        fetchImpl: async () => ({
+          ok: false,
+          status: 400,
+          statusText: 'Bad Request',
+          json: async () => ({
+            ok: false,
+            error: { code: 'invalid_health_options', message: 'dry_run_ticks out of bounds' },
+          }),
+        }),
+      }),
+    (err) => err.status === 400 && err.code === 'invalid_health_options',
+  );
+  await assert.rejects(
+    () =>
+      projectHealth({
+        fetchImpl: async () => ({
+          ok: false,
+          status: 404,
+          statusText: 'Not Found',
+          json: async () => ({ ok: false, error: { code: 'not_found', message: 'Missing route' } }),
+        }),
+      }),
+    (err) => err.status === 404 && err.code === 'not_found',
+  );
+  await assert.rejects(
+    () =>
+      projectHealth({
+        fetchImpl: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+      }),
+    (err) => err.offline === true,
+  );
+  await assert.rejects(
+    () => projectHealth({ fetchImpl: null }),
+    (err) => err.offline === true,
+  );
+}
+
 // 6. Verify Studio HTML, CSS & app.js markers for Wave 23/24 Sky Dome & Script-Check UI
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 for (const marker of ["from './project-api.js'", 'checkScript:']) {
@@ -1159,6 +1244,7 @@ console.log(
       'project-api get /api/context query encoding & error/offline handling',
       'project-api scriptCheckAllScenes & findEntities query/error/offline handling',
       'project-api get /api/asset-audit query & error/offline handling',
+      'project-api get /api/health query & error/offline handling',
       'studio html, css & app.js markers',
     ],
   }),

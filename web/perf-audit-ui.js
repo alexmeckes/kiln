@@ -74,6 +74,94 @@ export function summarizePerfAudit(audit) {
   };
 }
 
+export function formatByteSize(bytes) {
+  const num = Number(bytes);
+  if (!Number.isFinite(num) || num <= 0) return '0 B';
+  if (num < 1024) return `${Math.round(num)} B`;
+  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KiB`;
+  return `${(num / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+function normalizeHealthIssue(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  return {
+    category: String(entry.category ?? 'issue'),
+    path: String(entry.path ?? ''),
+    message: String(entry.message ?? ''),
+  };
+}
+
+/**
+ * Pure deterministic summary of a `GET /api/health` (`kiln health`) payload.
+ */
+export function summarizeProjectHealth(health) {
+  if (
+    !health ||
+    typeof health !== 'object' ||
+    !['ok', 'ok_with_advisories', 'failed'].includes(health.status)
+  ) {
+    return {
+      tone: 'offline',
+      status: 'offline',
+      badgeLabel: 'OFFLINE',
+      passed: false,
+      scriptsPassed: 0,
+      scriptsFailed: 0,
+      totalScripts: 0,
+      missingAssets: 0,
+      orphanAssets: 0,
+      orphanBytes: 0,
+      totalAssetBytes: 0,
+      totalSizeLabel: '0 B',
+      orphanSizeLabel: '0 B',
+      issues: [],
+      summaryText: 'Project health summary unavailable (service offline).',
+    };
+  }
+
+  const scripts = health.scripts && typeof health.scripts === 'object' ? health.scripts : {};
+  const assets = health.assets && typeof health.assets === 'object' ? health.assets : {};
+  const scriptsPassed = Math.max(0, Math.trunc(Number(scripts.passed_scripts ?? 0)) || 0);
+  const scriptsFailed = Math.max(0, Math.trunc(Number(scripts.failed_scripts ?? 0)) || 0);
+  const totalScripts = Math.max(
+    scriptsPassed + scriptsFailed,
+    Math.trunc(Number(scripts.total_scripts ?? 0)) || 0,
+  );
+  const missingAssets = Math.max(0, Math.trunc(Number(assets.missing_count ?? 0)) || 0);
+  const orphanAssets = Math.max(0, Math.trunc(Number(assets.orphan_count ?? 0)) || 0);
+  const orphanBytes = Math.max(0, Number(assets.orphan_bytes ?? 0) || 0);
+  const totalAssetBytes = Math.max(0, Number(assets.total_asset_bytes ?? 0) || 0);
+  const totalSizeLabel = formatByteSize(totalAssetBytes);
+  const orphanSizeLabel = formatByteSize(orphanBytes);
+  const issues = Array.isArray(health.issues)
+    ? health.issues.map(normalizeHealthIssue).filter(Boolean)
+    : [];
+
+  const tone =
+    health.status === 'ok' ? 'ok' : health.status === 'ok_with_advisories' ? 'advisory' : 'failed';
+  const badgeLabel = tone === 'ok' ? 'OK' : tone === 'advisory' ? 'ADVISORY' : 'FAILED';
+  const passed = Boolean(health.passed ?? tone !== 'failed');
+  const summaryText = `Scripts ${scriptsPassed}/${totalScripts} (${scriptsFailed} failed) · Assets ${totalSizeLabel} (${missingAssets} missing, ${orphanAssets} orphan${orphanAssets === 1 ? '' : 's'} ${orphanSizeLabel})`;
+
+  return {
+    tone,
+    status: health.status,
+    badgeLabel,
+    passed,
+    scriptsPassed,
+    scriptsFailed,
+    totalScripts,
+    missingAssets,
+    orphanAssets,
+    orphanBytes,
+    totalAssetBytes,
+    totalSizeLabel,
+    orphanSizeLabel,
+    issues,
+    summaryText,
+  };
+}
+
 function setPillToneClass(button, tone) {
   if (!button?.classList) return;
   for (const [key, className] of Object.entries(PERF_PILL_CLASSES)) {
@@ -98,16 +186,25 @@ export function createPerfAuditController({
   list = null,
   summary = null,
   refreshButton = null,
+  healthContainer = null,
   fetchAudit = fetchPerfAudit,
+  loadHealth = null,
   document: docOverride = null,
 } = {}) {
   let open = false;
   let loading = false;
   let lastSummary = summarizePerfAudit(null);
   let lastError = null;
+  let lastHealth = summarizeProjectHealth(null);
+  let lastHealthError = null;
 
   const resolveDoc = () =>
-    docOverride ?? list?.ownerDocument ?? popover?.ownerDocument ?? button?.ownerDocument ?? null;
+    docOverride ??
+    healthContainer?.ownerDocument ??
+    list?.ownerDocument ??
+    popover?.ownerDocument ??
+    button?.ownerDocument ??
+    null;
 
   const setOpen = (next) => {
     open = Boolean(next);
@@ -196,15 +293,82 @@ export function createPerfAuditController({
     return lastSummary;
   };
 
+  const renderHealth = (health, error = null) => {
+    lastHealth = summarizeProjectHealth(health);
+    lastHealthError = error ? String(error.message || error) : null;
+    if (!healthContainer) return lastHealth;
+    const doc = resolveDoc();
+    if (!doc?.createElement) return lastHealth;
+
+    healthContainer.hidden = false;
+    const nodes = [];
+    const header = makeNode(doc, 'div', 'perf-health-header');
+    const title = makeNode(doc, 'strong', '', 'Project Health & Assets');
+    const badge = makeNode(
+      doc,
+      'span',
+      `mono perf-health-badge perf-health-badge-${lastHealth.tone}`,
+      lastHealth.badgeLabel,
+    );
+    header.append(title, badge);
+    nodes.push(header);
+
+    const metrics = makeNode(
+      doc,
+      'p',
+      'mono perf-health-metrics',
+      lastHealthError ? `${lastHealth.summaryText} (${lastHealthError})` : lastHealth.summaryText,
+    );
+    nodes.push(metrics);
+
+    if (lastHealth.issues.length > 0) {
+      const ul = makeNode(doc, 'ul', 'perf-health-issues');
+      for (const issue of lastHealth.issues) {
+        const li = makeNode(
+          doc,
+          'li',
+          'mono perf-health-issue',
+          issue.path
+            ? `[${issue.category}] ${issue.path}: ${issue.message}`
+            : `[${issue.category}] ${issue.message}`,
+        );
+        ul.append(li);
+      }
+      nodes.push(ul);
+    }
+
+    if (typeof healthContainer.replaceChildren === 'function') {
+      healthContainer.replaceChildren(...nodes);
+    } else {
+      healthContainer.textContent = '';
+      for (const node of nodes) {
+        healthContainer.append?.(node);
+      }
+    }
+    return lastHealth;
+  };
+
   const refresh = async () => {
     if (loading) return lastSummary;
     loading = true;
     if (refreshButton) refreshButton.disabled = true;
     try {
-      const report = await fetchAudit();
-      return render(report, null);
-    } catch (error) {
-      return render(null, error);
+      let auditResult;
+      try {
+        const report = await fetchAudit();
+        auditResult = render(report, null);
+      } catch (error) {
+        auditResult = render(null, error);
+      }
+      if (typeof loadHealth === 'function') {
+        try {
+          const healthReport = await loadHealth();
+          renderHealth(healthReport, null);
+        } catch (error) {
+          renderHealth(null, error);
+        }
+      }
+      return auditResult;
     } finally {
       loading = false;
       if (refreshButton) refreshButton.disabled = false;
@@ -220,12 +384,16 @@ export function createPerfAuditController({
 
   setOpen(false);
   render(null, null);
+  if (healthContainer && typeof loadHealth === 'function') {
+    renderHealth(null, null);
+  }
 
   return {
     refresh,
     toggle,
     setOpen,
     render,
+    renderHealth,
     observation: () => ({
       open,
       loading,
@@ -235,6 +403,8 @@ export function createPerfAuditController({
       checks: lastSummary.checks,
       summaryText: lastSummary.summaryText,
       error: lastError,
+      health: lastHealth,
+      healthError: lastHealthError,
     }),
   };
 }
