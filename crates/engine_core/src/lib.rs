@@ -852,6 +852,7 @@ impl<'a> EntityView<'a> {
 pub struct EngineWorld {
     pub(crate) derived_identity: Arc<()>,
     hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
+    scene_codecs_scratch: std::sync::Mutex<scene_projection::SceneCodecsScratch>,
     typed_query_cache: typed_queries::QueryCache,
     restore_projection: entity_lifecycle::RestoreProjection,
     ecs: EcsWorld,
@@ -903,6 +904,9 @@ impl EngineWorld {
         let mut world = Self {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
+            scene_codecs_scratch: std::sync::Mutex::new(
+                scene_projection::SceneCodecsScratch::default(),
+            ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
             ecs,
@@ -1053,6 +1057,9 @@ impl EngineWorld {
         let mut cloned = Self {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
+            scene_codecs_scratch: std::sync::Mutex::new(
+                scene_projection::SceneCodecsScratch::default(),
+            ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
             ecs,
@@ -1106,6 +1113,9 @@ impl EngineWorld {
         let mut staged = Self {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
+            scene_codecs_scratch: std::sync::Mutex::new(
+                scene_projection::SceneCodecsScratch::default(),
+            ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
             ecs,
@@ -2119,12 +2129,24 @@ impl EngineWorld {
         id: &str,
         meta: &EntityMeta,
     ) -> Result<(Transform, [[f32; 4]; 4]), String> {
-        if meta.parent.is_none() {
-            return self.root_presentation_transform(id, meta.entity);
+        self.presentation_transform_for(id, meta.entity, meta.parent.is_some())
+    }
+    pub(crate) fn presentation_transform_for(
+        &self,
+        id: &str,
+        entity: Entity,
+        has_parent: bool,
+    ) -> Result<(Transform, [[f32; 4]; 4]), String> {
+        if !has_parent {
+            return self.root_presentation_transform(id, entity);
         }
-        let matrix = self.cached_world_matrix_for(id, meta.entity)?;
+        let matrix = self.cached_world_matrix_for(id, entity)?;
         let transform = Self::decompose_world_matrix(id, matrix)?;
         Ok((transform, matrix.to_cols_array_2d()))
+    }
+    #[cfg(test)]
+    pub(crate) fn scene_codecs_scratch_metrics(&self) -> [(usize, usize); 2] {
+        self.scene_codecs_scratch.lock().unwrap().metrics()
     }
     /// One entity's row before any modifier: a pure function of its own components, its
     /// world matrix and its skin joints' or sprite bones' world matrices. The full build and

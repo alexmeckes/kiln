@@ -80,7 +80,13 @@ impl EngineWorld {
         } else {
             Projection::Discard
         };
-        let mut codecs = SceneCodecs::new(self, projection);
+        let mut scratch_guard = self.scene_codecs_scratch.try_lock().ok();
+        let mut fallback_scratch = scene_projection::SceneCodecsScratch::default();
+        let codecs_scratch = match scratch_guard.as_deref_mut() {
+            Some(scratch) => scratch,
+            None => &mut fallback_scratch,
+        };
+        let mut codecs = SceneCodecs::with_scratch(self, projection, codecs_scratch);
         if self.entities.len() >= PARALLEL_PROJECTION_THRESHOLD && parallel::worker_count() > 1 {
             let entries: Vec<(&String, &EntityMeta)> =
                 self.entities.iter().filter(|(id, _)| !skip(id)).collect();

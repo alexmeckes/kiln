@@ -260,6 +260,41 @@ impl EngineWorld {
     }
 }
 
+/// Compact compressed-sparse-row adjacency list over row indices `0..N` for zero-alloc
+/// O(1) steady-state graph traversal without UUID hashing or `BTreeMap` lookups.
+#[derive(Clone, Default)]
+struct CsrGraph {
+    offsets: Vec<usize>,
+    edges: Vec<usize>,
+}
+
+impl CsrGraph {
+    fn from_adjacency(node_count: usize, lists: &[Vec<usize>]) -> Self {
+        let total_edges: usize = lists.iter().map(Vec::len).sum();
+        let mut offsets = Vec::with_capacity(node_count + 1);
+        let mut edges = Vec::with_capacity(total_edges);
+        offsets.push(0);
+        for list in lists {
+            edges.extend_from_slice(list);
+            offsets.push(edges.len());
+        }
+        Self { offsets, edges }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.edges.is_empty()
+    }
+
+    #[inline]
+    fn neighbors(&self, pos: usize) -> &[usize] {
+        if pos + 1 >= self.offsets.len() {
+            return &[];
+        }
+        &self.edges[self.offsets[pos]..self.offsets[pos + 1]]
+    }
+}
+
 /// Derived lookups keyed by referenced id, so a despawned id still finds its dependants.
 #[derive(Clone, Default)]
 struct DependencyIndex {
@@ -267,12 +302,28 @@ struct DependencyIndex {
     children: BTreeMap<String, Vec<String>>,
     /// Skin joint or sprite bone id -> owner ids.
     deformers: BTreeMap<String, BTreeSet<String>>,
+    /// Row position `0..N` -> ECS `Entity` handle (parallel to `Rows::base`).
+    entities: Vec<Entity>,
+    /// Row position `0..N` -> whether the entity has a parent (parallel to `Rows::base`).
+    has_parent: Vec<bool>,
+    /// Row position `0..N` -> live child row positions.
+    children_csr: CsrGraph,
+    /// Row position `0..N` -> live skin/sprite-skin owner row positions.
+    deformers_csr: CsrGraph,
 }
 
 impl DependencyIndex {
     fn build(world: &EngineWorld) -> Self {
         let mut index = Self::default();
-        for (id, meta) in &world.entities {
+        let n = world.entities.len();
+        index.entities.reserve(n);
+        index.has_parent.reserve(n);
+        let mut id_to_pos: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::with_capacity(n);
+        for (pos, (id, meta)) in world.entities.iter().enumerate() {
+            id_to_pos.insert(id.as_str(), pos);
+            index.entities.push(meta.entity);
+            index.has_parent.push(meta.parent.is_some());
             if let Some(parent) = &meta.parent {
                 index
                     .children
@@ -281,8 +332,68 @@ impl DependencyIndex {
                     .push(id.clone());
             }
         }
+        if !index.children.is_empty() {
+            let mut adj = vec![Vec::new(); n];
+            for (parent, kids) in &index.children {
+                if let Some(&parent_pos) = id_to_pos.get(parent.as_str()) {
+                    let slot = &mut adj[parent_pos];
+                    slot.reserve(kids.len());
+                    for kid in kids {
+                        if let Some(&kid_pos) = id_to_pos.get(kid.as_str()) {
+                            slot.push(kid_pos);
+                        }
+                    }
+                }
+            }
+            index.children_csr = CsrGraph::from_adjacency(n, &adj);
+        }
         index.deformers = Self::deformers(world);
+        if !index.deformers.is_empty() {
+            index.deformers_csr = Self::build_deformers_csr(n, &index.deformers, &id_to_pos);
+        }
         index
+    }
+    fn with_updated_deformers(&self, world: &EngineWorld) -> Self {
+        let deformers = Self::deformers(world);
+        let n = world.entities.len();
+        let deformers_csr = if deformers.is_empty() {
+            CsrGraph::default()
+        } else {
+            let id_to_pos: std::collections::HashMap<&str, usize> = world
+                .entities
+                .keys()
+                .enumerate()
+                .map(|(pos, id)| (id.as_str(), pos))
+                .collect();
+            Self::build_deformers_csr(n, &deformers, &id_to_pos)
+        };
+        Self {
+            children: self.children.clone(),
+            deformers,
+            entities: self.entities.clone(),
+            has_parent: self.has_parent.clone(),
+            children_csr: self.children_csr.clone(),
+            deformers_csr,
+        }
+    }
+    fn build_deformers_csr(
+        node_count: usize,
+        deformers: &BTreeMap<String, BTreeSet<String>>,
+        id_to_pos: &std::collections::HashMap<&str, usize>,
+    ) -> CsrGraph {
+        let mut adj = vec![Vec::new(); node_count];
+        for (joint, owners) in deformers {
+            if let Some(&joint_pos) = id_to_pos.get(joint.as_str()) {
+                let slot = &mut adj[joint_pos];
+                slot.reserve(owners.len());
+                for owner in owners {
+                    if let Some(&owner_pos) = id_to_pos.get(owner.as_str()) {
+                        slot.push(owner_pos);
+                    }
+                }
+            }
+        }
+        CsrGraph::from_adjacency(node_count, &adj)
     }
     fn deformers(world: &EngineWorld) -> BTreeMap<String, BTreeSet<String>> {
         let mut deformers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -329,8 +440,15 @@ struct PresentationScratch {
     full_patches: Vec<(usize, RenderEntity, RenderEntity)>,
     gated_positions: Vec<usize>,
     gated_fresh: Vec<RenderEntity>,
+    derived_scratch: Vec<RenderEntity>,
     collapsed: Vec<(Entity, usize, bool)>,
     active_gate_ids: Vec<bevy_ecs::component::ComponentId>,
+    dirty_all_pos: Vec<usize>,
+    dirty_full_pos: Vec<usize>,
+    moved_pos: Vec<usize>,
+    seen_moved_pos: Vec<usize>,
+    seen_marks: Vec<u32>,
+    seen_gen: u32,
 }
 
 impl Clone for PresentationScratch {
@@ -345,8 +463,26 @@ impl PresentationScratch {
         self.full_patches.clear();
         self.gated_positions.clear();
         self.gated_fresh.clear();
+        self.derived_scratch.clear();
         self.collapsed.clear();
         self.active_gate_ids.clear();
+        self.dirty_all_pos.clear();
+        self.dirty_full_pos.clear();
+        self.moved_pos.clear();
+        self.seen_moved_pos.clear();
+    }
+
+    #[inline]
+    fn begin_seen_pass(&mut self, node_count: usize) -> u32 {
+        if self.seen_marks.len() < node_count {
+            self.seen_marks.resize(node_count, 0);
+        }
+        self.seen_gen = self.seen_gen.wrapping_add(1);
+        if self.seen_gen == 0 {
+            self.seen_marks.fill(0);
+            self.seen_gen = 1;
+        }
+        self.seen_gen
     }
 }
 
@@ -444,6 +580,28 @@ impl OnDemandPresentation {
             self.rows = None;
         }
     }
+    #[cfg(test)]
+    pub(crate) fn scratch_metrics(&self) -> [(usize, usize); 4] {
+        [
+            (
+                self.scratch.transforms.as_ptr() as usize,
+                self.scratch.transforms.capacity(),
+            ),
+            (
+                self.scratch.dirty_all_pos.as_ptr() as usize,
+                self.scratch.dirty_all_pos.capacity(),
+            ),
+            (
+                self.scratch.moved_pos.as_ptr() as usize,
+                self.scratch.moved_pos.capacity(),
+            ),
+            (
+                self.scratch.seen_marks.as_ptr() as usize,
+                self.scratch.seen_marks.capacity(),
+            ),
+        ]
+    }
+
     pub(crate) fn receipt(&self) -> PresentationReceipt {
         PresentationReceipt {
             mode: self.mode,
@@ -775,10 +933,11 @@ impl OnDemandPresentation {
         DirtySet { all, full_row }
     }
 
-    /// Direct flat-world fast path: when there are no structural changes, no parent/skin
-    /// dependency graph, no full modifier pass, and all active modifiers are per-row gated,
-    /// resolve `(entity, position)` directly from `tick_dirty.dirty_scratch` without
-    /// `RuntimeEntityId`, `BTreeMap<String>` lookups, or building `DirtySet`.
+    /// Direct steady-state fast path (flat AND hierarchical/skinned worlds): when there are
+    /// no structural changes, no full modifier pass, and all active modifiers are per-row gated,
+    /// resolve dirty row indices and propagate hierarchy/deformer subtrees directly in
+    /// `PresentationScratch` using flat CSR `usize` graphs and generation-stamped `seen_marks`,
+    /// eliminating per-tick `DirtySet`, `HashSet`, and `BTreeMap<String>` lookup overhead.
     fn try_compute_direct_flat(
         world: &EngineWorld,
         rows: &Rows,
@@ -795,9 +954,6 @@ impl OnDemandPresentation {
                 .index
                 .as_ref()
                 .is_some_and(|idx| !idx.children.is_empty() || !idx.deformers.is_empty());
-        if has_graph {
-            return None;
-        }
         #[cfg(test)]
         if has_suppress_dirty {
             return None;
@@ -849,6 +1005,282 @@ impl OnDemandPresentation {
             }
         }
         debug_assert_eq!(rows.base.len(), world.entities.len());
+        if has_graph {
+            let result = (|| {
+                const PARALLEL_PRESENTATION_THRESHOLD: usize = 512;
+                const PARALLEL_PRESENTATION_MIN_CHUNK: usize = 64;
+
+                let transform_ty = TypeId::of::<Transform>();
+                for (_, position, ty, _) in entries {
+                    if scratch.dirty_all_pos.last() != Some(&position) {
+                        scratch.dirty_all_pos.push(position);
+                    }
+                    if ty == transform_ty {
+                        scratch.moved_pos.push(position);
+                    } else if scratch.dirty_full_pos.last() != Some(&position) {
+                        scratch.dirty_full_pos.push(position);
+                    }
+                }
+                let mut needs_sort_all = false;
+                let mut needs_sort_full = false;
+                if !scratch.moved_pos.is_empty() {
+                    let mark = scratch.begin_seen_pass(rows.base.len());
+                    while let Some(pos) = scratch.moved_pos.pop() {
+                        if scratch.seen_marks[pos] == mark {
+                            continue;
+                        }
+                        scratch.seen_marks[pos] = mark;
+                        scratch.dirty_all_pos.push(pos);
+                        scratch.seen_moved_pos.push(pos);
+                        needs_sort_all = true;
+                        scratch
+                            .moved_pos
+                            .extend_from_slice(rows.index.children_csr.neighbors(pos));
+                    }
+                    let has_deformers = !rows.index.deformers_csr.is_empty()
+                        || changes
+                            .index
+                            .as_ref()
+                            .is_some_and(|idx| !idx.deformers_csr.is_empty());
+                    if has_deformers {
+                        for &pos in &scratch.seen_moved_pos {
+                            for &owner_pos in rows.index.deformers_csr.neighbors(pos) {
+                                scratch.dirty_all_pos.push(owner_pos);
+                                scratch.dirty_full_pos.push(owner_pos);
+                                needs_sort_all = true;
+                                needs_sort_full = true;
+                            }
+                            if let Some(next_idx) = changes.index.as_ref() {
+                                for &owner_pos in next_idx.deformers_csr.neighbors(pos) {
+                                    scratch.dirty_all_pos.push(owner_pos);
+                                    scratch.dirty_full_pos.push(owner_pos);
+                                    needs_sort_all = true;
+                                    needs_sort_full = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if needs_sort_all {
+                    scratch.dirty_all_pos.sort_unstable();
+                    scratch.dirty_all_pos.dedup();
+                }
+                if needs_sort_full {
+                    scratch.dirty_full_pos.sort_unstable();
+                    scratch.dirty_full_pos.dedup();
+                }
+
+                let dirty_count = scratch.dirty_all_pos.len();
+                let mut full_rebuilt = 0usize;
+                let base_rows = &rows.base;
+                let entities = &rows.index.entities;
+                let has_parent = &rows.index.has_parent;
+
+                if dirty_count >= PARALLEL_PRESENTATION_THRESHOLD && parallel::worker_count() > 1 {
+                    let all_pure_transform = !has_active_modifiers
+                        && scratch.dirty_full_pos.is_empty()
+                        && scratch.dirty_all_pos.iter().all(|&pos| {
+                            let cached = &base_rows[pos];
+                            cached.skin.is_none() && cached.sprite_skin.is_none()
+                        });
+                    if all_pure_transform {
+                        scratch.transforms.resize(dirty_count, TransformPatch::ZERO);
+                        let dirty_all = &scratch.dirty_all_pos;
+                        parallel::try_for_each_chunk_mut(
+                            &mut scratch.transforms,
+                            PARALLEL_PRESENTATION_MIN_CHUNK,
+                            |offset, out| {
+                                let len = out.len();
+                                for (slot, &position) in
+                                    out.iter_mut().zip(&dirty_all[offset..offset + len])
+                                {
+                                    let cached = &base_rows[position];
+                                    let (transform, world_matrix) = world
+                                        .presentation_transform_for(
+                                            &cached.id,
+                                            entities[position],
+                                            has_parent[position],
+                                        )?;
+                                    *slot = TransformPatch {
+                                        position,
+                                        translation: transform.translation,
+                                        rotation: transform.rotation,
+                                        scale: transform.scale,
+                                        world_matrix,
+                                    };
+                                }
+                                Ok::<(), String>(())
+                            },
+                        )?;
+                    } else {
+                        let gate_ids = &scratch.active_gate_ids;
+                        let dirty_all = &scratch.dirty_all_pos;
+                        let dirty_full = &scratch.dirty_full_pos;
+                        let chunks: Vec<Result<PatchChunk, String>> = parallel::map_chunks(
+                            dirty_all.len(),
+                            PARALLEL_PRESENTATION_MIN_CHUNK,
+                            |range| {
+                                let mut chunk = PatchChunk::default();
+                                for &position in &dirty_all[range] {
+                                    let cached = &base_rows[position];
+                                    let entity = entities[position];
+                                    let row_needs_modifier = has_active_modifiers && {
+                                        let entity_ref = world.ecs.entity(entity);
+                                        let archetype = entity_ref.archetype();
+                                        gate_ids.iter().any(|&comp_id| archetype.contains(comp_id))
+                                    };
+                                    if dirty_full.binary_search(&position).is_err()
+                                        && cached.skin.is_none()
+                                        && cached.sprite_skin.is_none()
+                                    {
+                                        let (transform, world_matrix) = world
+                                            .presentation_transform_for(
+                                                &cached.id,
+                                                entity,
+                                                has_parent[position],
+                                            )?;
+                                        if !row_needs_modifier {
+                                            chunk.transforms.push(TransformPatch {
+                                                position,
+                                                translation: transform.translation,
+                                                rotation: transform.rotation,
+                                                scale: transform.scale,
+                                                world_matrix,
+                                            });
+                                        } else {
+                                            let mut row = cached.clone();
+                                            row.translation = transform.translation;
+                                            row.rotation = transform.rotation;
+                                            row.scale = transform.scale;
+                                            row.world_matrix = Some(world_matrix);
+                                            chunk.gated_positions.push(position);
+                                            chunk.gated_fresh.push(row);
+                                        }
+                                    } else {
+                                        chunk.full_rebuilt += 1;
+                                        let id = cached.id.as_str();
+                                        let meta = &world.entities[id];
+                                        let row = world.presentation_row(id, meta)?;
+                                        if row_needs_modifier {
+                                            chunk.gated_positions.push(position);
+                                            chunk.gated_fresh.push(row);
+                                        } else {
+                                            chunk.full_patches.push((position, row.clone(), row));
+                                        }
+                                    }
+                                }
+                                Ok(chunk)
+                            },
+                        );
+                        for chunk in chunks {
+                            let chunk = chunk?;
+                            scratch.transforms.extend(chunk.transforms);
+                            scratch.full_patches.extend(chunk.full_patches);
+                            scratch.gated_positions.extend(chunk.gated_positions);
+                            scratch.gated_fresh.extend(chunk.gated_fresh);
+                            full_rebuilt += chunk.full_rebuilt;
+                        }
+                    }
+                } else {
+                    scratch
+                        .transforms
+                        .reserve(dirty_count.saturating_sub(scratch.dirty_full_pos.len()));
+                    let mut full_idx = 0usize;
+                    let full_len = scratch.dirty_full_pos.len();
+                    for idx in 0..dirty_count {
+                        let position = scratch.dirty_all_pos[idx];
+                        while full_idx < full_len && scratch.dirty_full_pos[full_idx] < position {
+                            full_idx += 1;
+                        }
+                        let is_full =
+                            full_idx < full_len && scratch.dirty_full_pos[full_idx] == position;
+                        let cached = &base_rows[position];
+                        let entity = entities[position];
+                        let row_needs_modifier = has_active_modifiers && {
+                            let entity_ref = world.ecs.entity(entity);
+                            let archetype = entity_ref.archetype();
+                            scratch
+                                .active_gate_ids
+                                .iter()
+                                .any(|&comp_id| archetype.contains(comp_id))
+                        };
+                        if !is_full && cached.skin.is_none() && cached.sprite_skin.is_none() {
+                            let (transform, world_matrix) = world.presentation_transform_for(
+                                &cached.id,
+                                entity,
+                                has_parent[position],
+                            )?;
+                            if !row_needs_modifier {
+                                scratch.transforms.push(TransformPatch {
+                                    position,
+                                    translation: transform.translation,
+                                    rotation: transform.rotation,
+                                    scale: transform.scale,
+                                    world_matrix,
+                                });
+                            } else {
+                                let mut row = cached.clone();
+                                row.translation = transform.translation;
+                                row.rotation = transform.rotation;
+                                row.scale = transform.scale;
+                                row.world_matrix = Some(world_matrix);
+                                scratch.gated_positions.push(position);
+                                scratch.gated_fresh.push(row);
+                            }
+                        } else {
+                            full_rebuilt += 1;
+                            let id = cached.id.as_str();
+                            let meta = &world.entities[id];
+                            let row = world.presentation_row(id, meta)?;
+                            if row_needs_modifier {
+                                scratch.gated_positions.push(position);
+                                scratch.gated_fresh.push(row);
+                            } else {
+                                scratch.full_patches.push((position, row.clone(), row));
+                            }
+                        }
+                    }
+                }
+
+                let modifiers_run = if !scratch.gated_fresh.is_empty() {
+                    scratch.derived_scratch.clone_from(&scratch.gated_fresh);
+                    let ran =
+                        world.run_presentation_modifiers(&mut scratch.derived_scratch, select)?;
+                    let had_unmatched_full = !scratch.full_patches.is_empty();
+                    scratch.full_patches.reserve(scratch.gated_fresh.len());
+                    for ((position, base), published) in scratch
+                        .gated_positions
+                        .drain(..)
+                        .zip(scratch.gated_fresh.drain(..))
+                        .zip(scratch.derived_scratch.drain(..))
+                    {
+                        scratch.full_patches.push((position, base, published));
+                    }
+                    if had_unmatched_full {
+                        scratch
+                            .full_patches
+                            .sort_unstable_by_key(|(pos, _, _)| *pos);
+                    }
+                    ran
+                } else {
+                    0
+                };
+                let transform_patched = scratch.transforms.len();
+                Ok((
+                    dirty_count,
+                    (
+                        Commit::PatchScratch,
+                        None,
+                        ComputeStats {
+                            transform_patched,
+                            full_rebuilt,
+                            modifiers_run,
+                        },
+                    ),
+                ))
+            })();
+            return Some(result);
+        }
         let result = (|| {
             const PARALLEL_PRESENTATION_THRESHOLD: usize = 512;
             const PARALLEL_PRESENTATION_MIN_CHUNK: usize = 64;
@@ -1080,15 +1512,15 @@ impl OnDemandPresentation {
                 }
             }
             let modifiers_run = if !scratch.gated_fresh.is_empty() {
-                let mut derived = scratch.gated_fresh.clone();
-                let ran = world.run_presentation_modifiers(&mut derived, select)?;
+                scratch.derived_scratch.clone_from(&scratch.gated_fresh);
+                let ran = world.run_presentation_modifiers(&mut scratch.derived_scratch, select)?;
                 let had_unmatched_full = !scratch.full_patches.is_empty();
                 scratch.full_patches.reserve(scratch.gated_fresh.len());
                 for ((position, base), published) in scratch
                     .gated_positions
                     .drain(..)
                     .zip(scratch.gated_fresh.drain(..))
-                    .zip(derived)
+                    .zip(scratch.derived_scratch.drain(..))
                 {
                     scratch.full_patches.push((position, base, published));
                 }
@@ -1331,15 +1763,15 @@ impl OnDemandPresentation {
                 }
             }
             let modifiers_run = if !scratch.gated_fresh.is_empty() {
-                let mut derived = scratch.gated_fresh.clone();
-                let ran = world.run_presentation_modifiers(&mut derived, select)?;
+                scratch.derived_scratch.clone_from(&scratch.gated_fresh);
+                let ran = world.run_presentation_modifiers(&mut scratch.derived_scratch, select)?;
                 let had_unmatched_full = !scratch.full_patches.is_empty();
                 scratch.full_patches.reserve(scratch.gated_fresh.len());
                 for ((position, base), published) in scratch
                     .gated_positions
                     .drain(..)
                     .zip(scratch.gated_fresh.drain(..))
-                    .zip(derived)
+                    .zip(scratch.derived_scratch.drain(..))
                 {
                     scratch.full_patches.push((position, base, published));
                 }
@@ -1567,10 +1999,7 @@ impl<'w> StepChanges<'w> {
                 ty == TypeId::of::<Skin>() || ty == TypeId::of::<SpriteSkin2d>()
             })
         {
-            Some(DependencyIndex {
-                children: rows.index.children.clone(),
-                deformers: DependencyIndex::deformers(world),
-            })
+            Some(rows.index.with_updated_deformers(world))
         } else {
             None
         };

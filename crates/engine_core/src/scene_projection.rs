@@ -27,16 +27,37 @@ pub(super) struct Slot<'w> {
     pub live: Option<(&'w RuntimeComponentBinding, &'w (dyn Any + Sync))>,
 }
 
-pub(super) struct SceneCodecs<'w> {
-    ecs: &'w crate::EcsWorld,
-    registered: Vec<Registered<'w>>,
-    // Each archetype has a range of codec indices and a mixed-asset flag.
+/// Reusable archetype-codec buffers shared across scene projection and validation passes
+/// on the same [`EngineWorld`] (never serialized or part of checkpoints).
+#[derive(Default)]
+pub(crate) struct SceneCodecsScratch {
     ranges: Vec<Option<(usize, usize, bool)>>,
     indices: Vec<usize>,
 }
 
-impl<'w> SceneCodecs<'w> {
-    pub fn new(world: &'w EngineWorld, projection: Projection<'_>) -> Self {
+impl SceneCodecsScratch {
+    #[cfg(test)]
+    pub(crate) fn metrics(&self) -> [(usize, usize); 2] {
+        [
+            (self.ranges.as_ptr() as usize, self.ranges.capacity()),
+            (self.indices.as_ptr() as usize, self.indices.capacity()),
+        ]
+    }
+}
+
+pub(super) struct SceneCodecs<'w, 's> {
+    ecs: &'w crate::EcsWorld,
+    registered: Vec<Registered<'w>>,
+    // Each archetype has a range of codec indices and a mixed-asset flag.
+    scratch: &'s mut SceneCodecsScratch,
+}
+
+impl<'w, 's> SceneCodecs<'w, 's> {
+    pub fn with_scratch(
+        world: &'w EngineWorld,
+        projection: Projection<'_>,
+        scratch: &'s mut SceneCodecsScratch,
+    ) -> Self {
         let registry = &world.registry;
         let components = world.ecs.components();
         let mut registered = Vec::with_capacity(registry.components.len().min(components.len()));
@@ -66,12 +87,18 @@ impl<'w> SceneCodecs<'w> {
                 asset_refs: registry.model.component_has_asset_references(name),
             });
         }
-        let indices = Vec::with_capacity(registered.len().saturating_mul(2));
+        scratch.indices.clear();
+        let min_indices = registered.len().saturating_mul(2);
+        if scratch.indices.capacity() < min_indices {
+            scratch.indices.reserve(min_indices);
+        }
+        let arch_len = world.ecs.archetypes().len();
+        scratch.ranges.clear();
+        scratch.ranges.resize(arch_len, None);
         Self {
             ecs: &world.ecs,
             registered,
-            indices,
-            ranges: vec![None; world.ecs.archetypes().len()],
+            scratch,
         }
     }
 
@@ -81,18 +108,19 @@ impl<'w> SceneCodecs<'w> {
                 continue;
             }
             let arch_idx = archetype.id().index();
-            if self.ranges[arch_idx].is_some() {
+            if self.scratch.ranges[arch_idx].is_some() {
                 continue;
             }
-            let start = self.indices.len();
+            let start = self.scratch.indices.len();
             let mut asset_components = 0usize;
             for (index, codec) in self.registered.iter().enumerate() {
                 if archetype.contains(codec.id) {
-                    self.indices.push(index);
+                    self.scratch.indices.push(index);
                     asset_components += usize::from(codec.asset_refs);
                 }
             }
-            self.ranges[arch_idx] = Some((start, self.indices.len(), asset_components >= 2));
+            self.scratch.ranges[arch_idx] =
+                Some((start, self.scratch.indices.len(), asset_components >= 2));
         }
     }
 
@@ -100,20 +128,21 @@ impl<'w> SceneCodecs<'w> {
         let ecs = self.ecs;
         let entity_ref = ecs.entity(entity);
         let archetype = entity_ref.archetype();
-        let range = &mut self.ranges[archetype.id().index()];
+        let range = &mut self.scratch.ranges[archetype.id().index()];
+        let indices = &mut self.scratch.indices;
         let (start, end, mixed_assets) = *range.get_or_insert_with(|| {
-            let start = self.indices.len();
+            let start = indices.len();
             let mut asset_components = 0;
             for (index, codec) in self.registered.iter().enumerate() {
                 if archetype.contains(codec.id) {
-                    self.indices.push(index);
+                    indices.push(index);
                     asset_components += usize::from(codec.asset_refs);
                 }
             }
-            (start, self.indices.len(), asset_components >= 2)
+            (start, indices.len(), asset_components >= 2)
         });
         let registered = &self.registered;
-        self.indices[start..end].iter().map(move |&index| {
+        self.scratch.indices[start..end].iter().map(move |&index| {
             let codec = &registered[index];
             // One ResolutionBudget must cover all asset selectors on the entity.
             let live = codec
@@ -139,10 +168,10 @@ impl<'w> SceneCodecs<'w> {
         let ecs = self.ecs;
         let entity_ref = ecs.entity(entity);
         let archetype = entity_ref.archetype();
-        let (start, end, mixed_assets) = self.ranges[archetype.id().index()]
+        let (start, end, mixed_assets) = self.scratch.ranges[archetype.id().index()]
             .expect("precompute_all_archetypes covers every live entity archetype");
         let registered = &self.registered;
-        self.indices[start..end].iter().map(move |&index| {
+        self.scratch.indices[start..end].iter().map(move |&index| {
             let codec = &registered[index];
             let live = codec
                 .adapter
