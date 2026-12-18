@@ -2371,6 +2371,63 @@ button[data-tile='viewportBrush'].active {
   font-size: 10px;
   color: #8b9bb4;
 }
+.perf-audit-health {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #243040;
+}
+.perf-health-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.perf-health-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+}
+.perf-health-badge-ok {
+  background: #143628;
+  color: #7ee2b8;
+}
+.perf-health-badge-advisory {
+  background: #3d2e11;
+  color: #f3c969;
+}
+.perf-health-badge-failed {
+  background: #3f1820;
+  color: #f497a0;
+}
+.perf-health-badge-offline {
+  background: #19202c;
+  color: #8b9bb4;
+}
+.perf-health-metrics {
+  margin: 0;
+  font-size: 10px;
+  color: #9bb0cc;
+  line-height: 1.4;
+}
+.perf-health-issues {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.perf-health-issue {
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: #221319;
+  border: 1px solid #592631;
+  color: #f6b2b8;
+  font-size: 10px;
+  line-height: 1.35;
+}
 .entity-search-wrap {
   position: relative;
   display: inline-flex;

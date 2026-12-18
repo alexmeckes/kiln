@@ -72,6 +72,15 @@ frame time.
   clearcoat GGX lobe (`F0 = 0.04`) across directional, local, and analytic
   sky/IBL lighting (WebGPU + WebGL2 GLSL ES 300 portable), staying 100%
   bit-exact at `clearcoat == 0.0`.
+- `sheen` & `sheen_roughness` (Wave 36): optional `f32` fields in `0.0..=1.0`
+  (`0.0` default, omitted on serialization when `0.0`) packed into the two
+  unused padding lanes `transforms[2].rotation_set.w` (`values[35]`) and
+  `transforms[3].rotation_set.w` (`values[43]`) of `_engine_MaterialParameters`
+  (zero extra uniform bytes, zero collision with clearcoat or outline/2D sprite
+  lanes, separate material batch keys). When `sheen > 0.0`, `arena.wgsl`
+  evaluates a WebGPU + WebGL2 portable Charlie/velvet grazing fabric sheen lobe
+  across directional, local, and ambient/sky lighting while staying 100%
+  bit-exact at `sheen == 0.0`.
 - `texture_transforms`: optional named transforms for `color`, `normal`,
   `metallic_roughness`, `emissive`, and `occlusion`.
 
@@ -323,7 +332,10 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     soft-depth prepass, and transparent pass. `capabilities_json()["culling"]`
     reports `{ main_culled_draws, main_culled_instances, shadow_culled_draws,
     shadow_culled_instances, local_shadow_culled_draws,
-    local_shadow_culled_instances }` alongside existing `shadows` fields. Linear
+    local_shadow_culled_instances }` (plus Wave 36 2D sprite/tilemap viewport
+    frustum culling `sprite_culled_quads`, testing each quad's world-space AABB
+    against `FrustumPlanes` before GPU instance upload without altering visible
+    painter order or picking) alongside existing `shadows` fields. Linear
     mipmapped 3D material samplers enable `anisotropy_clamp: 8` on non-`Gl`
     backends (keeping `1` on WebGL2 `Backend::Gl` and on all `Nearest`,
     pixel-art, UI, LUT, and shadow samplers for bit-exactness), reported as
@@ -384,6 +396,7 @@ alongside a visual Bezier ease / particle curve preview (`linear`, `ease_in`,
 `ease_out`, `ease_in_out`, `punch_out`, `bell`) that commits guarded
 `engine.render_pipeline@1` edits. See `examples/sky-citadel/` for a standalone
 3D vertical slice exercising SSAO, height fog, aerial-perspective `sun_scatter`,
-analytic IBL specular, soft 9-tap PCF shadows, procedural sky dome, soft-knee
-HDR bloom (`knee: 0.35`), CAS-lite `sharpen: 0.2`, IGN `dither: true`, and live
-`engine.script@1` entities together.
+analytic IBL specular, soft 9-tap PCF shadows, procedural sky dome, PBR
+clearcoat crystal materials (`clearcoat: 0.85`, `clearcoat_roughness: 0.08`),
+soft-knee HDR bloom (`knee: 0.35`), CAS-lite `sharpen: 0.2`, IGN `dither: true`,
+and live `engine.script@1` entities together.

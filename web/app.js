@@ -19,7 +19,11 @@ import {
   matchesEffectObservation,
 } from './effects-panel.js';
 import { ScriptPanel } from './script-panel.js';
-import { checkScript as apiCheckScript, findEntities as apiFindEntities } from './project-api.js';
+import {
+  checkScript as apiCheckScript,
+  findEntities as apiFindEntities,
+  projectHealth as apiProjectHealth,
+} from './project-api.js';
 import { createPerfAuditController } from './perf-audit-ui.js';
 import { createEntitySearchController } from './entity-search-ui.js';
 import { SpritesPanel } from './sprites-panel.js';
@@ -553,6 +557,8 @@ const perfAudit = createPerfAuditController({
   list: $('perf-audit-list'),
   summary: $('perf-audit-summary'),
   refreshButton: $('perf-audit-refresh'),
+  healthContainer: $('perf-audit-health'),
+  loadHealth: () => apiProjectHealth(),
 });
 const entitySearch = createEntitySearchController({
   button: $('entity-search-btn'),
