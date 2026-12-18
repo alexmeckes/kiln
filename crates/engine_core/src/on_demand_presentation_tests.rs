@@ -1055,3 +1055,352 @@ fn parallel_dirty_row_extraction_matches_per_tick_bit_for_bit_at_scale() {
         );
     }
 }
+
+#[test]
+fn wave40_deep_hierarchy_invalidation_walk_reparent_and_children_into_zero_realloc() {
+    // 24-level chain (> 16 stack threshold) + 4 branching children off the root so both
+    // deep-walk scratch (`walk_chain`, `walk_seen`) and subtree invalidation scratch
+    // (`invalidate_pending`, `invalidate_seen`) are exercised on every tick.
+    const DEPTH: usize = 24;
+    let chain_ids: Vec<String> = (0..DEPTH)
+        .map(|i| format!("f4000000-0000-4000-8000-{i:012}"))
+        .collect();
+    let branch_ids: Vec<String> = (0..4)
+        .map(|i| format!("f4000000-0000-4000-8000-00000001{i:04}"))
+        .collect();
+    let alt_parent = "f4000000-0000-4000-8000-000000090001".to_owned();
+
+    let mut entities = BTreeMap::new();
+    for (idx, id) in chain_ids.iter().enumerate() {
+        entities.insert(
+            id.clone(),
+            EntityDef {
+                label: format!("Chain {idx}"),
+                parent: (idx > 0).then(|| chain_ids[idx - 1].clone()),
+                components: BTreeMap::from([
+                    (
+                        engine_model::TRANSFORM.into(),
+                        json!(Transform {
+                            translation: [1.0, 0.5, -0.25],
+                            rotation: Quat::from_rotation_y(0.05).to_array(),
+                            scale: [1.0, 1.0, 1.0],
+                        }),
+                    ),
+                    (
+                        engine_model::SHAPE.into(),
+                        json!({"kind": "box", "color": [0.3, 0.6, 0.9]}),
+                    ),
+                ]),
+            },
+        );
+    }
+    for (idx, id) in branch_ids.iter().enumerate() {
+        entities.insert(
+            id.clone(),
+            EntityDef {
+                label: format!("Branch {idx}"),
+                parent: Some(chain_ids[0].clone()),
+                components: BTreeMap::from([(
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [0.0, (idx + 1) as f32, 0.0],
+                        ..Transform::default()
+                    }),
+                )]),
+            },
+        );
+    }
+    entities.insert(
+        alt_parent.clone(),
+        EntityDef {
+            label: "AltParent".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                engine_model::TRANSFORM.into(),
+                json!(Transform {
+                    translation: [10.0, -5.0, 2.0],
+                    ..Transform::default()
+                }),
+            )]),
+        },
+    );
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "f4000000-0000-4000-8000-ffffffffffff".into(),
+        label: "Wave 40 Deep Hierarchy".into(),
+        entities,
+    };
+
+    const ROOT_ID: &str = "f4000000-0000-4000-8000-000000000000";
+    const LEAF_ID: &str = "f4000000-0000-4000-8000-000000000023";
+    const REPARENT_TARGET: &str = "f4000000-0000-4000-8000-000000010000";
+    const ALT_PARENT: &str = "f4000000-0000-4000-8000-000000090001";
+    const SPAWNED_ID: &str = "f4000000-0000-4000-8000-000000099999";
+
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_system(SystemDescriptor::new("move_deep_root"), |world, tick| {
+            if let Some(t) = world.get_mut::<Transform>(ROOT_ID) {
+                t.translation[0] = 1.0 + (tick.tick + 1) as f32 * 0.25;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let mut dirty = builder.clone().build(scene.clone(), 40).unwrap();
+    let mut reference = builder.build(scene, 40).unwrap();
+    dirty.set_presentation_mode(PresentationMode::DirtyRows);
+    reference.set_presentation_mode(PresentationMode::PerTick);
+
+    // Warm hierarchy scratch buffers once (invalidation + 24-deep walk + children_into).
+    dirty.step(InputState::default()).unwrap();
+    reference.step(InputState::default()).unwrap();
+    assert_render_entities_bit_exact(dirty.presentation_ref(), reference.presentation_ref());
+    let _ = dirty.world().world_matrix(LEAF_ID).unwrap();
+
+    let mut kids_buf = Vec::new();
+    dirty.world().children_into(ROOT_ID, &mut kids_buf);
+    assert_eq!(kids_buf, dirty.world().children(ROOT_ID));
+    assert_eq!(kids_buf.len(), 5);
+
+    let scratch_before = dirty.world().hierarchy_scratch_metrics();
+    let kids_ptr = kids_buf.as_ptr();
+    let kids_cap = kids_buf.capacity();
+    let kid0_ptr = kids_buf[0].as_ptr();
+    let kid0_cap = kids_buf[0].capacity();
+
+    // Steady-state ticks: zero reallocations across invalidation, 24-deep walks, and children_into.
+    for _ in 0..8 {
+        dirty.step(InputState::default()).unwrap();
+        reference.step(InputState::default()).unwrap();
+        assert_render_entities_bit_exact(dirty.presentation_ref(), reference.presentation_ref());
+
+        let m_dirty = dirty.world().world_matrix(LEAF_ID).unwrap();
+        let m_ref = reference.world().world_matrix(LEAF_ID).unwrap();
+        assert_eq!(
+            m_dirty.to_cols_array().map(f32::to_bits),
+            m_ref.to_cols_array().map(f32::to_bits)
+        );
+
+        dirty.world().children_into(ROOT_ID, &mut kids_buf);
+        assert_eq!(kids_buf, dirty.world().children(ROOT_ID));
+        assert_eq!(kids_buf.as_ptr(), kids_ptr);
+        assert_eq!(kids_buf.capacity(), kids_cap);
+        assert_eq!(kids_buf[0].as_ptr(), kid0_ptr);
+        assert_eq!(kids_buf[0].capacity(), kid0_cap);
+        assert_eq!(dirty.world().hierarchy_scratch_metrics(), scratch_before);
+    }
+
+    // Reparenting + spawn/despawn keep DirtyRows and PerTick bit-exact and invalidate cleanly.
+    let mut reparent_builder = EngineBuilder::new();
+    reparent_builder
+        .add_system(
+            SystemDescriptor::new("reparent_and_spawn"),
+            |world, tick| {
+                match tick.tick {
+                    0 => {
+                        world.set_parent(REPARENT_TARGET, Some(ALT_PARENT))?;
+                    }
+                    1 => {
+                        if let Some(t) = world.get_mut::<Transform>(ALT_PARENT) {
+                            t.translation[1] += 3.0;
+                        }
+                        world.spawn(
+                            SPAWNED_ID,
+                            EntityDef {
+                                label: "SpawnedChild".into(),
+                                parent: Some(ALT_PARENT.into()),
+                                components: BTreeMap::from([(
+                                    engine_model::TRANSFORM.into(),
+                                    json!(Transform {
+                                        translation: [0.0, 1.0, 0.0],
+                                        ..Transform::default()
+                                    }),
+                                )]),
+                            },
+                        )?;
+                    }
+                    2 => {
+                        world.despawn(SPAWNED_ID)?;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let reparent_scene = dirty.world().scene().unwrap();
+    let mut rp_dirty = reparent_builder
+        .clone()
+        .build(reparent_scene.clone(), 41)
+        .unwrap();
+    let mut rp_ref = reparent_builder.build(reparent_scene, 41).unwrap();
+    rp_dirty.set_presentation_mode(PresentationMode::DirtyRows);
+    rp_ref.set_presentation_mode(PresentationMode::PerTick);
+    for _ in 0..4 {
+        rp_dirty.step(InputState::default()).unwrap();
+        rp_ref.step(InputState::default()).unwrap();
+        assert_render_entities_bit_exact(rp_dirty.presentation_ref(), rp_ref.presentation_ref());
+        assert_eq!(
+            rp_dirty
+                .world()
+                .world_matrix(REPARENT_TARGET)
+                .unwrap()
+                .to_cols_array()
+                .map(f32::to_bits),
+            rp_ref
+                .world()
+                .world_matrix(REPARENT_TARGET)
+                .unwrap()
+                .to_cols_array()
+                .map(f32::to_bits)
+        );
+    }
+}
+
+#[test]
+fn wave40_hierarchical_dirty_row_presentation_and_scene_codecs_zero_realloc() {
+    let mut entities = BTreeMap::new();
+    const BRANCHES: usize = 24;
+    for i in 0..BRANCHES {
+        let parent_id = format!("f4010000-0000-4000-8000-00000001{i:04}");
+        let child_id = format!("f4010000-0000-4000-8000-00000002{i:04}");
+        let grand_id = format!("f4010000-0000-4000-8000-00000003{i:04}");
+        entities.insert(
+            parent_id.clone(),
+            EntityDef {
+                label: format!("P{i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        engine_model::TRANSFORM.into(),
+                        json!(Transform {
+                            translation: [i as f32, 0.0, 0.0],
+                            ..Transform::default()
+                        }),
+                    ),
+                    (
+                        engine_model::SHAPE.into(),
+                        json!({"kind": "box", "color": [0.2, 0.5, 0.8]}),
+                    ),
+                ]),
+            },
+        );
+        entities.insert(
+            child_id.clone(),
+            EntityDef {
+                label: format!("C{i}"),
+                parent: Some(parent_id),
+                components: BTreeMap::from([
+                    (
+                        engine_model::TRANSFORM.into(),
+                        json!(Transform {
+                            translation: [0.0, 1.5, 0.0],
+                            ..Transform::default()
+                        }),
+                    ),
+                    (
+                        engine_model::SHAPE.into(),
+                        json!({"kind": "sphere", "color": [0.8, 0.4, 0.2]}),
+                    ),
+                ]),
+            },
+        );
+        entities.insert(
+            grand_id,
+            EntityDef {
+                label: format!("G{i}"),
+                parent: Some(child_id),
+                components: BTreeMap::from([
+                    (
+                        engine_model::TRANSFORM.into(),
+                        json!(Transform {
+                            translation: [0.0, 0.0, 2.0],
+                            ..Transform::default()
+                        }),
+                    ),
+                    (
+                        engine_model::SHAPE.into(),
+                        json!({"kind": "box", "color": [0.4, 0.8, 0.3]}),
+                    ),
+                ]),
+            },
+        );
+    }
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "f4010000-0000-4000-8000-ffffffffffff".into(),
+        label: "Wave 40 Steady Hierarchical Presentation".into(),
+        entities,
+    };
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_system(SystemDescriptor::new("animate_branches"), |world, tick| {
+            let step = (tick.tick + 1) as f32;
+            for i in 0..BRANCHES {
+                let parent_id = format!("f4010000-0000-4000-8000-00000001{i:04}");
+                if let Some(t) = world.get_mut::<Transform>(&parent_id) {
+                    t.translation[1] = step * 0.1 + i as f32 * 0.01;
+                    t.rotation = Quat::from_rotation_y(step * 0.05).to_array();
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let mut dirty = builder.clone().build(scene.clone(), 42).unwrap();
+    let mut reference = builder.build(scene, 42).unwrap();
+    dirty.set_presentation_mode(PresentationMode::DirtyRows);
+    reference.set_presentation_mode(PresentationMode::PerTick);
+
+    // Step 0 settles build-time structural marks; step 1 warms PresentationScratch on the
+    // steady-state hierarchical CSR path.
+    for _ in 0..2 {
+        dirty.step(InputState::default()).unwrap();
+        reference.step(InputState::default()).unwrap();
+        assert_render_entities_bit_exact(dirty.presentation_ref(), reference.presentation_ref());
+    }
+    assert_eq!(
+        dirty.presentation_receipt().dirty_rows_last_step,
+        BRANCHES * 3
+    );
+    assert_eq!(
+        dirty.presentation_receipt().transform_patched_last_step,
+        BRANCHES * 3
+    );
+    assert_eq!(dirty.presentation_receipt().full_rebuilt_last_step, 0);
+
+    dirty.world().check_component_projection().unwrap();
+    let warm_scene = dirty.world().scene().unwrap();
+    assert_eq!(warm_scene.entities.len(), BRANCHES * 3);
+
+    let pres_metrics = dirty.presentation.scratch_metrics();
+    let codecs_metrics = dirty.world().scene_codecs_scratch_metrics();
+
+    for _ in 0..6 {
+        dirty.step(InputState::default()).unwrap();
+        reference.step(InputState::default()).unwrap();
+        assert_render_entities_bit_exact(dirty.presentation_ref(), reference.presentation_ref());
+        assert_eq!(
+            dirty.presentation_receipt().transform_patched_last_step,
+            BRANCHES * 3
+        );
+        assert_eq!(dirty.presentation_receipt().full_rebuilt_last_step, 0);
+        assert_eq!(
+            dirty.presentation.scratch_metrics(),
+            pres_metrics,
+            "PresentationScratch reallocated during steady-state hierarchical tick"
+        );
+
+        dirty.world().check_component_projection().unwrap();
+        let projected = dirty.world().scene().unwrap();
+        assert_eq!(projected.entities.len(), BRANCHES * 3);
+        assert_eq!(
+            dirty.world().scene_codecs_scratch_metrics(),
+            codecs_metrics,
+            "SceneCodecsScratch reallocated during steady-state projection"
+        );
+    }
+}

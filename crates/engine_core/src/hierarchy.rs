@@ -13,13 +13,24 @@ pub struct HierarchyStats {
 }
 
 #[derive(Default)]
+struct HierarchyScratch {
+    invalidate_seen: HashSet<Entity>,
+    invalidate_pending: Vec<Entity>,
+    walk_chain: Vec<Entity>,
+    walk_seen: HashSet<Entity>,
+}
+
+#[derive(Default)]
 pub(crate) struct Hierarchy {
     children: BTreeMap<String, BTreeSet<String>>,
     /// Derived parent-entity cache for O(1) hierarchy walks without UUID lookups:
     /// `Some(None)` = root, `Some(Some(parent))` = existing parent, absent = missing parent.
     parents: HashMap<Entity, Option<Entity>>,
+    /// Derived entity-keyed children index for O(1), zero-UUID-lookup subtree invalidation.
+    children_by_entity: HashMap<Entity, Vec<Entity>>,
     matrices: HashMap<Entity, Mat4>,
     active: HashMap<Entity, bool>,
+    scratch: HierarchyScratch,
     stats: HierarchyStats,
 }
 
@@ -36,15 +47,9 @@ impl Hierarchy {
         }
         result
     }
-    fn invalidate_for(
-        &mut self,
-        entities: &BTreeMap<String, EntityMeta>,
-        id: &str,
-        entity: Entity,
-        matrix: bool,
-        active: bool,
-    ) {
-        if self.children.is_empty() && self.matrices.is_empty() && self.active.is_empty() {
+    fn invalidate_for(&mut self, entity: Entity, matrix: bool, active: bool) {
+        if self.children_by_entity.is_empty() && self.matrices.is_empty() && self.active.is_empty()
+        {
             return;
         }
         if matrix && !self.matrices.is_empty() {
@@ -53,35 +58,39 @@ impl Hierarchy {
         if active && !self.active.is_empty() {
             self.active.remove(&entity);
         }
-        if self.children.is_empty() {
+        if self.children_by_entity.is_empty() {
             return;
         }
-        let Some(direct_children) = self.children.get(id) else {
+        let Some(direct_children) = self.children_by_entity.get(&entity) else {
             return;
         };
-        let mut seen = HashSet::new();
-        seen.insert(id);
-        let mut pending: Vec<&str> = direct_children.iter().map(String::as_str).collect();
-        while let Some(descendant) = pending.pop() {
-            if !seen.insert(descendant) {
+        self.scratch.invalidate_seen.clear();
+        self.scratch.invalidate_pending.clear();
+        self.scratch.invalidate_seen.insert(entity);
+        self.scratch
+            .invalidate_pending
+            .extend_from_slice(direct_children);
+        while let Some(descendant) = self.scratch.invalidate_pending.pop() {
+            if !self.scratch.invalidate_seen.insert(descendant) {
                 continue;
             }
-            if let Some(meta) = entities.get(descendant) {
-                if matrix {
-                    self.matrices.remove(&meta.entity);
-                }
-                if active {
-                    self.active.remove(&meta.entity);
-                }
+            if matrix {
+                self.matrices.remove(&descendant);
             }
-            if let Some(children) = self.children.get(descendant) {
-                pending.extend(children.iter().map(String::as_str));
+            if active {
+                self.active.remove(&descendant);
+            }
+            if let Some(children) = self.children_by_entity.get(&descendant) {
+                self.scratch.invalidate_pending.extend_from_slice(children);
             }
         }
     }
     #[inline]
     fn is_cache_empty(&self) -> bool {
-        self.children.is_empty() && self.matrices.is_empty() && self.active.is_empty()
+        self.children.is_empty()
+            && self.children_by_entity.is_empty()
+            && self.matrices.is_empty()
+            && self.active.is_empty()
     }
 }
 
@@ -92,13 +101,30 @@ impl EngineWorld {
     /// Immediate children in stable UUID order; an unknown entity has none.
     /// `parent` exposes the matching immediate parent observation.
     pub fn children(&self, id: &str) -> Vec<String> {
-        self.hierarchy
-            .lock()
-            .unwrap()
-            .children
-            .get(id)
-            .map(|children| children.iter().cloned().collect())
-            .unwrap_or_default()
+        let mut out = Vec::new();
+        self.children_into(id, &mut out);
+        out
+    }
+    /// Reusable-buffer variant of [`Self::children`], preserving `out`'s outer and
+    /// inner `String` capacities across steady-state calls.
+    pub fn children_into(&self, id: &str, out: &mut Vec<String>) {
+        let cache = self.hierarchy.lock().unwrap();
+        let Some(children) = cache.children.get(id) else {
+            out.clear();
+            return;
+        };
+        let mut written = 0usize;
+        for child in children {
+            if written < out.len() {
+                let slot = &mut out[written];
+                slot.clear();
+                slot.push_str(child);
+            } else {
+                out.push(child.clone());
+            }
+            written += 1;
+        }
+        out.truncate(written);
     }
     pub(crate) fn subtree_ids(&self, roots: &BTreeSet<String>) -> BTreeSet<String> {
         self.hierarchy.lock().unwrap().subtree(roots)
@@ -111,6 +137,7 @@ impl EngineWorld {
         let cache = self.hierarchy.get_mut().unwrap();
         cache.children.clear();
         cache.parents.clear();
+        cache.children_by_entity.clear();
         cache.matrices.clear();
         cache.active.clear();
         cache.parents.reserve(self.entities.len());
@@ -123,6 +150,11 @@ impl EngineWorld {
                     .insert(id.clone());
                 if let Some(parent_meta) = self.entities.get(parent) {
                     cache.parents.insert(meta.entity, Some(parent_meta.entity));
+                    cache
+                        .children_by_entity
+                        .entry(parent_meta.entity)
+                        .or_default()
+                        .push(meta.entity);
                 }
             } else {
                 cache.parents.insert(meta.entity, None);
@@ -140,6 +172,7 @@ impl EngineWorld {
         let old_matrices = std::mem::take(&mut cache.matrices);
         let old_active = std::mem::take(&mut cache.active);
         cache.parents.clear();
+        cache.children_by_entity.clear();
         cache.parents.reserve(self.entities.len());
         if !old_matrices.is_empty() {
             cache.matrices.reserve(old_matrices.len());
@@ -151,6 +184,11 @@ impl EngineWorld {
             if let Some(parent) = &meta.parent {
                 if let Some(parent_meta) = self.entities.get(parent) {
                     cache.parents.insert(meta.entity, Some(parent_meta.entity));
+                    cache
+                        .children_by_entity
+                        .entry(parent_meta.entity)
+                        .or_default()
+                        .push(meta.entity);
                 }
             } else {
                 cache.parents.insert(meta.entity, None);
@@ -169,12 +207,22 @@ impl EngineWorld {
     pub(crate) fn detach_hierarchy_one(&mut self, id: &str) {
         let cache = self.hierarchy.get_mut().unwrap();
         if let Some(meta) = self.entities.get(id) {
-            if let Some(parent) = meta.parent.as_ref()
-                && let Some(children) = cache.children.get_mut(parent)
-            {
-                children.remove(id);
-                if children.is_empty() {
-                    cache.children.remove(parent);
+            if let Some(parent) = meta.parent.as_ref() {
+                if let Some(children) = cache.children.get_mut(parent) {
+                    children.remove(id);
+                    if children.is_empty() {
+                        cache.children.remove(parent);
+                    }
+                }
+                if let Some(parent_meta) = self.entities.get(parent)
+                    && let Some(kids) = cache.children_by_entity.get_mut(&parent_meta.entity)
+                {
+                    if let Some(pos) = kids.iter().position(|&e| e == meta.entity) {
+                        kids.swap_remove(pos);
+                    }
+                    if kids.is_empty() {
+                        cache.children_by_entity.remove(&parent_meta.entity);
+                    }
                 }
             }
             cache.parents.remove(&meta.entity);
@@ -188,12 +236,22 @@ impl EngineWorld {
         let cache = self.hierarchy.get_mut().unwrap();
         for id in ids {
             if let Some(meta) = self.entities.get(&id) {
-                if let Some(parent) = meta.parent.as_ref()
-                    && let Some(children) = cache.children.get_mut(parent)
-                {
-                    children.remove(&id);
-                    if children.is_empty() {
-                        cache.children.remove(parent);
+                if let Some(parent) = meta.parent.as_ref() {
+                    if let Some(children) = cache.children.get_mut(parent) {
+                        children.remove(&id);
+                        if children.is_empty() {
+                            cache.children.remove(parent);
+                        }
+                    }
+                    if let Some(parent_meta) = self.entities.get(parent)
+                        && let Some(kids) = cache.children_by_entity.get_mut(&parent_meta.entity)
+                    {
+                        if let Some(pos) = kids.iter().position(|&e| e == meta.entity) {
+                            kids.swap_remove(pos);
+                        }
+                        if kids.is_empty() {
+                            cache.children_by_entity.remove(&parent_meta.entity);
+                        }
                     }
                 }
                 cache.parents.remove(&meta.entity);
@@ -215,11 +273,29 @@ impl EngineWorld {
                         .insert(id.clone());
                     if let Some(parent_meta) = self.entities.get(parent) {
                         cache.parents.insert(meta.entity, Some(parent_meta.entity));
+                        let kids = cache
+                            .children_by_entity
+                            .entry(parent_meta.entity)
+                            .or_default();
+                        if !kids.contains(&meta.entity) {
+                            kids.push(meta.entity);
+                        }
                     } else {
                         cache.parents.remove(&meta.entity);
                     }
                 } else {
                     cache.parents.insert(meta.entity, None);
+                }
+                if let Some(existing_children) = cache.children.get(id) {
+                    for child_id in existing_children {
+                        if let Some(child_meta) = self.entities.get(child_id) {
+                            cache.parents.insert(child_meta.entity, Some(meta.entity));
+                            let kids = cache.children_by_entity.entry(meta.entity).or_default();
+                            if !kids.contains(&child_meta.entity) {
+                                kids.push(child_meta.entity);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -248,19 +324,16 @@ impl EngineWorld {
     }
     pub(crate) fn invalidate_hierarchy_component_for<T: Component>(
         &mut self,
-        id: &str,
+        _id: &str,
         entity: Entity,
     ) {
         let matrix = TypeId::of::<T>() == TypeId::of::<Transform>();
         let active = TypeId::of::<T>() == TypeId::of::<activation::Activation>();
         if matrix || active {
-            self.hierarchy.get_mut().unwrap().invalidate_for(
-                &self.entities,
-                id,
-                entity,
-                matrix,
-                active,
-            );
+            self.hierarchy
+                .get_mut()
+                .unwrap()
+                .invalidate_for(entity, matrix, active);
         }
     }
     #[inline]
@@ -277,7 +350,8 @@ impl EngineWorld {
         id: &str,
         start_entity: Entity,
     ) -> Result<Mat4, String> {
-        let mut cache = self.hierarchy.lock().unwrap();
+        let mut guard = self.hierarchy.lock().unwrap();
+        let cache = &mut *guard;
         if let Some(&matrix) = cache.matrices.get(&start_entity) {
             if !matrix.is_finite() {
                 return Err(format!("Entity {id} has a non-finite world matrix"));
@@ -286,34 +360,36 @@ impl EngineWorld {
         }
         let mut stack_chain = [Entity::PLACEHOLDER; 16];
         let mut stack_len = 0usize;
-        let mut heap_chain: Option<Vec<Entity>> = None;
-        let mut seen: Option<HashSet<Entity>> = None;
+        let mut used_heap = false;
+        let mut used_seen = false;
         let mut current = start_entity;
         let matrix = loop {
             if let Some(&value) = cache.matrices.get(&current) {
                 break value;
             }
-            let duplicate = if let Some(set) = seen.as_mut() {
-                !set.insert(current)
+            let duplicate = if used_seen {
+                !cache.scratch.walk_seen.insert(current)
             } else {
                 stack_chain[..stack_len].contains(&current)
             };
             if duplicate {
                 return Err("Hierarchy cycle".into());
             }
-            if let Some(chain) = heap_chain.as_mut() {
-                chain.push(current);
+            if used_heap {
+                cache.scratch.walk_chain.push(current);
             } else if stack_len < stack_chain.len() {
                 stack_chain[stack_len] = current;
                 stack_len += 1;
                 if stack_len == stack_chain.len() {
-                    seen = Some(stack_chain.iter().copied().collect());
+                    cache.scratch.walk_seen.clear();
+                    cache.scratch.walk_seen.extend(stack_chain.iter().copied());
+                    used_seen = true;
                 }
             } else {
-                let mut chain = Vec::with_capacity(32);
-                chain.extend_from_slice(&stack_chain);
-                chain.push(current);
-                heap_chain = Some(chain);
+                cache.scratch.walk_chain.clear();
+                cache.scratch.walk_chain.extend_from_slice(&stack_chain);
+                cache.scratch.walk_chain.push(current);
+                used_heap = true;
             }
             match cache.parents.get(&current) {
                 Some(Some(parent)) => current = *parent,
@@ -322,9 +398,10 @@ impl EngineWorld {
             }
         };
         let mut matrix = matrix;
-        let chain_slice: &[Entity] = match heap_chain.as_deref() {
-            Some(chain) => chain,
-            None => &stack_chain[..stack_len],
+        let chain_slice: &[Entity] = if used_heap {
+            &cache.scratch.walk_chain
+        } else {
+            &stack_chain[..stack_len]
         };
         for &node in chain_slice.iter().rev() {
             // Skip transformless nodes, preserving the original exact sequence
@@ -357,13 +434,14 @@ impl EngineWorld {
         {
             return true;
         }
-        let mut cache = self.hierarchy.lock().unwrap();
+        let mut guard = self.hierarchy.lock().unwrap();
+        let cache = &mut *guard;
         if let Some(&active) = cache.active.get(&meta.entity) {
             return active;
         }
         let mut stack_chain = [Entity::PLACEHOLDER; 16];
         let mut stack_len = 0usize;
-        let mut heap_chain: Option<Vec<Entity>> = None;
+        let mut used_heap = false;
         let mut current = Some(meta.entity);
         let mut active = true;
         let mut remaining = self.entities.len() + 1;
@@ -376,22 +454,23 @@ impl EngineWorld {
                 return false;
             }
             remaining -= 1;
-            if let Some(chain) = heap_chain.as_mut() {
-                chain.push(node);
+            if used_heap {
+                cache.scratch.walk_chain.push(node);
             } else if stack_len < stack_chain.len() {
                 stack_chain[stack_len] = node;
                 stack_len += 1;
             } else {
-                let mut chain = Vec::with_capacity(32);
-                chain.extend_from_slice(&stack_chain);
-                chain.push(node);
-                heap_chain = Some(chain);
+                cache.scratch.walk_chain.clear();
+                cache.scratch.walk_chain.extend_from_slice(&stack_chain);
+                cache.scratch.walk_chain.push(node);
+                used_heap = true;
             }
             current = cache.parents.get(&node).copied().flatten();
         }
-        let chain_slice: &[Entity] = match heap_chain.as_deref() {
-            Some(chain) => chain,
-            None => &stack_chain[..stack_len],
+        let chain_slice: &[Entity] = if used_heap {
+            &cache.scratch.walk_chain
+        } else {
+            &stack_chain[..stack_len]
         };
         for &node in chain_slice.iter().rev() {
             active = active
@@ -404,6 +483,25 @@ impl EngineWorld {
                 cache.stats.activations_recomputed.saturating_add(1);
         }
         active
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hierarchy_scratch_metrics(
+        &self,
+    ) -> ((*const Entity, usize), usize, (*const Entity, usize), usize) {
+        let cache = self.hierarchy.lock().unwrap();
+        (
+            (
+                cache.scratch.invalidate_pending.as_ptr(),
+                cache.scratch.invalidate_pending.capacity(),
+            ),
+            cache.scratch.invalidate_seen.capacity(),
+            (
+                cache.scratch.walk_chain.as_ptr(),
+                cache.scratch.walk_chain.capacity(),
+            ),
+            cache.scratch.walk_seen.capacity(),
+        )
     }
 }
 

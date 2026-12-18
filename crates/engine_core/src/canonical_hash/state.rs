@@ -257,7 +257,13 @@ fn write_scene_with_fallback(
     world: &EngineWorld,
     scene: &Scene,
 ) -> Result<(), CanonicalError> {
-    let mut codecs = SceneCodecs::new(world, Projection::Digest);
+    let mut scratch_guard = world.scene_codecs_scratch.try_lock().ok();
+    let mut fallback_scratch = crate::scene_projection::SceneCodecsScratch::default();
+    let codecs_scratch = match scratch_guard.as_deref_mut() {
+        Some(scratch) => scratch,
+        None => &mut fallback_scratch,
+    };
+    let mut codecs = SceneCodecs::with_scratch(world, Projection::Digest, codecs_scratch);
     encoder.write_object_header(4);
     encoder.write_key("entities");
     encoder.write_object_header(world.entities.len());
@@ -328,7 +334,13 @@ fn write_scene(encoder: &mut CanonicalEncoder, world: &EngineWorld) -> Result<()
     // Match Scene and EntityDef in EngineWorld::scene_projection_inner.
     // Write fixed fields in lexical order and stream sorted entity & component
     // maps directly into the digest with zero map-reordering buffers.
-    let mut codecs = SceneCodecs::new(world, Projection::Digest);
+    let mut scratch_guard = world.scene_codecs_scratch.try_lock().ok();
+    let mut fallback_scratch = crate::scene_projection::SceneCodecsScratch::default();
+    let codecs_scratch = match scratch_guard.as_deref_mut() {
+        Some(scratch) => scratch,
+        None => &mut fallback_scratch,
+    };
+    let mut codecs = SceneCodecs::with_scratch(world, Projection::Digest, codecs_scratch);
     encoder.write_object_header(4);
     encoder.write_key("entities");
     encoder.write_object_header(world.entities.len());
