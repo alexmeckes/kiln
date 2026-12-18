@@ -54,6 +54,7 @@ impl SkyUniforms {
             [0.0, 0.0, 0.0]
         };
         let cloud_coverage = sky.cloud_coverage.clamp(0.0, 1.0);
+        let star_intensity = sky.star_intensity.clamp(0.0, 4.0);
         let clouds = if cloud_coverage > 0.0 {
             let cloud_density = sky.cloud_density.clamp(0.0, 2.0);
             let drift_phase = if sky.cloud_speed > 0.0 && params.time_seconds.is_finite() {
@@ -61,9 +62,9 @@ impl SkyUniforms {
             } else {
                 0.0
             };
-            [cloud_coverage, cloud_density, drift_phase, 0.0]
+            [cloud_coverage, cloud_density, drift_phase, star_intensity]
         } else {
-            [0.0, 0.0, 0.0, 0.0]
+            [0.0, 0.0, 0.0, star_intensity]
         };
         Self {
             inv_view_projection: params.view_projection.inverse().to_cols_array_2d(),

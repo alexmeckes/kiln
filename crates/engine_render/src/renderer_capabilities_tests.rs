@@ -5564,3 +5564,175 @@ fn wave39_procedural_sky_clouds_preserve_zero_coverage_and_render_upper_hemisphe
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave40_procedural_sky_starfield_renders_sparse_stars_occludes_under_clouds_and_stays_bit_exact_when_off_on_gpu()
+ {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([256, 256]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    // Horizontal camera (pitch = 0.0, fov_y = 1.2):
+    // top rows (y = 0..80) sample upper night sky (up > 0.25),
+    // bottom rows (y = 176..256) sample lower ground hemisphere (up < -0.25).
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 2.0, -20.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 20.0,
+                "ortho_height": 10.0,
+                "fov_y": 1.2,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |bytes: &[u8]| -> String { format!("{:x}", Sha256::digest(bytes)) };
+    let make_pipe = |stars: Option<f32>, clouds: Option<(f32, f32)>| -> RenderEntity {
+        let mut sky = serde_json::json!({
+            "enabled": true,
+            "zenith_color": [0.005, 0.01, 0.03],
+            "horizon_color": [0.015, 0.025, 0.055],
+            "ground_color": [0.01, 0.01, 0.015],
+            "sun_disc_size": 1.0,
+            "sun_disc_intensity": 0.0
+        });
+        if let Some(intensity) = stars {
+            sky["star_intensity"] = serde_json::json!(intensity);
+        }
+        if let Some((coverage, density)) = clouds {
+            sky["cloud_coverage"] = serde_json::json!(coverage);
+            sky["cloud_density"] = serde_json::json!(density);
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8400000-0000-4000-8000-000000000001",
+            "label": "SkyStarfieldPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": {
+                    "light_direction": [0.2, -0.3, -0.9],
+                    "light_color": [0.5, 0.55, 0.7],
+                    "ambient": [0.05, 0.06, 0.09],
+                    "fog_density": 0.0,
+                    "shadows": false,
+                    "sky": sky
+                },
+                "post": {
+                    "exposure": 1.0,
+                    "tone_mapping": "aces"
+                }
+            }
+        }))
+        .unwrap()
+    };
+
+    let render = |renderer: &mut SceneRenderer,
+                  stars: Option<f32>,
+                  clouds: Option<(f32, f32)>|
+     -> CapturedFrame {
+        let entities = [make_pipe(stars, clouds)];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    let f_omitted = render(&mut renderer, None, None);
+    let f_zero = render(&mut renderer, Some(0.0), None);
+    assert_eq!(
+        sha(&f_omitted.rgba),
+        sha(&f_zero.rgba),
+        "star_intensity=0.0 must be 100% bit-exact with omitted star_intensity"
+    );
+
+    let f_stars = render(&mut renderer, Some(2.0), None);
+    assert_ne!(
+        sha(&f_zero.rgba),
+        sha(&f_stars.rgba),
+        "star_intensity=2.0 must illuminate sparse stars in the upper night sky"
+    );
+
+    // Lower ground hemisphere (rows 176..256, up < -0.25) must stay 100% bit-exact untouched.
+    let stride = (f_zero.width as usize) * 4;
+    let ground_start = 176 * stride;
+    assert_eq!(
+        sha(&f_zero.rgba[ground_start..]),
+        sha(&f_stars.rgba[ground_start..]),
+        "procedural starfield must leave lower ground hemisphere (up < 0) 100% untouched"
+    );
+
+    // Inspect upper night sky (rows 0..80, up > 0.25): sparse bright star peaks, dark median sky.
+    let upper_lumas = |frame: &CapturedFrame| -> Vec<f64> {
+        let width = frame.width as usize;
+        let mut lumas = Vec::with_capacity(80 * width);
+        for y in 0..80usize {
+            for x in 0..width {
+                let idx = (y * width + x) * 4;
+                let luma = 0.2126 * f64::from(frame.rgba[idx])
+                    + 0.7152 * f64::from(frame.rgba[idx + 1])
+                    + 0.0722 * f64::from(frame.rgba[idx + 2]);
+                lumas.push(luma);
+            }
+        }
+        lumas
+    };
+    let base_lumas = upper_lumas(&f_zero);
+    let star_lumas = upper_lumas(&f_stars);
+    let base_max = base_lumas.iter().copied().fold(0.0f64, f64::max);
+    let star_max = star_lumas.iter().copied().fold(0.0f64, f64::max);
+    let bright_star_pixels = base_lumas
+        .iter()
+        .zip(star_lumas.iter())
+        .filter(|(b, s)| *s - *b > 35.0)
+        .count();
+    let mut sorted_stars = star_lumas.clone();
+    sorted_stars.sort_by(|a, b| a.total_cmp(b));
+    let median_star_sky = sorted_stars[sorted_stars.len() / 2];
+
+    assert!(
+        star_max > base_max + 80.0,
+        "star_intensity=2.0 must create bright star peaks (base_max={base_max:.2}, star_max={star_max:.2})"
+    );
+    assert!(
+        (8..800).contains(&bright_star_pixels),
+        "starfield must be sparse yet clearly visible (bright_star_pixels={bright_star_pixels})"
+    );
+    assert!(
+        median_star_sky < 45.0,
+        "median night sky must stay dark between stars (median={median_star_sky:.2})"
+    );
+
+    // Heavy cloud cover (cloud_coverage=0.95, cloud_density=1.5) must strongly occlude stars.
+    let f_cloudy_no_stars = render(&mut renderer, Some(0.0), Some((0.95, 1.5)));
+    let f_cloudy_with_stars = render(&mut renderer, Some(2.0), Some((0.95, 1.5)));
+    let clear_star_delta_sum: f64 = base_lumas
+        .iter()
+        .zip(star_lumas.iter())
+        .map(|(b, s)| (s - b).max(0.0))
+        .sum();
+    let cloudy_base_lumas = upper_lumas(&f_cloudy_no_stars);
+    let cloudy_star_lumas = upper_lumas(&f_cloudy_with_stars);
+    let cloudy_star_delta_sum: f64 = cloudy_base_lumas
+        .iter()
+        .zip(cloudy_star_lumas.iter())
+        .map(|(b, s)| (s - b).max(0.0))
+        .sum();
+    assert!(
+        cloudy_star_delta_sum < clear_star_delta_sum * 0.25,
+        "heavy cloud cover must occlude stars (clear_delta={clear_star_delta_sum:.2}, cloudy_delta={cloudy_star_delta_sum:.2})"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
