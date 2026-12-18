@@ -5407,3 +5407,160 @@ fn wave38_decal_and_trail_frustum_culling_preserves_visible_pixels_and_reports_s
     assert_eq!(caps["trails"]["culled_strips"].as_u64(), Some(2));
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave39_procedural_sky_clouds_preserve_zero_coverage_and_render_upper_hemisphere_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    // Horizontal perspective camera (pitch = 0.0, fov_y = 1.2):
+    // top rows (y = 0..40) sample upper sky (up > 0.25),
+    // bottom rows (y = 88..128) sample lower ground hemisphere (up < -0.25).
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 2.0, -20.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 20.0,
+                "ortho_height": 10.0,
+                "fov_y": 1.2,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |bytes: &[u8]| -> String { format!("{:x}", Sha256::digest(bytes)) };
+    let make_pipe = |clouds: Option<(f32, f32, f32)>| -> RenderEntity {
+        let mut sky = serde_json::json!({
+            "enabled": true,
+            "zenith_color": [0.08, 0.20, 0.52],
+            "horizon_color": [0.42, 0.62, 0.86],
+            "ground_color": [0.14, 0.12, 0.10],
+            "sun_disc_size": 1.5,
+            "sun_disc_intensity": 0.0
+        });
+        if let Some((coverage, density, speed)) = clouds {
+            sky["cloud_coverage"] = serde_json::json!(coverage);
+            sky["cloud_density"] = serde_json::json!(density);
+            sky["cloud_speed"] = serde_json::json!(speed);
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8390000-0000-4000-8000-000000000001",
+            "label": "SkyCloudsPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": {
+                    "light_direction": [0.25, 0.65, -0.7],
+                    "light_color": [2.0, 1.9, 1.7],
+                    "ambient": [0.2, 0.2, 0.25],
+                    "fog_density": 0.0,
+                    "shadows": false,
+                    "sky": sky
+                },
+                "post": {
+                    "exposure": 1.0,
+                    "tone_mapping": "aces"
+                }
+            }
+        }))
+        .unwrap()
+    };
+
+    let render = |renderer: &mut SceneRenderer,
+                  clouds: Option<(f32, f32, f32)>,
+                  time: f32|
+     -> CapturedFrame {
+        renderer.set_presentation_time(time).unwrap();
+        let entities = [make_pipe(clouds)];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    let f_omitted = render(&mut renderer, None, 0.0);
+    let f_zero = render(&mut renderer, Some((0.0, 1.5, 1.0)), 4.0);
+    assert_eq!(
+        sha(&f_omitted.rgba),
+        sha(&f_zero.rgba),
+        "cloud_coverage=0.0 must be 100% bit-exact with omitted clouds regardless of density/speed/time"
+    );
+
+    let f_clouds_t0 = render(&mut renderer, Some((0.65, 1.0, 0.0)), 0.0);
+    let f_clouds_static_t3 = render(&mut renderer, Some((0.65, 1.0, 0.0)), 3.0);
+    assert_eq!(
+        sha(&f_clouds_t0.rgba),
+        sha(&f_clouds_static_t3.rgba),
+        "cloud_speed=0.0 must remain 100% bit-exact as presentation_time advances"
+    );
+
+    let f_clouds_drift_t3 = render(&mut renderer, Some((0.65, 1.0, 0.6)), 3.0);
+    assert_ne!(
+        sha(&f_clouds_t0.rgba),
+        sha(&f_clouds_drift_t3.rgba),
+        "positive cloud_speed must deterministically drift procedural clouds across presentation_time"
+    );
+
+    // Lower ground hemisphere (rows 88..128, up < 0) must remain 100% bit-exact untouched.
+    let stride = (f_zero.width as usize) * 4;
+    let ground_start = 88 * stride;
+    assert_eq!(
+        sha(&f_zero.rgba[ground_start..]),
+        sha(&f_clouds_t0.rgba[ground_start..]),
+        "procedural clouds must leave lower ground hemisphere (up < 0) 100% untouched"
+    );
+    assert_eq!(
+        sha(&f_zero.rgba[ground_start..]),
+        sha(&f_clouds_drift_t3.rgba[ground_start..]),
+        "drifting clouds must leave lower ground hemisphere (up < 0) 100% untouched"
+    );
+
+    // Upper sky band (rows 0..40, up > 0.25) must show bright procedural cloud luminance & spatial variance.
+    let sky_stats = |frame: &CapturedFrame| -> (f64, f64, f64) {
+        let width = frame.width as usize;
+        let mut lumas = Vec::with_capacity(40 * width);
+        let mut row_std_sum = 0.0f64;
+        for y in 0..40usize {
+            let mut row = Vec::with_capacity(width);
+            for x in 0..width {
+                let idx = (y * width + x) * 4;
+                let r = f64::from(frame.rgba[idx]);
+                let g = f64::from(frame.rgba[idx + 1]);
+                let b = f64::from(frame.rgba[idx + 2]);
+                let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                row.push(luma);
+                lumas.push(luma);
+            }
+            let r_mean = row.iter().sum::<f64>() / (width as f64);
+            let r_var = row.iter().map(|v| (v - r_mean).powi(2)).sum::<f64>() / (width as f64);
+            row_std_sum += r_var.sqrt();
+        }
+        let mean = lumas.iter().sum::<f64>() / (lumas.len() as f64);
+        let var = lumas.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (lumas.len() as f64);
+        (mean, var.sqrt(), row_std_sum / 40.0)
+    };
+    let (base_mean, base_std, base_row_std) = sky_stats(&f_zero);
+    let (cloud_mean, cloud_std, cloud_row_std) = sky_stats(&f_clouds_t0);
+    assert!(
+        cloud_mean > base_mean + 10.0,
+        "cloud_coverage=0.65, cloud_density=1.0 must brighten upper sky (base={base_mean:.2}, clouds={cloud_mean:.2})"
+    );
+    assert!(
+        cloud_std > base_std + 4.0 && cloud_row_std > base_row_std + 10.0,
+        "procedural clouds must add spatial cloud variance across upper sky (std: base={base_std:.2}, clouds={cloud_std:.2}; row_std: base={base_row_std:.2}, clouds={cloud_row_std:.2})"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

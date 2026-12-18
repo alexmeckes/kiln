@@ -5,7 +5,7 @@ use engine_model::SkySettings;
 use glam::{Mat4, Vec3};
 use std::cell::Cell;
 
-/// Mirrors `SkyUniforms` in `sky.wgsl` (144 bytes).
+/// Mirrors `SkyUniforms` in `sky.wgsl` (160 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct SkyUniforms {
@@ -15,6 +15,7 @@ struct SkyUniforms {
     zenith: [f32; 4],
     horizon: [f32; 4],
     ground: [f32; 4],
+    clouds: [f32; 4],
 }
 const SKY_UNIFORM_WORDS: usize = std::mem::size_of::<SkyUniforms>() / 4;
 
@@ -25,6 +26,7 @@ pub(super) struct SkyParams<'a> {
     pub fog_sun_scatter: f32,
     pub view_projection: Mat4,
     pub eye: Vec3,
+    pub time_seconds: f32,
 }
 
 impl SkyUniforms {
@@ -51,6 +53,18 @@ impl SkyUniforms {
         } else {
             [0.0, 0.0, 0.0]
         };
+        let cloud_coverage = sky.cloud_coverage.clamp(0.0, 1.0);
+        let clouds = if cloud_coverage > 0.0 {
+            let cloud_density = sky.cloud_density.clamp(0.0, 2.0);
+            let drift_phase = if sky.cloud_speed > 0.0 && params.time_seconds.is_finite() {
+                params.time_seconds * sky.cloud_speed
+            } else {
+                0.0
+            };
+            [cloud_coverage, cloud_density, drift_phase, 0.0]
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        };
         Self {
             inv_view_projection: params.view_projection.inverse().to_cols_array_2d(),
             eye_sun_cos: [params.eye.x, params.eye.y, params.eye.z, sun_cos],
@@ -73,6 +87,7 @@ impl SkyUniforms {
                 sky.ground_color[2],
                 scatter_rgb[2],
             ],
+            clouds,
         }
     }
 }

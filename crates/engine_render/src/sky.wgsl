@@ -7,8 +7,35 @@ struct SkyUniforms {
     zenith: vec4<f32>,            // linear zenith_color.rgb, sun_scatter_rgb.r
     horizon: vec4<f32>,           // linear horizon_color.rgb, sun_scatter_rgb.g
     ground: vec4<f32>,            // linear ground_color.rgb, sun_scatter_rgb.b
+    clouds: vec4<f32>,            // cloud_coverage, cloud_density, drift_phase, unused
 };
 @group(0) @binding(0) var<uniform> sky: SkyUniforms;
+
+fn cloud_hash(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+    p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33, 33.33, 33.33)));
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+fn cloud_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec2<f32>(3.0, 3.0) - 2.0 * f);
+    let a = cloud_hash(i);
+    let b = cloud_hash(i + vec2<f32>(1.0, 0.0));
+    let c = cloud_hash(i + vec2<f32>(0.0, 1.0));
+    let d = cloud_hash(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn cloud_fbm(p: vec2<f32>) -> f32 {
+    let q = p * 2.2;
+    let n0 = cloud_noise(q);
+    let n1 = cloud_noise(q * 2.03 + vec2<f32>(17.1, 31.7));
+    let n2 = cloud_noise(q * 4.07 + vec2<f32>(43.3, 11.9));
+    let raw = n0 * 0.5714286 + n1 * 0.2857143 + n2 * 0.1428571;
+    return clamp((raw - 0.15) * 1.4285714, 0.0, 1.0);
+}
 
 struct SkyVertexOutput {
     @builtin(position) clip: vec4<f32>,
@@ -59,6 +86,20 @@ struct SkyVertexOutput {
         let s2 = sun_align * sun_align;
         let s4 = s2 * s2;
         color += scatter_rgb * (s4 * s4);
+    }
+
+    if sky.clouds.x > 0.0 && up > 0.015 {
+        let cloud_uv = ray.xz / (up + 0.16) * 0.65 + vec2<f32>(sky.clouds.z * 0.18, sky.clouds.z * 0.07);
+        let n = cloud_fbm(cloud_uv);
+        let thresh = 1.0 - sky.clouds.x;
+        let mask = smoothstep(thresh * 0.85, min(thresh * 0.85 + 0.35, 1.0), n);
+        let horizon_fade = smoothstep(0.015, 0.24, up);
+        let alpha = clamp(mask * sky.clouds.y * horizon_fade, 0.0, 0.92);
+        let sun_align = max(dot(ray, sky.sun_dir_intensity.xyz), 0.0);
+        let underside = mix(sky.zenith.rgb, sky.horizon.rgb, 0.75);
+        let crown = vec3<f32>(1.0, 0.98, 0.95) * (0.85 + 0.45 * sun_align * sun_align);
+        let cloud_color = mix(underside, crown, clamp(0.35 + 0.65 * mask, 0.0, 1.0));
+        color = mix(color, cloud_color, alpha);
     }
 
     return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);

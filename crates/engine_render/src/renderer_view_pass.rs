@@ -2583,6 +2583,7 @@ impl SceneRenderer {
                     fog_sun_scatter: self.fog_sun_scatter,
                     view_projection: self.view_projection,
                     eye: self.effective_camera().eye(),
+                    time_seconds: self.presentation_time,
                 },
             );
         }
