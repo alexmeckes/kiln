@@ -1012,6 +1012,16 @@ impl McpAdapter {
                     .map_err(crate::serialization_error)?;
                 crate::schema::query_component_schema(component.as_deref(), filter.as_deref())
             }
+            "engine_validate_scenes" => {
+                let scene_path = take_field(&mut args, "scene_path")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                crate::validate_scenes::validate_project_scenes(
+                    self.project.root(),
+                    scene_path.as_deref(),
+                )
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1273,6 +1283,8 @@ fn compact_tool_definition(tool: &Value) -> Value {
             && annotations.get("destructiveHint") == Some(&Value::Bool(false))
         {
             annotations.remove("destructiveHint");
+        } else if annotations.get("readOnlyHint") == Some(&Value::Bool(false)) {
+            annotations.remove("readOnlyHint");
         }
     }
     if let Some(desc) = tool["description"].as_str() {
@@ -1282,7 +1294,7 @@ fn compact_tool_definition(tool: &Value) -> Value {
         && let Some(properties) = tool["inputSchema"]["properties"].as_object()
         && let Some(request_schema) = properties.get("request")
     {
-        let hint = format!("Schema: engine_discover get operation '{op}'");
+        let hint = format!("engine_discover '{op}'");
         let compact_request = if let Some((key, values)) = extract_discriminators(request_schema) {
             json!({
                 "type": "object",
@@ -1312,9 +1324,7 @@ fn compact_tool_definition(tool: &Value) -> Value {
         }
         schema.insert(
             "description".into(),
-            json!(format!(
-                "Schema: engine_discover get operation 'prefab.{prefab_op}'"
-            )),
+            json!(format!("engine_discover 'prefab.{prefab_op}'")),
         );
         compact["inputSchema"] = Value::Object(schema);
         return compact;
@@ -1555,6 +1565,15 @@ fn build_tool_definitions() -> Vec<Value> {
             json!({
                 "component": {"type": "string", "description": "Exact component kind (e.g. engine.material@1)"},
                 "filter": {"type": "string", "description": "Case-insensitive substring filter over component kinds"}
+            }),
+            vec![],
+            true,
+        ),
+        (
+            "engine_validate_scenes",
+            "Validate built-in component payloads across scenes without compiling. Skips custom game components cleanly.",
+            json!({
+                "scene_path": {"type": "string", "description": "Optional project-relative scene path"}
             }),
             vec![],
             true,
@@ -2093,5 +2112,16 @@ mod tests {
         assert_eq!(err["code"], "invalid_arguments");
         assert_eq!(err["details"]["missing_fields"], json!(["request"]));
         assert_eq!(err["details"]["discover"]["name"], "profile");
+    }
+
+    #[test]
+    fn compact_tool_definitions_stay_under_30_kib_budget() {
+        let compact = compact_tool_definitions();
+        let bytes = serde_json::to_vec(&compact).unwrap().len();
+        eprintln!("COMPACT_MCP_BYTES={bytes}");
+        assert!(
+            bytes < 30_000,
+            "expected compact MCP tool list < 30 KiB, got {bytes} B"
+        );
     }
 }

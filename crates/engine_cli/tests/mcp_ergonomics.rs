@@ -2560,3 +2560,111 @@ fn mcp_and_cli_engine_component_schema_lookup_filter_and_typo_suggestions() {
             .any(|c| c["kind"] == "engine.script@1")
     );
 }
+
+#[test]
+fn mcp_and_cli_engine_validate_scenes_and_health_pillar_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("scenes")).unwrap();
+    fs::write(
+        root.join("engine.toml"),
+        "format_version = 1\nname = \"ValidateCli\"\nentry_scene = \"scenes/valid.scene.json\"\n",
+    )
+    .unwrap();
+
+    let mut valid_entities = sample_entities();
+    valid_entities[E1]["components"]["mygame.tag@1"] = json!({"tier": 2});
+    write_scene(root, "scenes/valid.scene.json", valid_entities);
+
+    assert!(
+        tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_validate_scenes"
+                && t["annotations"]["readOnlyHint"] == true)
+    );
+    let compact = compact_tool_definitions();
+    let compact_bytes = serde_json::to_vec(&compact).unwrap().len();
+    assert!(
+        compact_bytes < 30_000,
+        "expected compact MCP tool list < 30 KiB, got {compact_bytes} B"
+    );
+    assert!(
+        compact
+            .iter()
+            .any(|t| t["name"] == "engine_validate_scenes")
+    );
+
+    let mut adapter = McpAdapter::new_with_options(root, root, true).unwrap();
+    init_mcp(&mut adapter);
+
+    // 1. MCP engine_validate_scenes passes on valid scene with custom component skipped.
+    let ok_resp = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 120,
+            "method": "tools/call",
+            "params": { "name": "engine_validate_scenes", "arguments": {} }
+        }))
+        .unwrap();
+    assert_ne!(ok_resp["result"]["isError"], true, "{ok_resp}");
+    let ok_res = &ok_resp["result"]["structuredContent"]["result"];
+    assert_eq!(ok_res["passed"], true);
+    assert_eq!(ok_res["status"], "ok");
+    assert_eq!(ok_res["custom_components_skipped"], 1);
+    assert!(ok_res["builtin_components_checked"].as_u64().unwrap() >= 2);
+
+    // 2. Add a scene with an invalid built-in material -> MCP & CLI validate-scenes fail.
+    let mut bad_entities = sample_entities();
+    bad_entities[E1]["components"]["engine.material@1"] = json!({
+        "color": [0.5, 0.5, 0.5],
+        "roughness": 0.5,
+        "metallic": 0.0,
+        "clearcoat": 7.5
+    });
+    write_scene(root, "scenes/bad.scene.json", bad_entities);
+
+    let bad_resp = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 121,
+            "method": "tools/call",
+            "params": { "name": "engine_validate_scenes", "arguments": { "scene_path": "scenes/bad.scene.json" } }
+        }))
+        .unwrap();
+    assert_ne!(bad_resp["result"]["isError"], true, "{bad_resp}");
+    let bad_res = &bad_resp["result"]["structuredContent"]["result"];
+    assert_eq!(bad_res["passed"], false);
+    assert_eq!(bad_res["status"], "failed");
+    assert!(bad_res["total_errors"].as_u64().unwrap() >= 1);
+
+    // 3. CLI `kiln --compact validate-scenes --project <dir> --scene scenes/valid.scene.json` exits 0,
+    //    while invalid scene exits non-zero with single-line JSON.
+    let cli_ok = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "validate-scenes", "--project"])
+        .arg(root)
+        .args(["--scene", "scenes/valid.scene.json"])
+        .output()
+        .unwrap();
+    assert!(
+        cli_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli_ok.stdout)
+    );
+    let cli_ok_text = String::from_utf8(cli_ok.stdout).unwrap();
+    assert_eq!(cli_ok_text.trim_end().lines().count(), 1);
+    let cli_ok_json: Value = serde_json::from_str(&cli_ok_text).unwrap();
+    assert_eq!(cli_ok_json["ok"], true);
+    assert_eq!(cli_ok_json["result"]["passed"], true);
+
+    let cli_bad = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "validate-scenes", "--project"])
+        .arg(root)
+        .args(["--scene", "scenes/bad.scene.json"])
+        .output()
+        .unwrap();
+    assert!(!cli_bad.status.success());
+    let cli_bad_json: Value = serde_json::from_slice(&cli_bad.stdout).unwrap();
+    assert_eq!(cli_bad_json["ok"], true);
+    assert_eq!(cli_bad_json["result"]["passed"], false);
+    assert_eq!(cli_bad_json["result"]["status"], "failed");
+}

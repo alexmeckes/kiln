@@ -59,6 +59,7 @@ pub mod toolchain;
 pub mod trails;
 pub mod transaction;
 pub mod ui;
+pub mod validate_scenes;
 pub mod verification;
 pub mod verify_package;
 pub mod world;
@@ -620,6 +621,18 @@ pub enum Command {
         /// Preview changes and simulated post-fix audit without writing `Cargo.toml`.
         #[arg(long)]
         dry_run: bool,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Validate built-in component payloads across project scenes without compiling.
+    ValidateScenes {
+        /// Project directory containing `engine.toml` or `scenes/` (defaults to `.`).
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Optional project-relative scene path to validate instead of all discovered scenes.
+        #[arg(long)]
+        scene: Option<String>,
         /// Emit single-line compact JSON output.
         #[arg(long)]
         compact: bool,
@@ -1453,6 +1466,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             dry_run,
             compact: _,
         } => perf_fix::apply_perf_fix(&project, dry_run),
+        Command::ValidateScenes {
+            project,
+            scene,
+            compact: _,
+        } => validate_scenes::validate_project_scenes(&project, scene.as_deref()),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {
