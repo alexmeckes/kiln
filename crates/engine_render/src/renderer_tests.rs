@@ -2717,3 +2717,11 @@ fn wave39_sky_wgsl_clouds_translate_to_wgsl_and_webgl2_glsl_es_300() {
     assert!(sky.contains("if sky.clouds.x > 0.0 && up > 0.015"));
     validate_shader(sky);
 }
+
+#[test]
+fn wave40_sky_wgsl_starfield_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    let sky = include_str!("sky.wgsl");
+    assert!(sky.contains("if sky.clouds.w > 0.0 && up > 0.02"));
+    assert!(sky.contains("1.0 - cloud_alpha"));
+    validate_shader(sky);
+}

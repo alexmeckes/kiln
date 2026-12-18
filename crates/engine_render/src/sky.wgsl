@@ -7,7 +7,7 @@ struct SkyUniforms {
     zenith: vec4<f32>,            // linear zenith_color.rgb, sun_scatter_rgb.r
     horizon: vec4<f32>,           // linear horizon_color.rgb, sun_scatter_rgb.g
     ground: vec4<f32>,            // linear ground_color.rgb, sun_scatter_rgb.b
-    clouds: vec4<f32>,            // cloud_coverage, cloud_density, drift_phase, unused
+    clouds: vec4<f32>,            // cloud_coverage, cloud_density, drift_phase, star_intensity
 };
 @group(0) @binding(0) var<uniform> sky: SkyUniforms;
 
@@ -88,18 +88,39 @@ struct SkyVertexOutput {
         color += scatter_rgb * (s4 * s4);
     }
 
+    var cloud_alpha = 0.0;
     if sky.clouds.x > 0.0 && up > 0.015 {
         let cloud_uv = ray.xz / (up + 0.16) * 0.65 + vec2<f32>(sky.clouds.z * 0.18, sky.clouds.z * 0.07);
         let n = cloud_fbm(cloud_uv);
         let thresh = 1.0 - sky.clouds.x;
         let mask = smoothstep(thresh * 0.85, min(thresh * 0.85 + 0.35, 1.0), n);
         let horizon_fade = smoothstep(0.015, 0.24, up);
-        let alpha = clamp(mask * sky.clouds.y * horizon_fade, 0.0, 0.92);
+        cloud_alpha = clamp(mask * sky.clouds.y * horizon_fade, 0.0, 0.92);
         let sun_align = max(dot(ray, sky.sun_dir_intensity.xyz), 0.0);
         let underside = mix(sky.zenith.rgb, sky.horizon.rgb, 0.75);
         let crown = vec3<f32>(1.0, 0.98, 0.95) * (0.85 + 0.45 * sun_align * sun_align);
         let cloud_color = mix(underside, crown, clamp(0.35 + 0.65 * mask, 0.0, 1.0));
-        color = mix(color, cloud_color, alpha);
+        color = mix(color, cloud_color, cloud_alpha);
+    }
+
+    if sky.clouds.w > 0.0 && up > 0.02 {
+        let cell_uv = ray.xz / (up + 0.45) * 95.0;
+        let cell = floor(cell_uv);
+        let local = fract(cell_uv) - vec2<f32>(0.5, 0.5);
+        let h = cloud_hash(cell);
+        if h > 0.965 {
+            let h2 = cloud_hash(cell + vec2<f32>(37.0, 91.0));
+            let h3 = cloud_hash(cell + vec2<f32>(113.0, 53.0));
+            let offset = (vec2<f32>(h2, h3) - vec2<f32>(0.5, 0.5)) * 0.48;
+            let dist = length(local - offset);
+            let spot = 1.0 - smoothstep(0.02, 0.18, dist);
+            if spot > 0.0 {
+                let brightness = 0.45 + 0.55 * ((h - 0.965) / 0.035);
+                let horizon_fade = smoothstep(0.02, 0.28, up);
+                let star_tint = mix(vec3<f32>(0.82, 0.90, 1.0), vec3<f32>(1.0, 0.93, 0.80), h2);
+                color += star_tint * (spot * brightness * horizon_fade * (1.0 - cloud_alpha) * sky.clouds.w);
+            }
+        }
     }
 
     return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
