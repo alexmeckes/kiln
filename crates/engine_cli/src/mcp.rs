@@ -964,6 +964,28 @@ impl McpAdapter {
                     .unwrap_or(crate::health::DEFAULT_HEALTH_TICKS);
                 crate::health::build_project_health(self.project.root(), dry_run_ticks)
             }
+            "engine_scene_tree" => {
+                let scene_path = take_field(&mut args, "scene_path")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let max_depth = take_field(&mut args, "max_depth")
+                    .map(serde_json::from_value::<usize>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(crate::scene_tree::DEFAULT_MAX_DEPTH);
+                let max_nodes = take_field(&mut args, "max_nodes")
+                    .map(serde_json::from_value::<usize>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(crate::scene_tree::DEFAULT_MAX_NODES);
+                crate::scene_tree::build_scene_tree(
+                    self.project.root(),
+                    scene_path.as_deref(),
+                    max_depth,
+                    max_nodes,
+                )
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1217,9 +1239,15 @@ fn compact_tool_definition(tool: &Value) -> Value {
     if let Some(annotations) = compact
         .get_mut("annotations")
         .and_then(Value::as_object_mut)
-        && annotations.get("openWorldHint") == Some(&Value::Bool(false))
     {
-        annotations.remove("openWorldHint");
+        if annotations.get("openWorldHint") == Some(&Value::Bool(false)) {
+            annotations.remove("openWorldHint");
+        }
+        if annotations.get("readOnlyHint") == Some(&Value::Bool(true))
+            && annotations.get("destructiveHint") == Some(&Value::Bool(false))
+        {
+            annotations.remove("destructiveHint");
+        }
     }
     if let Some(desc) = tool["description"].as_str() {
         compact["description"] = Value::String(compact_description(desc));
@@ -1462,6 +1490,17 @@ fn build_tool_definitions() -> Vec<Value> {
             "One-shot zero-compile project health gate. Combines scene JSON integrity, all-scene script checks, asset audit, and performance readiness.",
             json!({
                 "dry_run_ticks": {"type": "integer", "minimum": 0, "maximum": 120, "default": 10, "description": "Script dry-run ticks per scene"}
+            }),
+            vec![],
+            true,
+        ),
+        (
+            "engine_scene_tree",
+            "Inspect scene entity hierarchy and tags. Returns bounded parent-child roots, depth, cycle/dangling counts, and component summary without compiling.",
+            json!({
+                "scene_path": {"type": "string", "description": "Optional project-relative scene path"},
+                "max_depth": {"type": "integer", "minimum": 1, "maximum": 32, "default": 16, "description": "Maximum hierarchy depth"},
+                "max_nodes": {"type": "integer", "minimum": 1, "maximum": 512, "default": 128, "description": "Maximum emitted nodes"}
             }),
             vec![],
             true,

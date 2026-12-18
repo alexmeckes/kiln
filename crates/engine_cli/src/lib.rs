@@ -45,6 +45,7 @@ pub mod query;
 mod regression_suite;
 pub mod scenario;
 pub mod scene_diff;
+pub mod scene_tree;
 mod schema;
 pub mod script_check;
 pub mod sequence;
@@ -562,6 +563,24 @@ pub enum Command {
         /// Optional deterministic script dry-run tick count (`0..=120`, default `10`).
         #[arg(long, default_value_t = health::DEFAULT_HEALTH_TICKS)]
         dry_run_ticks: u32,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Inspect a scene's parent-child entity hierarchy and topology without compiling.
+    SceneTree {
+        /// Project directory containing `engine.toml` or `scenes/` (defaults to `.`).
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Optional project-relative scene path to inspect (defaults to `entry_scene` or first discovered scene).
+        #[arg(long)]
+        scene: Option<String>,
+        /// Maximum nesting depth to expand (`1..=32`, default `16`).
+        #[arg(long, default_value_t = scene_tree::DEFAULT_MAX_DEPTH)]
+        max_depth: usize,
+        /// Maximum total nodes to emit (`1..=512`, default `128`).
+        #[arg(long, default_value_t = scene_tree::DEFAULT_MAX_NODES)]
+        max_nodes: usize,
         /// Emit single-line compact JSON output.
         #[arg(long)]
         compact: bool,
@@ -1360,6 +1379,13 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             dry_run_ticks,
             compact: _,
         } => health::build_project_health(&project, dry_run_ticks),
+        Command::SceneTree {
+            project,
+            scene,
+            max_depth,
+            max_nodes,
+            compact: _,
+        } => scene_tree::build_scene_tree(&project, scene.as_deref(), max_depth, max_nodes),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {
