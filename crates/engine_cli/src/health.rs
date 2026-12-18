@@ -1,11 +1,12 @@
 //! One-shot, zero-compile project health gate
 //! backing `kiln health`, MCP `engine_project_health`, and HTTP `GET /api/health`.
 //!
-//! Combines four instant static checks into a single pass/fail triage report:
+//! Combines five instant static checks into a single pass/fail triage report:
 //! 1. Discovered scenes JSON integrity (`context::discover_project_scenes`),
 //! 2. Whole-project `engine.script@1` validation & dry-run (`script_check::check_all_project_scenes`),
 //! 3. Asset integrity & size audit (`asset_audit::audit_project_assets`),
-//! 4. Build/physics performance readiness (`doctor::performance::audit`).
+//! 4. Build/physics performance readiness (`doctor::performance::audit`),
+//! 5. Scene GPU & runtime resource budget gate (`budget::audit_project_budget`).
 
 use crate::{CliError, doctor::performance, project::confined_path, store::read_bounded};
 use engine_features::script_vm::MAX_DRY_RUN_TICKS;
@@ -173,12 +174,49 @@ pub fn build_project_health(project_root: &Path, dry_run_ticks: u32) -> Result<V
     // 4. Performance readiness.
     let perf = performance::audit(&root);
 
-    let passed = scene_error_paths.is_empty() && scripts_ok && missing_count == 0;
-    let mut issue_count = scene_error_paths.len() + failed_scripts + missing_count;
+    // 5. Scene GPU & runtime resource budgets.
+    let raw_budget = crate::budget::audit_project_budget(&root, None)?;
+    let budget_passed = raw_budget["passed"].as_bool().unwrap_or(false);
+    let budget_status = raw_budget["status"].as_str().unwrap_or("ok");
+    let budget_scenes_scanned = raw_budget["scenes_scanned"].as_u64().unwrap_or(0) as usize;
+    let budget_warnings = raw_budget["warnings_count"].as_u64().unwrap_or(0) as usize;
+    let budget_exceeded = raw_budget["exceeded_count"].as_u64().unwrap_or(0) as usize;
+    let mut budget_alerts: Vec<Value> = Vec::new();
+    if let Some(budget_scenes) = raw_budget["scenes"].as_array() {
+        for scene_entry in budget_scenes {
+            let scene_rel = scene_entry["scene"].as_str().unwrap_or("");
+            if let Some(alerts) = scene_entry["alerts"].as_array() {
+                for alert in alerts {
+                    let severity = alert["severity"].as_str().unwrap_or("warning");
+                    let message = alert["message"]
+                        .as_str()
+                        .unwrap_or("Scene budget alert")
+                        .to_owned();
+                    if severity == "exceeded" {
+                        push_issue("budget", scene_rel, message.clone());
+                    }
+                    if budget_alerts.len() < MAX_HEALTH_ISSUES {
+                        budget_alerts.push(json!({
+                            "scene": scene_rel,
+                            "metric": alert["metric"],
+                            "count": alert["count"],
+                            "limit": alert["limit"],
+                            "severity": severity,
+                            "message": message,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    let passed = scene_error_paths.is_empty() && scripts_ok && missing_count == 0 && budget_passed;
+    let mut issue_count =
+        scene_error_paths.len() + failed_scripts + missing_count + budget_exceeded;
     if !passed && issue_count == 0 {
         issue_count = total_issues_recorded.max(1);
     }
-    let advisory_count = perf.advisory_count + usize::from(orphan_count > 0);
+    let advisory_count = perf.advisory_count + usize::from(orphan_count > 0) + budget_warnings;
     let status = if !passed {
         "failed"
     } else if advisory_count > 0 {
@@ -220,6 +258,14 @@ pub fn build_project_health(project_root: &Path, dry_run_ticks: u32) -> Result<V
             "largest_assets": assets["largest_assets"],
         },
         "performance": perf,
+        "budget": {
+            "status": budget_status,
+            "passed": budget_passed,
+            "scenes_scanned": budget_scenes_scanned,
+            "warnings_count": budget_warnings,
+            "exceeded_count": budget_exceeded,
+            "alerts": budget_alerts,
+        },
     }))
 }
 
@@ -364,6 +410,8 @@ mod tests {
         assert_eq!(citadel["status"], "ok", "{citadel}");
         assert_eq!(citadel["issue_count"], 0);
         assert_eq!(citadel["advisory_count"], 0);
+        assert_eq!(citadel["budget"]["status"], "ok");
+        assert_eq!(citadel["budget"]["passed"], true);
 
         let action = build_project_health(&workspace_root.join("examples/action-game"), 5).unwrap();
         assert_eq!(action["passed"], true, "{action}");
@@ -371,5 +419,60 @@ mod tests {
         assert_eq!(action["scenes"]["checked"], 4);
         assert_eq!(action["issue_count"], 0);
         assert_eq!(action["advisory_count"], 0);
+        assert_eq!(action["budget"]["status"], "ok");
+        assert_eq!(action["budget"]["scenes_scanned"], 4);
+    }
+
+    #[test]
+    fn health_pillar_five_flags_budget_warnings_and_exceeded_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_optimal_manifests(root);
+        fs::create_dir_all(root.join("scenes")).unwrap();
+
+        let make_lights = |count: usize| {
+            let mut entities = serde_json::Map::new();
+            for i in 0..count {
+                entities.insert(
+                    format!("d4200000-0000-4000-8000-{i:012}"),
+                    json!({
+                        "label": format!("Light {i}"),
+                        "parent": null,
+                        "components": {
+                            "engine.transform3d@1": json!(Transform::default()),
+                            "engine.light@1": { "kind": "point", "cast_shadows": false }
+                        }
+                    }),
+                );
+            }
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "id": "d4200000-0000-4000-8000-000000000000",
+                "label": "BudgetHealth",
+                "entities": entities
+            }))
+            .unwrap()
+        };
+
+        // 1. 13/16 local lights -> budget warning -> passed: true, status: "ok_with_advisories".
+        fs::write(root.join("scenes/main.scene.json"), make_lights(13)).unwrap();
+        let warn = build_project_health(root, 2).unwrap();
+        assert_eq!(warn["passed"], true);
+        assert_eq!(warn["status"], "ok_with_advisories");
+        assert_eq!(warn["advisory_count"], 1);
+        assert_eq!(warn["budget"]["status"], "warning");
+        assert_eq!(warn["budget"]["warnings_count"], 1);
+        assert_eq!(warn["budget"]["exceeded_count"], 0);
+
+        // 2. 17/16 local lights -> budget exceeded -> passed: false, status: "failed", category: "budget".
+        fs::write(root.join("scenes/main.scene.json"), make_lights(17)).unwrap();
+        let fail = build_project_health(root, 2).unwrap();
+        assert_eq!(fail["passed"], false);
+        assert_eq!(fail["status"], "failed");
+        assert_eq!(fail["issue_count"], 1);
+        assert_eq!(fail["budget"]["status"], "exceeded");
+        assert_eq!(fail["budget"]["passed"], false);
+        assert_eq!(fail["budget"]["exceeded_count"], 1);
+        assert_eq!(fail["issues"][0]["category"], "budget");
     }
 }

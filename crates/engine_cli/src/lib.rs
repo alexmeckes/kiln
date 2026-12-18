@@ -37,6 +37,7 @@ pub mod navigation2d;
 pub mod network;
 pub mod network_native;
 mod network_proxy;
+pub mod perf_fix;
 pub mod platform;
 pub mod play;
 pub mod profile;
@@ -594,6 +595,18 @@ pub enum Command {
         /// Optional project-relative scene path to audit instead of all discovered scenes.
         #[arg(long)]
         scene: Option<String>,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Surgically patch `Cargo.toml` release and Wasm release profiles for optimal performance.
+    PerfFix {
+        /// Project directory containing `Cargo.toml` (defaults to `.`).
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Preview changes and simulated post-fix audit without writing `Cargo.toml`.
+        #[arg(long)]
+        dry_run: bool,
         /// Emit single-line compact JSON output.
         #[arg(long)]
         compact: bool,
@@ -1404,6 +1417,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             scene,
             compact: _,
         } => budget::audit_project_budget(&project, scene.as_deref()),
+        Command::PerfFix {
+            project,
+            dry_run,
+            compact: _,
+        } => perf_fix::apply_perf_fix(&project, dry_run),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {
