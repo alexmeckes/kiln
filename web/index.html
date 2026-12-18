@@ -617,6 +617,9 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
                       <button data-effect="skyPresetGoldenHour" type="button">Golden Hour</button>
                       <button data-effect="skyPresetTwilight" type="button">Twilight</button>
                       <button data-effect="skyPresetOvercast" type="button">Overcast</button>
+                      <button data-effect="skyPresetStarlitNight" type="button">
+                        Starlit Night
+                      </button>
                     </div>
                   </div>
                   <div class="effect-postfx-grid">
@@ -685,6 +688,17 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
                         min="0"
                         max="2"
                         step="0.05"
+                        value="0"
+                    /></label>
+                    <label
+                      >Stars <span id="fxSkyStarsVal" data-effect="fxSkyStarsVal">0.0</span
+                      ><input
+                        id="fxSkyStars"
+                        data-effect="fxSkyStars"
+                        type="range"
+                        min="0"
+                        max="4"
+                        step="0.1"
                         value="0"
                     /></label>
                     <label

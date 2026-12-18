@@ -50,6 +50,7 @@ export const SKY_BOUNDS = Object.freeze({
   cloud_coverage: Object.freeze([0, 1]),
   cloud_density: Object.freeze([0, 2]),
   cloud_speed: Object.freeze([0, 2]),
+  star_intensity: Object.freeze([0, 4]),
   shadow_cascades: Object.freeze([1, 2]),
   cascade_split: Object.freeze([0.1, 0.9]),
   cascade_blend: Object.freeze([0, 0.5]),
@@ -65,6 +66,7 @@ export const SKY_DEFAULTS = Object.freeze({
   cloud_coverage: 0,
   cloud_density: 0.75,
   cloud_speed: 0,
+  star_intensity: 0,
 });
 
 export const SHADOW_CASCADE_DEFAULTS = Object.freeze({
@@ -138,6 +140,20 @@ export const SKY_PRESETS = Object.freeze({
     ground_color: Object.freeze([0.22, 0.23, 0.24]),
     sun_disc_size: 4.5,
     sun_disc_intensity: 0.8,
+  }),
+  starlit_night: Object.freeze({
+    id: 'starlit_night',
+    label: 'Starlit Night',
+    enabled: true,
+    zenith_color: Object.freeze([0.01, 0.02, 0.07]),
+    horizon_color: Object.freeze([0.04, 0.07, 0.18]),
+    ground_color: Object.freeze([0.02, 0.02, 0.04]),
+    sun_disc_size: 0.9,
+    sun_disc_intensity: 0.6,
+    cloud_coverage: 0.25,
+    cloud_density: 0.75,
+    cloud_speed: 0.05,
+    star_intensity: 2.2,
   }),
 });
 
@@ -423,7 +439,9 @@ function isDefaultSky(sky) {
       1e-6 &&
     Math.abs((sky.cloud_density ?? SKY_DEFAULTS.cloud_density) - SKY_DEFAULTS.cloud_density) <
       1e-6 &&
-    Math.abs((sky.cloud_speed ?? SKY_DEFAULTS.cloud_speed) - SKY_DEFAULTS.cloud_speed) < 1e-6
+    Math.abs((sky.cloud_speed ?? SKY_DEFAULTS.cloud_speed) - SKY_DEFAULTS.cloud_speed) < 1e-6 &&
+    Math.abs((sky.star_intensity ?? SKY_DEFAULTS.star_intensity) - SKY_DEFAULTS.star_intensity) <
+      1e-6
   );
 }
 
@@ -485,6 +503,11 @@ export function readSkySettings(pipelineComponent) {
       SKY_BOUNDS.cloud_speed,
       SKY_DEFAULTS.cloud_speed,
     ),
+    star_intensity: clampRange(
+      sky.star_intensity ?? sky.starIntensity ?? SKY_DEFAULTS.star_intensity,
+      SKY_BOUNDS.star_intensity,
+      SKY_DEFAULTS.star_intensity,
+    ),
   };
 }
 
@@ -496,6 +519,7 @@ export function patchSkySettings(existingPipeline = {}, skyPatch = {}) {
   const rawCoverage = skyPatch.cloud_coverage ?? skyPatch.cloudCoverage;
   const rawDensity = skyPatch.cloud_density ?? skyPatch.cloudDensity;
   const rawSpeed = skyPatch.cloud_speed ?? skyPatch.cloudSpeed;
+  const rawStars = skyPatch.star_intensity ?? skyPatch.starIntensity;
   const merged = {
     enabled: skyPatch.enabled !== undefined ? Boolean(skyPatch.enabled) : current.enabled,
     zenith_color:
@@ -534,6 +558,10 @@ export function patchSkySettings(existingPipeline = {}, skyPatch = {}) {
       rawSpeed !== undefined
         ? clampRange(rawSpeed, SKY_BOUNDS.cloud_speed, current.cloud_speed)
         : current.cloud_speed,
+    star_intensity:
+      rawStars !== undefined
+        ? clampRange(rawStars, SKY_BOUNDS.star_intensity, current.star_intensity)
+        : current.star_intensity,
   };
 
   if (isDefaultSky(merged)) {
@@ -566,6 +594,9 @@ export function patchSkySettings(existingPipeline = {}, skyPatch = {}) {
   if (merged.cloud_speed !== 0) {
     serializedSky.cloud_speed = merged.cloud_speed;
   }
+  if (merged.star_intensity !== 0) {
+    serializedSky.star_intensity = merged.star_intensity;
+  }
 
   next.environment = {
     ...(next.environment ?? {}),
@@ -586,6 +617,10 @@ export function applySkyPreset(existingPipeline = {}, presetId) {
     ground_color: [...preset.ground_color],
     sun_disc_size: preset.sun_disc_size,
     sun_disc_intensity: preset.sun_disc_intensity,
+    cloud_coverage: preset.cloud_coverage ?? SKY_DEFAULTS.cloud_coverage,
+    cloud_density: preset.cloud_density ?? SKY_DEFAULTS.cloud_density,
+    cloud_speed: preset.cloud_speed ?? SKY_DEFAULTS.cloud_speed,
+    star_intensity: preset.star_intensity ?? SKY_DEFAULTS.star_intensity,
   });
 }
 
@@ -1028,6 +1063,7 @@ export class EffectsPanel {
       'fxSkyCloudCoverage',
       'fxSkyCloudDensity',
       'fxSkyCloudSpeed',
+      'fxSkyStars',
       'shadowCascades',
       'shadowCascadeSplit',
       'shadowCascadeBlend',
@@ -1041,6 +1077,7 @@ export class EffectsPanel {
       ['skyPresetGoldenHour', 'golden_hour'],
       ['skyPresetTwilight', 'twilight'],
       ['skyPresetOvercast', 'overcast'],
+      ['skyPresetStarlitNight', 'starlit_night'],
     ];
     for (const [controlKey, presetId] of presetBindings) {
       this.controls[controlKey]?.addEventListener?.('click', () =>
@@ -1099,6 +1136,7 @@ export class EffectsPanel {
       this.controls.fxSkyCloudCoverage ||
       this.controls.fxSkyCloudDensity ||
       this.controls.fxSkyCloudSpeed ||
+      this.controls.fxSkyStars ||
       this.controls.shadowCascades,
     );
   }
@@ -1140,6 +1178,12 @@ export class EffectsPanel {
     if (this.controls.fxSkyCloudSpeedVal) {
       this.controls.fxSkyCloudSpeedVal.textContent = sky.cloud_speed.toFixed(2);
     }
+    if (this.controls.fxSkyStars) {
+      this.controls.fxSkyStars.value = String(sky.star_intensity);
+    }
+    if (this.controls.fxSkyStarsVal) {
+      this.controls.fxSkyStarsVal.textContent = sky.star_intensity.toFixed(1);
+    }
     if (this.controls.shadowCascades) {
       this.controls.shadowCascades.value = String(cascades.cascades);
     }
@@ -1178,6 +1222,7 @@ export class EffectsPanel {
               this.controls.fxSkyCloudDensity?.value ?? SKY_DEFAULTS.cloud_density,
             ),
             cloud_speed: Number(this.controls.fxSkyCloudSpeed?.value ?? SKY_DEFAULTS.cloud_speed),
+            star_intensity: Number(this.controls.fxSkyStars?.value ?? SKY_DEFAULTS.star_intensity),
           },
         },
       }),
@@ -1224,13 +1269,17 @@ export class EffectsPanel {
     if (this.controls.fxSkyCloudSpeedVal) {
       this.controls.fxSkyCloudSpeedVal.textContent = sky.cloud_speed.toFixed(2);
     }
+    if (this.controls.fxSkyStarsVal) {
+      this.controls.fxSkyStarsVal.textContent = sky.star_intensity.toFixed(1);
+    }
     if (this.controls.skyStatus) {
       const cloudNote =
         sky.cloud_coverage > 0
           ? ` · clouds ${(sky.cloud_coverage * 100).toFixed(0)}% @ ${sky.cloud_density.toFixed(2)}x`
           : '';
+      const starNote = sky.star_intensity > 0 ? ` · stars ${sky.star_intensity.toFixed(1)}x` : '';
       const skyLabel = sky.enabled
-        ? `Sky ON (${linearRgbToHex(sky.zenith_color)} → ${linearRgbToHex(sky.horizon_color)}) · sun ${sky.sun_disc_size.toFixed(1)}° @ ${sky.sun_disc_intensity.toFixed(1)}x${cloudNote}`
+        ? `Sky ON (${linearRgbToHex(sky.zenith_color)} → ${linearRgbToHex(sky.horizon_color)}) · sun ${sky.sun_disc_size.toFixed(1)}° @ ${sky.sun_disc_intensity.toFixed(1)}x${cloudNote}${starNote}`
         : 'Sky OFF';
       const csmLabel =
         shadow_cascades.cascades > 1

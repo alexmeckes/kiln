@@ -377,8 +377,8 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   compression), and `none` (bypass for palette-exact pixel mode). All four run
   portably in `tone.wgsl` across WebGPU and WebGL2 GLSL ES 300 while keeping
   `aces` and `none` bit-exact.
-- **Procedural 3D sky dome & clouds (`environment.sky`)**: Wave 22 adds opt-in
-  `SkySettings { enabled: bool, zenith_color: [f32; 3], horizon_color: [f32; 3], ground_color: [f32; 3], sun_disc_size: f32, sun_disc_intensity: f32, cloud_coverage: f32, cloud_density: f32, cloud_speed: f32 }`
+- **Procedural 3D sky dome, clouds & starfield (`environment.sky`)**: Wave 22 adds opt-in
+  `SkySettings { enabled: bool, zenith_color: [f32; 3], horizon_color: [f32; 3], ground_color: [f32; 3], sun_disc_size: f32, sun_disc_intensity: f32, cloud_coverage: f32, cloud_density: f32, cloud_speed: f32, star_intensity: f32 }`
   on `EnvironmentSettings` (default `enabled: false`, omitted when default;
   linear RGB colors in `[0.0, 1.0]`, `sun_disc_size` in `0.0..=15.0` degrees,
   `sun_disc_intensity` in `0.0..=20.0`). Rendered by a WebGPU + WebGL2 portable
@@ -399,7 +399,12 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   default `0.0`; each omitted on serialization at its default) evaluate a
   3-octave WebGPU + WebGL2 portable value-noise FBM layer across the upper
   hemisphere (`up > 0.015`) with horizon fade and sun-facing silver lining,
-  staying 100% bit-exact at `cloud_coverage == 0.0`.
+  staying 100% bit-exact at `cloud_coverage == 0.0`. In Wave 40, optional
+  procedural night stars (`star_intensity` in `0.0..=4.0`, default `0.0`,
+  omitted on serialization at `0.0`, packed into `SkyUniforms.clouds.w` at zero
+  extra uniform bytes) render deterministic, WebGPU + WebGL2 portable
+  upper-hemisphere stars with horizon fade and cloud-alpha occlusion while
+  staying 100% bit-exact at `star_intensity == 0.0`.
 
 In Browser Studio, the **Effects** tab (`#effects-panel`, `web/effects-panel.js`)
 provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
@@ -407,14 +412,17 @@ provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
 `crt_scanlines`, `post.sharpen` (`#fxSharpen`), `post.bloom.knee` (`#fxBloomKnee`),
 `post.dither` (`#fxDither`), `post.ssao`, `environment.fog.height_falloff`,
 `environment.fog.sun_scatter` (`fxFogSunScatter`), `environment.ibl_specular`,
-procedural Sky Dome presets (`daylight`, `golden_hour`, `twilight`, `overcast`),
-sky cloud sliders (`#fxSkyCloudCoverage`, `#fxSkyCloudDensity`, `#fxSkyCloudSpeed`),
+procedural Sky Dome presets (`daylight`, `golden_hour`, `twilight`, `overcast`,
+`starlit_night`), sky cloud & starfield sliders (`#fxSkyCloudCoverage`,
+`#fxSkyCloudDensity`, `#fxSkyCloudSpeed`, `#fxSkyStars`),
 and `environment.shadow.{cascades, cascade_split, cascade_blend}` controls
 alongside a visual Bezier ease / particle curve preview (`linear`, `ease_in`,
 `ease_out`, `ease_in_out`, `punch_out`, `bell`) that commits guarded
 `engine.render_pipeline@1` edits. See `examples/sky-citadel/` for a standalone
 3D vertical slice exercising SSAO, height fog, aerial-perspective `sun_scatter`,
-analytic IBL specular, soft 9-tap PCF shadows, procedural sky dome, PBR
+analytic IBL specular, soft 9-tap PCF shadows, procedural sky dome with
+drifting clouds (`cloud_coverage: 0.42`, `cloud_density: 0.85`,
+`cloud_speed: 0.12`), PBR
 clearcoat crystal materials (`clearcoat: 0.85`, `clearcoat_roughness: 0.08`),
 Fresnel rim sentinel accent (`rim: 0.65`), soft-knee HDR bloom (`knee: 0.35`),
 CAS-lite `sharpen: 0.2`, IGN `dither: true`, and live `engine.script@1` entities

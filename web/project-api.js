@@ -9,6 +9,7 @@ export const ASSET_AUDIT_ENDPOINT = '/api/asset-audit';
 export const HEALTH_ENDPOINT = '/api/health';
 export const SCENE_TREE_ENDPOINT = '/api/scene-tree';
 export const BUDGET_ENDPOINT = '/api/budget';
+export const SCHEMA_ENDPOINT = '/api/schema';
 
 export const SCRIPT_CHECK_DEFAULTS = Object.freeze({
   dryRunTicks: 60,
@@ -619,6 +620,72 @@ export async function sceneBudget({
   return envelope.result;
 }
 
+/**
+ * Calls `GET /api/schema` on the Kiln project service and unwraps its
+ * `{ ok: true, result }` JSON envelope for zero-compile component schema lookup.
+ */
+export async function componentSchema({
+  baseUrl = '',
+  endpoint = SCHEMA_ENDPOINT,
+  component = null,
+  filter = null,
+  signal,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (typeof fetchImpl !== 'function') {
+    const error = new Error('Fetch API is unavailable in this environment.');
+    error.offline = true;
+    throw error;
+  }
+
+  const trimmedBase = String(baseUrl || '').replace(/\/+$/, '');
+  const normalizedEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const params = new URLSearchParams();
+  if (component !== null && component !== undefined && String(component).trim() !== '') {
+    params.set('component', String(component));
+  }
+  if (filter !== null && filter !== undefined && String(filter).trim() !== '') {
+    params.set('filter', String(filter));
+  }
+  const query = params.toString();
+  const targetUrl = query
+    ? `${trimmedBase}${normalizedEndpoint}?${query}`
+    : `${trimmedBase}${normalizedEndpoint}`;
+  const init = {
+    method: 'GET',
+    cache: 'no-store',
+  };
+  if (signal !== undefined) {
+    init.signal = signal;
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(targetUrl, init);
+  } catch (networkError) {
+    const error =
+      networkError instanceof Error ? networkError : new Error(String(networkError || 'Offline'));
+    error.offline = true;
+    throw error;
+  }
+
+  let envelope;
+  try {
+    envelope = await response.json();
+  } catch {
+    const error = new Error(
+      `Project service returned HTTP ${response.status} without a JSON response.`,
+    );
+    error.status = response.status;
+    throw error;
+  }
+
+  if (!response.ok || envelope?.ok !== true) {
+    throw buildJsonEnvelopeError(response, envelope);
+  }
+  return envelope.result;
+}
+
 export class ProjectApi {
   constructor({ baseUrl = '', fetchImpl = (...args) => globalThis.fetch(...args) } = {}) {
     this.baseUrl = String(baseUrl || '').replace(/\/+$/, '');
@@ -769,6 +836,17 @@ export class ProjectApi {
       baseUrl: this.baseUrl,
       endpoint: BUDGET_ENDPOINT,
       scene,
+      signal,
+      fetchImpl: this.fetchImpl,
+    });
+  }
+
+  async schema({ component = null, filter = null, signal } = {}) {
+    return componentSchema({
+      baseUrl: this.baseUrl,
+      endpoint: SCHEMA_ENDPOINT,
+      component,
+      filter,
       signal,
       fetchImpl: this.fetchImpl,
     });
