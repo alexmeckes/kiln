@@ -794,7 +794,13 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
             height_falloff > 0.0,
         );
         let eff_density = fog_density * height_factor;
-        let fog = 1.0 - exp(-eff_density * eff_density * eye_dist_sq);
+        let fog_start = _engine_camera.sky_horizon.w;
+        var fog_dist_sq = eye_dist_sq;
+        if fog_start > 0.0 {
+            let d = max(sqrt(eye_dist_sq) - fog_start, 0.0);
+            fog_dist_sq = d * d;
+        }
+        let fog = 1.0 - exp(-eff_density * eff_density * fog_dist_sq);
         var fog_rgb = _engine_camera.fog_color_density.rgb;
         let sun_scatter = _engine_camera.sky_ground.w;
         if sun_scatter > 0.0 {

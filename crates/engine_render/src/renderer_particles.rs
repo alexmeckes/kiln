@@ -15,7 +15,65 @@ pub(super) struct Frame<'a> {
     pub xy: Vec<sprites::Quad<'a>>,
     pub billboards: Vec<ParticleQuad<'a>>,
     pub culled: usize,
+    pub frustum_culled: usize,
     pub hidden: usize,
+}
+
+/// Conservative world-space AABB enclosing a billboard or XY particle quad,
+/// including rotated quads and velocity-stretched billboards. Returns `None`
+/// on non-finite inputs so invalid/degenerate transforms are never culled.
+pub(super) fn world_aabb(particle: &ParticleRenderInstance) -> Option<(Vec3, Vec3)> {
+    let position = Vec3::from_array(particle.position);
+    if !position.is_finite() || !particle.size.is_finite() || particle.size < 0.0 {
+        return None;
+    }
+    let mut max_dim = particle.size;
+    if let Some(style) = &particle.billboard {
+        if !style.aspect_ratio.is_finite()
+            || !style.stretch_seconds.is_finite()
+            || !style.max_length.is_finite()
+            || style.aspect_ratio < 0.0
+            || style.stretch_seconds < 0.0
+            || style.max_length < 0.0
+        {
+            return None;
+        }
+        let width = particle.size * style.aspect_ratio;
+        let height = if let Some(vel) = particle.velocity {
+            let v = Vec3::from_array(vel);
+            if !v.is_finite() {
+                return None;
+            }
+            (particle.size + v.length() * style.stretch_seconds).min(style.max_length)
+        } else {
+            style.max_length.max(particle.size)
+        };
+        max_dim = max_dim.max(width).max(height);
+    }
+    // 0.75 * max_dim strictly exceeds sqrt(2)/2 * max_dim (~0.7071), enclosing any rotation.
+    let radius = max_dim * 0.75;
+    if !radius.is_finite() {
+        return None;
+    }
+    let ext = Vec3::splat(radius);
+    let min = position - ext;
+    let max = position + ext;
+    (min.is_finite() && max.is_finite()).then_some((min, max))
+}
+
+/// Conservative frustum test for a particle instance. Always returns `true`
+/// when `frustum` is `None` or when the particle's world bounds are non-finite.
+pub(super) fn is_visible(
+    particle: &ParticleRenderInstance,
+    frustum: Option<&super::gpu_bounds::FrustumPlanes>,
+) -> bool {
+    let Some(frustum) = frustum else {
+        return true;
+    };
+    let Some((min, max)) = world_aabb(particle) else {
+        return true;
+    };
+    frustum.intersects_aabb(min, max)
 }
 
 /// A quad is culled only if all four vertices lie outside a common homogeneous
@@ -94,6 +152,7 @@ pub(super) fn frame<'a>(
         xy: Vec::new(),
         billboards: Vec::new(),
         culled: 0,
+        frustum_culled: 0,
         hidden: 0,
     };
     fill_frame(
@@ -122,6 +181,11 @@ pub(super) fn fill_frame<'a>(
     }
     let eye = camera.eye();
     let view_projection = camera.matrix(aspect);
+    let view_frustum = view_projection
+        .to_cols_array()
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| super::gpu_bounds::FrustumPlanes::new(view_projection));
     let forward = (camera.target - eye).normalize();
     let right = forward.cross(Vec3::Y).normalize();
     let up = right.cross(forward).normalize();
@@ -224,6 +288,11 @@ pub(super) fn fill_frame<'a>(
             result.culled += 1;
             continue;
         }
+        if !is_visible(particle, view_frustum.as_ref()) {
+            result.culled += 1;
+            result.frustum_culled += 1;
+            continue;
+        }
         let (bx, by, bz) = match particle.dimension {
             ParticleDimension::Xy => (Vec4::X, Vec4::Y, Vec4::Z),
             ParticleDimension::Billboard => (billboard_x, billboard_y, billboard_z),
@@ -242,6 +311,7 @@ pub(super) fn fill_frame<'a>(
         let model = Mat4::from_cols(x_axis, y_axis, bz, w_axis);
         if !visible(model, view_projection) {
             result.culled += 1;
+            result.frustum_culled += 1;
             continue;
         }
         let quad = sprites::Quad {
