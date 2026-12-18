@@ -389,80 +389,94 @@ pub(super) fn meshes(
     meshes_sorted(particles, &hidden)
 }
 
+#[cfg(test)]
 pub(super) fn meshes_sorted(
     particles: &[ParticleRenderInstance],
     hidden: &[&str],
 ) -> Result<Vec<engine_core::RenderEntity>, String> {
+    let mut out = Vec::new();
+    fill_meshes_sorted_into(particles, hidden, &mut out)?;
+    Ok(out)
+}
+
+pub(super) fn fill_meshes_sorted_into(
+    particles: &[ParticleRenderInstance],
+    hidden: &[&str],
+    out: &mut Vec<engine_core::RenderEntity>,
+) -> Result<(), String> {
+    out.clear();
     if particles.iter().filter(|p| p.mesh.is_some()).count() > 256 {
         return Err("At most 256 mesh particles per frame".into());
     }
-    Ok(particles
-        .iter()
-        .filter(|p| {
-            p.mesh.is_some()
-                && hidden.binary_search(&p.emitter.as_str()).is_err()
-                && p.size > 0.
-                && p.color[3] > 0.
-        })
-        .map(|particle| {
-            let rgb = [particle.color[0], particle.color[1], particle.color[2]];
-            // Mesh reflectance stays in its material bounds. HDR excess is
-            // unlit emission; legacy <=1 colors keep exactly their old material.
-            let color = rgb.map(|channel| channel.min(1.));
-            let emissive = rgb.map(|channel| (channel - 1.).max(0.));
-            engine_core::RenderEntity {
-                id: format!("{}:particle:{}", particle.emitter, particle.serial),
-                label: "Mesh particle".into(),
-                kind: "mesh".into(),
-                translation: particle.position,
-                rotation: glam::Quat::from_rotation_z(particle.rotation).to_array(),
-                scale: [particle.size; 3],
-                color,
-                role: "particle".into(),
-                active: true,
-                mesh_id: particle.mesh.clone(),
-                procedural_mesh: None,
-                instance_set: None,
-                instance_burst: None,
-                gpu_particle_emitter: None,
-                gpu_particle_state: None,
-                terrain: None,
-                environment_lighting: None,
-                reflection_probe: None,
-                lightmap: None,
-                debug_draw: None,
-                decal: None,
-                mesh_node: None,
-                skin: None,
-                sprite_skin: None,
-                morph_weights: None,
-                roughness: 0.65,
-                metallic: 0.,
-                material_override: true,
-                color_texture: None,
-                material_features: Some(Box::new(engine_model::MaterialFeatures {
-                    opacity: particle.color[3],
-                    emissive,
-                    alpha_mode: engine_model::AlphaMode::Blend,
-                    ..Default::default()
-                })),
-                surface: None,
-                render_pipeline: None,
-                view_texture: None,
-                light: None,
-                light2d: None,
-                light2d_environment: None,
-                light2d_receiver: None,
-                light2d_occluder: None,
-                lod: None,
-                mesh_lod: None,
-                pixel_snap: None,
-                dither_fade: None,
-                world_matrix: None,
-                sprite: None,
-                tilemap: None,
-                camera2d: None,
-            }
-        })
-        .collect())
+    out.extend(
+        particles
+            .iter()
+            .filter(|p| {
+                p.mesh.is_some()
+                    && hidden.binary_search(&p.emitter.as_str()).is_err()
+                    && p.size > 0.
+                    && p.color[3] > 0.
+            })
+            .map(|particle| {
+                let rgb = [particle.color[0], particle.color[1], particle.color[2]];
+                // Mesh reflectance stays in its material bounds. HDR excess is
+                // unlit emission; legacy <=1 colors keep exactly their old material.
+                let color = rgb.map(|channel| channel.min(1.));
+                let emissive = rgb.map(|channel| (channel - 1.).max(0.));
+                engine_core::RenderEntity {
+                    id: format!("{}:particle:{}", particle.emitter, particle.serial),
+                    label: "Mesh particle".into(),
+                    kind: "mesh".into(),
+                    translation: particle.position,
+                    rotation: glam::Quat::from_rotation_z(particle.rotation).to_array(),
+                    scale: [particle.size; 3],
+                    color,
+                    role: "particle".into(),
+                    active: true,
+                    mesh_id: particle.mesh.clone(),
+                    procedural_mesh: None,
+                    instance_set: None,
+                    instance_burst: None,
+                    gpu_particle_emitter: None,
+                    gpu_particle_state: None,
+                    terrain: None,
+                    environment_lighting: None,
+                    reflection_probe: None,
+                    lightmap: None,
+                    debug_draw: None,
+                    decal: None,
+                    mesh_node: None,
+                    skin: None,
+                    sprite_skin: None,
+                    morph_weights: None,
+                    roughness: 0.65,
+                    metallic: 0.,
+                    material_override: true,
+                    color_texture: None,
+                    material_features: Some(Box::new(engine_model::MaterialFeatures {
+                        opacity: particle.color[3],
+                        emissive,
+                        alpha_mode: engine_model::AlphaMode::Blend,
+                        ..Default::default()
+                    })),
+                    surface: None,
+                    render_pipeline: None,
+                    view_texture: None,
+                    light: None,
+                    light2d: None,
+                    light2d_environment: None,
+                    light2d_receiver: None,
+                    light2d_occluder: None,
+                    lod: None,
+                    mesh_lod: None,
+                    pixel_snap: None,
+                    dither_fade: None,
+                    world_matrix: None,
+                    sprite: None,
+                    tilemap: None,
+                    camera2d: None,
+                }
+            }),
+    );
+    Ok(())
 }

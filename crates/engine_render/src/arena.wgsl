@@ -43,7 +43,7 @@ struct _engine_MaterialParameters {
     emissive_normal: vec4<f32>,
     alpha: vec4<f32>, // mode; cutoff; has normal map; use authored tangent
     occlusion: vec4<f32>, // occlusion strength; shading mode; outline owner; outline base
-    transforms: array<_engine_UvTransform, 5>, // rotation_set.w: [0]=clearcoat, [1]=cc_rough, [2]=sheen, [3]=sheen_rough
+    transforms: array<_engine_UvTransform, 5>, // rotation_set.w: [0]=clearcoat, [1]=cc_rough, [2]=sheen, [3]=sheen_rough, [4]=rim
 };
 @group(2) @binding(10) var<uniform> _engine_surface: _engine_MaterialParameters;
 struct _engine_ImageLighting {
@@ -774,6 +774,14 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
                 let cc_spec_att = (1.0 - cc_roughness * 0.65) * _engine_camera.lights_info.y;
                 color += _engine_analytic_ibl_specular(reflect(-v, n), cc_roughness) * (fc * cc_spec_att * occlusion);
             }
+        }
+        let rim = max(_engine_surface.transforms[4].rotation_set.w, 0.0);
+        if rim > 0.0 {
+            let om = 1.0 - max(dot(n, v), 0.0);
+            let fresnel = om * om * om;
+            let light_wrap = (0.35 + 0.65 * nl) * (0.35 + 0.65 * shadow);
+            let rim_tint = mix(base, vec3<f32>(1.0), 0.5) * max(_engine_camera.light_color.rgb, vec3<f32>(0.25));
+            color += rim_tint * (0.25 * rim * fresnel * light_wrap);
         }
     }
     color += effect.emission * emissive;

@@ -750,14 +750,19 @@ impl SceneRenderer {
             hidden_emitters.sort_unstable();
             hidden_emitters.dedup();
         }
-        let mesh_particles = if particle_instances.iter().any(|p| p.mesh.is_some()) {
-            particles::meshes_sorted(particle_instances, &hidden_emitters).map_err(error)?
-        } else {
-            Vec::new()
-        };
+        staging.containers.mesh_particles.clear();
+        if particle_instances.iter().any(|p| p.mesh.is_some()) {
+            particles::fill_meshes_sorted_into(
+                particle_instances,
+                &hidden_emitters,
+                &mut staging.containers.mesh_particles,
+            )
+            .map_err(error)?;
+        }
+        let mesh_particles: &[RenderEntity] = &staging.containers.mesh_particles;
         // Bound source complexity before expanding repeated imported geometry.
         let mut particle_triangles = 0usize;
-        for p in &mesh_particles {
+        for p in mesh_particles {
             let asset = self
                 .assets
                 .get(p.mesh_id.as_ref().unwrap())
@@ -1083,7 +1088,7 @@ impl SceneRenderer {
         self.particle_count = particle_instances.len();
         self.particle_culled = particle_frame.culled;
         self.particle_hidden = particle_frame.hidden;
-        sprite_quads.extend(std::mem::take(&mut particle_frame.xy));
+        sprite_quads.extend(particle_frame.xy.drain(..));
         let frustum_culled_sprites = if !sprite_quads.is_empty() {
             let vp = self.effective_camera().matrix(self.aspect());
             let sprite_frustum = vp
@@ -2054,7 +2059,7 @@ impl SceneRenderer {
                 entities
                     .iter()
                     .filter(|e| !(exclude_view_textures && e.view_texture.is_some()))
-                    .chain(&mesh_particles),
+                    .chain(mesh_particles),
             );
             let center = (min + max) * 0.5;
             let radius = ((max - min).length() * 0.5).max(2.);
