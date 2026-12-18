@@ -32,7 +32,22 @@ pub struct PerformanceReadiness {
 
 /// Evaluate static performance readiness for `root` without compiling or mutating files.
 pub fn audit(root: &Path) -> PerformanceReadiness {
-    let cargo_toml = read_toml_bounded(&root.join("Cargo.toml"));
+    audit_with_cargo_text(root, None)
+}
+
+/// Evaluate static performance readiness for `root`, optionally substituting an in-memory
+/// `Cargo.toml` text (used by `kiln perf-fix --dry-run` to preview the exact post-fix audit).
+pub(crate) fn audit_with_cargo_text(
+    root: &Path,
+    cargo_toml_override: Option<&str>,
+) -> PerformanceReadiness {
+    let cargo_toml = match cargo_toml_override {
+        Some(text) => match toml::from_str::<toml::Value>(text) {
+            Ok(value) => ManifestRead::Parsed(value),
+            Err(err) => ManifestRead::Unreadable(err.to_string()),
+        },
+        None => read_toml_bounded(&root.join("Cargo.toml")),
+    };
     let engine_toml = read_toml_bounded(&root.join("engine.toml"));
 
     let checks = vec![

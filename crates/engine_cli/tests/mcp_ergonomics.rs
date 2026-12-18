@@ -2343,3 +2343,108 @@ fn mcp_and_cli_engine_scene_budget_audits_ceilings_and_enforces_confinement() {
     assert_eq!(bad_json["result"]["status"], "exceeded");
     assert_eq!(bad_json["result"]["exceeded_count"], 1);
 }
+
+#[test]
+fn mcp_and_cli_engine_perf_fix_and_five_pillar_health() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("scenes")).unwrap();
+    let original_cargo =
+        "# Keep comment\n[workspace]\nmembers = []\n\n[profile.release]\nopt-level = \"s\"\n";
+    fs::write(root.join("Cargo.toml"), original_cargo).unwrap();
+    fs::write(
+        root.join("engine.toml"),
+        "format_version = 1\nname = \"PerfFixDemo\"\nentry_scene = \"scenes/main.scene.json\"\ngame_crate = \"game\"\nengine_path = \".\"\n\n[build]\nphysics2d = false\nphysics3d = true\n",
+    )
+    .unwrap();
+    write_scene(root, "scenes/main.scene.json", sample_entities());
+
+    assert!(
+        tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_perf_fix")
+    );
+    assert!(
+        compact_tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_perf_fix")
+    );
+
+    let mut adapter = McpAdapter::new_with_options(root, root, true).unwrap();
+    init_mcp(&mut adapter);
+
+    // 1. CLI `kiln --compact perf-fix --dry-run` previews without mutating disk.
+    let dry_cli = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "perf-fix", "--project"])
+        .arg(root)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(
+        dry_cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry_cli.stdout)
+    );
+    let dry_text = String::from_utf8(dry_cli.stdout).unwrap();
+    assert_eq!(dry_text.trim_end().lines().count(), 1);
+    let dry_json: Value = serde_json::from_str(&dry_text).unwrap();
+    assert_eq!(dry_json["ok"], true);
+    assert_eq!(dry_json["result"]["dry_run"], true);
+    assert_eq!(dry_json["result"]["changed"], true);
+    assert_eq!(dry_json["result"]["after"]["advisory_count"], 0);
+    assert_eq!(
+        fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+        original_cargo
+    );
+
+    // 2. MCP `engine_perf_fix` with dry_run: true then dry_run: false.
+    let mcp_dry = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/call",
+            "params": { "name": "engine_perf_fix", "arguments": { "dry_run": true } }
+        }))
+        .unwrap();
+    assert_ne!(mcp_dry["result"]["isError"], true, "{mcp_dry}");
+    assert_eq!(
+        mcp_dry["result"]["structuredContent"]["result"]["changed"],
+        true
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+        original_cargo
+    );
+
+    let mcp_apply = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": { "name": "engine_perf_fix", "arguments": { "dry_run": false } }
+        }))
+        .unwrap();
+    assert_ne!(mcp_apply["result"]["isError"], true, "{mcp_apply}");
+    let applied = &mcp_apply["result"]["structuredContent"]["result"];
+    assert_eq!(applied["dry_run"], false);
+    assert_eq!(applied["changed"], true);
+    assert_eq!(applied["after"]["status"], "ok");
+    assert_eq!(applied["after"]["advisory_count"], 0);
+
+    // 3. 5-pillar `kiln --compact health` now reports status: "ok" with budget pillar present.
+    let health_out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "health", "--project"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        health_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&health_out.stdout)
+    );
+    let health_json: Value = serde_json::from_slice(&health_out.stdout).unwrap();
+    assert_eq!(health_json["result"]["passed"], true);
+    assert_eq!(health_json["result"]["status"], "ok");
+    assert_eq!(health_json["result"]["budget"]["status"], "ok");
+    assert_eq!(health_json["result"]["budget"]["passed"], true);
+}

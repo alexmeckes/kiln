@@ -993,6 +993,14 @@ impl McpAdapter {
                     .map_err(crate::serialization_error)?;
                 crate::budget::audit_project_budget(self.project.root(), scene_path.as_deref())
             }
+            "engine_perf_fix" => {
+                let dry_run = take_field(&mut args, "dry_run")
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(false);
+                crate::perf_fix::apply_perf_fix(self.project.root(), dry_run)
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1520,6 +1528,15 @@ fn build_tool_definitions() -> Vec<Value> {
             }),
             vec![],
             true,
+        ),
+        (
+            "engine_perf_fix",
+            "Patch Cargo.toml release profiles for performance. Surgically updates [profile.release] and adds [profile.wasm-release]; pass dry_run:true to preview without writing.",
+            json!({
+                "dry_run": {"type": "boolean", "default": false, "description": "Preview changes without modifying Cargo.toml"}
+            }),
+            vec![],
+            false,
         ),
         (
             "engine_apply",

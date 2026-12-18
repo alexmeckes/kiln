@@ -203,6 +203,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                         | Command::Health { compact: true, .. }
                         | Command::SceneTree { compact: true, .. }
                         | Command::Budget { compact: true, .. }
+                        | Command::PerfFix { compact: true, .. }
                 );
             let cli = Cli {
                 command: parsed.command,
@@ -331,6 +332,7 @@ pub(crate) fn execute_with_application(
             | Command::Health { .. }
             | Command::SceneTree { .. }
             | Command::Budget { .. }
+            | Command::PerfFix { .. }
     ) {
         return execute(cli);
     }
@@ -747,6 +749,21 @@ mod tests {
             panic!("expected budget");
         };
         assert_eq!(scene.as_deref(), Some("scenes/citadel.scene.json"));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "--compact",
+            "perf-fix",
+            "--project",
+            ".",
+            "--dry-run",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        assert!(matches!(
+            parsed.command,
+            Command::PerfFix { dry_run: true, .. }
+        ));
 
         let parsed = EntryCli::try_parse_from([
             "engine",
