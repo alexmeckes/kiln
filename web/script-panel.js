@@ -345,6 +345,17 @@ export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
     ]),
   }),
   Object.freeze({
+    category: 'Vector Motion & Component Queries (VM v10)',
+    builtins: Object.freeze([
+      'count_entities_with_component(kind)',
+      'find_nearest_with_component(kind[, max_dist])',
+      'lerp_vec2(a, b, t)',
+      'lerp_vec3(a, b, t)',
+      'move_toward_vec2(current, target, max_delta)',
+      'move_toward_vec3(current, target, max_delta)',
+    ]),
+  }),
+  Object.freeze({
     category: 'State, Signals & Input',
     builtins: Object.freeze([
       'tick()',

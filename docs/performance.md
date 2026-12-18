@@ -4114,3 +4114,11 @@ budgets:
   add reusable `ParticleExtractionScratch`, `extract_particles_into`, and
   `extract_trails_into` eliminating steady-state per-frame heap allocations with
   bit-exact parallel multi-emitter extraction.
+- **3D decal/trail frustum culling & zero-alloc Web/Wasm particle/trail extraction (Wave 38)**:
+  `crates/engine_render/src/{renderer_decals.rs, renderer_trails.rs, renderer_view_pass.rs}`
+  complete conservative viewport frustum culling across 3D decals and trail
+  strips (`decal_culled_draws` / `trail_culled_strips` in
+  `capabilities_json()["culling"]`, keeping visible output 100% bit-exact),
+  while `crates/engine_web/src/{renderer.rs, lib.rs}` wire
+  `ParticleExtractionScratch` and `extract_trails_into` into the Web/Wasm
+  renderer loop for zero steady-state particle/trail heap allocations.

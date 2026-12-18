@@ -17,6 +17,7 @@ import {
 } from '../web/script-panel.js';
 import {
   ASSET_AUDIT_ENDPOINT,
+  BUDGET_ENDPOINT,
   CONTEXT_ENDPOINT,
   FIND_ENDPOINT,
   HEALTH_ENDPOINT,
@@ -30,6 +31,7 @@ import {
   fetchProjectContext,
   findEntities,
   projectHealth,
+  sceneBudget,
   sceneTree,
   scriptCheckAllScenes,
 } from '../web/project-api.js';
@@ -648,10 +650,16 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
     'get_entity_rotation(entity_id)',
     'get_entity_scale(entity_id)',
     'is_active([entity_id])',
+    'count_entities_with_component(kind)',
+    'find_nearest_with_component(kind[, max_dist])',
+    'lerp_vec2(a, b, t)',
+    'lerp_vec3(a, b, t)',
+    'move_toward_vec2(current, target, max_delta)',
+    'move_toward_vec3(current, target, max_delta)',
   ]) {
     assert.ok(
       allRefBuiltins.includes(expected),
-      `SCRIPT_BUILTIN_REFERENCE missing Wave 28/32/33/35 VM v6/v7/v8/v9 builtin: ${expected}`,
+      `SCRIPT_BUILTIN_REFERENCE missing Wave 28/32/33/35/38 VM v6–v10 builtin: ${expected}`,
     );
   }
 
@@ -1469,6 +1477,103 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
   assert.match(allPanel.observation().lastAllScenesCheck.error, /Failed to fetch/);
 }
 
+// 5h. Wave 38: ProjectApi.budget / sceneBudget (`GET /api/budget`)
+{
+  assert.equal(BUDGET_ENDPOINT, '/api/budget');
+
+  const budgetCalls = [];
+  const abortController = new AbortController();
+  const budgetApi = new ProjectApi({
+    baseUrl: 'http://127.0.0.1:4199/',
+    fetchImpl: async (url, init) => {
+      budgetCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            passed: true,
+            status: 'ok',
+            scenes_scanned: 1,
+            scenes_truncated: false,
+            warnings_count: 0,
+            exceeded_count: 0,
+            limits: {
+              local_lights: 16,
+              local_shadow_faces: 12,
+              scripts: 256,
+              render_views: 4,
+              post_effects: 4,
+            },
+            scenes: [],
+          },
+        }),
+      };
+    },
+  });
+
+  const defaultBudget = await budgetApi.budget();
+  assert.equal(budgetCalls[0].url, 'http://127.0.0.1:4199/api/budget');
+  assert.equal(budgetCalls[0].init.method, 'GET');
+  assert.equal(budgetCalls[0].init.cache, 'no-store');
+  assert.equal(defaultBudget.passed, true);
+  assert.equal(defaultBudget.status, 'ok');
+
+  await budgetApi.budget({ scene: 'scenes/citadel.scene.json', signal: abortController.signal });
+  assert.equal(
+    budgetCalls[1].url,
+    'http://127.0.0.1:4199/api/budget?scene=scenes%2Fcitadel.scene.json',
+  );
+  assert.equal(budgetCalls[1].init.signal, abortController.signal);
+
+  await assert.rejects(
+    () =>
+      sceneBudget({
+        scene: '../escape.scene.json',
+        fetchImpl: async () => ({
+          ok: false,
+          status: 403,
+          statusText: 'Forbidden',
+          json: async () => ({
+            ok: false,
+            error: { code: 'path_outside_project', message: 'Outside project root' },
+          }),
+        }),
+      }),
+    (err) => err.status === 403 && err.code === 'path_outside_project',
+  );
+  await assert.rejects(
+    () =>
+      sceneBudget({
+        scene: 'scenes/missing.scene.json',
+        fetchImpl: async () => ({
+          ok: false,
+          status: 404,
+          statusText: 'Not Found',
+          json: async () => ({
+            ok: false,
+            error: { code: 'budget_scene_not_found', message: 'Scene not found' },
+          }),
+        }),
+      }),
+    (err) => err.status === 404 && err.code === 'budget_scene_not_found',
+  );
+  await assert.rejects(
+    () =>
+      sceneBudget({
+        fetchImpl: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+      }),
+    (err) => err.offline === true,
+  );
+  await assert.rejects(
+    () => sceneBudget({ fetchImpl: null }),
+    (err) => err.offline === true,
+  );
+}
+
 // 6. Verify Studio HTML, CSS & app.js markers for Wave 23/24 Sky Dome & Script-Check UI
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 for (const marker of [
@@ -1523,7 +1628,7 @@ console.log(
   JSON.stringify({
     ok: true,
     cases: [
-      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7/v8/v9 builtins cheatsheet',
+      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7/v8/v9/v10 builtins cheatsheet',
       'fuel budget formatting & thresholds',
       'rust script-check report summarization',
       'local quick-check diagnostics & bounds',
@@ -1535,6 +1640,7 @@ console.log(
       'project-api get /api/asset-audit query & error/offline handling',
       'project-api get /api/health query & error/offline handling',
       'project-api get /api/scene-tree & studio Check All Scenes script button',
+      'project-api get /api/budget query & error/offline handling',
       'studio html, css & app.js markers',
     ],
   }),

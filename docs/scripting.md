@@ -97,7 +97,11 @@ execution remain bit-for-bit identical:
   length `< 1e-6`), `reflect(v, normal)` (2D/3D reflection across normalized
   `normal`; returns `v` if `normal` length `< 1e-6`), `angle_between(a, b)`
   (radians in `[0, pi]` via `libm::acos`, returning `0.0` if either vector is
-  zero), `distance_2d(ax, az, bx, bz)` / `distance_2d(vec2_a, vec2_b)` (`libm::hypot`).
+  zero), `distance_2d(ax, az, bx, bz)` / `distance_2d(vec2_a, vec2_b)` (`libm::hypot`),
+  and Wave 38 VM v10 vector motion helpers `lerp_vec2(a, b, t)`,
+  `lerp_vec3(a, b, t)`, `move_toward_vec2(current, target, max_delta)`, and
+  `move_toward_vec3(current, target, max_delta)` (`libm::sqrt`, snapping cleanly
+  when `dist <= max_delta`, rejecting negative `max_delta` or non-finite values).
 
 ### Engine host builtins
 
@@ -132,6 +136,8 @@ execution remain bit-for-bit identical:
 | `has_component([entity_id,] kind)` | Wave 35 VM v9 component presence check: return `Bool` whether `self` (1 arg) or `entity_id` (2 args) holds component kind `kind`. |
 | `get_entity_rotation(entity_id)` / `get_entity_scale(entity_id)` | Wave 35 VM v9 cross-entity transform reads matching `get_rotation()` / `get_scale()` representation (`Null` if missing or lacking transform). |
 | `is_active([entity_id])` | Wave 35 VM v9 activation query: return `Bool` whether `self` (0 args) or `entity_id` (1 arg) is currently active (`false` if missing/inactive). |
+| `count_entities_with_component(kind)` | Wave 38 VM v10 component query: return `Int` count of live active entities holding component kind `kind`. |
+| `find_nearest_with_component(kind[, max_dist])` | Wave 38 VM v10 component query: return canonical UUID `Str` of the nearest other active entity holding `kind` within optional `max_dist` (ascending-UUID tie-break, `Null` if none). |
 
 ### Fast script validation & dry-run (`kiln script-check`, MCP `engine_script_check`, & `POST /api/script-check`)
 
@@ -186,7 +192,7 @@ validate, and hot-apply `engine.script@1` components on the selected entity:
   `runLocalScriptQuickCheck` when offline, labeled `Server VM` vs
   `Local Quick-Check`), showing line/col errors, `max_tick_fuel / fuel_limit`
   utilization bar, emitted event/signal/cue counts, pass/fail badge, and a
-  built-in VM v2–v9 builtin reference cheatsheet.
+  built-in VM v2–v10 builtin reference cheatsheet.
 - Commits changes through guarded Studio document operations (`component.add`
   or field-level `component.set` with `expected` guards), preserving undo
   history and optimistic concurrency checks.
