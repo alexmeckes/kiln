@@ -2708,3 +2708,12 @@ fn wave38_decal_frustum_culling_culls_offscreen_keeps_boundary_and_non_finite() 
     assert!(decals::is_visible(&offscreen, None));
     assert!(decals::is_visible(&non_finite, Some(&frustum)));
 }
+
+#[test]
+fn wave39_sky_wgsl_clouds_translate_to_wgsl_and_webgl2_glsl_es_300() {
+    let sky = include_str!("sky.wgsl");
+    assert!(sky.contains("clouds: vec4<f32>,"));
+    assert!(sky.contains("fn cloud_fbm("));
+    assert!(sky.contains("if sky.clouds.x > 0.0 && up > 0.015"));
+    validate_shader(sky);
+}
