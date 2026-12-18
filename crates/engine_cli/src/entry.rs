@@ -205,6 +205,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                         | Command::Budget { compact: true, .. }
                         | Command::PerfFix { compact: true, .. }
                         | Command::Schema { compact: true, .. }
+                        | Command::ValidateScenes { compact: true, .. }
                 );
             let cli = Cli {
                 command: parsed.command,
@@ -221,6 +222,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                     | Command::ScriptCheck { .. }
                     | Command::Health { .. }
                     | Command::Budget { .. }
+                    | Command::ValidateScenes { .. }
             );
             output = CommandOutput::for_command(&cli.command, compact);
             execute_with_application(cli, factory)
@@ -335,6 +337,7 @@ pub(crate) fn execute_with_application(
             | Command::Budget { .. }
             | Command::PerfFix { .. }
             | Command::Schema { full: false, .. }
+            | Command::ValidateScenes { .. }
     ) {
         return execute(cli);
     }
@@ -547,6 +550,18 @@ mod tests {
 
     #[test]
     fn entry_cli_flags_have_no_clap_conflicts_and_parse_ergonomics() {
+        // Match `main_entry_for_application`'s 8 MiB stack so debug builds of the
+        // full clap command tree never hit Windows' 1-2 MiB default thread stack.
+        std::thread::Builder::new()
+            .name("entry-cli-parse-test".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_entry_cli_flags_and_ergonomics)
+            .expect("spawn CLI parse test thread")
+            .join()
+            .unwrap();
+    }
+
+    fn check_entry_cli_flags_and_ergonomics() {
         use clap::CommandFactory;
         EntryCli::command().debug_assert();
 
@@ -798,6 +813,22 @@ mod tests {
         };
         assert!(component.is_none());
         assert_eq!(filter.as_deref(), Some("light"));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "--compact",
+            "validate-scenes",
+            "--project",
+            ".",
+            "--scene",
+            "scenes/main.scene.json",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        let Command::ValidateScenes { scene, .. } = parsed.command else {
+            panic!("expected validate-scenes");
+        };
+        assert_eq!(scene.as_deref(), Some("scenes/main.scene.json"));
 
         let parsed = EntryCli::try_parse_from([
             "engine",

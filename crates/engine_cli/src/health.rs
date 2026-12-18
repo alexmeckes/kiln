@@ -2,13 +2,13 @@
 //! backing `kiln health`, MCP `engine_project_health`, and HTTP `GET /api/health`.
 //!
 //! Combines five instant static checks into a single pass/fail triage report:
-//! 1. Discovered scenes JSON integrity (`context::discover_project_scenes`),
+//! 1. Discovered scenes JSON integrity & built-in component validation (`validate_scenes::validate_project_scenes`),
 //! 2. Whole-project `engine.script@1` validation & dry-run (`script_check::check_all_project_scenes`),
 //! 3. Asset integrity & size audit (`asset_audit::audit_project_assets`),
 //! 4. Build/physics performance readiness (`doctor::performance::audit`),
 //! 5. Scene GPU & runtime resource budget gate (`budget::audit_project_budget`).
 
-use crate::{CliError, doctor::performance, project::confined_path, store::read_bounded};
+use crate::{CliError, doctor::performance};
 use engine_features::script_vm::MAX_DRY_RUN_TICKS;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
@@ -16,10 +16,9 @@ use std::{collections::BTreeSet, fs, path::Path};
 pub const DEFAULT_HEALTH_TICKS: u32 = 10;
 
 const MAX_HEALTH_ISSUES: usize = 64;
-const MAX_SCENE_BYTES: u64 = 16 * 1024 * 1024;
 const HEALTH_TOP_LARGEST_ASSETS: usize = 5;
 
-/// Run all four zero-compile health checks against `project_root` and return a unified verdict.
+/// Run all five zero-compile health checks against `project_root` and return a unified verdict.
 pub fn build_project_health(project_root: &Path, dry_run_ticks: u32) -> Result<Value, CliError> {
     if dry_run_ticks > MAX_DRY_RUN_TICKS {
         return Err(CliError::new(
@@ -57,38 +56,59 @@ pub fn build_project_health(project_root: &Path, dry_run_ticks: u32) -> Result<V
         }
     };
 
-    // 1. Scenes JSON integrity.
-    let entry_scene = crate::context::read_manifest_entry_scene(&root);
-    let (discovered_scenes, scenes_truncated) =
-        crate::context::discover_project_scenes(&root, entry_scene.as_deref());
+    // 1. Scenes JSON integrity & live built-in component validation.
+    let raw_validate = crate::validate_scenes::validate_project_scenes(&root, None)?;
+    let scenes_checked = raw_validate["scenes_scanned"].as_u64().unwrap_or(0) as usize;
+    let scenes_truncated = raw_validate["scenes_truncated"].as_bool().unwrap_or(false);
+    let builtin_components_checked = raw_validate["builtin_components_checked"]
+        .as_u64()
+        .unwrap_or(0) as usize;
+    let custom_components_skipped = raw_validate["custom_components_skipped"]
+        .as_u64()
+        .unwrap_or(0) as usize;
     let mut scene_errors: Vec<Value> = Vec::new();
+    let mut scene_error_count = 0usize;
     let mut scene_error_paths: BTreeSet<String> = BTreeSet::new();
 
-    for scene_rel in &discovered_scenes {
-        let check = confined_path(&root, scene_rel, false)
-            .and_then(|abs| read_bounded(&abs, MAX_SCENE_BYTES))
-            .and_then(|bytes| {
-                let doc: Value = serde_json::from_slice(&bytes).map_err(|err| {
-                    CliError::new("invalid_scene_json", err.to_string(), json!({}))
-                })?;
-                if !doc.is_object() || !doc.get("entities").is_some_and(Value::is_object) {
-                    return Err(CliError::new(
-                        "invalid_scene_structure",
-                        "Scene JSON must be an object with an 'entities' object",
-                        json!({}),
-                    ));
+    if let Some(validated_scenes) = raw_validate["scenes"].as_array() {
+        for scene_entry in validated_scenes {
+            let scene_rel = scene_entry["scene"].as_str().unwrap_or("");
+            if let Some(errs) = scene_entry["errors"].as_array() {
+                for err in errs {
+                    let component = err["component"].as_str();
+                    // Pillar #2 (`scripts`) owns `engine.script@1` validation + dry-run
+                    // diagnostics; skip duplicate script errors here so issue_count stays exact.
+                    if component == Some(engine_features::script_vm::SCRIPT) {
+                        continue;
+                    }
+                    let entity_id = err["entity_id"].as_str().unwrap_or("");
+                    let code = err["code"].as_str().unwrap_or("invalid_component");
+                    let message = err["message"]
+                        .as_str()
+                        .unwrap_or("Scene validation failed")
+                        .to_owned();
+                    if component.is_none() {
+                        scene_error_paths.insert(scene_rel.to_owned());
+                    }
+                    let issue_msg = match component {
+                        Some(comp) if !entity_id.is_empty() => {
+                            format!("{entity_id} [{comp}]: {message}")
+                        }
+                        Some(comp) => format!("[{comp}]: {message}"),
+                        None => message.clone(),
+                    };
+                    scene_error_count += 1;
+                    push_issue("scene", scene_rel, issue_msg);
+                    if scene_errors.len() < MAX_HEALTH_ISSUES {
+                        scene_errors.push(json!({
+                            "scene": scene_rel,
+                            "entity_id": entity_id,
+                            "component": component,
+                            "error": code,
+                            "message": message,
+                        }));
+                    }
                 }
-                Ok(())
-            });
-        if let Err(err) = check {
-            scene_error_paths.insert(scene_rel.clone());
-            push_issue("scene", scene_rel, err.message.clone());
-            if scene_errors.len() < MAX_HEALTH_ISSUES {
-                scene_errors.push(json!({
-                    "scene": scene_rel,
-                    "error": err.code,
-                    "message": err.message,
-                }));
             }
         }
     }
@@ -210,9 +230,8 @@ pub fn build_project_health(project_root: &Path, dry_run_ticks: u32) -> Result<V
         }
     }
 
-    let passed = scene_error_paths.is_empty() && scripts_ok && missing_count == 0 && budget_passed;
-    let mut issue_count =
-        scene_error_paths.len() + failed_scripts + missing_count + budget_exceeded;
+    let passed = scene_error_count == 0 && scripts_ok && missing_count == 0 && budget_passed;
+    let mut issue_count = scene_error_count + failed_scripts + missing_count + budget_exceeded;
     if !passed && issue_count == 0 {
         issue_count = total_issues_recorded.max(1);
     }
@@ -233,9 +252,11 @@ pub fn build_project_health(project_root: &Path, dry_run_ticks: u32) -> Result<V
         "issues_truncated": total_issues_recorded > issues.len(),
         "issues": issues,
         "scenes": {
-            "checked": discovered_scenes.len(),
+            "checked": scenes_checked,
             "truncated": scenes_truncated,
-            "error_count": scene_error_paths.len(),
+            "error_count": scene_error_count,
+            "builtin_components_checked": builtin_components_checked,
+            "custom_components_skipped": custom_components_skipped,
             "errors": scene_errors,
         },
         "scripts": {
@@ -440,7 +461,13 @@ mod tests {
                         "parent": null,
                         "components": {
                             "engine.transform3d@1": json!(Transform::default()),
-                            "engine.light@1": { "kind": "point", "cast_shadows": false }
+                            "engine.light@1": {
+                                "kind": "point",
+                                "color": [1.0, 1.0, 1.0],
+                                "intensity": 2.0,
+                                "range": 10.0,
+                                "cast_shadows": false
+                            }
                         }
                     }),
                 );
@@ -474,5 +501,53 @@ mod tests {
         assert_eq!(fail["budget"]["passed"], false);
         assert_eq!(fail["budget"]["exceeded_count"], 1);
         assert_eq!(fail["issues"][0]["category"], "budget");
+    }
+
+    #[test]
+    fn health_pillar_one_flags_invalid_builtin_components() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_optimal_manifests(root);
+        fs::create_dir_all(root.join("scenes")).unwrap();
+        fs::write(
+            root.join("scenes/main.scene.json"),
+            serde_json::to_string_pretty(&json!({
+                "schema_version": 1,
+                "id": "d4300000-0000-4000-8000-000000000001",
+                "label": "InvalidBuiltinHealth",
+                "entities": {
+                    "d4300000-0000-4000-8000-000000000002": {
+                        "label": "BadMaterial",
+                        "parent": null,
+                        "components": {
+                            "engine.transform3d@1": json!(Transform::default()),
+                            "engine.material@1": {
+                                "color": [0.5, 0.5, 0.5],
+                                "roughness": 0.5,
+                                "metallic": 0.0,
+                                "clearcoat": 5.0
+                            },
+                            "mygame.custom@1": { "ok": true }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let report = build_project_health(root, 2).unwrap();
+        assert_eq!(report["passed"], false, "{report}");
+        assert_eq!(report["status"], "failed");
+        assert!(report["scenes"]["error_count"].as_u64().unwrap() >= 1);
+        assert_eq!(report["scenes"]["custom_components_skipped"], 1);
+        assert!(
+            report["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["category"] == "scene"
+                    && i["message"].as_str().unwrap().contains("engine.material@1"))
+        );
     }
 }
