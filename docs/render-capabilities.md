@@ -342,7 +342,10 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     local_shadow_culled_instances }` (plus Wave 36 2D sprite/tilemap viewport
     frustum culling `sprite_culled_quads`, testing each quad's world-space AABB
     against `FrustumPlanes` before GPU instance upload without altering visible
-    painter order or picking) alongside existing `shadows` fields. Linear
+    painter order or picking, and Wave 38 3D decal & trail viewport frustum
+    culling `decal_culled_draws` / `trail_culled_strips` completing frustum
+    culling coverage across every render primitive class while keeping visible
+    decals/trails bit-exact) alongside existing `shadows` fields. Linear
     mipmapped 3D material samplers enable `anisotropy_clamp: 8` on non-`Gl`
     backends (keeping `1` on WebGL2 `Backend::Gl` and on all `Nearest`,
     pixel-art, UI, LUT, and shadow samplers for bit-exactness), reported as
@@ -406,5 +409,6 @@ alongside a visual Bezier ease / particle curve preview (`linear`, `ease_in`,
 3D vertical slice exercising SSAO, height fog, aerial-perspective `sun_scatter`,
 analytic IBL specular, soft 9-tap PCF shadows, procedural sky dome, PBR
 clearcoat crystal materials (`clearcoat: 0.85`, `clearcoat_roughness: 0.08`),
-soft-knee HDR bloom (`knee: 0.35`), CAS-lite `sharpen: 0.2`, IGN `dither: true`,
-and live `engine.script@1` entities together.
+Fresnel rim sentinel accent (`rim: 0.65`), soft-knee HDR bloom (`knee: 0.35`),
+CAS-lite `sharpen: 0.2`, IGN `dither: true`, and live `engine.script@1` entities
+together.
