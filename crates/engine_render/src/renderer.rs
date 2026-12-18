@@ -1174,6 +1174,8 @@ pub struct SceneRenderer {
     main_culled_draws: u32,
     main_culled_instances: u32,
     sprite_culled_quads: u32,
+    culled_decals: u32,
+    culled_trails: u32,
     opaque_front_to_back_draws: u32,
     shadow_culled_draws: u32,
     shadow_culled_instances: u32,
@@ -1388,6 +1390,16 @@ impl SceneRenderer {
     /// 2D sprite & tilemap quads culled by viewport frustum culling on the last primary frame.
     pub fn sprite_culled_quads(&self) -> u32 {
         self.sprite_culled_quads
+    }
+
+    /// 3D decals culled by viewport frustum culling on the last primary frame.
+    pub fn culled_decals(&self) -> u32 {
+        self.culled_decals
+    }
+
+    /// Trail strips culled by viewport frustum culling on the last primary frame.
+    pub fn culled_trails(&self) -> u32 {
+        self.culled_trails
     }
 
     /// 3D instances culled by main-camera frustum culling on the last primary frame.
@@ -1643,6 +1655,8 @@ impl SceneRenderer {
             "local_shadow_culled_draws": self.local_shadow_culled_draws,
             "local_shadow_culled_instances": self.local_shadow_culled_instances,
             "sprite_culled_quads": self.sprite_culled_quads,
+            "decal_culled_draws": self.culled_decals,
+            "trail_culled_strips": self.culled_trails,
             "opaque_front_to_back": true,
             "opaque_sorted_draws": self.opaque_front_to_back_draws,
         });
@@ -1745,6 +1759,7 @@ impl SceneRenderer {
         value["trails"]["strip_count"] = self.trail_statistics.strips.into();
         value["trails"]["point_count"] = self.trail_statistics.points.into();
         value["trails"]["visible_strips"] = self.trail_statistics.visible_strips.into();
+        value["trails"]["culled_strips"] = self.trail_statistics.culled_strips.into();
         value["trails"]["hidden_strips"] = self.trail_statistics.hidden_strips.into();
         value["trails"]["culled_segments"] = self.trail_statistics.culled_segments.into();
         value["trails"]["degenerate_segments"] = self.trail_statistics.degenerate_segments.into();

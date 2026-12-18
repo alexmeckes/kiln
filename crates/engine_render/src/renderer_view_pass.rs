@@ -956,9 +956,16 @@ impl SceneRenderer {
         self.decal_receiver_visits = 0;
         let mut decal_input = 0usize;
         let mut decal_output = 0usize;
+        let mut culled_decals = 0u32;
         if presence.decal {
             let receivers = decal_receivers::Receivers::collect(entities).map_err(error)?;
             self.decal_receiver_visits = receivers.visited;
+            let decal_vp = self.effective_camera().matrix(self.aspect());
+            let decal_frustum = decal_vp
+                .to_cols_array()
+                .iter()
+                .all(|v| v.is_finite())
+                .then(|| gpu_bounds::FrustumPlanes::new(decal_vp));
             // Scratch is view-local: rejected draws cannot retain stale geometry.
             // Lazily initialize clipping buffers only when a visible decal needs them.
             let mut clip_scratch = None;
@@ -979,6 +986,10 @@ impl SceneRenderer {
                     return Err(error("Decals require a nondeformed receiver"));
                 }
                 if !owner.active || !receiver.active || !self.geometry_visible(receiver) {
+                    continue;
+                }
+                if !decals::is_visible(owner, decal_frustum.as_ref()) {
+                    culled_decals = culled_decals.saturating_add(1);
                     continue;
                 }
                 source.clear();
@@ -1042,6 +1053,7 @@ impl SceneRenderer {
                 }
             }
         }
+        self.culled_decals = culled_decals;
         self.effects_receipts = [decal_input, decal_output, particle_triangles];
         let trail_scratch = &mut staging.containers.trail_scratch;
         let mut trail_chunks: BorrowedVecLease<'_, trails::Chunk<'static>, trails::Chunk<'_>> =
@@ -1073,6 +1085,7 @@ impl SceneRenderer {
             }
         }
         self.trail_vertex_count = trail_scratch.vertices.len();
+        self.culled_trails = trail_statistics.culled_strips as u32;
         self.trail_statistics = trail_statistics;
         if trail_scratch.vertices.len() > self.trail_capacity {
             self.trail_capacity = trail_scratch.vertices.len().next_power_of_two();

@@ -4,7 +4,7 @@
 mod presentation_clock;
 #[cfg(feature = "native")]
 use super::{
-    Vertex, camera, debug, glb, gpu_bounds, gpu_particles_shader, lighting, lighting2d,
+    Vertex, camera, debug, decals, glb, gpu_bounds, gpu_particles_shader, lighting, lighting2d,
     local_shadows, material, morph, particles, primitives, program_shader, skin, sprites, texture,
     trails, transform,
 };
@@ -2653,4 +2653,58 @@ fn wave37_transparent_sort_and_mesh_particle_scratch_reuse_zero_realloc() {
         assert_eq!(mesh_scratch.as_ptr(), mesh_ptr);
         assert_eq!(mesh_scratch.capacity(), mesh_cap);
     }
+}
+
+#[test]
+fn wave38_decal_frustum_culling_culls_offscreen_keeps_boundary_and_non_finite() {
+    let view = glam::Mat4::orthographic_rh(-2.0, 2.0, -2.0, 2.0, 0.1, 20.0)
+        * glam::Mat4::look_at_rh(
+            glam::Vec3::new(0.0, 0.0, 10.0),
+            glam::Vec3::ZERO,
+            glam::Vec3::Y,
+        );
+    let frustum = gpu_bounds::FrustumPlanes::new(view);
+
+    let make_decal =
+        |translation: [f64; 3], size: [f32; 3], yaw: f32| -> engine_core::RenderEntity {
+            let mut e: engine_core::RenderEntity = serde_json::from_value(serde_json::json!({
+                "id": "e8380000-0000-4000-8000-000000000001",
+                "label": "DecalTest",
+                "kind": "none",
+                "translation": translation,
+                "rotation": glam::Quat::from_rotation_y(yaw).to_array(),
+                "scale": [1.0, 1.0, 1.0],
+                "color": [1.0, 1.0, 1.0],
+                "role": "object",
+                "active": true
+            }))
+            .unwrap();
+            e.decal = Some(Box::new(engine_model::DecalDefinition {
+                receiver: "64000000-0000-4000-8000-000000000001".into(),
+                texture: "a".repeat(64),
+                size,
+                offset: 0.01,
+                color: [1.0, 1.0, 1.0, 1.0],
+                normal_cos: 0.5,
+            }));
+            e
+        };
+
+    let center = make_decal([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 0.0);
+    let boundary = make_decal([2.4, 0.0, 0.0], [1.0, 1.0, 1.0], 0.0);
+    let rotated_boundary = make_decal(
+        [2.6, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        std::f32::consts::FRAC_PI_4,
+    );
+    let offscreen = make_decal([25.0, 0.0, 0.0], [1.0, 1.0, 1.0], 0.0);
+    let mut non_finite = make_decal([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 0.0);
+    non_finite.translation[0] = f32::NAN;
+
+    assert!(decals::is_visible(&center, Some(&frustum)));
+    assert!(decals::is_visible(&boundary, Some(&frustum)));
+    assert!(decals::is_visible(&rotated_boundary, Some(&frustum)));
+    assert!(!decals::is_visible(&offscreen, Some(&frustum)));
+    assert!(decals::is_visible(&offscreen, None));
+    assert!(decals::is_visible(&non_finite, Some(&frustum)));
 }
