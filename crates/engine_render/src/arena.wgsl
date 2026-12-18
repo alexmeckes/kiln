@@ -43,7 +43,7 @@ struct _engine_MaterialParameters {
     emissive_normal: vec4<f32>,
     alpha: vec4<f32>, // mode; cutoff; has normal map; use authored tangent
     occlusion: vec4<f32>, // occlusion strength; shading mode; outline owner; outline base
-    transforms: array<_engine_UvTransform, 5>, // transforms[0].rotation_set.w = clearcoat, [1].w = clearcoat_roughness
+    transforms: array<_engine_UvTransform, 5>, // rotation_set.w: [0]=clearcoat, [1]=cc_rough, [2]=sheen, [3]=sheen_rough
 };
 @group(2) @binding(10) var<uniform> _engine_surface: _engine_MaterialParameters;
 struct _engine_ImageLighting {
@@ -480,6 +480,20 @@ fn _engine_clearcoat_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, cc_roughness
     let geometry = (nv / (nv * one_minus_k + k)) * (nl / (nl * one_minus_k + k));
     return (distribution * geometry * fresnel / max(4.0 * nv * nl, 0.001)) * nl;
 }
+fn _engine_sheen_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sheen_roughness: f32) -> f32 {
+    let nl = dot(n, l);
+    if nl <= 0.0 { return 0.0; }
+    let sum = l + v;
+    let h = sum * inverseSqrt(max(dot(sum, sum), 1e-10));
+    let nv = max(dot(n, v), 0.001);
+    let nh = clamp(dot(n, h), 0.0, 1.0);
+    let inv_r = 1.0 / max(sheen_roughness, 0.07);
+    let sin2h = max(1.0 - nh * nh, 0.0078125);
+    // sin2h >= 0.0078125 > 0.0 keeps pow strictly WebGL2-safe.
+    let d_charlie = (2.0 + inv_r) * pow(sin2h, inv_r * 0.5) * 0.15915494;
+    let vis = 1.0 / max(4.0 * (nv + nl - nv * nl), 0.001);
+    return d_charlie * vis * nl;
+}
 
 fn _engine_mapped_normal(input: _engine_VertexOutput, uv: vec2<f32>, normal_texel: vec3<f32>, facing: bool) -> vec3<f32> {
     let geometric = normalize(input.normal);
@@ -687,7 +701,10 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
         }
         let clearcoat = clamp(_engine_surface.transforms[0].rotation_set.w, 0.0, 1.0);
         let cc_roughness = clamp(_engine_surface.transforms[1].rotation_set.w, 0.045, 1.0);
+        let sheen = clamp(_engine_surface.transforms[2].rotation_set.w, 0.0, 1.0);
+        let sheen_roughness = clamp(_engine_surface.transforms[3].rotation_set.w, 0.07, 1.0);
         var cc_local = vec3<f32>(0.0);
+        var sheen_local = vec3<f32>(0.0);
         let light_count = u32(_engine_camera.lights_info.x);
         for (var index = 0u; index < 16u; index += 1u) {
             if index >= light_count { break; }
@@ -729,6 +746,19 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
                 if clearcoat > 0.0 {
                     cc_local+=local_rad*(_engine_clearcoat_spec(n,v,direction,cc_roughness)*clearcoat);
                 }
+                if sheen > 0.0 {
+                    sheen_local+=local_rad*_engine_sheen_lobe(n,v,direction,sheen_roughness);
+                }
+            }
+        }
+        if sheen > 0.0 {
+            let sheen_tint = mix(vec3<f32>(1.0), base, 0.35) * sheen;
+            let nv_rim = 1.0 - max(dot(n, v), 0.0);
+            let rim = nv_rim * nv_rim * nv_rim;
+            color += sheen_tint * sky * (rim * (0.45 + 0.35 * (1.0 - sheen_roughness)) * occlusion);
+            color += sheen_tint * sheen_local;
+            if nl > 0.0 {
+                color += sheen_tint * _engine_camera.light_color.rgb * (_engine_sheen_lobe(n, v, l, sheen_roughness) * shadow);
             }
         }
         if clearcoat > 0.0 {

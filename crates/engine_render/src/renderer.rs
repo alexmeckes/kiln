@@ -1166,6 +1166,7 @@ pub struct SceneRenderer {
     local_shadow_faces: usize,
     main_culled_draws: u32,
     main_culled_instances: u32,
+    sprite_culled_quads: u32,
     opaque_front_to_back_draws: u32,
     shadow_culled_draws: u32,
     shadow_culled_instances: u32,
@@ -1377,6 +1378,11 @@ impl SceneRenderer {
         self.main_culled_draws
     }
 
+    /// 2D sprite & tilemap quads culled by viewport frustum culling on the last primary frame.
+    pub fn sprite_culled_quads(&self) -> u32 {
+        self.sprite_culled_quads
+    }
+
     /// 3D instances culled by main-camera frustum culling on the last primary frame.
     pub fn main_culled_instances(&self) -> u32 {
         self.main_culled_instances
@@ -1414,7 +1420,7 @@ impl SceneRenderer {
         let (ui_upload_mode, ui_upload_bytes, ui_overlay_uploads) = (UiUploadMode::None, 0, 0);
         RenderFrameStats {
             sprite_quads: self.sprite_count,
-            culled_sprites: self.sprite_visibility.culled_sprites,
+            culled_sprites: self.sprite_culled_quads as usize,
             sprite_batches: self.sprite_batch_count,
             ui_upload_mode,
             ui_upload_bytes,
@@ -1629,6 +1635,7 @@ impl SceneRenderer {
             "shadow_culled_instances": self.shadow_culled_instances,
             "local_shadow_culled_draws": self.local_shadow_culled_draws,
             "local_shadow_culled_instances": self.local_shadow_culled_instances,
+            "sprite_culled_quads": self.sprite_culled_quads,
             "opaque_front_to_back": true,
             "opaque_sorted_draws": self.opaque_front_to_back_draws,
         });

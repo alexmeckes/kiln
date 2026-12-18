@@ -4853,3 +4853,257 @@ fn wave35_pbr_clearcoat_adds_sharp_specular_highlight_and_stays_bit_exact_at_zer
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave36_pbr_sheen_and_2d_sprite_frustum_culling_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let luma_at = |frame: &CapturedFrame, x: usize, y: usize| -> f32 {
+        let idx = (y * frame.width as usize + x) * 4;
+        0.299 * f32::from(frame.rgba[idx])
+            + 0.587 * f32::from(frame.rgba[idx + 1])
+            + 0.114 * f32::from(frame.rgba[idx + 2])
+    };
+
+    // Part A: PBR Fabric Sheen on a dark rough sphere.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 3.5,
+                "ortho_height": 4.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 50.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sheen_pipe: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8360000-0000-4000-8000-000000000001",
+        "label": "SheenPipeline",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "environment": {
+                "light_direction": [0.0, 0.2, 0.98],
+                "light_color": [4.0, 4.0, 4.0],
+                "ambient": [0.2, 0.2, 0.2],
+                "clear_color": [0.0, 0.0, 0.0],
+                "fog_density": 0.0,
+                "shadows": false
+            }
+        }
+    }))
+    .unwrap();
+
+    let make_sphere = |features: Option<serde_json::Value>| -> RenderEntity {
+        let mut doc = serde_json::json!({
+            "id": "e8360000-0000-4000-8000-000000000002",
+            "label": "VelvetSphere",
+            "kind": "sphere",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [2.2, 2.2, 2.2],
+            "color": [0.06, 0.06, 0.08],
+            "roughness": 0.85,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        });
+        if let Some(f) = features {
+            doc["material_features"] = f;
+        }
+        serde_json::from_value(doc).unwrap()
+    };
+
+    let render = |renderer: &mut SceneRenderer, entities: &[RenderEntity]| -> CapturedFrame {
+        pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+        renderer.draw_entities(entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    let f_omitted = render(&mut renderer, &[sheen_pipe.clone(), make_sphere(None)]);
+    let f_zero = render(
+        &mut renderer,
+        &[
+            sheen_pipe.clone(),
+            make_sphere(Some(
+                serde_json::json!({ "sheen": 0.0, "sheen_roughness": 0.0 }),
+            )),
+        ],
+    );
+    assert_eq!(
+        sha(&f_omitted),
+        sha(&f_zero),
+        "sheen=0.0 must be 100% bit-exact with omitted sheen"
+    );
+
+    let f_velvet = render(
+        &mut renderer,
+        &[
+            sheen_pipe,
+            make_sphere(Some(
+                serde_json::json!({ "sheen": 1.0, "sheen_roughness": 0.35 }),
+            )),
+        ],
+    );
+    assert_ne!(
+        sha(&f_zero),
+        sha(&f_velvet),
+        "sheen=1.0 must visibly lift grazing velvet silhouette"
+    );
+
+    // Measure average luminance along the sphere's grazing silhouette band (non-background pixels
+    // near the outer rim along the horizontal midline y=64).
+    let mut rim_zero = 0.0f32;
+    let mut rim_velvet = 0.0f32;
+    let mut rim_count = 0.0f32;
+    for x in 0..128usize {
+        let base_y = luma_at(&f_zero, x, 64);
+        if base_y > 1.0 && (x as i32 - 64).abs() >= 28 {
+            rim_zero += base_y;
+            rim_velvet += luma_at(&f_velvet, x, 64);
+            rim_count += 1.0;
+        }
+    }
+    assert!(
+        rim_count >= 6.0,
+        "expected grazing rim pixels on sphere silhouette, found {rim_count}"
+    );
+    let avg_rim_zero = rim_zero / rim_count;
+    let avg_rim_velvet = rim_velvet / rim_count;
+    assert!(
+        avg_rim_velvet > avg_rim_zero + 15.0,
+        "Charlie sheen must measurably lift grazing silhouette rim luminance: zero={avg_rim_zero:.2}, velvet={avg_rim_velvet:.2}"
+    );
+
+    // Part B: 2D Sprite Viewport Frustum Culling.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 10.0,
+                "ortho_height": 4.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 50.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let png = CapturedFrame {
+        width: 2,
+        height: 2,
+        rgba: vec![255; 2 * 2 * 4],
+    }
+    .png_bytes()
+    .expect("white sprite png");
+    let sprite_tex = format!("{:x}", Sha256::digest(&png));
+    renderer.import_texture(&sprite_tex, &png).unwrap();
+
+    let make_sprite = |id: &str, pos: [f64; 3], tint: [f32; 4]| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "none",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "sprite": {
+                "texture": sprite_tex,
+                "size": [1.0, 1.0],
+                "tint": tint,
+                "layer": 0
+            }
+        }))
+        .unwrap()
+    };
+
+    let visible_only = vec![
+        make_sprite(
+            "e8360000-0000-4000-8000-000000000010",
+            [-0.5, 0.0, 0.0],
+            [1.0, 0.2, 0.2, 1.0],
+        ),
+        make_sprite(
+            "e8360000-0000-4000-8000-000000000011",
+            [0.5, 0.0, 0.0],
+            [0.2, 0.8, 1.0, 1.0],
+        ),
+    ];
+    let mut with_offscreen = visible_only.clone();
+    with_offscreen.extend([
+        make_sprite(
+            "e8360000-0000-4000-8000-000000000012",
+            [-25.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0, 1.0],
+        ),
+        make_sprite(
+            "e8360000-0000-4000-8000-000000000013",
+            [25.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0, 1.0],
+        ),
+        make_sprite(
+            "e8360000-0000-4000-8000-000000000014",
+            [0.0, -25.0, 0.0],
+            [1.0, 1.0, 0.0, 1.0],
+        ),
+        make_sprite(
+            "e8360000-0000-4000-8000-000000000015",
+            [0.0, 25.0, 0.0],
+            [1.0, 1.0, 0.0, 1.0],
+        ),
+    ]);
+
+    let f_vis = render(&mut renderer, &visible_only);
+    assert_eq!(renderer.sprite_culled_quads(), 0);
+    assert_eq!(renderer.frame_stats().sprite_quads, 2);
+
+    let f_mixed = render(&mut renderer, &with_offscreen);
+    assert_eq!(
+        sha(&f_vis),
+        sha(&f_mixed),
+        "off-screen culled 2D sprites must leave visible sprite rendering 100% bit-exact"
+    );
+    assert!(
+        renderer.sprite_culled_quads() >= 4,
+        "expected >=4 off-screen 2D sprites culled, got {}",
+        renderer.sprite_culled_quads()
+    );
+    assert_eq!(renderer.frame_stats().sprite_quads, 2);
+    assert_eq!(
+        renderer.frame_stats().culled_sprites,
+        renderer.sprite_culled_quads() as usize
+    );
+    let caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("capabilities json");
+    assert_eq!(
+        caps["culling"]["sprite_culled_quads"].as_u64(),
+        Some(u64::from(renderer.sprite_culled_quads()))
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

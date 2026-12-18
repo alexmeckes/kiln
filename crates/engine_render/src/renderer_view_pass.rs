@@ -1084,6 +1084,20 @@ impl SceneRenderer {
         self.particle_culled = particle_frame.culled;
         self.particle_hidden = particle_frame.hidden;
         sprite_quads.extend(std::mem::take(&mut particle_frame.xy));
+        let frustum_culled_sprites = if !sprite_quads.is_empty() {
+            let vp = self.effective_camera().matrix(self.aspect());
+            let sprite_frustum = vp
+                .to_cols_array()
+                .iter()
+                .all(|v| v.is_finite())
+                .then(|| gpu_bounds::FrustumPlanes::new(vp));
+            sprites::cull_quads_against_frustum(&mut sprite_quads, sprite_frustum.as_ref())
+        } else {
+            0
+        };
+        self.sprite_culled_quads = (self.sprite_visibility.culled_sprites as u32)
+            .saturating_add(self.sprite_visibility.culled_tile_quads as u32)
+            .saturating_add(frustum_culled_sprites);
         sprites::sort_quads_with_scratch(
             &mut sprite_quads,
             &mut staging.containers.sprite_sort_keys,

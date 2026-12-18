@@ -297,6 +297,55 @@ pub(super) struct VisibilityStatistics {
     pub tested_quads: usize,
     pub emitted_quads: usize,
     pub culled_sprites: usize,
+    pub culled_tile_quads: usize,
+}
+
+/// Conservative world-space AABB of a `[0, 1] x [0, 1]` quad transformed by `instance.model`.
+/// Returns `None` if any model column has non-finite components so callers never cull it.
+pub(super) fn quad_world_aabb(instance: &Instance) -> Option<(Vec3, Vec3)> {
+    let origin = Vec3::new(
+        instance.model[3][0],
+        instance.model[3][1],
+        instance.model[3][2],
+    );
+    let axis_x = Vec3::new(
+        instance.model[0][0],
+        instance.model[0][1],
+        instance.model[0][2],
+    );
+    let axis_y = Vec3::new(
+        instance.model[1][0],
+        instance.model[1][1],
+        instance.model[1][2],
+    );
+    if !origin.is_finite() || !axis_x.is_finite() || !axis_y.is_finite() {
+        return None;
+    }
+    let center = origin + (axis_x + axis_y) * 0.5;
+    let half = (axis_x.abs() + axis_y.abs()) * 0.5;
+    Some((center - half, center + half))
+}
+
+/// Conservatively culls 2D sprite quads whose world-space AABB lies wholly outside `frustum`,
+/// preserving exact painter order for all visible, pixel-snapped, or non-finite quads.
+pub(super) fn cull_quads_against_frustum(
+    quads: &mut Vec<Quad<'_>>,
+    frustum: Option<&super::gpu_bounds::FrustumPlanes>,
+) -> u32 {
+    let Some(frustum) = frustum else {
+        return 0;
+    };
+    let before = quads.len();
+    quads.retain(|quad| {
+        if quad.instance.pixel[0] > 0.5 {
+            return true;
+        }
+        let Some((min, max)) = quad_world_aabb(&quad.instance) else {
+            return true;
+        };
+        frustum.intersects_aabb(min, max)
+    });
+    before.saturating_sub(quads.len()) as u32
 }
 
 #[cfg(test)]
@@ -1023,6 +1072,8 @@ fn assemble_into<'a>(
                                 || clip.as_ref().is_none_or(|clip| clip.visible(min, max))
                             {
                                 result.push(tile_basis.quad(column, row, index, *tile));
+                            } else {
+                                statistics.culled_tile_quads += 1;
                             }
                         }
                     }

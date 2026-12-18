@@ -196,3 +196,47 @@ fn camera_plane_sprites_paint_and_pick_in_one_world_z_order() {
     assert_eq!(order(&drawn.quads), ["near-x", "xy", "far-x"]);
     assert_eq!(order(&drawn.quads), order(&picked));
 }
+
+#[test]
+fn wave36_frustum_cull_2d_sprite_quads_culls_offscreen_keeps_edges_and_preserves_order() {
+    let mut entities = Vec::new();
+    for (id, layer, pos) in [
+        ("off-left", 0, [-12.0, 0.0, 0.0]),
+        ("vis-first", 0, [-0.5, 0.0, 0.0]),
+        ("edge-right", 1, [2.1, 0.0, 0.0]),
+        ("off-top", 1, [0.0, 12.0, 0.0]),
+        ("vis-last", 2, [0.5, 0.25, 0.0]),
+        ("off-far", 2, [0.0, 0.0, -40.0]),
+    ] {
+        let mut e = sprite_entity(id, layer, pos[2]);
+        e.translation = pos;
+        e.sprite.as_mut().unwrap().size = [1.0, 1.0];
+        entities.push(e);
+    }
+    let mut quads = sprites::quads(&entities).unwrap();
+    assert_eq!(quads.len(), 6);
+
+    // Frustum = None must never cull anything.
+    assert_eq!(sprites::cull_quads_against_frustum(&mut quads, None), 0);
+    assert_eq!(quads.len(), 6);
+
+    // Orthographic view covering x in [-2, 2], y in [-2, 2], z in [-10, 10].
+    let view = Mat4::orthographic_rh(-2.0, 2.0, -2.0, 2.0, 0.1, 20.0)
+        * Mat4::look_at_rh(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO, Vec3::Y);
+    let frustum = super::gpu_bounds::FrustumPlanes::new(view);
+
+    // Non-finite quad transform must never be culled.
+    let mut non_finite = quads[0];
+    non_finite.entity = "nan-safe";
+    non_finite.instance.model[3][0] = f32::NAN;
+    quads.push(non_finite);
+
+    let culled = sprites::cull_quads_against_frustum(&mut quads, Some(&frustum));
+    assert_eq!(culled, 3, "expected 3 off-screen quads culled");
+    let remaining: Vec<&str> = quads.iter().map(|q| q.entity).collect();
+    assert_eq!(
+        remaining,
+        ["vis-first", "edge-right", "vis-last", "nan-safe"],
+        "partially visible edge, non-finite, and visible quads must preserve exact painter order"
+    );
+}

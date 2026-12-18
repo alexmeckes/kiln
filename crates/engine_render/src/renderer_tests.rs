@@ -4,9 +4,9 @@
 mod presentation_clock;
 #[cfg(feature = "native")]
 use super::{
-    Vertex, camera, debug, glb, gpu_particles_shader, lighting, lighting2d, local_shadows,
-    material, morph, particles, primitives, program_shader, skin, sprites, texture, trails,
-    transform,
+    Vertex, camera, debug, glb, gpu_bounds, gpu_particles_shader, lighting, lighting2d,
+    local_shadows, material, morph, particles, primitives, program_shader, skin, sprites, texture,
+    trails, transform,
 };
 #[cfg(not(feature = "native"))]
 struct LineVertex {
@@ -55,6 +55,9 @@ mod environment;
 #[cfg(not(feature = "native"))]
 #[path = "renderer_gltf.rs"]
 mod glb;
+#[cfg(not(feature = "native"))]
+#[path = "renderer_gpu_bounds.rs"]
+mod gpu_bounds;
 #[cfg(not(feature = "native"))]
 #[path = "renderer_gpu_particles_shader.rs"]
 mod gpu_particles_shader;
@@ -2522,5 +2525,44 @@ fn wave35_clearcoat_packs_into_uniform_lanes_splits_batches_and_validates_glsl()
     assert!(shader.contains(
         "let clearcoat = clamp(_engine_surface.transforms[0].rotation_set.w, 0.0, 1.0);"
     ));
+    validate_shader(&shader);
+}
+
+#[test]
+fn wave36_sheen_packs_into_uniform_lanes_splits_batches_and_validates_glsl() {
+    let default = material::Values::default().parameters(false);
+    assert_eq!(default[35], 0f32.to_bits());
+    assert_eq!(default[43], 0f32.to_bits());
+
+    let velvet = engine_core::RenderMaterialFeatures {
+        sheen: 0.75,
+        sheen_roughness: 0.375,
+        ..Default::default()
+    };
+    let params = material::Values::authored(&velvet).parameters(false);
+    assert_eq!(f32::from_bits(params[35]), 0.75);
+    assert_eq!(f32::from_bits(params[43]), 0.375);
+    // Outline/sprite lanes (10, 11) and clearcoat lanes (19, 27) must remain untouched.
+    assert_eq!(params[10], 0f32.to_bits());
+    assert_eq!(params[11], 0f32.to_bits());
+    assert_eq!(params[19], 0f32.to_bits());
+    assert_eq!(params[27], 0f32.to_bits());
+    #[cfg(feature = "native")]
+    {
+        let textures = [super::TextureKey::White; 5];
+        let base_key = super::MaterialKey::new(textures, default);
+        let sheen_key = super::MaterialKey::new(textures, params);
+        assert!(
+            base_key != sheen_key,
+            "sheen materials cannot share a material batch with non-sheen materials"
+        );
+    }
+
+    let shader = program_shader::mesh(&program_shader::default_program());
+    assert!(shader.contains("fn _engine_sheen_lobe("));
+    assert!(
+        shader
+            .contains("let sheen = clamp(_engine_surface.transforms[2].rotation_set.w, 0.0, 1.0);")
+    );
     validate_shader(&shader);
 }

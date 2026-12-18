@@ -46,6 +46,10 @@ pub struct Material {
     pub clearcoat: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub clearcoat_roughness: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sheen: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sheen_roughness: f32,
     #[serde(default, skip_serializing_if = "is_default_transforms")]
     pub texture_transforms: engine_model::MaterialTextureTransforms,
 }
@@ -96,6 +100,8 @@ impl Material {
             occlusion_strength: self.occlusion_strength,
             clearcoat: self.clearcoat,
             clearcoat_roughness: self.clearcoat_roughness,
+            sheen: self.sheen,
+            sheen_roughness: self.sheen_roughness,
             texture_transforms: self.texture_transforms,
         };
         (features != RenderMaterialFeatures::default()).then_some(features)
@@ -141,5 +147,36 @@ mod tests {
         let roundtrip: Material =
             serde_json::from_value(serde_json::to_value(&coated).unwrap()).unwrap();
         assert_eq!(roundtrip, coated);
+    }
+
+    #[test]
+    fn wave36_material_sheen_defaults_and_features_propagation() {
+        let legacy: Material = serde_json::from_value(json!({
+            "color": [0.1, 0.1, 0.1],
+            "roughness": 0.9,
+            "metallic": 0.0
+        }))
+        .unwrap();
+        assert_eq!(legacy.sheen, 0.0);
+        assert_eq!(legacy.sheen_roughness, 0.0);
+        assert!(legacy.features().is_none());
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json.get("sheen").is_none());
+        assert!(legacy_json.get("sheen_roughness").is_none());
+
+        let velvet: Material = serde_json::from_value(json!({
+            "color": [0.1, 0.1, 0.1],
+            "roughness": 0.9,
+            "metallic": 0.0,
+            "sheen": 0.75,
+            "sheen_roughness": 0.375
+        }))
+        .unwrap();
+        let features = velvet.features().expect("sheen must emit features");
+        assert_eq!(features.sheen, 0.75);
+        assert_eq!(features.sheen_roughness, 0.375);
+        let roundtrip: Material =
+            serde_json::from_value(serde_json::to_value(&velvet).unwrap()).unwrap();
+        assert_eq!(roundtrip, velvet);
     }
 }

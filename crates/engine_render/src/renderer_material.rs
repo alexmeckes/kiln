@@ -12,6 +12,8 @@ pub(super) struct Values {
     pub occlusion_strength: f32,
     pub clearcoat: f32,
     pub clearcoat_roughness: f32,
+    pub sheen: f32,
+    pub sheen_roughness: f32,
     pub shading: engine_model::MaterialShading,
     pub transforms: [engine_model::TextureTransform; 5],
 }
@@ -27,6 +29,8 @@ impl Default for Values {
             occlusion_strength: 1.,
             clearcoat: 0.,
             clearcoat_roughness: 0.,
+            sheen: 0.,
+            sheen_roughness: 0.,
             shading: engine_model::MaterialShading::Pbr,
             transforms: [engine_model::TextureTransform::default(); 5],
         }
@@ -48,6 +52,8 @@ impl Values {
             occlusion_strength: value.occlusion_strength,
             clearcoat: value.clearcoat,
             clearcoat_roughness: value.clearcoat_roughness,
+            sheen: value.sheen,
+            sheen_roughness: value.sheen_roughness,
             shading: value.shading,
             transforms: value.texture_transforms.maps(),
         }
@@ -68,6 +74,8 @@ impl Values {
             occlusion_strength: value.occlusion_strength,
             clearcoat: 0.,
             clearcoat_roughness: 0.,
+            sheen: 0.,
+            sheen_roughness: 0.,
             // Shared GLB import preserves its existing PBR contract.
             shading: engine_model::MaterialShading::Pbr,
             transforms: value
@@ -108,12 +116,14 @@ impl Values {
         ]);
         for (index, map) in self.transforms.iter().enumerate() {
             let start = 12 + index * 8;
-            // Pack clearcoat (slot 0) and clearcoat_roughness (slot 1) into the spare
-            // `rotation_set.w` padding lanes (values[19], values[27]) to avoid colliding with
-            // outline identity / 2D sprite lighting in occlusion.zw (values[10..12]).
+            // Pack clearcoat (slots 0..2 -> values[19], values[27]) and fabric sheen
+            // (slots 2..4 -> values[35], values[43]) into spare `rotation_set.w` padding lanes
+            // to avoid colliding with outline identity / 2D sprite lighting in occlusion.zw.
             let extra = match index {
                 0 => self.clearcoat,
                 1 => self.clearcoat_roughness,
+                2 => self.sheen,
+                3 => self.sheen_roughness,
                 _ => 0.,
             };
             values[start..start + 8].copy_from_slice(&[
