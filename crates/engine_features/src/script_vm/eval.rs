@@ -2620,6 +2620,197 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                     Some(span),
                 )?))
             }
+            "angle_diff" => {
+                let (a, b) = expect_2_nums(name, &args, span)?;
+                if !a.is_finite() || !b.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "angle_diff() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                let diff = shortest_angle_delta(a, b, name, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(diff, Some(span))?))
+            }
+            "point_in_rect" => {
+                let [px, py, rx, ry, rw, rh] = expect_n_nums::<6>(name, &args, span)?;
+                if !px.is_finite()
+                    || !py.is_finite()
+                    || !rx.is_finite()
+                    || !ry.is_finite()
+                    || !rw.is_finite()
+                    || !rh.is_finite()
+                {
+                    return Err(EvalError::non_finite(
+                        "point_in_rect() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                if rw < 0.0 || rh < 0.0 {
+                    return Err(EvalError::type_error(
+                        "point_in_rect() requires rw >= 0 and rh >= 0",
+                        Some(span),
+                    ));
+                }
+                let rx_max = rx + rw;
+                let ry_max = ry + rh;
+                if !rx_max.is_finite() || !ry_max.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "point_in_rect() bounds overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                Ok(ScriptValue::Bool(
+                    px >= rx && px <= rx_max && py >= ry && py <= ry_max,
+                ))
+            }
+            "point_in_circle" => {
+                let [px, py, cx, cy, r] = expect_n_nums::<5>(name, &args, span)?;
+                if !px.is_finite()
+                    || !py.is_finite()
+                    || !cx.is_finite()
+                    || !cy.is_finite()
+                    || !r.is_finite()
+                {
+                    return Err(EvalError::non_finite(
+                        "point_in_circle() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                if r < 0.0 {
+                    return Err(EvalError::type_error(
+                        "point_in_circle() requires r >= 0",
+                        Some(span),
+                    ));
+                }
+                let dx = px - cx;
+                let dy = py - cy;
+                let dist_sq = dx * dx + dy * dy;
+                let r_sq = r * r;
+                if !dist_sq.is_finite() || !r_sq.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "point_in_circle() squared distance overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                Ok(ScriptValue::Bool(dist_sq <= r_sq))
+            }
+            "circles_overlap" => {
+                let [x1, y1, r1, x2, y2, r2] = expect_n_nums::<6>(name, &args, span)?;
+                if !x1.is_finite()
+                    || !y1.is_finite()
+                    || !r1.is_finite()
+                    || !x2.is_finite()
+                    || !y2.is_finite()
+                    || !r2.is_finite()
+                {
+                    return Err(EvalError::non_finite(
+                        "circles_overlap() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                if r1 < 0.0 || r2 < 0.0 {
+                    return Err(EvalError::type_error(
+                        "circles_overlap() requires r1 >= 0 and r2 >= 0",
+                        Some(span),
+                    ));
+                }
+                let dx = x2 - x1;
+                let dy = y2 - y1;
+                let dist_sq = dx * dx + dy * dy;
+                let r_sum = r1 + r2;
+                let r_sum_sq = r_sum * r_sum;
+                if !dist_sq.is_finite() || !r_sum_sq.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "circles_overlap() squared distance overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                Ok(ScriptValue::Bool(dist_sq <= r_sum_sq))
+            }
+            "aabb_overlap_2d" => {
+                let [ax, ay, aw, ah, bx, by, bw, bh] = expect_n_nums::<8>(name, &args, span)?;
+                if !ax.is_finite()
+                    || !ay.is_finite()
+                    || !aw.is_finite()
+                    || !ah.is_finite()
+                    || !bx.is_finite()
+                    || !by.is_finite()
+                    || !bw.is_finite()
+                    || !bh.is_finite()
+                {
+                    return Err(EvalError::non_finite(
+                        "aabb_overlap_2d() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                if aw < 0.0 || ah < 0.0 || bw < 0.0 || bh < 0.0 {
+                    return Err(EvalError::type_error(
+                        "aabb_overlap_2d() requires aw >= 0, ah >= 0, bw >= 0, and bh >= 0",
+                        Some(span),
+                    ));
+                }
+                let a_max_x = ax + aw;
+                let a_max_y = ay + ah;
+                let b_max_x = bx + bw;
+                let b_max_y = by + bh;
+                if !a_max_x.is_finite()
+                    || !a_max_y.is_finite()
+                    || !b_max_x.is_finite()
+                    || !b_max_y.is_finite()
+                {
+                    return Err(EvalError::non_finite(
+                        "aabb_overlap_2d() bounds overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                Ok(ScriptValue::Bool(
+                    ax <= b_max_x && a_max_x >= bx && ay <= b_max_y && a_max_y >= by,
+                ))
+            }
+            "closest_point_on_segment_2d" => {
+                let [px, py, ax, ay, bx, by] = expect_n_nums::<6>(name, &args, span)?;
+                if !px.is_finite()
+                    || !py.is_finite()
+                    || !ax.is_finite()
+                    || !ay.is_finite()
+                    || !bx.is_finite()
+                    || !by.is_finite()
+                {
+                    return Err(EvalError::non_finite(
+                        "closest_point_on_segment_2d() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                let abx = bx - ax;
+                let aby = by - ay;
+                let len_sq = abx * abx + aby * aby;
+                if !len_sq.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "closest_point_on_segment_2d() segment length overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                if len_sq == 0.0 {
+                    return Ok(ScriptValue::Vec2([
+                        Self::checked_f64(ax, Some(span))?,
+                        Self::checked_f64(ay, Some(span))?,
+                    ]));
+                }
+                let apx = px - ax;
+                let apy = py - ay;
+                let dot = apx * abx + apy * aby;
+                if !dot.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "closest_point_on_segment_2d() projection overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                let t = (dot / len_sq).clamp(0.0, 1.0);
+                Ok(ScriptValue::Vec2([
+                    Self::checked_f64(ax + abx * t, Some(span))?,
+                    Self::checked_f64(ay + aby * t, Some(span))?,
+                ]))
+            }
             "cooldown_ready" => {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
@@ -2991,6 +3182,35 @@ fn expect_5_nums(
         })?;
     }
     Ok((out[0], out[1], out[2], out[3], out[4]))
+}
+
+fn expect_n_nums<const N: usize>(
+    name: &str,
+    args: &[ScriptValue],
+    span: Span,
+) -> Result<[f64; N], EvalError> {
+    if args.len() != N {
+        return Err(EvalError::arity_error(
+            name,
+            &N.to_string(),
+            args.len(),
+            Some(span),
+        ));
+    }
+    let mut out = [0.0; N];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        *slot = args[idx].as_f64().ok_or_else(|| {
+            EvalError::type_error(
+                format!(
+                    "{name}() arg {} must be numeric, got {}",
+                    idx + 1,
+                    args[idx].type_name()
+                ),
+                Some(span),
+            )
+        })?;
+    }
+    Ok(out)
 }
 
 fn shortest_angle_delta(

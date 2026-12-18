@@ -2853,3 +2853,259 @@ fn wave38_vector_motion_and_component_query_builtins() {
     assert_eq!(err.code, "script_fuel_exhausted");
     assert_eq!(used, 2);
 }
+
+#[test]
+fn wave41_geometry_and_hit_test_builtins() {
+    use engine_core::{EngineBuilder, InputState};
+    use engine_model::Scene;
+    use serde_json::json;
+
+    const AGENT: &str = "e9410000-0000-4000-8000-000000000001";
+    let pi = std::f64::consts::PI;
+    let tau = std::f64::consts::TAU;
+
+    let script_src = format!(
+        r#"
+let ad_seam_pos = angle_diff(3.0, -3.0);
+let ad_seam_neg = angle_diff(-3.0, 3.0);
+let ad_pi = angle_diff(0.0, {pi});
+let ad_neg_pi = angle_diff(0.0, -{pi});
+let ad_zero = angle_diff(0.0, -0.0);
+let ad_same = angle_diff(1.25, 1.25);
+
+set_var("ad_seam_pos", ad_seam_pos);
+set_var("ad_seam_neg", ad_seam_neg);
+set_var("ad_pi", ad_pi);
+set_var("ad_neg_pi", ad_neg_pi);
+set_var("ad_zero", ad_zero);
+set_var("ad_same", ad_same);
+
+set_var("rect_in", point_in_rect(3.0, 4.0, 1.0, 2.0, 5.0, 6.0));
+set_var("rect_min_corner", point_in_rect(1.0, 2.0, 1.0, 2.0, 5.0, 6.0));
+set_var("rect_max_corner", point_in_rect(6.0, 8.0, 1.0, 2.0, 5.0, 6.0));
+set_var("rect_out_x", point_in_rect(6.01, 4.0, 1.0, 2.0, 5.0, 6.0));
+set_var("rect_out_y", point_in_rect(3.0, 1.99, 1.0, 2.0, 5.0, 6.0));
+set_var("rect_zero_hit", point_in_rect(2.0, 3.0, 2.0, 3.0, 0.0, 0.0));
+set_var("rect_zero_miss", point_in_rect(2.01, 3.0, 2.0, 3.0, 0.0, 0.0));
+
+set_var("circ_in", point_in_circle(1.0, 1.0, 0.0, 0.0, 2.0));
+set_var("circ_tangent", point_in_circle(3.0, 4.0, 0.0, 0.0, 5.0));
+set_var("circ_out", point_in_circle(3.0, 4.01, 0.0, 0.0, 5.0));
+set_var("circ_r0_hit", point_in_circle(2.0, -1.0, 2.0, -1.0, 0.0));
+set_var("circ_r0_miss", point_in_circle(2.01, -1.0, 2.0, -1.0, 0.0));
+
+set_var("co_in", circles_overlap(0.0, 0.0, 3.0, 4.0, 0.0, 2.0));
+set_var("co_tangent", circles_overlap(0.0, 0.0, 3.0, 5.0, 0.0, 2.0));
+set_var("co_out", circles_overlap(0.0, 0.0, 3.0, 5.01, 0.0, 2.0));
+set_var("co_r0_hit", circles_overlap(1.0, 2.0, 0.0, 1.0, 2.0, 0.0));
+set_var("co_r0_miss", circles_overlap(1.0, 2.0, 0.0, 1.0, 2.01, 0.0));
+
+set_var("aabb_in", aabb_overlap_2d(0.0, 0.0, 4.0, 4.0, 2.0, 2.0, 4.0, 4.0));
+set_var("aabb_edge_x", aabb_overlap_2d(0.0, 0.0, 2.0, 2.0, 2.0, 0.0, 2.0, 2.0));
+set_var("aabb_edge_y", aabb_overlap_2d(0.0, 0.0, 2.0, 2.0, 0.0, 2.0, 2.0, 2.0));
+set_var("aabb_corner", aabb_overlap_2d(0.0, 0.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0));
+set_var("aabb_sep_x", aabb_overlap_2d(0.0, 0.0, 2.0, 2.0, 2.01, 0.0, 2.0, 2.0));
+set_var("aabb_sep_y", aabb_overlap_2d(0.0, 0.0, 2.0, 2.0, 0.0, 2.01, 2.0, 2.0));
+
+set_var("seg_mid", closest_point_on_segment_2d(3.0, 5.0, 0.0, 0.0, 10.0, 0.0));
+set_var("seg_clamp_a", closest_point_on_segment_2d(-4.0, 2.0, 0.0, 0.0, 10.0, 0.0));
+set_var("seg_clamp_b", closest_point_on_segment_2d(15.0, -3.0, 0.0, 0.0, 10.0, 0.0));
+set_var("seg_diag", closest_point_on_segment_2d(0.0, 2.0, 0.0, 0.0, 2.0, 2.0));
+set_var("seg_degen", closest_point_on_segment_2d(9.0, -7.0, 4.0, -2.0, 4.0, -2.0));
+set_var("seg_neg_zero", closest_point_on_segment_2d(1.0, 1.0, -0.0, -0.0, -0.0, -0.0));
+
+let cur_t = get_var("step_x", 0.0);
+let next_t = cur_t + 1.0;
+set_var("step_x", next_t);
+set_var("tracked", closest_point_on_segment_2d(next_t, 4.0, 0.0, 0.0, 2.0, 0.0));
+"#
+    );
+
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(ScriptPlugin).unwrap();
+    let scene: Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "e9410000-0000-4000-8000-000000000000",
+        "label": "Wave 41 Geometry & Hit-Test Builtins",
+        "entities": {
+            AGENT: {
+                "label": "GeometryAgent",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    SCRIPT: { "source": script_src }
+                }
+            }
+        }
+    }))
+    .unwrap();
+
+    // 1) Live Engine + ScriptPlugin run + checkpoint/restore bit-exact parity.
+    let mut eng = builder.build(scene, 41).unwrap();
+    eng.step(InputState::default()).unwrap();
+    let cp = eng.checkpoint().unwrap();
+    let mut restored = eng.restored_candidate(cp).unwrap();
+    for _ in 0..3 {
+        eng.step(InputState::default()).unwrap();
+        restored.step(InputState::default()).unwrap();
+    }
+    assert_eq!(
+        eng.checkpoint().unwrap().checksum,
+        restored.checkpoint().unwrap().checksum
+    );
+
+    let state = restored.world().resource::<ScriptState>().unwrap();
+    assert!(
+        state.last_errors.is_empty(),
+        "unexpected script errors: {:?}",
+        state.last_errors
+    );
+    let vars = &state.entity_vars[AGENT];
+
+    let seam_pos = vars["ad_seam_pos"].as_f64().unwrap();
+    let seam_neg = vars["ad_seam_neg"].as_f64().unwrap();
+    assert!(
+        (seam_pos - (tau - 6.0)).abs() < 1e-12,
+        "seam_pos={seam_pos}"
+    );
+    assert_eq!(seam_neg, -seam_pos, "angle_diff symmetry across +/-pi seam");
+    assert!((vars["ad_pi"].as_f64().unwrap() - pi).abs() < 1e-12);
+    assert!((vars["ad_neg_pi"].as_f64().unwrap() - pi).abs() < 1e-12);
+    assert_eq!(
+        vars["ad_zero"].as_f64().unwrap().to_bits(),
+        0.0_f64.to_bits(),
+        "-0.0 must canonicalize to +0.0"
+    );
+    assert_eq!(
+        vars["ad_same"].as_f64().unwrap().to_bits(),
+        0.0_f64.to_bits()
+    );
+
+    assert_eq!(vars["rect_in"], ScriptValue::Bool(true));
+    assert_eq!(vars["rect_min_corner"], ScriptValue::Bool(true));
+    assert_eq!(vars["rect_max_corner"], ScriptValue::Bool(true));
+    assert_eq!(vars["rect_out_x"], ScriptValue::Bool(false));
+    assert_eq!(vars["rect_out_y"], ScriptValue::Bool(false));
+    assert_eq!(vars["rect_zero_hit"], ScriptValue::Bool(true));
+    assert_eq!(vars["rect_zero_miss"], ScriptValue::Bool(false));
+
+    assert_eq!(vars["circ_in"], ScriptValue::Bool(true));
+    assert_eq!(vars["circ_tangent"], ScriptValue::Bool(true));
+    assert_eq!(vars["circ_out"], ScriptValue::Bool(false));
+    assert_eq!(vars["circ_r0_hit"], ScriptValue::Bool(true));
+    assert_eq!(vars["circ_r0_miss"], ScriptValue::Bool(false));
+
+    assert_eq!(vars["co_in"], ScriptValue::Bool(true));
+    assert_eq!(vars["co_tangent"], ScriptValue::Bool(true));
+    assert_eq!(vars["co_out"], ScriptValue::Bool(false));
+    assert_eq!(vars["co_r0_hit"], ScriptValue::Bool(true));
+    assert_eq!(vars["co_r0_miss"], ScriptValue::Bool(false));
+
+    assert_eq!(vars["aabb_in"], ScriptValue::Bool(true));
+    assert_eq!(vars["aabb_edge_x"], ScriptValue::Bool(true));
+    assert_eq!(vars["aabb_edge_y"], ScriptValue::Bool(true));
+    assert_eq!(vars["aabb_corner"], ScriptValue::Bool(true));
+    assert_eq!(vars["aabb_sep_x"], ScriptValue::Bool(false));
+    assert_eq!(vars["aabb_sep_y"], ScriptValue::Bool(false));
+
+    assert_eq!(vars["seg_mid"], ScriptValue::Vec2([3.0, 0.0]));
+    assert_eq!(vars["seg_clamp_a"], ScriptValue::Vec2([0.0, 0.0]));
+    assert_eq!(vars["seg_clamp_b"], ScriptValue::Vec2([10.0, 0.0]));
+    assert_eq!(vars["seg_diag"], ScriptValue::Vec2([1.0, 1.0]));
+    assert_eq!(vars["seg_degen"], ScriptValue::Vec2([4.0, -2.0]));
+    if let ScriptValue::Vec2([zx, zy]) = vars["seg_neg_zero"] {
+        assert_eq!(zx.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(zy.to_bits(), 0.0_f64.to_bits());
+    } else {
+        panic!(
+            "expected Vec2 for seg_neg_zero, got {:?}",
+            vars["seg_neg_zero"]
+        );
+    }
+    assert_eq!(vars["tracked"], ScriptValue::Vec2([2.0, 0.0]));
+
+    // 2) Non-finite inputs and finite-arithmetic overflows -> script_non_finite.
+    let mut nf_host = MockHost::default();
+    nf_host
+        .vars
+        .insert("nan".into(), ScriptValue::Float(f64::NAN));
+    nf_host
+        .vars
+        .insert("inf".into(), ScriptValue::Float(f64::INFINITY));
+    nf_host
+        .vars
+        .insert("huge".into(), ScriptValue::Float(1e308));
+    for bad in [
+        "let x = angle_diff(get_var(\"nan\"), 0.0);",
+        "let x = angle_diff(0.0, get_var(\"inf\"));",
+        "let x = angle_diff(-get_var(\"huge\"), get_var(\"huge\"));",
+        "let x = point_in_rect(get_var(\"nan\"), 0.0, 0.0, 0.0, 1.0, 1.0);",
+        "let x = point_in_rect(0.0, 0.0, get_var(\"huge\"), 0.0, get_var(\"huge\"), 1.0);",
+        "let x = point_in_circle(0.0, 0.0, 0.0, 0.0, get_var(\"nan\"));",
+        "let x = point_in_circle(get_var(\"huge\"), 0.0, 0.0, 0.0, 1.0);",
+        "let x = circles_overlap(0.0, 0.0, get_var(\"inf\"), 0.0, 0.0, 1.0);",
+        "let x = circles_overlap(0.0, 0.0, get_var(\"huge\"), 0.0, 0.0, 1.0);",
+        "let x = aabb_overlap_2d(0.0, 0.0, get_var(\"nan\"), 1.0, 0.0, 0.0, 1.0, 1.0);",
+        "let x = aabb_overlap_2d(get_var(\"huge\"), 0.0, get_var(\"huge\"), 1.0, 0.0, 0.0, 1.0, 1.0);",
+        "let x = closest_point_on_segment_2d(get_var(\"inf\"), 0.0, 0.0, 0.0, 1.0, 0.0);",
+        "let x = closest_point_on_segment_2d(0.0, 0.0, -get_var(\"huge\"), 0.0, get_var(\"huge\"), 0.0);",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut nf_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_non_finite", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    // 3) Negative extents/radii & type mismatches -> script_type_error.
+    for bad in [
+        "let x = point_in_rect(0.0, 0.0, 0.0, 0.0, -1.0, 1.0);",
+        "let x = point_in_rect(0.0, 0.0, 0.0, 0.0, 1.0, -0.5);",
+        "let x = point_in_circle(0.0, 0.0, 0.0, 0.0, -0.1);",
+        "let x = circles_overlap(0.0, 0.0, -1.0, 0.0, 0.0, 1.0);",
+        "let x = circles_overlap(0.0, 0.0, 1.0, 0.0, 0.0, -1.0);",
+        "let x = aabb_overlap_2d(0.0, 0.0, -1.0, 1.0, 0.0, 0.0, 1.0, 1.0);",
+        "let x = aabb_overlap_2d(0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0, 1.0);",
+        "let x = aabb_overlap_2d(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, -1.0, 1.0);",
+        "let x = aabb_overlap_2d(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, -1.0);",
+        "let x = angle_diff(\"a\", 1.0);",
+        "let x = point_in_rect(true, 0.0, 0.0, 0.0, 1.0, 1.0);",
+        "let x = point_in_circle(0.0, 0.0, 0.0, 0.0, \"r\");",
+        "let x = circles_overlap(0.0, 0.0, 1.0, 0.0, 0.0, false);",
+        "let x = aabb_overlap_2d(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, null);",
+        "let x = closest_point_on_segment_2d(0.0, 0.0, 0.0, 0.0, 1.0, \"b\");",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut nf_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_type_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    // 4) Arity errors -> script_arity_error.
+    for bad in [
+        "let x = angle_diff(0.0);",
+        "let x = angle_diff(0.0, 1.0, 2.0);",
+        "let x = point_in_rect(0.0, 0.0, 0.0, 0.0, 1.0);",
+        "let x = point_in_circle(0.0, 0.0, 0.0, 0.0);",
+        "let x = circles_overlap(0.0, 0.0, 1.0, 0.0, 0.0);",
+        "let x = aabb_overlap_2d(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0);",
+        "let x = closest_point_on_segment_2d(0.0, 0.0, 0.0, 0.0, 1.0);",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut nf_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_arity_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    // 5) Fuel exhaustion.
+    let tight = parse_program(
+        "let a = angle_diff(0.0, 1.0); let b = point_in_rect(1.0, 1.0, 0.0, 0.0, 2.0, 2.0);",
+    )
+    .unwrap();
+    let (err, used) = evaluate_program(&tight, &mut nf_host, 2).unwrap_err();
+    assert_eq!(err.code, "script_fuel_exhausted");
+    assert_eq!(used, 2);
+}
