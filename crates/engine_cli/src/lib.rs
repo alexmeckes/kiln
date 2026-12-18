@@ -48,7 +48,7 @@ mod regression_suite;
 pub mod scenario;
 pub mod scene_diff;
 pub mod scene_tree;
-mod schema;
+pub mod schema;
 pub mod script_check;
 pub mod sequence;
 pub mod service;
@@ -325,8 +325,21 @@ pub enum Command {
         #[arg(long)]
         generation: u64,
     },
-    /// Discover component schemas and the validation catalog identity.
-    Schema,
+    /// Look up authoritative built-in component schemas without compiling (or `--full` for legacy bundle).
+    Schema {
+        /// Optional exact component kind to inspect (e.g. `engine.material@1`).
+        #[arg(long)]
+        component: Option<String>,
+        /// Optional case-insensitive substring filter when listing component kinds.
+        #[arg(long)]
+        filter: Option<String>,
+        /// Emit the legacy full engine schema bundle instead of the component schema lookup.
+        #[arg(long)]
+        full: bool,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
     /// List the capabilities implemented by this local CLI.
     Capabilities,
     /// Expose project tools through MCP 2025-11-25 stdio.
@@ -904,7 +917,25 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 })?;
             project::Project::open(&project)?.ui_layout_batch(request)
         }
-        Command::Schema => schema::full_schema(),
+        Command::Schema {
+            component,
+            filter,
+            full,
+            compact: _,
+        } => {
+            if full {
+                if component.is_some() || filter.is_some() {
+                    return Err(CliError::new(
+                        "invalid_schema_query",
+                        "--full cannot be combined with --component or --filter",
+                        json!({}),
+                    ));
+                }
+                schema::full_schema()
+            } else {
+                schema::query_component_schema(component.as_deref(), filter.as_deref())
+            }
+        }
         Command::Capabilities => {
             let mut value = json!({
             "protocol_version": "1.0",

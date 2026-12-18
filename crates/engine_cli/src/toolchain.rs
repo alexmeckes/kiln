@@ -63,7 +63,7 @@ use progress::{PhaseProgress, emit};
 use service_process::{ServiceChild, ServiceMode, ServiceRequest};
 
 use crate::{
-    Cli, CliError, Command, execute,
+    Cli, CliError, Command,
     project::{Project, confined_path},
     store::{atomic_write, atomic_write_new, digest, read_bounded},
 };
@@ -176,7 +176,7 @@ pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
     {
         return None;
     }
-    if matches!(cli.command, Command::Schema)
+    if matches!(cli.command, Command::Schema { full: true, .. })
         && let Ok(root) = std::env::current_dir()
         && has_manifest(&root)
     {

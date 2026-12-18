@@ -337,9 +337,7 @@ pub(crate) fn execute_bridge_bytes(
             let op = text(&args, "operation")?.to_owned();
             project.prefab_operation(&op, args["arguments"].take())
         }
-        "schema" => execute(Cli {
-            command: Command::Schema,
-        }),
+        "schema" => crate::schema::full_schema(),
         "project" => project.describe(),
         "inspect" => {
             let include_runtime = match args.get("include_runtime") {

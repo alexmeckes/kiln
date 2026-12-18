@@ -1001,6 +1001,17 @@ impl McpAdapter {
                     .unwrap_or(false);
                 crate::perf_fix::apply_perf_fix(self.project.root(), dry_run)
             }
+            "engine_component_schema" => {
+                let component = take_field(&mut args, "component")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let filter = take_field(&mut args, "filter")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                crate::schema::query_component_schema(component.as_deref(), filter.as_deref())
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1537,6 +1548,16 @@ fn build_tool_definitions() -> Vec<Value> {
             }),
             vec![],
             false,
+        ),
+        (
+            "engine_component_schema",
+            "Look up authoritative built-in component schemas without compiling. Pass component for exact fields or filter to search component kinds.",
+            json!({
+                "component": {"type": "string", "description": "Exact component kind (e.g. engine.material@1)"},
+                "filter": {"type": "string", "description": "Case-insensitive substring filter over component kinds"}
+            }),
+            vec![],
+            true,
         ),
         (
             "engine_apply",

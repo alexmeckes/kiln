@@ -2448,3 +2448,115 @@ fn mcp_and_cli_engine_perf_fix_and_five_pillar_health() {
     assert_eq!(health_json["result"]["budget"]["status"], "ok");
     assert_eq!(health_json["result"]["budget"]["passed"], true);
 }
+
+#[test]
+fn mcp_and_cli_engine_component_schema_lookup_filter_and_typo_suggestions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    assert!(tool_definitions().iter().any(
+        |t| t["name"] == "engine_component_schema" && t["annotations"]["readOnlyHint"] == true
+    ));
+    let compact = compact_tool_definitions();
+    let compact_bytes = serde_json::to_vec(&compact).unwrap().len();
+    assert!(
+        compact_bytes < 30_000,
+        "expected compact MCP tool list < 30 KiB, got {compact_bytes} B"
+    );
+    assert!(
+        compact
+            .iter()
+            .any(|t| t["name"] == "engine_component_schema")
+    );
+
+    let mut adapter = McpAdapter::new_with_options(root, root, true).unwrap();
+    init_mcp(&mut adapter);
+
+    // 1. MCP engine_component_schema filtered listing.
+    let list_resp = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 110,
+            "method": "tools/call",
+            "params": { "name": "engine_component_schema", "arguments": { "filter": "light" } }
+        }))
+        .unwrap();
+    assert_ne!(list_resp["result"]["isError"], true, "{list_resp}");
+    let listed = &list_resp["result"]["structuredContent"]["result"];
+    assert_eq!(listed["mode"], "list");
+    assert_eq!(listed["filter"], "light");
+    assert!(
+        listed["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["kind"] == "engine.light@1")
+    );
+
+    // 2. MCP engine_component_schema exact lookup.
+    let mat_resp = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 111,
+            "method": "tools/call",
+            "params": { "name": "engine_component_schema", "arguments": { "component": "engine.material@1" } }
+        }))
+        .unwrap();
+    assert_ne!(mat_resp["result"]["isError"], true, "{mat_resp}");
+    let mat = &mat_resp["result"]["structuredContent"]["result"];
+    assert_eq!(mat["mode"], "component");
+    assert_eq!(mat["kind"], "engine.material@1");
+    assert!(mat["schema"]["fields"]["clearcoat"].is_object());
+    assert!(mat["schema"]["fields"]["sheen"].is_object());
+    assert!(mat["schema"]["fields"]["rim"].is_object());
+
+    // 3. MCP engine_component_schema typo returns unknown_component_schema with suggestions.
+    let typo_resp = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 112,
+            "method": "tools/call",
+            "params": { "name": "engine_component_schema", "arguments": { "component": "engine.materail@1" } }
+        }))
+        .unwrap();
+    assert_eq!(typo_resp["result"]["isError"], true);
+    let err = &typo_resp["result"]["structuredContent"]["error"];
+    assert_eq!(err["code"], "unknown_component_schema");
+    assert_eq!(err["details"]["suggestions"][0], "engine.material@1");
+
+    // 4. CLI `kiln --compact schema --component engine.material@1` (zero-compile, no --project).
+    let cli_out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "schema", "--component", "engine.material@1"])
+        .output()
+        .unwrap();
+    assert!(
+        cli_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli_out.stdout)
+    );
+    let cli_text = String::from_utf8(cli_out.stdout).unwrap();
+    assert_eq!(cli_text.trim_end().lines().count(), 1);
+    let cli_json: Value = serde_json::from_str(&cli_text).unwrap();
+    assert_eq!(cli_json["ok"], true);
+    assert_eq!(cli_json["result"]["mode"], "component");
+    assert_eq!(cli_json["result"]["kind"], "engine.material@1");
+    assert!(cli_json["result"]["schema"]["fields"]["clearcoat"].is_object());
+    assert!(cli_json["result"]["schema"]["fields"]["sheen"].is_object());
+    assert!(cli_json["result"]["schema"]["fields"]["rim"].is_object());
+
+    // 5. CLI `kiln --compact schema --filter script` lists engine.script@1.
+    let filter_out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "schema", "--filter", "script"])
+        .output()
+        .unwrap();
+    assert!(filter_out.status.success());
+    let filter_json: Value = serde_json::from_slice(&filter_out.stdout).unwrap();
+    assert_eq!(filter_json["result"]["mode"], "list");
+    assert!(
+        filter_json["result"]["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["kind"] == "engine.script@1")
+    );
+}

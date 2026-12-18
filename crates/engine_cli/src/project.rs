@@ -83,9 +83,7 @@ impl Project {
         if let Some(result) = crate::toolchain::dispatch(&self.root, "schema", json!({})) {
             return result;
         }
-        execute(Cli {
-            command: Command::Schema,
-        })
+        crate::schema::full_schema()
     }
 
     pub fn inspect(&self, relative: &str) -> Result<Value, CliError> {

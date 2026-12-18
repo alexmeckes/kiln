@@ -180,7 +180,8 @@ impl ProjectService {
                     | "context_scene_not_found"
                     | "find_scene_not_found"
                     | "scene_tree_not_found"
-                    | "budget_scene_not_found" => 404,
+                    | "budget_scene_not_found"
+                    | "unknown_component_schema" => 404,
                     "revision_conflict"
                     | "stale_query_observation"
                     | "stale_query_cursor"
@@ -383,7 +384,34 @@ impl ProjectService {
             ("POST", "/api/transact") => {
                 Ok(Reply::Json(self.project.transaction(read_json(request)?)?))
             }
-            ("GET", "/api/schema") => Ok(Reply::Json(self.project.schema()?)),
+            ("GET", "/api/schema") => {
+                for (key, _) in form_urlencoded::parse(query.as_bytes()) {
+                    if key != "component" && key != "filter" {
+                        return Err(CliError::new(
+                            "invalid_query",
+                            format!("Unknown query parameter '{key}'"),
+                            json!({}),
+                        ));
+                    }
+                }
+                let component = query_optional_string(query, "component")?;
+                let filter = query_optional_filter(query, "filter")?;
+                if component.is_some() || filter.is_some() {
+                    return Ok(Reply::Json(crate::schema::query_component_schema(
+                        component.as_deref(),
+                        filter.as_deref(),
+                    )?));
+                }
+                let mut full = self.project.schema()?;
+                let catalog = crate::schema::query_component_schema(None, None)?;
+                if let (Some(full_obj), Some(cat_obj)) = (full.as_object_mut(), catalog.as_object())
+                {
+                    for (key, value) in cat_obj {
+                        full_obj.entry(key.clone()).or_insert_with(|| value.clone());
+                    }
+                }
+                Ok(Reply::Json(full))
+            }
             ("GET", "/api/build/status") => {
                 Ok(Reply::Json(crate::toolchain::status(self.project.root())?))
             }
@@ -1296,7 +1324,26 @@ mod tests {
             .expect("status code")
             .parse()
             .expect("u16 status");
-        let json: Value = serde_json::from_str(body).expect("json body");
+        let decoded_body = if head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+        {
+            let mut out = String::new();
+            let mut rest = body;
+            while let Some((size_line, after_size)) = rest.split_once("\r\n") {
+                let hex = size_line.split(';').next().unwrap_or("").trim();
+                let len = usize::from_str_radix(hex, 16).expect("chunk size");
+                if len == 0 {
+                    break;
+                }
+                out.push_str(&after_size[..len]);
+                rest = &after_size[len + 2..];
+            }
+            out
+        } else {
+            body.to_owned()
+        };
+        let json: Value = serde_json::from_str(&decoded_body).expect("json body");
         (status, json)
     }
 
@@ -1852,6 +1899,79 @@ mod tests {
 
         // 5. Cross-origin Origin header -> 403 forbidden_origin.
         let (status, resp) = get_json(&service, "/api/budget", Some("http://evil.example"));
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "forbidden_origin");
+    }
+
+    #[test]
+    fn http_schema_lists_filters_looks_up_suggests_404_and_enforces_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        let service = ProjectService::bind(dir.path(), &web, 0).unwrap();
+
+        // 1. Bare GET /api/schema -> 200 OK with component catalog + legacy Studio fields preserved.
+        let (status, resp) = get_json(&service, "/api/schema", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["mode"], "list");
+        let components = resp["result"]["components"].as_array().unwrap();
+        assert!(components.iter().any(|c| c["kind"] == "engine.material@1"));
+        assert!(components.iter().any(|c| c["kind"] == "engine.script@1"));
+        assert!(resp["result"]["authoring"]["operations"].is_array());
+        assert!(resp["result"]["schema"]["components"].is_object());
+
+        // 2. Filtered GET /api/schema?filter=light -> 200 OK.
+        let (status, resp) = get_json(&service, "/api/schema?filter=light", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["mode"], "list");
+        assert_eq!(resp["result"]["filter"], "light");
+        let filtered = resp["result"]["components"].as_array().unwrap();
+        assert!(filtered.iter().any(|c| c["kind"] == "engine.light@1"));
+        assert!(!filtered.iter().any(|c| c["kind"] == "engine.material@1"));
+
+        // 3. Exact lookup GET /api/schema?component=engine.material%401 -> 200 OK with live fields.
+        let (status, resp) = get_json(&service, "/api/schema?component=engine.material%401", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["mode"], "component");
+        assert_eq!(resp["result"]["kind"], "engine.material@1");
+        let fields = resp["result"]["schema"]["fields"].as_object().unwrap();
+        assert!(fields.contains_key("clearcoat"));
+        assert!(fields.contains_key("sheen"));
+        assert!(fields.contains_key("rim"));
+
+        // 4. Unknown component typo -> 404 unknown_component_schema with suggestions.
+        let (status, resp) = get_json(&service, "/api/schema?component=engine.materail%401", None);
+        assert_eq!(status, 404);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "unknown_component_schema");
+        assert_eq!(
+            resp["error"]["details"]["suggestions"][0],
+            "engine.material@1"
+        );
+
+        // 5. Invalid query parameters -> 400.
+        let (status, resp) = get_json(&service, "/api/schema?component=", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_query");
+
+        let (status, resp) = get_json(&service, "/api/schema?unknown=1", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_query");
+
+        let (status, resp) = get_json(
+            &service,
+            "/api/schema?component=engine.light%401&filter=light",
+            None,
+        );
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_schema_query");
+
+        // 6. Cross-origin Origin header -> 403 forbidden_origin.
+        let (status, resp) = get_json(&service, "/api/schema", Some("http://evil.example"));
         assert_eq!(status, 403);
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error"]["code"], "forbidden_origin");
