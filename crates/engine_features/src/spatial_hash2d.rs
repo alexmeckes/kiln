@@ -9,6 +9,7 @@ const EMPTY_BUCKET: u32 = u32::MAX;
 const MIN_BUCKETS: usize = 64;
 const MAX_CELL_SPAN: i64 = 256;
 const PARALLEL_BATCH_THRESHOLD: usize = 16;
+const PARALLEL_BATCH_INTO_THRESHOLD: usize = 64;
 
 #[derive(Clone, Copy, Debug)]
 struct SpatialEntry2d {
@@ -218,6 +219,14 @@ impl SpatialHash2d {
         out.dedup();
     }
 
+    /// Reusable-buffer `[f32; 2]` variant of [`Self::query_radius`], clearing and
+    /// populating `out` in deterministic ascending deduplicated order without
+    /// reallocating once `out` has sufficient capacity.
+    #[inline]
+    pub fn query_radius_into(&self, center: [f32; 2], radius: f32, out: &mut Vec<u32>) {
+        self.query_radius(center[0], center[1], radius, out);
+    }
+
     /// Populate `out` with all entry IDs whose bounding box `[x - r, x + r] x [y - r, y + r]`
     /// overlaps `[min_x, max_x] x [min_y, max_y]`, sorted ascending and deduplicated.
     pub fn query_aabb(&self, min_x: f32, min_y: f32, max_x: f32, max_y: f32, out: &mut Vec<u32>) {
@@ -258,6 +267,14 @@ impl SpatialHash2d {
         }
         out.sort_unstable();
         out.dedup();
+    }
+
+    /// Reusable-buffer `[f32; 2]` variant of [`Self::query_aabb`], clearing and
+    /// populating `out` in deterministic ascending deduplicated order without
+    /// reallocating once `out` has sufficient capacity.
+    #[inline]
+    pub fn query_aabb_into(&self, min: [f32; 2], max: [f32; 2], out: &mut Vec<u32>) {
+        self.query_aabb(min[0], min[1], max[0], max[1], out);
     }
 
     /// Populate `out` with up to `k` nearest entry IDs overlapping `(x, y, max_radius)`,
@@ -441,6 +458,86 @@ impl SpatialHash2d {
                 self.query_radius(x, y, r, dst);
             }
         });
+    }
+
+    fn query_radius_batch_into_impl(
+        &self,
+        queries: &[([f32; 2], f32)],
+        out: &mut Vec<Vec<u32>>,
+        allow_parallel: bool,
+    ) {
+        if out.len() < queries.len() {
+            out.resize_with(queries.len(), Vec::new);
+        } else {
+            out.truncate(queries.len());
+        }
+        if allow_parallel
+            && queries.len() >= PARALLEL_BATCH_INTO_THRESHOLD
+            && crate::parallel::worker_count() > 1
+        {
+            crate::parallel::for_each_chunk_mut(out.as_mut_slice(), 4, |start, chunk| {
+                for (offset, dst) in chunk.iter_mut().enumerate() {
+                    let (center, radius) = queries[start + offset];
+                    self.query_radius_into(center, radius, dst);
+                }
+            });
+        } else {
+            for (&(center, radius), dst) in queries.iter().zip(out.iter_mut()) {
+                self.query_radius_into(center, radius, dst);
+            }
+        }
+    }
+
+    /// Execute a batch of `(center, radius)` 2D circle queries into a reusable
+    /// `Vec<Vec<u32>>`, reusing both outer and inner slot capacities across frames.
+    /// Runs in parallel on native targets when `queries.len() >= 64` with 100%
+    /// bit-exact parity across native and `wasm32`.
+    pub fn query_radius_batch_into(&self, queries: &[([f32; 2], f32)], out: &mut Vec<Vec<u32>>) {
+        self.query_radius_batch_into_impl(queries, out, true);
+    }
+
+    fn query_aabb_batch_into_impl(
+        &self,
+        queries: &[([f32; 2], [f32; 2])],
+        out: &mut Vec<Vec<u32>>,
+        allow_parallel: bool,
+    ) {
+        if out.len() < queries.len() {
+            out.resize_with(queries.len(), Vec::new);
+        } else {
+            out.truncate(queries.len());
+        }
+        if allow_parallel
+            && queries.len() >= PARALLEL_BATCH_INTO_THRESHOLD
+            && crate::parallel::worker_count() > 1
+        {
+            crate::parallel::for_each_chunk_mut(out.as_mut_slice(), 4, |start, chunk| {
+                for (offset, dst) in chunk.iter_mut().enumerate() {
+                    let (min, max) = queries[start + offset];
+                    self.query_aabb_into(min, max, dst);
+                }
+            });
+        } else {
+            for (&(min, max), dst) in queries.iter().zip(out.iter_mut()) {
+                self.query_aabb_into(min, max, dst);
+            }
+        }
+    }
+
+    /// Execute a batch of `(min, max)` 2D AABB queries into a reusable `Vec<Vec<u32>>`,
+    /// reusing both outer and inner slot capacities across frames. Runs in parallel on
+    /// native targets when `queries.len() >= 64` with 100% bit-exact parity.
+    pub fn query_aabb_batch_into(&self, queries: &[([f32; 2], [f32; 2])], out: &mut Vec<Vec<u32>>) {
+        self.query_aabb_batch_into_impl(queries, out, true);
+    }
+
+    /// Execute a batch of `(min, max)` 2D AABB queries, running in parallel on native
+    /// targets when `queries.len() >= 64`. Results are bit-exact identical to calling
+    /// [`Self::query_aabb_into`] sequentially.
+    pub fn query_aabb_batch(&self, queries: &[([f32; 2], [f32; 2])]) -> Vec<Vec<u32>> {
+        let mut out = Vec::with_capacity(queries.len());
+        self.query_aabb_batch_into(queries, &mut out);
+        out
     }
 
     /// Execute a batch of `(x0, y0, x1, y1, radius)` swept-capsule queries into disjoint
@@ -887,5 +984,150 @@ mod tests {
             );
         }
         assert_eq!(par_rays[0], Some((9_001, 11.0)));
+    }
+
+    #[test]
+    fn wave39_zero_alloc_into_and_parallel_batch_parity_2d() {
+        // Edge cases on empty grid.
+        let empty = SpatialHash2d::new(4.0).unwrap();
+        let mut out = vec![1, 2, 3];
+        empty.query_radius_into([0.0, 0.0], 10.0, &mut out);
+        assert!(out.is_empty());
+        out.extend([4, 5]);
+        empty.query_aabb_into([-5.0, -5.0], [5.0, 5.0], &mut out);
+        assert!(out.is_empty());
+        assert!(empty.query_aabb_batch(&[([0.0, 0.0], [1.0, 1.0])])[0].is_empty());
+
+        // Populate 2,048 entries including multi-cell large-radius entries.
+        let mut grid = SpatialHash2d::with_capacity(4.0, 2_048).unwrap();
+        let mut entries = Vec::with_capacity(2_048);
+        let mut state: u64 = 0x39A1_2D00_CAFE_BABE;
+        let mut next_f32 = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 32) as u32) as f32 / (u32::MAX as f32)
+        };
+        for id in 0..2_048_u32 {
+            let x = (next_f32() - 0.5) * 200.0;
+            let y = (next_f32() - 0.5) * 200.0;
+            let r = if id % 16 == 0 {
+                6.5 // Spans multiple 4.0 cells
+            } else {
+                0.25 + next_f32() * 1.5
+            };
+            entries.push((id, x, y, r));
+        }
+        grid.rebuild(&entries).unwrap();
+        assert_eq!(grid.len(), 2_048);
+
+        // Steady-state rebuild reuses internal nodes & buckets without reallocation.
+        let nodes_ptr = grid.nodes.as_ptr();
+        let nodes_cap = grid.nodes.capacity();
+        let buckets_ptr = grid.buckets.as_ptr();
+        let buckets_cap = grid.buckets.capacity();
+        for _ in 0..3 {
+            grid.rebuild(&entries).unwrap();
+            assert_eq!(grid.nodes.as_ptr(), nodes_ptr);
+            assert_eq!(grid.nodes.capacity(), nodes_cap);
+            assert_eq!(grid.buckets.as_ptr(), buckets_ptr);
+            assert_eq!(grid.buckets.capacity(), buckets_cap);
+        }
+
+        // Edge cases on populated grid: non-finite, negative radius, inverted AABB.
+        out.extend([99]);
+        grid.query_radius_into([f32::NAN, 0.0], 5.0, &mut out);
+        assert!(out.is_empty());
+        out.extend([99]);
+        grid.query_radius_into([0.0, 0.0], -1.0, &mut out);
+        assert!(out.is_empty());
+        out.extend([99]);
+        grid.query_aabb_into([10.0, 0.0], [-10.0, 5.0], &mut out);
+        assert!(out.is_empty());
+        out.extend([99]);
+        grid.query_aabb_into([0.0, f32::INFINITY], [5.0, 5.0], &mut out);
+        assert!(out.is_empty());
+
+        // 256+ queries (>= 64 parallel threshold), including edge queries.
+        const QUERIES: usize = 260;
+        let mut radius_queries = Vec::with_capacity(QUERIES);
+        let mut aabb_queries = Vec::with_capacity(QUERIES);
+        for q in 0..QUERIES {
+            let (_, x, y, _) = entries[(q * 19) % entries.len()];
+            if q == 1 {
+                radius_queries.push(([x, y], -1.0));
+                aabb_queries.push(([x + 2.0, y], [x - 2.0, y + 2.0]));
+            } else if q == 2 {
+                radius_queries.push(([f32::NAN, y], 5.0));
+                aabb_queries.push(([f32::NAN, y], [x, y]));
+            } else {
+                let half = 3.0 + (q % 7) as f32 * 1.25;
+                radius_queries.push(([x, y], half));
+                aabb_queries.push(([x - half, y - half], [x + half, y + half]));
+            }
+        }
+
+        // 1) Bit-exact parity: sequential vs parallel batch & single-query _into.
+        let mut seq_radius = Vec::new();
+        let mut par_radius = Vec::new();
+        grid.query_radius_batch_into_impl(&radius_queries, &mut seq_radius, false);
+        grid.query_radius_batch_into_impl(&radius_queries, &mut par_radius, true);
+        assert_eq!(par_radius, seq_radius);
+
+        let mut seq_aabb = Vec::new();
+        let mut par_aabb = Vec::new();
+        grid.query_aabb_batch_into_impl(&aabb_queries, &mut seq_aabb, false);
+        grid.query_aabb_batch_into_impl(&aabb_queries, &mut par_aabb, true);
+        assert_eq!(par_aabb, seq_aabb);
+        assert_eq!(grid.query_aabb_batch(&aabb_queries), seq_aabb);
+
+        // 2) Single-query zero steady-state realloc on pre-warmed `out`.
+        let mut single_buf = Vec::with_capacity(256);
+        let single_ptr = single_buf.as_ptr();
+        let single_cap = single_buf.capacity();
+        for (i, &(center, r)) in radius_queries.iter().enumerate() {
+            grid.query_radius_into(center, r, &mut single_buf);
+            assert_eq!(single_buf, seq_radius[i]);
+            assert_eq!(single_buf.as_ptr(), single_ptr);
+            assert_eq!(single_buf.capacity(), single_cap);
+        }
+        for (i, &(min, max)) in aabb_queries.iter().enumerate() {
+            grid.query_aabb_into(min, max, &mut single_buf);
+            assert_eq!(single_buf, seq_aabb[i]);
+            assert_eq!(single_buf.as_ptr(), single_ptr);
+            assert_eq!(single_buf.capacity(), single_cap);
+        }
+
+        // 3) Batch zero steady-state realloc on outer Vec and every inner Vec<u32> slot.
+        let r_outer_ptr = par_radius.as_ptr();
+        let r_outer_cap = par_radius.capacity();
+        let r_slots: Vec<(*const u32, usize)> = par_radius
+            .iter()
+            .map(|v| (v.as_ptr(), v.capacity()))
+            .collect();
+        let a_outer_ptr = par_aabb.as_ptr();
+        let a_outer_cap = par_aabb.capacity();
+        let a_slots: Vec<(*const u32, usize)> = par_aabb
+            .iter()
+            .map(|v| (v.as_ptr(), v.capacity()))
+            .collect();
+
+        for _ in 0..4 {
+            grid.query_radius_batch_into(&radius_queries, &mut par_radius);
+            assert_eq!(par_radius, seq_radius);
+            assert_eq!(par_radius.as_ptr(), r_outer_ptr);
+            assert_eq!(par_radius.capacity(), r_outer_cap);
+            for (idx, &(ptr, cap)) in r_slots.iter().enumerate() {
+                assert_eq!(par_radius[idx].as_ptr(), ptr);
+                assert_eq!(par_radius[idx].capacity(), cap);
+            }
+
+            grid.query_aabb_batch_into(&aabb_queries, &mut par_aabb);
+            assert_eq!(par_aabb, seq_aabb);
+            assert_eq!(par_aabb.as_ptr(), a_outer_ptr);
+            assert_eq!(par_aabb.capacity(), a_outer_cap);
+            for (idx, &(ptr, cap)) in a_slots.iter().enumerate() {
+                assert_eq!(par_aabb[idx].as_ptr(), ptr);
+                assert_eq!(par_aabb[idx].capacity(), cap);
+            }
+        }
     }
 }
