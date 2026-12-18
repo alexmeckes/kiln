@@ -2234,3 +2234,112 @@ fn mcp_and_cli_engine_scene_tree_returns_hierarchy_and_enforces_confinement() {
     assert_eq!(parsed["result"]["truncated"], true);
     assert_eq!(parsed["result"]["roots"][0]["children"], json!([]));
 }
+
+#[test]
+fn mcp_and_cli_engine_scene_budget_audits_ceilings_and_enforces_confinement() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("scenes")).unwrap();
+    fs::write(
+        dir.path().join("engine.toml"),
+        "format_version = 1\nname = \"BudgetDemo\"\nentry_scene = \"scenes/clean.scene.json\"\n",
+    )
+    .unwrap();
+    write_scene(dir.path(), "scenes/clean.scene.json", sample_entities());
+
+    let heavy = json!({
+        "00000000-0000-4000-8000-000000000011": {
+            "label": "P1",
+            "parent": null,
+            "components": { "engine.light@1": { "kind": "point", "cast_shadows": true } }
+        },
+        "00000000-0000-4000-8000-000000000012": {
+            "label": "P2",
+            "parent": null,
+            "components": { "engine.light@1": { "kind": "point", "cast_shadows": true } }
+        },
+        "00000000-0000-4000-8000-000000000013": {
+            "label": "P3",
+            "parent": null,
+            "components": { "engine.light@1": { "kind": "point", "cast_shadows": true } }
+        }
+    });
+    write_scene(dir.path(), "scenes/heavy.scene.json", heavy);
+
+    assert!(
+        tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_scene_budget")
+    );
+    assert!(
+        compact_tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_scene_budget")
+    );
+
+    let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    init_mcp(&mut adapter);
+
+    let clean_mcp = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 95,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_scene_budget",
+                "arguments": { "scene_path": "scenes/clean.scene.json" }
+            }
+        }))
+        .unwrap();
+    assert_ne!(clean_mcp["result"]["isError"], true, "{clean_mcp}");
+    let clean_res = &clean_mcp["result"]["structuredContent"]["result"];
+    assert_eq!(clean_res["passed"], true);
+    assert_eq!(clean_res["status"], "ok");
+
+    let traversal = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 96,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_scene_budget",
+                "arguments": { "scene_path": "../outside.scene.json" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(traversal["result"]["isError"], true);
+    assert_eq!(
+        traversal["result"]["structuredContent"]["error"]["code"],
+        "path_outside_project"
+    );
+
+    // Passing single-scene `kiln --compact budget` exits 0 with single-line JSON.
+    let ok_out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "budget", "--project"])
+        .arg(dir.path())
+        .args(["--scene", "scenes/clean.scene.json"])
+        .output()
+        .unwrap();
+    assert!(
+        ok_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_out.stdout)
+    );
+    let ok_text = String::from_utf8(ok_out.stdout).unwrap();
+    assert_eq!(ok_text.trim_end().lines().count(), 1);
+    let ok_json: Value = serde_json::from_str(&ok_text).unwrap();
+    assert_eq!(ok_json["ok"], true);
+    assert_eq!(ok_json["result"]["passed"], true);
+
+    // Exceeded whole-project `kiln --compact budget` exits non-zero.
+    let bad_out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "budget", "--project"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(!bad_out.status.success());
+    let bad_json: Value = serde_json::from_slice(&bad_out.stdout).unwrap();
+    assert_eq!(bad_json["ok"], true);
+    assert_eq!(bad_json["result"]["passed"], false);
+    assert_eq!(bad_json["result"]["status"], "exceeded");
+    assert_eq!(bad_json["result"]["exceeded_count"], 1);
+}
