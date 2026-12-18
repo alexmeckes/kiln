@@ -2134,3 +2134,103 @@ fn mcp_and_cli_engine_project_health_combines_all_zero_compile_checks() {
     assert_eq!(bad_json["result"]["status"], "failed");
     assert!(bad_json["result"]["issue_count"].as_u64().unwrap() >= 1);
 }
+
+#[test]
+fn mcp_and_cli_engine_scene_tree_returns_hierarchy_and_enforces_confinement() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("scenes")).unwrap();
+    fs::write(
+        dir.path().join("engine.toml"),
+        "format_version = 1\nname = \"TreeDemo\"\nentry_scene = \"scenes/main.scene.json\"\n",
+    )
+    .unwrap();
+    let entities = json!({
+        "00000000-0000-4000-8000-000000000001": {
+            "label": "Rig",
+            "parent": null,
+            "components": {
+                "engine.transform3d@1": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]},
+                "engine.rig@1": {}
+            }
+        },
+        "00000000-0000-4000-8000-000000000002": {
+            "label": "Head",
+            "parent": "00000000-0000-4000-8000-000000000001",
+            "components": {
+                "engine.transform3d@1": {"translation": [0.0, 1.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]},
+                "engine.follow_camera@1": {}
+            }
+        }
+    });
+    write_scene(dir.path(), "scenes/main.scene.json", entities);
+
+    assert!(
+        tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_scene_tree")
+    );
+    assert!(
+        compact_tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_scene_tree")
+    );
+
+    let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    init_mcp(&mut adapter);
+
+    let tree = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 90,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_scene_tree",
+                "arguments": { "max_depth": 4, "max_nodes": 32 }
+            }
+        }))
+        .unwrap();
+    assert_ne!(tree["result"]["isError"], true, "{tree}");
+    let res = &tree["result"]["structuredContent"]["result"];
+    assert_eq!(res["scene"], "scenes/main.scene.json");
+    assert_eq!(res["entity_count"], 2);
+    assert_eq!(res["root_count"], 1);
+    assert_eq!(res["max_depth_seen"], 2);
+    assert_eq!(res["summary"]["cameras"], 1);
+    assert_eq!(res["roots"][0]["label"], "Rig");
+    assert_eq!(res["roots"][0]["children"][0]["label"], "Head");
+
+    let traversal = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 91,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_scene_tree",
+                "arguments": { "scene_path": "../outside.scene.json" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(traversal["result"]["isError"], true);
+    assert_eq!(
+        traversal["result"]["structuredContent"]["error"]["code"],
+        "path_outside_project"
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "scene-tree", "--project"])
+        .arg(dir.path())
+        .args(["--max-depth", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout_text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout_text.trim_end().lines().count(), 1);
+    let parsed: Value = serde_json::from_str(&stdout_text).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["result"]["truncated"], true);
+    assert_eq!(parsed["result"]["roots"][0]["children"], json!([]));
+}

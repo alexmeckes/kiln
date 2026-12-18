@@ -201,6 +201,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                         | Command::Find { compact: true, .. }
                         | Command::AssetAudit { compact: true, .. }
                         | Command::Health { compact: true, .. }
+                        | Command::SceneTree { compact: true, .. }
                 );
             let cli = Cli {
                 command: parsed.command,
@@ -326,6 +327,7 @@ pub(crate) fn execute_with_application(
             | Command::Find { .. }
             | Command::AssetAudit { .. }
             | Command::Health { .. }
+            | Command::SceneTree { .. }
     ) {
         return execute(cli);
     }
@@ -698,6 +700,34 @@ mod tests {
                 ..
             }
         ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "--compact",
+            "scene-tree",
+            "--project",
+            ".",
+            "--scene",
+            "scenes/hub.scene.json",
+            "--max-depth",
+            "4",
+            "--max-nodes",
+            "64",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        let Command::SceneTree {
+            scene,
+            max_depth,
+            max_nodes,
+            ..
+        } = parsed.command
+        else {
+            panic!("expected scene-tree");
+        };
+        assert_eq!(scene.as_deref(), Some("scenes/hub.scene.json"));
+        assert_eq!(max_depth, 4);
+        assert_eq!(max_nodes, 64);
 
         let parsed = EntryCli::try_parse_from([
             "engine",

@@ -178,7 +178,8 @@ impl ProjectService {
                     | "discovery_not_found"
                     | "script_check_missing_file"
                     | "context_scene_not_found"
-                    | "find_scene_not_found" => 404,
+                    | "find_scene_not_found"
+                    | "scene_tree_not_found" => 404,
                     "revision_conflict"
                     | "stale_query_observation"
                     | "stale_query_cursor"
@@ -321,6 +322,20 @@ impl ProjectService {
                 };
                 let value =
                     crate::health::build_project_health(self.project.root(), dry_run_ticks)?;
+                Ok(Reply::Json(value))
+            }
+            ("GET", "/api/scene-tree") => {
+                let scene = query_optional_string(query, "scene")?;
+                let max_depth = query_optional_usize(query, "max_depth")?
+                    .unwrap_or(crate::scene_tree::DEFAULT_MAX_DEPTH);
+                let max_nodes = query_optional_usize(query, "max_nodes")?
+                    .unwrap_or(crate::scene_tree::DEFAULT_MAX_NODES);
+                let value = crate::scene_tree::build_scene_tree(
+                    self.project.root(),
+                    scene.as_deref(),
+                    max_depth,
+                    max_nodes,
+                )?;
                 Ok(Reply::Json(value))
             }
             ("POST", "/api/debug/frame") => {
@@ -1671,6 +1686,91 @@ mod tests {
 
         // 5. Cross-origin Origin header -> 403 forbidden_origin.
         let (status, resp) = get_json(&service, "/api/health", Some("http://evil.example"));
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "forbidden_origin");
+    }
+
+    #[test]
+    fn http_scene_tree_returns_hierarchy_and_enforces_bounds_and_confinement() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::create_dir_all(dir.path().join("scenes")).unwrap();
+        std::fs::write(
+            dir.path().join("engine.toml"),
+            "format_version = 1\nname = \"HttpTree\"\nentry_scene = \"scenes/main.scene.json\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("scenes/main.scene.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "entities": {
+                    "e1": { "label": "Root", "parent": null, "components": { "engine.rig@1": {} } },
+                    "e2": { "label": "Child", "parent": "e1", "components": { "engine.joint@1": {} } },
+                    "e3": { "label": "Leaf", "parent": "e2", "components": { "engine.light@1": {} } }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let service = ProjectService::bind(dir.path(), &web, 0).unwrap();
+
+        // 1. Default GET /api/scene-tree.
+        let (status, resp) = get_json(&service, "/api/scene-tree", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["scene"], "scenes/main.scene.json");
+        assert_eq!(resp["result"]["entity_count"], 3);
+        assert_eq!(resp["result"]["root_count"], 1);
+        assert_eq!(resp["result"]["max_depth_seen"], 3);
+        assert_eq!(resp["result"]["truncated"], false);
+        assert_eq!(resp["result"]["summary"]["lights"], 1);
+
+        // 2. Bounded via ?scene=...&max_depth=2&max_nodes=5.
+        let (status, resp) = get_json(
+            &service,
+            "/api/scene-tree?scene=scenes%2Fmain.scene.json&max_depth=2&max_nodes=5",
+            None,
+        );
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["truncated"], true);
+        assert_eq!(
+            resp["result"]["roots"][0]["children"][0]["children"],
+            json!([])
+        );
+
+        // 3. Traversal -> 403 path_outside_project.
+        let (status, resp) = get_json(
+            &service,
+            "/api/scene-tree?scene=..%2Foutside.scene.json",
+            None,
+        );
+        assert_eq!(status, 403);
+        assert_eq!(resp["error"]["code"], "path_outside_project");
+
+        // 4. Missing scene -> 404 scene_tree_not_found.
+        let (status, resp) = get_json(
+            &service,
+            "/api/scene-tree?scene=scenes%2Fmissing.scene.json",
+            None,
+        );
+        assert_eq!(status, 404);
+        assert_eq!(resp["error"]["code"], "scene_tree_not_found");
+
+        // 5. Invalid bounds -> 400.
+        let (status, resp) = get_json(&service, "/api/scene-tree?max_depth=0", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_scene_tree_options");
+
+        let (status, resp) = get_json(&service, "/api/scene-tree?max_nodes=abc", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_query");
+
+        // 6. Cross-origin Origin header -> 403 forbidden_origin.
+        let (status, resp) = get_json(&service, "/api/scene-tree", Some("http://evil.example"));
         assert_eq!(status, 403);
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error"]["code"], "forbidden_origin");
