@@ -1008,16 +1008,106 @@ export function buildScriptApplyOperations(scene, entityId, component) {
   return operations;
 }
 
+export function summarizeAllScenesScriptReport(report) {
+  if (!report || typeof report !== 'object' || !Array.isArray(report.scenes)) {
+    return {
+      valid: false,
+      ok: false,
+      badge: 'OFFLINE',
+      tone: 'offline',
+      scenesChecked: 0,
+      scenesTruncated: false,
+      totalScripts: 0,
+      passedScripts: 0,
+      failedScripts: 0,
+      failures: [],
+      summaryText: 'Whole-project script check unavailable (service offline).',
+    };
+  }
+
+  const scenesChecked = Math.max(
+    report.scenes.length,
+    Math.trunc(Number(report.scenes_checked ?? report.scenes.length)) || 0,
+  );
+  const scenesTruncated = Boolean(report.scenes_truncated);
+  const failures = [];
+  let countedTotal = 0;
+  let countedPassed = 0;
+  let countedFailed = 0;
+
+  for (const sceneEntry of report.scenes) {
+    if (!sceneEntry || typeof sceneEntry !== 'object') continue;
+    const scenePath = String(sceneEntry.scene ?? '');
+    const scripts = Array.isArray(sceneEntry.scripts) ? sceneEntry.scripts : [];
+    for (const item of scripts) {
+      if (!item || typeof item !== 'object') continue;
+      countedTotal += 1;
+      const inner = item.report && typeof item.report === 'object' ? item.report : item;
+      const isValid = Boolean(inner.valid ?? item.valid ?? true);
+      if (isValid) {
+        countedPassed += 1;
+      } else {
+        countedFailed += 1;
+        const diagnostics = Array.isArray(inner.diagnostics)
+          ? inner.diagnostics.map((d) => String(d))
+          : [];
+        failures.push({
+          scene: scenePath,
+          entityId: String(item.entity_id ?? item.id ?? ''),
+          label: String(item.label ?? ''),
+          diagnostics,
+        });
+      }
+    }
+  }
+
+  const passedScripts = Number.isInteger(report.passed_scripts)
+    ? Math.max(0, report.passed_scripts)
+    : countedPassed;
+  const failedScripts = Number.isInteger(report.failed_scripts)
+    ? Math.max(0, report.failed_scripts)
+    : countedFailed;
+  const totalScripts = Number.isInteger(report.total_scripts)
+    ? Math.max(passedScripts + failedScripts, report.total_scripts)
+    : Math.max(countedTotal, passedScripts + failedScripts);
+  const ok = Boolean(report.ok) && failedScripts === 0;
+  const sceneNoun = scenesChecked === 1 ? 'scene' : 'scenes';
+  const truncSuffix = scenesTruncated ? ' (truncated)' : '';
+
+  const summaryText =
+    totalScripts === 0
+      ? `PASS · 0 scripts across ${scenesChecked} ${sceneNoun}${truncSuffix}`
+      : ok
+        ? `PASS · ${passedScripts}/${totalScripts} scripts across ${scenesChecked} ${sceneNoun}${truncSuffix}`
+        : `FAIL · ${failedScripts}/${totalScripts} scripts failed across ${scenesChecked} ${sceneNoun}${truncSuffix}`;
+
+  return {
+    valid: ok,
+    ok,
+    badge: ok ? 'PASS' : 'FAIL',
+    tone: ok ? 'ok' : 'error',
+    scenesChecked,
+    scenesTruncated,
+    totalScripts,
+    passedScripts,
+    failedScripts,
+    failures,
+    summaryText,
+  };
+}
+
 export class ScriptPanel {
-  constructor({ root, context, apply, checkScript = null, onError }) {
+  constructor({ root, context, apply, checkScript = null, onCheckAllScenes = null, onError }) {
     this.root = root;
     this.context = context;
     this.apply = apply;
     this.checkScript = checkScript;
+    this.onCheckAllScenes = onCheckAllScenes;
     this.onError = onError;
     this.lastValidation = null;
     this.lastApplied = null;
     this.lastCheck = null;
+    this.lastAllScenesCheck = null;
     this.el = {
       entity: root?.querySelector?.('[data-script="entity"]') ?? null,
       preset: root?.querySelector?.('[data-script="preset"]') ?? null,
@@ -1030,6 +1120,11 @@ export class ScriptPanel {
       params: root?.querySelector?.('[data-script="params"]') ?? null,
       budget: root?.querySelector?.('[data-script="budget"]') ?? null,
       check: root?.querySelector?.('[data-script="check"]') ?? null,
+      checkAll:
+        root?.querySelector?.('[data-script="checkAll"]') ??
+        root?.querySelector?.('#script-check-all-btn') ??
+        null,
+      checkAllResults: root?.querySelector?.('[data-script="checkAllResults"]') ?? null,
       checkBadge: root?.querySelector?.('[data-script="checkBadge"]') ?? null,
       checkMode: root?.querySelector?.('[data-script="checkMode"]') ?? null,
       fuelBar: root?.querySelector?.('[data-script="fuelBar"]') ?? null,
@@ -1086,6 +1181,9 @@ export class ScriptPanel {
     });
     this.el.check?.addEventListener?.('click', () => {
       this.runCheck().catch((error) => this.handleError(error));
+    });
+    this.el.checkAll?.addEventListener?.('click', () => {
+      this.runCheckAllScenes().catch((error) => this.handleError(error));
     });
     for (const control of [this.el.enabled, this.el.fuel, this.el.source, this.el.params]) {
       control?.addEventListener?.('input', () => this.updateBudget());
@@ -1237,6 +1335,103 @@ export class ScriptPanel {
     return summary;
   }
 
+  renderAllScenesSummary(summary, errorMessage = null) {
+    if (this.el.checkBadge) {
+      this.el.checkBadge.textContent = summary.badge;
+      if (this.el.checkBadge.dataset) {
+        this.el.checkBadge.dataset.state =
+          summary.tone === 'ok' ? 'pass' : summary.tone === 'offline' ? 'idle' : 'fail';
+        this.el.checkBadge.dataset.mode = 'all-scenes';
+      }
+    }
+    if (this.el.checkCounts) {
+      this.el.checkCounts.textContent = errorMessage
+        ? `${summary.summaryText} (${errorMessage})`
+        : summary.summaryText;
+    }
+    const container = this.el.checkAllResults;
+    if (container) {
+      container.hidden = false;
+      const doc = container.ownerDocument ?? this.root?.ownerDocument ?? null;
+      if (doc?.createElement) {
+        const nodes = [];
+        const headline = doc.createElement('p');
+        headline.className = 'mono script-all-summary';
+        headline.textContent = errorMessage
+          ? `${summary.summaryText} (${errorMessage})`
+          : summary.summaryText;
+        nodes.push(headline);
+        if (summary.failures.length > 0) {
+          const ul = doc.createElement('ul');
+          ul.className = 'script-all-failures';
+          for (const fail of summary.failures) {
+            const li = doc.createElement('li');
+            li.className = 'mono script-all-failure';
+            const who = fail.label || fail.entityId || 'entity';
+            const msg = fail.diagnostics.length > 0 ? fail.diagnostics.join('; ') : 'failed check';
+            li.textContent = `${fail.scene} · ${who}: ${msg}`;
+            ul.append(li);
+          }
+          nodes.push(ul);
+        }
+        if (typeof container.replaceChildren === 'function') {
+          container.replaceChildren(...nodes);
+        } else {
+          container.textContent = '';
+          for (const node of nodes) {
+            container.append?.(node);
+          }
+        }
+      } else {
+        container.textContent = errorMessage
+          ? `${summary.summaryText} (${errorMessage})`
+          : summary.summaryText;
+      }
+    }
+    if (this.el.diagnostics) {
+      this.el.diagnostics.textContent = errorMessage
+        ? `${summary.summaryText} (${errorMessage})`
+        : summary.failures.length === 0
+          ? summary.summaryText
+          : summary.failures
+              .map(
+                (f) =>
+                  `${f.scene} · ${f.label || f.entityId}: ${f.diagnostics.join('; ') || 'failed'}`,
+              )
+              .join('\n');
+    }
+  }
+
+  async runCheckAllScenes({ dryRunTicks = 10 } = {}) {
+    const ctx = this.context?.() ?? {};
+    if (typeof this.onCheckAllScenes !== 'function' || ctx.connected === false) {
+      const summary = summarizeAllScenesScriptReport(null);
+      const reason = 'Connect to kiln serve to check scripts across all scenes.';
+      this.lastAllScenesCheck = { report: null, summary, error: reason };
+      this.renderAllScenesSummary(summary, reason);
+      this.setStatus(`${summary.summaryText} (${reason})`);
+      return summary;
+    }
+    if (this.el.checkAll) this.el.checkAll.disabled = true;
+    try {
+      const report = await this.onCheckAllScenes({ dryRunTicks });
+      const summary = summarizeAllScenesScriptReport(report);
+      this.lastAllScenesCheck = { report, summary, error: null };
+      this.renderAllScenesSummary(summary, null);
+      this.setStatus(summary.summaryText);
+      return summary;
+    } catch (error) {
+      const summary = summarizeAllScenesScriptReport(null);
+      const reason = error?.message || String(error || 'Service offline');
+      this.lastAllScenesCheck = { report: null, summary, error: reason };
+      this.renderAllScenesSummary(summary, reason);
+      this.setStatus(`${summary.summaryText} (${reason})`);
+      return summary;
+    } finally {
+      if (this.el.checkAll) this.el.checkAll.disabled = false;
+    }
+  }
+
   syncFromScene() {
     const ctx = this.context?.() ?? {};
     const entityId = ctx.selected || null;
@@ -1345,6 +1540,7 @@ export class ScriptPanel {
       validation: this.lastValidation,
       lastApplied: this.lastApplied,
       lastCheck: this.lastCheck,
+      lastAllScenesCheck: this.lastAllScenesCheck,
     };
   }
 }

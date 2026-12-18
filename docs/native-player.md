@@ -235,7 +235,11 @@ and checkpoint parity with Wasm:
   UI dirty-rect detection (`crates/engine_desktop/src/native/ui_upload.rs`) with
   a single-pass row-skipping, bound-pruning (and parallel large-surface) scan
   and eliminates per-frame F3 HUD `String`/`Vec` allocations via reusable
-  `PreparedPerfHud::prepare_into` scratch buffers (`window_hud.rs`). The native audio mixer hoists
+  `PreparedPerfHud::prepare_into` scratch buffers (`window_hud.rs`). Wave 37
+  wires `engine_features::ParticleExtractionScratch` and `extract_trails_into`
+  end-to-end into `Player` (`window.rs`) for zero-alloc steady-state particle
+  and trail extraction, and surfaces Wave 36's 2D `culled_sprites` telemetry on
+  the zero-alloc F3 HUD and native `--report`. The native audio mixer hoists
   per-voice resampling invariants outside inner stereo chunk loops while
   preserving bit-exact PCM output.
 - **Multi-core desktop startup asset decoding**: native desktop (non-degraded)

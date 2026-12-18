@@ -81,6 +81,13 @@ frame time.
   evaluates a WebGPU + WebGL2 portable Charlie/velvet grazing fabric sheen lobe
   across directional, local, and ambient/sky lighting while staying 100%
   bit-exact at `sheen == 0.0`.
+- `rim` (Wave 37): optional `f32` in `0.0..=4.0` (`0.0` default, omitted on
+  serialization when `0.0`) packed into the final unused padding lane
+  `transforms[4].rotation_set.w` (`values[51]`) of `_engine_MaterialParameters`
+  (zero extra uniform bytes, separate material batch keys). When `rim > 0.0`,
+  `arena.wgsl` adds WebGPU + WebGL2 portable directional-wrapped Fresnel rim
+  lighting (`(1 - max(dot(N, V), 0))^3`) while staying 100% bit-exact at
+  `rim == 0.0`.
 - `texture_transforms`: optional named transforms for `color`, `normal`,
   `metallic_roughness`, `emissive`, and `occlusion`.
 
@@ -356,7 +363,8 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     `edge <= 0.9` bit-exact. `renderer_view_pass.rs` recycles dynamic batch
     `group_lists` buffers inside `ViewContainers` (bounded by
     `staging::PER_BUFFER_LIMIT`) so steady-state frames incur zero `group_lists`
-    heap allocations.
+    heap allocations; Wave 37 similarly recycles transparent 3D back-to-front
+    sort scratch vectors on `SceneRenderer` with bit-exact draw order.
 - **Cinema AgX & Reinhard tone mapping (`post.tone_mapping`, Wave 26)**:
   `ToneMapping` (`crates/engine_model/src/render_lut.rs`) supports four
   `snake_case` modes — `aces` (default, omitted on serialization), `agx`

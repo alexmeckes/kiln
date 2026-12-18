@@ -11,6 +11,7 @@ import {
   formatFuelBudget,
   isScriptCheckFallbackError,
   runLocalScriptQuickCheck,
+  summarizeAllScenesScriptReport,
   summarizeScriptCheckReport,
   validateScriptSourceClient,
 } from '../web/script-panel.js';
@@ -21,6 +22,7 @@ import {
   HEALTH_ENDPOINT,
   PERF_AUDIT_ENDPOINT,
   ProjectApi,
+  SCENE_TREE_ENDPOINT,
   SCRIPT_CHECK_ENDPOINT,
   assetAudit,
   checkScript,
@@ -28,6 +30,7 @@ import {
   fetchProjectContext,
   findEntities,
   projectHealth,
+  sceneTree,
   scriptCheckAllScenes,
 } from '../web/project-api.js';
 
@@ -1190,10 +1193,291 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
   );
 }
 
+// 5g. Wave 37: ProjectApi.sceneTree (`GET /api/scene-tree`) + Check All Scenes ScriptPanel flow
+{
+  assert.equal(SCENE_TREE_ENDPOINT, '/api/scene-tree');
+
+  const treeCalls = [];
+  const abortController = new AbortController();
+  const treeApi = new ProjectApi({
+    baseUrl: 'http://127.0.0.1:4199/',
+    fetchImpl: async (url, init) => {
+      treeCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            scene: 'scenes/hub.scene.json',
+            entity_count: 10,
+            root_count: 3,
+            max_depth_seen: 4,
+            cycles_detected: 0,
+            dangling_parents: 0,
+            truncated: false,
+            roots: [],
+          },
+        }),
+      };
+    },
+  });
+
+  const defaultTree = await treeApi.sceneTree();
+  assert.equal(treeCalls[0].url, 'http://127.0.0.1:4199/api/scene-tree');
+  assert.equal(treeCalls[0].init.method, 'GET');
+  assert.equal(treeCalls[0].init.cache, 'no-store');
+  assert.equal(defaultTree.scene, 'scenes/hub.scene.json');
+
+  await treeApi.sceneTree({
+    scene: 'scenes/citadel.scene.json',
+    maxDepth: 4,
+    maxNodes: 50,
+    signal: abortController.signal,
+  });
+  assert.equal(
+    treeCalls[1].url,
+    'http://127.0.0.1:4199/api/scene-tree?scene=scenes%2Fcitadel.scene.json&max_depth=4&max_nodes=50',
+  );
+  assert.equal(treeCalls[1].init.signal, abortController.signal);
+
+  await assert.rejects(
+    () =>
+      sceneTree({
+        scene: '../escape.scene.json',
+        fetchImpl: async () => ({
+          ok: false,
+          status: 403,
+          statusText: 'Forbidden',
+          json: async () => ({
+            ok: false,
+            error: { code: 'path_outside_project', message: 'Outside project root' },
+          }),
+        }),
+      }),
+    (err) => err.status === 403 && err.code === 'path_outside_project',
+  );
+  await assert.rejects(
+    () =>
+      sceneTree({
+        fetchImpl: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+      }),
+    (err) => err.offline === true,
+  );
+  await assert.rejects(
+    () => sceneTree({ fetchImpl: null }),
+    (err) => err.offline === true,
+  );
+
+  // Pure summarizeAllScenesScriptReport: all-pass, partial-failure, 0-scripts, offline
+  const allPass = summarizeAllScenesScriptReport({
+    mode: 'all_scenes',
+    ok: true,
+    scenes_checked: 2,
+    scenes_truncated: false,
+    total_scripts: 3,
+    passed_scripts: 3,
+    failed_scripts: 0,
+    scenes: [
+      { scene: 'scenes/a.scene.json', ok: true, scripts: [] },
+      { scene: 'scenes/b.scene.json', ok: true, scripts: [] },
+    ],
+  });
+  assert.equal(allPass.valid, true);
+  assert.equal(allPass.badge, 'PASS');
+  assert.equal(allPass.summaryText, 'PASS · 3/3 scripts across 2 scenes');
+
+  const zeroScripts = summarizeAllScenesScriptReport({
+    mode: 'all_scenes',
+    ok: true,
+    scenes_checked: 1,
+    scenes_truncated: false,
+    total_scripts: 0,
+    passed_scripts: 0,
+    failed_scripts: 0,
+    scenes: [{ scene: 'scenes/empty.scene.json', ok: true, scripts: [] }],
+  });
+  assert.equal(zeroScripts.valid, true);
+  assert.equal(zeroScripts.summaryText, 'PASS · 0 scripts across 1 scene');
+
+  const partialFail = summarizeAllScenesScriptReport({
+    mode: 'all_scenes',
+    ok: false,
+    scenes_checked: 2,
+    scenes_truncated: false,
+    total_scripts: 2,
+    passed_scripts: 1,
+    failed_scripts: 1,
+    scenes: [
+      {
+        scene: 'scenes/broken.scene.json',
+        ok: false,
+        scripts: [
+          {
+            entity_id: 'e-bad',
+            label: '<script>alert(1)</script> Turret',
+            report: { valid: false, diagnostics: ['<img src=x onerror=alert(1)> syntax error'] },
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(partialFail.valid, false);
+  assert.equal(partialFail.badge, 'FAIL');
+  assert.equal(partialFail.failures.length, 1);
+  assert.equal(partialFail.summaryText, 'FAIL · 1/2 scripts failed across 2 scenes');
+
+  const offlineSummary = summarizeAllScenesScriptReport(null);
+  assert.equal(offlineSummary.badge, 'OFFLINE');
+  assert.equal(offlineSummary.tone, 'offline');
+
+  // ScriptPanel #script-check-all-btn DOM wiring, XSS-safe textContent-only rendering & 404/offline fallback
+  const makeSafeNode = (attrs = {}) => {
+    const base = makeMockElement(attrs);
+    let innerHtmlWrites = 0;
+    Object.defineProperty(base, 'innerHTML', {
+      get() {
+        return '';
+      },
+      set() {
+        innerHtmlWrites += 1;
+        throw new Error('checkAllResults must never assign innerHTML');
+      },
+    });
+    Object.defineProperty(base, 'innerHtmlWrites', {
+      get() {
+        return innerHtmlWrites;
+      },
+    });
+    base.replaceChildren = (...nodes) => {
+      base.children.length = 0;
+      base.children.push(...nodes);
+    };
+    return base;
+  };
+  const safeDoc = {
+    createElement: () => makeSafeNode(),
+  };
+  const allRoot = makeMockRoot([
+    'entity',
+    'preset',
+    'loadPreset',
+    'snippet',
+    'insertSnippet',
+    'enabled',
+    'fuel',
+    'source',
+    'params',
+    'budget',
+    'check',
+    'checkAll',
+    'checkBadge',
+    'checkCounts',
+    'diagnostics',
+    'cheatsheet',
+    'apply',
+    'status',
+  ]);
+  const safeResultsEl = makeSafeNode({ dataset: { script: 'checkAllResults' } });
+  safeResultsEl.ownerDocument = safeDoc;
+  allRoot.elements.set('checkAllResults', safeResultsEl);
+
+  let allScenesMode = 'fail';
+  let allScenesTicksSeen = null;
+  const allPanel = new ScriptPanel({
+    root: allRoot,
+    context: () => ({ scene: { entities: {} }, selected: null, connected: true }),
+    apply: async () => {},
+    onCheckAllScenes: async ({ dryRunTicks }) => {
+      allScenesTicksSeen = dryRunTicks;
+      if (allScenesMode === '404') {
+        const err = new Error('404: Not Found');
+        err.status = 404;
+        throw err;
+      }
+      if (allScenesMode === 'offline') {
+        const err = new TypeError('Failed to fetch');
+        err.offline = true;
+        throw err;
+      }
+      if (allScenesMode === 'pass') {
+        return {
+          mode: 'all_scenes',
+          ok: true,
+          scenes_checked: 2,
+          scenes_truncated: false,
+          total_scripts: 2,
+          passed_scripts: 2,
+          failed_scripts: 0,
+          scenes: [],
+        };
+      }
+      return {
+        mode: 'all_scenes',
+        ok: false,
+        scenes_checked: 2,
+        scenes_truncated: false,
+        total_scripts: 2,
+        passed_scripts: 1,
+        failed_scripts: 1,
+        scenes: [
+          {
+            scene: 'scenes/citadel.scene.json',
+            ok: false,
+            scripts: [
+              {
+                entity_id: 'e-1',
+                label: '<script>alert(1)</script> Beacon',
+                report: { valid: false, diagnostics: ['<img src=x onerror=alert(1)> bad token'] },
+              },
+            ],
+          },
+        ],
+      };
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+
+  await allRoot.elements.get('checkAll').emit('click');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(allScenesTicksSeen, 10);
+  assert.equal(allRoot.elements.get('checkBadge').textContent, 'FAIL');
+  assert.equal(safeResultsEl.hidden, false);
+  assert.equal(safeResultsEl.innerHtmlWrites, 0);
+  assert.equal(
+    safeResultsEl.children[1].children[0].textContent,
+    'scenes/citadel.scene.json · <script>alert(1)</script> Beacon: <img src=x onerror=alert(1)> bad token',
+  );
+
+  allScenesMode = 'pass';
+  const passSummary = await allPanel.runCheckAllScenes();
+  assert.equal(passSummary.valid, true);
+  assert.equal(allRoot.elements.get('checkBadge').textContent, 'PASS');
+
+  allScenesMode = '404';
+  const res404 = await allPanel.runCheckAllScenes();
+  assert.equal(res404.badge, 'OFFLINE');
+  assert.match(allPanel.observation().lastAllScenesCheck.error, /404: Not Found/);
+
+  allScenesMode = 'offline';
+  const resOff = await allPanel.runCheckAllScenes();
+  assert.equal(resOff.badge, 'OFFLINE');
+  assert.match(allPanel.observation().lastAllScenesCheck.error, /Failed to fetch/);
+}
+
 // 6. Verify Studio HTML, CSS & app.js markers for Wave 23/24 Sky Dome & Script-Check UI
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
-for (const marker of ["from './project-api.js'", 'checkScript:']) {
-  assert.ok(appJs.includes(marker), `web/app.js missing Wave 24 marker: ${marker}`);
+for (const marker of [
+  "from './project-api.js'",
+  'checkScript:',
+  'onCheckAllScenes:',
+  'apiScriptCheckAllScenes',
+]) {
+  assert.ok(appJs.includes(marker), `web/app.js missing Wave 24/37 marker: ${marker}`);
 }
 const indexHtml = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 for (const marker of [
@@ -1209,13 +1493,16 @@ for (const marker of [
   'data-script="snippet"',
   'data-script="insertSnippet"',
   'data-script="check"',
+  'id="script-check-all-btn"',
+  'data-script="checkAll"',
+  'Check All Scenes',
   'id="script-check-card"',
   'data-script="checkBadge"',
   'data-script="fuelBar"',
   'data-script="diagnostics"',
   'data-script="cheatsheet"',
 ]) {
-  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 23 marker: ${marker}`);
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 23/37 marker: ${marker}`);
 }
 
 const styleCss = readFileSync(new URL('../web/style.css', import.meta.url), 'utf8');
@@ -1226,8 +1513,10 @@ for (const marker of [
   '.script-check-badge',
   '.script-fuel-bar',
   '.script-diagnostics',
+  '.script-check-all-btn',
+  '.script-check-all-results',
 ]) {
-  assert.ok(styleCss.includes(marker), `web/style.css missing Wave 23 marker: ${marker}`);
+  assert.ok(styleCss.includes(marker), `web/style.css missing Wave 23/37 marker: ${marker}`);
 }
 
 console.log(
@@ -1245,6 +1534,7 @@ console.log(
       'project-api scriptCheckAllScenes & findEntities query/error/offline handling',
       'project-api get /api/asset-audit query & error/offline handling',
       'project-api get /api/health query & error/offline handling',
+      'project-api get /api/scene-tree & studio Check All Scenes script button',
       'studio html, css & app.js markers',
     ],
   }),
