@@ -449,14 +449,18 @@ impl PreparedPerfHud {
                 engine_render::UiUploadMode::Partial => "PART",
                 engine_render::UiUploadMode::Full => "FULL",
             };
+            let line = self.next_line_slot();
             let _ = write!(
-                self.next_line_slot(),
+                line,
                 "Q {:5} B {:3} UI {} {:4}K",
                 stats.sprite_quads,
                 stats.sprite_batches,
                 mode,
                 stats.ui_upload_bytes / 1024
             );
+            if stats.culled_sprites > 0 {
+                let _ = write!(line, " SC:{}", stats.culled_sprites);
+            }
         }
         if let Some(coop) = coop_stats {
             write_coop_hud_line(self.next_line_slot(), coop);
