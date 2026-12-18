@@ -268,6 +268,245 @@ pub(crate) fn full_schema() -> Result<Value, CliError> {
     build()
 }
 
+/// Assemble the complete authoritative built-in component schema catalog
+/// (model built-ins + runtime/features/physics/network registrations + opt-in
+/// `engine.script@1` and `engine.rules@1` schemas), cached via `OnceLock` when
+/// no custom application is installed.
+fn build_component_schema_catalog() -> Result<BTreeMap<String, Value>, CliError> {
+    let mut components = BTreeMap::new();
+    let catalog = engine_runtime::application_registry()
+        .map_err(crate::runtime_error)?
+        .catalog();
+    if let Some(map) = catalog.get("components").and_then(Value::as_object) {
+        for (kind, schema) in map {
+            components.insert(kind.clone(), schema.clone());
+        }
+    }
+    // Include opt-in deterministic feature types (`engine.script@1`, `engine.rules@1`,
+    // `engine.activation@1`) without altering `FeaturesPlugin`'s default catalog hash.
+    let mut opt_in = engine_core::EngineBuilder::new();
+    opt_in
+        .add_plugin(engine_features::ScriptTypesPlugin)
+        .map_err(crate::runtime_error)?;
+    opt_in
+        .add_plugin(engine_features::RulesTypesPlugin)
+        .map_err(crate::runtime_error)?;
+    let opt_in_catalog = opt_in.model_registry().catalog();
+    if let Some(map) = opt_in_catalog.get("components").and_then(Value::as_object) {
+        for (kind, schema) in map {
+            components
+                .entry(kind.clone())
+                .or_insert_with(|| schema.clone());
+        }
+    }
+    Ok(components)
+}
+
+fn component_schema_catalog() -> Result<BTreeMap<String, Value>, CliError> {
+    if !engine_runtime::has_application() {
+        static BUILTIN: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
+        if let Some(cached) = BUILTIN.get() {
+            return Ok(cached.clone());
+        }
+        let built = build_component_schema_catalog()?;
+        return Ok(BUILTIN.get_or_init(|| built).clone());
+    }
+    build_component_schema_catalog()
+}
+
+/// Zero-compile authoritative component schema lookup and catalog listing.
+///
+/// - When `component` is `Some(kind)`: returns `{ mode: "component", kind, schema }`
+///   or `CliError("unknown_component_schema")` with fuzzy `suggestions`.
+/// - When `component` is `None`: lists all built-in component kinds (optionally
+///   filtered by case-insensitive substring `filter`) sorted deterministically
+///   with concise 1-line descriptions.
+pub fn query_component_schema(
+    component: Option<&str>,
+    filter: Option<&str>,
+) -> Result<Value, CliError> {
+    let component = match component {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(CliError::new(
+                    "invalid_schema_query",
+                    "component must be a non-empty component kind",
+                    json!({}),
+                ));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+    let filter = filter.map(str::trim).filter(|s| !s.is_empty());
+    if component.is_some() && filter.is_some() {
+        return Err(CliError::new(
+            "invalid_schema_query",
+            "Specify either component or filter, not both",
+            json!({}),
+        ));
+    }
+    let catalog = component_schema_catalog()?;
+    if let Some(kind) = component {
+        if let Some(schema) = catalog.get(kind) {
+            return Ok(json!({
+                "mode": "component",
+                "kind": kind,
+                "schema": schema,
+            }));
+        }
+        let suggestions = suggest_component_kinds(kind, &catalog);
+        let hint = if suggestions.is_empty() {
+            String::new()
+        } else {
+            format!("; did you mean {}?", suggestions.join(", "))
+        };
+        return Err(CliError::new(
+            "unknown_component_schema",
+            format!("Unknown component schema '{kind}'{hint}"),
+            json!({
+                "component": kind,
+                "suggestions": suggestions,
+                "available_count": catalog.len(),
+            }),
+        ));
+    }
+
+    let needle = filter.map(str::to_ascii_lowercase);
+    let mut components = Vec::new();
+    for (kind, schema) in &catalog {
+        if let Some(needle) = needle.as_deref()
+            && !kind.to_ascii_lowercase().contains(needle)
+        {
+            continue;
+        }
+        components.push(json!({
+            "kind": kind,
+            "description": concise_component_description(schema),
+        }));
+    }
+    Ok(json!({
+        "mode": "list",
+        "count": components.len(),
+        "filter": filter,
+        "components": components,
+    }))
+}
+
+fn concise_component_description(schema: &Value) -> String {
+    if let Some(desc) = schema.get("description").and_then(Value::as_str) {
+        let single_line = desc.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !single_line.is_empty() {
+            let first_sentence = single_line
+                .split_once(". ")
+                .map(|(head, _)| format!("{head}."))
+                .unwrap_or(single_line);
+            return truncate_chars(&first_sentence, 160);
+        }
+    }
+    let field_map = schema
+        .get("fields")
+        .and_then(Value::as_object)
+        .or_else(|| schema.get("properties").and_then(Value::as_object));
+    if let Some(map) = field_map
+        && !map.is_empty()
+    {
+        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        let preview = if keys.len() > 8 {
+            format!("{}, ...", keys[..8].join(", "))
+        } else {
+            keys.join(", ")
+        };
+        return truncate_chars(&format!("Fields: {preview}"), 160);
+    }
+    String::new()
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let prefix: String = text.chars().take(max_chars.saturating_sub(3)).collect();
+    format!("{prefix}...")
+}
+
+fn component_stem(kind: &str) -> String {
+    let lower = kind.to_ascii_lowercase();
+    let without_ns = lower.strip_prefix("engine.").unwrap_or(&lower);
+    without_ns
+        .split_once('@')
+        .map_or(without_ns, |(head, _)| head)
+        .to_owned()
+}
+
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let n = a.len();
+    let m = b.len();
+    if n == 0 {
+        return m;
+    }
+    if m == 0 {
+        return n;
+    }
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in dp.iter_mut().enumerate().take(n + 1) {
+        row[0] = i;
+    }
+    for (j, cell) in dp[0].iter_mut().enumerate().take(m + 1) {
+        *cell = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = best;
+        }
+    }
+    dp[n][m]
+}
+
+fn suggest_component_kinds(query: &str, catalog: &BTreeMap<String, Value>) -> Vec<String> {
+    const MAX_SUGGESTIONS: usize = 5;
+    let query_lc = query.to_ascii_lowercase();
+    let query_stem = component_stem(query);
+    let mut scored: Vec<(usize, usize, &String)> = catalog
+        .keys()
+        .filter_map(|candidate| {
+            let cand_lc = candidate.to_ascii_lowercase();
+            let cand_stem = component_stem(candidate);
+            let full_dist = damerau_levenshtein(&query_lc, &cand_lc);
+            let stem_dist = damerau_levenshtein(&query_stem, &cand_stem);
+            let contains = (!query_stem.is_empty()
+                && (cand_stem.contains(&query_stem) || query_stem.contains(&cand_stem)))
+                || cand_lc.contains(&query_lc);
+            let max_stem_len = query_stem.len().max(cand_stem.len()).max(1);
+            let threshold = (max_stem_len / 2).clamp(2, 6);
+            if contains {
+                Some((0, stem_dist.min(full_dist), candidate))
+            } else if stem_dist <= threshold || full_dist <= threshold + 2 {
+                Some((1, stem_dist.min(full_dist), candidate))
+            } else {
+                None
+            }
+        })
+        .collect();
+    scored.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+    scored
+        .into_iter()
+        .take(MAX_SUGGESTIONS)
+        .map(|(_, _, kind)| kind.clone())
+        .collect()
+}
+
 /// Exact serialized InputState frames, shared by ordinary tapes and scenario's
 /// explicitly extended compact-hold admission. Keep transport capabilities apart:
 /// debug/progress deserialize InputState directly and never expand `hold`.
@@ -398,5 +637,119 @@ mod input_frame_tests {
         assert_eq!(full_a["transaction_schema"], first["transact"]);
         assert!(full_a.get("authoring").is_some());
         assert!(full_a.get("release_formats").is_some());
+    }
+
+    #[test]
+    fn component_schema_catalog_lists_filters_looks_up_and_suggests_typos() {
+        // 1. Full catalog listing includes core model + opt-in script/rules components, sorted deterministically.
+        let list = query_component_schema(None, None).unwrap();
+        assert_eq!(list["mode"], "list");
+        assert!(list["filter"].is_null());
+        let components = list["components"].as_array().unwrap();
+        assert_eq!(list["count"], components.len());
+        let kinds: Vec<&str> = components
+            .iter()
+            .map(|c| c["kind"].as_str().unwrap())
+            .collect();
+        let mut sorted = kinds.clone();
+        sorted.sort_unstable();
+        assert_eq!(kinds, sorted, "component catalog must be sorted");
+        for required in [
+            "engine.material@1",
+            "engine.render_pipeline@1",
+            "engine.light@1",
+            "engine.script@1",
+            "engine.transform3d@1",
+            "engine.rules@1",
+        ] {
+            assert!(
+                kinds.contains(&required),
+                "expected {required} in component schema catalog"
+            );
+        }
+        assert!(
+            components
+                .iter()
+                .all(|c| !c["description"].as_str().unwrap().contains('\n')),
+            "descriptions must be concise single-line strings"
+        );
+
+        // 2. Case-insensitive filter query narrows deterministically.
+        let filtered = query_component_schema(None, Some("LIGHT")).unwrap();
+        assert_eq!(filtered["mode"], "list");
+        assert_eq!(filtered["filter"], "LIGHT");
+        let filtered_kinds: Vec<&str> = filtered["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["kind"].as_str().unwrap())
+            .collect();
+        assert!(filtered_kinds.contains(&"engine.light@1"));
+        assert!(!filtered_kinds.contains(&"engine.material@1"));
+        assert!(
+            filtered_kinds
+                .iter()
+                .all(|k| k.to_ascii_lowercase().contains("light"))
+        );
+
+        // 3. Exact lookup returns authoritative live schema fields.
+        let mat = query_component_schema(Some(" engine.material@1 "), None).unwrap();
+        assert_eq!(mat["mode"], "component");
+        assert_eq!(mat["kind"], "engine.material@1");
+        let mat_fields = mat["schema"]["fields"].as_object().unwrap();
+        for field in ["clearcoat", "sheen", "rim", "color", "roughness"] {
+            assert!(
+                mat_fields.contains_key(field),
+                "expected live material field '{field}'"
+            );
+        }
+
+        let script = query_component_schema(Some("engine.script@1"), None).unwrap();
+        assert_eq!(script["mode"], "component");
+        assert_eq!(script["kind"], "engine.script@1");
+        let script_props = script["schema"]["properties"].as_object().unwrap();
+        for field in ["source", "fuel_limit", "params"] {
+            assert!(
+                script_props.contains_key(field),
+                "expected live script field '{field}'"
+            );
+        }
+
+        let pipeline = query_component_schema(Some("engine.render_pipeline@1"), None).unwrap();
+        assert!(
+            pipeline["schema"]["fields"]
+                .as_object()
+                .unwrap()
+                .contains_key("environment")
+        );
+
+        // 4. Typo on unknown component returns unknown_component_schema with smart suggestions.
+        let err = query_component_schema(Some("engine.materail@1"), None).unwrap_err();
+        assert_eq!(err.code, "unknown_component_schema");
+        let suggestions = err.details["suggestions"].as_array().unwrap();
+        assert_eq!(suggestions[0], "engine.material@1");
+        assert!(err.message.contains("engine.material@1"));
+
+        let short_err = query_component_schema(Some("script"), None).unwrap_err();
+        assert_eq!(short_err.code, "unknown_component_schema");
+        assert!(
+            short_err.details["suggestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s == "engine.script@1")
+        );
+
+        // 5. Empty component or conflicting component+filter is rejected.
+        assert_eq!(
+            query_component_schema(Some("   "), None).unwrap_err().code,
+            "invalid_schema_query"
+        );
+        assert_eq!(
+            query_component_schema(Some("engine.light@1"), Some("light"))
+                .unwrap_err()
+                .code,
+            "invalid_schema_query"
+        );
     }
 }

@@ -204,6 +204,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                         | Command::SceneTree { compact: true, .. }
                         | Command::Budget { compact: true, .. }
                         | Command::PerfFix { compact: true, .. }
+                        | Command::Schema { compact: true, .. }
                 );
             let cli = Cli {
                 command: parsed.command,
@@ -333,6 +334,7 @@ pub(crate) fn execute_with_application(
             | Command::SceneTree { .. }
             | Command::Budget { .. }
             | Command::PerfFix { .. }
+            | Command::Schema { full: false, .. }
     ) {
         return execute(cli);
     }
@@ -764,6 +766,38 @@ mod tests {
             parsed.command,
             Command::PerfFix { dry_run: true, .. }
         ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "--compact",
+            "schema",
+            "--component",
+            "engine.material@1",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        let Command::Schema {
+            component,
+            filter,
+            full,
+            ..
+        } = parsed.command
+        else {
+            panic!("expected schema");
+        };
+        assert_eq!(component.as_deref(), Some("engine.material@1"));
+        assert!(filter.is_none());
+        assert!(!full);
+
+        let parsed = EntryCli::try_parse_from(["kiln", "schema", "--filter", "light"]).unwrap();
+        let Command::Schema {
+            component, filter, ..
+        } = parsed.command
+        else {
+            panic!("expected schema");
+        };
+        assert!(component.is_none());
+        assert_eq!(filter.as_deref(), Some("light"));
 
         let parsed = EntryCli::try_parse_from([
             "engine",
