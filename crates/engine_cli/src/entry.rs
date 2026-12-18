@@ -200,6 +200,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                         | Command::Context { compact: true, .. }
                         | Command::Find { compact: true, .. }
                         | Command::AssetAudit { compact: true, .. }
+                        | Command::Health { compact: true, .. }
                 );
             let cli = Cli {
                 command: parsed.command,
@@ -214,6 +215,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                     | Command::Verify(_)
                     | Command::VerifyPackage { .. }
                     | Command::ScriptCheck { .. }
+                    | Command::Health { .. }
             );
             output = CommandOutput::for_command(&cli.command, compact);
             execute_with_application(cli, factory)
@@ -323,6 +325,7 @@ pub(crate) fn execute_with_application(
             | Command::Context { .. }
             | Command::Find { .. }
             | Command::AssetAudit { .. }
+            | Command::Health { .. }
     ) {
         return execute(cli);
     }
@@ -676,6 +679,25 @@ mod tests {
         .unwrap();
         assert!(parsed.compact);
         assert!(matches!(parsed.command, Command::AssetAudit { top: 5, .. }));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "--compact",
+            "health",
+            "--project",
+            ".",
+            "--dry-run-ticks",
+            "5",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        assert!(matches!(
+            parsed.command,
+            Command::Health {
+                dry_run_ticks: 5,
+                ..
+            }
+        ));
 
         let parsed = EntryCli::try_parse_from([
             "engine",

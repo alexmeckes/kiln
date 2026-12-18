@@ -27,6 +27,7 @@ pub mod doctor;
 pub mod effects;
 pub mod export;
 pub mod find;
+pub mod health;
 pub mod image_diff;
 pub mod material;
 pub mod mcp;
@@ -549,6 +550,18 @@ pub enum Command {
         /// Number of largest assets to report (`1..=50`, default `10`).
         #[arg(long, default_value_t = asset_audit::DEFAULT_TOP_LARGEST)]
         top: usize,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Run a one-shot zero-compile project health gate (scenes, scripts, assets, and perf readiness).
+    Health {
+        /// Project directory containing `engine.toml` or `scenes/` (defaults to `.`).
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Optional deterministic script dry-run tick count (`0..=120`, default `10`).
+        #[arg(long, default_value_t = health::DEFAULT_HEALTH_TICKS)]
+        dry_run_ticks: u32,
         /// Emit single-line compact JSON output.
         #[arg(long)]
         compact: bool,
@@ -1342,6 +1355,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             top,
             compact: _,
         } => asset_audit::audit_project_assets(&project, top),
+        Command::Health {
+            project,
+            dry_run_ticks,
+            compact: _,
+        } => health::build_project_health(&project, dry_run_ticks),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {
