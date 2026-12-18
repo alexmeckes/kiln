@@ -147,6 +147,12 @@ pub trait ScriptHost {
     fn has_component(&self, _entity_id: &str, _kind: &str) -> bool {
         false
     }
+    fn count_entities_with_component(&self, _kind: &str) -> usize {
+        0
+    }
+    fn find_nearest_with_component(&self, _kind: &str, _max_dist: Option<f64>) -> Option<String> {
+        None
+    }
     fn get_entity_rotation(&self, entity_id: &str) -> Option<f64> {
         (entity_id == self.entity_id()).then(|| self.get_rotation())
     }
@@ -1089,6 +1095,91 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                     )),
                 }
             }
+            "lerp_vec2" => {
+                if args.len() != 3 {
+                    return Err(EvalError::arity_error(name, "3", args.len(), Some(span)));
+                }
+                let ScriptValue::Vec2([ax, ay]) = args[0] else {
+                    return Err(EvalError::type_error(
+                        format!(
+                            "lerp_vec2() arg 1 must be vec2, got {}",
+                            args[0].type_name()
+                        ),
+                        Some(span),
+                    ));
+                };
+                let ScriptValue::Vec2([bx, by]) = args[1] else {
+                    return Err(EvalError::type_error(
+                        format!(
+                            "lerp_vec2() arg 2 must be vec2, got {}",
+                            args[1].type_name()
+                        ),
+                        Some(span),
+                    ));
+                };
+                let t = args[2].as_f64().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "lerp_vec2() third argument t must be numeric, got {}",
+                            args[2].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                if !t.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "lerp_vec2() interpolation factor t must be finite",
+                        Some(span),
+                    ));
+                }
+                Ok(ScriptValue::Vec2([
+                    Self::checked_f64(ax + (bx - ax) * t, Some(span))?,
+                    Self::checked_f64(ay + (by - ay) * t, Some(span))?,
+                ]))
+            }
+            "lerp_vec3" => {
+                if args.len() != 3 {
+                    return Err(EvalError::arity_error(name, "3", args.len(), Some(span)));
+                }
+                let ScriptValue::Vec3([ax, ay, az]) = args[0] else {
+                    return Err(EvalError::type_error(
+                        format!(
+                            "lerp_vec3() arg 1 must be vec3, got {}",
+                            args[0].type_name()
+                        ),
+                        Some(span),
+                    ));
+                };
+                let ScriptValue::Vec3([bx, by, bz]) = args[1] else {
+                    return Err(EvalError::type_error(
+                        format!(
+                            "lerp_vec3() arg 2 must be vec3, got {}",
+                            args[1].type_name()
+                        ),
+                        Some(span),
+                    ));
+                };
+                let t = args[2].as_f64().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "lerp_vec3() third argument t must be numeric, got {}",
+                            args[2].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                if !t.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "lerp_vec3() interpolation factor t must be finite",
+                        Some(span),
+                    ));
+                }
+                Ok(ScriptValue::Vec3([
+                    Self::checked_f64(ax + (bx - ax) * t, Some(span))?,
+                    Self::checked_f64(ay + (by - ay) * t, Some(span))?,
+                    Self::checked_f64(az + (bz - az) * t, Some(span))?,
+                ]))
+            }
             "smoothstep" => {
                 let (edge0, edge1, x) = expect_3_nums(name, &args, span)?;
                 let value = if edge0 == edge1 {
@@ -1370,6 +1461,138 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                     r = 0.0;
                 }
                 Ok(ScriptValue::Float(Self::checked_f64(r, Some(span))?))
+            }
+            "move_toward_vec2" => {
+                if args.len() != 3 {
+                    return Err(EvalError::arity_error(name, "3", args.len(), Some(span)));
+                }
+                let ScriptValue::Vec2([cx, cy]) = args[0] else {
+                    return Err(EvalError::type_error(
+                        format!(
+                            "move_toward_vec2() current must be vec2, got {}",
+                            args[0].type_name()
+                        ),
+                        Some(span),
+                    ));
+                };
+                let ScriptValue::Vec2([tx, ty]) = args[1] else {
+                    return Err(EvalError::type_error(
+                        format!(
+                            "move_toward_vec2() target must be vec2, got {}",
+                            args[1].type_name()
+                        ),
+                        Some(span),
+                    ));
+                };
+                let max_delta = args[2].as_f64().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "move_toward_vec2() max_delta must be numeric, got {}",
+                            args[2].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                if !max_delta.is_finite() || max_delta < 0.0 {
+                    return Err(EvalError::type_error(
+                        "move_toward_vec2() requires finite max_delta >= 0",
+                        Some(span),
+                    ));
+                }
+                let dx = tx - cx;
+                let dy = ty - cy;
+                let dist = libm::sqrt(dx * dx + dy * dy);
+                if !dist.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "move_toward_vec2() produced non-finite distance",
+                        Some(span),
+                    ));
+                }
+                if dist == 0.0 || dist <= max_delta {
+                    Ok(ScriptValue::Vec2([
+                        Self::checked_f64(tx, Some(span))?,
+                        Self::checked_f64(ty, Some(span))?,
+                    ]))
+                } else if max_delta == 0.0 {
+                    Ok(ScriptValue::Vec2([
+                        Self::checked_f64(cx, Some(span))?,
+                        Self::checked_f64(cy, Some(span))?,
+                    ]))
+                } else {
+                    let scale = max_delta / dist;
+                    Ok(ScriptValue::Vec2([
+                        Self::checked_f64(cx + dx * scale, Some(span))?,
+                        Self::checked_f64(cy + dy * scale, Some(span))?,
+                    ]))
+                }
+            }
+            "move_toward_vec3" => {
+                if args.len() != 3 {
+                    return Err(EvalError::arity_error(name, "3", args.len(), Some(span)));
+                }
+                let ScriptValue::Vec3([cx, cy, cz]) = args[0] else {
+                    return Err(EvalError::type_error(
+                        format!(
+                            "move_toward_vec3() current must be vec3, got {}",
+                            args[0].type_name()
+                        ),
+                        Some(span),
+                    ));
+                };
+                let ScriptValue::Vec3([tx, ty, tz]) = args[1] else {
+                    return Err(EvalError::type_error(
+                        format!(
+                            "move_toward_vec3() target must be vec3, got {}",
+                            args[1].type_name()
+                        ),
+                        Some(span),
+                    ));
+                };
+                let max_delta = args[2].as_f64().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "move_toward_vec3() max_delta must be numeric, got {}",
+                            args[2].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                if !max_delta.is_finite() || max_delta < 0.0 {
+                    return Err(EvalError::type_error(
+                        "move_toward_vec3() requires finite max_delta >= 0",
+                        Some(span),
+                    ));
+                }
+                let dx = tx - cx;
+                let dy = ty - cy;
+                let dz = tz - cz;
+                let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+                if !dist.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "move_toward_vec3() produced non-finite distance",
+                        Some(span),
+                    ));
+                }
+                if dist == 0.0 || dist <= max_delta {
+                    Ok(ScriptValue::Vec3([
+                        Self::checked_f64(tx, Some(span))?,
+                        Self::checked_f64(ty, Some(span))?,
+                        Self::checked_f64(tz, Some(span))?,
+                    ]))
+                } else if max_delta == 0.0 {
+                    Ok(ScriptValue::Vec3([
+                        Self::checked_f64(cx, Some(span))?,
+                        Self::checked_f64(cy, Some(span))?,
+                        Self::checked_f64(cz, Some(span))?,
+                    ]))
+                } else {
+                    let scale = max_delta / dist;
+                    Ok(ScriptValue::Vec3([
+                        Self::checked_f64(cx + dx * scale, Some(span))?,
+                        Self::checked_f64(cy + dy * scale, Some(span))?,
+                        Self::checked_f64(cz + dz * scale, Some(span))?,
+                    ]))
+                }
             }
             "move_toward" => {
                 if args.len() != 3 {
@@ -1961,6 +2184,58 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                     }
                 };
                 Ok(ScriptValue::Bool(self.host.has_component(entity_id, kind)))
+            }
+            "count_entities_with_component" => {
+                let kind = expect_1_str(name, &args, span)?;
+                let count = i64::try_from(self.host.count_entities_with_component(kind))
+                    .map_err(|_| EvalError::int_overflow(Some(span)))?;
+                Ok(ScriptValue::Int(count))
+            }
+            "find_nearest_with_component" => {
+                if args.is_empty() || args.len() > 2 {
+                    return Err(EvalError::arity_error(
+                        name,
+                        "1 or 2",
+                        args.len(),
+                        Some(span),
+                    ));
+                }
+                let kind = args[0].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "find_nearest_with_component() component kind must be str, got {}",
+                            args[0].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                let max_dist = match args.get(1) {
+                    None => None,
+                    Some(val) => {
+                        let d = val.as_f64().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "find_nearest_with_component() max_dist must be numeric, got {}",
+                                    val.type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?;
+                        if !d.is_finite() || d < 0.0 {
+                            return Err(EvalError::type_error(
+                                "find_nearest_with_component() requires finite max_dist >= 0",
+                                Some(span),
+                            ));
+                        }
+                        Some(d)
+                    }
+                };
+                Ok(
+                    match self.host.find_nearest_with_component(kind, max_dist) {
+                        Some(found) => ScriptValue::Str(found),
+                        None => ScriptValue::Null,
+                    },
+                )
             }
             "get_entity_rotation" => {
                 let id = expect_1_str(name, &args, span)?;

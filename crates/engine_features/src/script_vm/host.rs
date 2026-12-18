@@ -690,6 +690,62 @@ impl ScriptHost for WorldScriptHost<'_> {
         matches!(self.world.component_json(entity_id, kind), Ok(Some(_)))
     }
 
+    fn count_entities_with_component(&self, kind: &str) -> usize {
+        if kind.is_empty() {
+            return 0;
+        }
+        let mut count = 0usize;
+        for id in self.world.ids() {
+            if !self.world.is_entity_active(&id) {
+                continue;
+            }
+            if matches!(self.world.component_json(&id, kind), Ok(Some(_))) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    fn find_nearest_with_component(&self, kind: &str, max_dist: Option<f64>) -> Option<String> {
+        if kind.is_empty() {
+            return None;
+        }
+        if let Some(limit) = max_dist
+            && (!limit.is_finite() || limit < 0.0)
+        {
+            return None;
+        }
+        let [ox, oy, oz] = self.get_pos();
+        let mut best: Option<(f64, String)> = None;
+        for id in self.world.query::<Transform>() {
+            if id == self.entity_id || !self.world.is_entity_active(&id) {
+                continue;
+            }
+            if !matches!(self.world.component_json(&id, kind), Ok(Some(_))) {
+                continue;
+            }
+            let Some(t) = self.world.get::<Transform>(&id) else {
+                continue;
+            };
+            let dx = f64::from(t.translation[0]) - ox;
+            let dy = f64::from(t.translation[1]) - oy;
+            let dz = f64::from(t.translation[2]) - oz;
+            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+            if !dist.is_finite() || max_dist.is_some_and(|limit| dist > limit) {
+                continue;
+            }
+            // Ascending UUID iteration order guarantees deterministic lexicographic tie-breaking.
+            let is_closer = match &best {
+                None => true,
+                Some((best_dist, _)) => dist < *best_dist,
+            };
+            if is_closer {
+                best = Some((dist, id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
     fn get_entity_rotation(&self, entity_id: &str) -> Option<f64> {
         self.world.get::<Transform>(entity_id).map(transform_yaw)
     }
