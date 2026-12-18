@@ -4122,3 +4122,11 @@ budgets:
   while `crates/engine_web/src/{renderer.rs, lib.rs}` wire
   `ParticleExtractionScratch` and `extract_trails_into` into the Web/Wasm
   renderer loop for zero steady-state particle/trail heap allocations.
+- **Zero-alloc `SpatialHash2d` / `SpatialHash3d` `_into` & parallel batch queries (Wave 39)**:
+  `crates/engine_features/src/{spatial_hash2d.rs, spatial_hash3d.rs}` add
+  caller-owned reusable buffer APIs (`query_radius_into`, `query_aabb_into`,
+  `query_radius_batch_into`, `query_aabb_batch`, `query_aabb_batch_into`)
+  eliminating per-query `Vec` allocations across hot AI, flock, and projectile
+  loops, dispatching large batches (`>= 64` queries) across the shared
+  deterministic worker pool (`crate::parallel::for_each_chunk_mut`) with
+  bit-exact parity across sequential, parallel, native, and `wasm32`.

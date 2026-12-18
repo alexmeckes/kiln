@@ -2461,6 +2461,33 @@ button[data-tile='viewportBrush'].active {
   font-size: 10px;
   line-height: 1.35;
 }
+.perf-health-budget {
+  margin-top: 6px;
+}
+.perf-health-budget-alerts {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.perf-health-budget-alert {
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.35;
+}
+.perf-health-budget-alert-warning {
+  background: #2b2210;
+  border: 1px solid #6b521c;
+  color: #f3c969;
+}
+.perf-health-budget-alert-exceeded {
+  background: #221319;
+  border: 1px solid #592631;
+  color: #f6b2b8;
+}
 .entity-search-wrap {
   position: relative;
   display: inline-flex;
