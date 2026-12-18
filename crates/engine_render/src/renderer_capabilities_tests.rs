@@ -5107,3 +5107,134 @@ fn wave36_pbr_sheen_and_2d_sprite_frustum_culling_on_gpu() {
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave37_pbr_fresnel_rim_lights_silhouette_and_stays_bit_exact_at_zero_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 3.5,
+                "ortho_height": 4.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 50.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let luma_at = |frame: &CapturedFrame, x: usize, y: usize| -> f32 {
+        let idx = (y * frame.width as usize + x) * 4;
+        0.299 * f32::from(frame.rgba[idx])
+            + 0.587 * f32::from(frame.rgba[idx + 1])
+            + 0.114 * f32::from(frame.rgba[idx + 2])
+    };
+
+    let pipe: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8370000-0000-4000-8000-000000000001",
+        "label": "RimPipeline",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "environment": {
+                "light_direction": [0.0, 0.25, 0.96],
+                "light_color": [4.0, 4.0, 4.0],
+                "ambient": [0.08, 0.08, 0.08],
+                "clear_color": [0.0, 0.0, 0.0],
+                "fog_density": 0.0,
+                "shadows": false
+            }
+        }
+    }))
+    .unwrap();
+
+    let make_sphere = |features: Option<serde_json::Value>| -> RenderEntity {
+        let mut doc = serde_json::json!({
+            "id": "e8370000-0000-4000-8000-000000000002",
+            "label": "RimSphere",
+            "kind": "sphere",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [2.2, 2.2, 2.2],
+            "color": [0.08, 0.08, 0.10],
+            "roughness": 0.85,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        });
+        if let Some(f) = features {
+            doc["material_features"] = f;
+        }
+        serde_json::from_value(doc).unwrap()
+    };
+
+    let render =
+        |renderer: &mut SceneRenderer, features: Option<serde_json::Value>| -> CapturedFrame {
+            let entities = [pipe.clone(), make_sphere(features)];
+            pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+            renderer.draw_entities(&entities, &[]).unwrap();
+            renderer.capture_rgba().unwrap()
+        };
+
+    let f_omitted = render(&mut renderer, None);
+    let f_zero = render(&mut renderer, Some(serde_json::json!({ "rim": 0.0 })));
+    assert_eq!(
+        sha(&f_omitted),
+        sha(&f_zero),
+        "rim=0.0 must be 100% bit-exact with omitted rim"
+    );
+
+    let f_rimmed = render(&mut renderer, Some(serde_json::json!({ "rim": 2.0 })));
+    assert_ne!(
+        sha(&f_zero),
+        sha(&f_rimmed),
+        "rim=2.0 must illuminate grazing sphere silhouette"
+    );
+
+    let center_zero = luma_at(&f_zero, 64, 64);
+    let center_rimmed = luma_at(&f_rimmed, 64, 64);
+    assert!(
+        (center_rimmed - center_zero).abs() < 3.0,
+        "Fresnel rim must stay minimal at the front-facing sphere center: zero={center_zero:.2}, rimmed={center_rimmed:.2}"
+    );
+
+    let mut rim_zero = 0.0f32;
+    let mut rim_lit = 0.0f32;
+    let mut rim_count = 0.0f32;
+    for x in 0..128usize {
+        let base_y = luma_at(&f_zero, x, 64);
+        if base_y > 1.0 && (x as i32 - 64).abs() >= 28 {
+            rim_zero += base_y;
+            rim_lit += luma_at(&f_rimmed, x, 64);
+            rim_count += 1.0;
+        }
+    }
+    assert!(
+        rim_count >= 6.0,
+        "expected grazing rim pixels on sphere silhouette, found {rim_count}"
+    );
+    let avg_rim_zero = rim_zero / rim_count;
+    let avg_rim_lit = rim_lit / rim_count;
+    assert!(
+        avg_rim_lit > avg_rim_zero + 30.0,
+        "Fresnel rim must strongly lift grazing silhouette luma: zero={avg_rim_zero:.2}, rimmed={avg_rim_lit:.2}"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

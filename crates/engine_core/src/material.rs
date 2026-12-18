@@ -50,6 +50,8 @@ pub struct Material {
     pub sheen: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sheen_roughness: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rim: f32,
     #[serde(default, skip_serializing_if = "is_default_transforms")]
     pub texture_transforms: engine_model::MaterialTextureTransforms,
 }
@@ -102,6 +104,7 @@ impl Material {
             clearcoat_roughness: self.clearcoat_roughness,
             sheen: self.sheen,
             sheen_roughness: self.sheen_roughness,
+            rim: self.rim,
             texture_transforms: self.texture_transforms,
         };
         (features != RenderMaterialFeatures::default()).then_some(features)
@@ -178,5 +181,31 @@ mod tests {
         let roundtrip: Material =
             serde_json::from_value(serde_json::to_value(&velvet).unwrap()).unwrap();
         assert_eq!(roundtrip, velvet);
+    }
+
+    #[test]
+    fn wave37_material_rim_defaults_and_features_propagation() {
+        let legacy: Material = serde_json::from_value(json!({
+            "color": [0.1, 0.1, 0.1],
+            "roughness": 0.9,
+            "metallic": 0.0
+        }))
+        .unwrap();
+        assert_eq!(legacy.rim, 0.0);
+        assert!(legacy.features().is_none());
+        assert!(serde_json::to_value(&legacy).unwrap().get("rim").is_none());
+
+        let rimmed: Material = serde_json::from_value(json!({
+            "color": [0.1, 0.1, 0.1],
+            "roughness": 0.9,
+            "metallic": 0.0,
+            "rim": 2.25
+        }))
+        .unwrap();
+        let features = rimmed.features().expect("rim must emit features");
+        assert_eq!(features.rim, 2.25);
+        let roundtrip: Material =
+            serde_json::from_value(serde_json::to_value(&rimmed).unwrap()).unwrap();
+        assert_eq!(roundtrip, rimmed);
     }
 }

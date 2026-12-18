@@ -793,6 +793,7 @@ struct ViewContainers {
     transparent: Vec<TransparentPending<'static>>,
     transparent_order: Vec<particles::TransparentEntry<'static>>,
     transparent_draws: Vec<TransparentDraw<'static>>,
+    mesh_particles: Vec<RenderEntity>,
     decal_source: Vec<[Vec3; 3]>,
     lighting2d_scratch: Option<Box<lighting2d::Uniforms>>,
     trail_scratch: trails::Scratch,
@@ -823,6 +824,12 @@ impl ViewContainers {
         self.lines.clear();
         self.sprite_sort_keys.clear();
         self.transparent_sort_order.clear();
+        self.mesh_particles.clear();
+        if self.mesh_particles.capacity() * std::mem::size_of::<RenderEntity>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.mesh_particles = Vec::new();
+        }
         self.decal_source.clear();
         if self.decal_source.capacity() * std::mem::size_of::<[Vec3; 3]>()
             > staging::PER_BUFFER_LIMIT

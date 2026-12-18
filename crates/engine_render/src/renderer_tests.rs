@@ -2566,3 +2566,91 @@ fn wave36_sheen_packs_into_uniform_lanes_splits_batches_and_validates_glsl() {
     );
     validate_shader(&shader);
 }
+
+#[test]
+fn wave37_rim_packs_into_uniform_lane_splits_batches_and_validates_glsl() {
+    let default = material::Values::default().parameters(false);
+    assert_eq!(default[51], 0f32.to_bits());
+
+    let rimmed = engine_core::RenderMaterialFeatures {
+        rim: 2.25,
+        ..Default::default()
+    };
+    let params = material::Values::authored(&rimmed).parameters(false);
+    assert_eq!(f32::from_bits(params[51]), 2.25);
+    // Outline/sprite (10, 11), clearcoat (19, 27), and sheen (35, 43) lanes stay untouched.
+    for lane in [10usize, 11, 19, 27, 35, 43] {
+        assert_eq!(params[lane], 0f32.to_bits());
+    }
+    #[cfg(feature = "native")]
+    {
+        let textures = [super::TextureKey::White; 5];
+        let base_key = super::MaterialKey::new(textures, default);
+        let rim_key = super::MaterialKey::new(textures, params);
+        assert!(
+            base_key != rim_key,
+            "rim materials cannot share a material batch with non-rim materials"
+        );
+    }
+
+    let shader = program_shader::mesh(&program_shader::default_program());
+    assert!(shader.contains("let rim = max(_engine_surface.transforms[4].rotation_set.w, 0.0);"));
+    validate_shader(&shader);
+}
+
+#[test]
+fn wave37_transparent_sort_and_mesh_particle_scratch_reuse_zero_realloc() {
+    let make_entries = || -> Vec<particles::TransparentEntry<'static>> {
+        (0..128usize)
+            .map(|i| particles::TransparentEntry {
+                depth: ((i * 37) % 128) as f32 * 0.25,
+                entity: "mesh",
+                index: i,
+                item: particles::TransparentItem::Mesh(i),
+            })
+            .collect()
+    };
+    let mut reference = make_entries();
+    particles::sort_transparent(&mut reference);
+
+    let mut scratch_order = Vec::<u32>::new();
+    let mut entries = make_entries();
+    particles::sort_transparent_with_scratch(&mut entries, &mut scratch_order);
+    let order_ptr = scratch_order.as_ptr();
+    let order_cap = scratch_order.capacity();
+    assert!(order_cap >= 128);
+    for _ in 0..3 {
+        entries = make_entries();
+        particles::sort_transparent_with_scratch(&mut entries, &mut scratch_order);
+        assert_eq!(scratch_order.as_ptr(), order_ptr);
+        assert_eq!(scratch_order.capacity(), order_cap);
+        assert_eq!(
+            entries.iter().map(|e| e.index).collect::<Vec<_>>(),
+            reference.iter().map(|e| e.index).collect::<Vec<_>>()
+        );
+    }
+
+    let samples: Vec<engine_features::ParticleRenderInstance> = (0..16u32)
+        .map(|serial| {
+            let mut inst = particle_instance("burst");
+            inst.serial = serial;
+            inst.position = [serial as f32, 0.0, 0.0];
+            inst.size = 0.5;
+            inst.color = [1.0, 0.8, 0.4, 0.75];
+            inst.mesh =
+                Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into());
+            inst
+        })
+        .collect();
+    let mut mesh_scratch = Vec::new();
+    particles::fill_meshes_sorted_into(&samples, &[], &mut mesh_scratch).unwrap();
+    assert_eq!(mesh_scratch.len(), 16);
+    let mesh_ptr = mesh_scratch.as_ptr();
+    let mesh_cap = mesh_scratch.capacity();
+    for _ in 0..3 {
+        particles::fill_meshes_sorted_into(&samples, &[], &mut mesh_scratch).unwrap();
+        assert_eq!(mesh_scratch.len(), 16);
+        assert_eq!(mesh_scratch.as_ptr(), mesh_ptr);
+        assert_eq!(mesh_scratch.capacity(), mesh_cap);
+    }
+}

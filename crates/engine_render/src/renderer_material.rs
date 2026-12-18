@@ -14,6 +14,7 @@ pub(super) struct Values {
     pub clearcoat_roughness: f32,
     pub sheen: f32,
     pub sheen_roughness: f32,
+    pub rim: f32,
     pub shading: engine_model::MaterialShading,
     pub transforms: [engine_model::TextureTransform; 5],
 }
@@ -31,6 +32,7 @@ impl Default for Values {
             clearcoat_roughness: 0.,
             sheen: 0.,
             sheen_roughness: 0.,
+            rim: 0.,
             shading: engine_model::MaterialShading::Pbr,
             transforms: [engine_model::TextureTransform::default(); 5],
         }
@@ -54,6 +56,7 @@ impl Values {
             clearcoat_roughness: value.clearcoat_roughness,
             sheen: value.sheen,
             sheen_roughness: value.sheen_roughness,
+            rim: value.rim,
             shading: value.shading,
             transforms: value.texture_transforms.maps(),
         }
@@ -76,6 +79,7 @@ impl Values {
             clearcoat_roughness: 0.,
             sheen: 0.,
             sheen_roughness: 0.,
+            rim: 0.,
             // Shared GLB import preserves its existing PBR contract.
             shading: engine_model::MaterialShading::Pbr,
             transforms: value
@@ -116,14 +120,15 @@ impl Values {
         ]);
         for (index, map) in self.transforms.iter().enumerate() {
             let start = 12 + index * 8;
-            // Pack clearcoat (slots 0..2 -> values[19], values[27]) and fabric sheen
-            // (slots 2..4 -> values[35], values[43]) into spare `rotation_set.w` padding lanes
-            // to avoid colliding with outline identity / 2D sprite lighting in occlusion.zw.
+            // Pack clearcoat (slots 0..2 -> values[19], values[27]), fabric sheen
+            // (slots 2..4 -> values[35], values[43]), and Fresnel rim (slot 4 -> values[51])
+            // into spare `rotation_set.w` padding lanes, avoiding outline/sprite occlusion.zw.
             let extra = match index {
                 0 => self.clearcoat,
                 1 => self.clearcoat_roughness,
                 2 => self.sheen,
                 3 => self.sheen_roughness,
+                4 => self.rim,
                 _ => 0.,
             };
             values[start..start + 8].copy_from_slice(&[
