@@ -10,6 +10,7 @@ pub struct ArenaRenderer {
     renderer: SceneRenderer,
     last_interpolation_alpha: f32,
     ui_view_owner: Option<(std::sync::Arc<()>, String)>,
+    particle_extraction_scratch: engine_features::ParticleExtractionScratch,
     particle_scratch: Vec<engine_features::ParticleRenderInstance>,
     trail_scratch: Vec<engine_features::TrailRenderStrip>,
     particle_mesh_scratch: Vec<String>,
@@ -26,6 +27,7 @@ impl ArenaRenderer {
             renderer: SceneRenderer::create(canvas, backend).await?,
             last_interpolation_alpha: 1.,
             ui_view_owner: None,
+            particle_extraction_scratch: engine_features::ParticleExtractionScratch::default(),
             particle_scratch: Vec::new(),
             trail_scratch: Vec::new(),
             particle_mesh_scratch: Vec::new(),
@@ -833,7 +835,6 @@ impl ArenaRenderer {
                     .validate_particle_mesh_assets(&self.particle_mesh_scratch)?;
             }
         }
-        self.particle_scratch.clear();
         let has_particle_state =
             world.has_component_type::<engine_features::particles::ParticleState>();
         if has_emitters
@@ -842,7 +843,14 @@ impl ArenaRenderer {
                 .iter::<engine_features::particles::ParticleState>()
                 .any(|(_, state)| !state.particles.is_empty())
         {
-            self.particle_scratch = engine_features::extract_particles(world).map_err(error)?;
+            engine_features::extract_particles_with_scratch(
+                world,
+                &mut self.particle_extraction_scratch,
+                &mut self.particle_scratch,
+            )
+            .map_err(error)?;
+        } else {
+            self.particle_scratch.clear();
         }
         if !has_trails {
             has_trails = world.has_component_type::<engine_features::trails::TrailEmitter>()
@@ -852,9 +860,10 @@ impl ArenaRenderer {
                         .iter::<engine_features::particles::ParticleState>()
                         .any(|(_, state)| state.trails.is_some()));
         }
-        self.trail_scratch.clear();
         if has_trails {
-            self.trail_scratch = engine_features::extract_trails(world).map_err(error)?;
+            engine_features::extract_trails_into(world, &mut self.trail_scratch).map_err(error)?;
+        } else {
+            self.trail_scratch.clear();
         }
         Ok(())
     }

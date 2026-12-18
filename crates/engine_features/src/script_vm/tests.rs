@@ -2615,3 +2615,241 @@ fn wave35_hierarchy_component_rotation_scale_and_active_builtins() {
     assert_eq!(err.code, "script_fuel_exhausted");
     assert_eq!(used, 2);
 }
+
+#[test]
+fn wave38_vector_motion_and_component_query_builtins() {
+    const SEEKER: &str = "e9380000-0000-4000-8000-000000000001";
+    const TARGET_TIE_LOW: &str = "e9380000-0000-4000-8000-000000000002";
+    const TARGET_TIE_HIGH: &str = "e9380000-0000-4000-8000-000000000003";
+    const TARGET_INACTIVE: &str = "e9380000-0000-4000-8000-000000000004";
+    const TARGET_FAR: &str = "e9380000-0000-4000-8000-000000000005";
+    const NO_TRANSFORM_ACTIVE: &str = "e9380000-0000-4000-8000-000000000006";
+
+    let script_src = r#"
+        set_var("cnt_t", count_entities_with_component("engine.transform3d@1"));
+        set_var("cnt_act", count_entities_with_component("engine.activation@1"));
+        set_var("cnt_scr", count_entities_with_component("engine.script@1"));
+        set_var("cnt_none", count_entities_with_component("engine.unknown@1"));
+
+        set_var("near_act_any", find_nearest_with_component("engine.activation@1"));
+        set_var("near_act_5", find_nearest_with_component("engine.activation@1", 5.0));
+        set_var("near_act_49", find_nearest_with_component("engine.activation@1", 4.9));
+        set_var("near_scr_any", find_nearest_with_component("engine.script@1"));
+        set_var("near_scr_10", find_nearest_with_component("engine.script@1", 10.0));
+        set_var("near_none", find_nearest_with_component("engine.unknown@1"));
+
+        set_var("lv2_mid", lerp_vec2(vec2(2.0, -4.0), vec2(10.0, 12.0), 0.25));
+        set_var("lv2_ext", lerp_vec2(vec2(0.0, 1.0), vec2(4.0, 5.0), 1.5));
+        set_var("lv3_mid", lerp_vec3(vec3(1.0, 2.0, 3.0), vec3(5.0, 10.0, -5.0), 0.5));
+
+        set_var("mt2_step", move_toward_vec2(vec2(0.0, 0.0), vec2(3.0, 4.0), 2.5));
+        set_var("mt2_snap", move_toward_vec2(vec2(0.0, 0.0), vec2(3.0, 4.0), 5.0));
+        set_var("mt2_over", move_toward_vec2(vec2(0.0, 0.0), vec2(3.0, 4.0), 9.0));
+        set_var("mt2_zero", move_toward_vec2(vec2(1.0, 2.0), vec2(4.0, 6.0), 0.0));
+
+        set_var("mt3_step", move_toward_vec3(vec3(0.0, 0.0, 0.0), vec3(2.0, 3.0, 6.0), 3.5));
+        set_var("mt3_snap", move_toward_vec3(vec3(0.0, 0.0, 0.0), vec3(2.0, 3.0, 6.0), 7.0));
+        set_var("mt3_zero", move_toward_vec3(vec3(1.0, 2.0, 3.0), vec3(3.0, 5.0, 9.0), 0.0));
+
+        // Multi-tick vector convergence stored across ticks for checkpoint/restore parity.
+        let cur2 = get_var("conv2", vec2(0.0, 0.0));
+        set_var("conv2", move_toward_vec2(cur2, vec2(3.0, 4.0), 2.0));
+        let cur3 = get_var("conv3", vec3(0.0, 0.0, 0.0));
+        set_var("conv3", move_toward_vec3(cur3, vec3(2.0, 3.0, 6.0), 3.0));
+    "#;
+
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(ScriptPlugin).unwrap();
+    let scene: Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "e9380000-0000-4000-8000-000000000000",
+        "label": "Wave 38 Vector Motion & Component Queries",
+        "entities": {
+            SEEKER: {
+                "label": "Seeker",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    SCRIPT: { "source": script_src }
+                }
+            },
+            TARGET_TIE_LOW: {
+                "label": "TieLow",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [3.0, 4.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    "engine.activation@1": { "enabled": true }
+                }
+            },
+            TARGET_TIE_HIGH: {
+                "label": "TieHigh",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [-3.0, -4.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    "engine.activation@1": { "enabled": true }
+                }
+            },
+            TARGET_INACTIVE: {
+                "label": "InactiveClose",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [0.5, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    "engine.activation@1": { "enabled": false }
+                }
+            },
+            TARGET_FAR: {
+                "label": "FarScript",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [20.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    SCRIPT: { "enabled": false, "source": "let x = 1;" }
+                }
+            },
+            NO_TRANSFORM_ACTIVE: {
+                "label": "NoTransform",
+                "parent": null,
+                "components": {
+                    "engine.activation@1": { "enabled": true }
+                }
+            }
+        }
+    }))
+    .unwrap();
+
+    // 1) Live Engine + ScriptPlugin run + checkpoint/restore bit-exact parity.
+    let mut eng = builder.build(scene, 38).unwrap();
+    eng.step(InputState::default()).unwrap();
+    let cp = eng.checkpoint().unwrap();
+    let mut restored = eng.restored_candidate(cp).unwrap();
+    for _ in 0..3 {
+        eng.step(InputState::default()).unwrap();
+        restored.step(InputState::default()).unwrap();
+    }
+    assert_eq!(
+        eng.checkpoint().unwrap().checksum,
+        restored.checkpoint().unwrap().checksum
+    );
+
+    let state = restored.world().resource::<ScriptState>().unwrap();
+    assert!(
+        state.last_errors.is_empty(),
+        "unexpected script errors: {:?}",
+        state.last_errors
+    );
+    let vars = &state.entity_vars[SEEKER];
+
+    assert_eq!(vars["cnt_t"], ScriptValue::Int(4));
+    assert_eq!(vars["cnt_act"], ScriptValue::Int(3));
+    assert_eq!(vars["cnt_scr"], ScriptValue::Int(2));
+    assert_eq!(vars["cnt_none"], ScriptValue::Int(0));
+
+    assert_eq!(
+        vars["near_act_any"],
+        ScriptValue::Str(TARGET_TIE_LOW.into())
+    );
+    assert_eq!(vars["near_act_5"], ScriptValue::Str(TARGET_TIE_LOW.into()));
+    assert_eq!(vars["near_act_49"], ScriptValue::Null);
+    assert_eq!(vars["near_scr_any"], ScriptValue::Str(TARGET_FAR.into()));
+    assert_eq!(vars["near_scr_10"], ScriptValue::Null);
+    assert_eq!(vars["near_none"], ScriptValue::Null);
+
+    assert_eq!(vars["lv2_mid"], ScriptValue::Vec2([4.0, 0.0]));
+    assert_eq!(vars["lv2_ext"], ScriptValue::Vec2([6.0, 7.0]));
+    assert_eq!(vars["lv3_mid"], ScriptValue::Vec3([3.0, 6.0, -1.0]));
+
+    assert_eq!(vars["mt2_step"], ScriptValue::Vec2([1.5, 2.0]));
+    assert_eq!(vars["mt2_snap"], ScriptValue::Vec2([3.0, 4.0]));
+    assert_eq!(vars["mt2_over"], ScriptValue::Vec2([3.0, 4.0]));
+    assert_eq!(vars["mt2_zero"], ScriptValue::Vec2([1.0, 2.0]));
+
+    assert_eq!(vars["mt3_step"], ScriptValue::Vec3([1.0, 1.5, 3.0]));
+    assert_eq!(vars["mt3_snap"], ScriptValue::Vec3([2.0, 3.0, 6.0]));
+    assert_eq!(vars["mt3_zero"], ScriptValue::Vec3([1.0, 2.0, 3.0]));
+
+    // After 4 ticks (4 * 2.0 = 8.0 >= 5.0 and 4 * 3.0 = 12.0 >= 7.0), both snapped exactly.
+    assert_eq!(vars["conv2"], ScriptValue::Vec2([3.0, 4.0]));
+    assert_eq!(vars["conv3"], ScriptValue::Vec3([2.0, 3.0, 6.0]));
+
+    // 2) Negative max_delta/max_dist, type mismatches, non-finite inputs, arity, and fuel.
+    let mut nf_host = MockHost::default();
+    nf_host
+        .vars
+        .insert("nan".into(), ScriptValue::Float(f64::NAN));
+    nf_host
+        .vars
+        .insert("inf".into(), ScriptValue::Float(f64::INFINITY));
+    for bad in [
+        "let x = lerp_vec2(vec2(0.0, 0.0), vec2(1.0, 1.0), get_var(\"nan\"));",
+        "let x = lerp_vec3(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0), get_var(\"inf\"));",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut nf_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_non_finite", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    for bad in [
+        "let x = move_toward_vec2(vec2(0.0, 0.0), vec2(1.0, 1.0), get_var(\"nan\"));",
+        "let x = move_toward_vec3(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0), get_var(\"inf\"));",
+        "let x = find_nearest_with_component(\"engine.transform3d@1\", get_var(\"nan\"));",
+        "let x = move_toward_vec2(vec2(0.0, 0.0), vec2(1.0, 1.0), -0.5);",
+        "let x = move_toward_vec3(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0), -1.0);",
+        "let x = find_nearest_with_component(\"engine.transform3d@1\", -2.0);",
+        "let x = count_entities_with_component(123);",
+        "let x = find_nearest_with_component(true);",
+        "let x = find_nearest_with_component(\"engine.transform3d@1\", \"far\");",
+        "let x = lerp_vec2(vec3(0.0, 0.0, 0.0), vec2(1.0, 1.0), 0.5);",
+        "let x = lerp_vec3(vec2(0.0, 0.0), vec3(1.0, 1.0, 1.0), 0.5);",
+        "let x = move_toward_vec2(1.0, vec2(1.0, 1.0), 1.0);",
+        "let x = move_toward_vec3(vec3(0.0, 0.0, 0.0), vec2(1.0, 1.0), 1.0);",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut nf_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_type_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    for bad in [
+        "let x = count_entities_with_component();",
+        "let x = count_entities_with_component(\"a\", \"b\");",
+        "let x = find_nearest_with_component();",
+        "let x = find_nearest_with_component(\"a\", 1.0, 2.0);",
+        "let x = lerp_vec2(vec2(0.0, 0.0), vec2(1.0, 1.0));",
+        "let x = lerp_vec3(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));",
+        "let x = move_toward_vec2(vec2(0.0, 0.0), vec2(1.0, 1.0));",
+        "let x = move_toward_vec3(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut nf_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_arity_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    let tight = parse_program(
+        "let a = lerp_vec2(vec2(0.0, 0.0), vec2(1.0, 1.0), 0.5); let b = count_entities_with_component(\"x\");",
+    )
+    .unwrap();
+    let (err, used) = evaluate_program(&tight, &mut nf_host, 2).unwrap_err();
+    assert_eq!(err.code, "script_fuel_exhausted");
+    assert_eq!(used, 2);
+}
