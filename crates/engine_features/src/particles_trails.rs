@@ -304,78 +304,160 @@ pub(super) fn admit(
     Ok(())
 }
 
-pub(crate) fn extract(world: &EngineWorld) -> Result<Vec<TrailRenderStrip>, String> {
-    let mut output = Vec::new();
-    for id in world.query::<ParticleEmitter>() {
-        let source = world.get::<ParticleEmitter>(&id).unwrap();
-        let Some(state) = world.get::<ParticleState>(&id) else {
+struct AttachedTrailJob<'a> {
+    id: &'a str,
+    source: &'a ParticleEmitter,
+    state: &'a ParticleState,
+    style: &'a ParticleTrail,
+    tails: &'a ParticleTrails,
+    local_frame: Option<Mat4>,
+    strips: Vec<TrailRenderStrip>,
+}
+
+fn extract_attached_emitter_into(
+    id: &str,
+    source: &ParticleEmitter,
+    state: &ParticleState,
+    style: &ParticleTrail,
+    tails: &ParticleTrails,
+    local_frame: Option<Mat4>,
+    cursor: &mut crate::trails::presentation::TrailStripCursor<'_>,
+) -> Result<(), String> {
+    let dimension = match source.dimension {
+        ParticleDimension::Xy => TrailDimension::Xy,
+        ParticleDimension::Billboard => TrailDimension::Billboard,
+    };
+    for history in &tails.histories {
+        let mut point_cursor = 0;
+        while point_cursor < history.points.len() {
+            let strip_serial = history.points[point_cursor].strip_age_ticks;
+            let slot = cursor.next_slot_mut();
+            let mut length = 0.;
+            while point_cursor < history.points.len()
+                && history.points[point_cursor].strip_age_ticks == strip_serial
+            {
+                let point = &history.points[point_cursor];
+                point_cursor += 1;
+                let raw_pos = Vec3::from_array(point.position);
+                let position = match local_frame {
+                    Some(frame) => frame.transform_point3(raw_pos),
+                    None => raw_pos + Vec3::ZERO,
+                };
+                if !position.is_finite() || position.abs().max_element() > 10_000_000. {
+                    return Err("Particle trail exceeds presentation bounds".into());
+                }
+                if let Some(last) = slot.points.last() {
+                    let distance = position.distance(Vec3::from_array(last.position));
+                    if distance == 0. {
+                        continue;
+                    }
+                    length += distance;
+                }
+                let phase = (state.elapsed_ticks
+                    - history.born_elapsed_ticks
+                    - u64::from(point.age_ticks)) as f32
+                    / style.lifetime_ticks as f32;
+                slot.points.push(TrailRenderPoint {
+                    serial: point.age_ticks,
+                    position: position.to_array(),
+                    width: crate::trails::presentation::width_at(&style.width, phase),
+                    color: crate::trails::presentation::color_at(&style.color, phase),
+                    u: length,
+                });
+            }
+            if slot.points.len() < 2 {
+                continue;
+            }
+            for point in &mut slot.points {
+                point.u /= length;
+            }
+            crate::trails::presentation::write_string_slot(&mut slot.emitter, id);
+            slot.particle_serial = Some(history.particle_serial);
+            slot.strip_serial = strip_serial;
+            slot.dimension = dimension;
+            crate::trails::presentation::write_opt_string_slot(
+                &mut slot.texture,
+                style.texture.as_deref(),
+            );
+            slot.soft_distance = style.soft_distance;
+            slot.blend = source.blend;
+            slot.layer = source.layer;
+            cursor.commit_slot();
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn extract_into(
+    world: &EngineWorld,
+    cursor: &mut crate::trails::presentation::TrailStripCursor<'_>,
+    allow_parallel: bool,
+) -> Result<(), String> {
+    let mut jobs: Vec<AttachedTrailJob<'_>> = Vec::new();
+    let mut total_points = 0usize;
+    for (id, source) in world.iter::<ParticleEmitter>() {
+        let Some(state) = world.get::<ParticleState>(id) else {
             continue;
         };
         validate_source_state(source, state)?;
         let (Some(style), Some(tails)) = (&source.trail, &state.trails) else {
             continue;
         };
-        let frame = if source.space == ParticleSpace::Local {
-            world.world_matrix(&id)?
+        let local_frame = if source.space == ParticleSpace::Local {
+            Some(world.world_matrix(id)?)
         } else {
-            Mat4::IDENTITY
+            None
         };
-        for history in &tails.histories {
-            let mut cursor = 0;
-            while cursor < history.points.len() {
-                let strip_serial = history.points[cursor].strip_age_ticks;
-                let mut points: Vec<TrailRenderPoint> = Vec::new();
-                let mut length = 0.;
-                while cursor < history.points.len()
-                    && history.points[cursor].strip_age_ticks == strip_serial
-                {
-                    let point = &history.points[cursor];
-                    cursor += 1;
-                    let position = frame.transform_point3(Vec3::from_array(point.position));
-                    if !position.is_finite() || position.abs().max_element() > 10_000_000. {
-                        return Err("Particle trail exceeds presentation bounds".into());
-                    }
-                    if let Some(last) = points.last() {
-                        let distance = position.distance(Vec3::from_array(last.position));
-                        if distance == 0. {
-                            continue;
-                        }
-                        length += distance;
-                    }
-                    let phase = (state.elapsed_ticks
-                        - history.born_elapsed_ticks
-                        - u64::from(point.age_ticks)) as f32
-                        / style.lifetime_ticks as f32;
-                    points.push(TrailRenderPoint {
-                        serial: point.age_ticks,
-                        position: position.to_array(),
-                        width: crate::trails::presentation::width_at(&style.width, phase),
-                        color: crate::trails::presentation::color_at(&style.color, phase),
-                        u: length,
-                    });
-                }
-                if points.len() < 2 {
-                    continue;
-                }
-                for point in &mut points {
-                    point.u /= length;
-                }
-                output.push(TrailRenderStrip {
-                    emitter: id.clone(),
-                    particle_serial: Some(history.particle_serial),
-                    strip_serial,
-                    dimension: match source.dimension {
-                        ParticleDimension::Xy => TrailDimension::Xy,
-                        ParticleDimension::Billboard => TrailDimension::Billboard,
-                    },
-                    texture: style.texture.clone(),
-                    soft_distance: style.soft_distance,
-                    blend: source.blend,
-                    layer: source.layer,
-                    points,
-                });
+        let emitter_points: usize = tails.histories.iter().map(|h| h.points.len()).sum();
+        if emitter_points == 0 {
+            continue;
+        }
+        total_points += emitter_points;
+        jobs.push(AttachedTrailJob {
+            id,
+            source,
+            state,
+            style,
+            tails,
+            local_frame,
+            strips: Vec::new(),
+        });
+    }
+    if allow_parallel
+        && total_points >= crate::trails::presentation::PARALLEL_TRAIL_EXTRACT_THRESHOLD
+        && jobs.len() > 1
+        && crate::parallel::worker_count() > 1
+    {
+        crate::parallel::try_for_each_chunk_mut(&mut jobs, 1, |_, batch| {
+            for job in batch.iter_mut() {
+                let mut local = crate::trails::presentation::TrailStripCursor::new(&mut job.strips);
+                extract_attached_emitter_into(
+                    job.id,
+                    job.source,
+                    job.state,
+                    job.style,
+                    job.tails,
+                    job.local_frame,
+                    &mut local,
+                )?;
+                local.finish();
             }
+            Ok::<(), String>(())
+        })?;
+        let batches = jobs.into_iter().map(|job| job.strips).collect();
+        cursor.append_batches(batches);
+    } else {
+        for job in &jobs {
+            extract_attached_emitter_into(
+                job.id,
+                job.source,
+                job.state,
+                job.style,
+                job.tails,
+                job.local_frame,
+                cursor,
+            )?;
         }
     }
-    Ok(output)
+    Ok(())
 }

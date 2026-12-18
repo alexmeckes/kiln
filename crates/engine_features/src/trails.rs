@@ -15,7 +15,9 @@ mod runtime;
 mod schema;
 #[path = "trails_validation.rs"]
 mod validation;
-pub use presentation::{TrailInspection, extract_trails, inspect_trails, trail_texture_ids};
+pub use presentation::{
+    TrailInspection, extract_trails, extract_trails_into, inspect_trails, trail_texture_ids,
+};
 pub use preview::{
     TrailPreview, TrailPreviewKey, TrailPreviewMotion, TrailPreviewRequest, TrailPreviewRun,
     build_trail_preview, preview_trails,
