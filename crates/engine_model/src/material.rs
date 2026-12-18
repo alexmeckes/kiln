@@ -276,6 +276,10 @@ pub struct MaterialFeatures {
     pub clearcoat: f32,
     #[serde(skip_serializing_if = "is_zero_f32")]
     pub clearcoat_roughness: f32,
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub sheen: f32,
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub sheen_roughness: f32,
     pub texture_transforms: MaterialTextureTransforms,
 }
 fn is_zero_f32(value: &f32) -> bool {
@@ -300,6 +304,8 @@ impl Default for MaterialFeatures {
             occlusion_strength: 1.,
             clearcoat: 0.,
             clearcoat_roughness: 0.,
+            sheen: 0.,
+            sheen_roughness: 0.,
             texture_transforms: MaterialTextureTransforms::default(),
         }
     }
@@ -417,6 +423,8 @@ fn is_known_material_field(name: &str) -> bool {
             | "occlusion_strength"
             | "clearcoat"
             | "clearcoat_roughness"
+            | "sheen"
+            | "sheen_roughness"
             | "texture_transforms"
     )
 }
@@ -468,6 +476,8 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
         ("occlusion_strength", 1., false),
         ("clearcoat", 1., false),
         ("clearcoat_roughness", 1., false),
+        ("sheen", 1., false),
+        ("sheen_roughness", 1., false),
     ] {
         if !required && !object.contains_key(name) {
             continue;
@@ -680,6 +690,8 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "occlusion_strength":{"type":"number","minimum":0,"maximum":1,"default":1},
             "clearcoat":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Dielectric clearcoat layer strength (F0=0.04) over PBR base layer; 0 disables."},
             "clearcoat_roughness":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Clearcoat GGX specular roughness in [0,1] (clamped to 0.04..1 in shader)."},
+            "sheen":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Charlie grazing fabric/velvet sheen strength in [0,1]; 0 disables."},
+            "sheen_roughness":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Charlie sheen microfacet roughness in [0,1] (clamped to 0.07..1 in shader)."},
             "texture_transforms":{"type":"object","optional":true,"maps":["color","normal","metallic_roughness","emissive","occlusion"],"map_fields":{"offset":{"type":"number_array","length":2,"default":[0,0]},"scale":{"type":"number_array","length":2,"default":[1,1]},"rotation":{"type":"number","default":0},"tex_coord":{"enum":[0,1],"default":0}},"numeric_absolute_maximum":10000}
         }
     }"#,
@@ -859,6 +871,50 @@ mod tests {
 
         for field in ["clearcoat", "clearcoat_roughness"] {
             for bad in [json!(-0.01), json!(1.01), json!("glossy")] {
+                let mut doc = valid_doc.clone();
+                doc[field] = bad;
+                let diags = validate_material(&doc, "/material");
+                assert!(
+                    diags.iter().any(|d| d.path == format!("/material/{field}")),
+                    "expected diagnostic on /material/{field}, got {diags:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wave36_material_sheen_defaults_roundtrip_and_bounds() {
+        let legacy: MaterialFeatures = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(legacy.sheen, 0.0);
+        assert_eq!(legacy.sheen_roughness, 0.0);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("sheen").is_none());
+        assert!(serialized.get("sheen_roughness").is_none());
+
+        let velvet: MaterialFeatures = serde_json::from_value(json!({
+            "sheen": 1.0,
+            "sheen_roughness": 0.35
+        }))
+        .unwrap();
+        assert_eq!(velvet.sheen, 1.0);
+        assert_eq!(velvet.sheen_roughness, 0.35);
+        let velvet_json = serde_json::to_value(&velvet).unwrap();
+        assert_eq!(velvet_json["sheen"], json!(1.0));
+        assert_eq!(velvet_json["sheen_roughness"], json!(0.35_f32));
+        let roundtrip: MaterialFeatures = serde_json::from_value(velvet_json).unwrap();
+        assert_eq!(roundtrip, velvet);
+
+        let valid_doc = json!({
+            "color": [0.08, 0.08, 0.12],
+            "roughness": 0.85,
+            "metallic": 0.0,
+            "sheen": 0.8,
+            "sheen_roughness": 0.35
+        });
+        assert!(validate_material(&valid_doc, "/material").is_empty());
+
+        for field in ["sheen", "sheen_roughness"] {
+            for bad in [json!(-0.01), json!(1.01), json!("velvet")] {
                 let mut doc = valid_doc.clone();
                 doc[field] = bad;
                 let diags = validate_material(&doc, "/material");
