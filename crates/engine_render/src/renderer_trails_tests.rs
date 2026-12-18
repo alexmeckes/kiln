@@ -545,3 +545,61 @@ fn effect_surfaces_preserve_transparent_geometry_and_split_ordered_batches() {
         "Material cannot revive an inactive owner"
     );
 }
+
+#[test]
+fn wave38_trail_frustum_culling_culls_offscreen_keeps_boundary_and_non_finite() {
+    let cam = Camera {
+        perspective: false,
+        ortho_height: 4.0,
+        distance: 10.0,
+        near: 0.1,
+        far: 50.0,
+        ..Camera::default()
+    };
+    let frustum = super::gpu_bounds::FrustumPlanes::new(cam.matrix(1.0));
+
+    let visible_strip = strip(&[[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+    let mut offscreen_strip = strip(&[[15.0, 0.0, 0.0], [20.0, 0.0, 0.0]]);
+    offscreen_strip.emitter = "74000000-0000-4000-8000-000000000099".into();
+    let boundary_strip = strip(&[[1.9, 0.0, 0.0], [5.0, 0.0, 0.0]]);
+    // Centerline at x=2.4 is outside [-2, 2], but width=0.6 * MAX_MITER_MULTIPLE(2) = 0.6 pad
+    // extends the conservative AABB down to x=1.8 inside [-2, 2].
+    let mut miter_edge = strip(&[[2.4, -0.5, 0.0], [2.4, 0.5, 0.0]]);
+    for p in &mut miter_edge.points {
+        p.width = 0.6;
+    }
+    let mut non_finite = strip(&[[f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+    non_finite.points[0].position[0] = f32::NAN;
+
+    assert!(trails::strip_is_visible(&visible_strip, Some(&frustum)));
+    assert!(!trails::strip_is_visible(&offscreen_strip, Some(&frustum)));
+    assert!(trails::strip_is_visible(&boundary_strip, Some(&frustum)));
+    assert!(trails::strip_is_visible(&miter_edge, Some(&frustum)));
+    assert!(trails::strip_is_visible(&non_finite, Some(&frustum)));
+    assert!(trails::strip_is_visible(&offscreen_strip, None));
+
+    let vis_only = trails::frame(
+        std::slice::from_ref(&visible_strip),
+        &cam,
+        1.0,
+        &BTreeSet::new(),
+        &Default::default(),
+    )
+    .unwrap();
+    let mixed_strips = [visible_strip.clone(), offscreen_strip];
+    let mixed = trails::frame(
+        &mixed_strips,
+        &cam,
+        1.0,
+        &BTreeSet::new(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(vis_only.statistics.culled_strips, 0);
+    assert_eq!(mixed.statistics.culled_strips, 1);
+    assert_eq!(mixed.statistics.visible_strips, 1);
+    assert_eq!(
+        vis_only.vertices, mixed.vertices,
+        "off-screen culled trail strip must leave visible vertices 100% bit-exact"
+    );
+}

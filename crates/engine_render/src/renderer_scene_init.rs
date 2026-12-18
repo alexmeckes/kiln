@@ -866,6 +866,8 @@ impl SceneRenderer {
             main_culled_draws: 0,
             main_culled_instances: 0,
             sprite_culled_quads: 0,
+            culled_decals: 0,
+            culled_trails: 0,
             opaque_front_to_back_draws: 0,
             shadow_culled_draws: 0,
             shadow_culled_instances: 0,

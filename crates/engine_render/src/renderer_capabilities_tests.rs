@@ -5238,3 +5238,172 @@ fn wave37_pbr_fresnel_rim_lights_silhouette_and_stays_bit_exact_at_zero_on_gpu()
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave38_decal_and_trail_frustum_culling_preserves_visible_pixels_and_reports_stats_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 10.0,
+                "ortho_height": 4.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 50.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let png = CapturedFrame {
+        width: 2,
+        height: 2,
+        rgba: vec![255; 2 * 2 * 4],
+    }
+    .png_bytes()
+    .expect("solid white png");
+    let white_tex = format!("{:x}", Sha256::digest(&png));
+    renderer.import_texture(&white_tex, &png).unwrap();
+
+    let receiver_id = "e8380000-0000-4000-8000-000000000010";
+    let receiver: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": receiver_id,
+        "label": "WideWall",
+        "kind": "box",
+        "translation": [0.0, 0.0, -1.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [80.0, 10.0, 1.0],
+        "color": [0.18, 0.18, 0.22],
+        "roughness": 0.9,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_decal = |id: &str, x: f64, color: [f32; 4]| -> RenderEntity {
+        let mut e: RenderEntity = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "none",
+            "translation": [x, -0.4, -0.5],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true
+        }))
+        .unwrap();
+        e.decal = Some(Box::new(engine_model::DecalDefinition {
+            receiver: receiver_id.into(),
+            texture: white_tex.clone(),
+            size: [1.2, 1.2, 1.0],
+            offset: 0.005,
+            color,
+            normal_cos: 0.5,
+        }));
+        e
+    };
+
+    let make_trail = |emitter: &str, x0: f32, x1: f32| -> engine_features::TrailRenderStrip {
+        engine_features::TrailRenderStrip {
+            emitter: emitter.into(),
+            particle_serial: None,
+            strip_serial: 1,
+            dimension: engine_features::TrailDimension::Billboard,
+            blend: engine_features::ParticleBlend::Alpha,
+            layer: 0,
+            texture: Some(white_tex.clone()),
+            soft_distance: 0.0,
+            points: vec![
+                engine_features::TrailRenderPoint {
+                    serial: 1,
+                    position: [x0, 0.7, 0.2],
+                    width: 0.4,
+                    color: [0.2, 0.9, 1.0, 1.0],
+                    u: 0.0,
+                },
+                engine_features::TrailRenderPoint {
+                    serial: 2,
+                    position: [x1, 0.7, 0.2],
+                    width: 0.4,
+                    color: [0.2, 0.9, 1.0, 1.0],
+                    u: 1.0,
+                },
+            ],
+        }
+    };
+
+    let visible_entities = vec![
+        receiver.clone(),
+        make_decal(
+            "e8380000-0000-4000-8000-000000000011",
+            0.0,
+            [1.0, 0.25, 0.25, 1.0],
+        ),
+    ];
+    let mut mixed_entities = visible_entities.clone();
+    mixed_entities.push(make_decal(
+        "e8380000-0000-4000-8000-000000000012",
+        -25.0,
+        [1.0, 1.0, 0.0, 1.0],
+    ));
+    mixed_entities.push(make_decal(
+        "e8380000-0000-4000-8000-000000000013",
+        25.0,
+        [1.0, 1.0, 0.0, 1.0],
+    ));
+
+    let visible_trails = vec![make_trail(
+        "e8380000-0000-4000-8000-000000000021",
+        -1.0,
+        1.0,
+    )];
+    let mut mixed_trails = visible_trails.clone();
+    mixed_trails.push(make_trail(
+        "e8380000-0000-4000-8000-000000000022",
+        -30.0,
+        -25.0,
+    ));
+    mixed_trails.push(make_trail(
+        "e8380000-0000-4000-8000-000000000023",
+        25.0,
+        30.0,
+    ));
+
+    renderer
+        .draw_entities_with_trails(&visible_entities, &[], &visible_trails)
+        .unwrap();
+    let f_vis = renderer.capture_rgba().unwrap();
+    assert_eq!(renderer.culled_decals(), 0);
+    assert_eq!(renderer.culled_trails(), 0);
+
+    renderer
+        .draw_entities_with_trails(&mixed_entities, &[], &mixed_trails)
+        .unwrap();
+    let f_mixed = renderer.capture_rgba().unwrap();
+    assert_eq!(
+        sha(&f_vis),
+        sha(&f_mixed),
+        "off-screen culled decals and trails must leave visible rendering 100% bit-exact"
+    );
+    assert_eq!(renderer.culled_decals(), 2);
+    assert_eq!(renderer.culled_trails(), 2);
+
+    let caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("capabilities json");
+    assert_eq!(caps["culling"]["decal_culled_draws"].as_u64(), Some(2));
+    assert_eq!(caps["culling"]["trail_culled_strips"].as_u64(), Some(2));
+    assert_eq!(caps["trails"]["culled_strips"].as_u64(), Some(2));
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

@@ -7,6 +7,49 @@ pub(super) const MAX_OUTPUT: usize = 8192;
 #[path = "renderer_decal_clip.rs"]
 mod clip;
 pub(super) use clip::Scratch;
+
+/// Conservative world-space AABB of a decal's oriented projector box (including surface offset).
+/// Returns `None` on missing decal or non-finite transform/size/offset so callers never cull it.
+pub(super) fn world_aabb(entity: &RenderEntity) -> Option<(Vec3, Vec3)> {
+    let source = entity.decal.as_ref()?;
+    let frame = transform::entity_matrix(entity);
+    if !frame.is_finite() || !source.offset.is_finite() {
+        return None;
+    }
+    let size = Vec3::from_array(source.size);
+    if !size.is_finite() {
+        return None;
+    }
+    let half = size.abs() * 0.5;
+    let direction = frame.z_axis.truncate().normalize_or_zero();
+    let offset_vec = direction * source.offset;
+    if !offset_vec.is_finite() {
+        return None;
+    }
+    let center = frame.w_axis.truncate() + offset_vec;
+    let extent = frame.x_axis.truncate().abs() * half.x
+        + frame.y_axis.truncate().abs() * half.y
+        + frame.z_axis.truncate().abs() * half.z;
+    if !center.is_finite() || !extent.is_finite() {
+        return None;
+    }
+    Some((center - extent, center + extent))
+}
+
+/// Conservative frustum visibility test for a 3D decal projector box.
+/// Returns `true` whenever `frustum` is `None` or bounds are non-finite.
+pub(super) fn is_visible(
+    entity: &RenderEntity,
+    frustum: Option<&super::gpu_bounds::FrustumPlanes>,
+) -> bool {
+    let Some(frustum) = frustum else {
+        return true;
+    };
+    let Some((min, max)) = world_aabb(entity) else {
+        return true;
+    };
+    frustum.intersects_aabb(min, max)
+}
 pub(super) fn project_into<'a>(
     entity: &'a RenderEntity,
     triangles: &[[Vec3; 3]],

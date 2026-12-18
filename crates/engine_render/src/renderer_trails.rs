@@ -85,9 +85,51 @@ pub(super) struct Statistics {
     pub points: usize,
     pub hidden_strips: usize,
     pub visible_strips: usize,
+    pub culled_strips: usize,
     pub culled_segments: usize,
     pub degenerate_segments: usize,
     pub split_joins: usize,
+}
+
+/// Conservative world-space AABB of a trail strip expanded by its maximum miter half-width
+/// (`max_half_width * MAX_MITER_MULTIPLE`). Returns `None` on empty or non-finite inputs so
+/// callers never mistakenly cull a strip.
+pub(super) fn strip_world_aabb(strip: &TrailRenderStrip) -> Option<(Vec3, Vec3)> {
+    if strip.points.is_empty() {
+        return None;
+    }
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    let mut max_half_width = 0.0f32;
+    for point in &strip.points {
+        let p = Vec3::from_array(point.position);
+        if !p.is_finite() || !point.width.is_finite() {
+            return None;
+        }
+        min = min.min(p);
+        max = max.max(p);
+        max_half_width = max_half_width.max(point.width.abs() * 0.5);
+    }
+    let pad = Vec3::splat(max_half_width * (MAX_MITER_MULTIPLE as f32));
+    if !pad.is_finite() {
+        return None;
+    }
+    Some((min - pad, max + pad))
+}
+
+/// Conservative frustum visibility test for a trail strip.
+/// Returns `true` whenever `frustum` is `None` or the strip bounds are empty/non-finite.
+pub(super) fn strip_is_visible(
+    strip: &TrailRenderStrip,
+    frustum: Option<&super::gpu_bounds::FrustumPlanes>,
+) -> bool {
+    let Some(frustum) = frustum else {
+        return true;
+    };
+    let Some((min, max)) = strip_world_aabb(strip) else {
+        return true;
+    };
+    frustum.intersects_aabb(min, max)
 }
 
 #[cfg(test)]
@@ -405,6 +447,11 @@ pub(super) fn fill_frame_sorted<'a>(
     let eye = camera.eye();
     let forward = (camera.target - eye).normalize();
     let view_projection = camera.matrix(aspect);
+    let view_frustum = view_projection
+        .to_cols_array()
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| super::gpu_bounds::FrustumPlanes::new(view_projection));
     scratch.vertices.clear();
     chunks.clear();
     let mut needs_soft_depth = false;
@@ -419,6 +466,11 @@ pub(super) fn fill_frame_sorted<'a>(
             .is_ok()
         {
             statistics.hidden_strips += 1;
+            continue;
+        }
+        if !strip.points.is_empty() && !strip_is_visible(strip, view_frustum.as_ref()) {
+            statistics.culled_strips += 1;
+            statistics.culled_segments += strip.points.len().saturating_sub(1);
             continue;
         }
         let strip_surface = surfaces
