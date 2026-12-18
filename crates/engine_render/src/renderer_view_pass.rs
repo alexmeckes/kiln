@@ -1100,6 +1100,7 @@ impl SceneRenderer {
         }
         self.particle_count = particle_instances.len();
         self.particle_culled = particle_frame.culled;
+        self.culled_particles = particle_frame.frustum_culled as u32;
         self.particle_hidden = particle_frame.hidden;
         sprite_quads.extend(particle_frame.xy.drain(..));
         let frustum_culled_sprites = if !sprite_quads.is_empty() {
@@ -2117,7 +2118,7 @@ impl SceneRenderer {
                 self.sky_settings.horizon_color[0],
                 self.sky_settings.horizon_color[1],
                 self.sky_settings.horizon_color[2],
-                0.0,
+                self.fog_start_distance,
             ],
             sky_ground: [
                 self.sky_settings.ground_color[0],

@@ -2725,3 +2725,74 @@ fn wave40_sky_wgsl_starfield_translates_to_wgsl_and_webgl2_glsl_es_300() {
     assert!(sky.contains("1.0 - cloud_alpha"));
     validate_shader(sky);
 }
+
+#[test]
+fn wave41_arena_wgsl_fog_start_distance_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    let mesh = program_shader::mesh(&program_shader::default_program());
+    assert!(mesh.contains("let fog_start = _engine_camera.sky_horizon.w;"));
+    assert!(mesh.contains("if fog_start > 0.0"));
+    validate_shader(&mesh);
+}
+
+#[test]
+fn wave41_particle_frustum_culling_culls_offscreen_keeps_boundary_stretched_and_non_finite() {
+    let cam = camera::Camera {
+        perspective: false,
+        target: glam::Vec3::ZERO,
+        yaw: 0.0,
+        pitch: 0.0,
+        distance: 10.0,
+        ortho_height: 4.0,
+        ..Default::default()
+    };
+    let vp = cam.matrix(1.0);
+    let frustum = gpu_bounds::FrustumPlanes::new(vp);
+
+    let mut center = particle_instance("p-center");
+    center.position = [0.0, 0.0, 0.0];
+    center.size = 1.0;
+
+    // Frustum spans x in [-2, 2]. Position at x=2.6 with size=1.0 -> radius=0.75 -> reaches x=1.85 inside [-2, 2].
+    let mut boundary = particle_instance("p-boundary");
+    boundary.position = [2.6, 0.0, 0.0];
+    boundary.size = 1.0;
+
+    // Stretched billboard at x=4.0: base size=0.5 would be outside [-2, 2],
+    // but velocity stretch up to max_length=6.0 -> radius=4.5 -> reaches x=-0.5 inside [-2, 2].
+    let mut stretched = particle_instance("p-stretched");
+    stretched.position = [4.0, 0.0, 0.0];
+    stretched.size = 0.5;
+    stretched.velocity = Some([10.0, 0.0, 0.0]);
+    stretched.billboard = Some(engine_model::ParticleBillboard {
+        velocity_aligned: true,
+        aspect_ratio: 1.0,
+        stretch_seconds: 0.5,
+        max_length: 6.0,
+    });
+
+    let mut offscreen = particle_instance("p-offscreen");
+    offscreen.position = [25.0, 0.0, 0.0];
+    offscreen.size = 1.0;
+
+    let mut non_finite = particle_instance("p-nan");
+    non_finite.position = [f32::NAN, 0.0, 0.0];
+
+    assert!(particles::is_visible(&center, Some(&frustum)));
+    assert!(particles::is_visible(&boundary, Some(&frustum)));
+    assert!(particles::is_visible(&stretched, Some(&frustum)));
+    assert!(!particles::is_visible(&offscreen, Some(&frustum)));
+    assert!(particles::is_visible(&offscreen, None));
+    assert!(particles::is_visible(&non_finite, Some(&frustum)));
+
+    let mut zero_alpha = particle_instance("p-alpha0");
+    zero_alpha.position = [0.0, 0.0, 0.0];
+    zero_alpha.color[3] = 0.0;
+
+    let inputs = [center, offscreen, zero_alpha];
+    let hidden = std::collections::BTreeSet::new();
+    let surfaces = std::collections::BTreeMap::new();
+    let frame = particles::frame(&inputs, &cam, 1.0, &hidden, &surfaces).unwrap();
+    assert_eq!(frame.billboards.len(), 1);
+    assert_eq!(frame.culled, 2);
+    assert_eq!(frame.frustum_culled, 1);
+}

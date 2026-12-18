@@ -1176,6 +1176,7 @@ pub struct SceneRenderer {
     sprite_culled_quads: u32,
     culled_decals: u32,
     culled_trails: u32,
+    culled_particles: u32,
     opaque_front_to_back_draws: u32,
     shadow_culled_draws: u32,
     shadow_culled_instances: u32,
@@ -1270,6 +1271,7 @@ pub struct SceneRenderer {
     fog_height_falloff: f32,
     fog_base_height: f32,
     fog_sun_scatter: f32,
+    fog_start_distance: f32,
     ibl_specular: f32,
     sky_settings: engine_model::SkySettings,
     sky_pass: sky::Sky,
@@ -1400,6 +1402,11 @@ impl SceneRenderer {
     /// Trail strips culled by viewport frustum culling on the last primary frame.
     pub fn culled_trails(&self) -> u32 {
         self.culled_trails
+    }
+
+    /// Particle instances culled by viewport frustum culling on the last primary frame.
+    pub fn culled_particles(&self) -> u32 {
+        self.culled_particles
     }
 
     /// 3D instances culled by main-camera frustum culling on the last primary frame.
@@ -1657,6 +1664,7 @@ impl SceneRenderer {
             "sprite_culled_quads": self.sprite_culled_quads,
             "decal_culled_draws": self.culled_decals,
             "trail_culled_strips": self.culled_trails,
+            "particle_culled_instances": self.culled_particles,
             "opaque_front_to_back": true,
             "opaque_sorted_draws": self.opaque_front_to_back_draws,
         });
@@ -2709,6 +2717,7 @@ impl SceneRenderer {
             self.fog_height_falloff,
             self.fog_base_height,
             self.fog_sun_scatter,
+            self.fog_start_distance,
             self.ibl_specular,
             self.sky_settings,
             self.shadows,
@@ -2725,6 +2734,7 @@ impl SceneRenderer {
             self.fog_height_falloff = environment.fog.height_falloff;
             self.fog_base_height = environment.fog.base_height;
             self.fog_sun_scatter = environment.fog.sun_scatter;
+            self.fog_start_distance = environment.fog.start_distance;
             self.ibl_specular = environment.ibl_specular;
             self.sky_settings = environment.sky;
             self.shadows = environment.shadows;
@@ -2871,6 +2881,7 @@ impl SceneRenderer {
             self.fog_height_falloff,
             self.fog_base_height,
             self.fog_sun_scatter,
+            self.fog_start_distance,
             self.ibl_specular,
             self.sky_settings,
             self.shadows,

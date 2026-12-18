@@ -22,6 +22,7 @@ impl Pool {
                 xy: Vec::new(),
                 billboards,
                 culled: 0,
+                frustum_culled: 0,
                 hidden: 0,
             },
             pool: self,

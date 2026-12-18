@@ -5736,3 +5736,206 @@ fn wave40_procedural_sky_starfield_renders_sparse_stars_occludes_under_clouds_an
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave41_fog_start_distance_and_particle_frustum_culling_preserve_pixels_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    // Camera eye at (0, 1.5, 0) looking straight along -Z.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 1.5, -20.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 20.0,
+                "ortho_height": 10.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |bytes: &[u8]| -> String { format!("{:x}", Sha256::digest(bytes)) };
+
+    // Near box on left (~6.2 m from eye), far box on right (~30.3 m from eye).
+    let near_box: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8410000-0000-4000-8000-000000000010",
+        "label": "NearBox",
+        "kind": "box",
+        "translation": [-1.4, 1.5, -6.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.8, 1.8, 1.8],
+        "color": [0.9, 0.12, 0.12],
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let far_box: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8410000-0000-4000-8000-000000000011",
+        "label": "FarBox",
+        "kind": "box",
+        "translation": [6.5, 1.5, -30.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [8.0, 8.0, 4.0],
+        "color": [0.9, 0.12, 0.12],
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_pipe = |fog_density: f64, start_distance: Option<f32>| -> RenderEntity {
+        let mut env = serde_json::json!({
+            "light_direction": [0.1, 0.5, 0.85],
+            "light_color": [2.2, 2.2, 2.2],
+            "ambient": [0.35, 0.35, 0.35],
+            "fog_color": [0.1, 0.65, 0.95],
+            "clear_color": [0.03, 0.04, 0.06],
+            "fog_density": fog_density,
+            "shadows": false
+        });
+        if let Some(start) = start_distance {
+            env["fog"] = serde_json::json!({ "start_distance": start });
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8410000-0000-4000-8000-000000000001",
+            "label": "FogStartPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": env,
+                "post": { "exposure": 1.0, "tone_mapping": "aces" }
+            }
+        }))
+        .unwrap()
+    };
+
+    let render_fog = |renderer: &mut SceneRenderer,
+                      fog_density: f64,
+                      start_distance: Option<f32>|
+     -> CapturedFrame {
+        let entities = [
+            make_pipe(fog_density, start_distance),
+            near_box.clone(),
+            far_box.clone(),
+        ];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    let f_no_fog = render_fog(&mut renderer, 0.0, None);
+    let f_omitted = render_fog(&mut renderer, 0.12, None);
+    let f_zero = render_fog(&mut renderer, 0.12, Some(0.0));
+    let f_start15 = render_fog(&mut renderer, 0.12, Some(15.0));
+
+    assert_eq!(
+        sha(&f_omitted.rgba),
+        sha(&f_zero.rgba),
+        "fog.start_distance=0.0 must be 100% bit-exact with omitted start_distance"
+    );
+
+    let pixel_rgb = |frame: &CapturedFrame, x: usize, y: usize| -> [f64; 3] {
+        let idx = (y * (frame.width as usize) + x) * 4;
+        [
+            f64::from(frame.rgba[idx]),
+            f64::from(frame.rgba[idx + 1]),
+            f64::from(frame.rgba[idx + 2]),
+        ]
+    };
+
+    // Sample center of near box (left half, x=34, y=64) and far box (right half, x=92, y=64).
+    let near_no_fog = pixel_rgb(&f_no_fog, 34, 64);
+    let near_zero = pixel_rgb(&f_zero, 34, 64);
+    let near_start15 = pixel_rgb(&f_start15, 34, 64);
+    assert!(
+        near_no_fog[0] > 140.0 && near_no_fog[0] > near_no_fog[2] + 80.0,
+        "sanity check: near pixel must hit the red near box: {near_no_fog:?}"
+    );
+    assert_eq!(
+        near_start15, near_no_fog,
+        "near object (< 10 m) must be 100% fog-free when fog.start_distance=15.0"
+    );
+    assert!(
+        near_zero[2] > near_no_fog[2] + 30.0,
+        "near object must receive blue fog when start_distance=0.0 (no_fog={near_no_fog:?}, zero={near_zero:?})"
+    );
+
+    let far_no_fog = pixel_rgb(&f_no_fog, 92, 64);
+    let far_start15 = pixel_rgb(&f_start15, 92, 64);
+    assert!(
+        far_no_fog[0] > 140.0 && far_no_fog[0] > far_no_fog[2] + 80.0,
+        "sanity check: far pixel must hit the red far box: {far_no_fog:?}"
+    );
+    assert!(
+        far_start15[2] > far_no_fog[2] + 60.0,
+        "far object (> 25 m) must still be strongly fogged when fog.start_distance=15.0 (no_fog={far_no_fog:?}, start15={far_start15:?})"
+    );
+
+    // Part 2: Conservative particle frustum culling keeps visible pixels 100% bit-exact and reports culled_particles.
+    let make_particle = |serial: u32, pos: [f32; 3]| -> engine_features::ParticleRenderInstance {
+        engine_features::ParticleRenderInstance {
+            billboard: None,
+            velocity: None,
+            mesh: None,
+            soft_distance: 0.0,
+            emitter: "e8410000-0000-4000-8000-000000000099".into(),
+            serial,
+            position: pos,
+            size: 1.2,
+            rotation: 0.0,
+            color: [1.0, 0.9, 0.25, 1.0],
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            texture: None,
+            dimension: engine_features::ParticleDimension::Billboard,
+            blend: engine_features::ParticleBlend::Alpha,
+            layer: 0,
+        }
+    };
+    let visible_particles = vec![make_particle(1, [0.0, 1.5, -6.0])];
+    let mut mixed_particles = visible_particles.clone();
+    mixed_particles.push(make_particle(2, [-60.0, 1.5, -6.0]));
+    mixed_particles.push(make_particle(3, [60.0, 1.5, -6.0]));
+    mixed_particles.push(make_particle(4, [0.0, 1.5, 30.0]));
+
+    let entities = [make_pipe(0.0, None)];
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    renderer
+        .draw_entities(&entities, &visible_particles)
+        .unwrap();
+    let f_vis_particles = renderer.capture_rgba().unwrap();
+    assert_eq!(renderer.culled_particles(), 0);
+
+    renderer.draw_entities(&entities, &mixed_particles).unwrap();
+    let f_mixed_particles = renderer.capture_rgba().unwrap();
+    assert_eq!(
+        sha(&f_vis_particles.rgba),
+        sha(&f_mixed_particles.rgba),
+        "off-screen culled particles must leave visible particle rendering 100% bit-exact"
+    );
+    assert_eq!(renderer.culled_particles(), 3);
+    let caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("capabilities json");
+    assert_eq!(
+        caps["culling"]["particle_culled_instances"].as_u64(),
+        Some(3)
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
