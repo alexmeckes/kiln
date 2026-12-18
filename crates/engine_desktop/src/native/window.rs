@@ -163,6 +163,75 @@ enum CameraPlacement {
 
 use crate::native_capture::world_ui_projections;
 
+/// Reusable presentation extraction cache for particles and trails keyed by world revision.
+/// Retaining this struct across frames reuses `ParticleExtractionScratch` scheduling state,
+/// `Vec<ParticleRenderInstance>` (including inner `String` capacities), and
+/// `Vec<TrailRenderStrip>` (including inner `emitter`/`texture`/`points` capacities) with
+/// zero steady-state heap reallocations.
+#[derive(Default)]
+pub(super) struct ParticleTrailCache {
+    world_key: Option<u64>,
+    particle_scratch: engine_features::ParticleExtractionScratch,
+    particles: Vec<engine_features::ParticleRenderInstance>,
+    trails: Vec<engine_features::TrailRenderStrip>,
+}
+
+impl ParticleTrailCache {
+    fn extract_into_buffers(&mut self, world: &engine_core::EngineWorld) -> Result<()> {
+        if world.has_component_type::<engine_features::ParticleEmitter>() {
+            engine_features::extract_particles_with_scratch(
+                world,
+                &mut self.particle_scratch,
+                &mut self.particles,
+            )?;
+        } else {
+            self.particles.clear();
+        }
+        if world.has_component_type::<engine_features::TrailEmitter>()
+            || world.has_component_type::<engine_features::TrailState>()
+            || world.has_component_type::<engine_features::ParticleEmitter>()
+        {
+            engine_features::extract_trails_into(world, &mut self.trails)?;
+        } else {
+            self.trails.clear();
+        }
+        Ok(())
+    }
+
+    /// Extract particles and trails into the retained buffers without caching a `world_key`,
+    /// so candidate admission/rejection always leaves the active loop ready to re-sync while
+    /// reusing allocated buffer capacity.
+    pub(super) fn extract_uncached(&mut self, world: &engine_core::EngineWorld) -> Result<()> {
+        self.world_key = None;
+        self.extract_into_buffers(world)
+    }
+
+    pub(super) fn sync(&mut self, world: &engine_core::EngineWorld, world_key: u64) -> Result<()> {
+        if self.world_key == Some(world_key) {
+            return Ok(());
+        }
+        self.world_key = None;
+        self.extract_into_buffers(world)?;
+        self.world_key = Some(world_key);
+        Ok(())
+    }
+
+    pub(super) fn clear_retaining_capacity(&mut self) {
+        self.world_key = None;
+        self.particles.clear();
+        self.trails.clear();
+    }
+
+    pub(super) fn particles(&self) -> &[engine_features::ParticleRenderInstance] {
+        &self.particles
+    }
+
+    pub(super) fn trails(&self) -> &[engine_features::TrailRenderStrip] {
+        &self.trails
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prepare_devices(
     renderer: &mut SceneRenderer,
     audio: &NativeAudio,
@@ -171,6 +240,7 @@ fn prepare_devices(
     size: [u32; 2],
     device: engine_features::UiLayoutDevice,
     paused: bool,
+    particle_trail_cache: &mut ParticleTrailCache,
 ) -> Result<PreparedDevices> {
     NativeUi::validate(engine.world())?;
     NativeInput::validate(engine.world())?;
@@ -226,10 +296,11 @@ fn prepare_devices(
         } else {
             renderer.clear_sprite_batches();
         }
+        particle_trail_cache.extract_uncached(engine.world())?;
         renderer.draw_entities_with_trails(
             engine.presentation_ref(),
-            &engine_features::extract_particles(engine.world())?,
-            &engine_features::extract_trails(engine.world())?,
+            particle_trail_cache.particles(),
+            particle_trail_cache.trails(),
         )
     })();
     renderer.set_camera(&previous_camera)?;
@@ -311,9 +382,7 @@ struct Player {
     perf_hud: PreparedPerfHud,
     perf_overlay_scratch: Vec<u8>,
     runtime_ui_generation: u64,
-    cached_particles_key: Option<u64>,
-    cached_particles: Vec<engine_features::ParticleRenderInstance>,
-    cached_trails: Vec<engine_features::TrailRenderStrip>,
+    particle_trail_cache: ParticleTrailCache,
     last_validated_input_key: Option<u64>,
     last_ui_views_key: Option<([u8; 32], u32)>,
     surface_size: [u32; 2],
@@ -798,6 +867,7 @@ impl Player {
                         .engine()
                         .player_controls()
                         .is_some_and(|c| c.paused),
+                &mut self.particle_trail_cache,
             )
             .map(Some),
             PendingAdmission::Load(candidate, _) => prepare_devices(
@@ -808,6 +878,7 @@ impl Player {
                 self.size,
                 device.clone(),
                 true,
+                &mut self.particle_trail_cache,
             )
             .map(Some),
             PendingAdmission::HotReload(candidate) => {
@@ -820,6 +891,7 @@ impl Player {
                     self.size,
                     device.clone(),
                     paused,
+                    &mut self.particle_trail_cache,
                 )
                 .map(Some)
             }
@@ -836,6 +908,7 @@ impl Player {
                     self.size,
                     device.clone(),
                     paused,
+                    &mut self.particle_trail_cache,
                 )
                 .map(Some)
             }
@@ -949,7 +1022,7 @@ impl Player {
         self.presentation_alpha = 1.;
         self.ui = devices.ui;
         self.pixel_fit_stale = true;
-        self.cached_particles_key = None;
+        self.particle_trail_cache.clear_retaining_capacity();
         self.last_validated_input_key = None;
         self.last_ui_views_key = None;
         self.audio.reset()?;
@@ -1575,28 +1648,13 @@ impl Player {
             )?;
             self.pixel_fit_stale = true;
         }
-        if self.cached_particles_key != Some(ui_world_key) {
-            let world = engine.world();
-            if world.has_component_type::<engine_features::ParticleEmitter>() {
-                self.cached_particles = engine_features::extract_particles(world)?;
-            } else {
-                self.cached_particles.clear();
-            }
-            if world.has_component_type::<engine_features::TrailEmitter>()
-                || world.has_component_type::<engine_features::TrailState>()
-                || world.has_component_type::<engine_features::ParticleEmitter>()
-            {
-                self.cached_trails = engine_features::extract_trails(world)?;
-            } else {
-                self.cached_trails.clear();
-            }
-            self.cached_particles_key = Some(ui_world_key);
-        }
+        self.particle_trail_cache
+            .sync(engine.world(), ui_world_key)?;
         let presented = self.renderer.frame_count();
         let result = self.renderer.draw_entities_with_trails(
             &sample.entities,
-            &self.cached_particles,
-            &self.cached_trails,
+            self.particle_trail_cache.particles(),
+            self.particle_trail_cache.trails(),
         );
         if pixel_fit_refresh_due(
             self.pixel_fit_stale,
@@ -2465,6 +2523,7 @@ pub(super) fn run(
         engine_features::follow_camera_view(runtime.engine().world())?,
     );
     let initial_pixel_fit = renderer_pixel_fit(&renderer);
+    let mut particle_trail_cache = ParticleTrailCache::default();
     let devices = prepare_devices(
         &mut renderer,
         &audio,
@@ -2473,6 +2532,7 @@ pub(super) fn run(
         size,
         ui_device(&window, None, initial_pixel_fit),
         runtime.paused(),
+        &mut particle_trail_cache,
     )?;
     let capture_trace = script.is_some() || options.report.is_some();
     let strict_trace = script.is_some();
@@ -2496,9 +2556,7 @@ pub(super) fn run(
         perf_hud: PreparedPerfHud::default(),
         perf_overlay_scratch: Vec::new(),
         runtime_ui_generation: 0,
-        cached_particles_key: None,
-        cached_particles: Vec::new(),
-        cached_trails: Vec::new(),
+        particle_trail_cache,
         last_validated_input_key: None,
         last_ui_views_key: None,
         surface_size: window_surface(&window, None),

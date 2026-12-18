@@ -1120,3 +1120,254 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
         assert_eq!(hud.slot_buffers()[idx].capacity(), cap);
     }
 }
+
+#[test]
+fn particle_trail_cache_reuses_buffers_with_zero_steady_state_reallocation() {
+    use super::ParticleTrailCache;
+    use engine_core::{
+        EngineBuilder, EngineWorld, InputState, SystemDescriptor, TickContext, Transform,
+    };
+    use engine_model::{EntityDef, Scene};
+    use std::collections::BTreeMap;
+
+    const PARTICLE_ID: &str = "00000000-0000-4000-8000-000000000011";
+    const TRAIL_ID: &str = "00000000-0000-4000-8000-000000000012";
+
+    fn move_trail(world: &mut EngineWorld, _: &TickContext) -> std::result::Result<(), String> {
+        let t = (world.tick() + 1) as f32;
+        if let Some(mut transform) = world.get::<Transform>(TRAIL_ID).cloned() {
+            transform.translation = [t * 0.25, (t * 0.1).sin() * 0.5, t * 0.15];
+            world.insert(TRAIL_ID, transform)?;
+        }
+        Ok(())
+    }
+
+    let mut entities = BTreeMap::new();
+    let particle_emitter = engine_features::ParticleEmitter {
+        capacity: 32,
+        seed: 7,
+        autoplay: true,
+        burst: 32,
+        rate_per_second: 0,
+        lifetime_ticks: [120, 140],
+        texture: Some(engine_features::ParticleTexture {
+            asset: "a".repeat(64),
+            columns: 2,
+            rows: 2,
+            frame_ticks: 4,
+            looped: true,
+        }),
+        trail: Some(engine_features::ParticleTrail {
+            capacity: 32,
+            points_per_trail: 8,
+            lifetime_ticks: 100,
+            texture: Some("b".repeat(64)),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut p_components = BTreeMap::new();
+    p_components.insert(
+        engine_model::TRANSFORM.into(),
+        serde_json::to_value(Transform::default()).unwrap(),
+    );
+    p_components.insert(
+        engine_features::PARTICLE_EMITTER.into(),
+        serde_json::to_value(&particle_emitter).unwrap(),
+    );
+    entities.insert(
+        PARTICLE_ID.into(),
+        EntityDef {
+            label: "particles".into(),
+            parent: None,
+            components: p_components,
+        },
+    );
+
+    let trail_emitter = engine_features::TrailEmitter {
+        capacity: 24,
+        autoplay: true,
+        lifetime_ticks: 120,
+        min_distance: 0.05,
+        texture: Some("c".repeat(64)),
+        ..Default::default()
+    };
+    let mut t_components = BTreeMap::new();
+    t_components.insert(
+        engine_model::TRANSFORM.into(),
+        serde_json::to_value(Transform::default()).unwrap(),
+    );
+    t_components.insert(
+        engine_features::TRAIL_EMITTER.into(),
+        serde_json::to_value(&trail_emitter).unwrap(),
+    );
+    entities.insert(
+        TRAIL_ID.into(),
+        EntityDef {
+            label: "trail".into(),
+            parent: None,
+            components: t_components,
+        },
+    );
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "00000000-0000-4000-8000-000000000000".into(),
+        label: "Desktop Particle Trail Cache Test".into(),
+        entities,
+    };
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(engine_features::FeaturesPlugin).unwrap();
+    builder
+        .add_system(
+            SystemDescriptor::new("test.desktop_trail_motion@1")
+                .before("features.trails")
+                .writes(engine_model::TRANSFORM),
+            move_trail,
+        )
+        .unwrap();
+    let mut engine = builder.build(scene, 0).unwrap();
+
+    // Warm up past trail capacity so both particle count and trail point lengths are steady-state.
+    for _ in 0..30 {
+        engine.step(InputState::default()).unwrap();
+    }
+
+    let mut cache = ParticleTrailCache::default();
+    cache.sync(engine.world(), 30).unwrap();
+    assert_eq!(cache.particles().len(), 32);
+    assert!(!cache.trails().is_empty());
+
+    let p_ptr = cache.particles.as_ptr();
+    let p_cap = cache.particles.capacity();
+    let p0_emitter_ptr = cache.particles[0].emitter.as_ptr();
+    let p0_emitter_cap = cache.particles[0].emitter.capacity();
+    let p0_tex_ptr = cache.particles[0].texture.as_ref().unwrap().as_ptr();
+    let p0_tex_cap = cache.particles[0].texture.as_ref().unwrap().capacity();
+
+    let t_ptr = cache.trails.as_ptr();
+    let t_cap = cache.trails.capacity();
+    let t0_emitter_ptr = cache.trails[0].emitter.as_ptr();
+    let t0_emitter_cap = cache.trails[0].emitter.capacity();
+    let t0_points_ptr = cache.trails[0].points.as_ptr();
+    let t0_points_cap = cache.trails[0].points.capacity();
+
+    // Same world key hits cache without touching buffers.
+    cache.sync(engine.world(), 30).unwrap();
+    assert_eq!(cache.particles.as_ptr(), p_ptr);
+    assert_eq!(cache.trails.as_ptr(), t_ptr);
+
+    // Steady-state simulation ticks reuse outer Vec and inner String/points allocations in place.
+    for tick in 31..36u64 {
+        engine.step(InputState::default()).unwrap();
+        let world = engine.world();
+        cache.sync(world, tick).unwrap();
+
+        assert_eq!(cache.particles.as_ptr(), p_ptr);
+        assert_eq!(cache.particles.capacity(), p_cap);
+        assert_eq!(cache.particles[0].emitter.as_ptr(), p0_emitter_ptr);
+        assert_eq!(cache.particles[0].emitter.capacity(), p0_emitter_cap);
+        assert_eq!(
+            cache.particles[0].texture.as_ref().unwrap().as_ptr(),
+            p0_tex_ptr
+        );
+        assert_eq!(
+            cache.particles[0].texture.as_ref().unwrap().capacity(),
+            p0_tex_cap
+        );
+
+        assert_eq!(cache.trails.as_ptr(), t_ptr);
+        assert_eq!(cache.trails.capacity(), t_cap);
+        assert_eq!(cache.trails[0].emitter.as_ptr(), t0_emitter_ptr);
+        assert_eq!(cache.trails[0].emitter.capacity(), t0_emitter_cap);
+        assert_eq!(cache.trails[0].points.as_ptr(), t0_points_ptr);
+        assert_eq!(cache.trails[0].points.capacity(), t0_points_cap);
+
+        assert_eq!(
+            cache.particles(),
+            engine_features::extract_particles(world)
+                .unwrap()
+                .as_slice()
+        );
+        assert_eq!(
+            cache.trails(),
+            engine_features::extract_trails(world).unwrap().as_slice()
+        );
+    }
+
+    // Reload/reset invalidation clears slices while preserving outer buffer capacities.
+    cache.clear_retaining_capacity();
+    assert!(cache.particles().is_empty());
+    assert!(cache.trails().is_empty());
+    assert_eq!(cache.particles.capacity(), p_cap);
+    assert_eq!(cache.trails.capacity(), t_cap);
+
+    cache.extract_uncached(engine.world()).unwrap();
+    assert_eq!(cache.particles.as_ptr(), p_ptr);
+    assert_eq!(cache.particles.capacity(), p_cap);
+    assert_eq!(cache.trails.as_ptr(), t_ptr);
+    assert_eq!(cache.trails.capacity(), t_cap);
+}
+
+#[test]
+fn prepared_perf_hud_formats_culled_sprites_without_reallocation_and_omits_when_zero() {
+    use super::hud::{PerfOverlay, PreparedPerfHud};
+
+    let mut perf = PerfOverlay {
+        enabled: true,
+        ..Default::default()
+    };
+    perf.record_frame_ms(16.0);
+    perf.observe_tick(1.0);
+
+    let base_stats = engine_render::RenderFrameStats {
+        sprite_quads: 128,
+        culled_sprites: 0,
+        sprite_batches: 4,
+        ui_upload_mode: engine_render::UiUploadMode::Partial,
+        ui_upload_bytes: 16_384,
+        ui_overlay_uploads: 2,
+        present_mode: "mailbox",
+        backend: "Dx12",
+    };
+
+    let mut hud = PreparedPerfHud::default();
+    assert!(hud.prepare_into([1280, 720], &perf, 32, Some(base_stats), None, None, None,));
+    assert_eq!(hud.active_lines()[3], "Q   128 B   4 UI PART   16K");
+
+    let vec_ptr = hud.slot_buffers().as_ptr();
+    let slot_ptrs_and_caps: Vec<(*const u8, usize)> = hud
+        .slot_buffers()
+        .iter()
+        .map(|s| (s.as_ptr(), s.capacity()))
+        .collect();
+
+    for culled in [42usize, 0, 1, 9999, 128, 0] {
+        let stats = engine_render::RenderFrameStats {
+            culled_sprites: culled,
+            ..base_stats
+        };
+        assert!(hud.prepare_into([1280, 720], &perf, 32, Some(stats), None, None, None,));
+        if culled == 0 {
+            assert_eq!(hud.active_lines()[3], "Q   128 B   4 UI PART   16K");
+        } else {
+            assert_eq!(
+                hud.active_lines()[3],
+                format!("Q   128 B   4 UI PART   16K SC:{culled}")
+            );
+        }
+        assert_eq!(hud.slot_buffers().as_ptr(), vec_ptr);
+        for (idx, &(ptr, cap)) in slot_ptrs_and_caps.iter().enumerate() {
+            assert_eq!(hud.slot_buffers()[idx].as_ptr(), ptr);
+            assert_eq!(hud.slot_buffers()[idx].capacity(), cap);
+        }
+    }
+
+    // Native --report window.frame_stats serializes RenderFrameStats directly, including culled_sprites.
+    let report_stats = serde_json::to_value(engine_render::RenderFrameStats {
+        culled_sprites: 42,
+        ..base_stats
+    })
+    .unwrap();
+    assert_eq!(report_stats["culled_sprites"], 42);
+}
