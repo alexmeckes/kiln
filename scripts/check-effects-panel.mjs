@@ -175,6 +175,9 @@ assert.deepEqual(readSkySettings({}), {
   ground_color: [0.18, 0.16, 0.14],
   sun_disc_size: 1.5,
   sun_disc_intensity: 4.0,
+  cloud_coverage: 0,
+  cloud_density: 0.75,
+  cloud_speed: 0,
 });
 assert.deepEqual(patchSkySettings({}, SKY_DEFAULTS), {});
 assert.deepEqual(
@@ -210,6 +213,9 @@ for (const presetId of Object.keys(SKY_PRESETS)) {
     ground_color: [...SKY_PRESETS[presetId].ground_color],
     sun_disc_size: SKY_PRESETS[presetId].sun_disc_size,
     sun_disc_intensity: SKY_PRESETS[presetId].sun_disc_intensity,
+    cloud_coverage: 0,
+    cloud_density: 0.75,
+    cloud_speed: 0,
   });
 }
 assert.throws(() => applySkyPreset({}, 'mars_storm'), /Unknown sky preset/);
@@ -1039,11 +1045,186 @@ for (const marker of ['id="fxBloomKnee"', 'data-effect="fxBloomKnee"', 'id="fxBl
   assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 34 marker: ${marker}`);
 }
 
+// ---------------------------------------------------------------------------
+// Wave 39: Studio Procedural 3D Sky Dome Clouds Sliders (#fxSkyCloud*)
+// ---------------------------------------------------------------------------
+assert.deepEqual(SKY_BOUNDS.cloud_coverage, [0, 1]);
+assert.deepEqual(SKY_BOUNDS.cloud_density, [0, 2]);
+assert.deepEqual(SKY_BOUNDS.cloud_speed, [0, 2]);
+assert.equal(SKY_DEFAULTS.cloud_coverage, 0);
+assert.equal(SKY_DEFAULTS.cloud_density, 0.75);
+assert.equal(SKY_DEFAULTS.cloud_speed, 0);
+
+// Clamping on readSkySettings
+const clampedClouds = readSkySettings({
+  environment: {
+    sky: {
+      enabled: true,
+      cloud_coverage: 5.0,
+      cloud_density: -1.0,
+      cloud_speed: 9.0,
+    },
+  },
+});
+assert.equal(clampedClouds.cloud_coverage, 1);
+assert.equal(clampedClouds.cloud_density, 0);
+assert.equal(clampedClouds.cloud_speed, 2);
+
+// Default omission on patchSkySettings (coverage 0, density 0.75, speed 0 omitted)
+const skyEnabledDefaultClouds = patchSkySettings(
+  {},
+  { enabled: true, cloud_coverage: 0, cloud_density: 0.75, cloud_speed: 0 },
+);
+assert.equal('cloud_coverage' in skyEnabledDefaultClouds.environment.sky, false);
+assert.equal('cloud_density' in skyEnabledDefaultClouds.environment.sky, false);
+assert.equal('cloud_speed' in skyEnabledDefaultClouds.environment.sky, false);
+
+// Non-default serialization & clamping
+const skyWithClouds = patchSkySettings(
+  {},
+  { enabled: true, cloud_coverage: 0.55, cloud_density: 1.25, cloud_speed: 0.4 },
+);
+assert.equal(skyWithClouds.environment.sky.cloud_coverage, 0.55);
+assert.equal(skyWithClouds.environment.sky.cloud_density, 1.25);
+assert.equal(skyWithClouds.environment.sky.cloud_speed, 0.4);
+
+// Resetting clouds back to defaults strips cloud keys (and removes sky if all default)
+const skyCloudsStripped = patchSkySettings(skyWithClouds, {
+  cloud_coverage: 0,
+  cloud_density: 0.75,
+  cloud_speed: 0,
+});
+assert.equal(skyCloudsStripped.environment.sky.enabled, true);
+assert.equal('cloud_coverage' in skyCloudsStripped.environment.sky, false);
+assert.equal('cloud_density' in skyCloudsStripped.environment.sky, false);
+assert.equal('cloud_speed' in skyCloudsStripped.environment.sky, false);
+
+const skyFullyReset = patchSkySettings(skyWithClouds, SKY_DEFAULTS);
+assert.deepEqual(skyFullyReset, {});
+
+// EffectsPanel DOM sync, input, apply & reset for #fxSkyCloud* sliders
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => ({
+    dataset: { effect: name },
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    addEventListener(type, fn) {
+      if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+      listeners.get(`${name}:${type}`).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+    },
+  });
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'skyEnabled',
+    'fxSkyCloudCoverage',
+    'fxSkyCloudCoverageVal',
+    'fxSkyCloudDensity',
+    'fxSkyCloudDensityVal',
+    'fxSkyCloudSpeed',
+    'fxSkyCloudSpeedVal',
+    'skyStatus',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: { querySelectorAll: () => Object.values(controls) },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxSkyCloudCoverage.value, '0');
+  assert.equal(controls.fxSkyCloudDensity.value, '0.75');
+  assert.equal(controls.fxSkyCloudSpeed.value, '0');
+
+  panel.syncPostFxFromScene(
+    {
+      entities: {
+        world: {
+          components: {
+            'engine.render_pipeline@1': {
+              environment: {
+                sky: {
+                  enabled: true,
+                  cloud_coverage: 0.6,
+                  cloud_density: 1.15,
+                  cloud_speed: 0.35,
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    'world',
+  );
+  assert.equal(controls.fxSkyCloudCoverage.value, '0.6');
+  assert.equal(controls.fxSkyCloudCoverageVal.textContent, '0.60');
+  assert.equal(controls.fxSkyCloudDensity.value, '1.15');
+  assert.equal(controls.fxSkyCloudDensityVal.textContent, '1.15');
+  assert.equal(controls.fxSkyCloudSpeed.value, '0.35');
+  assert.equal(controls.fxSkyCloudSpeedVal.textContent, '0.35');
+  assert.match(controls.skyStatus.textContent, /clouds 60%/);
+
+  controls.fxSkyCloudCoverage.value = '0.45';
+  await controls.fxSkyCloudCoverage.emit('input');
+  assert.equal(controls.fxSkyCloudCoverageVal.textContent, '0.45');
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.sky.cloud_coverage, 0.45);
+  assert.equal(committed.sky.cloud_density, 1.15);
+  assert.equal(committed.sky.cloud_speed, 0.35);
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxSkyCloudCoverage.value, '0');
+  assert.equal(controls.fxSkyCloudDensity.value, '0.75');
+  assert.equal(controls.fxSkyCloudSpeed.value, '0');
+}
+
+// Verify web/index.html Wave 39 #fxSkyCloud* slider markup
+for (const marker of [
+  'id="fxSkyCloudCoverage"',
+  'id="fxSkyCloudCoverageVal"',
+  'id="fxSkyCloudDensity"',
+  'id="fxSkyCloudDensityVal"',
+  'id="fxSkyCloudSpeed"',
+  'id="fxSkyCloudSpeedVal"',
+]) {
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 39 marker: ${marker}`);
+}
+
 console.log(
   JSON.stringify({
     ok: true,
-    checks: 96,
+    checks: 118,
     scope:
-      'effect-preview-guards-sky-dome-shadow-cascades-tone-mapping-fog-sun-scatter-sharpen-dither-and-bloom-knee',
+      'effect-preview-guards-sky-dome-clouds-shadow-cascades-tone-mapping-fog-sun-scatter-sharpen-dither-and-bloom-knee',
   }),
 );

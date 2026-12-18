@@ -91,6 +91,57 @@ function normalizeHealthIssue(entry) {
   };
 }
 
+function normalizeBudgetAlert(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const severity = entry.severity === 'exceeded' ? 'exceeded' : 'warning';
+  return {
+    scene: String(entry.scene ?? ''),
+    metric: String(entry.metric ?? ''),
+    count: Math.max(0, Math.trunc(Number(entry.count ?? 0)) || 0),
+    limit: Math.max(0, Math.trunc(Number(entry.limit ?? 0)) || 0),
+    severity,
+    message: String(entry.message ?? ''),
+  };
+}
+
+function summarizeBudgetSection(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const alerts = Array.isArray(raw.alerts)
+    ? raw.alerts.map(normalizeBudgetAlert).filter(Boolean)
+    : [];
+  const exceededCount = Math.max(
+    0,
+    Math.trunc(Number(raw.exceeded_count ?? 0)) ||
+      alerts.filter((alert) => alert.severity === 'exceeded').length,
+  );
+  const warningsCount = Math.max(
+    0,
+    Math.trunc(Number(raw.warnings_count ?? 0)) ||
+      alerts.filter((alert) => alert.severity === 'warning').length,
+  );
+  const status =
+    raw.status === 'exceeded' || exceededCount > 0
+      ? 'exceeded'
+      : raw.status === 'warning' || warningsCount > 0
+        ? 'warning'
+        : 'ok';
+  const passed = Boolean(raw.passed ?? status !== 'exceeded');
+  const label =
+    status === 'exceeded'
+      ? `Budget: ${exceededCount || 1} exceeded`
+      : status === 'warning'
+        ? `Budget: ${warningsCount || 1} warning${(warningsCount || 1) === 1 ? '' : 's'}`
+        : 'Budget OK';
+  return {
+    status,
+    passed,
+    warningsCount,
+    exceededCount,
+    label,
+    alerts,
+  };
+}
+
 /**
  * Pure deterministic summary of a `GET /api/health` (`kiln health`) payload.
  */
@@ -114,6 +165,7 @@ export function summarizeProjectHealth(health) {
       totalAssetBytes: 0,
       totalSizeLabel: '0 B',
       orphanSizeLabel: '0 B',
+      budget: null,
       issues: [],
       summaryText: 'Project health summary unavailable (service offline).',
     };
@@ -121,6 +173,7 @@ export function summarizeProjectHealth(health) {
 
   const scripts = health.scripts && typeof health.scripts === 'object' ? health.scripts : {};
   const assets = health.assets && typeof health.assets === 'object' ? health.assets : {};
+  const budget = summarizeBudgetSection(health.budget);
   const scriptsPassed = Math.max(0, Math.trunc(Number(scripts.passed_scripts ?? 0)) || 0);
   const scriptsFailed = Math.max(0, Math.trunc(Number(scripts.failed_scripts ?? 0)) || 0);
   const totalScripts = Math.max(
@@ -141,7 +194,8 @@ export function summarizeProjectHealth(health) {
     health.status === 'ok' ? 'ok' : health.status === 'ok_with_advisories' ? 'advisory' : 'failed';
   const badgeLabel = tone === 'ok' ? 'OK' : tone === 'advisory' ? 'ADVISORY' : 'FAILED';
   const passed = Boolean(health.passed ?? tone !== 'failed');
-  const summaryText = `Scripts ${scriptsPassed}/${totalScripts} (${scriptsFailed} failed) · Assets ${totalSizeLabel} (${missingAssets} missing, ${orphanAssets} orphan${orphanAssets === 1 ? '' : 's'} ${orphanSizeLabel})`;
+  const baseSummary = `Scripts ${scriptsPassed}/${totalScripts} (${scriptsFailed} failed) · Assets ${totalSizeLabel} (${missingAssets} missing, ${orphanAssets} orphan${orphanAssets === 1 ? '' : 's'} ${orphanSizeLabel})`;
+  const summaryText = budget ? `${baseSummary} · ${budget.label}` : baseSummary;
 
   return {
     tone,
@@ -157,6 +211,7 @@ export function summarizeProjectHealth(health) {
     totalAssetBytes,
     totalSizeLabel,
     orphanSizeLabel,
+    budget,
     issues,
     summaryText,
   };
@@ -320,6 +375,33 @@ export function createPerfAuditController({
       lastHealthError ? `${lastHealth.summaryText} (${lastHealthError})` : lastHealth.summaryText,
     );
     nodes.push(metrics);
+
+    if (lastHealth.budget) {
+      const budgetBlock = makeNode(doc, 'div', 'perf-health-budget');
+      const budgetLine = makeNode(
+        doc,
+        'div',
+        `mono perf-health-budget-status perf-health-budget-${lastHealth.budget.status}`,
+        lastHealth.budget.label,
+      );
+      budgetBlock.append(budgetLine);
+      if (lastHealth.budget.alerts.length > 0) {
+        const alertList = makeNode(doc, 'ul', 'perf-health-budget-alerts');
+        for (const alert of lastHealth.budget.alerts) {
+          const detail = alert.message || `${alert.metric} ${alert.count}/${alert.limit}`;
+          const alertText = alert.scene ? `${alert.scene} · ${detail}` : detail;
+          const li = makeNode(
+            doc,
+            'li',
+            `mono perf-health-budget-alert perf-health-budget-alert-${alert.severity}`,
+            alertText,
+          );
+          alertList.append(li);
+        }
+        budgetBlock.append(alertList);
+      }
+      nodes.push(budgetBlock);
+    }
 
     if (lastHealth.issues.length > 0) {
       const ul = makeNode(doc, 'ul', 'perf-health-issues');

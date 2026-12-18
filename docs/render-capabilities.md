@@ -377,8 +377,8 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   compression), and `none` (bypass for palette-exact pixel mode). All four run
   portably in `tone.wgsl` across WebGPU and WebGL2 GLSL ES 300 while keeping
   `aces` and `none` bit-exact.
-- **Procedural 3D sky dome (`environment.sky`)**: Wave 22 adds opt-in
-  `SkySettings { enabled: bool, zenith_color: [f32; 3], horizon_color: [f32; 3], ground_color: [f32; 3], sun_disc_size: f32, sun_disc_intensity: f32 }`
+- **Procedural 3D sky dome & clouds (`environment.sky`)**: Wave 22 adds opt-in
+  `SkySettings { enabled: bool, zenith_color: [f32; 3], horizon_color: [f32; 3], ground_color: [f32; 3], sun_disc_size: f32, sun_disc_intensity: f32, cloud_coverage: f32, cloud_density: f32, cloud_speed: f32 }`
   on `EnvironmentSettings` (default `enabled: false`, omitted when default;
   linear RGB colors in `[0.0, 1.0]`, `sun_disc_size` in `0.0..=15.0` degrees,
   `sun_disc_intensity` in `0.0..=20.0`). Rendered by a WebGPU + WebGL2 portable
@@ -393,7 +393,13 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   `height_falloff` fog. In Wave 31, when `environment.fog.sun_scatter > 0.0`,
   `sky.wgsl` also renders a WebGL2-safe (`s^8`) Mie-like atmospheric solar halo
   around the sun disc matching `arena.wgsl`'s directional fog in-scattering
-  while staying bit-exact at `sun_scatter == 0.0`.
+  while staying bit-exact at `sun_scatter == 0.0`. In Wave 39, optional
+  procedural 3D sky clouds (`cloud_coverage` in `0.0..=1.0`, default `0.0`;
+  `cloud_density` in `0.0..=2.0`, default `0.75`; `cloud_speed` in `0.0..=2.0`,
+  default `0.0`; each omitted on serialization at its default) evaluate a
+  3-octave WebGPU + WebGL2 portable value-noise FBM layer across the upper
+  hemisphere (`up > 0.015`) with horizon fade and sun-facing silver lining,
+  staying 100% bit-exact at `cloud_coverage == 0.0`.
 
 In Browser Studio, the **Effects** tab (`#effects-panel`, `web/effects-panel.js`)
 provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
@@ -401,7 +407,8 @@ provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
 `crt_scanlines`, `post.sharpen` (`#fxSharpen`), `post.bloom.knee` (`#fxBloomKnee`),
 `post.dither` (`#fxDither`), `post.ssao`, `environment.fog.height_falloff`,
 `environment.fog.sun_scatter` (`fxFogSunScatter`), `environment.ibl_specular`,
-procedural Sky Dome presets (`daylight`, `golden_hour`, `twilight`, `overcast`)
+procedural Sky Dome presets (`daylight`, `golden_hour`, `twilight`, `overcast`),
+sky cloud sliders (`#fxSkyCloudCoverage`, `#fxSkyCloudDensity`, `#fxSkyCloudSpeed`),
 and `environment.shadow.{cascades, cascade_split, cascade_blend}` controls
 alongside a visual Bezier ease / particle curve preview (`linear`, `ease_in`,
 `ease_out`, `ease_in_out`, `punch_out`, `bell`) that commits guarded

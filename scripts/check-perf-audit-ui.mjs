@@ -392,6 +392,86 @@ for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
   await hCtrl.refresh();
   assert.equal(hCtrl.observation().health.tone, 'ok');
   assert.equal(hHealth.children[0].children[1].textContent, 'OK');
+
+  // Wave 39: Pillar #5 health.budget ok, warning, exceeded & XSS-safe budget alert rendering
+  const budgetOk = summarizeProjectHealth({
+    status: 'ok',
+    passed: true,
+    scripts: { total_scripts: 1, passed_scripts: 1, failed_scripts: 0 },
+    assets: { missing_count: 0, orphan_count: 0, orphan_bytes: 0, total_asset_bytes: 256 },
+    budget: { status: 'ok', passed: true, warnings_count: 0, exceeded_count: 0, alerts: [] },
+    issues: [],
+  });
+  assert.equal(budgetOk.budget.status, 'ok');
+  assert.equal(budgetOk.budget.label, 'Budget OK');
+  assert.match(budgetOk.summaryText, /Budget OK/);
+
+  const budgetWarn = summarizeProjectHealth({
+    status: 'ok_with_advisories',
+    passed: true,
+    scripts: { total_scripts: 1, passed_scripts: 1, failed_scripts: 0 },
+    assets: { missing_count: 0, orphan_count: 0, orphan_bytes: 0, total_asset_bytes: 256 },
+    budget: {
+      status: 'warning',
+      passed: true,
+      warnings_count: 2,
+      exceeded_count: 0,
+      alerts: [
+        {
+          scene: 'scenes/arena.scene.json',
+          metric: 'local_lights',
+          count: 14,
+          limit: 16,
+          severity: 'warning',
+          message: '14/16 local lights',
+        },
+      ],
+    },
+    issues: [],
+  });
+  assert.equal(budgetWarn.budget.status, 'warning');
+  assert.equal(budgetWarn.budget.label, 'Budget: 2 warnings');
+
+  const bDoc = makeMockDocument();
+  const bHealth = makeMockNode('div', bDoc);
+  const bCtrl = createPerfAuditController({
+    healthContainer: bHealth,
+    document: bDoc,
+    fetchAudit: async () => ({ status: 'ok', advisory_count: 0, checks: [] }),
+    loadHealth: async () => ({
+      status: 'failed',
+      passed: false,
+      scripts: { total_scripts: 2, passed_scripts: 2, failed_scripts: 0 },
+      assets: { missing_count: 0, orphan_count: 0, orphan_bytes: 0, total_asset_bytes: 512 },
+      budget: {
+        status: 'exceeded',
+        passed: false,
+        warnings_count: 0,
+        exceeded_count: 1,
+        alerts: [
+          {
+            scene: 'scenes/<script>x</script>.scene.json',
+            metric: 'local_shadow_faces',
+            count: 18,
+            limit: 12,
+            severity: 'exceeded',
+            message: '<img src=x onerror=alert(1)> 18/12 shadow faces',
+          },
+        ],
+      },
+      issues: [],
+    }),
+  });
+  await bCtrl.refresh();
+  assert.equal(bHealth.innerHtmlWrites, 0);
+  assert.equal(bCtrl.observation().health.budget.status, 'exceeded');
+  assert.equal(bCtrl.observation().health.budget.label, 'Budget: 1 exceeded');
+  const budgetNode = bHealth.children[2];
+  assert.equal(budgetNode.children[0].textContent, 'Budget: 1 exceeded');
+  assert.equal(
+    budgetNode.children[1].children[0].textContent,
+    'scenes/<script>x</script>.scene.json · <img src=x onerror=alert(1)> 18/12 shadow faces',
+  );
 }
 
 // 3. Studio HTML, CSS & app.js integration markers
@@ -415,8 +495,10 @@ for (const marker of [
   '.perf-audit-popover',
   '.perf-audit-health',
   '.perf-health-badge-failed',
+  '.perf-health-budget',
+  '.perf-health-budget-alert-exceeded',
 ]) {
-  assert.ok(styleCss.includes(marker), `web/style.css missing Wave 29/36 marker: ${marker}`);
+  assert.ok(styleCss.includes(marker), `web/style.css missing Wave 29/36/39 marker: ${marker}`);
 }
 
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
@@ -439,7 +521,7 @@ console.log(
       'createPerfAuditController dom/classList/toggle/re-check',
       'xss-safe textContent rendering without innerHTML',
       '404 and offline graceful fallback',
-      'summarizeProjectHealth & XSS-safe health/assets section in popover',
+      'summarizeProjectHealth & XSS-safe health/assets/budget section in popover',
       'studio html, css & app.js markers',
     ],
   }),

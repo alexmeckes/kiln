@@ -47,6 +47,9 @@ export const SKY_BOUNDS = Object.freeze({
   color: Object.freeze([0, 1]),
   sun_disc_size: Object.freeze([0, 15]),
   sun_disc_intensity: Object.freeze([0, 20]),
+  cloud_coverage: Object.freeze([0, 1]),
+  cloud_density: Object.freeze([0, 2]),
+  cloud_speed: Object.freeze([0, 2]),
   shadow_cascades: Object.freeze([1, 2]),
   cascade_split: Object.freeze([0.1, 0.9]),
   cascade_blend: Object.freeze([0, 0.5]),
@@ -59,6 +62,9 @@ export const SKY_DEFAULTS = Object.freeze({
   ground_color: Object.freeze([0.18, 0.16, 0.14]),
   sun_disc_size: 1.5,
   sun_disc_intensity: 4.0,
+  cloud_coverage: 0,
+  cloud_density: 0.75,
+  cloud_speed: 0,
 });
 
 export const SHADOW_CASCADE_DEFAULTS = Object.freeze({
@@ -412,7 +418,12 @@ function isDefaultSky(sky) {
     colorsEqual(sky.horizon_color, SKY_DEFAULTS.horizon_color) &&
     colorsEqual(sky.ground_color, SKY_DEFAULTS.ground_color) &&
     Math.abs(sky.sun_disc_size - SKY_DEFAULTS.sun_disc_size) < 1e-6 &&
-    Math.abs(sky.sun_disc_intensity - SKY_DEFAULTS.sun_disc_intensity) < 1e-6
+    Math.abs(sky.sun_disc_intensity - SKY_DEFAULTS.sun_disc_intensity) < 1e-6 &&
+    Math.abs((sky.cloud_coverage ?? SKY_DEFAULTS.cloud_coverage) - SKY_DEFAULTS.cloud_coverage) <
+      1e-6 &&
+    Math.abs((sky.cloud_density ?? SKY_DEFAULTS.cloud_density) - SKY_DEFAULTS.cloud_density) <
+      1e-6 &&
+    Math.abs((sky.cloud_speed ?? SKY_DEFAULTS.cloud_speed) - SKY_DEFAULTS.cloud_speed) < 1e-6
   );
 }
 
@@ -459,6 +470,21 @@ export function readSkySettings(pipelineComponent) {
       SKY_BOUNDS.sun_disc_intensity,
       SKY_DEFAULTS.sun_disc_intensity,
     ),
+    cloud_coverage: clampRange(
+      sky.cloud_coverage ?? sky.cloudCoverage ?? SKY_DEFAULTS.cloud_coverage,
+      SKY_BOUNDS.cloud_coverage,
+      SKY_DEFAULTS.cloud_coverage,
+    ),
+    cloud_density: clampRange(
+      sky.cloud_density ?? sky.cloudDensity ?? SKY_DEFAULTS.cloud_density,
+      SKY_BOUNDS.cloud_density,
+      SKY_DEFAULTS.cloud_density,
+    ),
+    cloud_speed: clampRange(
+      sky.cloud_speed ?? sky.cloudSpeed ?? SKY_DEFAULTS.cloud_speed,
+      SKY_BOUNDS.cloud_speed,
+      SKY_DEFAULTS.cloud_speed,
+    ),
   };
 }
 
@@ -467,6 +493,9 @@ export function patchSkySettings(existingPipeline = {}, skyPatch = {}) {
     existingPipeline && typeof existingPipeline === 'object' ? existingPipeline : {},
   );
   const current = readSkySettings(next);
+  const rawCoverage = skyPatch.cloud_coverage ?? skyPatch.cloudCoverage;
+  const rawDensity = skyPatch.cloud_density ?? skyPatch.cloudDensity;
+  const rawSpeed = skyPatch.cloud_speed ?? skyPatch.cloudSpeed;
   const merged = {
     enabled: skyPatch.enabled !== undefined ? Boolean(skyPatch.enabled) : current.enabled,
     zenith_color:
@@ -493,6 +522,18 @@ export function patchSkySettings(existingPipeline = {}, skyPatch = {}) {
             current.sun_disc_intensity,
           )
         : current.sun_disc_intensity,
+    cloud_coverage:
+      rawCoverage !== undefined
+        ? clampRange(rawCoverage, SKY_BOUNDS.cloud_coverage, current.cloud_coverage)
+        : current.cloud_coverage,
+    cloud_density:
+      rawDensity !== undefined
+        ? clampRange(rawDensity, SKY_BOUNDS.cloud_density, current.cloud_density)
+        : current.cloud_density,
+    cloud_speed:
+      rawSpeed !== undefined
+        ? clampRange(rawSpeed, SKY_BOUNDS.cloud_speed, current.cloud_speed)
+        : current.cloud_speed,
   };
 
   if (isDefaultSky(merged)) {
@@ -508,9 +549,27 @@ export function patchSkySettings(existingPipeline = {}, skyPatch = {}) {
     return next;
   }
 
+  const serializedSky = {
+    enabled: merged.enabled,
+    zenith_color: merged.zenith_color,
+    horizon_color: merged.horizon_color,
+    ground_color: merged.ground_color,
+    sun_disc_size: merged.sun_disc_size,
+    sun_disc_intensity: merged.sun_disc_intensity,
+  };
+  if (merged.cloud_coverage !== 0) {
+    serializedSky.cloud_coverage = merged.cloud_coverage;
+  }
+  if (Math.abs(merged.cloud_density - SKY_DEFAULTS.cloud_density) >= 1e-6) {
+    serializedSky.cloud_density = merged.cloud_density;
+  }
+  if (merged.cloud_speed !== 0) {
+    serializedSky.cloud_speed = merged.cloud_speed;
+  }
+
   next.environment = {
     ...(next.environment ?? {}),
-    sky: merged,
+    sky: serializedSky,
   };
   return next;
 }
@@ -966,6 +1025,9 @@ export class EffectsPanel {
       'skyGround',
       'skySunSize',
       'skySunIntensity',
+      'fxSkyCloudCoverage',
+      'fxSkyCloudDensity',
+      'fxSkyCloudSpeed',
       'shadowCascades',
       'shadowCascadeSplit',
       'shadowCascadeBlend',
@@ -1034,6 +1096,9 @@ export class EffectsPanel {
       this.controls.skyEnabled ||
       this.controls.skyZenith ||
       this.controls.skySunSize ||
+      this.controls.fxSkyCloudCoverage ||
+      this.controls.fxSkyCloudDensity ||
+      this.controls.fxSkyCloudSpeed ||
       this.controls.shadowCascades,
     );
   }
@@ -1056,6 +1121,24 @@ export class EffectsPanel {
     }
     if (this.controls.skySunIntensity) {
       this.controls.skySunIntensity.value = String(sky.sun_disc_intensity);
+    }
+    if (this.controls.fxSkyCloudCoverage) {
+      this.controls.fxSkyCloudCoverage.value = String(sky.cloud_coverage);
+    }
+    if (this.controls.fxSkyCloudCoverageVal) {
+      this.controls.fxSkyCloudCoverageVal.textContent = sky.cloud_coverage.toFixed(2);
+    }
+    if (this.controls.fxSkyCloudDensity) {
+      this.controls.fxSkyCloudDensity.value = String(sky.cloud_density);
+    }
+    if (this.controls.fxSkyCloudDensityVal) {
+      this.controls.fxSkyCloudDensityVal.textContent = sky.cloud_density.toFixed(2);
+    }
+    if (this.controls.fxSkyCloudSpeed) {
+      this.controls.fxSkyCloudSpeed.value = String(sky.cloud_speed);
+    }
+    if (this.controls.fxSkyCloudSpeedVal) {
+      this.controls.fxSkyCloudSpeedVal.textContent = sky.cloud_speed.toFixed(2);
     }
     if (this.controls.shadowCascades) {
       this.controls.shadowCascades.value = String(cascades.cascades);
@@ -1088,6 +1171,13 @@ export class EffectsPanel {
             sun_disc_intensity: Number(
               this.controls.skySunIntensity?.value ?? SKY_DEFAULTS.sun_disc_intensity,
             ),
+            cloud_coverage: Number(
+              this.controls.fxSkyCloudCoverage?.value ?? SKY_DEFAULTS.cloud_coverage,
+            ),
+            cloud_density: Number(
+              this.controls.fxSkyCloudDensity?.value ?? SKY_DEFAULTS.cloud_density,
+            ),
+            cloud_speed: Number(this.controls.fxSkyCloudSpeed?.value ?? SKY_DEFAULTS.cloud_speed),
           },
         },
       }),
@@ -1125,9 +1215,22 @@ export class EffectsPanel {
 
   updateSkyReadout() {
     const { sky, shadow_cascades } = this.readSkyControls();
+    if (this.controls.fxSkyCloudCoverageVal) {
+      this.controls.fxSkyCloudCoverageVal.textContent = sky.cloud_coverage.toFixed(2);
+    }
+    if (this.controls.fxSkyCloudDensityVal) {
+      this.controls.fxSkyCloudDensityVal.textContent = sky.cloud_density.toFixed(2);
+    }
+    if (this.controls.fxSkyCloudSpeedVal) {
+      this.controls.fxSkyCloudSpeedVal.textContent = sky.cloud_speed.toFixed(2);
+    }
     if (this.controls.skyStatus) {
+      const cloudNote =
+        sky.cloud_coverage > 0
+          ? ` · clouds ${(sky.cloud_coverage * 100).toFixed(0)}% @ ${sky.cloud_density.toFixed(2)}x`
+          : '';
       const skyLabel = sky.enabled
-        ? `Sky ON (${linearRgbToHex(sky.zenith_color)} → ${linearRgbToHex(sky.horizon_color)}) · sun ${sky.sun_disc_size.toFixed(1)}° @ ${sky.sun_disc_intensity.toFixed(1)}x`
+        ? `Sky ON (${linearRgbToHex(sky.zenith_color)} → ${linearRgbToHex(sky.horizon_color)}) · sun ${sky.sun_disc_size.toFixed(1)}° @ ${sky.sun_disc_intensity.toFixed(1)}x${cloudNote}`
         : 'Sky OFF';
       const csmLabel =
         shadow_cascades.cascades > 1
