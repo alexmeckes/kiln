@@ -356,6 +356,17 @@ export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
     ]),
   }),
   Object.freeze({
+    category: 'Geometry & Hit-Test (VM v11)',
+    builtins: Object.freeze([
+      'angle_diff(a, b)',
+      'point_in_rect(px, py, rx, ry, rw, rh)',
+      'point_in_circle(px, py, cx, cy, r)',
+      'circles_overlap(x1, y1, r1, x2, y2, r2)',
+      'aabb_overlap_2d(ax, ay, aw, ah, bx, by, bw, bh)',
+      'closest_point_on_segment_2d(px, py, ax, ay, bx, by)',
+    ]),
+  }),
+  Object.freeze({
     category: 'State, Signals & Input',
     builtins: Object.freeze([
       'tick()',
