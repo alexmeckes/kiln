@@ -33,9 +33,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_PROJECTS = ("examples/sky-citadel", "examples/neon-swarm")
-DEFAULT_MAX_CMD_BYTES = 16 * 1024   # 16 KiB per compact agent command
-DEFAULT_MAX_LOOP_BYTES = 64 * 1024  # 64 KiB full 8-command onboarding loop
-DEFAULT_MAX_CMD_MS = 2500.0         # 2.5s generous zero-compile wall-clock ceiling
+DEFAULT_MAX_CMD_BYTES = 16 * 1024     # 16 KiB per project-scoped compact agent command
+DEFAULT_MAX_SCHEMA_BYTES = 32 * 1024  # 32 KiB for the full built-in component schema catalog
+DEFAULT_MAX_LOOP_BYTES = 64 * 1024    # 64 KiB full 8-command onboarding loop
+DEFAULT_MAX_CMD_MS = 2500.0           # 2.5s generous zero-compile wall-clock ceiling
 
 AGENT_LOOP_SPECS = (
     ("context", True),
@@ -170,6 +171,8 @@ def run_project_loop(
         raise RuntimeError(f"Project directory not found: {project_path}")
 
     samples = []
+    schema_scale = max_cmd_bytes / float(DEFAULT_MAX_CMD_BYTES)
+    max_schema_bytes = max(max_cmd_bytes, int(round(DEFAULT_MAX_SCHEMA_BYTES * schema_scale)))
     for cmd_name, needs_project in AGENT_LOOP_SPECS:
         argv = build_command_args(kiln_bin, cmd_name, project_path if needs_project else None)
         started = time.monotonic()
@@ -184,6 +187,7 @@ def run_project_loop(
             errors="replace",
         )
         elapsed_ms = (time.monotonic() - started) * 1000.0
+        cmd_ceiling = max_schema_bytes if cmd_name == "schema" else max_cmd_bytes
         samples.append(
             evaluate_command_sample(
                 project_rel,
@@ -191,7 +195,7 @@ def run_project_loop(
                 completed.returncode,
                 completed.stdout,
                 elapsed_ms,
-                max_cmd_bytes=max_cmd_bytes,
+                max_cmd_bytes=cmd_ceiling,
                 max_cmd_ms=max_cmd_ms,
             )
         )
