@@ -5,7 +5,7 @@
 //! confirms the executable is present and confined, and refuses leaked `.engine/` caches,
 //! private invitation/ticket files, or dev-only / Steam-dev markers (`steam_appid.txt`,
 //! Studio `app.js`, play-cache leases, `dev` build profiles, `.pdb` symbols).
-use super::Check;
+use super::{Check, SteamVerifyOptions};
 use crate::{project::confined_path, store::read_bounded};
 use serde_json::Value;
 use std::{
@@ -27,53 +27,75 @@ struct HygieneScan {
     truncated: bool,
 }
 
+#[allow(dead_code)]
 pub(crate) fn verify(package: &Path, manifest: &Value) -> Vec<Check> {
+    verify_with_steam(package, manifest, SteamVerifyOptions::default())
+}
+
+pub(crate) fn verify_with_steam(
+    package: &Path,
+    manifest: &Value,
+    steam: SteamVerifyOptions,
+) -> Vec<Check> {
+    let steam_targeted = steam.is_steam_targeted();
     let canonical_package = match fs::canonicalize(package) {
         Ok(path) => path,
         Err(error) => {
             let msg = format!("failed to canonicalize desktop package root: {error}");
-            return vec![
+            let mut checks = vec![
                 Check::fail("desktop.manifest", msg.clone()),
                 Check::fail("desktop.executable", msg.clone()),
                 Check::fail("desktop.config", msg.clone()),
                 Check::fail("desktop.no_symlinks", msg.clone()),
                 Check::fail("desktop.no_engine_dir", msg.clone()),
                 Check::fail("desktop.no_private_tickets", msg.clone()),
-                Check::fail("desktop.no_dev_markers", msg),
+                Check::fail("desktop.no_dev_markers", msg.clone()),
             ];
+            if steam_targeted {
+                checks.push(Check::fail("desktop.steam_appid", msg));
+            }
+            return checks;
         }
     };
     let package = canonical_package.as_path();
     let mut scan = HygieneScan::default();
-    let walk_err = scan_tree(package, package, &mut scan).err();
+    let walk_err = scan_tree(package, package, steam_targeted, &mut scan).err();
 
     let manifest_check = Check::from("desktop.manifest", check_manifest(manifest));
     let executable_check = Check::from("desktop.executable", check_executable(package, manifest));
     let config_check = Check::from("desktop.config", check_desktop_config(package, manifest));
 
     if let Some(error) = walk_err {
-        return vec![
+        let mut checks = vec![
             manifest_check,
             executable_check,
             config_check,
             Check::fail("desktop.no_symlinks", error.clone()),
             Check::fail("desktop.no_engine_dir", error.clone()),
             Check::fail("desktop.no_private_tickets", error.clone()),
-            Check::fail("desktop.no_dev_markers", error),
+            Check::fail("desktop.no_dev_markers", error.clone()),
         ];
+        if steam_targeted {
+            checks.push(Check::fail("desktop.steam_appid", error));
+        }
+        return checks;
     }
 
     if scan.truncated {
         let msg = format!("package exceeds maximum inspected entry bound ({MAX_WALK_ENTRIES})");
-        return vec![
+        let mut checks = vec![
             manifest_check,
             executable_check,
             config_check,
             Check::fail("desktop.no_symlinks", msg.clone()),
             Check::fail("desktop.no_engine_dir", msg.clone()),
             Check::fail("desktop.no_private_tickets", msg.clone()),
-            Check::fail("desktop.no_dev_markers", msg),
+            Check::fail("desktop.no_dev_markers", msg.clone()),
         ];
+        if steam_targeted {
+            checks.push(Check::fail("desktop.steam_appid", msg));
+        }
+        return checks;
     }
 
     let symlinks_check = if scan.symlinks.is_empty() {
@@ -139,7 +161,7 @@ pub(crate) fn verify(package: &Path, manifest: &Value) -> Vec<Check> {
         )
     };
 
-    vec![
+    let mut checks = vec![
         manifest_check,
         executable_check,
         config_check,
@@ -147,7 +169,57 @@ pub(crate) fn verify(package: &Path, manifest: &Value) -> Vec<Check> {
         engine_dir_check,
         tickets_check,
         dev_check,
-    ]
+    ];
+    if steam_targeted {
+        checks.push(Check::from(
+            "desktop.steam_appid",
+            check_steam_appid(package, manifest, steam.expected_app_id),
+        ));
+    }
+    checks
+}
+
+fn check_steam_appid(
+    package: &Path,
+    manifest: &Value,
+    expected_app_id: Option<u32>,
+) -> Result<String, String> {
+    let filename = engine_platform_host::steam::STEAM_APPID_FILENAME;
+    let mut candidates = vec![package.join(filename)];
+    if let Some(exe_rel) = manifest["executable"].as_str().filter(|s| !s.is_empty())
+        && let Ok(exe_abs) = confined_path(package, exe_rel, false)
+        && let Some(exe_dir) = exe_abs.parent()
+    {
+        let beside = exe_dir.join(filename);
+        if beside != candidates[0] {
+            candidates.push(beside);
+        }
+    }
+    let found = candidates.into_iter().find(|path| {
+        fs::symlink_metadata(path)
+            .map(|meta| !meta.file_type().is_symlink() && meta.is_file())
+            .unwrap_or(false)
+    });
+    let Some(path) = found else {
+        return Err(format!(
+            "missing required {filename} in Steam-targeted desktop package"
+        ));
+    };
+    let bytes =
+        read_bounded(&path, 64).map_err(|e| format!("failed to read {filename}: {}", e.message))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| format!("{filename} is not valid UTF-8"))?;
+    let app_id = engine_platform_host::steam::parse_steam_appid(text)?;
+    if let Some(expected) = expected_app_id
+        && app_id != expected
+    {
+        return Err(format!(
+            "{filename} contains AppID {app_id}, expected {expected}"
+        ));
+    }
+    Ok(format!(
+        "{} valid (app_id={app_id})",
+        relative_portable(package, &path)
+    ))
 }
 
 fn check_manifest(manifest: &Value) -> Result<String, String> {
@@ -306,7 +378,12 @@ fn collect_manifest_dev_markers(manifest: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn scan_tree(root: &Path, dir: &Path, scan: &mut HygieneScan) -> Result<(), String> {
+fn scan_tree(
+    root: &Path,
+    dir: &Path,
+    allow_steam_appid: bool,
+    scan: &mut HygieneScan,
+) -> Result<(), String> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .map_err(|e| format!("failed to read {}: {e}", dir.display()))?
         .map(|entry| entry.map(|e| e.path()))
@@ -338,14 +415,14 @@ fn scan_tree(root: &Path, dir: &Path, scan: &mut HygieneScan) -> Result<(), Stri
             if name == ".engine" || name == ".git" {
                 scan.engine_dirs.push(rel);
             }
-            scan_tree(root, &path, scan)?;
+            scan_tree(root, &path, allow_steam_appid, scan)?;
             continue;
         }
 
         if is_private_ticket_filename(&name) {
             scan.private_tickets.push(rel.clone());
         }
-        if is_dev_marker_file(&path, &rel, &name) {
+        if is_dev_marker_file(&path, &rel, &name, allow_steam_appid) {
             scan.dev_markers.push(rel);
         }
     }
@@ -373,15 +450,13 @@ fn is_private_ticket_filename(lower_name: &str) -> bool {
         || lower_name.ends_with(".pem")
 }
 
-fn is_dev_marker_file(path: &Path, rel: &str, lower_name: &str) -> bool {
+fn is_dev_marker_file(path: &Path, rel: &str, lower_name: &str, allow_steam_appid: bool) -> bool {
+    if lower_name == "steam_appid.txt" {
+        return !allow_steam_appid;
+    }
     if matches!(
         lower_name,
-        "steam_appid.txt"
-            | "native.lock"
-            | ".dev-only"
-            | "dev-only.marker"
-            | "dev_only"
-            | "dev_only.txt"
+        "native.lock" | ".dev-only" | "dev-only.marker" | "dev_only" | "dev_only.txt"
     ) || lower_name.ends_with(".pdb")
         || lower_name.ends_with(".dwp")
     {
@@ -723,5 +798,89 @@ mod tests {
         assert!(!check_passed(&dirty_report, "desktop.no_dev_markers"));
         assert!(!check_passed(&dirty_report, "desktop.no_private_tickets"));
         assert!(!dirty_report.to_string().contains(sentinel));
+    }
+
+    #[test]
+    fn steam_targeted_desktop_package_validates_steam_appid_and_rejects_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        write_clean_windows_package(dir.path());
+
+        // 1. --require-steam fails cleanly when steam_appid.txt is absent.
+        let missing = verify_package::verify_with_options(
+            dir.path(),
+            None,
+            None,
+            verify_package::SteamVerifyOptions {
+                require_steam: true,
+                expected_app_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(missing["passed"], false);
+        assert!(!check_passed(&missing, "desktop.steam_appid"));
+        assert!(check_passed(&missing, "desktop.no_dev_markers"));
+
+        // 2. Write valid steam_appid.txt via engine_platform_host helper -> passes Steam verification!
+        engine_platform_host::steam::write_steam_appid_file(dir.path(), 480).unwrap();
+        let ok = verify_package::verify_with_options(
+            dir.path(),
+            None,
+            None,
+            verify_package::SteamVerifyOptions {
+                require_steam: true,
+                expected_app_id: Some(480),
+            },
+        )
+        .unwrap();
+        assert_eq!(ok["passed"], true, "{ok}");
+        assert!(check_passed(&ok, "desktop.steam_appid"));
+        assert!(check_passed(&ok, "desktop.no_dev_markers"));
+
+        // 3. Non-Steam verification STILL rejects steam_appid.txt as a dev marker!
+        let non_steam = verify_package::verify(dir.path(), None).unwrap();
+        assert_eq!(non_steam["passed"], false);
+        assert!(!check_passed(&non_steam, "desktop.no_dev_markers"));
+
+        // 4. Mismatched --steam-appid fails desktop.steam_appid.
+        let mismatch = verify_package::verify_with_options(
+            dir.path(),
+            None,
+            None,
+            verify_package::SteamVerifyOptions {
+                require_steam: false,
+                expected_app_id: Some(999),
+            },
+        )
+        .unwrap();
+        assert_eq!(mismatch["passed"], false);
+        assert!(!check_passed(&mismatch, "desktop.steam_appid"));
+
+        // 5. Non-numeric or zero steam_appid.txt fails desktop.steam_appid.
+        fs::write(dir.path().join("steam_appid.txt"), b"not-a-number\n").unwrap();
+        let invalid = verify_package::verify_with_options(
+            dir.path(),
+            None,
+            None,
+            verify_package::SteamVerifyOptions {
+                require_steam: true,
+                expected_app_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(invalid["passed"], false);
+        assert!(!check_passed(&invalid, "desktop.steam_appid"));
+
+        // 6. --steam-appid 0 is rejected upfront with invalid_steam_appid.
+        let zero = verify_package::verify_with_options(
+            dir.path(),
+            None,
+            None,
+            verify_package::SteamVerifyOptions {
+                require_steam: true,
+                expected_app_id: Some(0),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(zero.code, "invalid_steam_appid");
     }
 }

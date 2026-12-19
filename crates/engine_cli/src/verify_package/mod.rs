@@ -48,8 +48,21 @@ impl Check {
     }
 }
 
+/// Optional Steam-targeted verification policy for desktop packages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SteamVerifyOptions {
+    pub require_steam: bool,
+    pub expected_app_id: Option<u32>,
+}
+
+impl SteamVerifyOptions {
+    pub fn is_steam_targeted(self) -> bool {
+        self.require_steam || self.expected_app_id.is_some()
+    }
+}
+
 pub fn verify(package: &Path, expect_channel: Option<ReleaseChannel>) -> Result<Value, CliError> {
-    verify_with_target(package, expect_channel, None)
+    verify_with_options(package, expect_channel, None, SteamVerifyOptions::default())
 }
 
 pub fn verify_with_target(
@@ -57,7 +70,37 @@ pub fn verify_with_target(
     expect_channel: Option<ReleaseChannel>,
     target: Option<ExportTarget>,
 ) -> Result<Value, CliError> {
+    verify_with_options(
+        package,
+        expect_channel,
+        target,
+        SteamVerifyOptions::default(),
+    )
+}
+
+pub fn verify_with_options(
+    package: &Path,
+    expect_channel: Option<ReleaseChannel>,
+    target: Option<ExportTarget>,
+    steam: SteamVerifyOptions,
+) -> Result<Value, CliError> {
+    if let Some(app_id) = steam.expected_app_id
+        && let Err(msg) = engine_platform_host::steam::validate_steam_appid(app_id)
+    {
+        return Err(CliError::new(
+            "invalid_steam_appid",
+            msg,
+            json!({ "steam_appid": app_id }),
+        ));
+    }
     if target == Some(ExportTarget::Web) {
+        if steam.is_steam_targeted() {
+            return Err(CliError::new(
+                "invalid_verify_options",
+                "--require-steam and --steam-appid apply only to desktop packages",
+                json!({ "target": "web" }),
+            ));
+        }
         return web::verify_web_package(package);
     }
     let manifest_path = package.join("export-manifest.json");
@@ -101,6 +144,13 @@ pub fn verify_with_target(
 
     match detected {
         Some(ExportTarget::Web) => {
+            if steam.is_steam_targeted() {
+                return Err(CliError::new(
+                    "invalid_verify_options",
+                    "--require-steam and --steam-appid apply only to desktop packages",
+                    json!({ "target": "web" }),
+                ));
+            }
             let (checks, summary) = web::verify(package, &manifest, manifest_name);
             let shell = manifest["shell"].as_str().unwrap_or("dev");
             Ok(json!({
@@ -112,11 +162,18 @@ pub fn verify_with_target(
             }))
         }
         Some(ExportTarget::Android) => {
+            if steam.is_steam_targeted() {
+                return Err(CliError::new(
+                    "invalid_verify_options",
+                    "--require-steam and --steam-appid apply only to desktop packages",
+                    json!({ "target": "android" }),
+                ));
+            }
             let checks = android::verify(package, &manifest, expect_channel);
             Ok(json!({"passed": checks.iter().all(|c| c.passed), "checks": checks}))
         }
         Some(ExportTarget::Windows | ExportTarget::Macos | ExportTarget::Linux) => {
-            let checks = desktop::verify(package, &manifest);
+            let checks = desktop::verify_with_steam(package, &manifest, steam);
             Ok(json!({"passed": checks.iter().all(|c| c.passed), "checks": checks}))
         }
         _ => Err(CliError::new(

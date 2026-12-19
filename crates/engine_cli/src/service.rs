@@ -181,7 +181,8 @@ impl ProjectService {
                     | "find_scene_not_found"
                     | "scene_tree_not_found"
                     | "budget_scene_not_found"
-                    | "unknown_component_schema" => 404,
+                    | "unknown_component_schema"
+                    | "perf_fix_missing_cargo_toml" => 404,
                     "revision_conflict"
                     | "stale_query_observation"
                     | "stale_query_cursor"
@@ -276,6 +277,23 @@ impl ProjectService {
                 Ok(Reply::Json(
                     serde_json::to_value(audit).map_err(crate::serialization_error)?,
                 ))
+            }
+            ("POST", "/api/perf-fix") => {
+                #[derive(Default, serde::Deserialize)]
+                #[serde(default, deny_unknown_fields)]
+                struct PerfFixBody {
+                    dry_run: bool,
+                }
+                let raw = read_json_body(request, 8 * 1024)?;
+                let body: PerfFixBody = if raw.iter().all(|b| b.is_ascii_whitespace()) {
+                    PerfFixBody::default()
+                } else {
+                    serde_json::from_slice(&raw).map_err(crate::serialization_error)?
+                };
+                Ok(Reply::Json(crate::perf_fix::apply_perf_fix(
+                    self.project.root(),
+                    body.dry_run,
+                )?))
             }
             ("GET", "/api/context") => {
                 let max_entities = query_optional_usize(query, "max_entities")?
@@ -1975,5 +1993,65 @@ mod tests {
         assert_eq!(status, 403);
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error"]["code"], "forbidden_origin");
+    }
+
+    #[test]
+    fn http_perf_fix_previews_applies_is_idempotent_and_enforces_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        let original =
+            "# Custom comment\n[workspace]\nmembers = []\n\n[profile.release]\nopt-level = \"s\"\n";
+        std::fs::write(dir.path().join("Cargo.toml"), original).unwrap();
+        std::fs::write(
+            dir.path().join("engine.toml"),
+            "format_version = 1\nname = \"HttpPerfFix\"\nentry_scene = \"scenes/main.scene.json\"\n\n[build]\nphysics2d = false\nphysics3d = true\n",
+        )
+        .unwrap();
+        let service = ProjectService::bind(dir.path(), &web, 0).unwrap();
+
+        // 1. Dry-run previews changes without mutating Cargo.toml on disk.
+        let (status, dry) = post_json(&service, "/api/perf-fix", r#"{"dry_run":true}"#, None);
+        assert_eq!(status, 200);
+        assert_eq!(dry["ok"], true);
+        assert_eq!(dry["result"]["dry_run"], true);
+        assert_eq!(dry["result"]["changed"], true);
+        assert_eq!(dry["result"]["after"]["advisory_count"], 0);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Cargo.toml")).unwrap(),
+            original
+        );
+
+        // 2. Apply with default empty object writes Cargo.toml and clears advisories.
+        let (status, applied) = post_json(&service, "/api/perf-fix", "{}", None);
+        assert_eq!(status, 200);
+        assert_eq!(applied["ok"], true);
+        assert_eq!(applied["result"]["dry_run"], false);
+        assert_eq!(applied["result"]["changed"], true);
+        assert_eq!(applied["result"]["after"]["advisory_count"], 0);
+        let disk = std::fs::read_to_string(dir.path().join("Cargo.toml")).unwrap();
+        assert!(disk.contains("# Custom comment"));
+        assert!(disk.contains("[profile.wasm-release]"));
+
+        // 3. Second apply is idempotent (changed == false).
+        let (status, second) = post_json(&service, "/api/perf-fix", r#"{"dry_run":false}"#, None);
+        assert_eq!(status, 200);
+        assert_eq!(second["result"]["changed"], false);
+
+        // 4. Unknown body field -> 400.
+        let (status, bad) = post_json(&service, "/api/perf-fix", r#"{"bogus":1}"#, None);
+        assert_eq!(status, 400);
+        assert_eq!(bad["ok"], false);
+
+        // 5. Cross-origin Origin header -> 403 forbidden_origin.
+        let (status, cross) = post_json(
+            &service,
+            "/api/perf-fix",
+            r#"{"dry_run":true}"#,
+            Some("http://evil.example"),
+        );
+        assert_eq!(status, 403);
+        assert_eq!(cross["ok"], false);
+        assert_eq!(cross["error"]["code"], "forbidden_origin");
     }
 }

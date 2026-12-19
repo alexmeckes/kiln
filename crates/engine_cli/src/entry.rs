@@ -830,6 +830,39 @@ mod tests {
         };
         assert_eq!(scene.as_deref(), Some("scenes/main.scene.json"));
 
+        let parsed =
+            EntryCli::try_parse_from(["kiln", "new", "my-action", "--template", "3d-action"])
+                .unwrap();
+        let Command::New { template, .. } = parsed.command else {
+            panic!("expected new");
+        };
+        assert_eq!(template, "3d-action");
+
+        let parsed = EntryCli::try_parse_from(["kiln", "new", "my-default"]).unwrap();
+        let Command::New { template, .. } = parsed.command else {
+            panic!("expected new");
+        };
+        assert_eq!(template, "game");
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "verify-package",
+            "--package",
+            "dist",
+            "--require-steam",
+            "--steam-appid",
+            "480",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::VerifyPackage {
+                require_steam: true,
+                steam_appid: Some(480),
+                ..
+            }
+        ));
+
         let parsed = EntryCli::try_parse_from([
             "engine",
             "discover",
