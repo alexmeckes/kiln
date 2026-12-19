@@ -794,6 +794,7 @@ struct ViewContainers {
     transparent_order: Vec<particles::TransparentEntry<'static>>,
     transparent_draws: Vec<TransparentDraw<'static>>,
     mesh_particles: Vec<RenderEntity>,
+    instance_world_bounds: Vec<(Vec3, Vec3)>,
     decal_source: Vec<[Vec3; 3]>,
     lighting2d_scratch: Option<Box<lighting2d::Uniforms>>,
     trail_scratch: trails::Scratch,
@@ -835,6 +836,12 @@ impl ViewContainers {
             > staging::PER_BUFFER_LIMIT
         {
             self.decal_source = Vec::new();
+        }
+        self.instance_world_bounds.clear();
+        if self.instance_world_bounds.capacity() * std::mem::size_of::<(Vec3, Vec3)>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.instance_world_bounds = Vec::new();
         }
         // Bound oversized retained capacities to the same per-lane limit as CPU staging.
         if self.batches.capacity() * std::mem::size_of::<Batch>() > staging::PER_BUFFER_LIMIT {

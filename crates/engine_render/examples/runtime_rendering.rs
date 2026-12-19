@@ -1358,9 +1358,9 @@ fn main() -> Result<(), String> {
         return Err("Invalid mesh admission accepted".into());
     }
     let mut missing_view = valid.clone();
-    missing_view[0].view_texture = Some(engine_model::ViewTexture {
+    missing_view[0].view_texture = Some(Box::new(engine_model::ViewTexture {
         view: "missing".into(),
-    });
+    }));
     if renderer
         .prepare_scene_render_pipeline(&missing_view)
         .is_ok()

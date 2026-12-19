@@ -603,3 +603,137 @@ fn wave38_trail_frustum_culling_culls_offscreen_keeps_boundary_and_non_finite() 
         "off-screen culled trail strip must leave visible vertices 100% bit-exact"
     );
 }
+
+#[test]
+fn wave42_zero_alloc_trail_validation_parity_and_scratch_capacity_stability() {
+    let make_uuid = |n: usize| format!("74000000-0000-4000-8000-{n:012x}");
+    let mut scratch = trails::Scratch::default();
+    let cam = camera();
+
+    // Interleaved standalone + particle-attached strips with multiple strips per history.
+    let mut mixed = Vec::new();
+    for i in 0..8usize {
+        let mut s1 = strip(&[[-1.0, i as f32 * 0.1, 0.0], [0.0, i as f32 * 0.1, 0.0]]);
+        s1.emitter = make_uuid(i + 1);
+        s1.strip_serial = 1;
+        s1.points[0].serial = 1;
+        s1.points[1].serial = 2;
+        mixed.push(s1);
+
+        let mut p1 = strip(&[[0.0, i as f32 * 0.1, 0.0], [1.0, i as f32 * 0.1, 0.0]]);
+        p1.emitter = make_uuid(i + 100);
+        p1.particle_serial = Some((i as u32) + 1);
+        p1.strip_serial = 1;
+        p1.points[0].serial = 1;
+        p1.points[1].serial = 2;
+        mixed.push(p1);
+    }
+    // Second strip for emitter 1 with strictly advancing serials.
+    let mut s1_next = strip(&[[0.2, 0.0, 0.0], [1.2, 0.0, 0.0]]);
+    s1_next.emitter = make_uuid(1);
+    s1_next.strip_serial = 5;
+    s1_next.points[0].serial = 5;
+    s1_next.points[1].serial = 6;
+    mixed.push(s1_next);
+
+    // Warm up scratch and verify zero pointer/capacity growth across repeated frames.
+    let mut chunks = Vec::new();
+    trails::fill_frame_sorted(&mixed, &cam, 1.0, &[], &[], &mut scratch, &mut chunks).unwrap();
+    let warm_ptr = scratch.order.as_ptr();
+    let warm_cap = scratch.order.capacity();
+    assert!(warm_cap >= mixed.len());
+    for _ in 0..16 {
+        trails::fill_frame_sorted(&mixed, &cam, 1.0, &[], &[], &mut scratch, &mut chunks).unwrap();
+        assert_eq!(scratch.order.as_ptr(), warm_ptr);
+        assert_eq!(scratch.order.capacity(), warm_cap);
+    }
+
+    // Duplicate (emitter, particle_serial, strip_serial) rejected even on empty strips.
+    let mut dup_empty = vec![strip(&[]), strip(&[])];
+    dup_empty[0].strip_serial = 7;
+    dup_empty[1].strip_serial = 7;
+    assert!(
+        trails::validate_with_scratch(&dup_empty, &mut scratch.order)
+            .unwrap_err()
+            .contains("duplicate strip")
+    );
+
+    // Out-of-order point serial across strips of same history rejected identically.
+    let mut out_of_order = vec![
+        strip(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+        strip(&[[1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]),
+    ];
+    out_of_order[0].strip_serial = 10;
+    out_of_order[0].points[0].serial = 10;
+    out_of_order[0].points[1].serial = 11;
+    out_of_order[1].strip_serial = 2;
+    out_of_order[1].points[0].serial = 2;
+    out_of_order[1].points[1].serial = 3;
+    assert!(
+        trails::validate_with_scratch(&out_of_order, &mut scratch.order)
+            .unwrap_err()
+            .contains("invalid point serial")
+    );
+
+    // Exceeding MAX_EMITTERS (32) standalone emitters rejected.
+    let too_many_standalone: Vec<TrailRenderStrip> = (0..=trails::MAX_EMITTERS)
+        .map(|i| {
+            let mut s = strip(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+            s.emitter = make_uuid(i + 1);
+            s
+        })
+        .collect();
+    assert!(
+        trails::validate_with_scratch(&too_many_standalone, &mut scratch.order)
+            .unwrap_err()
+            .contains("owner/history bounds")
+    );
+
+    // Exceeding 256 particle histories on a single owner rejected.
+    let too_many_histories: Vec<TrailRenderStrip> = (0..257u32)
+        .map(|p| {
+            let mut s = strip(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+            s.emitter = make_uuid(1);
+            s.particle_serial = Some(p);
+            s
+        })
+        .collect();
+    assert!(
+        trails::validate_with_scratch(&too_many_histories, &mut scratch.order)
+            .unwrap_err()
+            .contains("owner/history bounds")
+    );
+
+    // Exceeding 64 particle owners rejected.
+    let too_many_particle_owners: Vec<TrailRenderStrip> = (0..65usize)
+        .map(|i| {
+            let mut s = strip(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+            s.emitter = make_uuid(i + 1);
+            s.particle_serial = Some(1);
+            s
+        })
+        .collect();
+    assert!(
+        trails::validate_with_scratch(&too_many_particle_owners, &mut scratch.order)
+            .unwrap_err()
+            .contains("owner/history bounds")
+    );
+
+    // Exceeding 64 points on a single particle history rejected.
+    let mut big_particle = strip(&[]);
+    big_particle.particle_serial = Some(1);
+    big_particle.points = (1..=65u32)
+        .map(|i| TrailRenderPoint {
+            serial: i,
+            position: [i as f32 * 0.1, 0.0, 0.0],
+            width: 0.2,
+            color: [1.0; 4],
+            u: (i - 1) as f32 / 64.0,
+        })
+        .collect();
+    assert!(
+        trails::validate_with_scratch(&[big_particle], &mut scratch.order)
+            .unwrap_err()
+            .contains("per-history point bounds")
+    );
+}

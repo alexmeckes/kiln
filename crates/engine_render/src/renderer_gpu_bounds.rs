@@ -110,6 +110,13 @@ fn bounds(source: &GpuParticleEmitter, model: Mat4, age: Option<u32>) -> Bounds 
     SourceEnvelope::new(source).bounds(source.lifetime_ticks, model, age)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FrustumContainment {
+    Outside,
+    Intersecting,
+    Inside,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct FrustumPlanes {
     finite: bool,
@@ -140,11 +147,12 @@ impl FrustumPlanes {
         }
     }
 
-    /// Conservative AABB-vs-frustum intersection test. Non-finite bounds or
-    /// frusta always return `true` so uncertain math can never drop a caster.
-    pub(super) fn intersects_aabb(&self, min: glam::Vec3, max: glam::Vec3) -> bool {
+    /// Conservative AABB-vs-frustum classification. Non-finite bounds or frusta
+    /// fail open to `Intersecting` so uncertain math never drops a caster or skips
+    /// per-instance culling erroneously.
+    pub(super) fn classify_aabb(&self, min: glam::Vec3, max: glam::Vec3) -> FrustumContainment {
         if !self.finite || !min.is_finite() || !max.is_finite() {
-            return true;
+            return FrustumContainment::Intersecting;
         }
         let min_d = min.as_dvec3();
         let max_d = max.as_dvec3();
@@ -152,7 +160,13 @@ impl FrustumPlanes {
             center: (min_d + max_d) * 0.5,
             half: (max_d - min_d).abs() * 0.5,
         }
-        .visible_in(self)
+        .classify_in(self)
+    }
+
+    /// Conservative AABB-vs-frustum intersection test. Non-finite bounds or
+    /// frusta always return `true` so uncertain math can never drop a caster.
+    pub(super) fn intersects_aabb(&self, min: glam::Vec3, max: glam::Vec3) -> bool {
+        self.classify_aabb(min, max) != FrustumContainment::Outside
     }
 }
 
@@ -172,22 +186,35 @@ pub(super) fn transform_aabb(
 }
 
 impl Bounds {
-    fn visible_in(self, frustum: &FrustumPlanes) -> bool {
+    fn classify_in(self, frustum: &FrustumPlanes) -> FrustumContainment {
         if !self.center.is_finite() || !self.half.is_finite() || !frustum.finite {
-            return true; // Uncertain math must never hide an effect.
+            return FrustumContainment::Intersecting; // Uncertain math must never hide an effect.
         }
         let center4 = self.center.extend(1.);
         let abs_extent4 = (self.center.abs() + self.half).extend(1.);
+        let mut all_inside = true;
         for &(a, b) in &frustum.planes {
             let plane = a + b;
-            let maximum = plane.dot(center4) + plane.truncate().abs().dot(self.half);
+            let center_dot = plane.dot(center4);
+            let extent = plane.truncate().abs().dot(self.half);
             let magnitude = (a.abs() + b.abs()).dot(abs_extent4);
             let margin = 64. * f64::from(f32::EPSILON) * magnitude.max(1.);
-            if maximum < -margin {
-                return false;
+            if center_dot + extent < -margin {
+                return FrustumContainment::Outside;
+            }
+            if center_dot - extent < margin {
+                all_inside = false;
             }
         }
-        true
+        if all_inside {
+            FrustumContainment::Inside
+        } else {
+            FrustumContainment::Intersecting
+        }
+    }
+
+    fn visible_in(self, frustum: &FrustumPlanes) -> bool {
+        self.classify_in(frustum) != FrustumContainment::Outside
     }
 }
 
@@ -484,5 +511,104 @@ mod tests {
             })
             .collect();
         assert_eq!(visible_faces, vec![0]);
+    }
+
+    #[test]
+    fn wave42_classify_aabb_inside_intersecting_outside_and_non_finite_parity() {
+        // Identity WebGPU clip volume: x,y in [-1, 1], z in [0, 1].
+        let id = FrustumPlanes::new(Mat4::IDENTITY);
+        assert_eq!(
+            id.classify_aabb(
+                glam::Vec3::new(-0.5, -0.5, 0.2),
+                glam::Vec3::new(0.5, 0.5, 0.8)
+            ),
+            FrustumContainment::Inside
+        );
+        // Straddling +X plane.
+        assert_eq!(
+            id.classify_aabb(
+                glam::Vec3::new(0.5, -0.5, 0.2),
+                glam::Vec3::new(1.5, 0.5, 0.8)
+            ),
+            FrustumContainment::Intersecting
+        );
+        // Straddling near plane z=0.
+        assert_eq!(
+            id.classify_aabb(
+                glam::Vec3::new(-0.2, -0.2, -0.1),
+                glam::Vec3::new(0.2, 0.2, 0.3)
+            ),
+            FrustumContainment::Intersecting
+        );
+        // Strictly outside each of the 6 planes.
+        for (min, max) in [
+            (
+                glam::Vec3::new(-3.0, -0.2, 0.2),
+                glam::Vec3::new(-1.5, 0.2, 0.8),
+            ),
+            (
+                glam::Vec3::new(1.5, -0.2, 0.2),
+                glam::Vec3::new(3.0, 0.2, 0.8),
+            ),
+            (
+                glam::Vec3::new(-0.2, -3.0, 0.2),
+                glam::Vec3::new(0.2, -1.5, 0.8),
+            ),
+            (
+                glam::Vec3::new(-0.2, 1.5, 0.2),
+                glam::Vec3::new(0.2, 3.0, 0.8),
+            ),
+            (
+                glam::Vec3::new(-0.2, -0.2, -1.0),
+                glam::Vec3::new(0.2, 0.2, -0.2),
+            ),
+            (
+                glam::Vec3::new(-0.2, -0.2, 1.2),
+                glam::Vec3::new(0.2, 0.2, 2.0),
+            ),
+        ] {
+            assert_eq!(id.classify_aabb(min, max), FrustumContainment::Outside);
+            assert!(!id.intersects_aabb(min, max));
+        }
+        // Non-finite bounds or frustum always fail open to Intersecting.
+        assert_eq!(
+            id.classify_aabb(glam::Vec3::splat(f32::NAN), glam::Vec3::ONE),
+            FrustumContainment::Intersecting
+        );
+        assert_eq!(
+            FrustumPlanes::new(Mat4::from_scale(glam::Vec3::splat(f32::INFINITY))).classify_aabb(
+                glam::Vec3::new(-0.1, -0.1, 0.2),
+                glam::Vec3::new(0.1, 0.1, 0.8)
+            ),
+            FrustumContainment::Intersecting
+        );
+
+        // Perspective frustum: inside batch guarantees every contained child AABB intersects.
+        let proj = Mat4::perspective_rh(1.0, 1.0, 0.1, 100.0)
+            * Mat4::look_at_rh(
+                glam::Vec3::new(0.0, 0.0, 10.0),
+                glam::Vec3::ZERO,
+                glam::Vec3::Y,
+            );
+        let persp = FrustumPlanes::new(proj);
+        let batch_min = glam::Vec3::new(-1.0, -1.0, -1.0);
+        let batch_max = glam::Vec3::new(1.0, 1.0, 1.0);
+        assert_eq!(
+            persp.classify_aabb(batch_min, batch_max),
+            FrustumContainment::Inside
+        );
+        for &x in &[-0.9f32, 0.0, 0.9] {
+            for &y in &[-0.9f32, 0.0, 0.9] {
+                for &z in &[-0.9f32, 0.0, 0.9] {
+                    let p = glam::Vec3::new(x, y, z);
+                    assert!(
+                        persp.intersects_aabb(
+                            p - glam::Vec3::splat(0.1),
+                            p + glam::Vec3::splat(0.1)
+                        )
+                    );
+                }
+            }
+        }
     }
 }
