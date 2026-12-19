@@ -153,34 +153,37 @@ impl Canvas<'_> {
                 .ok_or("Shaped native font missing")?;
             let bytes = engine_features::decode_font(packet)?;
             let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
+            let font_id = canvas::external_font_id(&packet.sha256);
             let aliased = self.raster.aliased(&text.font);
-            let mut outline = Outline::new([0.; 2], 1.);
-            for (offset, color) in copies {
-                self.shaped_colored(
-                    shaped,
-                    &face,
-                    [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
-                    clip,
-                    aliased,
-                    Some(color),
-                    &mut outline,
-                )?;
-            }
-            self.shaped_colored(shaped, &face, origin, clip, aliased, None, &mut outline)
+            canvas::with_text_scratch(|_, outline| {
+                for (offset, color) in copies {
+                    self.shaped_colored(
+                        shaped,
+                        &face,
+                        font_id,
+                        [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
+                        clip,
+                        aliased,
+                        Some(color),
+                        outline,
+                    )?;
+                }
+                self.shaped_colored(shaped, &face, font_id, origin, clip, aliased, None, outline)
+            })
         } else {
-            let mut faces = EmbeddedFaces::default();
-            let mut outline = Outline::new([0.; 2], 1.);
-            for (offset, color) in copies {
-                self.text_colored(
-                    text,
-                    [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
-                    clip,
-                    Some(color),
-                    &mut faces,
-                    &mut outline,
-                )?;
-            }
-            self.text_colored(text, origin, clip, None, &mut faces, &mut outline)
+            canvas::with_text_scratch(|faces, outline| {
+                for (offset, color) in copies {
+                    self.text_colored(
+                        text,
+                        [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
+                        clip,
+                        Some(color),
+                        faces,
+                        outline,
+                    )?;
+                }
+                self.text_colored(text, origin, clip, None, faces, outline)
+            })
         }
     }
 }

@@ -12,7 +12,7 @@ mod drag;
 mod stylized;
 #[path = "native_ui_widgets.rs"]
 mod widgets;
-use canvas::{Canvas, EmbeddedFaces, Outline, clear_rgba_buffer};
+use canvas::{Canvas, clear_rgba_buffer};
 use engine_features::{
     UiControl, UiControlSample, UiElement, UiInputSample, UiLayout, UiLayoutReport,
     UiLayoutRequest, UiResolvedElement, UiState, UiText, UiTextReport, UiWidget,
@@ -2283,38 +2283,39 @@ fn caret_position(report: &UiTextReport, cursor: usize) -> Result<[f32; 3], Stri
     }
     let mut offset = 0;
     let mut last = [0., 0., 20.];
-    let mut faces = EmbeddedFaces::default();
-    for fragment in &report.fragments {
-        let start = report.plain_text[offset..]
-            .find(&fragment.text)
-            .map_or(offset, |i| offset + i);
-        let end = start + fragment.text.len();
-        offset = end;
-        let face = faces.get(fragment.italic, fragment.bold)?;
-        let scale = fragment.font_size / f32::from(face.units_per_em());
-        let prefix = cursor.saturating_sub(start).min(fragment.text.len());
-        let mut width = 0.;
-        for (i, c) in fragment.text.char_indices() {
-            if i >= prefix {
-                break;
+    canvas::with_text_scratch(|faces, _| {
+        for fragment in &report.fragments {
+            let start = report.plain_text[offset..]
+                .find(&fragment.text)
+                .map_or(offset, |i| offset + i);
+            let end = start + fragment.text.len();
+            offset = end;
+            let face = faces.get(fragment.italic, fragment.bold)?;
+            let scale = fragment.font_size / f32::from(face.units_per_em());
+            let prefix = cursor.saturating_sub(start).min(fragment.text.len());
+            let mut width = 0.;
+            for (i, c) in fragment.text.char_indices() {
+                if i >= prefix {
+                    break;
+                }
+                let glyph = face
+                    .glyph_index(c)
+                    .or_else(|| face.glyph_index('\u{fffd}'))
+                    .ok_or("Native caret glyph missing")?;
+                width += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale
+                    + report.letter_spacing;
             }
-            let glyph = face
-                .glyph_index(c)
-                .or_else(|| face.glyph_index('\u{fffd}'))
-                .ok_or("Native caret glyph missing")?;
-            width += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale
-                + report.letter_spacing;
+            last = [
+                fragment.position[0] + width,
+                fragment.position[1],
+                fragment.size[1],
+            ];
+            if cursor <= end {
+                return Ok(last);
+            }
         }
-        last = [
-            fragment.position[0] + width,
-            fragment.position[1],
-            fragment.size[1],
-        ];
-        if cursor <= end {
-            return Ok(last);
-        }
-    }
-    Ok(last)
+        Ok(last)
+    })
 }
 
 fn ui_accent() -> [f32; 4] {

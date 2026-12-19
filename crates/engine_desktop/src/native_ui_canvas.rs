@@ -11,28 +11,387 @@ pub(super) struct Canvas<'a> {
 
 type OutlineScratch = (Vec<f32>, Vec<(f32, i32)>, Vec<([f32; 2], [f32; 2])>);
 
+pub(super) const GLYPH_CACHE_MAX_ENTRIES: usize = 1024;
+pub(super) const GLYPH_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+const GLYPH_CACHE_MAX_SINGLE_BYTES: usize = GLYPH_CACHE_MAX_BYTES / 4;
+const SUBPIXEL_BINS: u8 = 4;
+const EMBEDDED_REGULAR_FONT_ID: u64 = 0;
+const EMBEDDED_ITALIC_FONT_ID: u64 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct GlyphCacheKey {
+    pub(super) font_id: u64,
+    pub(super) glyph_id: u16,
+    pub(super) scale_bits: u32,
+    pub(super) bold: bool,
+    pub(super) italic: bool,
+    pub(super) aliased: bool,
+    pub(super) sub_x: u8,
+    pub(super) sub_y: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CachedGlyphMask {
+    pub(super) offset_x: i32,
+    pub(super) offset_y: i32,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) alpha_bytes: Vec<u8>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct GlyphCacheStats {
+    pub(super) entries: usize,
+    pub(super) bytes: usize,
+    pub(super) hits: u64,
+    pub(super) misses: u64,
+    pub(super) evictions: u64,
+}
+
+struct GlyphCacheEntry {
+    mask: CachedGlyphMask,
+    last_used: u64,
+}
+
+pub(super) struct GlyphCache {
+    entries: std::collections::HashMap<GlyphCacheKey, GlyphCacheEntry>,
+    bytes: usize,
+    stamp: u64,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl Default for GlyphCache {
+    fn default() -> Self {
+        Self::with_limits(GLYPH_CACHE_MAX_ENTRIES, GLYPH_CACHE_MAX_BYTES)
+    }
+}
+
+impl GlyphCache {
+    pub(super) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: std::collections::HashMap::new(),
+            bytes: 0,
+            stamp: 0,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    fn next_stamp(&mut self) -> u64 {
+        self.stamp = self.stamp.wrapping_add(1);
+        self.stamp
+    }
+
+    pub(super) fn get(&mut self, key: &GlyphCacheKey) -> Option<&CachedGlyphMask> {
+        let stamp = self.next_stamp();
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.last_used = stamp;
+            self.hits += 1;
+            Some(&entry.mask)
+        } else {
+            self.misses += 1;
+            None
+        }
+    }
+
+    pub(super) fn insert(&mut self, key: GlyphCacheKey, mask: CachedGlyphMask) -> bool {
+        let entry_bytes = mask.alpha_bytes.len();
+        if self.max_entries == 0 || entry_bytes > self.max_bytes {
+            return false;
+        }
+        if let Some(prev) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(prev.mask.alpha_bytes.len());
+        }
+        while (self.entries.len() >= self.max_entries || self.bytes + entry_bytes > self.max_bytes)
+            && !self.entries.is_empty()
+        {
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(&k, _)| k);
+            if let Some(victim_key) = victim
+                && let Some(removed) = self.entries.remove(&victim_key)
+            {
+                self.bytes = self.bytes.saturating_sub(removed.mask.alpha_bytes.len());
+                self.evictions += 1;
+            }
+        }
+        let stamp = self.next_stamp();
+        self.bytes += entry_bytes;
+        self.entries.insert(
+            key,
+            GlyphCacheEntry {
+                mask,
+                last_used: stamp,
+            },
+        );
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+        self.stamp = 0;
+        self.hits = 0;
+        self.misses = 0;
+        self.evictions = 0;
+    }
+
+    #[cfg(test)]
+    pub(super) fn stats(&self) -> GlyphCacheStats {
+        GlyphCacheStats {
+            entries: self.entries.len(),
+            bytes: self.bytes,
+            hits: self.hits,
+            misses: self.misses,
+            evictions: self.evictions,
+        }
+    }
+}
+
 thread_local! {
     static OUTLINE_SCRATCH: std::cell::RefCell<OutlineScratch> =
         const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
+    static GLYPH_CACHE: std::cell::RefCell<GlyphCache> =
+        std::cell::RefCell::new(GlyphCache::default());
+    static TEXT_SCRATCH: std::cell::RefCell<(EmbeddedFaces, Outline)> =
+        std::cell::RefCell::new((EmbeddedFaces::default(), Outline::new([0.; 2], 1.)));
+}
+
+#[cfg(test)]
+pub(super) fn clear_glyph_cache() {
+    GLYPH_CACHE.with(|cache| cache.borrow_mut().clear());
+}
+
+#[cfg(test)]
+pub(super) fn glyph_cache_stats() -> GlyphCacheStats {
+    GLYPH_CACHE.with(|cache| cache.borrow().stats())
+}
+
+pub(super) fn with_text_scratch<R>(f: impl FnOnce(&mut EmbeddedFaces, &mut Outline) -> R) -> R {
+    TEXT_SCRATCH.with(|scratch| {
+        let mut guard = scratch.borrow_mut();
+        let (faces, outline) = &mut *guard;
+        let result = f(faces, outline);
+        outline.edges.clear();
+        if outline.edges.capacity() > MAX_GLYPH_EDGES {
+            outline.edges = Vec::new();
+        }
+        result
+    })
+}
+
+pub(super) fn external_font_id(sha256: &str) -> u64 {
+    // FNV-1a 64-bit hash with bit 63 set so external font IDs never collide with embedded IDs 0/1.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in sha256.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash | (1u64 << 63)
+}
+
+#[inline]
+fn canonical_f32_bits(value: f32) -> u32 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
+/// Split a raster-pixel coordinate into an integer pixel anchor plus a quantized
+/// `1 / SUBPIXEL_BINS` subpixel phase (`0.0, 0.25, 0.5, 0.75` — exact IEEE-754 fractions).
+#[inline]
+pub(super) fn split_subpixel(coord: f32) -> (i32, u8, f32) {
+    let q = (coord * f32::from(SUBPIXEL_BINS)).round() as i64;
+    let bin = q.rem_euclid(i64::from(SUBPIXEL_BINS)) as u8;
+    let anchor = q.div_euclid(i64::from(SUBPIXEL_BINS)) as i32;
+    let frac = f32::from(bin) / f32::from(SUBPIXEL_BINS);
+    (anchor, bin, frac)
+}
+
+#[inline]
+fn clip_cuts_glyph_fractionally(
+    gx0: i32,
+    gy0: i32,
+    gx1: i32,
+    gy1: i32,
+    clip_raster: [f32; 4],
+) -> bool {
+    let cl = clip_raster[0];
+    let ct = clip_raster[1];
+    let cr = cl + clip_raster[2];
+    let cb = ct + clip_raster[3];
+    (gx0 < cl.ceil() as i32 && cl.fract() != 0.)
+        || (gx1 > cr.floor() as i32 && cr.fract() != 0.)
+        || (gy0 < ct.ceil() as i32 && ct.fract() != 0.)
+        || (gy1 > cb.floor() as i32 && cb.fract() != 0.)
+}
+
+/// Rasterize an outline already positioned at local subpixel origin `[frac_x, frac_y]`
+/// into a compact `u8` alpha-coverage mask matching `Canvas::outline` bit-for-bit.
+pub(super) fn rasterize_outline_to_mask(outline: &Outline, aliased: bool) -> CachedGlyphMask {
+    if outline.edges.is_empty() {
+        return CachedGlyphMask {
+            offset_x: 0,
+            offset_y: 0,
+            width: 0,
+            height: 0,
+            alpha_bytes: Vec::new(),
+        };
+    }
+    let [min, max] = outline.bounds;
+    if !(min[0].is_finite() && min[1].is_finite() && max[0].is_finite() && max[1].is_finite()) {
+        return CachedGlyphMask {
+            offset_x: 0,
+            offset_y: 0,
+            width: 0,
+            height: 0,
+            alpha_bytes: Vec::new(),
+        };
+    }
+    let min_x = min[0].floor() as i32;
+    let min_y = min[1].floor() as i32;
+    let max_x = max[0].ceil() as i32;
+    let max_y = max[1].ceil() as i32;
+    if max_x <= min_x || max_y <= min_y {
+        return CachedGlyphMask {
+            offset_x: 0,
+            offset_y: 0,
+            width: 0,
+            height: 0,
+            alpha_bytes: Vec::new(),
+        };
+    }
+    let width = (max_x - min_x) as u32;
+    let height = (max_y - min_y) as u32;
+    let span = width as usize;
+    let mut alpha_bytes = vec![0u8; span * height as usize];
+    OUTLINE_SCRATCH.with(|scratch| {
+        let mut guard = scratch.borrow_mut();
+        let (coverage, crossings, row_edges) = &mut *guard;
+        coverage.resize(span, 0.);
+        if crossings.capacity() < outline.edges.len() {
+            crossings.reserve(outline.edges.len() - crossings.capacity());
+        }
+        for row_idx in 0..height as usize {
+            let py = min_y + row_idx as i32;
+            let row_top = py as f32;
+            let row_bot = row_top + 1.;
+            row_edges.clear();
+            for &(a, b) in &outline.edges {
+                let (e_min_y, e_max_y) = if a[1] <= b[1] {
+                    (a[1], b[1])
+                } else {
+                    (b[1], a[1])
+                };
+                if e_max_y > row_top && e_min_y < row_bot {
+                    row_edges.push((a, b));
+                }
+            }
+            if row_edges.is_empty() {
+                continue;
+            }
+            coverage.fill(0.);
+            for sample in 0..4 {
+                let sy = row_top + (sample as f32 + 0.5) / 4.;
+                crossings.clear();
+                for (a, b) in row_edges.iter() {
+                    if (a[1] <= sy && b[1] > sy) || (b[1] <= sy && a[1] > sy) {
+                        crossings.push((
+                            a[0] + (sy - a[1]) * (b[0] - a[0]) / (b[1] - a[1]),
+                            if b[1] > a[1] { 1i32 } else { -1 },
+                        ));
+                    }
+                }
+                crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut winding = 0;
+                let mut start = 0.;
+                for (position, direction) in crossings.iter() {
+                    let previous = winding;
+                    winding += direction;
+                    if previous == 0 && winding != 0 {
+                        start = *position;
+                    }
+                    if previous != 0 && winding == 0 {
+                        let left = start.max(min_x as f32);
+                        let right = position.min(max_x as f32);
+                        if right <= left {
+                            continue;
+                        }
+                        let start_px = left.floor() as i32;
+                        let end_px = right.ceil() as i32;
+                        for px in start_px..end_px {
+                            coverage[(px - min_x) as usize] +=
+                                ((px as f32 + 1.).min(right) - (px as f32).max(left)).max(0.) / 4.;
+                        }
+                    }
+                }
+            }
+            let dst_row = &mut alpha_bytes[row_idx * span..(row_idx + 1) * span];
+            if aliased {
+                for (dst, &cov) in dst_row.iter_mut().zip(coverage.iter()) {
+                    if cov >= 0.5 {
+                        *dst = 255;
+                    }
+                }
+            } else {
+                for (dst, &cov) in dst_row.iter_mut().zip(coverage.iter()) {
+                    if cov > 0. {
+                        *dst = (cov.min(1.) * 255.).round() as u8;
+                    }
+                }
+            }
+        }
+        if coverage.capacity() > MAX_DIMENSION as usize {
+            *coverage = Vec::new();
+        }
+        if crossings.capacity() > 8192 {
+            *crossings = Vec::new();
+        }
+        if row_edges.capacity() > 8192 {
+            *row_edges = Vec::new();
+        }
+    });
+    CachedGlyphMask {
+        offset_x: min_x,
+        offset_y: min_y,
+        width,
+        height,
+        alpha_bytes,
+    }
 }
 
 #[derive(Default)]
 pub(super) struct EmbeddedFaces {
     regular: Option<Face<'static>>,
+    regular_bold: Option<bool>,
     italic: Option<Face<'static>>,
+    italic_bold: Option<bool>,
 }
 impl EmbeddedFaces {
     pub(super) fn get(&mut self, italic: bool, bold: bool) -> Result<&mut Face<'static>, String> {
-        let slot = if italic {
-            &mut self.italic
+        let (slot, last_bold) = if italic {
+            (&mut self.italic, &mut self.italic_bold)
         } else {
-            &mut self.regular
+            (&mut self.regular, &mut self.regular_bold)
         };
         if slot.is_none() {
             *slot = Some(Face::parse(ui_font_bytes(italic), 0).map_err(|e| e.to_string())?);
+            *last_bold = None;
         }
         let face = slot.as_mut().expect("embedded face");
-        face.set_variation(Tag::from_bytes(b"wght"), if bold { 700. } else { 400. });
+        if *last_bold != Some(bold) {
+            face.set_variation(Tag::from_bytes(b"wght"), if bold { 700. } else { 400. });
+            *last_bold = Some(bold);
+        }
         Ok(face)
     }
 }
@@ -842,11 +1201,179 @@ impl Canvas<'_> {
         }
     }
 
+    pub(super) fn blit_glyph_mask(
+        &mut self,
+        mask: &CachedGlyphMask,
+        anchor: [i32; 2],
+        clip_raster: [f32; 4],
+        color: [f32; 4],
+    ) {
+        if mask.width == 0
+            || mask.height == 0
+            || color[3] <= 0.
+            || self.width == 0
+            || self.height == 0
+        {
+            return;
+        }
+        let gx0 = anchor[0] + mask.offset_x;
+        let gy0 = anchor[1] + mask.offset_y;
+        let gx1 = gx0 + mask.width as i32;
+        let gy1 = gy0 + mask.height as i32;
+
+        let cx0 = clip_raster[0].max(0.).floor() as i32;
+        let cy0 = clip_raster[1].max(0.).floor() as i32;
+        let cx1 = (clip_raster[0] + clip_raster[2])
+            .min(self.width as f32)
+            .max(0.)
+            .ceil() as i32;
+        let cy1 = (clip_raster[1] + clip_raster[3])
+            .min(self.height as f32)
+            .max(0.)
+            .ceil() as i32;
+
+        let x0 = gx0.max(cx0).max(0);
+        let y0 = gy0.max(cy0).max(0);
+        let x1 = gx1.min(cx1).min(self.width as i32);
+        let y1 = gy1.min(cy1).min(self.height as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+
+        let unmasked = self.masks.is_empty();
+        let row_stride = self.width as usize * 4;
+        let mask_w = mask.width as usize;
+        let color_a = color[3];
+        for py in y0..y1 {
+            let my = (py - gy0) as usize;
+            let mask_row = &mask.alpha_bytes[my * mask_w..(my + 1) * mask_w];
+            let dst_row_base = (py as usize) * row_stride;
+            if unmasked {
+                let dst_row = &mut self.pixels[dst_row_base..dst_row_base + row_stride];
+                for px in x0..x1 {
+                    let cov_byte = mask_row[(px - gx0) as usize];
+                    if cov_byte == 0 {
+                        continue;
+                    }
+                    let alpha = if cov_byte == 255 {
+                        color_a
+                    } else {
+                        color_a * (f32::from(cov_byte) * INV_255)
+                    };
+                    let off = (px as usize) * 4;
+                    blend_pixel_unchecked(&mut dst_row[off..off + 4], color, alpha);
+                }
+            } else {
+                for px in x0..x1 {
+                    let cov_byte = mask_row[(px - gx0) as usize];
+                    if cov_byte == 0 {
+                        continue;
+                    }
+                    let cov = if cov_byte == 255 {
+                        1.0
+                    } else {
+                        f32::from(cov_byte) * INV_255
+                    };
+                    self.pixel(px as u32, py as u32, color, cov);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_glyph_cached(
+        &mut self,
+        face: &Face<'_>,
+        font_id: u64,
+        glyph: ttf_parser::GlyphId,
+        raster_origin: [f32; 2],
+        glyph_scale: f32,
+        bold: bool,
+        italic: bool,
+        aliased: bool,
+        clip: [f32; 4],
+        color: [f32; 4],
+        outline: &mut Outline,
+        overflow_error: &'static str,
+    ) -> Result<(), String> {
+        let (anchor_x, sub_x, frac_x) = split_subpixel(raster_origin[0]);
+        let (anchor_y, sub_y, frac_y) = split_subpixel(raster_origin[1]);
+        let clip_raster = self.raster.rect(clip);
+        let key = GlyphCacheKey {
+            font_id,
+            glyph_id: glyph.0,
+            scale_bits: canonical_f32_bits(glyph_scale),
+            bold,
+            italic,
+            aliased,
+            sub_x,
+            sub_y,
+        };
+        let mut needs_fractional_fallback = false;
+        let hit = GLYPH_CACHE.with(|cache| {
+            let mut guard = cache.borrow_mut();
+            if let Some(mask) = guard.get(&key) {
+                let gx0 = anchor_x + mask.offset_x;
+                let gy0 = anchor_y + mask.offset_y;
+                let gx1 = gx0 + mask.width as i32;
+                let gy1 = gy0 + mask.height as i32;
+                if mask.width > 0
+                    && mask.height > 0
+                    && clip_cuts_glyph_fractionally(gx0, gy0, gx1, gy1, clip_raster)
+                {
+                    needs_fractional_fallback = true;
+                } else {
+                    self.blit_glyph_mask(mask, [anchor_x, anchor_y], clip_raster, color);
+                }
+                true
+            } else {
+                false
+            }
+        });
+        if hit {
+            if needs_fractional_fallback {
+                outline.reset([frac_x, frac_y], glyph_scale);
+                face.outline_glyph(glyph, outline);
+                if outline.overflow {
+                    return Err(overflow_error.into());
+                }
+                self.outline_at(outline, [anchor_x, anchor_y], clip, color, aliased);
+            }
+            return Ok(());
+        }
+
+        outline.reset([frac_x, frac_y], glyph_scale);
+        face.outline_glyph(glyph, outline);
+        if outline.overflow {
+            return Err(overflow_error.into());
+        }
+        let mask = rasterize_outline_to_mask(outline, aliased);
+        let gx0 = anchor_x + mask.offset_x;
+        let gy0 = anchor_y + mask.offset_y;
+        let gx1 = gx0 + mask.width as i32;
+        let gy1 = gy0 + mask.height as i32;
+        let fractional_clip = mask.width > 0
+            && mask.height > 0
+            && clip_cuts_glyph_fractionally(gx0, gy0, gx1, gy1, clip_raster);
+        if fractional_clip {
+            self.outline_at(outline, [anchor_x, anchor_y], clip, color, aliased);
+        } else {
+            self.blit_glyph_mask(&mask, [anchor_x, anchor_y], clip_raster, color);
+        }
+        if mask.alpha_bytes.len() <= GLYPH_CACHE_MAX_SINGLE_BYTES {
+            GLYPH_CACHE.with(|cache| {
+                cache.borrow_mut().insert(key, mask);
+            });
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn shaped_colored(
         &mut self,
         report: &engine_features::UiShapedReport,
         face: &Face<'_>,
+        font_id: u64,
         origin: [f32; 2],
         clip: [f32; 4],
         aliased: bool,
@@ -855,23 +1382,23 @@ impl Canvas<'_> {
     ) -> Result<(), String> {
         let s = self.raster.scale;
         for glyph in &report.glyphs {
-            outline.reset(
+            self.draw_glyph_cached(
+                face,
+                font_id,
+                ttf_parser::GlyphId(glyph.glyph),
                 [
                     (origin[0] + glyph.position[0]) * s,
                     self.raster.baseline(origin[1] + glyph.position[1], aliased),
                 ],
                 glyph.scale * s,
-            );
-            face.outline_glyph(ttf_parser::GlyphId(glyph.glyph), outline);
-            if outline.overflow {
-                return Err("Native shaped glyph exceeds 8192 edges".into());
-            }
-            self.outline(
-                outline,
+                false,
+                false,
+                aliased,
                 clip,
                 color_override.unwrap_or(glyph.color),
-                aliased,
-            );
+                outline,
+                "Native shaped glyph exceeds 8192 edges",
+            )?;
         }
         for decoration in &report.decorations {
             let mut rect = decoration.rect;
@@ -888,9 +1415,9 @@ impl Canvas<'_> {
         origin: [f32; 2],
         clip: [f32; 4],
     ) -> Result<(), String> {
-        let mut faces = EmbeddedFaces::default();
-        let mut outline = Outline::new([0.; 2], 1.);
-        self.text_colored(report, origin, clip, None, &mut faces, &mut outline)
+        with_text_scratch(|faces, outline| {
+            self.text_colored(report, origin, clip, None, faces, outline)
+        })
     }
 
     pub(super) fn text_colored(
@@ -906,6 +1433,11 @@ impl Canvas<'_> {
         let s = self.raster.scale;
         for fragment in &report.fragments {
             let face = faces.get(fragment.italic, fragment.bold)?;
+            let font_id = if fragment.italic {
+                EMBEDDED_ITALIC_FONT_ID
+            } else {
+                EMBEDDED_REGULAR_FONT_ID
+            };
             let scale = fragment.font_size / f32::from(face.units_per_em());
             let natural = f32::from(face.ascender() - face.descender()) * scale;
             let baseline = origin[1]
@@ -919,12 +1451,20 @@ impl Canvas<'_> {
                     .glyph_index(character)
                     .or_else(|| face.glyph_index('\u{fffd}'))
                     .ok_or("Native font has no replacement glyph")?;
-                outline.reset([x * s, self.raster.baseline(baseline, aliased)], scale * s);
-                face.outline_glyph(glyph, outline);
-                if outline.overflow {
-                    return Err("Native font glyph exceeds 8192 outline edges".into());
-                }
-                self.outline(outline, clip, color, aliased);
+                self.draw_glyph_cached(
+                    face,
+                    font_id,
+                    glyph,
+                    [x * s, self.raster.baseline(baseline, aliased)],
+                    scale * s,
+                    fragment.bold,
+                    fragment.italic,
+                    aliased,
+                    clip,
+                    color,
+                    outline,
+                    "Native font glyph exceeds 8192 outline edges",
+                )?;
                 x += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale
                     + report.letter_spacing;
             }
@@ -944,10 +1484,11 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    /// `outline` is already in raster pixels; `clip` is in points.
-    pub(super) fn outline(
+    /// `outline` is in local raster pixels offset by integer `anchor`; `clip` is in points.
+    pub(super) fn outline_at(
         &mut self,
         outline: &Outline,
+        anchor: [i32; 2],
         clip: [f32; 4],
         color: [f32; 4],
         aliased: bool,
@@ -955,14 +1496,28 @@ impl Canvas<'_> {
         if outline.edges.is_empty() || color[3] <= 0. {
             return;
         }
+        let [ax, ay] = anchor;
         let clip = self.raster.rect(clip);
         let [min, max] = outline.bounds;
-        let [x, y, end_x, end_y] =
-            self.bounds([min[0], min[1], max[0] - min[0], max[1] - min[1]], clip);
+        let [x, y, end_x, end_y] = self.bounds(
+            [
+                min[0] + ax as f32,
+                min[1] + ay as f32,
+                max[0] - min[0],
+                max[1] - min[1],
+            ],
+            clip,
+        );
         let span = (end_x - x) as usize;
         if span == 0 || end_y <= y {
             return;
         }
+        let local_clip_x0 = clip[0] - ax as f32;
+        let local_clip_x1 = clip[0] + clip[2] - ax as f32;
+        let local_clip_y0 = clip[1] - ay as f32;
+        let local_clip_y1 = clip[1] + clip[3] - ay as f32;
+        let local_x0 = (x as i32 - ax) as f32;
+        let local_x1 = (end_x as i32 - ax) as f32;
         let unmasked = self.masks.is_empty();
         OUTLINE_SCRATCH.with(|scratch| {
             let mut guard = scratch.borrow_mut();
@@ -972,7 +1527,7 @@ impl Canvas<'_> {
                 crossings.reserve(outline.edges.len() - crossings.capacity());
             }
             for py in y..end_y {
-                let row_top = py as f32;
+                let row_top = (py as i32 - ay) as f32;
                 let row_bot = row_top + 1.;
                 row_edges.clear();
                 for &(a, b) in &outline.edges {
@@ -991,7 +1546,7 @@ impl Canvas<'_> {
                 coverage.fill(0.);
                 for sample in 0..4 {
                     let sy = row_top + (sample as f32 + 0.5) / 4.;
-                    if sy < clip[1] || sy >= clip[1] + clip[3] {
+                    if sy < local_clip_y0 || sy >= local_clip_y1 {
                         continue;
                     }
                     crossings.clear();
@@ -1013,14 +1568,14 @@ impl Canvas<'_> {
                             start = *position;
                         }
                         if previous != 0 && winding == 0 {
-                            let left = start.max(clip[0]).max(x as f32);
-                            let right = position.min(clip[0] + clip[2]).min(end_x as f32);
+                            let left = start.max(local_clip_x0).max(local_x0);
+                            let right = position.min(local_clip_x1).min(local_x1);
                             if right <= left {
                                 continue;
                             }
-                            for px in left.floor() as u32..right.ceil() as u32 {
-                                coverage[(px - x) as usize] +=
-                                    ((px as f32 + 1.).min(right) - (px as f32).max(left)).max(0.)
+                            for lpx in left.floor() as i32..right.ceil() as i32 {
+                                coverage[(lpx + ax - x as i32) as usize] +=
+                                    ((lpx as f32 + 1.).min(right) - (lpx as f32).max(left)).max(0.)
                                         / 4.;
                             }
                         }
@@ -1028,19 +1583,29 @@ impl Canvas<'_> {
                 }
                 for (column, cov) in coverage.iter().enumerate() {
                     if *cov > 0. {
-                        let cov = cov.min(1.);
                         if aliased {
-                            if cov >= 0.5 {
+                            if *cov >= 0.5 {
                                 if unmasked {
                                     self.pixel_unmasked(x + column as u32, py, color, 1.);
                                 } else {
                                     self.pixel(x + column as u32, py, color, 1.);
                                 }
                             }
-                        } else if unmasked {
-                            self.pixel_unmasked(x + column as u32, py, color, cov);
                         } else {
-                            self.pixel(x + column as u32, py, color, cov);
+                            let cov_byte = (cov.min(1.) * 255.).round() as u8;
+                            if cov_byte == 0 {
+                                continue;
+                            }
+                            let cov = if cov_byte == 255 {
+                                1.0
+                            } else {
+                                f32::from(cov_byte) * INV_255
+                            };
+                            if unmasked {
+                                self.pixel_unmasked(x + column as u32, py, color, cov);
+                            } else {
+                                self.pixel(x + column as u32, py, color, cov);
+                            }
                         }
                     }
                 }
@@ -1113,7 +1678,7 @@ impl Outline {
             overflow: false,
         }
     }
-    fn reset(&mut self, origin: [f32; 2], scale: f32) {
+    pub(super) fn reset(&mut self, origin: [f32; 2], scale: f32) {
         self.origin = origin;
         self.scale = scale;
         self.start = [0.; 2];
