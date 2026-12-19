@@ -350,6 +350,8 @@ struct BodyLink {
     motion_suspended: bool,
     #[serde(skip)]
     validated_shape: ShapeProof,
+    #[serde(skip)]
+    last_body_pose_bits: Option<[u32; 7]>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -593,12 +595,24 @@ impl ValidateHandleScratch {
     }
 }
 
+const MAX_SCRATCH_CAP_3D: usize = MAX_BODIES * 2;
+
+#[inline]
+fn cap_vec_3d<T>(vec: &mut Vec<T>, cap: usize) {
+    vec.clear();
+    if vec.capacity() > cap {
+        vec.shrink_to(cap);
+    }
+}
+
 #[derive(Default)]
-struct TickSyncScratch {
-    reconcile_actions: Vec<ReconcileAction>,
+struct SimulationScratch3d {
+    reconcile_rebuilds: Vec<RebuildBody3d>,
+    reconcile_updates: Vec<UpdateBody3d>,
     reconcile_removed: Vec<String>,
     step_events: Vec<(&'static str, (String, String))>,
     step_updates: Vec<(String, Option<Transform>, Option<RigidBody>)>,
+    current_pair_indices: Vec<(usize, usize)>,
     diff_to_add: Vec<(String, String)>,
     diff_to_remove: Vec<(String, String)>,
     activation_changes: Vec<(String, bool)>,
@@ -607,8 +621,26 @@ struct TickSyncScratch {
 std::thread_local! {
     static VALIDATE_HANDLE_SCRATCH: std::cell::RefCell<ValidateHandleScratch> =
         std::cell::RefCell::new(ValidateHandleScratch::default());
-    static TICK_SYNC_SCRATCH: std::cell::RefCell<TickSyncScratch> =
-        std::cell::RefCell::new(TickSyncScratch::default());
+    static SIMULATION_SCRATCH_3D: std::cell::RefCell<SimulationScratch3d> =
+        std::cell::RefCell::new(SimulationScratch3d::default());
+}
+
+#[cfg(test)]
+pub(crate) fn simulation_scratch_3d_capacities() -> [usize; 9] {
+    SIMULATION_SCRATCH_3D.with(|cell| {
+        let s = cell.borrow();
+        [
+            s.reconcile_rebuilds.capacity(),
+            s.reconcile_updates.capacity(),
+            s.reconcile_removed.capacity(),
+            s.step_events.capacity(),
+            s.step_updates.capacity(),
+            s.current_pair_indices.capacity(),
+            s.diff_to_add.capacity(),
+            s.diff_to_remove.capacity(),
+            s.activation_changes.capacity(),
+        ]
+    })
 }
 
 fn validate_state(value: &PhysicsState) -> Result<(), String> {
@@ -1422,34 +1454,33 @@ enum ReconcileIntent {
     PrepareStep,
 }
 
-enum ReconcileAction {
-    Rebuild {
-        id: String,
-        generation: u64,
-        transform: Transform,
-        local: Transform,
-        parent: Option<[[f32; 4]; 4]>,
-        config: RigidBody,
-        collider: Collider,
-        mesh: Option<TriMeshCollider>,
-        terrain: Option<Box<engine_model::TerrainDefinition>>,
-        convex: Option<ConvexCollider>,
-        compound: Option<CompoundCollider>,
-        groups: Option<CollisionGroups>,
-        character: bool,
-        platform: bool,
-        platform_policy: Option<CharacterPlatform>,
-    },
-    Update {
-        id: String,
-        transform: Transform,
-        local: Transform,
-        parent: Option<[[f32; 4]; 4]>,
-        config: RigidBody,
-        character: bool,
-        platform: bool,
-        platform_policy: Option<CharacterPlatform>,
-    },
+struct RebuildBody3d {
+    id: String,
+    generation: u64,
+    transform: Transform,
+    local: Transform,
+    parent: Option<[[f32; 4]; 4]>,
+    config: RigidBody,
+    collider: Collider,
+    mesh: Option<TriMeshCollider>,
+    terrain: Option<Box<engine_model::TerrainDefinition>>,
+    convex: Option<ConvexCollider>,
+    compound: Option<CompoundCollider>,
+    groups: Option<CollisionGroups>,
+    character: bool,
+    platform: bool,
+    platform_policy: Option<CharacterPlatform>,
+}
+
+struct UpdateBody3d {
+    id: String,
+    transform: Option<Transform>,
+    local: Option<Transform>,
+    parent: Option<Option<[[f32; 4]; 4]>>,
+    config: Option<RigidBody>,
+    character: bool,
+    platform: bool,
+    platform_policy: Option<Option<CharacterPlatform>>,
 }
 
 fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), String> {
@@ -1461,29 +1492,50 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
     character::validate_world(world)?;
     platform::validate_world(world)?;
     joints::validate_world(world)?;
-    let mut removed = TICK_SYNC_SCRATCH.with(|cell| {
+    let has_trimesh = world.has_component_type::<TriMeshCollider>();
+    let has_terrain = world.has_component_type::<Terrain>();
+    let has_convex = world.has_component_type::<ConvexCollider>();
+    let has_compound = world.has_component_type::<CompoundCollider>();
+    let has_groups = world.has_component_type::<CollisionGroups>();
+    let has_character = world.has_component_type::<CharacterController>();
+    let has_platform = world.has_component_type::<CharacterPlatform>();
+    if !world.has_component_type::<RigidBody>()
+        && !has_trimesh
+        && !has_terrain
+        && !has_convex
+        && !has_compound
+        && !has_groups
+        && !has_character
+        && !has_platform
+        && world
+            .resource::<PhysicsState>()
+            .is_some_and(|s| s.links.is_empty())
+    {
+        motion_settings::reconcile(world)?;
+        mass_properties::reconcile(world)?;
+        material::reconcile(world, false)?;
+        collision_exceptions::reconcile(world)?;
+        apply_activation(world);
+        return joints_backend::reconcile(world);
+    }
+    let (mut removed, mut rebuilds, mut updates) = SIMULATION_SCRATCH_3D.with(|cell| {
         cell.try_borrow_mut()
-            .map(|mut s| std::mem::take(&mut s.reconcile_removed))
-            .unwrap_or_default()
-    });
-    let mut actions = TICK_SYNC_SCRATCH.with(|cell| {
-        cell.try_borrow_mut()
-            .map(|mut s| std::mem::take(&mut s.reconcile_actions))
+            .map(|mut s| {
+                (
+                    std::mem::take(&mut s.reconcile_removed),
+                    std::mem::take(&mut s.reconcile_rebuilds),
+                    std::mem::take(&mut s.reconcile_updates),
+                )
+            })
             .unwrap_or_default()
     });
     removed.clear();
-    actions.clear();
+    rebuilds.clear();
+    updates.clear();
     let collect_result: Result<(), String> = (|| {
         let physics = world
             .resource::<PhysicsState>()
             .ok_or("Physics plugin resource missing")?;
-        let has_trimesh = world.has_component_type::<TriMeshCollider>();
-        let has_terrain = world.has_component_type::<Terrain>();
-        let has_convex = world.has_component_type::<ConvexCollider>();
-        let has_compound = world.has_component_type::<CompoundCollider>();
-        let has_groups = world.has_component_type::<CollisionGroups>();
-        let has_character = world.has_component_type::<CharacterController>();
-        let has_platform = world.has_component_type::<CharacterPlatform>();
         let mut matched_links = 0usize;
         let mut links_iter = physics.links.iter().peekable();
         for (view, config) in world.iter_views_with::<RigidBody>() {
@@ -1568,7 +1620,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     || link.platform != platform
             });
             if rebuild {
-                actions.push(ReconcileAction::Rebuild {
+                rebuilds.push(RebuildBody3d {
                     id: id.to_owned(),
                     generation,
                     transform: transform.into_owned(),
@@ -1587,22 +1639,29 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                 });
             } else {
                 let link = existing.unwrap();
-                let needs_update = !same_transform_bits(transform.as_ref(), &link.last_transform)
-                    || !same_rigid_body_bits(config, &link.config)
-                    || platform_policy != link.platform_policy.as_ref()
-                    || !same_transform_bits(local, &link.last_local)
-                    || parent != link.parent_matrix
-                    || link.validated_shape.0.is_none();
-                if needs_update {
-                    actions.push(ReconcileAction::Update {
+                let transform_changed =
+                    !same_transform_bits(transform.as_ref(), &link.last_transform);
+                let config_changed = !same_rigid_body_bits(config, &link.config);
+                let policy_changed = platform_policy != link.platform_policy.as_ref();
+                let local_changed = !same_transform_bits(local, &link.last_local);
+                let parent_changed = parent != link.parent_matrix;
+                let needs_shape_proof = link.validated_shape.0.is_none();
+                if transform_changed
+                    || config_changed
+                    || policy_changed
+                    || local_changed
+                    || parent_changed
+                    || needs_shape_proof
+                {
+                    updates.push(UpdateBody3d {
                         id: id.to_owned(),
-                        transform: transform.into_owned(),
-                        local: local.clone(),
-                        parent,
-                        config: config.clone(),
+                        transform: transform_changed.then(|| transform.into_owned()),
+                        local: local_changed.then(|| local.clone()),
+                        parent: parent_changed.then_some(parent),
+                        config: config_changed.then(|| config.clone()),
                         character,
                         platform,
-                        platform_policy: platform_policy.cloned(),
+                        platform_policy: policy_changed.then(|| platform_policy.cloned()),
                     });
                 }
             }
@@ -1619,18 +1678,23 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
         Ok(())
     })();
     if let Err(err) = collect_result {
-        removed.clear();
-        actions.clear();
-        TICK_SYNC_SCRATCH.with(|cell| {
+        cap_vec_3d(&mut removed, MAX_SCRATCH_CAP_3D);
+        cap_vec_3d(&mut rebuilds, MAX_SCRATCH_CAP_3D);
+        cap_vec_3d(&mut updates, MAX_SCRATCH_CAP_3D);
+        SIMULATION_SCRATCH_3D.with(|cell| {
             if let Ok(mut s) = cell.try_borrow_mut() {
                 s.reconcile_removed = removed;
-                s.reconcile_actions = actions;
+                s.reconcile_rebuilds = rebuilds;
+                s.reconcile_updates = updates;
             }
         });
         return Err(err);
     }
     let mut legacy_material_dirty = false;
-    let apply_result: Result<(), String> = if !removed.is_empty() || !actions.is_empty() {
+    let apply_result: Result<(), String> = if !removed.is_empty()
+        || !rebuilds.is_empty()
+        || !updates.is_empty()
+    {
         (|| {
             let physics = world
                 .resource_mut::<PhysicsState>()
@@ -1642,225 +1706,248 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     physics.world.remove_body(link.body);
                 }
             }
-            for action in actions.drain(..) {
-                match action {
-                    ReconcileAction::Rebuild {
-                        id,
+            for RebuildBody3d {
+                id,
+                generation,
+                transform,
+                local,
+                parent,
+                config,
+                collider,
+                mesh,
+                terrain,
+                convex,
+                compound,
+                groups,
+                character,
+                platform,
+                platform_policy,
+            } in rebuilds.drain(..)
+            {
+                let terrain = terrain.map(|value| *value);
+                // A new incarnation must not inherit the previous entity's contact identity.
+                // Zero-time reconciliation emits no events; the next completed step observes
+                // fresh starts/enters for the replacement body.
+                if physics
+                    .links
+                    .get(&id)
+                    .is_some_and(|l| l.generation != generation)
+                {
+                    physics.contacts.retain(|(a, b)| a != &id && b != &id);
+                    physics.sensors.retain(|(a, b)| a != &id && b != &id);
+                }
+                let angular_velocity = if let Some(old) = physics.links.remove(&id) {
+                    // Mass/shape edits replace the Rapier allocation, not
+                    // the body's motion. Preserve angular velocity for dynamic to
+                    // dynamic replacement, just as the component carries linvel.
+                    // A change of authority starts with zero angular velocity.
+                    let velocity = if old.generation == generation
+                        && old.config.kind == "dynamic"
+                        && config.kind == "dynamic"
+                    {
+                        physics.world.bodies[old.body].angvel()
+                    } else {
+                        Vector::ZERO
+                    };
+                    physics.unindex_collider(old.collider);
+                    physics.world.remove_body(old.body);
+                    velocity
+                } else {
+                    Vector::ZERO
+                };
+                let angular_velocity = platform_policy
+                    .as_ref()
+                    .map_or(angular_velocity, |p| Vector::new(0., p.yaw_speed, 0.));
+                let body = match config.kind.as_str() {
+                    "fixed" => RigidBodyBuilder::fixed(),
+                    "kinematic" if platform => RigidBodyBuilder::kinematic_velocity_based(),
+                    "kinematic" => RigidBodyBuilder::kinematic_position_based(),
+                    _ => RigidBodyBuilder::dynamic(),
+                }
+                .pose(pose(&transform))
+                .linvel(Vector::from_array(config.velocity))
+                .angvel(angular_velocity)
+                .gravity_scale(config.gravity_scale)
+                .ccd_enabled(true);
+                let mut shape = geometry::build_shape(
+                    &collider,
+                    &transform,
+                    mesh.as_ref(),
+                    convex.as_ref(),
+                    compound.as_ref(),
+                    terrain.as_ref(),
+                )?;
+                let built_shape = shape.shape.clone();
+                if config.kind == "kinematic" {
+                    // Every kinematic body, not only character motors, must produce
+                    // fixed/kinematic sensor events. Rapier still owns physical response.
+                    shape = shape.active_collision_types(
+                        ActiveCollisionTypes::default()
+                            | ActiveCollisionTypes::KINEMATIC_FIXED
+                            | ActiveCollisionTypes::KINEMATIC_KINEMATIC,
+                    );
+                }
+                let (body, collider_handle) = physics.world.insert(
+                    body,
+                    shape
+                        .mass(config.mass)
+                        .restitution(config.restitution)
+                        .friction(config.friction)
+                        .sensor(collider.sensor)
+                        .collision_groups(groups.as_ref().map_or_else(
+                            || CollisionGroups::default().backend(),
+                            CollisionGroups::backend,
+                        )),
+                );
+                let expected_mass_properties =
+                    physics.world.colliders[collider_handle].mass_properties();
+                let validated_shape = ShapeProof::new(
+                    built_shape,
+                    expected_mass_properties,
+                    &config,
+                    &collider,
+                    &transform,
+                    mesh.is_some(),
+                    terrain.is_some(),
+                    convex.is_some(),
+                    compound.is_some(),
+                    None,
+                );
+                physics.index_collider(collider_handle, &id);
+                physics.links.insert(
+                    id,
+                    BodyLink {
+                        enabled: true,
                         generation,
-                        transform,
-                        local,
-                        parent,
+                        body,
+                        collider: collider_handle,
                         config,
-                        collider,
-                        mesh,
-                        terrain,
-                        convex,
-                        compound,
-                        groups,
+                        motion_settings: None,
+                        mass_properties: None,
+                        physics_material: None,
+                        collider_config: collider,
+                        mesh_config: mesh,
+                        terrain_config: terrain,
+                        convex_config: convex,
+                        compound_config: compound,
+                        groups_config: groups,
                         character,
                         platform,
                         platform_policy,
-                    } => {
-                        let terrain = terrain.map(|value| *value);
-                        // A new incarnation must not inherit the previous entity's contact identity.
-                        // Zero-time reconciliation emits no events; the next completed step observes
-                        // fresh starts/enters for the replacement body.
-                        if physics
-                            .links
-                            .get(&id)
-                            .is_some_and(|l| l.generation != generation)
-                        {
-                            physics.contacts.retain(|(a, b)| a != &id && b != &id);
-                            physics.sensors.retain(|(a, b)| a != &id && b != &id);
-                        }
-                        let angular_velocity = if let Some(old) = physics.links.remove(&id) {
-                            // Mass/shape edits replace the Rapier allocation, not
-                            // the body's motion. Preserve angular velocity for dynamic to
-                            // dynamic replacement, just as the component carries linvel.
-                            // A change of authority starts with zero angular velocity.
-                            let velocity = if old.generation == generation
-                                && old.config.kind == "dynamic"
-                                && config.kind == "dynamic"
-                            {
-                                physics.world.bodies[old.body].angvel()
-                            } else {
-                                Vector::ZERO
-                            };
-                            physics.unindex_collider(old.collider);
-                            physics.world.remove_body(old.body);
-                            velocity
-                        } else {
-                            Vector::ZERO
-                        };
-                        let angular_velocity = platform_policy
+                        last_transform: transform,
+                        last_local: local,
+                        parent_matrix: parent,
+                        motion_receipt: None,
+                        motion_suspended: false,
+                        validated_shape,
+                        last_body_pose_bits: None,
+                    },
+                );
+            }
+            for UpdateBody3d {
+                id,
+                transform,
+                local,
+                parent,
+                config,
+                character,
+                platform,
+                platform_policy,
+            } in updates.drain(..)
+            {
+                let link = physics.links.get_mut(&id).unwrap();
+                if let Some(ref cfg) = config
+                    && (cfg.friction != link.config.friction
+                        || cfg.restitution != link.config.restitution)
+                {
+                    legacy_material_dirty = true;
+                }
+                let pose_differs = transform
+                    .as_ref()
+                    .is_some_and(|t| t != &link.last_transform);
+                let vel_differs = config
+                    .as_ref()
+                    .is_some_and(|c| c.velocity != link.config.velocity);
+                let policy_differs = platform_policy
+                    .as_ref()
+                    .is_some_and(|p| p != &link.platform_policy);
+                // Rapier's mutable indexing queues a body as modified even when no
+                // setter runs. Preserve complete solver state during a no-op edit.
+                if pose_differs || vel_differs || policy_differs {
+                    let body = &mut physics.world.bodies[link.body];
+                    if pose_differs {
+                        let next_t = transform.as_ref().unwrap();
+                        let kind = config
                             .as_ref()
-                            .map_or(angular_velocity, |p| Vector::new(0., p.yaw_speed, 0.));
-                        let body = match config.kind.as_str() {
-                            "fixed" => RigidBodyBuilder::fixed(),
-                            "kinematic" if platform => RigidBodyBuilder::kinematic_velocity_based(),
-                            "kinematic" => RigidBodyBuilder::kinematic_position_based(),
-                            _ => RigidBodyBuilder::dynamic(),
+                            .map_or(link.config.kind.as_str(), |c| c.kind.as_str());
+                        if matches!(intent, ReconcileIntent::PrepareStep)
+                            && kind == "kinematic"
+                            && !character
+                            && !platform
+                        {
+                            body.set_next_kinematic_position(pose(next_t));
+                        } else {
+                            // Rapier updates both current and next poses here. A
+                            // zero-time edit must not leave a queued destination
+                            // behind a cache that already describes the new pose.
+                            body.set_position(pose(next_t), true);
                         }
-                        .pose(pose(&transform))
-                        .linvel(Vector::from_array(config.velocity))
-                        .angvel(angular_velocity)
-                        .gravity_scale(config.gravity_scale)
-                        .ccd_enabled(true);
-                        let mut shape = geometry::build_shape(
-                            &collider,
-                            &transform,
-                            mesh.as_ref(),
-                            convex.as_ref(),
-                            compound.as_ref(),
-                            terrain.as_ref(),
-                        )?;
-                        let built_shape = shape.shape.clone();
-                        if config.kind == "kinematic" {
-                            // Every kinematic body, not only character motors, must produce
-                            // fixed/kinematic sensor events. Rapier still owns physical response.
-                            shape = shape.active_collision_types(
-                                ActiveCollisionTypes::default()
-                                    | ActiveCollisionTypes::KINEMATIC_FIXED
-                                    | ActiveCollisionTypes::KINEMATIC_KINEMATIC,
-                            );
-                        }
-                        let (body, collider_handle) = physics.world.insert(
-                            body,
-                            shape
-                                .mass(config.mass)
-                                .restitution(config.restitution)
-                                .friction(config.friction)
-                                .sensor(collider.sensor)
-                                .collision_groups(groups.as_ref().map_or_else(
-                                    || CollisionGroups::default().backend(),
-                                    CollisionGroups::backend,
-                                )),
-                        );
-                        let expected_mass_properties =
-                            physics.world.colliders[collider_handle].mass_properties();
-                        let validated_shape = ShapeProof::new(
-                            built_shape,
-                            expected_mass_properties,
-                            &config,
-                            &collider,
-                            &transform,
-                            mesh.is_some(),
-                            terrain.is_some(),
-                            convex.is_some(),
-                            compound.is_some(),
-                            None,
-                        );
-                        physics.index_collider(collider_handle, &id);
-                        physics.links.insert(
-                            id,
-                            BodyLink {
-                                enabled: true,
-                                generation,
-                                body,
-                                collider: collider_handle,
-                                config,
-                                motion_settings: None,
-                                mass_properties: None,
-                                physics_material: None,
-                                collider_config: collider,
-                                mesh_config: mesh,
-                                terrain_config: terrain,
-                                convex_config: convex,
-                                compound_config: compound,
-                                groups_config: groups,
-                                character,
-                                platform,
-                                platform_policy,
-                                last_transform: transform,
-                                last_local: local,
-                                parent_matrix: parent,
-                                motion_receipt: None,
-                                motion_suspended: false,
-                                validated_shape,
-                            },
+                    }
+                    if policy_differs {
+                        let next_policy = platform_policy.as_ref().unwrap();
+                        body.set_angvel(
+                            Vector::new(0., next_policy.as_ref().map_or(0., |p| p.yaw_speed), 0.),
+                            true,
                         );
                     }
-                    ReconcileAction::Update {
-                        id,
-                        transform,
-                        local,
-                        parent,
-                        config,
-                        character,
-                        platform,
-                        platform_policy,
-                    } => {
-                        let link = physics.links.get_mut(&id).unwrap();
-                        if config.friction != link.config.friction
-                            || config.restitution != link.config.restitution
-                        {
-                            legacy_material_dirty = true;
-                        }
-                        // Rapier's mutable indexing queues a body as modified even when no
-                        // setter runs. Preserve complete solver state during a no-op edit.
-                        if transform != link.last_transform
-                            || config.velocity != link.config.velocity
-                            || platform_policy != link.platform_policy
-                        {
-                            let body = &mut physics.world.bodies[link.body];
-                            if transform != link.last_transform {
-                                if matches!(intent, ReconcileIntent::PrepareStep)
-                                    && config.kind == "kinematic"
-                                    && !character
-                                    && !platform
-                                {
-                                    body.set_next_kinematic_position(pose(&transform));
-                                } else {
-                                    // Rapier updates both current and next poses here. A
-                                    // zero-time edit must not leave a queued destination
-                                    // behind a cache that already describes the new pose.
-                                    body.set_position(pose(&transform), true);
-                                }
-                            }
-                            if platform_policy != link.platform_policy {
-                                body.set_angvel(
-                                    Vector::new(
-                                        0.,
-                                        platform_policy.as_ref().map_or(0., |p| p.yaw_speed),
-                                        0.,
-                                    ),
-                                    true,
-                                );
-                            }
-                            if config.velocity != link.config.velocity {
-                                body.set_linvel(Vector::from_array(config.velocity), true);
-                            }
-                        }
-                        link.config = config;
-                        link.platform_policy = platform_policy;
-                        link.last_transform = transform;
-                        link.last_local = local;
-                        link.parent_matrix = parent;
-                        if link.validated_shape.0.is_none() {
-                            let collider = &physics.world.colliders[link.collider];
-                            let collider_shape = collider.shared_shape();
-                            if geometry::shape_matches(link, collider_shape)
-                                && let Ok(expected_mass) = mass_properties::resolve(
-                                    collider_shape,
-                                    link.config.mass,
-                                    link.mass_properties.as_ref(),
-                                )
-                                && collider.mass_properties() == expected_mass
-                            {
-                                link.validated_shape = ShapeProof::new(
-                                    collider_shape.clone(),
-                                    expected_mass,
-                                    &link.config,
-                                    &link.collider_config,
-                                    &link.last_transform,
-                                    link.mesh_config.is_some(),
-                                    link.terrain_config.is_some(),
-                                    link.convex_config.is_some(),
-                                    link.compound_config.is_some(),
-                                    link.mass_properties.clone(),
-                                );
-                            }
-                        }
+                    if vel_differs {
+                        body.set_linvel(
+                            Vector::from_array(config.as_ref().unwrap().velocity),
+                            true,
+                        );
+                    }
+                }
+                if let Some(cfg) = config {
+                    link.config = cfg;
+                }
+                if let Some(policy) = platform_policy {
+                    link.platform_policy = policy;
+                }
+                if let Some(t) = transform {
+                    link.last_transform = t;
+                    link.last_body_pose_bits = None;
+                }
+                if let Some(l) = local {
+                    link.last_local = l;
+                    link.last_body_pose_bits = None;
+                }
+                if let Some(p) = parent {
+                    link.parent_matrix = p;
+                    link.last_body_pose_bits = None;
+                }
+                if link.validated_shape.0.is_none() {
+                    let collider = &physics.world.colliders[link.collider];
+                    let collider_shape = collider.shared_shape();
+                    if geometry::shape_matches(link, collider_shape)
+                        && let Ok(expected_mass) = mass_properties::resolve(
+                            collider_shape,
+                            link.config.mass,
+                            link.mass_properties.as_ref(),
+                        )
+                        && collider.mass_properties() == expected_mass
+                    {
+                        link.validated_shape = ShapeProof::new(
+                            collider_shape.clone(),
+                            expected_mass,
+                            &link.config,
+                            &link.collider_config,
+                            &link.last_transform,
+                            link.mesh_config.is_some(),
+                            link.terrain_config.is_some(),
+                            link.convex_config.is_some(),
+                            link.compound_config.is_some(),
+                            link.mass_properties.clone(),
+                        );
                     }
                 }
             }
@@ -1869,12 +1956,14 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
     } else {
         Ok(())
     };
-    removed.clear();
-    actions.clear();
-    TICK_SYNC_SCRATCH.with(|cell| {
+    cap_vec_3d(&mut removed, MAX_SCRATCH_CAP_3D);
+    cap_vec_3d(&mut rebuilds, MAX_SCRATCH_CAP_3D);
+    cap_vec_3d(&mut updates, MAX_SCRATCH_CAP_3D);
+    SIMULATION_SCRATCH_3D.with(|cell| {
         if let Ok(mut s) = cell.try_borrow_mut() {
             s.reconcile_removed = removed;
-            s.reconcile_actions = actions;
+            s.reconcile_rebuilds = rebuilds;
+            s.reconcile_updates = updates;
         }
     });
     apply_result?;
@@ -1928,18 +2017,20 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         .resource::<PhysicsSettings>()
         .ok_or("Missing physics settings")?
         .gravity;
-    let mut events = TICK_SYNC_SCRATCH.with(|cell| {
+    let (mut events, mut updates, mut current_pairs) = SIMULATION_SCRATCH_3D.with(|cell| {
         cell.try_borrow_mut()
-            .map(|mut s| std::mem::take(&mut s.step_events))
-            .unwrap_or_default()
-    });
-    let mut updates = TICK_SYNC_SCRATCH.with(|cell| {
-        cell.try_borrow_mut()
-            .map(|mut s| std::mem::take(&mut s.step_updates))
+            .map(|mut s| {
+                (
+                    std::mem::take(&mut s.step_events),
+                    std::mem::take(&mut s.step_updates),
+                    std::mem::take(&mut s.current_pair_indices),
+                )
+            })
             .unwrap_or_default()
     });
     events.clear();
     updates.clear();
+    current_pairs.clear();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
         physics.invalidate_query_cache();
@@ -1952,40 +2043,41 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         kinematic_commands::finish(physics, &mut kinematics);
         {
             let collider_index = &physics.collider_to_entity;
-            let mut current_contacts: Vec<(&str, &str)> = Vec::new();
             for p in physics.world.contact_pairs() {
                 if !p.has_any_active_contact() {
                     continue;
                 }
-                if let (Some(a), Some(b)) = (
-                    collider_entity_from_index(collider_index, p.collider1),
-                    collider_entity_from_index(collider_index, p.collider2),
+                if let (Some((ia, a)), Some((ib, b))) = (
+                    collider_slot_from_index(collider_index, p.collider1),
+                    collider_slot_from_index(collider_index, p.collider2),
                 ) {
-                    current_contacts.push(if a < b { (a, b) } else { (b, a) });
+                    current_pairs.push(if a < b { (ia, ib) } else { (ib, ia) });
                 }
             }
             diff_pair_set(
                 &mut physics.contacts,
-                &mut current_contacts,
+                &mut current_pairs,
+                collider_index,
                 "collision.started",
                 "collision.ended",
                 &mut events,
             );
-            current_contacts.clear();
+            current_pairs.clear();
             for (a, _, b, _, intersects) in physics.world.intersection_pairs() {
                 if !intersects {
                     continue;
                 }
-                if let (Some(a), Some(b)) = (
-                    collider_entity_from_index(collider_index, a),
-                    collider_entity_from_index(collider_index, b),
+                if let (Some((ia, sa)), Some((ib, sb))) = (
+                    collider_slot_from_index(collider_index, a),
+                    collider_slot_from_index(collider_index, b),
                 ) {
-                    current_contacts.push(if a < b { (a, b) } else { (b, a) });
+                    current_pairs.push(if sa < sb { (ia, ib) } else { (ib, ia) });
                 }
             }
             diff_pair_set(
                 &mut physics.sensors,
-                &mut current_contacts,
+                &mut current_pairs,
+                collider_index,
                 "sensor.entered",
                 "sensor.exited",
                 &mut events,
@@ -1996,19 +2088,28 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
             let next_translation = body.translation().to_array();
             let next_rotation = body.rotation().to_array();
             let next_velocity = body.linvel().to_array();
-            let pose_unchanged = same_float_bits(link.last_transform.translation, next_translation)
-                && same_float_bits(link.last_transform.rotation, next_rotation);
-            let transform_changed = if pose_unchanged
-                && link.parent_matrix.is_none()
-                && same_transform_bits(&link.last_transform, &link.last_local)
-            {
+            let current_bits = pose_bits_3d(next_translation, next_rotation);
+            let transform_changed = if link.last_body_pose_bits == Some(current_bits) {
                 false
             } else {
-                link.last_transform.translation = next_translation;
-                link.last_transform.rotation = next_rotation;
-                let next_local = physical_local_transform(&link.last_transform, link.parent_matrix);
-                let changed = !same_transform_bits(&link.last_local, &next_local);
-                link.last_local = next_local;
+                let pose_unchanged =
+                    same_float_bits(link.last_transform.translation, next_translation)
+                        && same_float_bits(link.last_transform.rotation, next_rotation);
+                let changed = if pose_unchanged
+                    && link.parent_matrix.is_none()
+                    && same_transform_bits(&link.last_transform, &link.last_local)
+                {
+                    false
+                } else {
+                    link.last_transform.translation = next_translation;
+                    link.last_transform.rotation = next_rotation;
+                    let next_local =
+                        physical_local_transform(&link.last_transform, link.parent_matrix);
+                    let local_changed = !same_transform_bits(&link.last_local, &next_local);
+                    link.last_local = next_local;
+                    local_changed
+                };
+                link.last_body_pose_bits = Some(current_bits);
                 changed
             };
             let body_changed = !same_float_bits(link.config.velocity, next_velocity);
@@ -2024,6 +2125,7 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
             }
         }
     }
+    cap_vec_3d(&mut current_pairs, MAX_SCRATCH_CAP_3D);
     if let Some(plan) = kinematics {
         *world
             .resource_mut::<engine_core::kinematic_batches::KinematicBatches<3>>()
@@ -2034,21 +2136,24 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     }
     let publish_res: Result<(), String> = (|| {
         for (id, transform, config) in updates.drain(..) {
-            if let Some(transform) = transform {
+            if let Some(transform) = transform
+                && world
+                    .get::<Transform>(&id)
+                    .is_none_or(|current| !same_transform_bits(current, &transform))
+            {
                 world.insert(&id, transform)?;
             }
-            if let Some(config) = config {
+            if let Some(config) = config
+                && world
+                    .get::<RigidBody>(&id)
+                    .is_none_or(|current| !same_rigid_body_bits(current, &config))
+            {
                 world.insert(&id, config)?;
             }
         }
         Ok(())
     })();
-    updates.clear();
-    TICK_SYNC_SCRATCH.with(|cell| {
-        if let Ok(mut s) = cell.try_borrow_mut() {
-            s.step_updates = updates;
-        }
-    });
+    cap_vec_3d(&mut updates, MAX_SCRATCH_CAP_3D);
     let finalize_res: Result<(), String> = (|| {
         publish_res?;
         vehicle::complete(world)?;
@@ -2060,13 +2165,39 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         }
         Ok(())
     })();
-    events.clear();
-    TICK_SYNC_SCRATCH.with(|cell| {
+    cap_vec_3d(&mut events, MAX_SCRATCH_CAP_3D);
+    SIMULATION_SCRATCH_3D.with(|cell| {
         if let Ok(mut s) = cell.try_borrow_mut() {
+            s.current_pair_indices = current_pairs;
+            s.step_updates = updates;
             s.step_events = events;
         }
     });
     finalize_res
+}
+#[inline]
+fn pose_bits_3d(translation: [f32; 3], rotation: [f32; 4]) -> [u32; 7] {
+    [
+        translation[0].to_bits(),
+        translation[1].to_bits(),
+        translation[2].to_bits(),
+        rotation[0].to_bits(),
+        rotation[1].to_bits(),
+        rotation[2].to_bits(),
+        rotation[3].to_bits(),
+    ]
+}
+#[inline]
+fn collider_slot_from_index(
+    index: &[Option<(u32, String)>],
+    handle: ColliderHandle,
+) -> Option<(usize, &str)> {
+    let (idx, generation) = handle.into_raw_parts();
+    let idx = idx as usize;
+    index
+        .get(idx)
+        .and_then(|slot| slot.as_ref())
+        .and_then(|(g, id)| (*g == generation).then_some((idx, id.as_str())))
 }
 fn same_float_bits<const N: usize>(left: [f32; N], right: [f32; N]) -> bool {
     left.map(f32::to_bits) == right.map(f32::to_bits)
@@ -2086,7 +2217,8 @@ fn same_rigid_body_bits(a: &RigidBody, b: &RigidBody) -> bool {
 }
 fn diff_pair_set(
     existing: &mut BTreeSet<(String, String)>,
-    current: &mut Vec<(&str, &str)>,
+    current: &mut Vec<(usize, usize)>,
+    collider_index: &[Option<(u32, String)>],
     started_kind: &'static str,
     ended_kind: &'static str,
     events: &mut Vec<(&'static str, (String, String))>,
@@ -2094,16 +2226,19 @@ fn diff_pair_set(
     if current.is_empty() && existing.is_empty() {
         return;
     }
-    current.sort_unstable();
-    current.dedup();
-    let mut to_add = TICK_SYNC_SCRATCH.with(|cell| {
-        cell.try_borrow_mut()
-            .map(|mut s| std::mem::take(&mut s.diff_to_add))
-            .unwrap_or_default()
+    let id_of = |idx: usize| collider_index[idx].as_ref().unwrap().1.as_str();
+    current.sort_unstable_by(|&(a1, b1), &(a2, b2)| {
+        (id_of(a1), id_of(b1)).cmp(&(id_of(a2), id_of(b2)))
     });
-    let mut to_remove = TICK_SYNC_SCRATCH.with(|cell| {
+    current.dedup_by(|(a1, b1), (a2, b2)| id_of(*a1) == id_of(*a2) && id_of(*b1) == id_of(*b2));
+    let (mut to_add, mut to_remove) = SIMULATION_SCRATCH_3D.with(|cell| {
         cell.try_borrow_mut()
-            .map(|mut s| std::mem::take(&mut s.diff_to_remove))
+            .map(|mut s| {
+                (
+                    std::mem::take(&mut s.diff_to_add),
+                    std::mem::take(&mut s.diff_to_remove),
+                )
+            })
             .unwrap_or_default()
     });
     to_add.clear();
@@ -2111,8 +2246,9 @@ fn diff_pair_set(
     {
         let mut old_iter = existing.iter().peekable();
         let mut new_iter = current.iter().peekable();
-        while let (Some(&old), Some(&&new)) = (old_iter.peek(), new_iter.peek()) {
-            match (old.0.as_str(), old.1.as_str()).cmp(&new) {
+        while let (Some(&old), Some(&&(ia, ib))) = (old_iter.peek(), new_iter.peek()) {
+            let new_pair = (id_of(ia), id_of(ib));
+            match (old.0.as_str(), old.1.as_str()).cmp(&new_pair) {
                 std::cmp::Ordering::Equal => {
                     old_iter.next();
                     new_iter.next();
@@ -2122,7 +2258,7 @@ fn diff_pair_set(
                     old_iter.next();
                 }
                 std::cmp::Ordering::Greater => {
-                    to_add.push((new.0.to_owned(), new.1.to_owned()));
+                    to_add.push((new_pair.0.to_owned(), new_pair.1.to_owned()));
                     new_iter.next();
                 }
             }
@@ -2130,8 +2266,8 @@ fn diff_pair_set(
         for old in old_iter {
             to_remove.push(old.clone());
         }
-        for &new in new_iter {
-            to_add.push((new.0.to_owned(), new.1.to_owned()));
+        for &(ia, ib) in new_iter {
+            to_add.push((id_of(ia).to_owned(), id_of(ib).to_owned()));
         }
     }
     for pair in to_add.drain(..) {
@@ -2142,7 +2278,9 @@ fn diff_pair_set(
         existing.remove(&pair);
         events.push((ended_kind, pair));
     }
-    TICK_SYNC_SCRATCH.with(|cell| {
+    cap_vec_3d(&mut to_add, MAX_SCRATCH_CAP_3D);
+    cap_vec_3d(&mut to_remove, MAX_SCRATCH_CAP_3D);
+    SIMULATION_SCRATCH_3D.with(|cell| {
         if let Ok(mut s) = cell.try_borrow_mut() {
             s.diff_to_add = to_add;
             s.diff_to_remove = to_remove;
@@ -2193,7 +2331,7 @@ fn apply_activation(world: &mut EngineWorld) {
         return;
     }
     let mut all_enabled = true;
-    let mut activity = TICK_SYNC_SCRATCH.with(|cell| {
+    let mut activity = SIMULATION_SCRATCH_3D.with(|cell| {
         cell.try_borrow_mut()
             .map(|mut s| std::mem::take(&mut s.activation_changes))
             .unwrap_or_default()
@@ -2215,7 +2353,8 @@ fn apply_activation(world: &mut EngineWorld) {
         }
     }
     if activity.is_empty() {
-        TICK_SYNC_SCRATCH.with(|cell| {
+        cap_vec_3d(&mut activity, MAX_SCRATCH_CAP_3D);
+        SIMULATION_SCRATCH_3D.with(|cell| {
             if let Ok(mut s) = cell.try_borrow_mut() {
                 s.activation_changes = activity;
             }
@@ -2245,7 +2384,8 @@ fn apply_activation(world: &mut EngineWorld) {
         link.enabled = enabled;
     }
     state.all_links_enabled = all_enabled;
-    TICK_SYNC_SCRATCH.with(|cell| {
+    cap_vec_3d(&mut activity, MAX_SCRATCH_CAP_3D);
+    SIMULATION_SCRATCH_3D.with(|cell| {
         if let Ok(mut s) = cell.try_borrow_mut() {
             s.activation_changes = activity;
         }

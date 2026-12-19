@@ -534,3 +534,219 @@ fn streaming_physics_component_hash_matches_full_snapshot_hash() {
         );
     }
 }
+
+#[test]
+fn wave44_physics3d_sync_determinism_checkpoint_sleeping_removed_and_scratch_caps() {
+    let mut base_scene = scene();
+    let anchor = "10000000-0000-4000-8000-000000000010";
+    let parented = "10000000-0000-4000-8000-000000000011";
+    let sensor = "10000000-0000-4000-8000-000000000012";
+    let kinematic = "10000000-0000-4000-8000-000000000013";
+    let removable = "10000000-0000-4000-8000-000000000014";
+    let toggleable = "10000000-0000-4000-8000-000000000015";
+
+    let body_entity = |label: &str,
+                       pos: [f32; 3],
+                       scale: [f32; 3],
+                       kind: &str,
+                       shape: &str,
+                       is_sensor: bool,
+                       parent: Option<&str>| EntityDef {
+        label: label.into(),
+        parent: parent.map(str::to_owned),
+        components: BTreeMap::from([
+            (
+                engine_model::TRANSFORM.into(),
+                json!(Transform {
+                    translation: pos,
+                    scale,
+                    ..Default::default()
+                }),
+            ),
+            (
+                RIGID_BODY.into(),
+                json!(RigidBody {
+                    kind: kind.into(),
+                    ..Default::default()
+                }),
+            ),
+            (
+                COLLIDER.into(),
+                json!(Collider {
+                    shape: shape.into(),
+                    sensor: is_sensor
+                }),
+            ),
+        ]),
+    };
+
+    base_scene.entities.insert(
+        anchor.into(),
+        EntityDef {
+            label: "Anchor".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                engine_model::TRANSFORM.into(),
+                json!(Transform {
+                    translation: [4.0, 0.0, 0.0],
+                    ..Default::default()
+                }),
+            )]),
+        },
+    );
+    base_scene.entities.insert(
+        parented.into(),
+        body_entity(
+            "ParentedBox",
+            [0.0, 1.5, 0.0],
+            [1.0; 3],
+            "dynamic",
+            "box",
+            false,
+            Some(anchor),
+        ),
+    );
+    base_scene.entities.insert(
+        sensor.into(),
+        body_entity(
+            "SensorZone",
+            [0.0, 1.0, 0.0],
+            [3.0, 2.0, 3.0],
+            "fixed",
+            "box",
+            true,
+            None,
+        ),
+    );
+    base_scene.entities.insert(
+        kinematic.into(),
+        body_entity(
+            "KinematicMover",
+            [-4.0, 1.0, 0.0],
+            [1.0; 3],
+            "kinematic",
+            "box",
+            false,
+            None,
+        ),
+    );
+    base_scene.entities.insert(
+        removable.into(),
+        body_entity(
+            "RemovableBall",
+            [-2.0, 3.0, 0.0],
+            [1.0; 3],
+            "dynamic",
+            "sphere",
+            false,
+            None,
+        ),
+    );
+    base_scene.entities.insert(
+        toggleable.into(),
+        body_entity(
+            "ToggleableBall",
+            [2.0, 3.0, 0.0],
+            [1.0; 3],
+            "dynamic",
+            "sphere",
+            false,
+            None,
+        ),
+    );
+    for i in 0..4_u32 {
+        let id = format!("10000000-0000-4000-8000-00000000002{i}");
+        base_scene.entities.insert(
+            id,
+            body_entity(
+                &format!("StackBox{i}"),
+                [0.0, 1.0 + i as f32 * 1.15, 2.5],
+                [1.0; 3],
+                "dynamic",
+                "box",
+                false,
+                None,
+            ),
+        );
+    }
+
+    let make = || {
+        let mut builder = EngineBuilder::new();
+        builder
+            .add_plugin(engine_core::activation::ActivationPlugin)
+            .unwrap();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder.build(base_scene.clone(), 44).unwrap()
+    };
+
+    let mut run_a = make();
+    let mut run_b = make();
+
+    // Advance through falling, contacts, sensor entry, kinematic updates, deactivation, and removal.
+    for tick in 0..45_u32 {
+        if tick == 10 {
+            let apply_kinematic = |w: &mut EngineWorld| {
+                let mut t = w.get::<Transform>(kinematic).unwrap().clone();
+                t.translation[0] += 0.25;
+                w.insert(kinematic, t)
+            };
+            run_a = run_a.edited_candidate(apply_kinematic).unwrap();
+            run_b = run_b.edited_candidate(apply_kinematic).unwrap();
+        }
+        if tick == 20 {
+            let toggle = |w: &mut EngineWorld| w.set_entity_active(toggleable, false);
+            run_a = run_a.edited_candidate(toggle).unwrap();
+            run_b = run_b.edited_candidate(toggle).unwrap();
+        }
+        if tick == 30 {
+            let despawn_and_reactivate = |w: &mut EngineWorld| {
+                w.despawn(removable)?;
+                w.set_entity_active(toggleable, true)
+            };
+            run_a = run_a.edited_candidate(despawn_and_reactivate).unwrap();
+            run_b = run_b.edited_candidate(despawn_and_reactivate).unwrap();
+        }
+        run_a.step(InputState::default()).unwrap();
+        run_b.step(InputState::default()).unwrap();
+    }
+
+    assert_eq!(
+        run_a.snapshot().unwrap().state_hash,
+        run_b.snapshot().unwrap().state_hash
+    );
+
+    // Checkpoint save/restore parity across sleeping/settled and active ticks.
+    let cp = run_a.checkpoint().unwrap();
+    let mut restored = make();
+    restored
+        .restore(serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap())
+        .unwrap();
+    run_a.advance(60, InputState::default()).unwrap();
+    restored.advance(60, InputState::default()).unwrap();
+    assert_eq!(
+        run_a.checkpoint().unwrap().checksum,
+        restored.checkpoint().unwrap().checksum
+    );
+    assert!(
+        !restored
+            .world()
+            .resource::<PhysicsState>()
+            .unwrap()
+            .links
+            .contains_key(removable)
+    );
+
+    // Verify bounded capacity enforcement on SimulationScratch3d.
+    SIMULATION_SCRATCH_3D.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.step_updates.reserve(MAX_SCRATCH_CAP_3D * 2);
+        s.current_pair_indices.reserve(MAX_SCRATCH_CAP_3D * 2);
+    });
+    restored.step(InputState::default()).unwrap();
+    for cap in simulation_scratch_3d_capacities() {
+        assert!(
+            cap <= MAX_SCRATCH_CAP_3D,
+            "SimulationScratch3d capacity {cap} exceeded cap {MAX_SCRATCH_CAP_3D}"
+        );
+    }
+}

@@ -8,7 +8,7 @@ use engine_core::EngineWorld;
 use glam::Vec2;
 use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -153,30 +153,76 @@ pub(crate) fn validate_backend(physics: &PhysicsState) -> Result<(), String> {
 /// Called after *all* bodies reconcile. Replacing a body removes its Rapier
 /// joints automatically, so a surviving authored link must bind new handles.
 pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+    let has_joints = world.has_component_type::<PhysicsJoint2d>();
+    if !has_joints
+        && world
+            .resource::<PhysicsState>()
+            .ok_or("Missing physics state")?
+            .joints
+            .is_empty()
+    {
+        return Ok(());
+    }
     joints::validate_world(world)?;
-    let desired: BTreeMap<_, _> = world
-        .query::<PhysicsJoint2d>()
-        .into_iter()
-        .map(|id| {
-            let config = world.get::<PhysicsJoint2d>(&id).unwrap().clone();
-            let generation = world.entity_generation(&id).unwrap();
-            (id, (config, generation))
-        })
-        .collect();
+    let (removed, updates) = {
+        let physics = world
+            .resource::<PhysicsState>()
+            .ok_or("Missing physics state")?;
+        let mut matched = 0usize;
+        let mut updates: Vec<(String, PhysicsJoint2d, u64)> = Vec::new();
+        if has_joints {
+            for (view, config) in world.iter_views_with::<PhysicsJoint2d>() {
+                let id = view.id();
+                let generation = view.generation();
+                let a = physics
+                    .links
+                    .get(&config.body_a)
+                    .ok_or("Missing joint body_a after reconciliation")?
+                    .body;
+                let b = physics
+                    .links
+                    .get(&config.body_b)
+                    .ok_or("Missing joint body_b after reconciliation")?
+                    .body;
+                if let Some(link) = physics.joints.get(id) {
+                    matched += 1;
+                    if link.generation == generation
+                        && &link.config == config
+                        && physics
+                            .world
+                            .impulse_joints
+                            .get(link.handle)
+                            .is_some_and(|joint| joint.body1() == a && joint.body2() == b)
+                    {
+                        continue;
+                    }
+                }
+                updates.push((id.to_owned(), config.clone(), generation));
+            }
+        }
+        let removed = if matched == physics.joints.len() {
+            Vec::new()
+        } else {
+            physics
+                .joints
+                .keys()
+                .filter(|id| world.get::<PhysicsJoint2d>(id).is_none())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        (removed, updates)
+    };
+    if removed.is_empty() && updates.is_empty() {
+        return Ok(());
+    }
     let physics = world
         .resource_mut::<PhysicsState>()
         .ok_or("Missing physics state")?;
-    let removed = physics
-        .joints
-        .keys()
-        .filter(|id| !desired.contains_key(*id))
-        .cloned()
-        .collect::<Vec<_>>();
     for id in removed {
         let link = physics.joints.remove(&id).unwrap();
         physics.world.impulse_joints.remove(link.handle, true);
     }
-    for (id, (config, generation)) in desired {
+    for (id, config, generation) in updates {
         let a = physics
             .links
             .get(&config.body_a)
@@ -374,6 +420,14 @@ pub(crate) fn begin_step(physics: &mut PhysicsState) {
 
 /// Called only after a real solver tick; zero-delta reconciliation never breaks.
 pub(crate) fn complete(world: &mut EngineWorld) -> Result<(), String> {
+    if world
+        .resource::<PhysicsState>()
+        .ok_or("Missing physics state")?
+        .joints
+        .is_empty()
+    {
+        return Ok(());
+    }
     let mut broken = Vec::new();
     let physics = world
         .resource_mut::<PhysicsState>()
@@ -444,15 +498,37 @@ pub(crate) fn repair(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     publish_status(world)
 }
 
+fn same_opt_f32_bits(a: Option<f32>, b: Option<f32>) -> bool {
+    a.map(f32::to_bits) == b.map(f32::to_bits)
+}
+
+fn same_joint_state_bits(a: &JointState2d, b: &JointState2d) -> bool {
+    same_opt_f32_bits(a.position, b.position)
+        && same_opt_f32_bits(a.velocity, b.velocity)
+        && a.anchor_error.to_bits() == b.anchor_error.to_bits()
+        && a.enabled == b.enabled
+        && a.broken == b.broken
+        && a.linear_impulse.to_bits() == b.linear_impulse.to_bits()
+        && a.angular_impulse.to_bits() == b.angular_impulse.to_bits()
+}
+
 pub(crate) fn publish_status(world: &mut EngineWorld) -> Result<(), String> {
     let physics = world
         .resource::<PhysicsState>()
         .ok_or("Missing physics state")?;
-    let states = physics
-        .joints
-        .iter()
-        .map(|(id, link)| Ok((id.clone(), status(physics, link)?)))
-        .collect::<Result<Vec<_>, String>>()?;
+    if physics.joints.is_empty() {
+        return Ok(());
+    }
+    let mut states = Vec::new();
+    for (id, link) in &physics.joints {
+        let next = status(physics, link)?;
+        if !world
+            .get::<JointState2d>(id)
+            .is_some_and(|current| same_joint_state_bits(current, &next))
+        {
+            states.push((id.clone(), next));
+        }
+    }
     for (id, state) in states {
         world.insert(&id, state)?;
     }
@@ -478,14 +554,16 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             ));
         }
     }
-    for id in world.query::<PhysicsJoint2d>() {
-        // A newly spawned joint after physics2d.step has not influenced the
-        // solver yet. Its *absent* status and handle are a coherent pending
-        // state, preserved by restore and initialized on the next step.
-        if !physics.joints.contains_key(&id) && world.get::<JointState2d>(&id).is_some() {
-            return Err(format!(
-                "Pending physics joint {id} must not contain fabricated status"
-            ));
+    if world.has_component_type::<PhysicsJoint2d>() {
+        for (id, _) in world.iter::<PhysicsJoint2d>() {
+            // A newly spawned joint after physics2d.step has not influenced the
+            // solver yet. Its *absent* status and handle are a coherent pending
+            // state, preserved by restore and initialized on the next step.
+            if !physics.joints.contains_key(id) && world.get::<JointState2d>(id).is_some() {
+                return Err(format!(
+                    "Pending physics joint {id} must not contain fabricated status"
+                ));
+            }
         }
     }
     Ok(())
