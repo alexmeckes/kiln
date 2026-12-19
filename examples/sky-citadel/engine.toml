@@ -3,7 +3,10 @@ name = "Sky Citadel"
 entry_scene = "scenes/citadel.scene.json"
 game_crate = "game"
 engine_path = "../.."
-tests = ["tests/citadel_patrol.scenario.json"]
+tests = [
+  "tests/citadel_patrol.scenario.json",
+  "tests/citadel_playthrough.scenario.json",
+]
 
 [build]
 physics2d = false
