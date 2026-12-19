@@ -1,25 +1,39 @@
 # Kiln
 
-**Kiln** is a high-performance, deterministic **Rust** game engine designed from day one for both **AI coding agents** and **human developers**.
-
-Build independent 2D and 3D games with fixed-tick simulation, zero-`unsafe` deterministic multithreading, shared `wgpu` rendering, and fuel-bounded scripting. AI agents inspect, edit, test, and visually verify games through structured **CLI (`kiln`)**, **MCP (`kiln mcp`)**, and **HTTP (`kiln serve`)** interfaces—while humans edit the exact same projects in browser **Kiln Studio**. Both share identical schemas, optimistic-concurrency guards, and validation. Game logic always lives in standalone Rust game crates, and exported games ship completely standalone with zero Studio, server, or AI dependencies.
+**A deterministic, safe-Rust 2D & 3D game engine where AI coding agents and human developers work side-by-side—and ship fast, standalone games.**
 
 > *(Primary CLI binary: `kiln`. The legacy `engine` binary remains built as a backwards-compatible alias alongside stable `engine.toml` and `engine.*@1` schema identifiers.)*
 
-**Jump to:** [Constitution](CONSTITUTION.md) · [Why Kiln is Fast](#why-kiln-is-fast-rust--performance) · [Why Kiln is AI-Friendly](#why-kiln-is-ai-friendly) · [Quick Start](#quick-start) · [Choose a Runtime](#choose-a-runtime) · [Reference Games](#play-and-debug-the-reference-games) · [Capabilities](#capabilities) · [Verify & Export](#verify-and-export)
+**Jump to:** [What We're Doing & Why](#what-were-doing--why) · [Constitution](CONSTITUTION.md) · [Why Kiln is Fast](#why-kiln-is-fast-rust--performance) · [Why Kiln is AI-Friendly](#why-kiln-is-ai-friendly) · [Quick Start](#quick-start) · [Choose a Runtime](#choose-a-runtime) · [Reference Games](#play-and-debug-the-reference-games) · [Capabilities](#capabilities) · [Verify & Export](#verify-and-export)
+
+---
+
+## What We're Doing & Why
+
+Most game engines were built around **opaque GUI editors** and **frame-rate-dependent simulation loops**. That creates two painful problems:
+
+- **AI coding agents struggle to build and test games reliably**—they have to guess undocumented file formats, fight brittle diffs, and debug flaky playtests where every run behaves slightly differently.
+- **Human developers pay a constant tax**—slow manual testing, "worked on desktop, broke on web" physics drift, and bloated editor/runtime stacks.
+
+**Kiln flips the architecture around one core loop: `discover → inspect → guarded-edit → verify → ship`.**
+
+1. **Deterministic, pure Rust simulation** — All gameplay runs in fixed CPU ticks that produce **bit-for-bit identical** results across multi-core native desktop and single-threaded browser Wasm. The same inputs always yield the exact same `state_hash()`—so headless tests run at 100× real-time without a GPU, bugs replay tick-for-tick, graphics settings never affect gameplay, and multithreading can be verified mathematically.
+2. **Agent-first tools, human-equal Studio** — CLI (`kiln`), MCP (`kiln mcp`), HTTP (`kiln serve`), and browser **Kiln Studio** all run on the **exact same Rust `Project` service and schema registry**. Agents inspect projects, validate scenes/scripts/assets without compiling, make revision-guarded edits, and diff screenshots—while humans open the exact same project in Studio to tweak art, lighting, and game feel.
+3. **Fast, lean, standalone games** — Written in safe Rust (`0` `unsafe` in engine hot paths) with zero-alloc hot paths, deterministic multithreading, and shared `wgpu` rendering (Windows DX12, macOS Metal, Linux Vulkan, WebGPU/WebGL2). Game logic lives in standalone Rust crates, and exported games ship completely standalone with **zero Studio, CLI, server, or AI runtime dependencies**.
+4. **Clear, opinionated boundaries** — Kiln is **not** an LLM-at-runtime black box, a photorealistic AAA monolith, a GUI-only editor, or a bloated crate aggregator. Read our full mission, 8 non-negotiable articles, and decision rubric in **[CONSTITUTION.md](CONSTITUTION.md)**.
 
 ---
 
 ## Why Kiln is Fast (Rust & Performance)
 
-Kiln is written in safe, dependency-disciplined Rust (`0` `unsafe` in engine hot paths, zero external threadpool/networking crates) and engineered around **data-oriented layouts**, **scratch-buffer reuse**, and **deterministic multithreading** that compiles bit-for-bit identically to native CPUs and `wasm32`:
+Kiln is engineered in safe, dependency-disciplined Rust (`0` `unsafe` in engine hot paths, zero external threadpool or networking crates) around **data-oriented layouts**, **zero-alloc scratch reuse**, and **deterministic multithreading** that compiles identically to native CPUs and `wasm32`:
 
-- **Unified deterministic worker pool (`engine_model::parallel`)**: One zero-dependency persistent scoped worker pool powers 7 engine crates (`engine_model`, `engine_core`, `engine_render`, `engine_physics`, `engine_physics2d`, `engine_features`, `engine_desktop`) with automatic `wasm32` single-threaded fallback and 100% bit-exact parity.
-- **Live parallel ECS waves (`StagePlan`)**: Conflict-free read-only (`add_parallel_system`) and disjoint-write (`add_parallel_write_system`) ECS waves run concurrently across CPU cores and commit writes/commands/events in strict ascending registration order.
-- **Zero-alloc hot paths & flat AABB BVH broadphase**: Cached flat AABB BVHs accelerate 3D/2D spatial queries by over `100×`, `canonical_hash` eliminates nested heap allocations (`-99.98%` alloc bytes), and sprite interpolation, full frustum culling with `FrustumContainment` full-inside batch skip & pooled per-instance world AABB cache across 3D meshes, shadows, 2D sprites, 3D decals, zero-alloc trail validation (`trails::Scratch`) & particles (`sprite_culled_quads`, `decal_culled_draws`, `trail_culled_strips`, `particle_culled_instances`), zero-alloc Script VM flat-stack evaluation (`EvalScratch`, O(1) AST cache, lazy entity labels), zero-alloc hierarchical dirty-row presentation (`CsrGraph`, `HierarchyScratch`, `SceneCodecsScratch`), skinning, mipmaps, parallel zero-alloc native + Wasm particle/trail extraction (`ParticleExtractionScratch`, `extract_particles_into`, `extract_trails_into`), crowd steering, and native UI rasterization run data-parallel with scratch reuse.
-- **Lean, modular & `opt-level = 3` native builds**: Exported native desktop games default to `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, and stripped debuginfo (`kiln new` & `kiln export --backend native`), while Wasm builds use `[profile.wasm-release]`. Disable unused solvers in `engine.toml` (`physics2d = false` or `physics3d = false`) and strip heavy decoders via Cargo features (`compressed-audio`, `shader-compiler`, `gltf-3d`, `text-shaping`)—`scripts/build-web.sh --2d-webgpu` trims `engine_web.wasm` by **`-37.0%`** raw (`29.49 → 18.58 MiB`) and **`-36.2%`** gzipped (`8.09 → 5.16 MiB`).
-- **Low-latency native desktop playback**: Windowed desktop games automatically select the discrete GPU (`PowerPreference::HighPerformance`, override via `KILN_GPU_POWER=low|high`), use 1-frame swapchain latency in `Mailbox`/`Immediate` (`--present-mode auto|fifo|mailbox|immediate`), run zero-sleep adaptive `ControlFlow::Poll` active pacing (60/120/144/240 Hz without Windows timer-granularity stalls, dropping to 16 ms paused / 50 ms hidden idle), mix real-time audio with a 128-frame voice-outer block mixer and zero-alloc in-place Freeverb DSP (`PreparedReverb` stack reflections + zero delay-line reallocations), retain zero-alloc per-tick `ParticleTrailCache`, UI/input caches, single-pass parallel row-skipping UI dirty-rect uploads, and zero-alloc sub-rect F3 HUD telemetry (live 120-frame P50/P95/P99, 1% low FPS & `culled_sprites` + `--report` `frame_time_stats`), and decode startup assets across `2–8` parallel cores.
-- **Automated release perf gates & `kiln doctor` / MCP / Studio perf audit**: `python scripts/check-perf-smoke.py --check-all-showcases --check-script-vm --check-canonical-hash` enforces 13 core release budgets, 5 structural invariants, Script VM & canonical-hash gates, and flagship 2D/3D showcases; `kiln doctor --perf-only --project <DIR>`, guarded `kiln perf-fix [--dry-run]` / MCP `engine_perf_fix`, MCP `engine_perf_audit`, and Kiln Studio's live Perf/Health toolbar popover (`GET /api/perf-audit` & `GET /api/health`) audit `Cargo.toml` release/Wasm profiles and `scene_script_budget` without compiling (all 5 reference/flagship games score `status: "ok"`, `0` advisories).
+- **Unified deterministic multithreading (`engine_model::parallel`)**: One zero-dependency persistent worker pool powers 7 engine crates (`engine_model`, `engine_core`, `engine_render`, `engine_physics`, `engine_physics2d`, `engine_features`, `engine_desktop`) with automatic `wasm32` fallback and 100% bit-exact parity.
+- **Live parallel ECS waves (`StagePlan`)**: Conflict-free read-only and disjoint-write systems run concurrently across CPU cores while committing writes, commands, and events in strict deterministic order.
+- **Zero-alloc steady-state hot paths**: Cached flat AABB BVH broadphase (`100×+` faster 2D/3D spatial queries), scratch-reusing `canonical_hash` (`-99.98%` alloc bytes), zero-alloc Script VM evaluation (flat lexical stack + O(1) AST cache + lazy labels), full frustum culling across 3D meshes, shadows, 2D sprites, decals, trails & particles (with full-inside batch skips and pooled world AABBs), zero-alloc trail validation, dirty-row hierarchical presentation, and parallel particle/trail extraction, skinning, crowd steering, and UI rasterization.
+- **Lean, modular `opt-level = 3` builds**: Native exports default to `opt-level = 3`, thin LTO, single codegen unit, and stripped debuginfo (`kiln new` / `kiln export --backend native`). Disable unused physics solvers in `engine.toml` (`physics2d = false` / `physics3d = false`) and strip unused decoders via Cargo features—`./scripts/build-web.sh --2d-webgpu` cuts `engine_web.wasm` by **`-37.0%`** raw (`29.49 → 18.58 MiB`) and **`-36.2%`** gzipped (`8.09 → 5.16 MiB`).
+- **Low-latency native desktop playback**: Automatic discrete GPU selection (`PowerPreference::HighPerformance`), 1-frame `Mailbox`/`Immediate` swapchain pacing with zero-sleep adaptive polling, 128-frame voice-outer block audio mixer & zero-alloc in-place Freeverb DSP, single-pass dirty-rect UI uploads, zero-alloc F3 telemetry HUD (P50/P95/P99 & 1% low FPS), and parallel startup asset decoding.
+- **Automated release perf gates & zero-compile perf audits**: `python scripts/check-perf-smoke.py --check-all-showcases --check-script-vm --check-canonical-hash` gates core simulation, Script VM, canonical hashing, and 2D/3D showcases; `kiln doctor --perf-only`, guarded `kiln perf-fix`, MCP `engine_perf_audit`, and Kiln Studio's live Perf/Health popover audit release profiles and script budgets without compiling (all 5 reference games score `0` advisories).
 
 ### Verified Release Benchmarks (8-core x86_64)
 
@@ -30,26 +44,26 @@ Kiln is written in safe, dependency-disciplined Rust (`0` `unsafe` in engine hot
 | **4,000 moving entity sprites** | **`0.25 ms`** presentation · **`1.51 ms`** full tick | `periodic_300` dirty-row extraction |
 | **2,048-body 3D raycast** | **`0.4 µs`** (`128.5×` faster) | Cached flat AABB BVH broadphase |
 | **2,048-body 3D 128-overlap batch** | **`0.082 ms`** (`126×` cumulative) | Parallel BVH batch query |
-| **64 scripted entities (2,000-entity world)** | **`0.55–0.84 ms`** tick · **`54–78 µs`** eval | Zero-alloc flat scope stack, O(1) AST cache & lazy labels (`script_vm_bench`) |
+| **64 scripted entities (2,000-entity world)** | **`0.55–0.84 ms`** tick · **`54–78 µs`** eval | Zero-alloc flat stack, O(1) AST cache & lazy labels (`script_vm_bench`) |
 | **Deterministic `canonical_hash`** | **`-99.98%`** allocation bytes | Scratch-reusing canonical hashing |
 | **Lean 2D WebGPU `.wasm`** | **`18.58 MiB`** raw · **`5.16 MiB`** gzip | `-37.0%` raw via `./scripts/build-web.sh --2d-webgpu` |
 
-See [performance evidence](docs/performance.md#deep-allocation-bvh-broadphase--zero-copy-pass-wave-20-2026-12-16) for full methodology and hardware traces.
+See [docs/performance.md](docs/performance.md) for full methodology, wave-by-wave engineering details, and hardware traces.
 
 ---
 
 ## Why Kiln is AI-Friendly
 
-Traditional game engines lock project state inside opaque GUI editors, making AI agents guess at formats, fight broken diffs, and wait on slow manual playtests. Kiln flips that model into a deterministic, headless **discover → inspect → guarded edit → verify** loop:
+Kiln turns game development into a structured, verifiable loop where coding agents never have to guess formats, dump giant files into context, or wait on manual GUI playtests:
 
 | Agent Pain Point | How Kiln Solves It |
 | --- | --- |
-| **Tool & schema drift** | CLI (`kiln`), stdio MCP (`kiln mcp`), HTTP (`kiln serve`), and Kiln Studio all execute the exact same Rust `Project` service and live component schemas—queryable instantaneously without compiling via `kiln schema` / MCP `engine_component_schema` / `GET /api/schema` (with typo suggestions). |
-| **Context-window bloat** | One-shot `kiln context [--scene <PATH>]` / MCP `engine_project_context` / HTTP `GET /api/context` onboarding with automatic `project.scenes` multi-scene discovery, zero-compile `kiln scene-tree` / MCP `engine_scene_tree` / `GET /api/scene-tree` hierarchy trees, `kiln budget` / MCP `engine_scene_budget` / `GET /api/budget` GPU/runtime ceiling audits, cross-scene `kiln find` / MCP `engine_find_entities` / `GET /api/find` entity search, zero-compile `kiln asset-audit` / MCP `engine_asset_audit` / `GET /api/asset-audit` missing/orphan/size checks, `--compact` outputs, `--compact-schemas` on MCP `tools/list`, bounded structural diffs (`kiln scene-diff`), and concise `failure_summary` reports keep token usage tight. |
-| **Fragile edits & merge conflicts** | Every entity has a stable UUID; edits preflight via `kiln apply --dry-run` or `kiln transact` with optimistic-concurrency guards, idempotent retry IDs, and gated [change plans](docs/changes.md). |
-| **Cryptic validation errors** | Typos, unregistered component/action kinds, invalid arguments, and unknown UUIDs return structured `suggestions` recovery hints automatically. |
-| **Slow GUI-only feedback** | Agents run a 5-pillar zero-compile `kiln health` / MCP `engine_project_health` / `GET /api/health` gate (full built-in `engine.*@1` component schema validation via `kiln validate-scenes`, all-scenes scripts, asset audit, GPU/runtime budget ceilings & perf readiness), auto-fix release/Wasm profiles via guarded `kiln perf-fix [--dry-run]` / MCP `engine_perf_fix`, test gameplay headlessly in native Rust (`kiln feedback`), dry-run scripts across whole projects (`kiln script-check --all-scenes`), and diff screenshots with zero-dep PNG PSNR/heatmaps (`kiln image-diff` / MCP `engine_image_diff`). |
-| **Flaky non-deterministic bugs** | Bit-exact fixed-tick simulation, `StagePlan` (`schedule_plan`) parallelism telemetry, and exact `state_hash()` checkpoint replay guarantee identical behavior across native and Wasm. |
+| **Tool & schema drift** | CLI (`kiln`), MCP (`kiln mcp`), HTTP (`kiln serve`), and Kiln Studio share one Rust `Project` service and live schema registry—queryable without compiling via `kiln schema` / MCP `engine_component_schema`. |
+| **Context-window bloat** | Compact, zero-compile views (`kiln context`, `kiln scene-tree`, `kiln find`, `kiln budget`, `kiln asset-audit`, `kiln scene-diff`, `--compact`, and MCP `--compact-schemas`) return only the slice needed. |
+| **Fragile edits & merge conflicts** | Every entity has a stable UUID; writes preflight via `kiln apply --dry-run` or atomic `kiln transact` with optimistic-concurrency guards, idempotent retry IDs, and gated [change plans](docs/changes.md). |
+| **Cryptic validation errors** | Unknown UUIDs, component typos, and invalid fields return structured `suggestions` recovery hints automatically. |
+| **Slow GUI-only feedback** | Run a 5-pillar zero-compile `kiln health` gate (scene schemas, all-scenes scripts, assets, budgets & perf), auto-fix profiles with `kiln perf-fix`, simulate gameplay headlessly (`kiln feedback`), and diff screenshots with `kiln image-diff`. |
+| **Flaky non-deterministic tests** | Bit-exact fixed-tick simulation and exact `state_hash()` checkpoint replay guarantee identical results across native and Wasm. |
 
 ### Start an agent task
 
