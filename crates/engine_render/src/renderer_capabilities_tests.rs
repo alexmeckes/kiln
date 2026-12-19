@@ -5939,3 +5939,160 @@ fn wave41_fog_start_distance_and_particle_frustum_culling_preserve_pixels_on_gpu
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave42_full_inside_batch_skip_and_pooled_instance_world_bounds_parity_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    // Part 1: compute_batch_world_bounds matches scalar transform_aabb bit-exact across
+    // small (16) and parallel-threshold (1280 >= 1024) dynamic multi-instance batches with zero realloc.
+    let local_bounds = (Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, 0.5, 0.5));
+    let instances: Vec<Instance> = (0..1280usize)
+        .map(|i| {
+            let angle = (i as f32) * 0.037;
+            let pos = Vec3::new((i as f32) * 0.25 - 160.0, ((i % 13) as f32) - 6.0, -10.0);
+            let model = Mat4::from_scale_rotation_translation(
+                Vec3::new(1.0 + (i % 3) as f32 * 0.2, 1.0, 0.8),
+                glam::Quat::from_rotation_y(angle),
+                pos,
+            );
+            Instance::with_model(model, [0.8, 0.6, 0.4], 0.5, 0.1)
+        })
+        .collect();
+    let mut pooled = Vec::new();
+    let (small_min, small_max) =
+        view_pass::compute_batch_world_bounds(local_bounds, &instances, 0, 16, &mut pooled);
+    let (par_min, par_max) =
+        view_pass::compute_batch_world_bounds(local_bounds, &instances, 0, 1280, &mut pooled);
+    let warm_ptr = pooled.as_ptr();
+    let warm_cap = pooled.capacity();
+    let (par_min2, par_max2) =
+        view_pass::compute_batch_world_bounds(local_bounds, &instances, 0, 1280, &mut pooled);
+    assert_eq!(pooled.as_ptr(), warm_ptr);
+    assert_eq!(pooled.capacity(), warm_cap);
+    assert_eq!((par_min, par_max), (par_min2, par_max2));
+
+    let mut expected_min = Vec3::splat(f32::INFINITY);
+    let mut expected_max = Vec3::splat(f32::NEG_INFINITY);
+    for (idx, inst) in instances.iter().enumerate() {
+        let exact = gpu_bounds::transform_aabb(
+            local_bounds.0,
+            local_bounds.1,
+            Mat4::from_cols_array_2d(&inst.model),
+        );
+        assert_eq!(pooled[idx], exact, "instance {idx} world AABB mismatch");
+        expected_min = expected_min.min(exact.0);
+        expected_max = expected_max.max(exact.1);
+        if idx == 15 {
+            assert_eq!((small_min, small_max), (expected_min, expected_max));
+        }
+    }
+    assert_eq!((par_min, par_max), (expected_min, expected_max));
+
+    // Part 2: Live headless GPU test covering Inside, Intersecting, and Outside multi-instance batches.
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, -10.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 10.0,
+                "ortho_height": 10.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |bytes: &[u8]| -> String { format!("{:x}", Sha256::digest(bytes)) };
+    let make_box = |id: &str, pos: [f64; 3], color: [f64; 3]| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "box",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": color,
+            "roughness": 0.6,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+
+    // Batch A (green boxes): 3 instances strictly Inside the frustum -> Inside fast path (0 culled).
+    let inside_only = vec![
+        make_box(
+            "e8420000-0000-4000-8000-000000000001",
+            [-1.5, 0.0, -10.0],
+            [0.2, 0.85, 0.3],
+        ),
+        make_box(
+            "e8420000-0000-4000-8000-000000000002",
+            [0.0, 0.0, -10.0],
+            [0.2, 0.85, 0.3],
+        ),
+        make_box(
+            "e8420000-0000-4000-8000-000000000003",
+            [1.5, 0.0, -10.0],
+            [0.2, 0.85, 0.3],
+        ),
+    ];
+    renderer.draw_entities(&inside_only, &[]).unwrap();
+    let f_inside = renderer.capture_rgba().unwrap();
+    assert_eq!(renderer.main_culled_instances(), 0);
+
+    // Add 2 far off-screen instances sharing the same material (makes batch Intersecting)
+    // plus a separate 2-instance batch strictly Outside (distinct material).
+    let mut mixed = inside_only.clone();
+    mixed.push(make_box(
+        "e8420000-0000-4000-8000-000000000004",
+        [-80.0, 0.0, -10.0],
+        [0.2, 0.85, 0.3],
+    ));
+    mixed.push(make_box(
+        "e8420000-0000-4000-8000-000000000005",
+        [80.0, 0.0, -10.0],
+        [0.2, 0.85, 0.3],
+    ));
+    mixed.push(make_box(
+        "e8420000-0000-4000-8000-000000000006",
+        [95.0, 0.0, -10.0],
+        [0.9, 0.1, 0.9],
+    ));
+    mixed.push(make_box(
+        "e8420000-0000-4000-8000-000000000007",
+        [98.0, 0.0, -10.0],
+        [0.9, 0.1, 0.9],
+    ));
+
+    // Disable shadows for exact pixel comparison so shadow-box refit doesn't shift lighting on visible boxes.
+    renderer.shadows = false;
+    renderer.draw_entities(&inside_only, &[]).unwrap();
+    let f_inside_noshadow = renderer.capture_rgba().unwrap();
+    assert_eq!(renderer.main_culled_instances(), 0);
+
+    renderer.draw_entities(&mixed, &[]).unwrap();
+    let f_mixed_noshadow = renderer.capture_rgba().unwrap();
+    assert_eq!(
+        sha(&f_inside_noshadow.rgba),
+        sha(&f_mixed_noshadow.rgba),
+        "Inside fast path vs Intersecting pooled AABB culling must produce 100% bit-exact visible pixels"
+    );
+    assert_eq!(
+        renderer.main_culled_instances(),
+        4,
+        "2 intersecting off-screen instances + 2 outside-batch instances must all be culled"
+    );
+    let _ = f_inside;
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

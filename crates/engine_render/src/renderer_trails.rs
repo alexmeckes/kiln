@@ -4,7 +4,6 @@ use engine_features::{ParticleBlend, TrailDimension, TrailRenderPoint, TrailRend
 use glam::{DVec3, Mat4, Vec3};
 #[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
-use std::collections::{HashMap, HashSet};
 
 pub(super) const MAX_EMITTERS: usize = 32;
 pub(super) const MAX_POINTS_PER_EMITTER: usize = 128;
@@ -144,6 +143,7 @@ pub(super) struct Frame<'a> {
 pub(super) struct Scratch {
     segments: Vec<Option<Segment>>,
     joins: Vec<Option<DVec3>>,
+    pub(super) order: Vec<usize>,
     pub vertices: Vec<Vertex>,
 }
 
@@ -151,12 +151,16 @@ impl Scratch {
     pub fn recycle(&mut self, max_vertex_bytes: usize) {
         self.segments.clear();
         self.joins.clear();
+        self.order.clear();
         self.vertices.clear();
         if self.segments.capacity() > MAX_POINTS_PER_EMITTER * 2 {
             self.segments = Vec::new();
         }
         if self.joins.capacity() > MAX_POINTS_PER_EMITTER * 2 {
             self.joins = Vec::new();
+        }
+        if self.order.capacity() > MAX_POINTS {
+            self.order = Vec::new();
         }
         if self.vertices.capacity() * std::mem::size_of::<Vertex>() > max_vertex_bytes {
             self.vertices = Vec::new();
@@ -175,23 +179,16 @@ fn canonical_uuid(value: &str) -> bool {
         })
 }
 
-#[derive(Default)]
-struct HistoryBudget {
-    points: usize,
-    last_serial: Option<u32>,
-}
-
 /// Detached previews receive the same complete bounds as live presentation. Check
 /// hidden sources too: hiding an invalid owner must not bypass raw admission.
-fn validate(strips: &[TrailRenderStrip]) -> Result<(), String> {
+/// Zero-allocation in steady state via pooled `order` index scratch.
+pub(super) fn validate_with_scratch(
+    strips: &[TrailRenderStrip],
+    order: &mut Vec<usize>,
+) -> Result<(), String> {
     if strips.len() > MAX_POINTS {
         return Err("Trail presentation exceeds 4096 strip records".into());
     }
-    let mut owners: HashMap<(&str, Option<u32>), HistoryBudget> = HashMap::new();
-    let mut standalone: HashSet<&str> = HashSet::new();
-    let mut particle_owners: HashMap<&str, HashSet<u32>> = HashMap::new();
-    let mut keys: HashSet<(&str, Option<u32>, u32)> = HashSet::new();
-    let mut total = 0usize;
     for strip in strips {
         if !strip.soft_distance.is_finite()
             || !(0. ..=100.).contains(&strip.soft_distance)
@@ -209,75 +206,124 @@ fn validate(strips: &[TrailRenderStrip]) -> Result<(), String> {
                         .bytes()
                         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             })
-            || !keys.insert((
-                strip.emitter.as_str(),
-                strip.particle_serial,
-                strip.strip_serial,
-            ))
         {
             return Err(
                 "Trail presentation has invalid identity, texture, layer or duplicate strip".into(),
             );
         }
-        if let Some(serial) = strip.particle_serial {
-            particle_owners
-                .entry(&strip.emitter)
-                .or_default()
-                .insert(serial);
-        } else {
-            standalone.insert(strip.emitter.as_str());
-        }
-        let owner = owners
-            .entry((&strip.emitter, strip.particle_serial))
-            .or_default();
-        owner.points = owner
-            .points
-            .checked_add(strip.points.len())
-            .ok_or("Trail point count overflow")?;
-        total = total
-            .checked_add(strip.points.len())
-            .ok_or("Trail point count overflow")?;
-        let owner_limit = if strip.particle_serial.is_some() {
-            64
-        } else {
-            MAX_POINTS_PER_EMITTER
-        };
-        if owner.points > owner_limit || total > MAX_POINTS {
-            return Err("Trail presentation exceeds per-history point bounds or 4096 total".into());
-        }
-        let mut prior_u = 0.;
-        for point in &strip.points {
-            if point.serial < strip.strip_serial
-                || owner
-                    .last_serial
-                    .is_some_and(|serial| point.serial <= serial)
-                || !point
-                    .position
-                    .iter()
-                    .all(|value| value.is_finite() && value.abs() <= 10_000_000.)
-                || !point.width.is_finite()
-                || !(0. ..=100.).contains(&point.width)
-                || !point
-                    .color
-                    .iter()
-                    .all(|value| value.is_finite() && (0. ..=1.).contains(value))
-                || !point.u.is_finite()
-                || !(prior_u..=1.).contains(&point.u)
-            {
-                return Err(
-                    "Trail presentation has invalid point serial, geometry, color or UV".into(),
-                );
-            }
-            owner.last_serial = Some(point.serial);
-            prior_u = point.u;
-        }
     }
-    if standalone.len() > MAX_EMITTERS
-        || particle_owners.len() > 64
-        || particle_owners
-            .values()
-            .any(|histories| histories.len() > 256)
-    {
+    order.clear();
+    order.extend(0..strips.len());
+    order.sort_unstable_by(|&a, &b| {
+        let sa = &strips[a];
+        let sb = &strips[b];
+        sa.emitter
+            .as_str()
+            .cmp(sb.emitter.as_str())
+            .then_with(|| sa.particle_serial.cmp(&sb.particle_serial))
+            .then_with(|| sa.strip_serial.cmp(&sb.strip_serial))
+    });
+
+    let mut standalone_emitters = 0usize;
+    let mut particle_emitters = 0usize;
+    let mut exceeded_owner_bounds = false;
+    let mut total = 0usize;
+    let mut em_start = 0usize;
+    let len = order.len();
+    while em_start < len {
+        let emitter = strips[order[em_start]].emitter.as_str();
+        let mut em_end = em_start + 1;
+        while em_end < len && strips[order[em_end]].emitter.as_str() == emitter {
+            em_end += 1;
+        }
+        let mut has_standalone = false;
+        let mut particle_histories = 0usize;
+        let mut grp_start = em_start;
+        while grp_start < em_end {
+            let particle_serial = strips[order[grp_start]].particle_serial;
+            let mut grp_end = grp_start + 1;
+            while grp_end < em_end && strips[order[grp_end]].particle_serial == particle_serial {
+                grp_end += 1;
+            }
+            // Within a sorted (emitter, particle_serial) run, duplicate strip_serials are adjacent.
+            for pair in order[grp_start..grp_end].windows(2) {
+                if strips[pair[0]].strip_serial == strips[pair[1]].strip_serial {
+                    return Err(
+                        "Trail presentation has invalid identity, texture, layer or duplicate strip"
+                            .into(),
+                    );
+                }
+            }
+            if particle_serial.is_none() {
+                has_standalone = true;
+            } else {
+                particle_histories += 1;
+            }
+            // Restore original input order within this (emitter, particle_serial) history so
+            // monotonic point serial checks match input order identically.
+            if grp_end - grp_start > 1 {
+                order[grp_start..grp_end].sort_unstable();
+            }
+            let owner_limit = if particle_serial.is_some() {
+                64
+            } else {
+                MAX_POINTS_PER_EMITTER
+            };
+            let mut owner_points = 0usize;
+            let mut last_serial: Option<u32> = None;
+            for &idx in &order[grp_start..grp_end] {
+                let strip = &strips[idx];
+                owner_points = owner_points
+                    .checked_add(strip.points.len())
+                    .ok_or("Trail point count overflow")?;
+                total = total
+                    .checked_add(strip.points.len())
+                    .ok_or("Trail point count overflow")?;
+                if owner_points > owner_limit || total > MAX_POINTS {
+                    return Err(
+                        "Trail presentation exceeds per-history point bounds or 4096 total".into(),
+                    );
+                }
+                let mut prior_u = 0.;
+                for point in &strip.points {
+                    if point.serial < strip.strip_serial
+                        || last_serial.is_some_and(|serial| point.serial <= serial)
+                        || !point
+                            .position
+                            .iter()
+                            .all(|value| value.is_finite() && value.abs() <= 10_000_000.)
+                        || !point.width.is_finite()
+                        || !(0. ..=100.).contains(&point.width)
+                        || !point
+                            .color
+                            .iter()
+                            .all(|value| value.is_finite() && (0. ..=1.).contains(value))
+                        || !point.u.is_finite()
+                        || !(prior_u..=1.).contains(&point.u)
+                    {
+                        return Err(
+                            "Trail presentation has invalid point serial, geometry, color or UV"
+                                .into(),
+                        );
+                    }
+                    last_serial = Some(point.serial);
+                    prior_u = point.u;
+                }
+            }
+            grp_start = grp_end;
+        }
+        if has_standalone {
+            standalone_emitters += 1;
+        }
+        if particle_histories > 0 {
+            particle_emitters += 1;
+            if particle_histories > 256 {
+                exceeded_owner_bounds = true;
+            }
+        }
+        em_start = em_end;
+    }
+    if standalone_emitters > MAX_EMITTERS || particle_emitters > 64 || exceeded_owner_bounds {
         return Err(
             "Trail presentation exceeds standalone or particle owner/history bounds".into(),
         );
@@ -443,7 +489,7 @@ pub(super) fn fill_frame_sorted<'a>(
     scratch: &mut Scratch,
     chunks: &mut Vec<Chunk<'a>>,
 ) -> Result<(Statistics, bool), String> {
-    validate(strips)?;
+    validate_with_scratch(strips, &mut scratch.order)?;
     let eye = camera.eye();
     let forward = (camera.target - eye).normalize();
     let view_projection = camera.matrix(aspect);

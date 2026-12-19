@@ -12,8 +12,53 @@ struct OpaquePassContext<'a> {
     batches: &'a [Batch],
     order: &'a [usize],
     instances: &'a [Instance],
+    instance_world_bounds: &'a [(Vec3, Vec3)],
     frustum: Option<&'a gpu_bounds::FrustumPlanes>,
     mode: CameraOpaquePass,
+}
+
+/// Compute a batch's conservative world AABB once per frame. For multi-instance
+/// dynamic batches, populate `instance_world_bounds[start..end]` (parallelized
+/// when `>= 1024` instances) so color, soft-depth, outline, and shadow passes
+/// reuse precomputed per-instance world bounds without recomputing `transform_aabb`.
+pub(super) fn compute_batch_world_bounds(
+    local_bounds: (Vec3, Vec3),
+    instances: &[Instance],
+    start: usize,
+    end: usize,
+    instance_world_bounds: &mut Vec<(Vec3, Vec3)>,
+) -> (Vec3, Vec3) {
+    let (lmin, lmax) = local_bounds;
+    let slice = &instances[start..end];
+    if slice.len() == 1 {
+        return gpu_bounds::transform_aabb(lmin, lmax, Mat4::from_cols_array_2d(&slice[0].model));
+    }
+    if instance_world_bounds.len() < end {
+        instance_world_bounds.resize(end, (Vec3::ZERO, Vec3::ZERO));
+    }
+    let out = &mut instance_world_bounds[start..end];
+    if slice.len() >= 1024 && crate::parallel::worker_count() > 1 {
+        crate::parallel::for_each_chunk_mut(out, 256, |offset, chunk| {
+            for (i, dst) in chunk.iter_mut().enumerate() {
+                *dst = gpu_bounds::transform_aabb(
+                    lmin,
+                    lmax,
+                    Mat4::from_cols_array_2d(&slice[offset + i].model),
+                );
+            }
+        });
+    } else {
+        for (dst, inst) in out.iter_mut().zip(slice) {
+            *dst = gpu_bounds::transform_aabb(lmin, lmax, Mat4::from_cols_array_2d(&inst.model));
+        }
+    }
+    let mut bmin = Vec3::splat(f32::INFINITY);
+    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+    for &(imin, imax) in out.iter() {
+        bmin = bmin.min(imin);
+        bmax = bmax.max(imax);
+    }
+    (bmin, bmax)
 }
 
 fn batch_nearest_dist_sq(bounds: Option<(Vec3, Vec3)>, eye: Vec3) -> f32 {
@@ -214,22 +259,38 @@ impl SceneRenderer {
                 drawn_batches = drawn_batches.saturating_add(1);
                 continue;
             };
-            if !frustum.intersects_aabb(bmin, bmax) {
-                culled_draws = culled_draws.saturating_add(1);
-                culled_instances =
-                    culled_instances.saturating_add(batch.end.saturating_sub(batch.start));
-                continue;
+            match frustum.classify_aabb(bmin, bmax) {
+                gpu_bounds::FrustumContainment::Outside => {
+                    culled_draws = culled_draws.saturating_add(1);
+                    culled_instances =
+                        culled_instances.saturating_add(batch.end.saturating_sub(batch.start));
+                    continue;
+                }
+                gpu_bounds::FrustumContainment::Inside => {
+                    draw_range(pass, state, batch.start..batch.end);
+                    drawn_batches = drawn_batches.saturating_add(1);
+                    continue;
+                }
+                gpu_bounds::FrustumContainment::Intersecting => {}
             }
             if batch.static_instances.is_none() && batch.end.saturating_sub(batch.start) > 1 {
-                let (lmin, lmax) = self.geometry(&batch.geometry).local_bounds;
                 let mut run_start: Option<u32> = None;
                 let mut drew_any = false;
+                let fallback_bounds = (batch.end as usize > ctx.instance_world_bounds.len())
+                    .then(|| self.geometry(&batch.geometry).local_bounds);
                 for idx in batch.start..batch.end {
-                    let (imin, imax) = gpu_bounds::transform_aabb(
-                        lmin,
-                        lmax,
-                        Mat4::from_cols_array_2d(&ctx.instances[idx as usize].model),
-                    );
+                    let (imin, imax) = ctx
+                        .instance_world_bounds
+                        .get(idx as usize)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            let (lmin, lmax) = fallback_bounds.unwrap();
+                            gpu_bounds::transform_aabb(
+                                lmin,
+                                lmax,
+                                Mat4::from_cols_array_2d(&ctx.instances[idx as usize].model),
+                            )
+                        });
                     if frustum.intersects_aabb(imin, imax) {
                         if run_start.is_none() {
                             run_start = Some(idx);
@@ -331,6 +392,7 @@ impl SceneRenderer {
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[Batch],
         instances: &[Instance],
+        instance_world_bounds: &[(Vec3, Vec3)],
         projection: Mat4,
         state: &mut BatchPassState,
     ) -> (u32, u32) {
@@ -345,22 +407,36 @@ impl SceneRenderer {
                 self.draw_geometry_batch_stateful(pass, batch, true, state);
                 continue;
             };
-            if !frustum.intersects_aabb(bmin, bmax) {
-                culled_draws = culled_draws.saturating_add(1);
-                culled_instances =
-                    culled_instances.saturating_add(batch.end.saturating_sub(batch.start));
-                continue;
+            match frustum.classify_aabb(bmin, bmax) {
+                gpu_bounds::FrustumContainment::Outside => {
+                    culled_draws = culled_draws.saturating_add(1);
+                    culled_instances =
+                        culled_instances.saturating_add(batch.end.saturating_sub(batch.start));
+                    continue;
+                }
+                gpu_bounds::FrustumContainment::Inside => {
+                    self.draw_geometry_batch_stateful(pass, batch, true, state);
+                    continue;
+                }
+                gpu_bounds::FrustumContainment::Intersecting => {}
             }
             if batch.static_instances.is_none() && batch.end.saturating_sub(batch.start) > 1 {
-                let (lmin, lmax) = self.geometry(&batch.geometry).local_bounds;
                 let mut run_start: Option<u32> = None;
                 let mut drew_any = false;
+                let fallback_bounds = (batch.end as usize > instance_world_bounds.len())
+                    .then(|| self.geometry(&batch.geometry).local_bounds);
                 for idx in batch.start..batch.end {
-                    let (imin, imax) = gpu_bounds::transform_aabb(
-                        lmin,
-                        lmax,
-                        Mat4::from_cols_array_2d(&instances[idx as usize].model),
-                    );
+                    let (imin, imax) = instance_world_bounds
+                        .get(idx as usize)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            let (lmin, lmax) = fallback_bounds.unwrap();
+                            gpu_bounds::transform_aabb(
+                                lmin,
+                                lmax,
+                                Mat4::from_cols_array_2d(&instances[idx as usize].model),
+                            )
+                        });
                     if frustum.intersects_aabb(imin, imax) {
                         if run_start.is_none() {
                             run_start = Some(idx);
@@ -1649,27 +1725,20 @@ impl SceneRenderer {
                     .vertex
                     .is_some()
             });
-            let slice = &instances[start as usize..end as usize];
             let world_bounds = if skin.is_some()
                 || matches!(geometry, Geometry::Morphed(..))
                 || has_vertex_program
-                || slice.is_empty()
+                || start == end
             {
                 None
             } else {
-                let (lmin, lmax) = self.geometry(&geometry).local_bounds;
-                let mut bmin = Vec3::splat(f32::INFINITY);
-                let mut bmax = Vec3::splat(f32::NEG_INFINITY);
-                for inst in slice {
-                    let (imin, imax) = gpu_bounds::transform_aabb(
-                        lmin,
-                        lmax,
-                        Mat4::from_cols_array_2d(&inst.model),
-                    );
-                    bmin = bmin.min(imin);
-                    bmax = bmax.max(imax);
-                }
-                Some((bmin, bmax))
+                Some(compute_batch_world_bounds(
+                    self.geometry(&geometry).local_bounds,
+                    instances,
+                    start as usize,
+                    end as usize,
+                    &mut staging.containers.instance_world_bounds,
+                ))
             };
             batches.push(Batch {
                 static_instances: None,
@@ -1691,7 +1760,13 @@ impl SceneRenderer {
             0
         };
         if presence.instance_burst {
-            self.append_bursts(entities, &environment, instances, batches)?;
+            self.append_bursts(
+                entities,
+                &environment,
+                instances,
+                &mut staging.containers.instance_world_bounds,
+                batches,
+            )?;
         } else {
             self.burst_receipts.clear();
         }
@@ -2291,6 +2366,7 @@ impl SceneRenderer {
                         &mut pass,
                         batches,
                         instances,
+                        &staging.containers.instance_world_bounds,
                         light_projection,
                         &mut state,
                     );
@@ -2310,6 +2386,7 @@ impl SceneRenderer {
                             &mut pass,
                             batches,
                             instances,
+                            &staging.containers.instance_world_bounds,
                             light_projection_far,
                             &mut state,
                         );
@@ -2322,6 +2399,7 @@ impl SceneRenderer {
                         &mut pass,
                         batches,
                         instances,
+                        &staging.containers.instance_world_bounds,
                         light_projection,
                         &mut state,
                     );
@@ -2415,6 +2493,7 @@ impl SceneRenderer {
                         &mut pass,
                         batches,
                         instances,
+                        &staging.containers.instance_world_bounds,
                         face_projection,
                         &mut state,
                     );
@@ -2509,6 +2588,7 @@ impl SceneRenderer {
                     batches,
                     order: opaque_order,
                     instances,
+                    instance_world_bounds: &staging.containers.instance_world_bounds,
                     frustum: camera_frustum.as_ref(),
                     mode: CameraOpaquePass::Outline {
                         normals: outlines.normals.is_some(),
@@ -2568,6 +2648,7 @@ impl SceneRenderer {
                     batches,
                     order: opaque_order,
                     instances,
+                    instance_world_bounds: &staging.containers.instance_world_bounds,
                     frustum: camera_frustum.as_ref(),
                     mode: CameraOpaquePass::SoftDepth,
                 },
@@ -2637,6 +2718,7 @@ impl SceneRenderer {
                         batches,
                         order: opaque_order,
                         instances,
+                        instance_world_bounds: &staging.containers.instance_world_bounds,
                         frustum: camera_frustum.as_ref(),
                         mode: CameraOpaquePass::Color,
                     },

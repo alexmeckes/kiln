@@ -7,6 +7,7 @@ impl SceneRenderer {
         entities: &[RenderEntity],
         environment: &environment::Frame<'_>,
         instances: &mut Vec<Instance>,
+        instance_world_bounds: &mut Vec<(Vec3, Vec3)>,
         batches: &mut Vec<Batch>,
     ) -> Result<(), RenderError> {
         self.burst_receipts.clear();
@@ -105,22 +106,17 @@ impl SceneRenderer {
                             .vertex
                             .is_some()
                     });
-                    let world_bounds = if has_vertex_program || start == instances.len() as u32 {
+                    let end = instances.len() as u32;
+                    let world_bounds = if has_vertex_program || start == end {
                         None
                     } else {
-                        let (lmin, lmax) = part.local_bounds;
-                        let mut bmin = Vec3::splat(f32::INFINITY);
-                        let mut bmax = Vec3::splat(f32::NEG_INFINITY);
-                        for inst in &instances[start as usize..] {
-                            let (imin, imax) = gpu_bounds::transform_aabb(
-                                lmin,
-                                lmax,
-                                Mat4::from_cols_array_2d(&inst.model),
-                            );
-                            bmin = bmin.min(imin);
-                            bmax = bmax.max(imax);
-                        }
-                        Some((bmin, bmax))
+                        Some(view_pass::compute_batch_world_bounds(
+                            part.local_bounds,
+                            instances,
+                            start as usize,
+                            end as usize,
+                            instance_world_bounds,
+                        ))
                     };
                     batches.push(Batch {
                         static_instances: None,
@@ -132,7 +128,7 @@ impl SceneRenderer {
                         blended: false,
                         geometry: Geometry::Asset(mesh_id, index),
                         start,
-                        end: instances.len() as u32,
+                        end,
                     });
                 }
             }
