@@ -2643,7 +2643,11 @@ impl SceneRenderer {
                 let strips = lut::strips(&self.textures, lut).map_err(error)?;
                 Some(self.post_passes.tone.lut.grade(&self.device, lut, strips))
             }
-            None => None,
+            None => self.post_passes.tone.lut.preset_grade(
+                &self.device,
+                &self.queue,
+                config.post.lut_preset,
+            ),
         };
         // All consumers are absent from producer views. No target is ever read
         // while attached for writing, and no previous-frame state enters saves.

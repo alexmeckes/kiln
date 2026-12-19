@@ -55,6 +55,41 @@ pub enum LutBlendMode {
     Mix,
 }
 
+/// Built-in procedural 16³ sRGB color-grading LUT presets (`post.lut_preset`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LutPreset {
+    #[default]
+    None,
+    /// Warm golden highlights with subtle teal-tinted shadows and gentle filmic contrast.
+    CinematicWarm,
+    /// Desaturated cool shadows, crisp slate midtones, and punchy deep blacks.
+    CoolNoir,
+    /// Rich arcade saturation boost with clean luminance-preserving contrast.
+    VibrantArcade,
+    /// Sun-drenched amber highlights and warm rose-gold midtones.
+    GoldenHour,
+    /// Clean airy daylight lift with subtle sky-cool shadows and crisp whites.
+    CrispDaylight,
+}
+
+impl LutPreset {
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::CinematicWarm => "cinematic_warm",
+            Self::CoolNoir => "cool_noir",
+            Self::VibrantArcade => "vibrant_arcade",
+            Self::GoldenHour => "golden_hour",
+            Self::CrispDaylight => "crisp_daylight",
+        }
+    }
+}
+
 /// A colour grade: an N²×N strip applied to the display image (`post.lut`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

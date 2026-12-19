@@ -2796,3 +2796,10 @@ fn wave41_particle_frustum_culling_culls_offscreen_keeps_boundary_stretched_and_
     assert_eq!(frame.culled, 2);
     assert_eq!(frame.frustum_culled, 1);
 }
+
+#[test]
+fn wave43_arena_wgsl_cascade_3d_box_blend_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    let mesh = program_shader::mesh(&program_shader::default_program());
+    assert!(mesh.contains("let edge = max(max(abs(p0.x), abs(p0.y)), abs(p0.z * 2.0 - 1.0));"));
+    validate_shader(&mesh);
+}

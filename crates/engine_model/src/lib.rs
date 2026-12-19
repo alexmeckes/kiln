@@ -77,7 +77,7 @@ pub use pixel_mode::{
     PixelFallback, PixelOutlineSettings, PixelSettings, validate_pixel_rect,
 };
 pub use render_lut::{
-    LUT_DITHER_STEPS, LUT_SIZES, LutBlendMode, LutFilter, LutSettings, ToneMapping,
+    LUT_DITHER_STEPS, LUT_SIZES, LutBlendMode, LutFilter, LutPreset, LutSettings, ToneMapping,
 };
 pub use render_pipeline::{
     BloomSettings, EnvironmentSettings, FogSettings, HdrMode, MAX_RENDER_VIEW_PIXELS,
