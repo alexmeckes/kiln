@@ -27,6 +27,13 @@ Optional Wave 16-23 regression gates:
   - --check-image-diff exercises `engine image-diff` on synthetic PNGs (identical,
     1-pixel delta, tight `changed_bounds`, and heatmap PNG output).
 
+Optional Wave 42 deep performance gates:
+  - --check-script-vm runs `script_vm_bench` (64 scripted entities in a
+    2,000-entity world + pure evaluator loop) and enforces step/eval/cache/
+    determinism ceilings (gracefully skipping if the example is absent).
+  - --check-canonical-hash runs `canonical_hash_bench` (both default oracle
+    allocation comparisons and `--scene-digest` 256-actor replay digest checks).
+
 Zero external dependencies (Python 3 stdlib only). Works on Windows, macOS, and
 Linux, inheriting CARGO_TARGET_DIR and RUSTFLAGS from the caller's environment.
 """
@@ -65,6 +72,12 @@ DEFAULT_BUDGETS = {
 DEFAULT_WASM_MAX_RAW_BYTES = 35 * 1024 * 1024   # 35 MiB raw ceiling
 DEFAULT_WASM_MAX_GZIP_BYTES = 10 * 1024 * 1024  # 10 MiB gzip -9 ceiling
 DEFAULT_SKY_CITADEL_TEST_BUDGET_S = 10.0        # Release 60-tick 3D + Script VM test budget
+DEFAULT_SCRIPT_VM_STEP_BUDGET_MS = 2.0          # 64 scripted entities / 2,000-entity world
+DEFAULT_SCRIPT_VM_EVAL_BUDGET_US = 250.0        # Pure Script VM evaluator loop median
+DEFAULT_SCRIPT_VM_MAX_CACHE_MISSES = 64         # Initial compile misses only (0 steady-state)
+_CANONICAL_HASH_REQUIRED_CASES = ("empty", "scalar", "small", "nested", "reverse")
+_CANONICAL_HASH_REDUCTION_CASES = ("small", "nested", "reverse")
+_CANONICAL_HASH_REQUIRED_PHASES = ("initial", "edited", "stepped")
 _CARGO_TEST_RESULT_RE = re.compile(
     r"test result:\s+(?P<outcome>ok|FAILED)\.\s+"
     r"(?P<passed>\d+)\s+passed;\s+(?P<failed>\d+)\s+failed;.*?"
@@ -494,6 +507,201 @@ def run_image_diff_check(jobs, engine_bin=None):
         }
 
 
+def evaluate_script_vm_report(
+    report,
+    budget_scale=1.0,
+    max_step_ms=DEFAULT_SCRIPT_VM_STEP_BUDGET_MS,
+    max_eval_us=DEFAULT_SCRIPT_VM_EVAL_BUDGET_US,
+    max_cache_misses=DEFAULT_SCRIPT_VM_MAX_CACHE_MISSES,
+):
+    """Evaluate `script_vm_bench` JSON output against Wave 42 performance and determinism ceilings."""
+    if not isinstance(report, dict):
+        raise RuntimeError("script_vm_bench did not emit a JSON object")
+    required_keys = (
+        "step_scripts_ms_median",
+        "eval_loop_us_median",
+        "cache_misses",
+        "deterministic_match",
+    )
+    missing = [k for k in required_keys if k not in report]
+    if missing:
+        raise RuntimeError(f"script_vm_bench output missing keys: {', '.join(missing)}")
+
+    step_ms = float(report["step_scripts_ms_median"])
+    eval_us = float(report["eval_loop_us_median"])
+    cache_misses = int(report["cache_misses"])
+    det_match = report["deterministic_match"] is True
+
+    step_budget = round(max_step_ms * budget_scale, 4)
+    eval_budget = round(max_eval_us * budget_scale, 4)
+    step_ok = step_ms <= step_budget
+    eval_ok = eval_us <= eval_budget
+    cache_ok = cache_misses <= max_cache_misses
+    passed = step_ok and eval_ok and cache_ok and det_match
+
+    failures = []
+    if not step_ok:
+        failures.append(f"step_scripts_ms_median {step_ms:.4f} > {step_budget:.4f} ms")
+    if not eval_ok:
+        failures.append(f"eval_loop_us_median {eval_us:.2f} > {eval_budget:.2f} us")
+    if not cache_ok:
+        failures.append(f"cache_misses {cache_misses} > {max_cache_misses}")
+    if not det_match:
+        failures.append("deterministic_match != true")
+
+    return {
+        "status": "passed" if passed else "failed",
+        "passed": passed,
+        "step_scripts_ms_median": round(step_ms, 4),
+        "step_budget_ms": step_budget,
+        "eval_loop_us_median": round(eval_us, 2),
+        "eval_budget_us": eval_budget,
+        "cache_misses": cache_misses,
+        "max_cache_misses": max_cache_misses,
+        "cache_hits": int(report.get("cache_hits", 0)),
+        "deterministic_match": det_match,
+        "failures": failures,
+    }
+
+
+def run_script_vm_check(jobs, budget_scale=1.0, example_path=None):
+    """Run release `script_vm_bench` when present, gracefully skipping if absent."""
+    target = (
+        Path(example_path)
+        if example_path is not None
+        else ROOT / "crates" / "engine_features" / "examples" / "script_vm_bench.rs"
+    )
+    if not target.is_file():
+        return {
+            "status": "skipped",
+            "passed": True,
+            "elapsed_s": 0.0,
+            "reason": f"script_vm_bench example not found at {target}; skipping --check-script-vm",
+        }
+    cmd = [
+        "cargo",
+        "run",
+        "--release",
+        "-p",
+        "engine_features",
+        "--example",
+        "script_vm_bench",
+        "--locked",
+        f"-j{jobs}",
+    ]
+    report, elapsed_s = cargo_run_json(cmd, ROOT)
+    evaluated = evaluate_script_vm_report(report, budget_scale=budget_scale)
+    evaluated["elapsed_s"] = elapsed_s
+    return evaluated
+
+
+def evaluate_canonical_hash_reports(hash_report, scene_digest_report):
+    """Evaluate default and `--scene-digest` JSON outputs from `canonical_hash_bench`."""
+    failures = []
+    if not isinstance(hash_report, dict):
+        failures.append("canonical_hash_bench default output is not a JSON object")
+        cases_by_name = {}
+    else:
+        if hash_report.get("passed") is not True:
+            failures.append("canonical_hash_bench reported passed != true")
+        cases_by_name = {
+            str(case.get("name")): case
+            for case in hash_report.get("cases", [])
+            if isinstance(case, dict)
+        }
+        for name in _CANONICAL_HASH_REQUIRED_CASES:
+            case = cases_by_name.get(name)
+            if case is None:
+                failures.append(f"canonical_hash_bench missing case '{name}'")
+                continue
+            if not isinstance(case.get("digest"), str) or not case["digest"]:
+                failures.append(f"canonical_hash_bench case '{name}' missing digest")
+            samples = case.get("samples", [])
+            if not samples:
+                failures.append(f"canonical_hash_bench case '{name}' missing samples")
+                continue
+            by_pair = {}
+            for sample in samples:
+                pair = sample.get("pair")
+                by_pair.setdefault(pair, {})[bool(sample.get("candidate"))] = sample
+            for pair, entries in by_pair.items():
+                if False not in entries or True not in entries:
+                    failures.append(f"canonical_hash_bench case '{name}' incomplete pair {pair}")
+                    continue
+                base = entries[False]
+                cand = entries[True]
+                if int(cand["calls"]) > int(base["calls"]) or int(cand["bytes"]) > int(base["bytes"]):
+                    failures.append(f"allocation regression in case '{name}' pair {pair}")
+                if name in _CANONICAL_HASH_REDUCTION_CASES and int(cand["bytes"]) >= int(base["bytes"]):
+                    failures.append(f"no byte reduction in case '{name}' pair {pair}")
+
+    max_scene_calls = 0
+    max_scene_bytes = 0
+    entity_count = 0
+    if not isinstance(scene_digest_report, dict):
+        failures.append("canonical_hash_bench --scene-digest output is not a JSON object")
+    else:
+        if scene_digest_report.get("passed") is not True:
+            failures.append("canonical_hash_bench --scene-digest reported passed != true")
+        entity_count = int(scene_digest_report.get("entity_count", 0))
+        if entity_count <= 0:
+            failures.append("canonical_hash_bench --scene-digest entity_count must be > 0")
+        rows_by_phase = {
+            str(row.get("phase")): row
+            for row in scene_digest_report.get("rows", [])
+            if isinstance(row, dict)
+        }
+        for phase in _CANONICAL_HASH_REQUIRED_PHASES:
+            row = rows_by_phase.get(phase)
+            if row is None:
+                failures.append(f"canonical_hash_bench --scene-digest missing phase '{phase}'")
+                continue
+            calls = int(row.get("calls", entity_count))
+            nbytes = int(row.get("bytes", entity_count * 128))
+            max_scene_calls = max(max_scene_calls, calls)
+            max_scene_bytes = max(max_scene_bytes, nbytes)
+            if entity_count > 0 and calls >= entity_count:
+                failures.append(f"scene-digest phase '{phase}' calls {calls} >= {entity_count}")
+            if entity_count > 0 and nbytes >= entity_count * 128:
+                failures.append(
+                    f"scene-digest phase '{phase}' bytes {nbytes} >= {entity_count * 128}"
+                )
+        if "initial" in rows_by_phase and "edited" in rows_by_phase:
+            if rows_by_phase["initial"].get("hash") == rows_by_phase["edited"].get("hash"):
+                failures.append("scene-digest initial and edited hashes unexpectedly matched")
+
+    passed = len(failures) == 0
+    return {
+        "status": "passed" if passed else "failed",
+        "passed": passed,
+        "cases_count": len(cases_by_name),
+        "scene_entities": entity_count,
+        "max_scene_calls": max_scene_calls,
+        "max_scene_bytes": max_scene_bytes,
+        "failures": failures,
+    }
+
+
+def run_canonical_hash_check(jobs):
+    """Run release `canonical_hash_bench` (default + `--scene-digest`) and verify allocations."""
+    base_cmd = [
+        "cargo",
+        "run",
+        "--release",
+        "-p",
+        "engine_core",
+        "--example",
+        "canonical_hash_bench",
+        "--locked",
+        f"-j{jobs}",
+    ]
+    hash_report, t1 = cargo_run_json(base_cmd, ROOT)
+    scene_report, t2 = cargo_run_json(base_cmd + ["--", "--scene-digest"], ROOT)
+    evaluated = evaluate_canonical_hash_reports(hash_report, scene_report)
+    evaluated["elapsed_s"] = round(t1 + t2, 3)
+    return evaluated
+
+
 def format_table(
     rows,
     invariants,
@@ -503,6 +711,8 @@ def format_table(
     neon_swarm_report=None,
     image_diff_report=None,
     sky_citadel_report=None,
+    script_vm_report=None,
+    canonical_hash_report=None,
 ):
     """Render a concise ASCII summary table for terminal output."""
     lines = []
@@ -563,6 +773,28 @@ def format_table(
             f"[image-diff] {image_diff_report['status'].upper()} "
             f"(same={image_diff_report['same_ok']}, diff={image_diff_report['diff_ok']}, "
             f"heatmap={image_diff_report['heatmap_ok']})  {status}"
+        )
+    if script_vm_report is not None:
+        if script_vm_report["status"] == "skipped":
+            lines.append(f"[script-vm] SKIP ({script_vm_report.get('reason', 'absent')})")
+        else:
+            status = "PASS" if script_vm_report["passed"] else "FAIL"
+            lines.append(
+                f"[script-vm] step={script_vm_report['step_scripts_ms_median']:.4f}/"
+                f"{script_vm_report['step_budget_ms']:.2f} ms, "
+                f"eval={script_vm_report['eval_loop_us_median']:.1f}/"
+                f"{script_vm_report['eval_budget_us']:.1f} us, "
+                f"misses={script_vm_report['cache_misses']}/"
+                f"{script_vm_report['max_cache_misses']}, "
+                f"det={script_vm_report['deterministic_match']}  {status}"
+            )
+    if canonical_hash_report is not None:
+        status = "PASS" if canonical_hash_report["passed"] else "FAIL"
+        lines.append(
+            f"[canonical-hash] cases={canonical_hash_report['cases_count']}, "
+            f"scene={canonical_hash_report['scene_entities']} entities "
+            f"(max {canonical_hash_report['max_scene_calls']} calls / "
+            f"{canonical_hash_report['max_scene_bytes']} B)  {status}"
         )
     lines.append("=" * 84)
     timing_parts = ", ".join(f"{k}={v:.1f}s" for k, v in timings_s.items())
@@ -728,12 +960,130 @@ def self_test():
             "diff_ok": True,
             "heatmap_ok": True,
         },
+        script_vm_report={
+            "status": "passed",
+            "passed": True,
+            "step_scripts_ms_median": 0.42,
+            "step_budget_ms": 2.0,
+            "eval_loop_us_median": 48.5,
+            "eval_budget_us": 250.0,
+            "cache_misses": 64,
+            "max_cache_misses": 64,
+            "deterministic_match": True,
+        },
+        canonical_hash_report={
+            "status": "passed",
+            "passed": True,
+            "cases_count": 5,
+            "scene_entities": 256,
+            "max_scene_calls": 12,
+            "max_scene_bytes": 4096,
+        },
     )
     assert "[neon-swarm]" in table and "[sky-citadel]" in table and "[image-diff]" in table
+    assert "[script-vm]" in table and "[canonical-hash]" in table
 
-    parsed_all = parse_args(["--check-all-showcases"])
+    # Wave 42 self-tests: Script VM benchmark & canonical_hash_bench evaluation
+    svm_ok = evaluate_script_vm_report(
+        {
+            "step_scripts_ms_median": 0.45,
+            "eval_loop_us_median": 52.0,
+            "cache_hits": 1280,
+            "cache_misses": 64,
+            "deterministic_match": True,
+        }
+    )
+    assert svm_ok["passed"] and svm_ok["status"] == "passed" and not svm_ok["failures"]
+
+    svm_slow_step = evaluate_script_vm_report(
+        {
+            "step_scripts_ms_median": 2.5,
+            "eval_loop_us_median": 50.0,
+            "cache_misses": 64,
+            "deterministic_match": True,
+        }
+    )
+    assert not svm_slow_step["passed"] and any("step_scripts_ms_median" in f for f in svm_slow_step["failures"])
+
+    svm_slow_eval = evaluate_script_vm_report(
+        {
+            "step_scripts_ms_median": 0.5,
+            "eval_loop_us_median": 300.0,
+            "cache_misses": 64,
+            "deterministic_match": True,
+        }
+    )
+    assert not svm_slow_eval["passed"] and any("eval_loop_us_median" in f for f in svm_slow_eval["failures"])
+
+    svm_bad_cache = evaluate_script_vm_report(
+        {
+            "step_scripts_ms_median": 0.5,
+            "eval_loop_us_median": 50.0,
+            "cache_misses": 128,
+            "deterministic_match": True,
+        }
+    )
+    assert not svm_bad_cache["passed"] and any("cache_misses" in f for f in svm_bad_cache["failures"])
+
+    svm_nondet = evaluate_script_vm_report(
+        {
+            "step_scripts_ms_median": 0.5,
+            "eval_loop_us_median": 50.0,
+            "cache_misses": 64,
+            "deterministic_match": False,
+        }
+    )
+    assert not svm_nondet["passed"] and any("deterministic_match" in f for f in svm_nondet["failures"])
+
+    with tempfile.TemporaryDirectory() as td:
+        svm_skip = run_script_vm_check(1, example_path=Path(td) / "absent.rs")
+        assert svm_skip["status"] == "skipped" and svm_skip["passed"]
+
+    sample_ch_default = {
+        "passed": True,
+        "cases": [
+            {
+                "name": name,
+                "digest": f"hash-{name}",
+                "samples": [
+                    {"pair": 0, "candidate": False, "calls": 10, "bytes": 1024, "elapsed_ms": [0.1]},
+                    {
+                        "pair": 0,
+                        "candidate": True,
+                        "calls": 2,
+                        "bytes": 256 if name in _CANONICAL_HASH_REDUCTION_CASES else 1024,
+                        "elapsed_ms": [0.05],
+                    },
+                ],
+            }
+            for name in _CANONICAL_HASH_REQUIRED_CASES
+        ],
+    }
+    sample_ch_scene = {
+        "passed": True,
+        "entity_count": 256,
+        "rows": [
+            {"phase": "initial", "tick": 0, "hash": "h0", "calls": 8, "bytes": 2048},
+            {"phase": "edited", "tick": 0, "hash": "h1", "calls": 8, "bytes": 2048},
+            {"phase": "stepped", "tick": 1, "hash": "h2", "calls": 10, "bytes": 2560},
+        ],
+    }
+    ch_ok = evaluate_canonical_hash_reports(sample_ch_default, sample_ch_scene)
+    assert ch_ok["passed"] and ch_ok["cases_count"] == 5 and ch_ok["max_scene_calls"] == 10
+
+    bad_scene = dict(sample_ch_scene)
+    bad_scene["rows"] = [
+        {"phase": "initial", "tick": 0, "hash": "h0", "calls": 300, "bytes": 2048},
+        {"phase": "edited", "tick": 0, "hash": "h1", "calls": 8, "bytes": 2048},
+        {"phase": "stepped", "tick": 1, "hash": "h2", "calls": 10, "bytes": 2560},
+    ]
+    ch_regressed = evaluate_canonical_hash_reports(sample_ch_default, bad_scene)
+    assert not ch_regressed["passed"] and any("calls" in f for f in ch_regressed["failures"])
+
+    parsed_all = parse_args(["--check-all-showcases", "--check-script-vm", "--check-canonical-hash"])
     assert parsed_all.check_all_showcases
     assert parsed_all.check_neon_swarm and parsed_all.check_sky_citadel
+    assert parsed_all.check_script_vm and parsed_all.check_canonical_hash
 
     print("check-perf-smoke self-test: PASS")
     return 0
@@ -824,6 +1174,16 @@ def parse_args(argv=None):
         help="Optional prebuilt engine CLI binary path for --check-image-diff.",
     )
     parser.add_argument(
+        "--check-script-vm",
+        action="store_true",
+        help="Run release engine_features script_vm_bench and check step/eval/cache/determinism ceilings.",
+    )
+    parser.add_argument(
+        "--check-canonical-hash",
+        action="store_true",
+        help="Run release engine_core canonical_hash_bench (default + --scene-digest) allocation checks.",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="Run built-in parser/budget unit checks without running Cargo.",
@@ -901,6 +1261,47 @@ def main(argv=None):
         if not image_diff_report["passed"]:
             passed = False
 
+    script_vm_report = None
+    if args.check_script_vm:
+        try:
+            script_vm_report = run_script_vm_check(args.jobs, budget_scale=args.budget_scale)
+        except Exception as exc:
+            script_vm_report = {
+                "status": "failed",
+                "passed": False,
+                "elapsed_s": 0.0,
+                "step_scripts_ms_median": 0.0,
+                "step_budget_ms": round(DEFAULT_SCRIPT_VM_STEP_BUDGET_MS * args.budget_scale, 4),
+                "eval_loop_us_median": 0.0,
+                "eval_budget_us": round(DEFAULT_SCRIPT_VM_EVAL_BUDGET_US * args.budget_scale, 4),
+                "cache_misses": 0,
+                "max_cache_misses": DEFAULT_SCRIPT_VM_MAX_CACHE_MISSES,
+                "deterministic_match": False,
+                "error": str(exc),
+            }
+        timings_s["script_vm"] = script_vm_report["elapsed_s"]
+        if not script_vm_report["passed"]:
+            passed = False
+
+    canonical_hash_report = None
+    if args.check_canonical_hash:
+        try:
+            canonical_hash_report = run_canonical_hash_check(args.jobs)
+        except Exception as exc:
+            canonical_hash_report = {
+                "status": "failed",
+                "passed": False,
+                "elapsed_s": 0.0,
+                "cases_count": 0,
+                "scene_entities": 0,
+                "max_scene_calls": 0,
+                "max_scene_bytes": 0,
+                "error": str(exc),
+            }
+        timings_s["canonical_hash"] = canonical_hash_report["elapsed_s"]
+        if not canonical_hash_report["passed"]:
+            passed = False
+
     if args.json:
         payload = {
             "passed": passed,
@@ -918,6 +1319,10 @@ def main(argv=None):
             payload["sky_citadel"] = sky_citadel_report
         if image_diff_report is not None:
             payload["image_diff"] = image_diff_report
+        if script_vm_report is not None:
+            payload["script_vm"] = script_vm_report
+        if canonical_hash_report is not None:
+            payload["canonical_hash"] = canonical_hash_report
         print(json.dumps(payload, indent=2))
     else:
         print(
@@ -930,6 +1335,8 @@ def main(argv=None):
                 neon_swarm_report=neon_swarm_report,
                 image_diff_report=image_diff_report,
                 sky_citadel_report=sky_citadel_report,
+                script_vm_report=script_vm_report,
+                canonical_hash_report=canonical_hash_report,
             )
         )
 

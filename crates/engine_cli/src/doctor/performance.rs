@@ -6,11 +6,17 @@
 //! without ever failing or altering `doctor`'s pass/fail contracts.
 
 use super::report::Report;
+use crate::{context::discover_project_scenes, project::confined_path, store::read_bounded};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+const MAX_SCENE_BYTES: u64 = 16 * 1024 * 1024;
+const SCRIPT_COMPONENT: &str = "engine.script@1";
+const DEFAULT_SCRIPT_FUEL_LIMIT: u64 = 2_048;
+pub const MAX_SCENE_SCRIPT_FUEL_BUDGET: u64 = 250_000;
+pub const MAX_SCENE_ACTIVE_SCRIPTS: usize = 32;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct PerformanceCheck {
@@ -50,11 +56,14 @@ pub(crate) fn audit_with_cargo_text(
     };
     let engine_toml = read_toml_bounded(&root.join("engine.toml"));
 
-    let checks = vec![
+    let mut checks = vec![
         check_desktop_release_profile(&cargo_toml),
         check_wasm_release_profile(&cargo_toml),
         check_physics_solver_stripping(&engine_toml),
     ];
+    if let Some(script_check) = check_scene_script_budget(root, &engine_toml) {
+        checks.push(script_check);
+    }
 
     let advisory_count = checks.iter().filter(|c| c.status == "advisory").count();
     let status = if advisory_count == 0 {
@@ -376,5 +385,291 @@ fn check_physics_solver_stripping(engine: &ManifestRead) -> PerformanceCheck {
                 "physics3d": true,
             }),
         },
+    }
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn check_scene_script_budget(root: &Path, engine_toml: &ManifestRead) -> Option<PerformanceCheck> {
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return None;
+    };
+    let entry_scene = match engine_toml {
+        ManifestRead::Parsed(doc) => doc.get("entry_scene").and_then(toml::Value::as_str),
+        ManifestRead::Missing | ManifestRead::Unreadable(_) => None,
+    };
+    let (scenes, _) = discover_project_scenes(&canon_root, entry_scene);
+    if scenes.is_empty() {
+        return None;
+    }
+
+    let needle = SCRIPT_COMPONENT.as_bytes();
+    let mut scenes_with_scripts: usize = 0;
+    let mut total_active_scripts: usize = 0;
+    let mut max_scene_scripts: usize = 0;
+    let mut max_scene_fuel: u64 = 0;
+    let mut heavy_scenes: Vec<Value> = Vec::new();
+
+    for rel in &scenes {
+        let Ok(path) = confined_path(&canon_root, rel, false) else {
+            continue;
+        };
+        let Ok(bytes) = read_bounded(&path, MAX_SCENE_BYTES) else {
+            continue;
+        };
+        // Fast byte-slice prefilter avoids allocating a serde_json DOM for scenes with no scripts.
+        if !contains_bytes(&bytes, needle) {
+            continue;
+        }
+        let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(entities) = doc.get("entities").and_then(Value::as_object) else {
+            continue;
+        };
+
+        let mut scene_any_scripts = false;
+        let mut scene_active_scripts: usize = 0;
+        let mut scene_fuel: u64 = 0;
+        for entity in entities.values() {
+            let Some(script) = entity
+                .get("components")
+                .and_then(Value::as_object)
+                .and_then(|c| c.get(SCRIPT_COMPONENT))
+            else {
+                continue;
+            };
+            scene_any_scripts = true;
+            let enabled = script
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if !enabled {
+                continue;
+            }
+            scene_active_scripts += 1;
+            let fuel = script
+                .get("fuel_limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_SCRIPT_FUEL_LIMIT);
+            scene_fuel = scene_fuel.saturating_add(fuel);
+        }
+
+        if !scene_any_scripts {
+            continue;
+        }
+        scenes_with_scripts += 1;
+        total_active_scripts += scene_active_scripts;
+        max_scene_scripts = max_scene_scripts.max(scene_active_scripts);
+        max_scene_fuel = max_scene_fuel.max(scene_fuel);
+
+        if scene_active_scripts > MAX_SCENE_ACTIVE_SCRIPTS
+            || scene_fuel > MAX_SCENE_SCRIPT_FUEL_BUDGET
+        {
+            heavy_scenes.push(json!({
+                "scene": rel,
+                "active_scripts": scene_active_scripts,
+                "total_fuel_budget": scene_fuel,
+            }));
+        }
+    }
+
+    if scenes_with_scripts == 0 {
+        return None;
+    }
+
+    if heavy_scenes.is_empty() {
+        Some(PerformanceCheck {
+            id: "scene_script_budget",
+            status: "ok",
+            file: "scenes",
+            summary: format!(
+                "Script VM budgets are lean across {scenes_with_scripts} scripted scene(s) (peak {max_scene_scripts}/{MAX_SCENE_ACTIVE_SCRIPTS} active scripts, {max_scene_fuel}/{MAX_SCENE_SCRIPT_FUEL_BUDGET} fuel/tick)."
+            ),
+            recommendation: None,
+            details: json!({
+                "scenes_with_scripts": scenes_with_scripts,
+                "total_active_scripts": total_active_scripts,
+                "max_scene_active_scripts": max_scene_scripts,
+                "max_scene_fuel_budget": max_scene_fuel,
+                "active_scripts_limit": MAX_SCENE_ACTIVE_SCRIPTS,
+                "fuel_budget_limit": MAX_SCENE_SCRIPT_FUEL_BUDGET,
+                "heavy_scenes": [],
+            }),
+        })
+    } else {
+        Some(PerformanceCheck {
+            id: "scene_script_budget",
+            status: "advisory",
+            file: "scenes",
+            summary: format!(
+                "{} scene(s) exceed recommended per-tick Script VM budgets (peak {max_scene_scripts}/{MAX_SCENE_ACTIVE_SCRIPTS} active scripts, {max_scene_fuel}/{MAX_SCENE_SCRIPT_FUEL_BUDGET} fuel/tick).",
+                heavy_scenes.len()
+            ),
+            recommendation: Some(
+                "Lower per-entity engine.script@1 fuel_limit values, consolidate duplicate entity scripts into a scene director or Rust system, or disable dormant scripts to keep fixed-tick latency predictable.".into(),
+            ),
+            details: json!({
+                "scenes_with_scripts": scenes_with_scripts,
+                "total_active_scripts": total_active_scripts,
+                "max_scene_active_scripts": max_scene_scripts,
+                "max_scene_fuel_budget": max_scene_fuel,
+                "active_scripts_limit": MAX_SCENE_ACTIVE_SCRIPTS,
+                "fuel_budget_limit": MAX_SCENE_SCRIPT_FUEL_BUDGET,
+                "heavy_scenes": heavy_scenes,
+            }),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_optimal_manifests(root: &Path) {
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = []\n\n[profile.release]\nopt-level = 3\nlto = \"thin\"\ncodegen-units = 1\nstrip = \"debuginfo\"\n\n[profile.wasm-release]\ninherits = \"release\"\nopt-level = \"s\"\nlto = true\ncodegen-units = 1\nstrip = \"symbols\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("engine.toml"),
+            "format_version = 1\nname = \"Test\"\nentry_scene = \"scenes/main.scene.json\"\n\n[build]\nphysics2d = false\nphysics3d = true\n",
+        )
+        .unwrap();
+    }
+
+    fn write_script_scene(root: &Path, rel: &str, count: usize, fuel_limit: u64, enabled: bool) {
+        let mut entities = serde_json::Map::new();
+        for i in 0..count {
+            entities.insert(
+                format!("42000000-0000-4000-8000-{i:012x}"),
+                json!({
+                    "label": format!("Scripted {i}"),
+                    "parent": Value::Null,
+                    "components": {
+                        "engine.script@1": {
+                            "enabled": enabled,
+                            "fuel_limit": fuel_limit,
+                            "source": "let x = tick();"
+                        }
+                    }
+                }),
+            );
+        }
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "id": "42000000-0000-4000-8000-00000000ffff",
+                "label": "Script Budget Fixture",
+                "entities": entities,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn scene_script_budget_passes_clean_and_flags_heavy_fuel_or_count() {
+        // 1. Clean scripted scene: status == "ok", advisory_count == 0.
+        let clean = tempfile::tempdir().unwrap();
+        write_optimal_manifests(clean.path());
+        write_script_scene(clean.path(), "scenes/main.scene.json", 4, 2_048, true);
+        let res = audit(clean.path());
+        assert_eq!(res.status, "ok");
+        assert_eq!(res.advisory_count, 0);
+        let check = res
+            .checks
+            .iter()
+            .find(|c| c.id == "scene_script_budget")
+            .expect("scene_script_budget check present for scripted scene");
+        assert_eq!(check.status, "ok");
+        assert_eq!(check.details["max_scene_active_scripts"], 4);
+        assert_eq!(check.details["max_scene_fuel_budget"], 8_192);
+
+        // 2. Heavy total fuel budget (> 250_000 fuel/tick): advisory emitted.
+        let heavy_fuel = tempfile::tempdir().unwrap();
+        write_optimal_manifests(heavy_fuel.path());
+        write_script_scene(
+            heavy_fuel.path(),
+            "scenes/main.scene.json",
+            20,
+            16_000,
+            true,
+        );
+        let res_fuel = audit(heavy_fuel.path());
+        assert_eq!(res_fuel.status, "advisory");
+        assert_eq!(res_fuel.advisory_count, 1);
+        let check_fuel = res_fuel
+            .checks
+            .iter()
+            .find(|c| c.id == "scene_script_budget")
+            .unwrap();
+        assert_eq!(check_fuel.status, "advisory");
+        assert_eq!(check_fuel.details["max_scene_fuel_budget"], 320_000);
+        assert_eq!(
+            check_fuel.details["heavy_scenes"].as_array().unwrap().len(),
+            1
+        );
+
+        // 3. Heavy active script count (> 32 active scripts): advisory emitted.
+        let heavy_count = tempfile::tempdir().unwrap();
+        write_optimal_manifests(heavy_count.path());
+        write_script_scene(
+            heavy_count.path(),
+            "scenes/main.scene.json",
+            35,
+            1_024,
+            true,
+        );
+        let res_count = audit(heavy_count.path());
+        assert_eq!(res_count.status, "advisory");
+        assert_eq!(res_count.advisory_count, 1);
+        let check_count = res_count
+            .checks
+            .iter()
+            .find(|c| c.id == "scene_script_budget")
+            .unwrap();
+        assert_eq!(check_count.status, "advisory");
+        assert_eq!(check_count.details["max_scene_active_scripts"], 35);
+
+        // 4. Disabled scripts do not trip active count or fuel advisories.
+        let disabled = tempfile::tempdir().unwrap();
+        write_optimal_manifests(disabled.path());
+        write_script_scene(disabled.path(), "scenes/main.scene.json", 40, 16_000, false);
+        let res_disabled = audit(disabled.path());
+        assert_eq!(res_disabled.status, "ok");
+        assert_eq!(res_disabled.advisory_count, 0);
+    }
+
+    #[test]
+    fn all_five_workspace_examples_stay_at_zero_perf_advisories() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        for example in [
+            "neon-swarm",
+            "sky-citadel",
+            "action-game",
+            "tactics-game",
+            "workshop-game",
+        ] {
+            let dir = workspace_root.join("examples").join(example);
+            assert!(dir.is_dir(), "expected example dir {}", dir.display());
+            let readiness = audit(&dir);
+            assert_eq!(
+                readiness.advisory_count, 0,
+                "example {example} reported unexpected perf advisories: {:?}",
+                readiness.checks
+            );
+            assert_eq!(readiness.status, "ok");
+        }
     }
 }
