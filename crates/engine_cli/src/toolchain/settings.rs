@@ -9,12 +9,20 @@ use std::{collections::BTreeMap, ffi::OsStr, path::Path, process::Command};
 /// many jobs Cargo runs, never the project setting that identities record.
 pub(super) const JOBS_OVERRIDE: &str = "ENGINE_BUILD_JOBS";
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct BuildSettings {
     pub jobs: u16,
     /// Retain 2D physics unless a 3D-only project explicitly opts out.
+    #[serde(default = "default_true")]
     pub physics2d: bool,
+    /// Retain 3D physics unless a 2D-only project explicitly opts out.
+    #[serde(default = "default_true")]
+    pub physics3d: bool,
 }
 
 impl Default for BuildSettings {
@@ -22,6 +30,7 @@ impl Default for BuildSettings {
         Self {
             jobs: 2,
             physics2d: true,
+            physics3d: true,
         }
     }
 }

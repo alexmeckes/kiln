@@ -9,7 +9,12 @@ use crate::port::{self, ProviderEvent, ResultEvent};
 use engine_platform::wire::{Outcome, Service, UnsupportedReason};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+/// Standard Steamworks AppID filename expected beside desktop executables during
+/// Steam-targeted launches and verified by `kiln verify-package --require-steam`.
+pub const STEAM_APPID_FILENAME: &str = "steam_appid.txt";
 
 /// Hard upper bound on Steam Cloud quota managed by [`SteamCloudBridge`] (64 MiB).
 pub const MAX_CLOUD_QUOTA_BYTES: usize = 64 * 1024 * 1024;
@@ -29,6 +34,139 @@ pub const MAX_PENDING_LOBBY_JOINS: usize = 16;
 pub const MAX_CLOUD_SYNC_EVENTS: usize = 64;
 /// Maximum callback events drained in a single `poll_steam_events` call.
 const MAX_CALLBACK_BATCH: usize = 256;
+
+/// Validate a Steam AppID (must be strictly positive and non-zero).
+pub fn validate_steam_appid(app_id: u32) -> Result<u32, String> {
+    if app_id == 0 {
+        return Err("Steam AppID must be a positive non-zero integer".into());
+    }
+    Ok(app_id)
+}
+
+/// Parse and validate the text contents of a `steam_appid.txt` file.
+pub fn parse_steam_appid(text: &str) -> Result<u32, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("steam_appid.txt must contain a single positive numeric Steam AppID".into());
+    }
+    let parsed = trimmed
+        .parse::<u32>()
+        .map_err(|_| "steam_appid.txt AppID overflows u32".to_owned())?;
+    validate_steam_appid(parsed)
+}
+
+/// Write a clean, LF-terminated `steam_appid.txt` file inside `dir`.
+pub fn write_steam_appid_file(dir: &Path, app_id: u32) -> Result<PathBuf, String> {
+    let app_id = validate_steam_appid(app_id)?;
+    if !dir.is_dir() {
+        return Err(format!(
+            "Steam AppID target directory does not exist: {}",
+            dir.display()
+        ));
+    }
+    let path = dir.join(STEAM_APPID_FILENAME);
+    std::fs::write(&path, format!("{app_id}\n"))
+        .map_err(|err| format!("Failed to write {}: {err}", path.display()))?;
+    Ok(path)
+}
+
+/// Shipping manifest metadata for a Steam-targeted desktop package (Issue #159).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SteamAppManifest {
+    pub app_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depot_id: Option<u32>,
+    pub app_name: String,
+    pub executable: String,
+    pub cloud_quota_bytes: usize,
+    pub enable_overlay_pause: bool,
+    pub enable_rich_presence: bool,
+}
+
+impl SteamAppManifest {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_steam_appid(self.app_id)?;
+        if let Some(depot_id) = self.depot_id
+            && depot_id == 0
+        {
+            return Err("Steam depot_id must be positive when specified".into());
+        }
+        let name = self.app_name.trim();
+        if name.is_empty() || name.len() > 128 || name.chars().any(|c| c.is_control()) {
+            return Err("Steam app_name must be 1..=128 printable characters".into());
+        }
+        let exe = self.executable.trim();
+        if exe.is_empty()
+            || exe.len() > 256
+            || exe.contains("..")
+            || exe.starts_with('/')
+            || exe.starts_with('\\')
+            || exe.chars().any(|c| c.is_control())
+        {
+            return Err(
+                "Steam executable must be a safe relative path without '..' or control characters"
+                    .into(),
+            );
+        }
+        if self.cloud_quota_bytes > MAX_CLOUD_QUOTA_BYTES {
+            return Err(format!(
+                "Steam cloud_quota_bytes ({}) exceeds {} byte maximum",
+                self.cloud_quota_bytes, MAX_CLOUD_QUOTA_BYTES
+            ));
+        }
+        Ok(())
+    }
+
+    /// Canonical LF-only `steam_appid.txt` contents for this manifest.
+    pub fn appid_file_contents(&self) -> Result<String, String> {
+        self.validate()?;
+        Ok(format!("{}\n", self.app_id))
+    }
+}
+
+/// Concise native launcher hookup checklist for games opting into `steamworks-rs`
+/// while keeping proprietary Valve SDK binaries outside Kiln's deterministic core.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteamworksRuntimePlan {
+    pub app_id: u32,
+    pub sdk_boundary: &'static str,
+    pub appid_filename: &'static str,
+    pub required_callbacks: Vec<&'static str>,
+    pub host_steps: Vec<&'static str>,
+    pub shipping_notes: Vec<&'static str>,
+}
+
+impl SteamworksRuntimePlan {
+    pub fn for_app(app_id: u32) -> Result<Self, String> {
+        let app_id = validate_steam_appid(app_id)?;
+        Ok(Self {
+            app_id,
+            sdk_boundary: "Game-owned native desktop launcher implements engine_platform_host::steam::SteamBackend over steamworks-rs",
+            appid_filename: STEAM_APPID_FILENAME,
+            required_callbacks: vec![
+                "GameOverlayActivated -> SteamEvent::OverlayToggled",
+                "UserStatsStored -> SteamEvent::AchievementStored",
+                "GameLobbyJoinRequested -> SteamEvent::LobbyJoinRequested",
+            ],
+            host_steps: vec![
+                "Add steamworks-rs only in your game's native desktop launcher crate (never in game simulation or engine_core)",
+                "Initialize Steamworks client at startup (checking restart_app_if_necessary for release SteamPipe builds)",
+                "Wrap your SteamBackend in SteamPlatformProvider::new(config, backend)?.into_shared() and register with PlatformHost",
+                "Pump poll_steam_events() once per frame on the host main thread and forward pause when should_pause_for_overlay() is true",
+            ],
+            shipping_notes: vec![
+                "Include steam_appid.txt for Steam dev/staging verification and validate with kiln verify-package --require-steam --steam-appid <ID>",
+                "Ship Valve's redistributable steam_api64 library beside the executable per Steamworks partner license terms",
+            ],
+        })
+    }
+
+    pub fn for_manifest(manifest: &SteamAppManifest) -> Result<Self, String> {
+        manifest.validate()?;
+        Self::for_app(manifest.app_id)
+    }
+}
 
 /// Validated Steam application configuration owned by the desktop host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -853,5 +991,61 @@ mod tests {
                 "expected acceptance for {good:?}"
             );
         }
+    }
+
+    #[test]
+    fn steam_appid_manifest_file_writer_and_runtime_plan() {
+        assert!(validate_steam_appid(0).is_err());
+        assert_eq!(validate_steam_appid(480).unwrap(), 480);
+
+        for bad in ["", "   ", "0", "-1", "480a", "480 481", "999999999999"] {
+            assert!(
+                parse_steam_appid(bad).is_err(),
+                "expected parse_steam_appid rejection for {bad:?}"
+            );
+        }
+        assert_eq!(parse_steam_appid("480\n").unwrap(), 480);
+        assert_eq!(parse_steam_appid("  294100 \r\n").unwrap(), 294_100);
+
+        let manifest = SteamAppManifest {
+            app_id: 480,
+            depot_id: Some(481),
+            app_name: "Spacewar Fixture".into(),
+            executable: "engine-game.exe".into(),
+            cloud_quota_bytes: 1024 * 1024,
+            enable_overlay_pause: true,
+            enable_rich_presence: true,
+        };
+        assert!(manifest.validate().is_ok());
+        assert_eq!(manifest.appid_file_contents().unwrap(), "480\n");
+
+        let mut bad_manifest = manifest.clone();
+        bad_manifest.executable = "../escape.exe".into();
+        assert!(bad_manifest.validate().is_err());
+
+        let mut bad_depot = manifest.clone();
+        bad_depot.depot_id = Some(0);
+        assert!(bad_depot.validate().is_err());
+
+        let dir =
+            std::env::temp_dir().join(format!("kiln-steam-appid-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let written = write_steam_appid_file(&dir, 480).unwrap();
+        assert_eq!(written, dir.join(STEAM_APPID_FILENAME));
+        let raw = std::fs::read(&written).unwrap();
+        assert_eq!(raw, b"480\n");
+        assert_eq!(
+            parse_steam_appid(std::str::from_utf8(&raw).unwrap()).unwrap(),
+            480
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let plan = SteamworksRuntimePlan::for_manifest(&manifest).unwrap();
+        assert_eq!(plan.app_id, 480);
+        assert_eq!(plan.appid_filename, STEAM_APPID_FILENAME);
+        assert!(!plan.required_callbacks.is_empty());
+        assert!(!plan.host_steps.is_empty());
+        assert!(!plan.shipping_notes.is_empty());
     }
 }

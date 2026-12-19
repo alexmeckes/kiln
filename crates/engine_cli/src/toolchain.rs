@@ -39,7 +39,7 @@ pub use bridge::{
 pub(crate) use bridge::{execute_bridge_bytes, test_project_request};
 #[cfg(test)]
 use scaffold::resolve_sdk_root_from;
-pub use scaffold::scaffold;
+pub use scaffold::{ScaffoldTemplate, scaffold, scaffold_with_template};
 use serve::BuildObservations;
 pub(crate) use serve::ReloadStatus;
 pub use serve::{

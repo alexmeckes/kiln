@@ -127,6 +127,12 @@ pub enum Command {
         /// Optional explicit target check (`web`, `windows`, `macos`, `linux`, `android`).
         #[arg(long, value_enum)]
         target: Option<export::ExportTarget>,
+        /// Require a valid `steam_appid.txt` for a Steam-targeted desktop package.
+        #[arg(long)]
+        require_steam: bool,
+        /// Require `steam_appid.txt` matching this exact positive numeric Steam AppID.
+        #[arg(long)]
+        steam_appid: Option<u32>,
     },
     /// One online Gradle build of the Android template that fills `~/.gradle` for the
     /// offline `engine export --package aab` (developer-approved setup I-7).
@@ -424,10 +430,10 @@ pub enum Command {
         #[command(flatten)]
         options: export::ExportOptions,
     },
-    /// Create a scene-only sample or an independent Rust game project.
+    /// Create a scene-only sample or an independent Rust game project (`game`, `3d-action`, `2d-horde`, `2d-tactics`, `scene`).
     New {
         path: PathBuf,
-        #[arg(long, default_value = "scene", value_parser = ["scene", "game"])]
+        #[arg(long, default_value = "game")]
         template: String,
     },
     /// Discover or mutate reusable prefab sources and instances.
@@ -840,7 +846,17 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             package,
             expect_channel,
             target,
-        } => verify_package::verify_with_target(&package, expect_channel, target),
+            require_steam,
+            steam_appid,
+        } => verify_package::verify_with_options(
+            &package,
+            expect_channel,
+            target,
+            verify_package::SteamVerifyOptions {
+                require_steam,
+                expected_app_id: steam_appid,
+            },
+        ),
         Command::AndroidGradleWarmup => export::android_gradle_warmup(),
         Command::Doctor { project, options } => project::Project::open(&project)?.doctor(options),
         Command::TestSuite {
@@ -1496,15 +1512,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             json!({}),
         )),
         Command::New { path, template } => {
-            if template == "game" {
-                return toolchain::scaffold(&path);
-            }
-            if template != "scene" {
-                return Err(CliError::new(
-                    "unknown_template",
-                    "Templates are scene and game",
-                    json!({}),
-                ));
+            if template.trim() != "scene" {
+                let parsed = toolchain::ScaffoldTemplate::parse(&template)?;
+                return toolchain::scaffold_with_template(&path, parsed);
             }
             // create_dir refuses an existing directory, so new never replaces user files.
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
