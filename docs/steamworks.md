@@ -33,6 +33,7 @@ for desktop export layout and controls.
 | `SteamBackend` | Engine-thread, non-blocking trait implemented by a game's Steamworks wrapper (or `MockSteamBackend`). |
 | `SteamCloudBridge` | Validates save slot names (rejects `..`, `/`, `\`, NUL, empty, and `> 64` bytes) and mirrors bounded desktop save slots onto `SteamBackend` within `cloud_quota_bytes`. |
 | `SteamPlatformProvider<B>` | Implements `engine_platform_host::host::PlatformProvider` over any `B: SteamBackend`. Polls `run_callbacks`, tracks `overlay_active`, `online`, and `pending_lobby_joins`, unlocks achievements idempotently through the logical map, updates rich presence, mirrors bounded cloud saves, and degrades gracefully offline or when Steam is uninitialized. |
+| `SteamAppManifest` / `write_steam_appid_file` / `validate_steam_appid` / `SteamworksRuntimePlan` | Wave 43 Steamworks shipping helpers validating positive non-zero Steam AppIDs, writing clean `steam_appid.txt` manifests, and describing the native desktop wrapper hookup for games opting into `steamworks-rs`. |
 | `MockSteamBackend` | Deterministic in-memory `SteamBackend` for unit/integration tests and CI verification without `steam_api64`. |
 
 ### `SteamBackend` contract
@@ -122,9 +123,14 @@ alongside Valve's Steamworks Partner checklist:
   and [UI visuals](ui-visuals.md)) for Steam Deck Verified/Playable readiness.
 - **Save slots & Steam Cloud**: Configure Steam Cloud Auto-Cloud or
   `SteamCloudBridge` slot mirroring, and verify restore after relaunch.
-- **Export hygiene**: Confirm the exported desktop package (`desktop.json`,
-  executable, and `player/` directory) contains no `.engine/` build caches,
-  no private multiplayer invitation/ticket files, and no dev-only markers.
+- **Export hygiene & `steam_appid.txt` verification**: Confirm the exported
+  desktop package (`desktop.json`, executable, and `player/` directory) contains
+  no `.engine/` build caches, no private multiplayer invitation/ticket files,
+  and no dev-only markers. For Steam-targeted desktop packages, write
+  `steam_appid.txt` using `engine_platform_host::steam::write_steam_appid_file`
+  and verify the package with `kiln verify-package --require-steam` (or
+  `--steam-appid <ID>`) to validate `steam_appid.txt` presence and positive
+  numeric AppID parity.
 - **Scope reminder**: The engine provides the `engine_platform_host::steam`
   adapter boundary and `MockSteamBackend`, not bundled Valve binaries, SteamPipe
   upload scripts, Steam Networking Sockets/NAT punch-through, or Valve

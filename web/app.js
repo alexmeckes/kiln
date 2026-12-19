@@ -20,9 +20,13 @@ import {
 } from './effects-panel.js';
 import { ScriptPanel } from './script-panel.js';
 import {
+  assetAudit as apiAssetAudit,
   checkScript as apiCheckScript,
   findEntities as apiFindEntities,
+  perfFix as apiPerfFix,
   projectHealth as apiProjectHealth,
+  sceneBudget as apiSceneBudget,
+  sceneTree as apiSceneTree,
   scriptCheckAllScenes as apiScriptCheckAllScenes,
 } from './project-api.js';
 import { createPerfAuditController } from './perf-audit-ui.js';
@@ -558,8 +562,17 @@ const perfAudit = createPerfAuditController({
   list: $('perf-audit-list'),
   summary: $('perf-audit-summary'),
   refreshButton: $('perf-audit-refresh'),
+  autoFixButton: $('perf-audit-autofix-btn'),
+  autoFixStatus: $('perf-audit-autofix-status'),
   healthContainer: $('perf-audit-health'),
+  treeDetails: $('perf-audit-tree'),
+  budgetDetails: $('perf-audit-budget'),
+  assetsDetails: $('perf-audit-assets'),
   loadHealth: () => apiProjectHealth(),
+  runPerfFix: (dryRun) => apiPerfFix({ dryRun }),
+  loadSceneTree: () => apiSceneTree({ scene: state.path || null }),
+  loadSceneBudget: () => apiSceneBudget({ scene: state.path || null }),
+  loadAssetAudit: () => apiAssetAudit(),
 });
 const entitySearch = createEntitySearchController({
   button: $('entity-search-btn'),

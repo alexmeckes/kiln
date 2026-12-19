@@ -4174,3 +4174,16 @@ budgets:
     non-scripted scenes and emits a `scene_script_budget` advisory when any
     scene exceeds `32` active `engine.script@1` entities or `250,000` total
     fuel/tick, while all five workspace examples stay at `advisory_count: 0`.
+- **Wave 43 zero-alloc animation blending, UI layout scratch & agent ergonomics benchmark**:
+  - **Contiguous indexed animation blending & UI layout scratch reuse (`crates/engine_features/src/{animation_blend_eval.rs, rig.rs, ui_layout.rs}`)**:
+    blends skeletal poses over contiguous joint slices (`Vec<Transform>`) with
+    reusable in-place `interpolate_into`/`additive_into` helpers (eliminating
+    per-blend-node `BTreeMap<String, Transform>` and joint-name `String` clones)
+    and pools bounded scratch buffers across UI layout child ordering, wrapping,
+    and traversal while preserving bit-exact pose and layout parity.
+  - **Measured AI agent ergonomics benchmark (`scripts/check-agent-ergonomics.py`)**:
+    verifies all 8 zero-compile `--compact` CLI commands (`context`, `health`,
+    `scene-tree`, `budget`, `asset-audit`, `validate-scenes`, `find`, `schema`)
+    against `examples/sky-citadel` and `examples/neon-swarm` for exit `0`,
+    valid JSON envelopes, per-command (`16 KiB`) and full-loop (`64 KiB`)
+    context budgets, and wall-clock latency ceilings (plus `<0.1s` `--self-test`).

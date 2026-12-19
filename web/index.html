@@ -82,13 +82,40 @@
           >
             <div class="perf-audit-header">
               <strong>Performance Readiness</strong>
-              <button id="perf-audit-refresh" type="button">Re-check</button>
+              <div class="perf-audit-actions">
+                <button id="perf-audit-autofix-btn" type="button" class="perf-audit-autofix" hidden>
+                  Auto-Fix Perf
+                </button>
+                <button id="perf-audit-refresh" type="button">Re-check</button>
+              </div>
             </div>
             <p id="perf-audit-summary" class="mono perf-audit-summary">
               Static performance readiness audit unavailable (service offline).
             </p>
+            <p
+              id="perf-audit-autofix-status"
+              class="mono perf-audit-autofix-status"
+              role="status"
+              hidden
+            ></p>
             <ul id="perf-audit-list" class="perf-audit-list"></ul>
             <div id="perf-audit-health" class="perf-audit-health" hidden></div>
+            <details id="perf-audit-tree" class="perf-audit-detail">
+              <summary>Scene Tree</summary>
+              <div class="perf-audit-detail-body mono">Expand to inspect scene hierarchy.</div>
+            </details>
+            <details id="perf-audit-budget" class="perf-audit-detail">
+              <summary>Scene Budget</summary>
+              <div class="perf-audit-detail-body mono">
+                Expand to inspect scene resource budgets.
+              </div>
+            </details>
+            <details id="perf-audit-assets" class="perf-audit-detail">
+              <summary>Asset Audit</summary>
+              <div class="perf-audit-detail-body mono">
+                Expand to inspect asset integrity &amp; size.
+              </div>
+            </details>
           </div>
         </div>
         <button id="new-scene">New scene</button><button id="download-scene">Download JSON</button
@@ -496,6 +523,20 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
                       <option value="agx">AgX Cinema</option>
                       <option value="reinhard">Reinhard</option>
                       <option value="none">None (Linear Clamp)</option>
+                    </select></label
+                  >
+                  <label
+                    >Color LUT<select
+                      id="fxLutPreset"
+                      data-effect="fxLutPreset"
+                      aria-label="Color grading LUT preset"
+                    >
+                      <option value="none" selected>None (Default)</option>
+                      <option value="cinematic_warm">Cinematic Warm</option>
+                      <option value="cool_noir">Cool Noir</option>
+                      <option value="vibrant_arcade">Vibrant Arcade</option>
+                      <option value="golden_hour">Golden Hour</option>
+                      <option value="crisp_daylight">Crisp Daylight</option>
                     </select></label
                   >
                   <label

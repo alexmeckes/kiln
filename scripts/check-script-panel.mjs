@@ -22,6 +22,7 @@ import {
   FIND_ENDPOINT,
   HEALTH_ENDPOINT,
   PERF_AUDIT_ENDPOINT,
+  PERF_FIX_ENDPOINT,
   ProjectApi,
   SCENE_TREE_ENDPOINT,
   SCHEMA_ENDPOINT,
@@ -32,6 +33,7 @@ import {
   fetchPerfAudit,
   fetchProjectContext,
   findEntities,
+  perfFix,
   projectHealth,
   sceneBudget,
   sceneTree,
@@ -1693,6 +1695,85 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
   );
 }
 
+// 5j. Wave 43: ProjectApi.perfFix (`POST /api/perf-fix`), sceneBudget & string sceneTree shorthand
+{
+  assert.equal(PERF_FIX_ENDPOINT, '/api/perf-fix');
+
+  const fixCalls = [];
+  const abortController = new AbortController();
+  const fixApi = new ProjectApi({
+    baseUrl: 'http://127.0.0.1:4199/',
+    fetchImpl: async (url, init) => {
+      fixCalls.push({ url, init, body: init?.body ? JSON.parse(init.body) : null });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            dry_run: Boolean(init?.body && JSON.parse(init.body).dry_run),
+            changed: true,
+            file: 'Cargo.toml',
+            changes: ['Set opt-level = 3'],
+          },
+        }),
+      };
+    },
+  });
+
+  const dryRes = await fixApi.perfFix(true);
+  assert.equal(fixCalls[0].url, 'http://127.0.0.1:4199/api/perf-fix');
+  assert.equal(fixCalls[0].init.method, 'POST');
+  assert.deepEqual(fixCalls[0].body, { dry_run: true });
+  assert.equal(dryRes.dry_run, true);
+  assert.equal(dryRes.changed, true);
+
+  await fixApi.perfFix({ dryRun: false, signal: abortController.signal });
+  assert.deepEqual(fixCalls[1].body, { dry_run: false });
+  assert.equal(fixCalls[1].init.signal, abortController.signal);
+
+  await fixApi.sceneTree('scenes/citadel.scene.json');
+  assert.equal(
+    fixCalls[2].url,
+    'http://127.0.0.1:4199/api/scene-tree?scene=scenes%2Fcitadel.scene.json',
+  );
+
+  await fixApi.sceneBudget('scenes/citadel.scene.json');
+  assert.equal(
+    fixCalls[3].url,
+    'http://127.0.0.1:4199/api/budget?scene=scenes%2Fcitadel.scene.json',
+  );
+
+  await assert.rejects(
+    () =>
+      perfFix({
+        fetchImpl: async () => ({
+          ok: false,
+          status: 403,
+          statusText: 'Forbidden',
+          json: async () => ({
+            ok: false,
+            error: { code: 'forbidden_origin', message: 'Cross-origin denied' },
+          }),
+        }),
+      }),
+    (err) => err.status === 403 && err.code === 'forbidden_origin',
+  );
+  await assert.rejects(
+    () =>
+      perfFix({
+        fetchImpl: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+      }),
+    (err) => err.offline === true,
+  );
+  await assert.rejects(
+    () => perfFix({ fetchImpl: null }),
+    (err) => err.offline === true,
+  );
+}
+
 // 6. Verify Studio HTML, CSS & app.js markers for Wave 23/24 Sky Dome & Script-Check UI
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 for (const marker of [
@@ -1761,6 +1842,7 @@ console.log(
       'project-api get /api/scene-tree & studio Check All Scenes script button',
       'project-api get /api/budget query & error/offline handling',
       'project-api get /api/schema query & error/offline handling',
+      'project-api post /api/perf-fix & sceneBudget/sceneTree shorthands',
       'studio html, css & app.js markers',
     ],
   }),

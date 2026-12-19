@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  DEFAULT_LUT_PRESET,
   DEFAULT_TONE_MAPPING,
   EffectsPanel,
+  LUT_PRESETS,
   POST_FX_BOUNDS,
   POST_FX_DEFAULTS,
   SHADOW_CASCADE_DEFAULTS,
@@ -15,11 +17,13 @@ import {
   hexToLinearRgb,
   linearRgbToHex,
   matchesEffectObservation,
+  patchLutPreset,
   patchShadowCascadeSettings,
   patchSkySettings,
   patchToneMapping,
   readFogStartDistance,
   readFogSunScatter,
+  readLutPreset,
   readPostBloomKnee,
   readPostDither,
   readPostFx,
@@ -1477,11 +1481,157 @@ for (const marker of ['id="fxFogStart"', 'id="fxFogStartVal"', 'data-effect="fxF
   assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 41 marker: ${marker}`);
 }
 
+// ---------------------------------------------------------------------------
+// Wave 43: Color-Grading LUT Preset Selector (#fxLutPreset / post.lut_preset)
+// ---------------------------------------------------------------------------
+assert.equal(DEFAULT_LUT_PRESET, 'none');
+assert.deepEqual(Object.keys(LUT_PRESETS), [
+  'none',
+  'cinematic_warm',
+  'cool_noir',
+  'vibrant_arcade',
+  'golden_hour',
+  'crisp_daylight',
+]);
+assert.equal(readLutPreset({}), 'none');
+assert.equal(readLutPreset({ post: { lut_preset: 'cool_noir' } }), 'cool_noir');
+assert.equal(readLutPreset({ post: { lut_preset: 'bogus_lut' } }), 'none');
+
+// Default 'none' omission, non-default serialization, clearing explicit post.lut, reset stripping
+assert.deepEqual(patchLutPreset({}, 'none'), {});
+const lutPatched = patchLutPreset(
+  { post: { exposure: 1.1, lut: { asset: 'abc', size: 16 } } },
+  'cinematic_warm',
+);
+assert.equal(lutPatched.post.lut_preset, 'cinematic_warm');
+assert.equal(lutPatched.post.exposure, 1.1);
+assert.equal(
+  'lut' in lutPatched.post,
+  false,
+  'selecting lut_preset must clear conflicting post.lut',
+);
+
+const lutReset = patchLutPreset(lutPatched, 'none');
+assert.equal('lut_preset' in lutReset.post, false);
+assert.equal(lutReset.post.exposure, 1.1);
+assert.deepEqual(patchLutPreset({ post: { lut_preset: 'golden_hour' } }, 'none'), {});
+assert.throws(() => patchLutPreset({}, 'sepia_99'), /Unknown LUT preset/);
+
+const postFxWithLut = buildPostFxPatch({}, { vignette: 0.15, lut_preset: 'vibrant_arcade' });
+assert.equal(postFxWithLut.post.lut_preset, 'vibrant_arcade');
+const postFxResetLut = buildPostFxPatch(postFxWithLut, { vignette: 0.15, lut_preset: 'none' });
+assert.equal('lut_preset' in postFxResetLut.post, false);
+
+// EffectsPanel DOM sync, change, commit & reset for #fxLutPreset
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => {
+    const children = [];
+    return {
+      dataset: { effect: name },
+      value: '',
+      checked: false,
+      disabled: false,
+      textContent: '',
+      innerHTML: '',
+      children,
+      append(...nodes) {
+        children.push(...nodes);
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+        listeners.get(`${name}:${type}`).push(fn);
+      },
+      async emit(type) {
+        for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+      },
+    };
+  };
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'fxLutPreset',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: {
+      ownerDocument: { createElement: () => ({ value: '', textContent: '' }) },
+      querySelectorAll: () => Object.values(controls),
+    },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxLutPreset.children.length, 6);
+  assert.equal(controls.fxLutPreset.value, 'none');
+
+  panel.syncPostFxFromScene(
+    {
+      entities: {
+        world: {
+          components: {
+            'engine.render_pipeline@1': { post: { lut_preset: 'crisp_daylight' } },
+          },
+        },
+      },
+    },
+    'world',
+  );
+  assert.equal(controls.fxLutPreset.value, 'crisp_daylight');
+  assert.match(controls.fxStatus.textContent, /LUT crisp_daylight/);
+
+  controls.fxLutPreset.value = 'golden_hour';
+  await controls.fxLutPreset.emit('change');
+  assert.match(controls.fxStatus.textContent, /LUT golden_hour/);
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.lut_preset, 'golden_hour');
+  assert.equal(panel.observation().lut_preset, 'golden_hour');
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxLutPreset.value, 'none');
+}
+
+// Verify web/index.html Wave 43 #fxLutPreset markup
+for (const marker of [
+  'id="fxLutPreset"',
+  'data-effect="fxLutPreset"',
+  'value="cinematic_warm"',
+  'value="cool_noir"',
+  'value="vibrant_arcade"',
+  'value="golden_hour"',
+  'value="crisp_daylight"',
+]) {
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 43 marker: ${marker}`);
+}
+
 console.log(
   JSON.stringify({
     ok: true,
-    checks: 158,
+    checks: 182,
     scope:
-      'effect-preview-guards-sky-dome-clouds-stars-shadow-cascades-tone-mapping-fog-sun-scatter-fog-start-sharpen-dither-and-bloom-knee',
+      'effect-preview-guards-sky-dome-clouds-stars-shadow-cascades-tone-mapping-lut-preset-fog-sun-scatter-fog-start-sharpen-dither-and-bloom-knee',
   }),
 );
