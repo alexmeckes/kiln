@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub use eval::{
-    EvalError, EvalOutcome, ScriptHost, deterministic_rand_f32, evaluate_program, splitmix64_mix,
+    EvalError, EvalOutcome, EvalScratch, ScriptHost, deterministic_rand_f32, evaluate_program,
+    evaluate_program_with_scratch, splitmix64_mix,
 };
 pub use host::{
     ScriptCacheStats, ScriptPlugin, ScriptTypesPlugin, clear_compiled_script_cache,

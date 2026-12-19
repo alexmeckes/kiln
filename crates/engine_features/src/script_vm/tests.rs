@@ -3109,3 +3109,330 @@ set_var("tracked", closest_point_on_segment_2d(next_t, 4.0, 0.0, 0.0, 2.0, 0.0))
     assert_eq!(err.code, "script_fuel_exhausted");
     assert_eq!(used, 2);
 }
+
+#[test]
+fn wave42_flat_scope_shadowing_redeclaration_and_fn_isolation() {
+    // 1) Nested block shadowing, same-scope re-`let`, outer mutation, and loop scope cleanup.
+    let prog = parse_program(
+        r#"
+        let x = 1;
+        let x = x + 9;
+        let outer_mut = 0;
+        if true {
+            let x = 20;
+            x = x + 5;
+            outer_mut = x;
+            if true {
+                let x = 100;
+                set_var("deep_x", x);
+            }
+            set_var("mid_x", x);
+        }
+        set_var("top_x", x);
+        set_var("outer_mut", outer_mut);
+
+        let sum = 0;
+        for i in 0..5 {
+            let tmp = i * 2;
+            sum = sum + tmp;
+        }
+        set_var("for_sum", sum);
+
+        let w = 0;
+        let wsum = 0;
+        while w < 4 {
+            let step = w + 1;
+            wsum = wsum + step;
+            w = w + 1;
+        }
+        set_var("while_sum", wsum);
+        "#,
+    )
+    .unwrap();
+
+    let mut scratch = EvalScratch::with_capacity(8, 4, 4);
+    let mut host_a = MockHost::default();
+    let mut host_b = MockHost::default();
+    let out_a = evaluate_program(&prog, &mut host_a, DEFAULT_SCRIPT_FUEL).unwrap();
+    let out_b =
+        evaluate_program_with_scratch(&prog, &mut host_b, DEFAULT_SCRIPT_FUEL, &mut scratch)
+            .unwrap();
+    assert_eq!(out_a, out_b);
+    assert_eq!(host_b.vars["deep_x"], ScriptValue::Int(100));
+    assert_eq!(host_b.vars["mid_x"], ScriptValue::Int(25));
+    assert_eq!(host_b.vars["top_x"], ScriptValue::Int(10));
+    assert_eq!(host_b.vars["outer_mut"], ScriptValue::Int(25));
+    assert_eq!(host_b.vars["for_sum"], ScriptValue::Int(20));
+    assert_eq!(host_b.vars["while_sum"], ScriptValue::Int(10));
+
+    // 2) Loop-local variable must not leak after loop or across iterations.
+    for bad in [
+        "for i in 0..2 { let tmp = i; } let leak = tmp;",
+        "let k = 0; while k < 2 { let inner = k; k = k + 1; } let leak = inner;",
+        "for i in 0..2 { if i == 1 { let leak = prev; } let prev = i; }",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let mut h = MockHost::default();
+        let (err, _) = evaluate_program_with_scratch(&p, &mut h, DEFAULT_SCRIPT_FUEL, &mut scratch)
+            .unwrap_err();
+        assert_eq!(err.code, "script_unknown_ident", "bad={bad} err={err:?}");
+    }
+
+    // 3) User function scope isolation: cannot read or assign caller locals.
+    for bad in [
+        "fn peek() { return secret; } let secret = 42; let v = peek();",
+        "fn mutate() { secret = 99; } let secret = 42; mutate();",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let mut h = MockHost::default();
+        let (err, _) = evaluate_program_with_scratch(&p, &mut h, DEFAULT_SCRIPT_FUEL, &mut scratch)
+            .unwrap_err();
+        assert_eq!(err.code, "script_unknown_ident", "bad={bad} err={err:?}");
+    }
+
+    // 4) Recursion overflowing >64 live locals across frames (exercises InlineStrStack spill)
+    //    and >8 user functions (exercises FnLookup::Map path).
+    let deep_prog = parse_program(
+        r#"
+        fn f1(v) { return v + 1; }
+        fn f2(v) { return v + 2; }
+        fn f3(v) { return v + 3; }
+        fn f4(v) { return v + 4; }
+        fn f5(v) { return v + 5; }
+        fn f6(v) { return v + 6; }
+        fn f7(v) { return v + 7; }
+        fn f8(v) { return v + 8; }
+        fn f9(v) { return f1(v) + f8(0); }
+        fn deep(n) {
+            let a = n;
+            let b = n + 1;
+            let c = n + 2;
+            let d = n + 3;
+            let e = n + 4;
+            if n <= 0 {
+                return a + b + c + d + e;
+            }
+            return n + deep(n - 1);
+        }
+        set_var("fn9", f9(10));
+        set_var("deep15", deep(15));
+        "#,
+    )
+    .unwrap();
+    let mut h_deep = MockHost::default();
+    let out_deep =
+        evaluate_program_with_scratch(&deep_prog, &mut h_deep, DEFAULT_SCRIPT_FUEL, &mut scratch)
+            .unwrap();
+    assert_eq!(h_deep.vars["fn9"], ScriptValue::Int(19));
+    // deep(15) = (15 + 14 + ... + 1) + (0 + 1 + 2 + 3 + 4) = 120 + 10 = 130
+    assert_eq!(h_deep.vars["deep15"], ScriptValue::Int(130));
+    assert!(out_deep.fuel_used > 0);
+}
+
+#[test]
+fn wave42_o1_cache_lru_eviction_and_hot_reload() {
+    // Exercise an isolated CompiledScriptCache instance so parallel tests sharing
+    // the process-local cache cannot interfere with exact LRU/eviction assertions.
+    let mut cache = host::CompiledScriptCache::default();
+
+    let id = |i: usize| format!("e9420000-0000-4000-8000-{i:012}");
+    let src = |i: usize| format!("let v = {i};");
+
+    // Fill all 256 slots.
+    for i in 0..256 {
+        cache.get_or_compile_local(&id(i), &src(i)).unwrap();
+    }
+    let stats_full = cache.local_stats();
+    assert_eq!(stats_full.entries, 256);
+    assert_eq!(stats_full.misses, 256);
+    assert_eq!(stats_full.hits, 0);
+
+    // Refresh entity 0 so entity 1 becomes the least recently used.
+    let ptr0_before = cache.cached_ptr(&id(0)).unwrap();
+    cache.get_or_compile_local(&id(0), &src(0)).unwrap();
+    let ptr0_after = cache.cached_ptr(&id(0)).unwrap();
+    assert_eq!(ptr0_before, ptr0_after);
+    assert_eq!(cache.local_stats().hits, 1);
+
+    // Insert 257th entity -> must evict entity 1 (LRU), keeping entity 0 intact.
+    cache.get_or_compile_local(&id(256), &src(256)).unwrap();
+    let stats_evicted = cache.local_stats();
+    assert_eq!(stats_evicted.entries, 256);
+    assert_eq!(stats_evicted.misses, 257);
+    assert_eq!(cache.cached_ptr(&id(0)), Some(ptr0_before));
+    assert_eq!(cache.cached_ptr(&id(1)), None);
+    assert!(cache.cached_ptr(&id(256)).is_some());
+
+    // Hot-reload entity 0 in place -> replaces AST without evicting another entry.
+    cache.get_or_compile_local(&id(0), "let v = 9999;").unwrap();
+    let ptr0_reloaded = cache.cached_ptr(&id(0)).unwrap();
+    assert_ne!(ptr0_before, ptr0_reloaded);
+    assert_eq!(cache.local_stats().entries, 256);
+    assert_eq!(cache.local_stats().misses, 258);
+    assert!(cache.cached_ptr(&id(2)).is_some());
+}
+
+#[test]
+fn wave42_lazy_labels_mid_tick_despawn_and_empty_tick_fast_path() {
+    use engine_core::{EngineBuilder, InputState};
+    use engine_model::Scene;
+    use serde_json::json;
+
+    const SEEKER_EARLY: &str = "e9421000-0000-4000-8000-000000000001";
+    const BEACON_LOW: &str = "e9421000-0000-4000-8000-000000000002";
+    const BEACON_HIGH: &str = "e9421000-0000-4000-8000-000000000003";
+    const SEEKER_LATE: &str = "e9421000-0000-4000-8000-000000000004";
+    const MISSING_ID: &str = "e9421000-0000-4000-8000-000000000099";
+
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(ScriptPlugin).unwrap();
+    let scene: Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "e9421000-0000-4000-8000-000000000000",
+        "label": "Wave 42 Lazy Labels",
+        "entities": {
+            SEEKER_EARLY: {
+                "label": "SeekerEarly",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    SCRIPT: {
+                        "source": format!(
+                            "set_var(\"early_find\", find_entity_by_label(\"Beacon\")); set_var(\"missing_null\", get_label(\"{MISSING_ID}\") == null); set_var(\"empty_find_null\", find_entity_by_label(\"\") == null);"
+                        )
+                    }
+                }
+            },
+            BEACON_LOW: {
+                "label": "Beacon",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [1.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    SCRIPT: { "source": "despawn_self();" }
+                }
+            },
+            BEACON_HIGH: {
+                "label": "Beacon",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [5.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    }
+                }
+            },
+            SEEKER_LATE: {
+                "label": "SeekerLate",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    SCRIPT: {
+                        "source": format!(
+                            "set_var(\"late_find\", find_entity_by_label(\"Beacon\")); set_var(\"despawned_lbl_null\", get_label(\"{BEACON_LOW}\") == null); set_var(\"alive_lbl\", get_label(\"{BEACON_HIGH}\"));"
+                        )
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+
+    let mut eng = builder.build(scene, 42).unwrap();
+    eng.step(InputState::default()).unwrap();
+    let state = eng.world().resource::<ScriptState>().unwrap();
+    assert!(state.last_errors.is_empty());
+    assert_eq!(
+        state.entity_vars[SEEKER_EARLY]["early_find"],
+        ScriptValue::Str(BEACON_LOW.into())
+    );
+    assert_eq!(
+        state.entity_vars[SEEKER_EARLY]["missing_null"],
+        ScriptValue::Bool(true)
+    );
+    assert_eq!(
+        state.entity_vars[SEEKER_EARLY]["empty_find_null"],
+        ScriptValue::Bool(true)
+    );
+    // Mid-tick despawn of BEACON_LOW must be skipped even after lazy label_index initialized.
+    assert_eq!(
+        state.entity_vars[SEEKER_LATE]["late_find"],
+        ScriptValue::Str(BEACON_HIGH.into())
+    );
+    assert_eq!(
+        state.entity_vars[SEEKER_LATE]["despawned_lbl_null"],
+        ScriptValue::Bool(true)
+    );
+    assert_eq!(
+        state.entity_vars[SEEKER_LATE]["alive_lbl"],
+        ScriptValue::Str("Beacon".into())
+    );
+
+    // Empty-tick fast path: scene with 0 ScriptComponent entities consumes queued signal then fast-paths.
+    let mut empty_builder = EngineBuilder::new();
+    empty_builder.add_plugin(ScriptPlugin).unwrap();
+    let empty_scene: Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "e9422000-0000-4000-8000-000000000000",
+        "label": "Wave 42 Empty Fast Path",
+        "entities": {
+            "e9422000-0000-4000-8000-000000000001": {
+                "label": "Prop",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let mut empty_eng = empty_builder.build(empty_scene, 42).unwrap();
+    empty_eng = empty_eng
+        .edited_candidate(|w| {
+            set_script_global(w, "keep_me", ScriptValue::Int(77))?;
+            emit_script_signal(w, "ping")
+        })
+        .unwrap();
+    empty_eng.step(InputState::default()).unwrap();
+    let st1 = empty_eng.world().resource::<ScriptState>().unwrap();
+    assert!(st1.signals.is_empty());
+    assert!(st1.next_tick_signals.is_empty());
+    assert_eq!(st1.globals.get("keep_me"), Some(&ScriptValue::Int(77)));
+
+    // Subsequent empty ticks hit the zero-clone fast path and preserve determinism.
+    let cp = empty_eng.checkpoint().unwrap();
+    let mut restored = empty_eng.restored_candidate(cp).unwrap();
+    for _ in 0..4 {
+        empty_eng.step(InputState::default()).unwrap();
+        restored.step(InputState::default()).unwrap();
+    }
+    assert_eq!(
+        empty_eng.checkpoint().unwrap().checksum,
+        restored.checkpoint().unwrap().checksum
+    );
+    assert_eq!(
+        restored
+            .world()
+            .resource::<ScriptState>()
+            .unwrap()
+            .globals
+            .get("keep_me"),
+        Some(&ScriptValue::Int(77))
+    );
+}
