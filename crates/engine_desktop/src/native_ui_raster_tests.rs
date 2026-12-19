@@ -538,3 +538,311 @@ fn rect_and_clear_early_outs_and_clipped_spans_match_scalar_reference() {
         );
     }
 }
+
+#[test]
+fn wave44_cached_glyph_blitting_matches_uncached_outline_bit_exact() {
+    use super::canvas::{
+        EmbeddedFaces, Outline, clear_glyph_cache, glyph_cache_stats, split_subpixel,
+    };
+
+    const W: u32 = 140;
+    const H: u32 = 64;
+
+    let mut translucent_bg = vec![0u8; (W * H * 4) as usize];
+    for (idx, px) in translucent_bg.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        px[0] = ((idx * 37 + 11) % 256) as u8;
+        px[1] = ((idx * 61 + 29) % 256) as u8;
+        px[2] = ((idx * 83 + 7) % 256) as u8;
+        px[3] = match idx % 3 {
+            0 => 0,
+            1 => 255,
+            _ => 128,
+        };
+    }
+
+    let mask_circle = [engine_features::UiResolvedMask {
+        rect: [10., 6., 96., 48.],
+        shape: engine_features::UiMask::Ellipse,
+    }];
+
+    struct GlyphCase<'a> {
+        sample: &'a str,
+        size: f32,
+        bold: bool,
+        italic: bool,
+        aliased: bool,
+        color: [f32; 4],
+        clip: [f32; 4],
+        use_mask: bool,
+        use_bg: bool,
+    }
+    let options = RasterOptions::default();
+    let cases = [
+        GlyphCase {
+            sample: "Hamburgefonts 0123",
+            size: 14.0,
+            bold: false,
+            italic: false,
+            aliased: false,
+            color: [1.0, 1.0, 1.0, 1.0],
+            clip: [0., 0., W as f32, H as f32],
+            use_mask: false,
+            use_bg: false,
+        },
+        GlyphCase {
+            sample: "Bold Heading!!",
+            size: 18.0,
+            bold: true,
+            italic: false,
+            aliased: false,
+            color: [0.95, 0.72, 0.25, 0.75],
+            clip: [0., 0., W as f32, H as f32],
+            use_mask: false,
+            use_bg: true,
+        },
+        GlyphCase {
+            sample: "Italic Style?",
+            size: 15.0,
+            bold: false,
+            italic: true,
+            aliased: false,
+            color: [0.25, 0.85, 0.95, 0.85],
+            clip: [8., 4., 110., 46.],
+            use_mask: true,
+            use_bg: true,
+        },
+        GlyphCase {
+            sample: "BoldItalic 24px",
+            size: 24.0,
+            bold: true,
+            italic: true,
+            aliased: false,
+            color: [0.9, 0.3, 0.6, 0.65],
+            clip: [6.4, 5.3, 102.3, 44.2], // fractional clip triggers exact fallback
+            use_mask: false,
+            use_bg: true,
+        },
+        GlyphCase {
+            sample: "Aliased Crisp",
+            size: 12.0,
+            bold: false,
+            italic: false,
+            aliased: true,
+            color: [0.2, 1.0, 0.4, 1.0],
+            clip: [0., 0., W as f32, H as f32],
+            use_mask: false,
+            use_bg: true,
+        },
+    ];
+
+    clear_glyph_cache();
+    let mut faces = EmbeddedFaces::default();
+    let mut outline = Outline::new([0.; 2], 1.);
+
+    for case in &cases {
+        let GlyphCase {
+            sample,
+            size,
+            bold,
+            italic,
+            aliased,
+            color,
+            clip,
+            use_mask,
+            use_bg,
+        } = *case;
+        let base = if use_bg {
+            translucent_bg.clone()
+        } else {
+            vec![0u8; (W * H * 4) as usize]
+        };
+        let masks: &[engine_features::UiResolvedMask] = if use_mask { &mask_circle } else { &[] };
+
+        let render_uncached = |faces: &mut EmbeddedFaces, outline: &mut Outline| -> Vec<u8> {
+            let mut pixels = base.clone();
+            let mut canvas = Canvas {
+                masks,
+                width: W,
+                height: H,
+                pixels: &mut pixels,
+                raster: Raster {
+                    scale: 1.0,
+                    options: &options,
+                },
+            };
+            let face = faces.get(italic, bold).unwrap();
+            let scale = size / f32::from(face.units_per_em());
+            let mut x = 12.25f32;
+            let y = 38.0f32;
+            for ch in sample.chars() {
+                let glyph = face.glyph_index(ch).unwrap();
+                let (ax, _, fx) = split_subpixel(x);
+                let (ay, _, fy) = split_subpixel(y);
+                outline.reset([fx, fy], scale);
+                face.outline_glyph(glyph, outline);
+                canvas.outline_at(outline, [ax, ay], clip, color, aliased);
+                x += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale;
+            }
+            pixels
+        };
+
+        let render_cached = |faces: &mut EmbeddedFaces, outline: &mut Outline| -> Vec<u8> {
+            let mut pixels = base.clone();
+            let mut canvas = Canvas {
+                masks,
+                width: W,
+                height: H,
+                pixels: &mut pixels,
+                raster: Raster {
+                    scale: 1.0,
+                    options: &options,
+                },
+            };
+            let face = faces.get(italic, bold).unwrap();
+            let font_id = u64::from(italic);
+            let scale = size / f32::from(face.units_per_em());
+            let mut x = 12.25f32;
+            let y = 38.0f32;
+            for ch in sample.chars() {
+                let glyph = face.glyph_index(ch).unwrap();
+                canvas
+                    .draw_glyph_cached(
+                        face,
+                        font_id,
+                        glyph,
+                        [x, y],
+                        scale,
+                        bold,
+                        italic,
+                        aliased,
+                        clip,
+                        color,
+                        outline,
+                        "overflow",
+                    )
+                    .unwrap();
+                x += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale;
+            }
+            pixels
+        };
+
+        let reference = render_uncached(&mut faces, &mut outline);
+        let miss_pass = render_cached(&mut faces, &mut outline);
+        let stats_after_miss = glyph_cache_stats();
+        let hit_pass = render_cached(&mut faces, &mut outline);
+        let stats_after_hit = glyph_cache_stats();
+
+        struct PixelDiffSummary {
+            count: usize,
+            max_channel_diff: u8,
+            first: Option<(usize, [u8; 4], [u8; 4])>,
+        }
+        let diff_summary = |a: &[u8], b: &[u8]| -> PixelDiffSummary {
+            let mut count = 0usize;
+            let mut max_channel_diff = 0u8;
+            let mut first = None;
+            for (idx, (pa, pb)) in a
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.as_chunks::<4>().0.iter())
+                .enumerate()
+            {
+                if pa != pb {
+                    count += 1;
+                    for c in 0..4 {
+                        max_channel_diff = max_channel_diff.max(pa[c].abs_diff(pb[c]));
+                    }
+                    if first.is_none() {
+                        first = Some((idx, *pa, *pb));
+                    }
+                }
+            }
+            PixelDiffSummary {
+                count,
+                max_channel_diff,
+                first,
+            }
+        };
+        let miss_diff = diff_summary(&miss_pass, &reference);
+        assert_eq!(
+            miss_diff.count, 0,
+            "cached miss-pass differed from uncached outline ({sample}, bold={bold}, italic={italic}, aliased={aliased}): diff_pixels={}, max_channel_diff={}, first={:?}",
+            miss_diff.count, miss_diff.max_channel_diff, miss_diff.first
+        );
+        let hit_diff = diff_summary(&hit_pass, &reference);
+        assert_eq!(
+            hit_diff.count, 0,
+            "cached hit-pass differed from uncached outline ({sample}, bold={bold}, italic={italic}, aliased={aliased}): diff_pixels={}, max_channel_diff={}, first={:?}",
+            hit_diff.count, hit_diff.max_channel_diff, hit_diff.first
+        );
+        assert_eq!(
+            stats_after_hit.misses, stats_after_miss.misses,
+            "second pass over identical glyphs must incur zero cache misses ({sample})"
+        );
+        assert!(
+            stats_after_hit.hits >= stats_after_miss.hits + sample.chars().count() as u64,
+            "second pass must record a cache hit for every glyph ({sample})"
+        );
+    }
+}
+
+#[test]
+fn wave44_glyph_cache_bounded_lru_eviction_and_caps_are_deterministic() {
+    use super::canvas::{CachedGlyphMask, GlyphCache, GlyphCacheKey};
+
+    let key = |id: u16| GlyphCacheKey {
+        font_id: 0,
+        glyph_id: id,
+        scale_bits: 1.0f32.to_bits(),
+        bold: false,
+        italic: false,
+        aliased: false,
+        sub_x: 0,
+        sub_y: 0,
+    };
+    let mask = |bytes: usize| CachedGlyphMask {
+        offset_x: 0,
+        offset_y: 0,
+        width: bytes as u32,
+        height: 1,
+        alpha_bytes: vec![128u8; bytes],
+    };
+
+    // 1) Entry-count cap with deterministic LRU eviction.
+    let mut cache = GlyphCache::with_limits(3, 1024);
+    for id in 0..3u16 {
+        assert!(cache.insert(key(id), mask(16)));
+    }
+    // Touch key 0 so key 1 becomes the least-recently used entry.
+    assert!(cache.get(&key(0)).is_some());
+    assert!(cache.insert(key(3), mask(16)));
+    let s = cache.stats();
+    assert_eq!(s.entries, 3);
+    assert_eq!(s.bytes, 48);
+    assert_eq!(s.evictions, 1);
+    assert!(
+        cache.get(&key(1)).is_none(),
+        "LRU victim key 1 must be evicted"
+    );
+    assert!(
+        cache.get(&key(0)).is_some(),
+        "recently touched key 0 must stay cached"
+    );
+
+    // 2) Byte cap strictly enforced without exceeding max_bytes.
+    let mut byte_cache = GlyphCache::with_limits(16, 100);
+    assert!(byte_cache.insert(key(10), mask(40)));
+    assert!(byte_cache.insert(key(11), mask(40)));
+    assert_eq!(byte_cache.stats().bytes, 80);
+    assert!(byte_cache.insert(key(12), mask(40)));
+    assert!(byte_cache.stats().bytes <= 100);
+    assert_eq!(byte_cache.stats().entries, 2);
+    assert_eq!(byte_cache.stats().evictions, 1);
+    assert!(byte_cache.get(&key(10)).is_none());
+
+    // 3) Oversized mask (> max_bytes) is rejected without disturbing existing entries.
+    assert!(!byte_cache.insert(key(99), mask(120)));
+    assert_eq!(byte_cache.stats().entries, 2);
+    assert_eq!(byte_cache.stats().bytes, 80);
+}
