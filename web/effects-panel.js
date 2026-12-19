@@ -79,6 +79,41 @@ export const SHADOW_CASCADE_DEFAULTS = Object.freeze({
 
 export const DEFAULT_TONE_MAPPING = 'aces';
 
+export const DEFAULT_LUT_PRESET = 'none';
+
+export const LUT_PRESETS = Object.freeze({
+  none: Object.freeze({
+    id: 'none',
+    label: 'None (Default)',
+    description: 'No built-in color grading LUT; omitted from JSON when default.',
+  }),
+  cinematic_warm: Object.freeze({
+    id: 'cinematic_warm',
+    label: 'Cinematic Warm',
+    description: 'Warm amber highlights with deep teal-balanced shadows.',
+  }),
+  cool_noir: Object.freeze({
+    id: 'cool_noir',
+    label: 'Cool Noir',
+    description: 'High-contrast desaturated cool blue shadows and crisp highlights.',
+  }),
+  vibrant_arcade: Object.freeze({
+    id: 'vibrant_arcade',
+    label: 'Vibrant Arcade',
+    description: 'Punchy, saturated arcade primaries with clean midtone contrast.',
+  }),
+  golden_hour: Object.freeze({
+    id: 'golden_hour',
+    label: 'Golden Hour',
+    description: 'Sunset gold warmth across highlights with soft violet shadow lift.',
+  }),
+  crisp_daylight: Object.freeze({
+    id: 'crisp_daylight',
+    label: 'Crisp Daylight',
+    description: 'Neutral bright outdoor balance with subtle micro-contrast.',
+  }),
+});
+
 export const TONE_MAPPING_MODES = Object.freeze({
   aces: Object.freeze({
     id: 'aces',
@@ -779,6 +814,42 @@ export function patchToneMapping(existingPipeline = {}, mode = DEFAULT_TONE_MAPP
   return next;
 }
 
+export function readLutPreset(pipelineComponent) {
+  const preset = pipelineComponent?.post?.lut_preset;
+  if (typeof preset === 'string' && Object.hasOwn(LUT_PRESETS, preset)) {
+    return preset;
+  }
+  return DEFAULT_LUT_PRESET;
+}
+
+export function patchLutPreset(existingPipeline = {}, preset = DEFAULT_LUT_PRESET) {
+  if (typeof preset !== 'string' || !Object.hasOwn(LUT_PRESETS, preset)) {
+    throw new Error(`Unknown LUT preset "${preset}".`);
+  }
+  const next = cloneJson(
+    existingPipeline && typeof existingPipeline === 'object' ? existingPipeline : {},
+  );
+  if (preset === DEFAULT_LUT_PRESET) {
+    if (next.post && 'lut_preset' in next.post) {
+      const post = { ...next.post };
+      delete post.lut_preset;
+      if (Object.keys(post).length === 0) {
+        delete next.post;
+      } else {
+        next.post = post;
+      }
+    }
+    return next;
+  }
+  const post = {
+    ...(next.post ?? {}),
+    lut_preset: preset,
+  };
+  delete post.lut;
+  next.post = post;
+  return next;
+}
+
 export function buildPostFxPatch(existingPipeline = {}, values = {}) {
   const validation = validatePostFxValues(values);
   if (!validation.ok) {
@@ -902,6 +973,12 @@ export function buildPostFxPatch(existingPipeline = {}, values = {}) {
   let patched = next;
   if (values.tone_mapping !== undefined) {
     patched = patchToneMapping(patched, values.tone_mapping);
+    if (!patched.post) {
+      patched.post = {};
+    }
+  }
+  if (values.lut_preset !== undefined) {
+    patched = patchLutPreset(patched, values.lut_preset);
     if (!patched.post) {
       patched.post = {};
     }
@@ -1036,6 +1113,7 @@ export class EffectsPanel {
     this.importedTexture = null;
     this.lastPostFx = null;
     this.lastToneMapping = null;
+    this.lastLutPreset = null;
     this.lastSky = null;
     this.lastShadowCascades = null;
     this.activeSkyPreset = null;
@@ -1062,6 +1140,7 @@ export class EffectsPanel {
   mountPostFxAndCurveControls() {
     const fxSliderKeys = [
       'fxToneMapping',
+      'fxLutPreset',
       'fxVignette',
       'fxChromatic',
       'fxGrain',
@@ -1089,6 +1168,19 @@ export class EffectsPanel {
         this.controls.fxToneMapping.append?.(option);
       }
       this.controls.fxToneMapping.value = DEFAULT_TONE_MAPPING;
+    }
+    if (this.controls.fxLutPreset) {
+      this.controls.fxLutPreset.innerHTML = '';
+      for (const preset of Object.values(LUT_PRESETS)) {
+        const option = this.root.ownerDocument?.createElement?.('option') ?? {
+          value: preset.id,
+          textContent: preset.label,
+        };
+        option.value = preset.id;
+        option.textContent = preset.label;
+        this.controls.fxLutPreset.append?.(option);
+      }
+      this.controls.fxLutPreset.value = DEFAULT_LUT_PRESET;
     }
     for (const key of fxSliderKeys) {
       this.controls[key]?.addEventListener?.('input', () => this.updatePostFxReadout());
@@ -1127,6 +1219,7 @@ export class EffectsPanel {
     }
     this.controls.fxReset?.addEventListener?.('click', () => {
       this.writeToneMappingControl(DEFAULT_TONE_MAPPING);
+      this.writeLutPresetControl(DEFAULT_LUT_PRESET);
       this.writePostFxControls(POST_FX_DEFAULTS);
       this.writeSkyControls(SKY_DEFAULTS, SHADOW_CASCADE_DEFAULTS);
       this.activeSkyPreset = null;
@@ -1152,6 +1245,7 @@ export class EffectsPanel {
       });
     }
     this.writeToneMappingControl(DEFAULT_TONE_MAPPING);
+    this.writeLutPresetControl(DEFAULT_LUT_PRESET);
     this.writePostFxControls(POST_FX_DEFAULTS);
     this.writeSkyControls(SKY_DEFAULTS, SHADOW_CASCADE_DEFAULTS);
     this.renderCurvePreview();
@@ -1167,6 +1261,18 @@ export class EffectsPanel {
   readToneMappingControl() {
     const raw = this.controls.fxToneMapping?.value;
     return readToneMapping({ post: { tone_mapping: raw } });
+  }
+
+  writeLutPresetControl(preset = DEFAULT_LUT_PRESET) {
+    const safe = readLutPreset({ post: { lut_preset: preset } });
+    if (this.controls.fxLutPreset) {
+      this.controls.fxLutPreset.value = safe;
+    }
+  }
+
+  readLutPresetControl() {
+    const raw = this.controls.fxLutPreset?.value;
+    return readLutPreset({ post: { lut_preset: raw } });
   }
 
   hasSkyControls() {
@@ -1423,6 +1529,10 @@ export class EffectsPanel {
     const tonePrefix = this.controls.fxToneMapping
       ? `Tone ${this.readToneMappingControl().toUpperCase()} · `
       : '';
+    const lutPrefix =
+      this.controls.fxLutPreset && this.readLutPresetControl() !== DEFAULT_LUT_PRESET
+        ? `LUT ${this.readLutPresetControl()} · `
+        : '';
     if (this.controls.fxSharpenVal && Number.isFinite(normalized.sharpen)) {
       this.controls.fxSharpenVal.textContent = normalized.sharpen.toFixed(2);
     }
@@ -1434,7 +1544,7 @@ export class EffectsPanel {
     }
     if (this.controls.fxStatus) {
       this.controls.fxStatus.textContent = validation.ok
-        ? `${tonePrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · Sharpen ${normalized.sharpen.toFixed(2)} · Bloom Knee ${normalized.bloomKnee.toFixed(2)} · Dither ${normalized.dither ? 'on' : 'off'} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · Fog Start ${normalized.fog.start_distance.toFixed(0)} · IBL ${normalized.ibl_specular.toFixed(2)}`
+        ? `${tonePrefix}${lutPrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · Sharpen ${normalized.sharpen.toFixed(2)} · Bloom Knee ${normalized.bloomKnee.toFixed(2)} · Dither ${normalized.dither ? 'on' : 'off'} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · Fog Start ${normalized.fog.start_distance.toFixed(0)} · IBL ${normalized.ibl_specular.toFixed(2)}`
         : validation.errors[0];
     }
     if (this.controls.fxApply) {
@@ -1456,6 +1566,7 @@ export class EffectsPanel {
     if (match) {
       const pipeline = match[1].components[RENDER_PIPELINE_COMPONENT];
       this.writeToneMappingControl(readToneMapping(pipeline));
+      this.writeLutPresetControl(readLutPreset(pipeline));
       this.writePostFxControls(readPostFx(pipeline));
       this.writeSkyControls(readSkySettings(pipeline), readShadowCascadeSettings(pipeline));
     }
@@ -1475,6 +1586,11 @@ export class EffectsPanel {
       const toneMapping = this.readToneMappingControl();
       payload.tone_mapping = toneMapping;
       this.lastToneMapping = toneMapping;
+    }
+    if (this.controls.fxLutPreset) {
+      const lutPreset = this.readLutPresetControl();
+      payload.lut_preset = lutPreset;
+      this.lastLutPreset = lutPreset;
     }
     if (this.hasSkyControls()) {
       const { sky, shadow_cascades } = this.readSkyControls();
@@ -1661,6 +1777,7 @@ export class EffectsPanel {
       renderer: this.renderer ? JSON.parse(this.renderer.capabilities_json()) : null,
       post_fx: this.lastPostFx,
       tone_mapping: this.lastToneMapping,
+      lut_preset: this.lastLutPreset,
       sky: this.lastSky,
       shadow_cascades: this.lastShadowCascades,
       sky_preset: this.activeSkyPreset,

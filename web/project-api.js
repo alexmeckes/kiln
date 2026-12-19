@@ -10,6 +10,7 @@ export const HEALTH_ENDPOINT = '/api/health';
 export const SCENE_TREE_ENDPOINT = '/api/scene-tree';
 export const BUDGET_ENDPOINT = '/api/budget';
 export const SCHEMA_ENDPOINT = '/api/schema';
+export const PERF_FIX_ENDPOINT = '/api/perf-fix';
 
 export const SCRIPT_CHECK_DEFAULTS = Object.freeze({
   dryRunTicks: 60,
@@ -686,6 +687,66 @@ export async function componentSchema({
   return envelope.result;
 }
 
+/**
+ * Calls `POST /api/perf-fix` on the Kiln project service and unwraps its
+ * `{ ok: true, result }` JSON envelope for guarded `Cargo.toml` release profile fixing.
+ */
+export async function perfFix(optionsOrDryRun = false) {
+  const opts =
+    typeof optionsOrDryRun === 'boolean' ? { dryRun: optionsOrDryRun } : (optionsOrDryRun ?? {});
+  const {
+    baseUrl = '',
+    endpoint = PERF_FIX_ENDPOINT,
+    dryRun = false,
+    signal,
+    fetchImpl = globalThis.fetch,
+  } = opts;
+  if (typeof fetchImpl !== 'function') {
+    const error = new Error('Fetch API is unavailable in this environment.');
+    error.offline = true;
+    throw error;
+  }
+
+  const trimmedBase = String(baseUrl || '').replace(/\/+$/, '');
+  const normalizedEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const targetUrl = `${trimmedBase}${normalizedEndpoint}`;
+  const init = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({ dry_run: Boolean(dryRun) }),
+  };
+  if (signal !== undefined) {
+    init.signal = signal;
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(targetUrl, init);
+  } catch (networkError) {
+    const error =
+      networkError instanceof Error ? networkError : new Error(String(networkError || 'Offline'));
+    error.offline = true;
+    throw error;
+  }
+
+  let envelope;
+  try {
+    envelope = await response.json();
+  } catch {
+    const error = new Error(
+      `Project service returned HTTP ${response.status} without a JSON response.`,
+    );
+    error.status = response.status;
+    throw error;
+  }
+
+  if (!response.ok || envelope?.ok !== true) {
+    throw buildJsonEnvelopeError(response, envelope);
+  }
+  return envelope.result;
+}
+
 export class ProjectApi {
   constructor({ baseUrl = '', fetchImpl = (...args) => globalThis.fetch(...args) } = {}) {
     this.baseUrl = String(baseUrl || '').replace(/\/+$/, '');
@@ -819,7 +880,13 @@ export class ProjectApi {
     });
   }
 
-  async sceneTree({ scene = null, maxDepth = null, maxNodes = null, signal } = {}) {
+  async sceneTree(optionsOrScene = {}) {
+    const {
+      scene = null,
+      maxDepth = null,
+      maxNodes = null,
+      signal,
+    } = typeof optionsOrScene === 'string' ? { scene: optionsOrScene } : (optionsOrScene ?? {});
     return sceneTree({
       baseUrl: this.baseUrl,
       endpoint: SCENE_TREE_ENDPOINT,
@@ -831,11 +898,29 @@ export class ProjectApi {
     });
   }
 
-  async budget({ scene = null, signal } = {}) {
+  async budget(optionsOrScene = {}) {
+    const { scene = null, signal } =
+      typeof optionsOrScene === 'string' ? { scene: optionsOrScene } : (optionsOrScene ?? {});
     return sceneBudget({
       baseUrl: this.baseUrl,
       endpoint: BUDGET_ENDPOINT,
       scene,
+      signal,
+      fetchImpl: this.fetchImpl,
+    });
+  }
+
+  async sceneBudget(optionsOrScene = {}) {
+    return this.budget(optionsOrScene);
+  }
+
+  async perfFix(optionsOrDryRun = false) {
+    const { dryRun = false, signal } =
+      typeof optionsOrDryRun === 'boolean' ? { dryRun: optionsOrDryRun } : (optionsOrDryRun ?? {});
+    return perfFix({
+      baseUrl: this.baseUrl,
+      endpoint: PERF_FIX_ENDPOINT,
+      dryRun,
       signal,
       fetchImpl: this.fetchImpl,
     });

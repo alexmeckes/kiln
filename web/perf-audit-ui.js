@@ -231,6 +231,130 @@ function makeNode(doc, tag, className, text) {
   return node;
 }
 
+function replaceContainerChildren(container, nodes) {
+  if (!container) return;
+  if (typeof container.replaceChildren === 'function') {
+    container.replaceChildren(...nodes);
+  } else {
+    container.textContent = '';
+    for (const node of nodes) {
+      container.append?.(node);
+    }
+  }
+}
+
+function resolveDetailBody(details) {
+  if (!details) return null;
+  if (typeof details.querySelector === 'function') {
+    const found = details.querySelector('.perf-audit-detail-body');
+    if (found) return found;
+  }
+  return details.body ?? details;
+}
+
+/**
+ * Pure deterministic summary of a `GET /api/scene-tree` payload.
+ */
+export function summarizeSceneTree(report) {
+  if (!report || typeof report !== 'object') {
+    return {
+      ok: false,
+      scene: '',
+      totalEntities: 0,
+      rootCount: 0,
+      lines: [],
+      summaryText: 'Scene tree unavailable (service offline).',
+    };
+  }
+  const scene = String(report.scene ?? '');
+  const roots = Array.isArray(report.roots) ? report.roots : [];
+  const totalEntities = Math.max(
+    0,
+    Math.trunc(Number(report.total_entities ?? report.node_count ?? roots.length)) || 0,
+  );
+  const lines = [];
+  const walk = (nodes, depth) => {
+    for (const node of nodes) {
+      if (!node || typeof node !== 'object' || lines.length >= 24) break;
+      const indent = '  '.repeat(Math.min(depth, 6));
+      const label = String(node.label || node.id || 'entity');
+      const comps = Array.isArray(node.components) ? node.components : [];
+      const tag = comps.length > 0 ? ` [${comps.slice(0, 3).join(', ')}]` : '';
+      lines.push(`${indent}${label}${tag}`);
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        walk(node.children, depth + 1);
+      }
+    }
+  };
+  walk(roots, 0);
+  const summaryText = `${scene || 'Active scene'} · ${totalEntities} entit${totalEntities === 1 ? 'y' : 'ies'} (${roots.length} root${roots.length === 1 ? '' : 's'})`;
+  return { ok: true, scene, totalEntities, rootCount: roots.length, lines, summaryText };
+}
+
+/**
+ * Pure deterministic summary of a `GET /api/budget` payload.
+ */
+export function summarizeSceneBudget(report) {
+  if (!report || typeof report !== 'object') {
+    return {
+      ok: false,
+      status: 'offline',
+      scenesScanned: 0,
+      warningsCount: 0,
+      exceededCount: 0,
+      lines: [],
+      summaryText: 'Scene budget unavailable (service offline).',
+    };
+  }
+  const scenesScanned = Math.max(0, Math.trunc(Number(report.scenes_scanned ?? 0)) || 0);
+  const warningsCount = Math.max(0, Math.trunc(Number(report.warnings_count ?? 0)) || 0);
+  const exceededCount = Math.max(0, Math.trunc(Number(report.exceeded_count ?? 0)) || 0);
+  const status = String(
+    report.status ?? (exceededCount > 0 ? 'exceeded' : warningsCount > 0 ? 'warning' : 'ok'),
+  );
+  const scenes = Array.isArray(report.scenes) ? report.scenes : [];
+  const lines = [];
+  for (const s of scenes.slice(0, 12)) {
+    if (!s || typeof s !== 'object') continue;
+    const rel = String(s.scene ?? 'scene');
+    const c = s.counts && typeof s.counts === 'object' ? s.counts : {};
+    const lights = Number(c.local_lights ?? 0) || 0;
+    const scripts = Number(c.scripts ?? 0) || 0;
+    const entities = Number(c.entities ?? 0) || 0;
+    lines.push(`${rel}: ${entities} entities, ${lights} lights, ${scripts} scripts`);
+  }
+  const summaryText = `${scenesScanned} scene${scenesScanned === 1 ? '' : 's'} · ${status.toUpperCase()} (${warningsCount} warn, ${exceededCount} exceeded)`;
+  return { ok: true, status, scenesScanned, warningsCount, exceededCount, lines, summaryText };
+}
+
+/**
+ * Pure deterministic summary of a `GET /api/asset-audit` payload.
+ */
+export function summarizeAssetAudit(report) {
+  if (!report || typeof report !== 'object') {
+    return {
+      ok: false,
+      missingCount: 0,
+      orphanCount: 0,
+      totalBytes: 0,
+      lines: [],
+      summaryText: 'Asset audit unavailable (service offline).',
+    };
+  }
+  const missingCount = Math.max(0, Math.trunc(Number(report.missing_count ?? 0)) || 0);
+  const orphanCount = Math.max(0, Math.trunc(Number(report.orphan_count ?? 0)) || 0);
+  const totalBytes = Math.max(0, Number(report.total_asset_bytes ?? 0) || 0);
+  const orphanBytes = Math.max(0, Number(report.orphan_bytes ?? 0) || 0);
+  const largest = Array.isArray(report.largest_assets) ? report.largest_assets : [];
+  const lines = largest.slice(0, 8).map((entry) => {
+    const path = String(entry?.path ?? entry?.id ?? 'asset');
+    const bytes = formatByteSize(entry?.bytes ?? 0);
+    return `${path} (${bytes})`;
+  });
+  const summaryText = `Total ${formatByteSize(totalBytes)} · ${missingCount} missing · ${orphanCount} orphan${orphanCount === 1 ? '' : 's'} (${formatByteSize(orphanBytes)})`;
+  return { ok: true, missingCount, orphanCount, totalBytes, lines, summaryText };
+}
+
 /**
  * Mounts the Studio top-bar performance readiness pill and popover.
  * Never throws on 404/offline fetches; always renders safely via textContent.
@@ -241,21 +365,40 @@ export function createPerfAuditController({
   list = null,
   summary = null,
   refreshButton = null,
+  autoFixButton = null,
+  autoFixStatus = null,
   healthContainer = null,
+  treeDetails = null,
+  budgetDetails = null,
+  assetsDetails = null,
   fetchAudit = fetchPerfAudit,
   loadHealth = null,
+  runPerfFix = null,
+  loadSceneTree = null,
+  loadSceneBudget = null,
+  loadAssetAudit = null,
   document: docOverride = null,
 } = {}) {
   let open = false;
   let loading = false;
+  let fixing = false;
   let lastSummary = summarizePerfAudit(null);
   let lastError = null;
   let lastHealth = summarizeProjectHealth(null);
   let lastHealthError = null;
+  let lastFixStatus = '';
+  const detailState = {
+    tree: null,
+    budget: null,
+    assets: null,
+  };
 
   const resolveDoc = () =>
     docOverride ??
     healthContainer?.ownerDocument ??
+    treeDetails?.ownerDocument ??
+    budgetDetails?.ownerDocument ??
+    assetsDetails?.ownerDocument ??
     list?.ownerDocument ??
     popover?.ownerDocument ??
     button?.ownerDocument ??
@@ -344,6 +487,14 @@ export function createPerfAuditController({
         ? `${lastSummary.summaryText} (${lastError})`
         : lastSummary.summaryText;
     }
+    if (autoFixButton) {
+      const canFix =
+        typeof runPerfFix === 'function' &&
+        lastSummary.tone === 'advisory' &&
+        lastSummary.advisoryCount > 0;
+      autoFixButton.hidden = !canFix;
+      autoFixButton.disabled = fixing || !canFix;
+    }
     renderList(lastSummary);
     return lastSummary;
   };
@@ -430,6 +581,90 @@ export function createPerfAuditController({
     return lastHealth;
   };
 
+  const renderDetail = (kind, detailsEl, summarized, error = null) => {
+    detailState[kind] = { ...summarized, error };
+    const body = resolveDetailBody(detailsEl);
+    if (!body) return detailState[kind];
+    const doc = resolveDoc();
+    if (!doc?.createElement) {
+      body.textContent = error ? `${summarized.summaryText} (${error})` : summarized.summaryText;
+      return detailState[kind];
+    }
+    const nodes = [
+      makeNode(
+        doc,
+        'p',
+        'mono perf-audit-detail-summary',
+        error ? `${summarized.summaryText} (${error})` : summarized.summaryText,
+      ),
+    ];
+    if (summarized.lines.length > 0) {
+      const ul = makeNode(doc, 'ul', 'perf-audit-detail-list');
+      for (const line of summarized.lines) {
+        ul.append(makeNode(doc, 'li', 'mono perf-audit-detail-item', line));
+      }
+      nodes.push(ul);
+    }
+    replaceContainerChildren(body, nodes);
+    return detailState[kind];
+  };
+
+  const loadDetail = async (kind) => {
+    const config = {
+      tree: { el: treeDetails, loader: loadSceneTree, summarize: summarizeSceneTree },
+      budget: { el: budgetDetails, loader: loadSceneBudget, summarize: summarizeSceneBudget },
+      assets: { el: assetsDetails, loader: loadAssetAudit, summarize: summarizeAssetAudit },
+    }[kind];
+    if (!config || typeof config.loader !== 'function') return null;
+    try {
+      const payload = await config.loader();
+      return renderDetail(kind, config.el, config.summarize(payload), null);
+    } catch (error) {
+      return renderDetail(kind, config.el, config.summarize(null), String(error?.message || error));
+    }
+  };
+
+  const setAutoFixStatus = (text) => {
+    lastFixStatus = String(text ?? '');
+    if (autoFixStatus) {
+      autoFixStatus.textContent = lastFixStatus;
+      autoFixStatus.hidden = !lastFixStatus;
+    }
+  };
+
+  const autoFix = async (dryRun = false) => {
+    if (fixing || typeof runPerfFix !== 'function') return null;
+    fixing = true;
+    if (autoFixButton) autoFixButton.disabled = true;
+    setAutoFixStatus(dryRun ? 'Previewing Cargo.toml fixes…' : 'Applying Cargo.toml perf fixes…');
+    try {
+      const result = await runPerfFix(dryRun);
+      const changes = Array.isArray(result?.changes) ? result.changes : [];
+      if (result?.changed) {
+        setAutoFixStatus(
+          `${dryRun ? 'Would apply' : 'Applied'} ${changes.length} fix${changes.length === 1 ? '' : 'es'} to ${String(result.file || 'Cargo.toml')}.`,
+        );
+      } else {
+        setAutoFixStatus('No Cargo.toml profile changes needed.');
+      }
+      await refresh();
+      return result;
+    } catch (error) {
+      setAutoFixStatus(`Auto-fix failed: ${String(error?.message || error)}`);
+      return null;
+    } finally {
+      fixing = false;
+      if (autoFixButton) {
+        const canFix =
+          typeof runPerfFix === 'function' &&
+          lastSummary.tone === 'advisory' &&
+          lastSummary.advisoryCount > 0;
+        autoFixButton.hidden = !canFix;
+        autoFixButton.disabled = !canFix;
+      }
+    }
+  };
+
   const refresh = async () => {
     if (loading) return lastSummary;
     loading = true;
@@ -450,6 +685,15 @@ export function createPerfAuditController({
           renderHealth(null, error);
         }
       }
+      if (treeDetails?.open && typeof loadSceneTree === 'function') {
+        await loadDetail('tree');
+      }
+      if (budgetDetails?.open && typeof loadSceneBudget === 'function') {
+        await loadDetail('budget');
+      }
+      if (assetsDetails?.open && typeof loadAssetAudit === 'function') {
+        await loadDetail('assets');
+      }
       return auditResult;
     } finally {
       loading = false;
@@ -463,6 +707,18 @@ export function createPerfAuditController({
   refreshButton?.addEventListener?.('click', () => {
     void refresh();
   });
+  autoFixButton?.addEventListener?.('click', () => {
+    void autoFix(false);
+  });
+  treeDetails?.addEventListener?.('toggle', () => {
+    if (treeDetails.open) void loadDetail('tree');
+  });
+  budgetDetails?.addEventListener?.('toggle', () => {
+    if (budgetDetails.open) void loadDetail('budget');
+  });
+  assetsDetails?.addEventListener?.('toggle', () => {
+    if (assetsDetails.open) void loadDetail('assets');
+  });
 
   setOpen(false);
   render(null, null);
@@ -472,6 +728,8 @@ export function createPerfAuditController({
 
   return {
     refresh,
+    autoFix,
+    loadDetail,
     toggle,
     setOpen,
     render,
@@ -479,6 +737,7 @@ export function createPerfAuditController({
     observation: () => ({
       open,
       loading,
+      fixing,
       tone: lastSummary.tone,
       pillLabel: lastSummary.pillLabel,
       advisoryCount: lastSummary.advisoryCount,
@@ -487,6 +746,8 @@ export function createPerfAuditController({
       error: lastError,
       health: lastHealth,
       healthError: lastHealthError,
+      fixStatus: lastFixStatus,
+      details: { ...detailState },
     }),
   };
 }

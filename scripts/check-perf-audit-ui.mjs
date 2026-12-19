@@ -5,8 +5,11 @@ import {
   PERF_PILL_CLASSES,
   createPerfAuditController,
   formatByteSize,
+  summarizeAssetAudit,
   summarizePerfAudit,
   summarizeProjectHealth,
+  summarizeSceneBudget,
+  summarizeSceneTree,
 } from '../web/perf-audit-ui.js';
 
 function makeClassList() {
@@ -474,6 +477,196 @@ for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
   );
 }
 
+// 2c. Wave 43: Auto-Fix Perf button & collapsible Scene Tree / Budget / Asset Audit quick-inspect
+{
+  const treeSum = summarizeSceneTree({
+    scene: 'scenes/citadel.scene.json',
+    total_entities: 2,
+    roots: [
+      {
+        id: 'e1',
+        label: 'Director <script>x</script>',
+        components: ['engine.render_pipeline@1'],
+        children: [{ id: 'e2', label: 'Beacon', components: ['engine.script@1'], children: [] }],
+      },
+    ],
+  });
+  assert.equal(treeSum.ok, true);
+  assert.equal(treeSum.totalEntities, 2);
+  assert.equal(treeSum.lines.length, 2);
+  assert.match(treeSum.lines[0], /Director <script>x<\/script>/);
+
+  const budSum = summarizeSceneBudget({
+    status: 'ok',
+    scenes_scanned: 1,
+    warnings_count: 0,
+    exceeded_count: 0,
+    scenes: [
+      {
+        scene: 'scenes/citadel.scene.json',
+        counts: { entities: 12, local_lights: 2, scripts: 2 },
+      },
+    ],
+  });
+  assert.equal(budSum.ok, true);
+  assert.match(budSum.summaryText, /1 scene · OK/);
+  assert.match(budSum.lines[0], /12 entities, 2 lights, 2 scripts/);
+
+  const assetSum = summarizeAssetAudit({
+    missing_count: 0,
+    orphan_count: 1,
+    total_asset_bytes: 12_288,
+    orphan_bytes: 2_048,
+    largest_assets: [{ path: 'textures/<img src=x>.png', bytes: 4_096 }],
+  });
+  assert.equal(assetSum.ok, true);
+  assert.match(assetSum.summaryText, /12\.0 KiB/);
+  assert.equal(assetSum.lines[0], 'textures/<img src=x>.png (4.0 KiB)');
+
+  const wDoc = makeMockDocument();
+  const wButton = makeMockNode('button', wDoc);
+  const wPopover = makeMockNode('div', wDoc);
+  const wList = makeMockNode('ul', wDoc);
+  const wSummary = makeMockNode('p', wDoc);
+  const wRefresh = makeMockNode('button', wDoc);
+  const wAutoFix = makeMockNode('button', wDoc);
+  const wAutoFixStatus = makeMockNode('p', wDoc);
+  const wHealth = makeMockNode('div', wDoc);
+  const makeDetails = () => {
+    const det = makeMockNode('details', wDoc);
+    const body = makeMockNode('div', wDoc);
+    det.open = false;
+    det.body = body;
+    det.querySelector = (sel) => (sel === '.perf-audit-detail-body' ? body : null);
+    return det;
+  };
+  const wTree = makeDetails();
+  const wBudget = makeDetails();
+  const wAssets = makeDetails();
+
+  let fixed = false;
+  let fixCalls = 0;
+  let treeCalls = 0;
+  let budgetCalls = 0;
+  let assetCalls = 0;
+
+  const wCtrl = createPerfAuditController({
+    button: wButton,
+    popover: wPopover,
+    list: wList,
+    summary: wSummary,
+    refreshButton: wRefresh,
+    autoFixButton: wAutoFix,
+    autoFixStatus: wAutoFixStatus,
+    healthContainer: wHealth,
+    treeDetails: wTree,
+    budgetDetails: wBudget,
+    assetsDetails: wAssets,
+    document: wDoc,
+    fetchAudit: async () =>
+      fixed
+        ? { status: 'ok', advisory_count: 0, checks: [] }
+        : {
+            status: 'advisory',
+            advisory_count: 1,
+            checks: [
+              {
+                id: 'desktop_release_profile',
+                status: 'advisory',
+                file: 'Cargo.toml',
+                summary: 'Missing opt-level=3',
+              },
+            ],
+          },
+    loadHealth: async () => ({
+      status: 'ok',
+      passed: true,
+      scripts: { total_scripts: 1, passed_scripts: 1, failed_scripts: 0 },
+      assets: { missing_count: 0, orphan_count: 0, orphan_bytes: 0, total_asset_bytes: 512 },
+      issues: [],
+    }),
+    runPerfFix: async (dryRun) => {
+      fixCalls += 1;
+      assert.equal(dryRun, false);
+      fixed = true;
+      return {
+        dry_run: false,
+        changed: true,
+        file: 'Cargo.toml',
+        changes: ['Set opt-level = 3'],
+      };
+    },
+    loadSceneTree: async () => {
+      treeCalls += 1;
+      return {
+        scene: 'scenes/main.scene.json',
+        total_entities: 1,
+        roots: [{ id: '1', label: 'Hero <b>1</b>', components: ['engine.script@1'], children: [] }],
+      };
+    },
+    loadSceneBudget: async () => {
+      budgetCalls += 1;
+      return {
+        status: 'ok',
+        scenes_scanned: 1,
+        warnings_count: 0,
+        exceeded_count: 0,
+        scenes: [
+          { scene: 'scenes/main.scene.json', counts: { entities: 1, local_lights: 0, scripts: 1 } },
+        ],
+      };
+    },
+    loadAssetAudit: async () => {
+      assetCalls += 1;
+      return {
+        missing_count: 0,
+        orphan_count: 0,
+        total_asset_bytes: 1024,
+        orphan_bytes: 0,
+        largest_assets: [{ path: 'audio/<script>a</script>.wav', bytes: 1024 }],
+      };
+    },
+  });
+
+  await wCtrl.refresh();
+  assert.equal(wAutoFix.hidden, false, 'Auto-Fix button visible when advisories > 0');
+  assert.equal(treeCalls, 0, 'closed details must not fetch on initial refresh');
+  assert.equal(budgetCalls, 0);
+  assert.equal(assetCalls, 0);
+
+  // Clicking Auto-Fix runs perfFix(false), updates status, refreshes audit, and hides button
+  await wCtrl.autoFix(false);
+  assert.equal(fixCalls, 1);
+  assert.equal(wCtrl.observation().tone, 'ok');
+  assert.equal(wAutoFix.hidden, true, 'Auto-Fix button hides once advisories reach 0');
+  assert.match(wAutoFixStatus.textContent, /Applied 1 fix to Cargo\.toml/);
+  assert.equal(wAutoFixStatus.innerHtmlWrites, 0);
+
+  // Expanding collapsible sections loads on demand with zero innerHTML writes
+  wTree.open = true;
+  await wTree.emit('toggle');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(treeCalls, 1);
+  assert.equal(wTree.body.innerHtmlWrites, 0);
+  assert.equal(wTree.body.children[1].children[0].textContent, 'Hero <b>1</b> [engine.script@1]');
+
+  wBudget.open = true;
+  await wBudget.emit('toggle');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(budgetCalls, 1);
+  assert.equal(wBudget.body.innerHtmlWrites, 0);
+
+  wAssets.open = true;
+  await wAssets.emit('toggle');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(assetCalls, 1);
+  assert.equal(wAssets.body.innerHtmlWrites, 0);
+  assert.equal(
+    wAssets.body.children[1].children[0].textContent,
+    'audio/<script>a</script>.wav (1.0 KiB)',
+  );
+}
+
 // 3. Studio HTML, CSS & app.js integration markers
 const indexHtml = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 for (const marker of [
@@ -483,8 +676,13 @@ for (const marker of [
   'id="perf-audit-summary"',
   'id="perf-audit-list"',
   'id="perf-audit-health"',
+  'id="perf-audit-autofix-btn"',
+  'id="perf-audit-autofix-status"',
+  'id="perf-audit-tree"',
+  'id="perf-audit-budget"',
+  'id="perf-audit-assets"',
 ]) {
-  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 29/36 marker: ${marker}`);
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 29/36/43 marker: ${marker}`);
 }
 
 const styleCss = readFileSync(new URL('../web/style.css', import.meta.url), 'utf8');
@@ -497,8 +695,10 @@ for (const marker of [
   '.perf-health-badge-failed',
   '.perf-health-budget',
   '.perf-health-budget-alert-exceeded',
+  '.perf-audit-autofix',
+  '.perf-audit-detail',
 ]) {
-  assert.ok(styleCss.includes(marker), `web/style.css missing Wave 29/36/39 marker: ${marker}`);
+  assert.ok(styleCss.includes(marker), `web/style.css missing Wave 29/36/39/43 marker: ${marker}`);
 }
 
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
@@ -509,8 +709,13 @@ for (const marker of [
   'perfAudit: () => perfAudit.observation()',
   'healthContainer:',
   'loadHealth:',
+  'autoFixButton:',
+  'runPerfFix:',
+  'loadSceneTree:',
+  'loadSceneBudget:',
+  'loadAssetAudit:',
 ]) {
-  assert.ok(appJs.includes(marker), `web/app.js missing Wave 29/36 marker: ${marker}`);
+  assert.ok(appJs.includes(marker), `web/app.js missing Wave 29/36/43 marker: ${marker}`);
 }
 
 console.log(
@@ -522,6 +727,7 @@ console.log(
       'xss-safe textContent rendering without innerHTML',
       '404 and offline graceful fallback',
       'summarizeProjectHealth & XSS-safe health/assets/budget section in popover',
+      'auto-fix perf action & collapsible scene-tree/budget/asset-audit quick-inspect',
       'studio html, css & app.js markers',
     ],
   }),

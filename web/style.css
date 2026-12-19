@@ -2488,6 +2488,69 @@ button[data-tile='viewportBrush'].active {
   border: 1px solid #592631;
   color: #f6b2b8;
 }
+.perf-audit-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.perf-audit-autofix {
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid #6b521c;
+  background: #3d2e11;
+  color: #f3c969;
+}
+.perf-audit-autofix:hover:not(:disabled) {
+  background: #523d16;
+}
+.perf-audit-autofix-status {
+  margin: 0 0 6px;
+  font-size: 10px;
+  color: #7ee2b8;
+  line-height: 1.35;
+}
+.perf-audit-detail {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #243040;
+}
+.perf-audit-detail > summary {
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 600;
+  color: #cfe0f5;
+  user-select: none;
+}
+.perf-audit-detail-body {
+  margin-top: 5px;
+  font-size: 10px;
+  color: #9bb0cc;
+  line-height: 1.4;
+}
+.perf-audit-detail-summary {
+  margin: 0 0 4px;
+  font-size: 10px;
+  color: #b8cae2;
+}
+.perf-audit-detail-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 140px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.perf-audit-detail-item {
+  font-size: 10px;
+  color: #9bb0cc;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .entity-search-wrap {
   position: relative;
   display: inline-flex;

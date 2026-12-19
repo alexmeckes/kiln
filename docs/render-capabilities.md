@@ -376,7 +376,7 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     `staging::PER_BUFFER_LIMIT`) so steady-state frames incur zero `group_lists`
     heap allocations; Wave 37 similarly recycles transparent 3D back-to-front
     sort scratch vectors on `SceneRenderer` with bit-exact draw order.
-- **Cinema AgX & Reinhard tone mapping (`post.tone_mapping`, Wave 26)**:
+- **Cinema AgX & Reinhard tone mapping (`post.tone_mapping`, Wave 26) & built-in procedural color-grading LUT presets (`post.lut_preset`, Wave 43)**:
   `ToneMapping` (`crates/engine_model/src/render_lut.rs`) supports four
   `snake_case` modes — `aces` (default, omitted on serialization), `agx`
   (canonical inset 3×3 matrix, log2 normalization `[-12.47393, 4.026069]`,
@@ -384,7 +384,13 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   highlights `> 4.0` without hue skew), `reinhard` (`c / (1 + c)` monotonic
   compression), and `none` (bypass for palette-exact pixel mode). All four run
   portably in `tone.wgsl` across WebGPU and WebGL2 GLSL ES 300 while keeping
-  `aces` and `none` bit-exact.
+  `aces` and `none` bit-exact. Wave 43 adds opt-in `post.lut_preset`
+  (`LutPreset`: `none` default omitted on serialization, `cinematic_warm`,
+  `cool_noir`, `vibrant_arcade`, `golden_hour`, `crisp_daylight`; mutually
+  exclusive with explicit `post.lut`), synthesizing deterministic 16³ (256×16
+  RGBA8) sRGB color-grading strips lazily cached once per preset on
+  `lut::Pipeline` and fed directly into the existing GPU LUT pass (reported in
+  `capabilities_json()["tone"]["lut_preset"]` with `palette_exact == false`).
 - **Procedural 3D sky dome, clouds & starfield (`environment.sky`)**: Wave 22 adds opt-in
   `SkySettings { enabled: bool, zenith_color: [f32; 3], horizon_color: [f32; 3], ground_color: [f32; 3], sun_disc_size: f32, sun_disc_intensity: f32, cloud_coverage: f32, cloud_density: f32, cloud_speed: f32, star_intensity: f32 }`
   on `EnvironmentSettings` (default `enabled: false`, omitted when default;
@@ -416,7 +422,9 @@ parity across WebGPU and WebGL2 GLSL ES 300:
 
 In Browser Studio, the **Effects** tab (`#effects-panel`, `web/effects-panel.js`)
 provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
-`reinhard`, `none`), `vignette`, `chromatic_aberration`, `film_grain`,
+`reinhard`, `none`), `post.lut_preset` (`#fxLutPreset`: `none`,
+`cinematic_warm`, `cool_noir`, `vibrant_arcade`, `golden_hour`,
+`crisp_daylight`), `vignette`, `chromatic_aberration`, `film_grain`,
 `crt_scanlines`, `post.sharpen` (`#fxSharpen`), `post.bloom.knee` (`#fxBloomKnee`),
 `post.dither` (`#fxDither`), `post.ssao`, `environment.fog.height_falloff`,
 `environment.fog.sun_scatter` (`fxFogSunScatter`),
