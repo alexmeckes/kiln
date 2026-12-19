@@ -73,6 +73,15 @@ impl PreparedDsp {
             .as_ref()
             .map_or(0, super::reverb::PreparedReverb::tail_frames)
     }
+
+    /// True when no biquad, compressor, or active reverb stage is configured.
+    #[inline(always)]
+    pub fn is_bypassed(&self) -> bool {
+        self.high.is_none()
+            && self.low.is_none()
+            && self.compressor.is_none()
+            && self.reverb.as_ref().is_none_or(|r| r.wet <= 0.0)
+    }
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -90,6 +99,45 @@ impl State {
                 .map(|r| Box::new(super::reverb::StereoReverb::new(r))),
             ..Self::default()
         }
+    }
+
+    /// Reconfigure filter/compressor and reverb state for `config`.
+    ///
+    /// Resets biquad/compressor histories (matching parameter-change / seek
+    /// semantics) while updating an existing `StereoReverb` in-place whenever
+    /// delay-line lengths are unchanged, returning any retired `StereoReverb`
+    /// so the caller drops it outside the real-time mutex.
+    pub fn reconfigure(
+        &mut self,
+        config: &PreparedDsp,
+        clear_reverb_state: bool,
+    ) -> Option<Box<super::reverb::StereoReverb>> {
+        self.high = [[0.0; 2]; 2];
+        self.low = [[0.0; 2]; 2];
+        self.reduction_db = 0.0;
+        match (&mut self.reverb, config.reverb.as_ref()) {
+            (Some(existing), Some(rev_cfg)) => {
+                if existing.reconfigure_in_place(rev_cfg, clear_reverb_state) {
+                    None
+                } else {
+                    let replacement = Box::new(super::reverb::StereoReverb::new(rev_cfg));
+                    self.reverb.replace(replacement)
+                }
+            }
+            (Some(_), None) => self.reverb.take(),
+            (None, Some(rev_cfg)) => {
+                self.reverb = Some(Box::new(super::reverb::StereoReverb::new(rev_cfg)));
+                None
+            }
+            (None, None) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn reverb_delay_line_ptrs(&self) -> Option<[usize; 24]> {
+        self.reverb
+            .as_ref()
+            .map(|r| super::reverb::StereoReverb::delay_line_ptrs(r))
     }
 
     pub fn process(&mut self, config: &PreparedDsp, input: [f32; 2]) -> [f32; 2] {
@@ -127,6 +175,66 @@ impl State {
             out = reverb.process(out);
         }
         out
+    }
+
+    /// Block-specialized DSP chain with hoisted filter/compressor dispatch and
+    /// filter-outer Freeverb reverb, matching [`Self::process`] bit-for-bit.
+    pub fn process_block(&mut self, config: &PreparedDsp, frames: &mut [[f32; 2]]) {
+        if frames.is_empty() {
+            return;
+        }
+        if config.high.is_some() || config.low.is_some() || config.compressor.is_some() {
+            let high = config.high;
+            let low = config.low;
+            let compressor = config.compressor;
+            for frame in frames.iter_mut() {
+                let mut s0 = f64::from(frame[0]);
+                let mut s1 = f64::from(frame[1]);
+                if let Some(filter) = high {
+                    s0 = filter.sample(s0, &mut self.high[0]);
+                    s1 = filter.sample(s1, &mut self.high[1]);
+                }
+                if let Some(filter) = low {
+                    s0 = filter.sample(s0, &mut self.low[0]);
+                    s1 = filter.sample(s1, &mut self.low[1]);
+                }
+                if let Some([threshold, knee, slope, attack, release]) = compressor {
+                    let peak = s0.abs().max(s1.abs()).max(1e-20);
+                    let over = 20. * peak.log10() - threshold;
+                    let target = if over <= -knee * 0.5 {
+                        0.
+                    } else if knee > 0. && over < knee * 0.5 {
+                        slope * (over + knee * 0.5).powi(2) / (2. * knee)
+                    } else {
+                        slope * over
+                    };
+                    let coefficient = if target < self.reduction_db {
+                        attack
+                    } else {
+                        release
+                    };
+                    self.reduction_db =
+                        coefficient * self.reduction_db + (1. - coefficient) * target;
+                    let gain = 10_f64.powf(self.reduction_db / 20.);
+                    s0 *= gain;
+                    s1 *= gain;
+                }
+                frame[0] = if s0.is_finite() { s0 as f32 } else { 0.0 };
+                frame[1] = if s1.is_finite() { s1 as f32 } else { 0.0 };
+            }
+        } else {
+            for frame in frames.iter_mut() {
+                if !frame[0].is_finite() {
+                    frame[0] = 0.0;
+                }
+                if !frame[1].is_finite() {
+                    frame[1] = 0.0;
+                }
+            }
+        }
+        if let Some(reverb) = self.reverb.as_mut() {
+            reverb.process_block(frames);
+        }
     }
 }
 

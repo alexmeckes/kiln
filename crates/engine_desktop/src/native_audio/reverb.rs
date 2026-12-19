@@ -27,15 +27,15 @@ const MAX_REFLECTION_SECONDS: f32 = 1.0;
 
 #[inline(always)]
 fn flush_denormal(value: f32) -> f32 {
-    if !value.is_finite() || value.abs() < DENORMAL_FLUSH {
-        0.0
-    } else {
+    if value.abs() >= DENORMAL_FLUSH && value.is_finite() {
         value
+    } else {
+        0.0
     }
 }
 
-/// Host-prepared, value-comparable stereo reverb parameters.
-#[derive(Clone, Debug, PartialEq)]
+/// Host-prepared, value-comparable, zero-allocation stereo reverb parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PreparedReverb {
     pub wet: f32,
     pub decay_seconds: f32,
@@ -44,7 +44,8 @@ pub(super) struct PreparedReverb {
     pub seed: u32,
     pub sample_rate: u32,
     /// Optional first-order early reflections `(delay_samples, gain)` from `AudioRoomFrame`.
-    pub reflections: Vec<(usize, f32)>,
+    reflections: [(usize, f32); MAX_ROOM_REFLECTIONS],
+    reflection_count: usize,
 }
 
 impl PreparedReverb {
@@ -75,25 +76,20 @@ impl PreparedReverb {
             0.5
         };
         let max_reflection_samples = (MAX_REFLECTION_SECONDS * rate as f32).round() as usize;
-        let reflections = room
-            .map(|frame| {
-                frame
-                    .reflections
-                    .iter()
-                    .take(MAX_ROOM_REFLECTIONS)
-                    .filter_map(|r| {
-                        if !r.delay_seconds.is_finite() || !r.gain.is_finite() || r.gain <= 0.0 {
-                            return None;
-                        }
-                        let delay = ((r.delay_seconds.clamp(0.0, MAX_REFLECTION_SECONDS)
-                            * rate as f32)
-                            .round() as usize)
-                            .min(max_reflection_samples);
-                        Some((delay, r.gain.clamp(0.0, 0.25)))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut reflections = [(0usize, 0.0f32); MAX_ROOM_REFLECTIONS];
+        let mut reflection_count = 0usize;
+        if let Some(frame) = room {
+            for r in frame.reflections.iter().take(MAX_ROOM_REFLECTIONS) {
+                if !r.delay_seconds.is_finite() || !r.gain.is_finite() || r.gain <= 0.0 {
+                    continue;
+                }
+                let delay = ((r.delay_seconds.clamp(0.0, MAX_REFLECTION_SECONDS) * rate as f32)
+                    .round() as usize)
+                    .min(max_reflection_samples);
+                reflections[reflection_count] = (delay, r.gain.clamp(0.0, 0.25));
+                reflection_count += 1;
+            }
+        }
         Self {
             wet,
             decay_seconds,
@@ -102,7 +98,13 @@ impl PreparedReverb {
             seed: reverb.seed,
             sample_rate: rate,
             reflections,
+            reflection_count,
         }
+    }
+
+    #[inline(always)]
+    pub fn reflections(&self) -> &[(usize, f32)] {
+        &self.reflections[..self.reflection_count]
     }
 
     /// Bounded tail drain duration in output frames when a finite source ends.
@@ -111,7 +113,7 @@ impl PreparedReverb {
             return 0;
         }
         let max_reflection = self
-            .reflections
+            .reflections()
             .iter()
             .map(|(delay, _)| *delay)
             .max()
@@ -148,6 +150,21 @@ impl CombFilter {
         }
     }
 
+    #[inline]
+    fn set_params(&mut self, feedback: f32, damping: f32) {
+        let damp1 = (damping * 0.4).clamp(0.0, 0.95);
+        self.feedback = feedback.clamp(0.0, MAX_COMB_FEEDBACK);
+        self.damp1 = damp1;
+        self.damp2 = 1.0 - damp1;
+    }
+
+    #[inline]
+    fn clear_state(&mut self) {
+        self.buffer.fill(0.0);
+        self.index = 0;
+        self.filter_store = 0.0;
+    }
+
     #[inline(always)]
     fn process(&mut self, input: f32) -> f32 {
         let output = self.buffer[self.index];
@@ -158,6 +175,45 @@ impl CombFilter {
             self.index = 0;
         }
         output
+    }
+
+    /// Filter-outer block accumulation over contiguous non-wrapping slices of the
+    /// delay ring buffer. Keeps all state in registers and matches scalar `process`
+    /// bit-for-bit.
+    #[inline]
+    fn process_add_block(&mut self, inputs: &[f32], accum: &mut [f32]) {
+        debug_assert_eq!(inputs.len(), accum.len());
+        let len = self.buffer.len();
+        let mut idx = self.index;
+        let mut store = self.filter_store;
+        let feedback = self.feedback;
+        let damp1 = self.damp1;
+        let damp2 = self.damp2;
+        let mut offset = 0usize;
+        let total = inputs.len();
+        while offset < total {
+            let step = (len - idx).min(total - offset);
+            let buf_slice = &mut self.buffer[idx..idx + step];
+            let in_slice = &inputs[offset..offset + step];
+            let acc_slice = &mut accum[offset..offset + step];
+            for ((slot, &input), acc) in buf_slice
+                .iter_mut()
+                .zip(in_slice.iter())
+                .zip(acc_slice.iter_mut())
+            {
+                let output = *slot;
+                store = flush_denormal(output * damp2 + store * damp1);
+                *slot = flush_denormal(input + store * feedback);
+                *acc += output;
+            }
+            idx += step;
+            if idx >= len {
+                idx = 0;
+            }
+            offset += step;
+        }
+        self.index = idx;
+        self.filter_store = store;
     }
 }
 
@@ -174,6 +230,12 @@ impl AllpassFilter {
         }
     }
 
+    #[inline]
+    fn clear_state(&mut self) {
+        self.buffer.fill(0.0);
+        self.index = 0;
+    }
+
     #[inline(always)]
     fn process(&mut self, input: f32) -> f32 {
         let buf_out = self.buffer[self.index];
@@ -184,6 +246,33 @@ impl AllpassFilter {
             self.index = 0;
         }
         output
+    }
+
+    /// Filter-outer in-place block transform over contiguous ring-buffer slices,
+    /// bit-exact with scalar `process`.
+    #[inline]
+    fn process_block_in_place(&mut self, data: &mut [f32]) {
+        let len = self.buffer.len();
+        let mut idx = self.index;
+        let mut offset = 0usize;
+        let total = data.len();
+        while offset < total {
+            let step = (len - idx).min(total - offset);
+            let buf_slice = &mut self.buffer[idx..idx + step];
+            let data_slice = &mut data[offset..offset + step];
+            for (slot, sample) in buf_slice.iter_mut().zip(data_slice.iter_mut()) {
+                let input = *sample;
+                let buf_out = *slot;
+                *sample = -input + buf_out;
+                *slot = flush_denormal(input + buf_out * ALLPASS_FEEDBACK);
+            }
+            idx += step;
+            if idx >= len {
+                idx = 0;
+            }
+            offset += step;
+        }
+        self.index = idx;
     }
 }
 
@@ -214,12 +303,15 @@ fn comb_feedback(delay_samples: usize, sample_rate: u32, decay_seconds: f32) -> 
 
 /// Stateful stereo reverb processor; allocated once per voice config on the host thread.
 pub(super) struct StereoReverb {
+    sample_rate: u32,
+    seed: u32,
     pre_delay_l: Vec<f32>,
     pre_delay_r: Vec<f32>,
     pre_delay_index: usize,
     early_buffer: Vec<f32>,
     early_index: usize,
-    reflections: Vec<(usize, f32)>,
+    reflections: [(usize, f32); MAX_ROOM_REFLECTIONS],
+    reflection_count: usize,
     combs_l: [CombFilter; 8],
     combs_r: [CombFilter; 8],
     allpasses_l: [AllpassFilter; 4],
@@ -235,12 +327,12 @@ impl StereoReverb {
             * rate as f32)
             .round() as usize;
         let max_early = config
-            .reflections
+            .reflections()
             .iter()
             .map(|(delay, _)| *delay)
             .max()
             .unwrap_or(0);
-        let early_buffer = if config.reflections.is_empty() {
+        let early_buffer = if config.reflection_count == 0 {
             Vec::new()
         } else {
             vec![0.0; max_early + 1]
@@ -262,12 +354,15 @@ impl StereoReverb {
 
         let wet = config.wet.clamp(0.0, 1.0);
         Self {
+            sample_rate: rate,
+            seed: config.seed,
             pre_delay_l: vec![0.0; pre_delay_samples],
             pre_delay_r: vec![0.0; pre_delay_samples],
             pre_delay_index: 0,
             early_buffer,
             early_index: 0,
-            reflections: config.reflections.clone(),
+            reflections: config.reflections,
+            reflection_count: config.reflection_count,
             combs_l: std::array::from_fn(|i| make_comb(0, i)),
             combs_r: std::array::from_fn(|i| make_comb(1, i)),
             allpasses_l: std::array::from_fn(|i| make_allpass(0, i)),
@@ -275,6 +370,83 @@ impl StereoReverb {
             wet,
             dry: 1.0 - wet,
         }
+    }
+
+    /// Update wet/decay/damping/reflections in-place when `sample_rate`, `seed`,
+    /// pre-delay length, and early-reflection buffer capacity are compatible,
+    /// avoiding freeing and reallocating all 24 comb/allpass delay lines.
+    ///
+    /// When `clear_state` is `true` (pause/seek reset), existing delay lines are
+    /// zeroed in-place with zero heap traffic. Returns `false` if delay-line
+    /// lengths changed and a fresh `StereoReverb::new` allocation is required.
+    pub fn reconfigure_in_place(&mut self, config: &PreparedReverb, clear_state: bool) -> bool {
+        let rate = config.sample_rate.clamp(8_000, 192_000);
+        if self.sample_rate != rate || self.seed != config.seed {
+            return false;
+        }
+        let pre_delay_samples = (config.pre_delay_seconds.clamp(0.0, MAX_PRE_DELAY_SECONDS)
+            * rate as f32)
+            .round() as usize;
+        if self.pre_delay_l.len() != pre_delay_samples {
+            return false;
+        }
+        if config.reflection_count > 0 {
+            let max_early = config
+                .reflections()
+                .iter()
+                .map(|(delay, _)| *delay)
+                .max()
+                .unwrap_or(0);
+            if self.early_buffer.len() < max_early + 1 {
+                return false;
+            }
+        }
+        for comb in &mut self.combs_l {
+            let feedback = comb_feedback(comb.buffer.len(), rate, config.decay_seconds);
+            comb.set_params(feedback, config.damping);
+        }
+        for comb in &mut self.combs_r {
+            let feedback = comb_feedback(comb.buffer.len(), rate, config.decay_seconds);
+            comb.set_params(feedback, config.damping);
+        }
+        self.reflections = config.reflections;
+        self.reflection_count = config.reflection_count;
+        self.wet = config.wet.clamp(0.0, 1.0);
+        self.dry = 1.0 - self.wet;
+        if clear_state {
+            self.pre_delay_l.fill(0.0);
+            self.pre_delay_r.fill(0.0);
+            self.pre_delay_index = 0;
+            self.early_buffer.fill(0.0);
+            self.early_index = 0;
+            for comb in &mut self.combs_l {
+                comb.clear_state();
+            }
+            for comb in &mut self.combs_r {
+                comb.clear_state();
+            }
+            for ap in &mut self.allpasses_l {
+                ap.clear_state();
+            }
+            for ap in &mut self.allpasses_r {
+                ap.clear_state();
+            }
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn delay_line_ptrs(&self) -> [usize; 24] {
+        let mut ptrs = [0usize; 24];
+        for i in 0..8 {
+            ptrs[i] = self.combs_l[i].buffer.as_ptr() as usize;
+            ptrs[8 + i] = self.combs_r[i].buffer.as_ptr() as usize;
+        }
+        for i in 0..4 {
+            ptrs[16 + i] = self.allpasses_l[i].buffer.as_ptr() as usize;
+            ptrs[20 + i] = self.allpasses_r[i].buffer.as_ptr() as usize;
+        }
+        ptrs
     }
 
     /// Process one stereo frame with zero allocations and guaranteed finite output.
@@ -304,11 +476,13 @@ impl StereoReverb {
 
         // Optional room early reflections (up to 6 first-order image sources).
         let (mut early_l, mut early_r) = (0.0_f32, 0.0_f32);
-        if !self.early_buffer.is_empty() {
+        if self.reflection_count > 0 && !self.early_buffer.is_empty() {
             let mono = flush_denormal((in_l + in_r) * 0.5);
             let len = self.early_buffer.len();
             self.early_buffer[self.early_index] = mono;
-            for (wall_idx, &(delay, gain)) in self.reflections.iter().enumerate() {
+            for (wall_idx, &(delay, gain)) in
+                self.reflections[..self.reflection_count].iter().enumerate()
+            {
                 let read_idx = if self.early_index >= delay {
                     self.early_index - delay
                 } else {
@@ -363,6 +537,139 @@ impl StereoReverb {
         let out_l = self.dry * in_l + self.wet * wet_l;
         let out_r = self.dry * in_r + self.wet * wet_r;
         [flush_denormal(out_l), flush_denormal(out_r)]
+    }
+
+    /// Filter-outer, stack-buffered stereo block processor with zero heap allocations
+    /// and bit-exact parity with scalar [`Self::process`].
+    pub fn process_block(&mut self, frames: &mut [[f32; 2]]) {
+        if self.wet <= 0.0 || frames.is_empty() {
+            return;
+        }
+        const REVERB_BLOCK: usize = 128;
+        let has_pre_delay = !self.pre_delay_l.is_empty();
+        let has_early = self.reflection_count > 0 && !self.early_buffer.is_empty();
+        let dry = self.dry;
+        let wet = self.wet;
+
+        let mut in_clean_l = [0.0f32; REVERB_BLOCK];
+        let mut in_clean_r = [0.0f32; REVERB_BLOCK];
+        let mut feed_l = [0.0f32; REVERB_BLOCK];
+        let mut feed_r = [0.0f32; REVERB_BLOCK];
+        let mut early_l = [0.0f32; REVERB_BLOCK];
+        let mut early_r = [0.0f32; REVERB_BLOCK];
+        let mut acc_l = [0.0f32; REVERB_BLOCK];
+        let mut acc_r = [0.0f32; REVERB_BLOCK];
+
+        for chunk in frames.chunks_mut(REVERB_BLOCK) {
+            let n = chunk.len();
+            // 1. Sanitize inputs and build pre-delay + comb feed buffers.
+            if has_pre_delay {
+                let pre_len = self.pre_delay_l.len();
+                let mut pre_idx = self.pre_delay_index;
+                for (i, frame) in chunk.iter().enumerate() {
+                    let il = if frame[0].is_finite() { frame[0] } else { 0.0 };
+                    let ir = if frame[1].is_finite() { frame[1] } else { 0.0 };
+                    in_clean_l[i] = il;
+                    in_clean_r[i] = ir;
+                    let dl = self.pre_delay_l[pre_idx];
+                    let dr = self.pre_delay_r[pre_idx];
+                    self.pre_delay_l[pre_idx] = flush_denormal(il);
+                    self.pre_delay_r[pre_idx] = flush_denormal(ir);
+                    pre_idx += 1;
+                    if pre_idx >= pre_len {
+                        pre_idx = 0;
+                    }
+                    feed_l[i] = (dl * 0.7 + dr * 0.3) * FIXED_GAIN;
+                    feed_r[i] = (dr * 0.7 + dl * 0.3) * FIXED_GAIN;
+                }
+                self.pre_delay_index = pre_idx;
+            } else {
+                for (i, frame) in chunk.iter().enumerate() {
+                    let il = if frame[0].is_finite() { frame[0] } else { 0.0 };
+                    let ir = if frame[1].is_finite() { frame[1] } else { 0.0 };
+                    in_clean_l[i] = il;
+                    in_clean_r[i] = ir;
+                    feed_l[i] = (il * 0.7 + ir * 0.3) * FIXED_GAIN;
+                    feed_r[i] = (ir * 0.7 + il * 0.3) * FIXED_GAIN;
+                }
+            }
+
+            // 2. Optional room early reflections.
+            if has_early {
+                let len = self.early_buffer.len();
+                let mut early_idx = self.early_index;
+                let taps = &self.reflections[..self.reflection_count];
+                for i in 0..n {
+                    let mono = flush_denormal((in_clean_l[i] + in_clean_r[i]) * 0.5);
+                    self.early_buffer[early_idx] = mono;
+                    let (mut el, mut er) = (0.0f32, 0.0f32);
+                    for (wall_idx, &(delay, gain)) in taps.iter().enumerate() {
+                        let read_idx = if early_idx >= delay {
+                            early_idx - delay
+                        } else {
+                            early_idx + len - delay
+                        };
+                        let tap = self.early_buffer[read_idx] * gain;
+                        match wall_idx {
+                            0 => {
+                                el += tap * 1.15;
+                                er += tap * 0.85;
+                            }
+                            1 => {
+                                el += tap * 0.85;
+                                er += tap * 1.15;
+                            }
+                            _ => {
+                                el += tap;
+                                er += tap;
+                            }
+                        }
+                    }
+                    early_l[i] = el;
+                    early_r[i] = er;
+                    early_idx += 1;
+                    if early_idx >= len {
+                        early_idx = 0;
+                    }
+                }
+                self.early_index = early_idx;
+            }
+
+            // 3. Filter-outer parallel comb banks (exact 0..8 summation order).
+            acc_l[..n].fill(0.0);
+            acc_r[..n].fill(0.0);
+            for comb in &mut self.combs_l {
+                comb.process_add_block(&feed_l[..n], &mut acc_l[..n]);
+            }
+            for comb in &mut self.combs_r {
+                comb.process_add_block(&feed_r[..n], &mut acc_r[..n]);
+            }
+
+            // 4. Filter-outer series allpass banks (exact 0..4 order).
+            for ap in &mut self.allpasses_l {
+                ap.process_block_in_place(&mut acc_l[..n]);
+            }
+            for ap in &mut self.allpasses_r {
+                ap.process_block_in_place(&mut acc_r[..n]);
+            }
+
+            // 5. Dry/wet mix + denormal flush.
+            if has_early {
+                for (i, frame) in chunk.iter_mut().enumerate() {
+                    let wl = (acc_l[i] * 4.0 + early_l[i]).clamp(-4.0, 4.0);
+                    let wr = (acc_r[i] * 4.0 + early_r[i]).clamp(-4.0, 4.0);
+                    frame[0] = flush_denormal(dry * in_clean_l[i] + wet * wl);
+                    frame[1] = flush_denormal(dry * in_clean_r[i] + wet * wr);
+                }
+            } else {
+                for (i, frame) in chunk.iter_mut().enumerate() {
+                    let wl = (acc_l[i] * 4.0).clamp(-4.0, 4.0);
+                    let wr = (acc_r[i] * 4.0).clamp(-4.0, 4.0);
+                    frame[0] = flush_denormal(dry * in_clean_l[i] + wet * wl);
+                    frame[1] = flush_denormal(dry * in_clean_r[i] + wet * wr);
+                }
+            }
+        }
     }
 }
 
@@ -551,5 +858,146 @@ mod tests {
             let out = guard.process(input);
             assert!(out[0].is_finite() && out[1].is_finite());
         }
+    }
+
+    #[test]
+    fn process_block_matches_scalar_process_bit_for_bit_with_pre_delay_and_reflections() {
+        let room = AudioRoomFrame {
+            entity: "room-parity".into(),
+            reflections: vec![
+                AudioReflection {
+                    delay_seconds: 0.004,
+                    gain: 0.14,
+                },
+                AudioReflection {
+                    delay_seconds: 0.009,
+                    gain: 0.11,
+                },
+                AudioReflection {
+                    delay_seconds: 0.015,
+                    gain: 0.08,
+                },
+            ],
+        };
+        for with_room in [false, true] {
+            for pre_delay in [0.0_f32, 0.008] {
+                let cfg = PreparedReverb::from_authored(
+                    &AudioReverb {
+                        impulse: None,
+                        wet: 0.65,
+                        decay_seconds: 0.9,
+                        pre_delay_seconds: pre_delay,
+                        damping: 0.42,
+                        seed: 7,
+                    },
+                    with_room.then_some(&room),
+                    48_000,
+                );
+                assert_eq!(cfg.reflections().len(), if with_room { 3 } else { 0 });
+                let mut scalar = StereoReverb::new(&cfg);
+                let mut blocked = StereoReverb::new(&cfg);
+                let total = 1_029usize;
+                let mut inputs = Vec::with_capacity(total);
+                for i in 0..total {
+                    let s = if i == 37 {
+                        [f32::NAN, f32::INFINITY]
+                    } else if i < 200 {
+                        let t = i as f32 * 0.19;
+                        [t.sin() * 0.6, (t * 1.37).cos() * 0.45]
+                    } else {
+                        [0.0, 0.0]
+                    };
+                    inputs.push(s);
+                }
+                let expected: Vec<[f32; 2]> = inputs.iter().map(|&f| scalar.process(f)).collect();
+                let mut actual = inputs;
+                // Exercise uneven sub-block boundaries across 128-frame internal chunks.
+                let mut cursor = 0usize;
+                for step in [13usize, 128, 257, 63, 568] {
+                    let end = (cursor + step).min(actual.len());
+                    blocked.process_block(&mut actual[cursor..end]);
+                    cursor = end;
+                }
+                for (i, (a, b)) in actual.iter().zip(expected.iter()).enumerate() {
+                    assert_eq!(
+                        [a[0].to_bits(), a[1].to_bits()],
+                        [b[0].to_bits(), b[1].to_bits()],
+                        "reverb block mismatch at frame {i} (room={with_room}, pre_delay={pre_delay})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reconfigure_in_place_updates_params_with_zero_delay_line_reallocations() {
+        let room_a = AudioRoomFrame {
+            entity: "room-a".into(),
+            reflections: vec![AudioReflection {
+                delay_seconds: 0.01,
+                gain: 0.12,
+            }],
+        };
+        let room_b = AudioRoomFrame {
+            entity: "room-b".into(),
+            reflections: vec![AudioReflection {
+                delay_seconds: 0.005,
+                gain: 0.2,
+            }],
+        };
+        let cfg_a = PreparedReverb::from_authored(
+            &AudioReverb {
+                impulse: None,
+                wet: 0.4,
+                decay_seconds: 0.5,
+                pre_delay_seconds: 0.01,
+                damping: 0.3,
+                seed: 11,
+            },
+            Some(&room_a),
+            48_000,
+        );
+        let mut rev = StereoReverb::new(&cfg_a);
+        let ptrs_before = rev.delay_line_ptrs();
+        let mut burst = [[0.5f32, -0.4f32]; 64];
+        rev.process_block(&mut burst);
+
+        // Live parameter tweak (wet, decay, damping, shorter room reflection) reuses all 24 delay lines.
+        let cfg_b = PreparedReverb::from_authored(
+            &AudioReverb {
+                impulse: None,
+                wet: 0.85,
+                decay_seconds: 1.5,
+                pre_delay_seconds: 0.01,
+                damping: 0.75,
+                seed: 11,
+            },
+            Some(&room_b),
+            48_000,
+        );
+        assert!(rev.reconfigure_in_place(&cfg_b, false));
+        assert_eq!(rev.delay_line_ptrs(), ptrs_before);
+
+        // Reset with clear_state = true also reuses all 24 delay lines and zeroes state.
+        assert!(rev.reconfigure_in_place(&cfg_b, true));
+        assert_eq!(rev.delay_line_ptrs(), ptrs_before);
+        let mut silence = [[0.0f32; 2]; 128];
+        rev.process_block(&mut silence);
+        assert!(silence.iter().all(|&f| f == [0.0, 0.0]));
+
+        // Changing seed or sample_rate requires reallocation -> returns false.
+        let cfg_diff_seed = PreparedReverb::from_authored(
+            &AudioReverb {
+                impulse: None,
+                wet: 0.5,
+                decay_seconds: 0.8,
+                pre_delay_seconds: 0.01,
+                damping: 0.5,
+                seed: 99,
+            },
+            None,
+            48_000,
+        );
+        assert!(!rev.reconfigure_in_place(&cfg_diff_seed, false));
     }
 }
