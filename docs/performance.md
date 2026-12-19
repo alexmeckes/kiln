@@ -4144,3 +4144,33 @@ budgets:
   non-finite instances), exposing `SceneRenderer::culled_particles()` and
   `capabilities_json()["culling"]["particle_culled_instances"]` while keeping
   visible particles 100% bit-exact.
+- **Wave 42 deep performance pass across Script VM, renderer culling/trails, native desktop audio & perf gates**:
+  - **Zero-alloc Script VM evaluator, O(1) AST cache & lazy entity labels (`crates/engine_features/src/script_vm/{eval.rs, host.rs}`)**:
+    replaces per-block `Vec<BTreeMap<String, ScriptValue>>` lexical scopes with
+    a reusable flat variable stack (`EvalScratch`) and explicit call-frame base,
+    replaces linear `Vec` + per-tick SHA-256 cache lookup with O(1) `HashMap`
+    direct-source equality + monotonic LRU stamp, makes world-wide entity label
+    indexing lazy (avoiding per-tick O(N) rebuilds), adds an empty-tick
+    fast path, and provides `crates/engine_features/examples/script_vm_bench.rs`
+    (gated via `python scripts/check-perf-smoke.py --check-script-vm` alongside
+    `--check-canonical-hash`).
+  - **Frustum full-containment fast path, pooled per-instance AABB cache & zero-alloc trail validation (`crates/engine_render/src/{renderer_gpu_bounds.rs, renderer_view_pass.rs, renderer_trails.rs}`)**:
+    adds `FrustumPlanes::classify_aabb` (`Outside` / `Intersecting` / `Inside`)
+    so fully contained dynamic batches skip per-instance AABB transforms and
+    frustum loops across color, soft-depth, outline, and shadow passes, caches
+    per-instance world AABBs once per frame in pooled renderer scratch (parallel
+    on `>= 1,024` instances), and replaces 4 per-frame `HashMap`/`HashSet`
+    allocations in `trails::validate` with a pooled zero-alloc sorted index scan
+    in `trails::Scratch`.
+  - **Block-specialized native desktop audio mixer & zero-alloc Freeverb DSP (`crates/engine_desktop/src/native_audio/{mixer.rs, reverb.rs, dsp.rs}`)**:
+    stores bounded `PreparedReverb` early reflections inline on the stack
+    (eliminating per-frame `Vec` allocations), adds in-place Freeverb
+    reconfiguration without reallocating 24 delay-line vectors, and refactors
+    `Mixer::render_chunk` to render voice-outer in stack-allocated 128-frame
+    sub-blocks with hoisted voice invariants and an auto-vectorizable unity-rate
+    contiguous slice fast path.
+  - **Static Script VM budget advisory (`crates/engine_cli/src/doctor/performance.rs`)**:
+    fast byte-prefilters discovered scenes without JSON DOM allocation on
+    non-scripted scenes and emits a `scene_script_budget` advisory when any
+    scene exceeds `32` active `engine.script@1` entities or `250,000` total
+    fuel/tick, while all five workspace examples stay at `advisory_count: 0`.
