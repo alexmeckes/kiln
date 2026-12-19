@@ -1,20 +1,58 @@
 //! Pure pose evaluation shared by playback and exact restore validation.
 use super::*;
 use glam::{Quat, Vec3};
+
 type Pose = BTreeMap<String, Transform>;
+
 pub(super) struct Evaluated {
     pub poses: Pose,
     pub weights: BTreeMap<String, BTreeMap<String, f32>>,
 }
-fn interpolate(a: &Pose, b: &Pose, amount: f32) -> Pose {
-    a.iter()
-        .map(|(name, pose)| (name.clone(), crate::rig::blend_pose(pose, &b[name], amount)))
-        .collect()
+
+/// Reusable contiguous pose arena for zero-alloc intermediate DAG evaluation.
+///
+/// Storing evaluated node poses in a single flat `Vec<Transform>` eliminates per-node
+/// `BTreeMap<String, Transform>` allocations, joint-name `String` clones, and `O(log J)`
+/// name lookups during 1D, 2D triangle, override, and additive blending.
+#[derive(Clone, Debug, Default)]
+pub(super) struct BlendEvalScratch {
+    pose_arena: Vec<Transform>,
+    rest_poses: Vec<Transform>,
 }
+
+impl BlendEvalScratch {
+    #[cfg(test)]
+    pub(super) fn pose_arena_capacity(&self) -> usize {
+        self.pose_arena.capacity()
+    }
+}
+
+/// Blend two contiguous joint slices into `dst` without intermediate map allocations.
+pub(super) fn interpolate_into(
+    dst: &mut [Transform],
+    a: &[Transform],
+    b: &[Transform],
+    amount: f32,
+) {
+    debug_assert_eq!(dst.len(), a.len());
+    debug_assert_eq!(dst.len(), b.len());
+    for ((out, from), to) in dst.iter_mut().zip(a.iter()).zip(b.iter()) {
+        *out = crate::rig::blend_pose(from, to, amount);
+    }
+}
+
+/// Blend `other` into `acc` in place over contiguous joint slices.
+pub(super) fn interpolate_in_place(acc: &mut [Transform], other: &[Transform], amount: f32) {
+    debug_assert_eq!(acc.len(), other.len());
+    for (from, to) in acc.iter_mut().zip(other.iter()) {
+        *from = crate::rig::blend_pose(from, to, amount);
+    }
+}
+
 /// Choose one representative for q and -q, including the ambiguous 180-degree
 /// case. Scalar/libm glam math is shared by native and Wasm. Input validation has
 /// already excluded nonfinite or degenerate quaternions.
-fn canonical_rotation(rotation: Quat) -> Quat {
+pub(super) fn canonical_rotation(rotation: Quat) -> Quat {
     let normalized = rotation.normalize();
     let first = [normalized.w, normalized.x, normalized.y, normalized.z]
         .into_iter()
@@ -22,7 +60,8 @@ fn canonical_rotation(rotation: Quat) -> Quat {
         .unwrap();
     if first < 0. { -normalized } else { normalized }
 }
-fn additive_pose(
+
+pub(super) fn additive_pose(
     base: &Transform,
     overlay: &Transform,
     rest: &Transform,
@@ -61,6 +100,21 @@ fn additive_pose(
     }
     pose
 }
+
+/// Apply an additive layer in place on the selected joint indices of a contiguous pose slice.
+#[cfg(test)]
+pub(super) fn additive_into(
+    dst: &mut [Transform],
+    overlay: &[Transform],
+    rest: &[Transform],
+    mask_indices: &[usize],
+    weight: f32,
+) {
+    for &idx in mask_indices {
+        dst[idx] = additive_pose(&dst[idx], &overlay[idx], &rest[idx], weight);
+    }
+}
+
 fn blend_selection(samples: &[BlendSample], value: f64) -> Result<(&str, &str, f32), String> {
     if value <= samples[0].position as f64 {
         return Ok((&samples[0].node, &samples[0].node, 0.));
@@ -77,6 +131,7 @@ fn blend_selection(samples: &[BlendSample], value: f64) -> Result<(&str, &str, f
         / (pair[1].position as f64 - pair[0].position as f64)) as f32;
     Ok((&pair[0].node, &pair[1].node, t))
 }
+
 fn blend_2d_selection(
     parameters: &[String; 2],
     samples: &[BlendSample2d],
@@ -91,37 +146,22 @@ fn blend_2d_selection(
         .ok_or("Missing sampled 2D blend parameter")?;
     Ok(space::select(samples, triangles, [x, y]))
 }
-/// Incremental normalized interpolation, ordered by authored sample index. This
-/// tends to the same shortest-arc pair blend at a triangle edge; a hemisphere
-/// sum referenced to a vanishing third sample can instead jump by 180 degrees.
-fn blend_2d_pose(
-    selection: &space::Selection,
-    samples: &[BlendSample2d],
-    poses: &BTreeMap<String, Pose>,
-) -> Pose {
-    let (first, mut total) = selection.contributors[0];
-    let mut result = poses[&samples[first].node].clone();
-    for (index, weight) in &selection.contributors[1..] {
-        let next = total + weight;
-        result = interpolate(&result, &poses[&samples[*index].node], weight / next);
-        total = next;
-    }
-    result
-}
+
 fn blend_2d_displacement(
     selection: &space::Selection,
     samples: &[BlendSample2d],
-    values: &BTreeMap<String, Vec3>,
+    values: &BTreeMap<&str, Vec3>,
 ) -> Vec3 {
     let (first, mut total) = selection.contributors[0];
-    let mut result = values[&samples[first].node];
+    let mut result = values[samples[first].node.as_str()];
     for (index, weight) in &selection.contributors[1..] {
         let next = total + weight;
-        result = result.lerp(values[&samples[*index].node], weight / next);
+        result = result.lerp(values[samples[*index].node.as_str()], weight / next);
         total = next;
     }
     result
 }
+
 fn layer_weight(weight: &BlendWeight, parameters: &BTreeMap<String, f64>) -> Result<f32, String> {
     Ok(match weight {
         BlendWeight::Constant { value } => *value,
@@ -141,20 +181,34 @@ pub(super) fn evaluate_displacement(
     joint: &str,
     leaves: &BTreeMap<String, [f32; 3]>,
 ) -> Result<[f32; 3], String> {
-    fn node(
-        id: &str,
-        graph: &AnimationBlendGraph,
+    fn node<'a>(
+        id: &'a str,
+        graph: &'a AnimationBlendGraph,
         parameters: &BTreeMap<String, f64>,
         joint: &str,
         leaves: &BTreeMap<String, [f32; 3]>,
-        memo: &mut BTreeMap<String, Vec3>,
+        memo: &mut BTreeMap<&'a str, Vec3>,
     ) -> Result<Vec3, String> {
         if let Some(value) = memo.get(id) {
             return Ok(*value);
         }
         let definition = &graph.nodes[id];
-        for child in children(definition) {
-            node(child, graph, parameters, joint, leaves, memo)?;
+        match definition {
+            BlendNode::Clip { .. } => {}
+            BlendNode::Blend1d { samples, .. } => {
+                for sample in samples {
+                    node(sample.node.as_str(), graph, parameters, joint, leaves, memo)?;
+                }
+            }
+            BlendNode::Blend2d { samples, .. } => {
+                for sample in samples {
+                    node(sample.node.as_str(), graph, parameters, joint, leaves, memo)?;
+                }
+            }
+            BlendNode::Layer { base, overlay, .. } => {
+                node(base.as_str(), graph, parameters, joint, leaves, memo)?;
+                node(overlay.as_str(), graph, parameters, joint, leaves, memo)?;
+            }
         }
         let value = match definition {
             BlendNode::Clip { .. } => {
@@ -191,28 +245,30 @@ pub(super) fn evaluate_displacement(
                 if mask.iter().any(|name| name == joint) {
                     let t = layer_weight(weight, parameters)?;
                     if t == 0. {
-                        memo[base]
+                        memo[base.as_str()]
                     } else {
                         match mode {
                             BlendLayerMode::Override => {
                                 if t == 1. {
-                                    memo[overlay]
+                                    memo[overlay.as_str()]
                                 } else {
-                                    memo[base].lerp(memo[overlay], t)
+                                    memo[base.as_str()].lerp(memo[overlay.as_str()], t)
                                 }
                             }
-                            BlendLayerMode::Additive => memo[base] + memo[overlay] * t,
+                            BlendLayerMode::Additive => {
+                                memo[base.as_str()] + memo[overlay.as_str()] * t
+                            }
                         }
                     }
                 } else {
-                    memo[base]
+                    memo[base.as_str()]
                 }
             }
         };
         if !value.is_finite() {
             return Err("Nonfinite blended root displacement".into());
         }
-        memo.insert(id.into(), value);
+        memo.insert(id, value);
         Ok(value)
     }
     node(
@@ -225,37 +281,100 @@ pub(super) fn evaluate_displacement(
     )
     .map(|value| value.to_array())
 }
+
 pub(super) fn evaluate(
     graph: &AnimationBlendGraph,
     rig: &Rig,
     joints: &crate::rig::RigJoints,
     state: &AnimationBlendState,
 ) -> Result<Evaluated, String> {
+    let mut scratch = BlendEvalScratch::default();
+    evaluate_with_scratch(graph, rig, joints, state, &mut scratch)
+}
+
+pub(super) fn evaluate_with_scratch(
+    graph: &AnimationBlendGraph,
+    rig: &Rig,
+    joints: &crate::rig::RigJoints,
+    state: &AnimationBlendState,
+    scratch: &mut BlendEvalScratch,
+) -> Result<Evaluated, String> {
     // Every node is memoized. A shared leaf is sampled once, and its registered
     // clock is advanced separately exactly once, regardless of incoming edges.
-    struct Evaluator<'a> {
+    let joint_count = joints.len();
+    let mut joint_names: Vec<&str> = Vec::with_capacity(joint_count);
+    scratch.rest_poses.clear();
+    scratch.rest_poses.reserve(joint_count);
+    for (name, (_, rest)) in joints {
+        joint_names.push(name.as_str());
+        scratch.rest_poses.push(rest.clone());
+    }
+    scratch.pose_arena.clear();
+    scratch.pose_arena.reserve(graph.nodes.len() * joint_count);
+
+    struct Evaluator<'a, 's> {
         graph: &'a AnimationBlendGraph,
         rig: &'a Rig,
-        joints: &'a crate::rig::RigJoints,
+        joint_names: &'a [&'a str],
+        joint_count: usize,
         state: &'a AnimationBlendState,
-        poses: BTreeMap<String, Pose>,
+        scratch: &'s mut BlendEvalScratch,
+        /// Evaluated node ID -> slot index in `scratch.pose_arena` (at most `MAX_NODES = 64`).
+        slots: Vec<(&'a str, usize)>,
         weights: BTreeMap<String, BTreeMap<String, f32>>,
     }
-    impl Evaluator<'_> {
-        fn node(&mut self, id: &str) -> Result<(), String> {
-            if self.poses.contains_key(id) {
-                return Ok(());
+
+    #[inline]
+    fn slot_of(slots: &[(&str, usize)], id: &str) -> Option<usize> {
+        slots
+            .iter()
+            .find_map(|&(node_id, slot)| (node_id == id).then_some(slot))
+    }
+
+    impl<'a> Evaluator<'a, '_> {
+        fn node(&mut self, id: &'a str) -> Result<usize, String> {
+            if let Some(slot) = slot_of(&self.slots, id) {
+                return Ok(slot);
             }
             let node = &self.graph.nodes[id];
-            for child in children(node) {
-                self.node(child)?;
+            match node {
+                BlendNode::Clip { .. } => {}
+                BlendNode::Blend1d { samples, .. } => {
+                    for sample in samples {
+                        self.node(sample.node.as_str())?;
+                    }
+                }
+                BlendNode::Blend2d { samples, .. } => {
+                    for sample in samples {
+                        self.node(sample.node.as_str())?;
+                    }
+                }
+                BlendNode::Layer { base, overlay, .. } => {
+                    self.node(base.as_str())?;
+                    self.node(overlay.as_str())?;
+                }
             }
-            let pose = match node {
-                BlendNode::Clip { clip } => crate::rig::sample_clip_poses_from_joints(
-                    self.joints,
-                    &self.rig.clips[clip],
-                    self.state.clips[id].position_ticks,
-                )?,
+
+            let slot = self.slots.len();
+            let j = self.joint_count;
+            let slot_start = slot * j;
+            self.scratch
+                .pose_arena
+                .resize(slot_start + j, Transform::default());
+            let (evaluated, dst) = self.scratch.pose_arena.split_at_mut(slot_start);
+            let rest = &self.scratch.rest_poses;
+            let slots = &self.slots;
+
+            match node {
+                BlendNode::Clip { clip } => {
+                    dst.clone_from_slice(rest);
+                    crate::rig::apply_clip_tracks_into_slice(
+                        self.joint_names,
+                        dst,
+                        &self.rig.clips[clip],
+                        self.state.clips[id].position_ticks,
+                    )?;
+                }
                 BlendNode::Blend1d { parameter, samples } => {
                     let value = *self
                         .state
@@ -265,16 +384,19 @@ pub(super) fn evaluate(
                     let (left, right, t) = blend_selection(samples, value)?;
                     let mut weights: BTreeMap<_, _> =
                         samples.iter().map(|s| (s.node.clone(), 0.)).collect();
-                    let pose = if left == right {
+                    let left_slot = slot_of(slots, left).unwrap();
+                    let left_slice = &evaluated[left_slot * j..(left_slot + 1) * j];
+                    if left == right {
                         weights.insert(left.into(), 1.);
-                        self.poses[left].clone()
+                        dst.clone_from_slice(left_slice);
                     } else {
                         weights.insert(left.into(), 1. - t);
                         weights.insert(right.into(), t);
-                        interpolate(&self.poses[left], &self.poses[right], t)
-                    };
+                        let right_slot = slot_of(slots, right).unwrap();
+                        let right_slice = &evaluated[right_slot * j..(right_slot + 1) * j];
+                        interpolate_into(dst, left_slice, right_slice, t);
+                    }
                     self.weights.insert(id.into(), weights);
-                    pose
                 }
                 BlendNode::Blend2d {
                     parameters,
@@ -294,9 +416,18 @@ pub(super) fn evaluate(
                     for (index, weight) in &selection.contributors {
                         weights.insert(samples[*index].node.clone(), *weight);
                     }
-                    let pose = blend_2d_pose(&selection, samples, &self.poses);
+                    // Incremental normalized interpolation ordered by authored sample index.
+                    let (first, mut total) = selection.contributors[0];
+                    let first_slot = slot_of(slots, &samples[first].node).unwrap();
+                    dst.clone_from_slice(&evaluated[first_slot * j..(first_slot + 1) * j]);
+                    for (index, weight) in &selection.contributors[1..] {
+                        let next = total + weight;
+                        let other_slot = slot_of(slots, &samples[*index].node).unwrap();
+                        let other_slice = &evaluated[other_slot * j..(other_slot + 1) * j];
+                        interpolate_in_place(dst, other_slice, weight / next);
+                        total = next;
+                    }
                     self.weights.insert(id.into(), weights);
-                    pose
                 }
                 BlendNode::Layer {
                     base,
@@ -306,19 +437,23 @@ pub(super) fn evaluate(
                     mode,
                 } => {
                     let t = layer_weight(weight, &self.state.sampled_parameters)?;
-                    let mut pose = self.poses[base].clone();
+                    let base_slot = slot_of(slots, base).unwrap();
+                    let overlay_slot = slot_of(slots, overlay).unwrap();
+                    let base_slice = &evaluated[base_slot * j..(base_slot + 1) * j];
+                    let overlay_slice = &evaluated[overlay_slot * j..(overlay_slot + 1) * j];
+                    dst.clone_from_slice(base_slice);
                     for name in mask {
-                        let a = pose.get_mut(name).ok_or("Layer mask names missing joint")?;
-                        *a = match mode {
+                        let idx = self
+                            .joint_names
+                            .binary_search(&name.as_str())
+                            .map_err(|_| "Layer mask names missing joint")?;
+                        dst[idx] = match mode {
                             BlendLayerMode::Override => {
-                                crate::rig::blend_pose(a, &self.poses[overlay][name], t)
+                                crate::rig::blend_pose(&dst[idx], &overlay_slice[idx], t)
                             }
-                            BlendLayerMode::Additive => additive_pose(
-                                a,
-                                &self.poses[overlay][name],
-                                &self.joints[name].1,
-                                t,
-                            ),
+                            BlendLayerMode::Additive => {
+                                additive_pose(&dst[idx], &overlay_slice[idx], &rest[idx], t)
+                            }
                         };
                     }
                     let base_weight = match mode {
@@ -329,27 +464,37 @@ pub(super) fn evaluate(
                         id.into(),
                         BTreeMap::from([(base.clone(), base_weight), (overlay.clone(), t)]),
                     );
-                    pose
                 }
-            };
-            for transform in pose.values() {
+            }
+
+            for transform in dst.iter() {
                 crate::rig::validate_pose(transform)?;
             }
-            self.poses.insert(id.into(), pose);
-            Ok(())
+            self.slots.push((id, slot));
+            Ok(slot)
         }
     }
+
     let mut evaluator = Evaluator {
         graph,
         rig,
-        joints,
+        joint_names: &joint_names,
+        joint_count,
         state,
-        poses: BTreeMap::new(),
+        scratch,
+        slots: Vec::with_capacity(graph.nodes.len()),
         weights: BTreeMap::new(),
     };
-    evaluator.node(&graph.root)?;
+    let root_slot = evaluator.node(&graph.root)?;
+    let root_slice =
+        &evaluator.scratch.pose_arena[root_slot * joint_count..(root_slot + 1) * joint_count];
+    let poses = joint_names
+        .iter()
+        .zip(root_slice.iter())
+        .map(|(&name, pose)| (name.to_owned(), pose.clone()))
+        .collect();
     Ok(Evaluated {
-        poses: evaluator.poses.remove(&graph.root).unwrap(),
+        poses,
         weights: evaluator.weights,
     })
 }

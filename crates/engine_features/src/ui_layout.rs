@@ -23,6 +23,115 @@ pub const MAX_UI_ELEMENTS: usize = 1024;
 pub const MAX_UI_DEPTH: usize = 32;
 pub const MAX_UI_DIAGNOSTICS: usize = 256;
 const MAX_SIZE: f32 = 32768.;
+const MAX_SCRATCH_CAP: usize = MAX_UI_ELEMENTS * 4;
+
+/// Reusable scratch storage for UI layout resolution (`resolve_ui_layout_with_scratch`
+/// and `resolve_world_ui_layout_with_scratch`).
+///
+/// Pools height memoization, child ordering, line wrapping, flow/grid sizing, and
+/// recursive child-rectangle stacks across frames with bounded capacity caps so
+/// steady-state UI passes avoid intermediate `Vec` and `HashMap` allocations.
+#[derive(Debug, Default)]
+pub struct UiLayoutScratch {
+    pub(super) heights: HashMap<(usize, u32), f32>,
+    pub(super) floats: Vec<f32>,
+    pub(super) fill_free: Vec<(usize, f32)>,
+    pub(super) fill_allocs: Vec<(usize, f32, f32)>,
+    pub(super) line_ranges: Vec<(usize, usize)>,
+    pub(super) child_rects: Vec<(usize, [f32; 4])>,
+    pub(super) ancestor_ranks: Vec<usize>,
+    pub(super) edge_ranks: Vec<(i32, usize, Option<usize>)>,
+    pub(super) face_chain: Vec<String>,
+    pub(super) regular_roots: Vec<usize>,
+    pub(super) popup_roots: Vec<usize>,
+}
+
+impl UiLayoutScratch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.heights.clear();
+        self.floats.clear();
+        self.fill_free.clear();
+        self.fill_allocs.clear();
+        self.line_ranges.clear();
+        self.child_rects.clear();
+        self.ancestor_ranks.clear();
+        self.edge_ranks.clear();
+        self.face_chain.clear();
+        self.regular_roots.clear();
+        self.popup_roots.clear();
+    }
+
+    pub fn shrink_to_cap(&mut self) {
+        self.clear();
+        if self.heights.capacity() > MAX_SCRATCH_CAP {
+            self.heights.shrink_to(MAX_SCRATCH_CAP);
+        }
+        if self.floats.capacity() > MAX_SCRATCH_CAP {
+            self.floats.shrink_to(MAX_SCRATCH_CAP);
+        }
+        if self.fill_free.capacity() > MAX_SCRATCH_CAP {
+            self.fill_free.shrink_to(MAX_SCRATCH_CAP);
+        }
+        if self.fill_allocs.capacity() > MAX_SCRATCH_CAP {
+            self.fill_allocs.shrink_to(MAX_SCRATCH_CAP);
+        }
+        if self.line_ranges.capacity() > MAX_SCRATCH_CAP {
+            self.line_ranges.shrink_to(MAX_SCRATCH_CAP);
+        }
+        if self.child_rects.capacity() > MAX_SCRATCH_CAP {
+            self.child_rects.shrink_to(MAX_SCRATCH_CAP);
+        }
+        if self.ancestor_ranks.capacity() > MAX_UI_DEPTH * 2 {
+            self.ancestor_ranks.shrink_to(MAX_UI_DEPTH * 2);
+        }
+        if self.edge_ranks.capacity() > MAX_UI_ELEMENTS {
+            self.edge_ranks.shrink_to(MAX_UI_ELEMENTS);
+        }
+        if self.face_chain.capacity() > MAX_UI_DEPTH * 2 {
+            self.face_chain.shrink_to(MAX_UI_DEPTH * 2);
+        }
+        if self.regular_roots.capacity() > MAX_UI_ELEMENTS {
+            self.regular_roots.shrink_to(MAX_UI_ELEMENTS);
+        }
+        if self.popup_roots.capacity() > MAX_UI_ELEMENTS {
+            self.popup_roots.shrink_to(MAX_UI_ELEMENTS);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn buffer_capacities(&self) -> [usize; 6] {
+        [
+            self.heights.capacity(),
+            self.floats.capacity(),
+            self.fill_free.capacity(),
+            self.line_ranges.capacity(),
+            self.child_rects.capacity(),
+            self.edge_ranks.capacity(),
+        ]
+    }
+}
+
+thread_local! {
+    static UI_LAYOUT_SCRATCH: RefCell<UiLayoutScratch> = RefCell::new(UiLayoutScratch::default());
+}
+
+fn with_thread_scratch<R>(f: impl FnOnce(&mut UiLayoutScratch) -> R) -> R {
+    UI_LAYOUT_SCRATCH.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            guard.clear();
+            let result = f(&mut guard);
+            guard.shrink_to_cap();
+            result
+        } else {
+            let mut fallback = UiLayoutScratch::default();
+            f(&mut fallback)
+        }
+    })
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -337,17 +446,20 @@ struct Node<'a> {
 struct Tree<'a> {
     nodes: BTreeMap<&'a str, Node<'a>>,
     roots: Vec<&'a str>,
-    heights: RefCell<HashMap<(usize, u32), f32>>,
 }
 impl<'a> Tree<'a> {
-    fn read<'scene: 'a>(source: impl Into<UiReadSource<'a, 'scene>>) -> Result<Self, String> {
+    fn read<'scene: 'a>(
+        source: impl Into<UiReadSource<'a, 'scene>>,
+        scratch: &mut UiLayoutScratch,
+    ) -> Result<Self, String> {
         let source = source.into();
-        Self::read_preview(source, &source.ui_ids(), &BTreeMap::new())
+        Self::read_preview(source, &source.ui_ids(), &BTreeMap::new(), scratch)
     }
     fn read_preview<'scene: 'a>(
         source: impl Into<UiReadSource<'a, 'scene>>,
         ui_ids: &[&'a str],
         overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
+        scratch: &mut UiLayoutScratch,
     ) -> Result<Self, String> {
         let source = source.into();
         let has_layout_comp = source.may_have(UI_LAYOUT);
@@ -769,58 +881,69 @@ impl<'a> Tree<'a> {
                 },
             );
         }
-        // Each chain is bounded to 32 ancestors. Borrow their IDs and reuse the
-        // scratch space across nodes, preserving the first invalid path.
-        let mut ancestors = Vec::new();
-        for &id in nodes.keys() {
-            ancestors.clear();
+        // Assign canonical ascending-ID ranks so ancestry checks and edge sorting
+        // operate on integer indices inside reusable scratch buffers.
+        let mut ordered_ids: Vec<&'a str> = Vec::with_capacity(nodes.len());
+        for (rank, (&id, node)) in nodes.iter_mut().enumerate() {
+            node.memo_index = rank;
+            ordered_ids.push(id);
+        }
+        // Each chain is bounded to 32 ancestors. Reuse scratch ranks across nodes,
+        // preserving the exact first invalid path and diagnostic precedence.
+        for &id in &ordered_ids {
+            scratch.ancestor_ranks.clear();
             let mut next = Some(id);
             while let Some(current) = next {
-                if ancestors.contains(&current) {
+                let current_node = nodes.get(current);
+                if let Some(node) = current_node
+                    && scratch.ancestor_ranks.contains(&node.memo_index)
+                {
                     return Err(format!("UI parent cycle at {current}"));
                 }
-                if ancestors.len() == MAX_UI_DEPTH {
+                if scratch.ancestor_ranks.len() == MAX_UI_DEPTH {
                     return Err(format!("UI ancestry for {id} exceeds32 levels"));
                 }
-                ancestors.push(current);
-                let node = nodes.get(current).ok_or_else(|| {
+                let node = current_node.ok_or_else(|| {
                     format!(
                         "UI parent {current} referenced by {id} is missing or has no UI element"
                     )
                 })?;
+                scratch.ancestor_ranks.push(node.memo_index);
                 next = node.layout.parent.as_deref();
             }
         }
-        // Sorting the edges once leaves each parent's children and the render
-        // roots in the same (layout order, entity ID) order without cloning IDs.
-        let mut edges: Vec<(i32, &'a str, Option<&'a str>)> = Vec::with_capacity(nodes.len());
-        for (&id, node) in &nodes {
-            let parent = if node.popup.is_some() {
+        // Sorting `(order, rank)` once leaves each parent's children and the render
+        // roots in the exact `(layout order, entity ID)` order using pooled scratch.
+        scratch.edge_ranks.clear();
+        for (rank, node) in nodes.values().enumerate() {
+            let parent_rank = if node.popup.is_some() {
                 None
             } else {
                 node.layout
                     .parent
                     .as_deref()
-                    .and_then(|p| nodes.get_key_value(p).map(|(&k, _)| k))
+                    .and_then(|p| nodes.get(p).map(|parent| parent.memo_index))
             };
-            edges.push((node.layout.order, id, parent));
+            scratch
+                .edge_ranks
+                .push((node.layout.order, rank, parent_rank));
         }
-        edges.sort_unstable_by(|(a_order, a_id, _), (b_order, b_id, _)| {
-            (a_order, a_id).cmp(&(b_order, b_id))
-        });
+        scratch
+            .edge_ranks
+            .sort_unstable_by(|(a_order, a_rank, _), (b_order, b_rank, _)| {
+                (a_order, a_rank).cmp(&(b_order, b_rank))
+            });
         let mut roots = Vec::new();
-        for (_, id, parent) in edges {
-            if let Some(parent) = parent {
-                nodes.get_mut(parent).unwrap().children.push(id);
+        for &(_, rank, parent_rank) in &scratch.edge_ranks {
+            let id = ordered_ids[rank];
+            if let Some(p_rank) = parent_rank {
+                let parent_id = ordered_ids[p_rank];
+                nodes.get_mut(parent_id).unwrap().children.push(id);
             } else {
                 roots.push(id);
             }
         }
-        let mut tree = Self {
-            nodes,
-            roots,
-            heights: RefCell::new(HashMap::new()),
-        };
+        let mut tree = Self { nodes, roots };
         tree.measure_containers()?;
         if source.may_have(crate::UI_MASK) {
             crate::ui_mask::validate_source(source.ui_source(), ui_ids)?;
@@ -1186,7 +1309,22 @@ pub fn resolve_ui_layout(
     scene: &Scene,
     request: &UiLayoutRequest,
 ) -> Result<UiLayoutReport, String> {
-    resolve_from_source(UiSource::Scene(scene), request)
+    with_thread_scratch(|scratch| resolve_ui_layout_with_scratch(scene, request, scratch))
+}
+
+/// Resolve UI layout for an authored [`Scene`] reusing caller-owned [`UiLayoutScratch`].
+pub fn resolve_ui_layout_with_scratch(
+    scene: &Scene,
+    request: &UiLayoutRequest,
+    scratch: &mut UiLayoutScratch,
+) -> Result<UiLayoutReport, String> {
+    resolve_from_source_projected(
+        UiSource::Scene(scene),
+        request,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        scratch,
+    )
 }
 
 /// Resolve current typed UI without constructing a JSON scene. Components are
@@ -1196,7 +1334,22 @@ pub fn resolve_world_ui_layout(
     world: &EngineWorld,
     request: &UiLayoutRequest,
 ) -> Result<UiLayoutReport, String> {
-    resolve_from_source(UiSource::World(world), request)
+    with_thread_scratch(|scratch| resolve_world_ui_layout_with_scratch(world, request, scratch))
+}
+
+/// Resolve current typed UI for an [`EngineWorld`] reusing caller-owned [`UiLayoutScratch`].
+pub fn resolve_world_ui_layout_with_scratch(
+    world: &EngineWorld,
+    request: &UiLayoutRequest,
+    scratch: &mut UiLayoutScratch,
+) -> Result<UiLayoutReport, String> {
+    resolve_from_source_projected(
+        UiSource::World(world),
+        request,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        scratch,
+    )
 }
 
 /// Projected positions belong to this immutable device observation. Missing
@@ -1206,18 +1359,15 @@ pub fn resolve_world_ui_layout_projected(
     request: &UiLayoutRequest,
     projections: &crate::UiWorldProjections,
 ) -> Result<UiLayoutReport, String> {
-    resolve_from_source_projected(
-        UiSource::World(world),
-        request,
-        &BTreeMap::new(),
-        projections,
-    )
-}
-fn resolve_from_source(
-    source: UiSource<'_>,
-    request: &UiLayoutRequest,
-) -> Result<UiLayoutReport, String> {
-    resolve_from_source_preview(source, request, &BTreeMap::new())
+    with_thread_scratch(|scratch| {
+        resolve_from_source_projected(
+            UiSource::World(world),
+            request,
+            &BTreeMap::new(),
+            projections,
+            scratch,
+        )
+    })
 }
 
 pub(crate) fn resolve_world_ui_preview(
@@ -1233,8 +1383,15 @@ pub(crate) fn resolve_world_ui_preview_projected(
     overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
     projections: &crate::UiWorldProjections,
 ) -> Result<UiLayoutReport, String> {
-    let mut report =
-        resolve_from_source_projected(UiSource::World(world), request, overrides, projections)?;
+    let mut report = with_thread_scratch(|scratch| {
+        resolve_from_source_projected(
+            UiSource::World(world),
+            request,
+            overrides,
+            projections,
+            scratch,
+        )
+    })?;
     for (id, patch) in overrides {
         if let Some(element) = report.elements.get_mut(id) {
             element.visual_preview = Some(patch.clone());
@@ -1243,19 +1400,14 @@ pub(crate) fn resolve_world_ui_preview_projected(
     Ok(report)
 }
 
-fn resolve_from_source_preview(
-    source: UiSource<'_>,
-    request: &UiLayoutRequest,
-    overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
-) -> Result<UiLayoutReport, String> {
-    resolve_from_source_projected(source, request, overrides, &BTreeMap::new())
-}
 fn resolve_from_source_projected(
     source: UiSource<'_>,
     request: &UiLayoutRequest,
     overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
     projections: &crate::UiWorldProjections,
+    scratch: &mut UiLayoutScratch,
 ) -> Result<UiLayoutReport, String> {
+    scratch.clear();
     if projections.len() > MAX_UI_ELEMENTS
         || projections
             .values()
@@ -1278,7 +1430,7 @@ fn resolve_from_source_projected(
     let request = effective_request.as_ref();
     request.validate()?;
     let ui_ids = source.ui_ids();
-    let mut tree = Tree::read_preview(source, &ui_ids, overrides)?;
+    let mut tree = Tree::read_preview(source, &ui_ids, overrides, scratch)?;
     if grid.is_some() {
         validate_grid_tree(&tree)?;
     }
@@ -1300,7 +1452,7 @@ fn resolve_from_source_projected(
             let root_width = dimension(node, 0, request.viewport[0], false);
             let size = [
                 root_width,
-                height_at_width(&tree, node, request.viewport[1], root_width, false)?,
+                height_at_width(&tree, node, request.viewport[1], root_width, false, scratch)?,
             ];
             if node.popup.is_some() {
                 // Popup placement owns position. Legacy fit_viewport must not
@@ -1317,20 +1469,17 @@ fn resolve_from_source_projected(
             rect[0] = point[0] * request.viewport[0] + node.ui.rect[0] - anchor.pivot[0] * rect[2];
             rect[1] = point[1] * request.viewport[1] + node.ui.rect[1] - anchor.pivot[1] * rect[3];
         }
-        geometry(&tree, id, rect, &mut boxes)?;
+        geometry(&tree, id, rect, &mut boxes, scratch)?;
     }
-    let regular_roots: Vec<&str> = tree
-        .roots
-        .iter()
-        .copied()
-        .filter(|&id| tree.nodes[id].popup.is_none())
-        .collect();
-    let popup_roots: Vec<&str> = tree
-        .roots
-        .iter()
-        .copied()
-        .filter(|&id| tree.nodes[id].popup.is_some())
-        .collect();
+    scratch.regular_roots.clear();
+    scratch.popup_roots.clear();
+    for (root_idx, &id) in tree.roots.iter().enumerate() {
+        if tree.nodes[id].popup.is_none() {
+            scratch.regular_roots.push(root_idx);
+        } else {
+            scratch.popup_roots.push(root_idx);
+        }
+    }
     let mut resolver = Resolver {
         tree: &mut tree,
         geometry: &mut boxes,
@@ -1346,8 +1495,9 @@ fn resolve_from_source_projected(
             diagnostics: Vec::new(),
         },
     };
-    let mut face_chain = Vec::new();
-    for &id in &regular_roots {
+    scratch.face_chain.clear();
+    for &root_idx in &scratch.regular_roots {
+        let id = resolver.tree.roots[root_idx];
         let ancestor_visible = resolver.tree.nodes[id].world_anchor.is_none()
             || projections.get(id).is_some_and(Option::is_some);
         resolver.resolve(
@@ -1355,14 +1505,15 @@ fn resolve_from_source_projected(
             [0.; 2],
             [0., 0., request.viewport[0], request.viewport[1]],
             ancestor_visible,
-            &mut face_chain,
+            &mut scratch.face_chain,
         );
     }
     // Popup roots have logical parents but no flow/measurement edges. Resolve
     // their anchor first, then rebuild only their detached subtree at its shared
     // placed rectangle. Local overflow clips remain; ancestor clips do not.
     let Resolver { report, .. } = resolver;
-    for &id in &popup_roots {
+    for idx in 0..scratch.popup_roots.len() {
+        let id = tree.roots[scratch.popup_roots[idx]];
         let node = &tree.nodes[id];
         let popup = node.popup.as_ref().unwrap();
         let anchor = &report.elements[&popup.anchor];
@@ -1374,7 +1525,7 @@ fn resolve_from_source_projected(
             [node.ui.rect[0], node.ui.rect[1]],
             request.viewport,
         );
-        geometry(&tree, id, rect, &mut boxes)?;
+        geometry(&tree, id, rect, &mut boxes, scratch)?;
     }
     let mut resolver = Resolver {
         tree: &mut tree,
@@ -1382,7 +1533,8 @@ fn resolve_from_source_projected(
         request,
         report,
     };
-    for &id in &popup_roots {
+    for &root_idx in &scratch.popup_roots {
+        let id = resolver.tree.roots[root_idx];
         let popup = resolver.tree.nodes[id].popup.as_ref().unwrap();
         let anchor = &resolver.report.elements[&popup.anchor];
         let enabled = !anchor.visual.as_ref().is_some_and(|v| v.disabled)
@@ -1438,7 +1590,8 @@ fn resolve_from_source_projected(
     }
     let Resolver { mut report, .. } = resolver;
     crate::ui_drag::apply(source, &mut report)?;
-    for id in popup_roots {
+    for &root_idx in &scratch.popup_roots {
+        let id = tree.roots[root_idx];
         let popup = tree.nodes[id].popup.as_ref().unwrap();
         let mut members = Vec::new();
         fn collect(tree: &Tree<'_>, id: &str, members: &mut Vec<String>) {
@@ -1608,13 +1761,15 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         .model_registry_mut()
         .register_context_scene_validator("engine.ui_layout.scene@1", |context| {
             let validate = || {
-                let tree = Tree::read(UiReadSource::validation(context))?;
-                if context.has_component(crate::UI_GRID)
-                    && crate::ui_grid::read(UiSource::Scene(context.scene()))?.is_some()
-                {
-                    validate_grid_tree(&tree)?;
-                }
-                Ok::<_, String>(())
+                with_thread_scratch(|scratch| {
+                    let tree = Tree::read(UiReadSource::validation(context), scratch)?;
+                    if context.has_component(crate::UI_GRID)
+                        && crate::ui_grid::read(UiSource::Scene(context.scene()))?.is_some()
+                    {
+                        validate_grid_tree(&tree)?;
+                    }
+                    Ok::<_, String>(())
+                })
             };
             match validate() {
                 Ok(_) => Vec::new(),

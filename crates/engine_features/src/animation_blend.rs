@@ -617,13 +617,14 @@ fn ensure_state_with_joints(
     world: &mut EngineWorld,
     id: &str,
     joints: &crate::rig::RigJoints,
+    scratch: &mut eval::BlendEvalScratch,
 ) -> Result<(), String> {
     if crate::animation_controller::owns(world, id) {
         return Err("Use controller helpers for controller-owned playback".into());
     }
     if world.get::<AnimationBlendState>(id).is_none() {
         let state = initial_state(world, id)?;
-        commit_sample_with_joints(world, id, state, None, joints)?;
+        commit_sample_with_joints(world, id, state, None, joints, scratch)?;
     }
     Ok(())
 }
@@ -634,7 +635,8 @@ fn commit_sample(
     previous_clips: Option<&BTreeMap<String, BlendClipState>>,
 ) -> Result<(), String> {
     let joints = crate::rig::joints(world, id);
-    commit_sample_with_joints(world, id, state, previous_clips, &joints)
+    let mut scratch = eval::BlendEvalScratch::default();
+    commit_sample_with_joints(world, id, state, previous_clips, &joints, &mut scratch)
 }
 fn commit_sample_with_joints(
     world: &mut EngineWorld,
@@ -642,6 +644,7 @@ fn commit_sample_with_joints(
     mut state: AnimationBlendState,
     previous_clips: Option<&BTreeMap<String, BlendClipState>>,
     joints: &crate::rig::RigJoints,
+    scratch: &mut eval::BlendEvalScratch,
 ) -> Result<(), String> {
     let graph = world
         .get::<AnimationBlendGraph>(id)
@@ -664,7 +667,7 @@ fn commit_sample_with_joints(
     validate_mapping(graph, rig, values, &names)?;
     validate_clocks(graph, rig, &state)?;
     state.sampled_parameters = parameters(graph, values)?;
-    let evaluated = eval::evaluate(graph, rig, joints, &state)?;
+    let evaluated = eval::evaluate_with_scratch(graph, rig, joints, &state, scratch)?;
     commit_evaluated_with_joints(world, id, state, evaluated, previous_clips, joints)
 }
 fn commit_evaluated_with_joints(
@@ -807,10 +810,11 @@ fn update_graphs_with_mode(world: &mut EngineWorld, parallel: bool) -> Result<()
     let use_parallel = parallel
         && graph_ids.len() >= PARALLEL_BLEND_THRESHOLD
         && crate::parallel::worker_count() > 1;
+    let mut scratch = eval::BlendEvalScratch::default();
     if !use_parallel {
         for id in graph_ids {
             let rig_joints = by_rig.get(&id).unwrap_or(&empty_joints);
-            ensure_state_with_joints(world, &id, rig_joints)?;
+            ensure_state_with_joints(world, &id, rig_joints, &mut scratch)?;
             {
                 let state = world.get::<AnimationBlendState>(&id).unwrap();
                 if !state.playing || !world.is_entity_active(&id) {
@@ -839,7 +843,14 @@ fn update_graphs_with_mode(world: &mut EngineWorld, parallel: bool) -> Result<()
                     clock.position_ticks = next.min(clip.duration_ticks);
                 }
             }
-            commit_sample_with_joints(world, &id, state, previous_clips.as_ref(), rig_joints)?;
+            commit_sample_with_joints(
+                world,
+                &id,
+                state,
+                previous_clips.as_ref(),
+                rig_joints,
+                &mut scratch,
+            )?;
         }
         return Ok(());
     }
@@ -848,7 +859,7 @@ fn update_graphs_with_mode(world: &mut EngineWorld, parallel: bool) -> Result<()
     let mut pending = Vec::with_capacity(graph_ids.len());
     for id in graph_ids {
         let rig_joints = by_rig.get(&id).unwrap_or(&empty_joints);
-        ensure_state_with_joints(world, &id, rig_joints)?;
+        ensure_state_with_joints(world, &id, rig_joints, &mut scratch)?;
         {
             let state = world.get::<AnimationBlendState>(&id).unwrap();
             if !state.playing || !world.is_entity_active(&id) {
@@ -911,7 +922,8 @@ fn update_graphs_with_mode(world: &mut EngineWorld, parallel: bool) -> Result<()
             let rig_joints = by_rig.get(&step.id).unwrap_or(&empty_joints);
             let graph = world.get::<AnimationBlendGraph>(&step.id).unwrap();
             let rig = world.get::<Rig>(&step.id).unwrap();
-            let evaluated = eval::evaluate(graph, rig, rig_joints, &step.state)?;
+            let evaluated =
+                eval::evaluate_with_scratch(graph, rig, rig_joints, &step.state, &mut scratch)?;
             commit_evaluated_with_joints(
                 world,
                 &step.id,
@@ -939,10 +951,17 @@ fn update_graphs_with_mode(world: &mut EngineWorld, parallel: bool) -> Result<()
             inputs.push((graph, rig, rig_joints));
         }
         crate::parallel::try_for_each_chunk_mut(&mut evaluated, 2, |start, out_chunk| {
+            let mut chunk_scratch = eval::BlendEvalScratch::default();
             for (offset, slot) in out_chunk.iter_mut().enumerate() {
                 let idx = start + offset;
                 let (graph, rig, rig_joints) = inputs[idx];
-                *slot = Some(eval::evaluate(graph, rig, rig_joints, &pending[idx].state)?);
+                *slot = Some(eval::evaluate_with_scratch(
+                    graph,
+                    rig,
+                    rig_joints,
+                    &pending[idx].state,
+                    &mut chunk_scratch,
+                )?);
             }
             Ok::<(), String>(())
         })?;
@@ -977,6 +996,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     }
     let mut by_rig: Option<BTreeMap<String, crate::rig::RigJoints>> = None;
     let empty_joints = crate::rig::RigJoints::new();
+    let mut scratch = eval::BlendEvalScratch::default();
     for (id, graph) in world.iter::<AnimationBlendGraph>() {
         if world.get::<RigState>(id).is_some() || world.get::<crate::AnimationMachine>(id).is_some()
         {
@@ -1003,7 +1023,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .get_or_insert_with(|| crate::rig::joints_by_rig(world))
             .get(id)
             .unwrap_or(&empty_joints);
-        let mut evaluated = eval::evaluate(graph, rig, joints, state)?;
+        let mut evaluated = eval::evaluate_with_scratch(graph, rig, joints, state, &mut scratch)?;
         crate::root_motion::strip_pose(world, id, &mut evaluated.poses)?;
         crate::ik::validate_sample(world, id, &mut evaluated.poses)?;
         if evaluated.weights != state.weights {
@@ -1292,5 +1312,447 @@ mod parallel_tests {
         for (tick, (s, p)) in seq.iter().zip(par.iter()).enumerate() {
             assert_eq!(s, p, "blend graph parallel parity mismatch on tick {tick}");
         }
+    }
+
+    #[test]
+    fn wave43_indexed_blend_parity_1d_2d_override_additive_and_scratch_reuse() {
+        use glam::Quat;
+
+        // Build a 4-joint rig with non-identity rest poses and 5 clips exercising
+        // translation, antipodal quaternion rotation, and non-uniform scale.
+        let rest_hips = Transform {
+            translation: [0.0, 1.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let rest_spine = Transform {
+            translation: [0.0, 0.5, 0.0],
+            rotation: Quat::from_rotation_y(0.25).to_array(),
+            scale: [1.0, 1.1, 1.0],
+        };
+        let rest_left_arm = Transform {
+            translation: [-0.4, 0.4, 0.0],
+            rotation: Quat::from_rotation_z(0.2).to_array(),
+            scale: [1.0, 1.0, 1.0],
+        };
+        let rest_right_arm = Transform {
+            translation: [0.4, 0.4, 0.0],
+            rotation: Quat::from_rotation_z(-0.2).to_array(),
+            scale: [1.0, 1.0, 1.0],
+        };
+
+        let joints: crate::rig::RigJoints = BTreeMap::from([
+            ("hips".into(), ("j-hips".into(), rest_hips.clone())),
+            ("left_arm".into(), ("j-la".into(), rest_left_arm.clone())),
+            ("right_arm".into(), ("j-ra".into(), rest_right_arm.clone())),
+            ("spine".into(), ("j-spine".into(), rest_spine.clone())),
+        ]);
+
+        let make_clip =
+            |hips_t: [f32; 3], spine_q: Quat, la_t: [f32; 3], ra_s: [f32; 3]| -> RigClip {
+                RigClip {
+                    duration_ticks: 10,
+                    looped: true,
+                    markers: Vec::new(),
+                    tracks: vec![
+                        JointTrack {
+                            joint: "hips".into(),
+                            property: AnimationProperty::Translation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: rest_hips.translation.to_vec(),
+                                },
+                                Keyframe {
+                                    tick: 10,
+                                    value: hips_t.to_vec(),
+                                },
+                            ],
+                        },
+                        JointTrack {
+                            joint: "spine".into(),
+                            property: AnimationProperty::Rotation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: rest_spine.rotation.to_vec(),
+                                },
+                                Keyframe {
+                                    tick: 10,
+                                    value: spine_q.normalize().to_array().to_vec(),
+                                },
+                            ],
+                        },
+                        JointTrack {
+                            joint: "left_arm".into(),
+                            property: AnimationProperty::Translation,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: rest_left_arm.translation.to_vec(),
+                                },
+                                Keyframe {
+                                    tick: 10,
+                                    value: la_t.to_vec(),
+                                },
+                            ],
+                        },
+                        JointTrack {
+                            joint: "right_arm".into(),
+                            property: AnimationProperty::Scale,
+                            keys: vec![
+                                Keyframe {
+                                    tick: 0,
+                                    value: rest_right_arm.scale.to_vec(),
+                                },
+                                Keyframe {
+                                    tick: 10,
+                                    value: ra_s.to_vec(),
+                                },
+                            ],
+                        },
+                    ],
+                }
+            };
+
+        let rig = Rig {
+            autoplay: None,
+            clips: BTreeMap::from([
+                (
+                    "idle".into(),
+                    make_clip(
+                        [0.0, 1.05, 0.0],
+                        Quat::from_rotation_y(0.35),
+                        [-0.4, 0.45, 0.0],
+                        [1.0, 1.0, 1.0],
+                    ),
+                ),
+                (
+                    "walk".into(),
+                    make_clip(
+                        [0.0, 1.15, 0.8],
+                        -Quat::from_rotation_y(0.95), // antipodal hemisphere
+                        [-0.45, 0.5, 0.25],
+                        [1.05, 1.0, 1.0],
+                    ),
+                ),
+                (
+                    "run".into(),
+                    make_clip(
+                        [0.0, 1.25, 2.2],
+                        Quat::from_rotation_x(0.3) * Quat::from_rotation_y(1.1),
+                        [-0.5, 0.6, 0.5],
+                        [1.15, 1.05, 0.95],
+                    ),
+                ),
+                (
+                    "strafe".into(),
+                    make_clip(
+                        [1.4, 1.1, 0.4],
+                        Quat::from_rotation_z(0.5),
+                        [-0.3, 0.4, -0.3],
+                        [0.95, 1.1, 1.0],
+                    ),
+                ),
+                (
+                    "aim".into(),
+                    make_clip(
+                        [0.0, 1.0, 0.0],
+                        Quat::from_rotation_x(-0.4) * Quat::from_rotation_y(0.6),
+                        [-0.2, 0.8, 0.6],
+                        [1.2, 1.2, 1.2],
+                    ),
+                ),
+            ]),
+        };
+
+        let graph = AnimationBlendGraph {
+            root: "additive_root".into(),
+            autoplay: true,
+            nodes: BTreeMap::from([
+                (
+                    "c_idle".into(),
+                    BlendNode::Clip {
+                        clip: "idle".into(),
+                    },
+                ),
+                (
+                    "c_walk".into(),
+                    BlendNode::Clip {
+                        clip: "walk".into(),
+                    },
+                ),
+                ("c_run".into(), BlendNode::Clip { clip: "run".into() }),
+                (
+                    "c_strafe".into(),
+                    BlendNode::Clip {
+                        clip: "strafe".into(),
+                    },
+                ),
+                ("c_aim".into(), BlendNode::Clip { clip: "aim".into() }),
+                (
+                    "b1d".into(),
+                    BlendNode::Blend1d {
+                        parameter: "speed".into(),
+                        samples: vec![
+                            BlendSample {
+                                position: 0.0,
+                                node: "c_idle".into(),
+                            },
+                            BlendSample {
+                                position: 1.0,
+                                node: "c_walk".into(),
+                            },
+                            BlendSample {
+                                position: 2.0,
+                                node: "c_run".into(),
+                            },
+                        ],
+                    },
+                ),
+                (
+                    "b2d".into(),
+                    BlendNode::Blend2d {
+                        parameters: ["vx".into(), "vy".into()],
+                        samples: vec![
+                            BlendSample2d {
+                                position: [0.0, 0.0],
+                                node: "c_idle".into(),
+                            },
+                            BlendSample2d {
+                                position: [1.0, 0.0],
+                                node: "c_strafe".into(),
+                            },
+                            BlendSample2d {
+                                position: [0.0, 1.0],
+                                node: "c_run".into(),
+                            },
+                            BlendSample2d {
+                                position: [1.0, 1.0],
+                                node: "b1d".into(),
+                            },
+                        ],
+                        triangles: vec![[0, 1, 2], [1, 3, 2]],
+                    },
+                ),
+                (
+                    "override_layer".into(),
+                    BlendNode::Layer {
+                        base: "b2d".into(),
+                        overlay: "c_aim".into(),
+                        mask: vec!["spine".into(), "right_arm".into()],
+                        weight: BlendWeight::Parameter {
+                            parameter: "aim_override".into(),
+                        },
+                        mode: BlendLayerMode::Override,
+                    },
+                ),
+                (
+                    "additive_root".into(),
+                    BlendNode::Layer {
+                        base: "override_layer".into(),
+                        overlay: "c_aim".into(),
+                        mask: vec!["spine".into(), "left_arm".into()],
+                        weight: BlendWeight::Parameter {
+                            parameter: "aim_add".into(),
+                        },
+                        mode: BlendLayerMode::Additive,
+                    },
+                ),
+            ]),
+        };
+        validate_blend_graph(&graph).unwrap();
+
+        // Direct reference BTreeMap evaluator matching the exact specification.
+        let reference_eval = |state: &AnimationBlendState| -> BTreeMap<String, Transform> {
+            let sample = |node_id: &str, clip: &str| {
+                crate::rig::sample_clip_poses_from_joints(
+                    &joints,
+                    &rig.clips[clip],
+                    state.clips[node_id].position_ticks,
+                )
+                .unwrap()
+            };
+            let interp_map = |a: &BTreeMap<String, Transform>,
+                              b: &BTreeMap<String, Transform>,
+                              amount: f32|
+             -> BTreeMap<String, Transform> {
+                a.iter()
+                    .map(|(n, p)| (n.clone(), crate::rig::blend_pose(p, &b[n], amount)))
+                    .collect()
+            };
+            let p_idle = sample("c_idle", "idle");
+            let p_walk = sample("c_walk", "walk");
+            let p_run = sample("c_run", "run");
+            let p_strafe = sample("c_strafe", "strafe");
+            let p_aim = sample("c_aim", "aim");
+
+            let speed = state.sampled_parameters["speed"];
+            let p_b1d = if speed <= 0.0 {
+                p_idle.clone()
+            } else if speed >= 2.0 {
+                p_run.clone()
+            } else if speed < 1.0 {
+                interp_map(&p_idle, &p_walk, speed as f32)
+            } else {
+                interp_map(&p_walk, &p_run, (speed - 1.0) as f32)
+            };
+
+            let BlendNode::Blend2d {
+                samples, triangles, ..
+            } = &graph.nodes["b2d"]
+            else {
+                unreachable!()
+            };
+            let sel = space::select(
+                samples,
+                triangles,
+                [
+                    state.sampled_parameters["vx"],
+                    state.sampled_parameters["vy"],
+                ],
+            );
+            let sample_maps = [&p_idle, &p_strafe, &p_run, &p_b1d];
+            let (first, mut total) = sel.contributors[0];
+            let mut p_b2d = sample_maps[first].clone();
+            for &(idx, w) in &sel.contributors[1..] {
+                let next = total + w;
+                p_b2d = interp_map(&p_b2d, sample_maps[idx], w / next);
+                total = next;
+            }
+
+            let ov_w = state.sampled_parameters["aim_override"].clamp(0., 1.) as f32;
+            let mut p_ov = p_b2d;
+            for name in ["spine", "right_arm"] {
+                let cur = p_ov.get_mut(name).unwrap();
+                *cur = crate::rig::blend_pose(cur, &p_aim[name], ov_w);
+            }
+
+            let add_w = state.sampled_parameters["aim_add"].clamp(0., 1.) as f32;
+            let mut p_add = p_ov;
+            for name in ["spine", "left_arm"] {
+                let cur = p_add.get_mut(name).unwrap();
+                *cur = eval::additive_pose(cur, &p_aim[name], &joints[name].1, add_w);
+            }
+            p_add
+        };
+
+        type JointPoseBits = (String, [u32; 3], [u32; 4], [u32; 3]);
+        let pose_bits = |map: &BTreeMap<String, Transform>| -> Vec<JointPoseBits> {
+            map.iter()
+                .map(|(k, t)| {
+                    (
+                        k.clone(),
+                        t.translation.map(f32::to_bits),
+                        t.rotation.map(f32::to_bits),
+                        t.scale.map(f32::to_bits),
+                    )
+                })
+                .collect()
+        };
+
+        let cases = [
+            // (speed, vx, vy, aim_override, aim_add, tick)
+            (0.0, 0.0, 0.0, 0.0, 0.0, 3_u32),
+            (0.37, 0.25, 0.45, 0.5, 0.65, 5_u32),
+            (1.62, 0.8, 0.7, 1.0, 1.0, 7_u32),
+            (2.0, 1.5, 0.5, 0.25, 0.0, 9_u32), // outside-domain clamped 2D blend
+        ];
+
+        let mut scratch = eval::BlendEvalScratch::default();
+        let mut warmed_cap = 0usize;
+        for rep in 0..4 {
+            for (case_idx, &(speed, vx, vy, aim_override, aim_add, tick)) in
+                cases.iter().enumerate()
+            {
+                let state = AnimationBlendState {
+                    playing: true,
+                    clips: BTreeMap::from([
+                        (
+                            "c_idle".into(),
+                            BlendClipState {
+                                clip: "idle".into(),
+                                position_ticks: tick,
+                                cycles: 0,
+                            },
+                        ),
+                        (
+                            "c_walk".into(),
+                            BlendClipState {
+                                clip: "walk".into(),
+                                position_ticks: tick,
+                                cycles: 0,
+                            },
+                        ),
+                        (
+                            "c_run".into(),
+                            BlendClipState {
+                                clip: "run".into(),
+                                position_ticks: tick,
+                                cycles: 0,
+                            },
+                        ),
+                        (
+                            "c_strafe".into(),
+                            BlendClipState {
+                                clip: "strafe".into(),
+                                position_ticks: tick,
+                                cycles: 0,
+                            },
+                        ),
+                        (
+                            "c_aim".into(),
+                            BlendClipState {
+                                clip: "aim".into(),
+                                position_ticks: tick,
+                                cycles: 0,
+                            },
+                        ),
+                    ]),
+                    sampled_parameters: BTreeMap::from([
+                        ("speed".into(), speed),
+                        ("vx".into(), vx),
+                        ("vy".into(), vy),
+                        ("aim_override".into(), aim_override),
+                        ("aim_add".into(), aim_add),
+                    ]),
+                    weights: BTreeMap::new(),
+                    sampled_tick: tick as u64,
+                };
+
+                let evaluated =
+                    eval::evaluate_with_scratch(&graph, &rig, &joints, &state, &mut scratch)
+                        .unwrap();
+                let expected = reference_eval(&state);
+                assert_eq!(
+                    pose_bits(&evaluated.poses),
+                    pose_bits(&expected),
+                    "bit-exact mismatch for rep={rep} case={case_idx}"
+                );
+                if rep == 0 && case_idx == 0 {
+                    warmed_cap = scratch.pose_arena_capacity();
+                    assert!(warmed_cap >= graph.nodes.len() * joints.len());
+                } else {
+                    assert_eq!(
+                        scratch.pose_arena_capacity(),
+                        warmed_cap,
+                        "pose_arena must not reallocate across repeated evaluations"
+                    );
+                }
+            }
+        }
+
+        // Direct unit check on slice helpers: interpolate_into, interpolate_in_place, additive_into.
+        let a = vec![rest_hips.clone(), rest_spine.clone()];
+        let b = vec![rest_left_arm.clone(), rest_right_arm.clone()];
+        let mut out = vec![Transform::default(); 2];
+        eval::interpolate_into(&mut out, &a, &b, 0.35);
+        let mut in_place = a.clone();
+        eval::interpolate_in_place(&mut in_place, &b, 0.35);
+        assert_eq!(out, in_place);
+        let mut add_slice = a.clone();
+        eval::additive_into(&mut add_slice, &b, &a, &[1], 0.5);
+        assert_eq!(add_slice[0], a[0]);
+        assert_eq!(add_slice[1], eval::additive_pose(&a[1], &b[1], &a[1], 0.5));
     }
 }
