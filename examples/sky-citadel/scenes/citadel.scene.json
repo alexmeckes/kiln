@@ -2,10 +2,29 @@
   "entities": {
     "40000000-0000-4000-8000-000000000001": {
       "components": {
+        "engine.follow_camera@1": {
+          "distance": 14.5,
+          "enabled": true,
+          "follow_factor": 0.16,
+          "offset": [0.0, 1.0, 0.0],
+          "pitch": 0.56,
+          "target": "40000000-0000-4000-8000-00000000000a",
+          "yaw": 0.0
+        },
         "engine.input_map@1": {
           "bindings": [
-            { "action": "boost", "code": "Space", "kind": "keyboard", "value": 1 },
-            { "action": "boost", "code": "KeyE", "kind": "keyboard", "value": 1 },
+            { "action": "move_x", "code": "KeyA", "kind": "keyboard", "value": -1 },
+            { "action": "move_x", "code": "ArrowLeft", "kind": "keyboard", "value": -1 },
+            { "action": "move_x", "code": "KeyD", "kind": "keyboard", "value": 1 },
+            { "action": "move_x", "code": "ArrowRight", "kind": "keyboard", "value": 1 },
+            { "action": "move_z", "code": "KeyW", "kind": "keyboard", "value": -1 },
+            { "action": "move_z", "code": "ArrowUp", "kind": "keyboard", "value": -1 },
+            { "action": "move_z", "code": "KeyS", "kind": "keyboard", "value": 1 },
+            { "action": "move_z", "code": "ArrowDown", "kind": "keyboard", "value": 1 },
+            { "action": "dash", "code": "Space", "kind": "keyboard", "value": 1 },
+            { "action": "dash", "code": "ShiftLeft", "kind": "keyboard", "value": 1 },
+            { "action": "interact", "code": "KeyE", "kind": "keyboard", "value": 1 },
+            { "action": "boost", "code": "KeyF", "kind": "keyboard", "value": 1 },
             { "action": "restart", "code": "KeyR", "kind": "keyboard", "value": 1 }
           ]
         },
@@ -62,6 +81,7 @@
             "dither": true,
             "exposure": 1.05,
             "fxaa": true,
+            "lut_preset": "cinematic_warm",
             "saturation": 1.06,
             "sharpen": 0.2,
             "ssao": {
@@ -272,13 +292,125 @@
           "color": [0.8, 0.92, 1.0, 1.0],
           "font_size": 15,
           "kind": "text",
-          "rect": [12, 12, 480, 32],
-          "text": "SKY CITADEL // CHARGE 0 // PULSES 0 // FUEL 0",
+          "rect": [12, 12, 620, 32],
+          "text": "SKY CITADEL [PLAYING] // CRYSTALS 0/3 // SHIELD 3/3 // DASH READY // SCORE 0",
           "visible": true,
           "z_index": 10
         }
       },
       "label": "Citadel HUD Status",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-00000000000a": {
+      "components": {
+        "engine.material@1": {
+          "clearcoat": 0.9,
+          "clearcoat_roughness": 0.08,
+          "color": [0.24, 0.86, 1.0],
+          "emissive": [0.08, 0.42, 0.68],
+          "metallic": 0.35,
+          "rim": 0.72,
+          "roughness": 0.22
+        },
+        "engine.shape@1": {
+          "color": [0.24, 0.86, 1.0],
+          "kind": "capsule"
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.65, 1.15, 0.65],
+          "translation": [0.0, 0.75, 5.8]
+        }
+      },
+      "label": "Sky Runner",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-00000000000b": {
+      "components": {
+        "engine.material@1": {
+          "clearcoat": 0.92,
+          "clearcoat_roughness": 0.06,
+          "color": [1.0, 0.62, 0.22],
+          "emissive": [0.85, 0.38, 0.08],
+          "metallic": 0.55,
+          "rim": 0.75,
+          "roughness": 0.14
+        },
+        "engine.shape@1": {
+          "color": [1.0, 0.62, 0.22],
+          "kind": "cylinder"
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.55, 2.3, 0.55],
+          "translation": [-3.8, 1.15, 2.0]
+        }
+      },
+      "label": "Crystal Spire West",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-00000000000c": {
+      "components": {
+        "engine.material@1": {
+          "clearcoat": 0.92,
+          "clearcoat_roughness": 0.06,
+          "color": [1.0, 0.62, 0.22],
+          "emissive": [0.85, 0.38, 0.08],
+          "metallic": 0.55,
+          "rim": 0.75,
+          "roughness": 0.14
+        },
+        "engine.shape@1": {
+          "color": [1.0, 0.62, 0.22],
+          "kind": "cylinder"
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.55, 2.3, 0.55],
+          "translation": [3.8, 1.15, 2.0]
+        }
+      },
+      "label": "Crystal Spire East",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-00000000000d": {
+      "components": {
+        "engine.material@1": {
+          "clearcoat": 0.92,
+          "clearcoat_roughness": 0.06,
+          "color": [1.0, 0.62, 0.22],
+          "emissive": [0.85, 0.38, 0.08],
+          "metallic": 0.55,
+          "rim": 0.75,
+          "roughness": 0.14
+        },
+        "engine.shape@1": {
+          "color": [1.0, 0.62, 0.22],
+          "kind": "cylinder"
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.55, 2.3, 0.55],
+          "translation": [0.0, 1.15, -4.6]
+        }
+      },
+      "label": "Crystal Spire North",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-00000000000e": {
+      "components": {
+        "engine.ui@1": {
+          "background": [0.06, 0.09, 0.16, 0.78],
+          "color": [0.76, 0.86, 0.98, 1.0],
+          "font_size": 13,
+          "kind": "text",
+          "rect": [12, 50, 620, 26],
+          "text": "WASD/ARROWS MOVE // SPACE DASH (INVULN) // E ATTUNE // F BOOST // R RESTART",
+          "visible": true,
+          "z_index": 10
+        }
+      },
+      "label": "Citadel Controls Hint",
       "parent": null
     }
   },
