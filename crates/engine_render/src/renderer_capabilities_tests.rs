@@ -6096,3 +6096,175 @@ fn wave42_full_inside_batch_skip_and_pooled_instance_world_bounds_parity_on_gpu(
     let _ = f_inside;
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave43_builtin_lut_presets_render_distinct_cached_grades_and_report_capabilities_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, -8.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 8.0,
+                "ortho_height": 8.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |bytes: &[u8]| -> String { format!("{:x}", Sha256::digest(bytes)) };
+
+    // Three colourful boxes spanning warm/cool/neutral tones so every LUT preset shifts pixels clearly.
+    let boxes: Vec<RenderEntity> = [
+        (
+            "e8430000-0000-4000-8000-000000000010",
+            [-2.2, 0.0, -8.0],
+            [0.85, 0.25, 0.20],
+        ),
+        (
+            "e8430000-0000-4000-8000-000000000011",
+            [0.0, 0.0, -8.0],
+            [0.50, 0.55, 0.50],
+        ),
+        (
+            "e8430000-0000-4000-8000-000000000012",
+            [2.2, 0.0, -8.0],
+            [0.20, 0.45, 0.90],
+        ),
+    ]
+    .into_iter()
+    .map(|(id, pos, color)| {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "box",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.8, 2.4, 1.0],
+            "color": color,
+            "roughness": 0.65,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    })
+    .collect();
+
+    let make_pipe = |preset: Option<&str>| -> RenderEntity {
+        let mut post = serde_json::json!({
+            "tone_mapping": "none",
+            "exposure": 1.0
+        });
+        if let Some(name) = preset {
+            post["lut_preset"] = serde_json::json!(name);
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8430000-0000-4000-8000-000000000001",
+            "label": "LutPresetPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": {
+                    "light_direction": [0.2, 0.6, 0.75],
+                    "light_color": [1.8, 1.75, 1.7],
+                    "ambient": [0.35, 0.35, 0.40],
+                    "fog_density": 0.0,
+                    "clear_color": [0.12, 0.14, 0.18],
+                    "shadows": false
+                },
+                "post": post
+            }
+        }))
+        .unwrap()
+    };
+
+    let render = |renderer: &mut SceneRenderer, preset: Option<&str>| -> CapturedFrame {
+        let mut entities = Vec::with_capacity(boxes.len() + 1);
+        entities.push(make_pipe(preset));
+        entities.extend(boxes.iter().cloned());
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    let f_omitted = render(&mut renderer, None);
+    let f_none = render(&mut renderer, Some("none"));
+    assert_eq!(
+        sha(&f_omitted.rgba),
+        sha(&f_none.rgba),
+        "lut_preset='none' must be 100% bit-exact with omitted lut_preset"
+    );
+    assert_eq!(renderer.post_passes.tone.lut.cached_preset_count(), 0);
+    let base_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("capabilities json");
+    assert_eq!(base_caps["tone"]["lut_preset"], serde_json::json!("none"));
+    assert_eq!(base_caps["tone"]["palette_exact"], serde_json::json!(true));
+
+    let presets = [
+        "cinematic_warm",
+        "cool_noir",
+        "vibrant_arcade",
+        "golden_hour",
+        "crisp_daylight",
+    ];
+    let base_hash = sha(&f_none.rgba);
+    let mut hashes: Vec<(&str, String)> = Vec::new();
+    for (idx, preset) in presets.iter().enumerate() {
+        let f1 = render(&mut renderer, Some(preset));
+        assert_eq!(
+            renderer.post_passes.tone.lut.cached_preset_count(),
+            idx + 1,
+            "preset {preset} must lazily cache exactly one GPU strip"
+        );
+        let caps: serde_json::Value =
+            serde_json::from_str(&renderer.capabilities_json()).expect("capabilities json");
+        assert_eq!(caps["tone"]["lut_preset"], serde_json::json!(preset));
+        assert_eq!(
+            caps["tone"]["palette_exact"],
+            serde_json::json!(false),
+            "active LUT preset {preset} must report palette_exact == false"
+        );
+        // Re-rendering the same preset reuses the cached GPU texture and stays 100% deterministic.
+        let f2 = render(&mut renderer, Some(preset));
+        assert_eq!(renderer.post_passes.tone.lut.cached_preset_count(), idx + 1);
+        let h1 = sha(&f1.rgba);
+        let h2 = sha(&f2.rgba);
+        assert_eq!(
+            h1, h2,
+            "preset {preset} must be 100% deterministic across frames"
+        );
+        assert_ne!(
+            h1, base_hash,
+            "preset {preset} must visually grade the scene"
+        );
+        hashes.push((preset, h1));
+    }
+
+    for i in 0..hashes.len() {
+        for j in (i + 1)..hashes.len() {
+            assert_ne!(
+                hashes[i].1, hashes[j].1,
+                "presets {} and {} must render distinct graded frames",
+                hashes[i].0, hashes[j].0
+            );
+        }
+    }
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

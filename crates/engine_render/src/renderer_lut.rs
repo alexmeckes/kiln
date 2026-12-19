@@ -15,7 +15,8 @@ use super::TextureAsset;
 use super::interner::{AssetMap, TextureId};
 use super::post::{Accumulation, fullscreen_pipeline};
 use engine_model::{
-    LUT_DITHER_STEPS, LutBlendMode, LutFilter, LutSettings, PostProcessSettings, ToneMapping,
+    LUT_DITHER_STEPS, LutBlendMode, LutFilter, LutPreset, LutSettings, PostProcessSettings,
+    ToneMapping,
 };
 use serde_json::{Value, json};
 
@@ -53,6 +54,7 @@ pub(super) fn palette_exact(
         && post.film_grain == 0.
         && post.crt_scanlines == 0.
         && !(post.ssao.enabled && post.ssao.intensity > 0.)
+        && post.lut_preset.is_none()
         && post.lut.as_ref().is_none_or(|lut| {
             lut.filter == LutFilter::Nearest && lut.blend_mode == LutBlendMode::Dither
         })
@@ -68,6 +70,7 @@ pub(super) fn receipt(
         "tone_mapping": post.tone_mapping,
         "accumulation": accumulation.name(),
         "palette_exact": palette_exact(post, environment_exposure, accumulation),
+        "lut_preset": post.lut_preset,
         "lut": post.lut.as_ref().map(|lut| json!({
             "size": lut.size,
             "filter": lut.filter,
@@ -78,6 +81,104 @@ pub(super) fn receipt(
             },
         })),
     })
+}
+
+const PRESET_LUT_SIZE: u32 = 16;
+
+fn preset_slot(preset: LutPreset) -> Option<usize> {
+    match preset {
+        LutPreset::None => None,
+        LutPreset::CinematicWarm => Some(0),
+        LutPreset::CoolNoir => Some(1),
+        LutPreset::VibrantArcade => Some(2),
+        LutPreset::GoldenHour => Some(3),
+        LutPreset::CrispDaylight => Some(4),
+    }
+}
+
+fn s_curve(v: f32, amount: f32) -> f32 {
+    let x = v.clamp(0.0, 1.0);
+    let smooth = x * x * (3.0 - 2.0 * x);
+    x + (smooth - x) * amount
+}
+
+fn apply_saturation(rgb: [f32; 3], factor: f32) -> [f32; 3] {
+    let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    [
+        luma + (rgb[0] - luma) * factor,
+        luma + (rgb[1] - luma) * factor,
+        luma + (rgb[2] - luma) * factor,
+    ]
+}
+
+fn apply_split_tone(rgb: [f32; 3], shadow: [f32; 3], highlight: [f32; 3]) -> [f32; 3] {
+    let luma = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]).clamp(0.0, 1.0);
+    let sh = (1.0 - luma) * (1.0 - luma);
+    let hi = luma * luma;
+    [
+        rgb[0] + shadow[0] * sh + highlight[0] * hi,
+        rgb[1] + shadow[1] * sh + highlight[1] * hi,
+        rgb[2] + shadow[2] * sh + highlight[2] * hi,
+    ]
+}
+
+fn grade_preset_rgb(preset: LutPreset, rgb: [f32; 3]) -> [f32; 3] {
+    match preset {
+        LutPreset::None => rgb,
+        LutPreset::CinematicWarm => {
+            let curved = rgb.map(|c| s_curve(c, 0.18));
+            let sat = apply_saturation(curved, 1.06);
+            apply_split_tone(sat, [-0.045, 0.015, 0.055], [0.085, 0.035, -0.055])
+        }
+        LutPreset::CoolNoir => {
+            let curved = rgb.map(|c| s_curve((c - 0.015).max(0.0) * 1.02, 0.30));
+            let sat = apply_saturation(curved, 0.58);
+            apply_split_tone(sat, [-0.03, 0.005, 0.075], [-0.02, 0.01, 0.04])
+        }
+        LutPreset::VibrantArcade => {
+            let curved = rgb.map(|c| s_curve(c, 0.22));
+            let sat = apply_saturation(curved, 1.38);
+            apply_split_tone(sat, [0.0, 0.0, 0.015], [0.025, 0.015, 0.03])
+        }
+        LutPreset::GoldenHour => {
+            let curved = rgb.map(|c| s_curve(c, 0.14));
+            let sat = apply_saturation(curved, 1.12);
+            apply_split_tone(sat, [0.03, -0.01, 0.02], [0.11, 0.045, -0.085])
+        }
+        LutPreset::CrispDaylight => {
+            let lifted = rgb.map(|c| s_curve(c * 0.975 + 0.025, 0.12));
+            let sat = apply_saturation(lifted, 1.05);
+            apply_split_tone(sat, [-0.015, 0.015, 0.045], [0.02, 0.025, 0.03])
+        }
+    }
+}
+
+/// Deterministic pure-Rust 16³ (256×16 RGBA8) sRGB strip synthesizer for built-in presets.
+pub(super) fn synthesize_preset_strip(preset: LutPreset) -> Vec<u8> {
+    let n = PRESET_LUT_SIZE;
+    let width = n * n;
+    let mut strip = vec![255u8; (width * n * 4) as usize];
+    let inv = 1.0 / (n - 1) as f32;
+    for b in 0..n {
+        for g in 0..n {
+            for r in 0..n {
+                let graded =
+                    grade_preset_rgb(preset, [r as f32 * inv, g as f32 * inv, b as f32 * inv]);
+                let x = b * n + r;
+                let y = g;
+                let at = ((y * width + x) * 4) as usize;
+                strip[at] = (graded[0].clamp(0.0, 1.0) * 255.0 + 0.5).floor() as u8;
+                strip[at + 1] = (graded[1].clamp(0.0, 1.0) * 255.0 + 0.5).floor() as u8;
+                strip[at + 2] = (graded[2].clamp(0.0, 1.0) * 255.0 + 0.5).floor() as u8;
+            }
+        }
+    }
+    strip
+}
+
+struct PresetEntry {
+    _texture: wgpu::Texture,
+    group: wgpu::BindGroup,
 }
 
 /// The grade pass's uniform values and the strip textures it reads.
@@ -96,6 +197,7 @@ pub(super) struct Pipeline {
     pub pipeline: wgpu::RenderPipeline,
     textures: wgpu::BindGroupLayout,
     groups: Vec<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
+    presets: [Option<PresetEntry>; 5],
 }
 
 impl Pipeline {
@@ -135,7 +237,80 @@ impl Pipeline {
             ),
             textures,
             groups: Vec::new(),
+            presets: [const { None }; 5],
         }
+    }
+
+    /// Lazily upload and cache a built-in procedural 16³ LUT strip (zero per-frame
+    /// texture or bind-group allocations after first use).
+    pub fn preset_grade(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        preset: LutPreset,
+    ) -> Option<Grade> {
+        let slot = preset_slot(preset)?;
+        let entry = self.presets[slot].get_or_insert_with(|| {
+            let [width, height] = LutSettings::strip_dimensions(PRESET_LUT_SIZE);
+            let bytes = synthesize_preset_strip(preset);
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Built-in LUT preset strip"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                texture.as_image_copy(),
+                &bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Built-in LUT preset binding"),
+                layout: &self.textures,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                ],
+            });
+            PresetEntry {
+                _texture: texture,
+                group,
+            }
+        });
+        Some(Grade {
+            group: entry.group.clone(),
+            settings: [PRESET_LUT_SIZE as f32, 1., 0., 0.],
+            overscan: 0,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn cached_preset_count(&self) -> usize {
+        self.presets.iter().filter(|entry| entry.is_some()).count()
     }
 
     /// The grade for `lut` reading `strips` (A, then B or A again). The bind group is
@@ -468,6 +643,7 @@ mod tests {
             json!({"film_grain": 0.2}),
             json!({"crt_scanlines": 0.2}),
             json!({"ssao": {"enabled": true, "intensity": 0.5}}),
+            json!({"lut_preset": "cinematic_warm"}),
         ] {
             let changed = post(|v| {
                 v.as_object_mut()
@@ -495,11 +671,53 @@ mod tests {
         assert_eq!(
             receipt,
             json!({"tone_mapping": "none", "accumulation": "rgba8unorm_srgb", "palette_exact": true,
+                "lut_preset": "none",
                 "lut": {"size": 16, "filter": "nearest", "blend_mode": "dither", "blend_q": 0.5}})
         );
         assert_eq!(
             super::receipt(&PostProcessSettings::default(), 1., Rgba16Float)["lut"],
             Value::Null
         );
+        assert_eq!(
+            super::receipt(
+                &post(|v| v["lut_preset"] = json!("golden_hour")),
+                1.,
+                Rgba16Float
+            )["lut_preset"],
+            json!("golden_hour")
+        );
+    }
+
+    #[test]
+    fn wave43_preset_strip_synthesis_is_deterministic_and_distinct() {
+        let presets = [
+            LutPreset::CinematicWarm,
+            LutPreset::CoolNoir,
+            LutPreset::VibrantArcade,
+            LutPreset::GoldenHour,
+            LutPreset::CrispDaylight,
+        ];
+        let identity = synthesize_preset_strip(LutPreset::None);
+        assert_eq!(identity.len(), 256 * 16 * 4);
+        let mut strips = Vec::new();
+        for preset in presets {
+            let a = synthesize_preset_strip(preset);
+            let b = synthesize_preset_strip(preset);
+            assert_eq!(a, b, "preset {preset:?} synthesis must be deterministic");
+            assert_eq!(a.len(), 256 * 16 * 4);
+            assert_ne!(a, identity, "preset {preset:?} must differ from identity");
+            // Alpha channel stays 255 across the entire 256x16 strip.
+            assert!(a.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+            strips.push((preset, a));
+        }
+        for i in 0..strips.len() {
+            for j in (i + 1)..strips.len() {
+                assert_ne!(
+                    strips[i].1, strips[j].1,
+                    "presets {:?} and {:?} must produce distinct LUT strips",
+                    strips[i].0, strips[j].0
+                );
+            }
+        }
     }
 }

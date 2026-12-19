@@ -322,8 +322,8 @@ fn _engine_shadow_edge_fade(shadow: f32, p: vec3<f32>) -> f32 {
 fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32) -> f32 {
     if _engine_camera.shadow_cascade.x > 1.5 {
         let p0 = position.xyz / position.w;
-        let edge = max(abs(p0.x), abs(p0.y));
-        let c0_valid = p0.z > 0.0 && p0.z < 1.0 && edge < 1.0;
+        let edge = max(max(abs(p0.x), abs(p0.y)), abs(p0.z * 2.0 - 1.0));
+        let c0_valid = edge < 1.0;
         let far_clip = _engine_camera.light_projection_far * vec4<f32>(world, 1.0);
         if !c0_valid {
             let far_vis = _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5);
