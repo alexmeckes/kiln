@@ -10,7 +10,7 @@ use super::{
     MAX_CALL_DEPTH, MAX_SAFE_INT, MAX_SCRIPT_STRING_BYTES, ScriptValue, canonical_f64,
     is_finite_wire_f64, is_valid_script_name,
 };
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt;
 
 /// Deterministic runtime error returned when a script halts abnormally.
@@ -183,6 +183,121 @@ pub trait ScriptHost {
     fn despawn_self(&mut self);
 }
 
+const INLINE_LOCAL_CAPACITY: usize = 64;
+const FN_LINEAR_THRESHOLD: usize = 8;
+
+/// Reusable scratch storage for [`evaluate_program_with_scratch`].
+///
+/// Retaining one `EvalScratch` across entities or ticks eliminates per-block
+/// `BTreeMap` allocations, per-variable `String` key copies, and per-call argument
+/// `Vec` allocations during script execution.
+#[derive(Clone, Debug, Default)]
+pub struct EvalScratch {
+    var_values: Vec<ScriptValue>,
+    scope_marks: Vec<usize>,
+    arg_stack: Vec<ScriptValue>,
+}
+
+impl EvalScratch {
+    /// Create an [`EvalScratch`] with pre-sized buffers for steady-state execution.
+    pub fn with_capacity(vars: usize, scopes: usize, args: usize) -> Self {
+        Self {
+            var_values: Vec::with_capacity(vars),
+            scope_marks: Vec::with_capacity(scopes),
+            arg_stack: Vec::with_capacity(args),
+        }
+    }
+
+    /// Clear transient entries while preserving heap capacities for reuse.
+    #[inline]
+    pub fn clear(&mut self) {
+        self.var_values.clear();
+        self.scope_marks.clear();
+        self.arg_stack.clear();
+    }
+}
+
+/// Zero-allocation stack of borrowed variable names for up to 64 live locals
+/// (spills transparently to a heap `Vec` for deeper recursion or larger frames).
+struct InlineStrStack<'a> {
+    inline: [&'a str; INLINE_LOCAL_CAPACITY],
+    len: usize,
+    overflow: Vec<&'a str>,
+}
+
+impl<'a> InlineStrStack<'a> {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            inline: [""; INLINE_LOCAL_CAPACITY],
+            len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    fn push(&mut self, name: &'a str) {
+        if self.len < INLINE_LOCAL_CAPACITY {
+            self.inline[self.len] = name;
+        } else {
+            self.overflow.push(name);
+        }
+        self.len += 1;
+    }
+
+    #[inline]
+    fn get(&self, idx: usize) -> &'a str {
+        if idx < INLINE_LOCAL_CAPACITY {
+            self.inline[idx]
+        } else {
+            self.overflow[idx - INLINE_LOCAL_CAPACITY]
+        }
+    }
+
+    #[inline]
+    fn truncate(&mut self, new_len: usize) {
+        if new_len < self.len {
+            if self.len > INLINE_LOCAL_CAPACITY {
+                self.overflow
+                    .truncate(new_len.saturating_sub(INLINE_LOCAL_CAPACITY));
+            }
+            self.len = new_len;
+        }
+    }
+}
+
+enum FnLookup<'a> {
+    Linear(&'a [FnDef]),
+    Map(HashMap<&'a str, &'a FnDef>),
+}
+
+impl<'a> FnLookup<'a> {
+    fn new(functions: &'a [FnDef]) -> Self {
+        if functions.len() <= FN_LINEAR_THRESHOLD {
+            Self::Linear(functions)
+        } else {
+            let mut map = HashMap::with_capacity(functions.len());
+            for func in functions {
+                map.insert(func.name.as_str(), func);
+            }
+            Self::Map(map)
+        }
+    }
+
+    #[inline]
+    fn get(&self, name: &str) -> Option<&'a FnDef> {
+        match self {
+            Self::Linear(slice) => slice.iter().rev().find(|f| f.name == name),
+            Self::Map(map) => map.get(name).copied(),
+        }
+    }
+}
+
 enum Flow {
     None,
     Break(Span),
@@ -190,9 +305,11 @@ enum Flow {
     Return(ScriptValue),
 }
 
-struct Evaluator<'a, H: ScriptHost> {
-    functions: BTreeMap<&'a str, &'a FnDef>,
-    scopes: Vec<BTreeMap<String, ScriptValue>>,
+struct Evaluator<'a, 'b, H: ScriptHost> {
+    functions: FnLookup<'a>,
+    var_names: InlineStrStack<'a>,
+    scratch: &'b mut EvalScratch,
+    call_frame_base: usize,
     host: &'a mut H,
     fuel_limit: u32,
     fuel_remaining: u32,
@@ -201,15 +318,19 @@ struct Evaluator<'a, H: ScriptHost> {
     rng_counter: u64,
 }
 
-impl<'a, H: ScriptHost> Evaluator<'a, H> {
-    fn new(program: &'a Program, host: &'a mut H, fuel_limit: u32) -> Self {
-        let mut functions = BTreeMap::new();
-        for func in &program.functions {
-            functions.insert(func.name.as_str(), func);
-        }
+impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
+    fn new(
+        program: &'a Program,
+        host: &'a mut H,
+        fuel_limit: u32,
+        scratch: &'b mut EvalScratch,
+    ) -> Self {
+        scratch.scope_marks.push(0);
         Self {
-            functions,
-            scopes: vec![BTreeMap::new()],
+            functions: FnLookup::new(&program.functions),
+            var_names: InlineStrStack::new(),
+            scratch,
+            call_frame_base: 0,
             host,
             fuel_limit,
             fuel_remaining: fuel_limit,
@@ -254,16 +375,42 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
         }
     }
 
-    fn define_var(&mut self, name: String, value: ScriptValue) {
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name, value);
+    #[inline]
+    fn push_scope(&mut self) {
+        self.scratch.scope_marks.push(self.var_names.len());
+    }
+
+    #[inline]
+    fn pop_scope(&mut self) {
+        if let Some(mark) = self.scratch.scope_marks.pop() {
+            self.var_names.truncate(mark);
+            self.scratch.var_values.truncate(mark);
         }
     }
 
+    #[inline]
+    fn define_var(&mut self, name: &'a str, value: ScriptValue) {
+        let block_base = self
+            .scratch
+            .scope_marks
+            .last()
+            .copied()
+            .unwrap_or(self.call_frame_base);
+        for idx in (block_base..self.var_names.len()).rev() {
+            if self.var_names.get(idx) == name {
+                self.scratch.var_values[idx] = value;
+                return;
+            }
+        }
+        self.var_names.push(name);
+        self.scratch.var_values.push(value);
+    }
+
+    #[inline]
     fn assign_var(&mut self, name: &str, value: ScriptValue, span: Span) -> Result<(), EvalError> {
-        for scope in self.scopes.iter_mut().rev() {
-            if let Some(slot) = scope.get_mut(name) {
-                *slot = value;
+        for idx in (self.call_frame_base..self.var_names.len()).rev() {
+            if self.var_names.get(idx) == name {
+                self.scratch.var_values[idx] = value;
                 return Ok(());
             }
         }
@@ -274,10 +421,11 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
         ))
     }
 
+    #[inline]
     fn lookup_var(&self, name: &str, span: Span) -> Result<ScriptValue, EvalError> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(val) = scope.get(name) {
-                return Ok(val.clone());
+        for idx in (self.call_frame_base..self.var_names.len()).rev() {
+            if self.var_names.get(idx) == name {
+                return Ok(self.scratch.var_values[idx].clone());
             }
         }
         Err(EvalError::new(
@@ -288,9 +436,9 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
     }
 
     fn exec_block(&mut self, stmts: &'a [Stmt]) -> Result<Flow, EvalError> {
-        self.scopes.push(BTreeMap::new());
+        self.push_scope();
         let outcome = self.exec_stmts(stmts);
-        self.scopes.pop();
+        self.pop_scope();
         outcome
     }
 
@@ -309,7 +457,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
             Stmt::Let { name, value, span } => {
                 self.consume_fuel(1, Some(*span))?;
                 let val = self.eval_expr(value)?;
-                self.define_var(name.clone(), val);
+                self.define_var(name.as_str(), val);
                 Ok(Flow::None)
             }
             Stmt::Assign { name, value, span } => {
@@ -409,10 +557,10 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                             break;
                         }
                         self.consume_fuel(1, Some(*span))?;
-                        self.scopes.push(BTreeMap::new());
-                        self.define_var(var.clone(), ScriptValue::Int(current));
+                        self.push_scope();
+                        self.define_var(var.as_str(), ScriptValue::Int(current));
                         let flow = self.exec_stmts(body);
-                        self.scopes.pop();
+                        self.pop_scope();
                         match flow? {
                             Flow::None | Flow::Continue(_) => {}
                             Flow::Break(_) => break,
@@ -588,11 +736,20 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
             }
             Expr::Call { callee, args, span } => {
                 self.consume_fuel(1, Some(*span))?;
-                let mut evaluated = Vec::with_capacity(args.len());
+                let arg_base = self.scratch.arg_stack.len();
                 for arg in args {
-                    evaluated.push(self.eval_expr(arg)?);
+                    let val = match self.eval_expr(arg) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            self.scratch.arg_stack.truncate(arg_base);
+                            return Err(err);
+                        }
+                    };
+                    self.scratch.arg_stack.push(val);
                 }
-                self.eval_call(callee, evaluated, *span)
+                let res = self.eval_call(callee, arg_base, *span);
+                self.scratch.arg_stack.truncate(arg_base);
+                res
             }
         }
     }
@@ -842,45 +999,59 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
     fn eval_call(
         &mut self,
         callee: &str,
-        args: Vec<ScriptValue>,
+        arg_base: usize,
         span: Span,
     ) -> Result<ScriptValue, EvalError> {
-        if let Some(func) = self.functions.get(callee).copied() {
-            return self.call_user_fn(func, args, span);
+        if let Some(func) = self.functions.get(callee) {
+            return self.call_user_fn(func, arg_base, span);
         }
-        self.call_builtin(callee, args, span)
+        self.call_builtin(callee, arg_base, span)
     }
 
     fn call_user_fn(
         &mut self,
         func: &'a FnDef,
-        args: Vec<ScriptValue>,
+        arg_base: usize,
         span: Span,
     ) -> Result<ScriptValue, EvalError> {
-        if args.len() != func.params.len() {
+        let arg_count = self.scratch.arg_stack.len() - arg_base;
+        if arg_count != func.params.len() {
             return Err(EvalError::arity_error(
                 &func.name,
                 &func.params.len().to_string(),
-                args.len(),
+                arg_count,
                 Some(span),
             ));
         }
         if self.call_depth >= MAX_CALL_DEPTH {
             return Err(EvalError::call_depth(Some(span)));
         }
-        self.call_depth += 1;
-        let saved_scopes = std::mem::take(&mut self.scopes);
+        let saved_call_frame_base = self.call_frame_base;
+        let saved_scope_marks_len = self.scratch.scope_marks.len();
+        let saved_vars_len = self.var_names.len();
         let saved_loop_depth = self.loop_depth;
+
+        self.call_depth += 1;
         self.loop_depth = 0;
-        let mut frame = BTreeMap::new();
-        for (param, value) in func.params.iter().zip(args) {
-            frame.insert(param.clone(), value);
+        self.call_frame_base = saved_vars_len;
+        self.scratch.scope_marks.push(saved_vars_len);
+
+        for (i, param) in func.params.iter().enumerate() {
+            let val =
+                std::mem::replace(&mut self.scratch.arg_stack[arg_base + i], ScriptValue::Null);
+            self.define_var(param.as_str(), val);
         }
-        self.scopes.push(frame);
+        self.scratch.arg_stack.truncate(arg_base);
+
         let outcome = self.exec_stmts(&func.body);
-        self.scopes = saved_scopes;
+
+        self.var_names.truncate(saved_vars_len);
+        self.scratch.var_values.truncate(saved_vars_len);
+        self.scratch.scope_marks.truncate(saved_scope_marks_len);
+        self.call_frame_base = saved_call_frame_base;
         self.loop_depth = saved_loop_depth;
         self.call_depth -= 1;
+
         match outcome? {
             Flow::Return(val) => Ok(val),
             Flow::None => Ok(ScriptValue::Null),
@@ -895,41 +1066,42 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
     fn call_builtin(
         &mut self,
         name: &str,
-        args: Vec<ScriptValue>,
+        arg_base: usize,
         span: Span,
     ) -> Result<ScriptValue, EvalError> {
+        let args = &self.scratch.arg_stack[arg_base..];
         match name {
             // --- Deterministic libm Math Builtins ---
             "sin" => {
-                let x = expect_1_num(name, &args, span)?;
+                let x = expect_1_num(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     libm::sin(x),
                     Some(span),
                 )?))
             }
             "cos" => {
-                let x = expect_1_num(name, &args, span)?;
+                let x = expect_1_num(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     libm::cos(x),
                     Some(span),
                 )?))
             }
             "tan" => {
-                let x = expect_1_num(name, &args, span)?;
+                let x = expect_1_num(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     libm::tan(x),
                     Some(span),
                 )?))
             }
             "atan2" => {
-                let (y, x) = expect_2_nums(name, &args, span)?;
+                let (y, x) = expect_2_nums(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     libm::atan2(y, x),
                     Some(span),
                 )?))
             }
             "sqrt" => {
-                let x = expect_1_num(name, &args, span)?;
+                let x = expect_1_num(name, args, span)?;
                 if x < 0.0 {
                     return Err(EvalError::non_finite(
                         "sqrt argument must be non-negative",
@@ -1181,7 +1353,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 ]))
             }
             "smoothstep" => {
-                let (edge0, edge1, x) = expect_3_nums(name, &args, span)?;
+                let (edge0, edge1, x) = expect_3_nums(name, args, span)?;
                 let value = if edge0 == edge1 {
                     if x < edge0 { 0.0 } else { 1.0 }
                 } else {
@@ -1191,7 +1363,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Float(Self::checked_f64(value, Some(span))?))
             }
             "ease_in" => {
-                let t = expect_1_num(name, &args, span)?;
+                let t = expect_1_num(name, args, span)?;
                 if !t.is_finite() {
                     return Err(EvalError::non_finite(
                         "ease_in() requires finite numeric argument",
@@ -1202,7 +1374,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Float(Self::checked_f64(u * u, Some(span))?))
             }
             "ease_out" => {
-                let t = expect_1_num(name, &args, span)?;
+                let t = expect_1_num(name, args, span)?;
                 if !t.is_finite() {
                     return Err(EvalError::non_finite(
                         "ease_out() requires finite numeric argument",
@@ -1217,7 +1389,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 )?))
             }
             "ease_in_out" => {
-                let t = expect_1_num(name, &args, span)?;
+                let t = expect_1_num(name, args, span)?;
                 if !t.is_finite() {
                     return Err(EvalError::non_finite(
                         "ease_in_out() requires finite numeric argument",
@@ -1234,7 +1406,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Float(Self::checked_f64(value, Some(span))?))
             }
             "sign" => {
-                let x = expect_1_num(name, &args, span)?;
+                let x = expect_1_num(name, args, span)?;
                 if !x.is_finite() {
                     return Err(EvalError::non_finite(
                         "sign() requires finite numeric argument",
@@ -1251,7 +1423,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Float(Self::checked_f64(value, Some(span))?))
             }
             "wrap" => {
-                let (x, lo, hi) = expect_3_nums(name, &args, span)?;
+                let (x, lo, hi) = expect_3_nums(name, args, span)?;
                 if !x.is_finite() || !lo.is_finite() || !hi.is_finite() {
                     return Err(EvalError::non_finite(
                         "wrap() requires finite numeric arguments",
@@ -1288,7 +1460,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Float(Self::checked_f64(r, Some(span))?))
             }
             "move_toward_angle" => {
-                let (current, target, max_delta) = expect_3_nums(name, &args, span)?;
+                let (current, target, max_delta) = expect_3_nums(name, args, span)?;
                 if !current.is_finite() || !target.is_finite() || !max_delta.is_finite() {
                     return Err(EvalError::non_finite(
                         "move_toward_angle() requires finite numeric arguments",
@@ -1310,7 +1482,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Float(Self::checked_f64(next, Some(span))?))
             }
             "inverse_lerp" => {
-                let (a, b, x) = expect_3_nums(name, &args, span)?;
+                let (a, b, x) = expect_3_nums(name, args, span)?;
                 if !a.is_finite() || !b.is_finite() || !x.is_finite() {
                     return Err(EvalError::non_finite(
                         "inverse_lerp() requires finite numeric arguments",
@@ -1336,7 +1508,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 )?))
             }
             "remap" => {
-                let (x, in_lo, in_hi, out_lo, out_hi) = expect_5_nums(name, &args, span)?;
+                let (x, in_lo, in_hi, out_lo, out_hi) = expect_5_nums(name, args, span)?;
                 if !x.is_finite()
                     || !in_lo.is_finite()
                     || !in_hi.is_finite()
@@ -1367,7 +1539,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Float(Self::checked_f64(result, Some(span))?))
             }
             "damp" => {
-                let (current, target, rate, dt) = expect_4_nums(name, &args, span)?;
+                let (current, target, rate, dt) = expect_4_nums(name, args, span)?;
                 if !current.is_finite()
                     || !target.is_finite()
                     || !rate.is_finite()
@@ -1397,7 +1569,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Float(Self::checked_f64(next, Some(span))?))
             }
             "lerp_angle" => {
-                let (a, b, t) = expect_3_nums(name, &args, span)?;
+                let (a, b, t) = expect_3_nums(name, args, span)?;
                 if !a.is_finite() || !b.is_finite() || !t.is_finite() {
                     return Err(EvalError::non_finite(
                         "lerp_angle() requires finite numeric arguments",
@@ -1411,7 +1583,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 )?))
             }
             "ping_pong" => {
-                let (t, length) = expect_2_nums(name, &args, span)?;
+                let (t, length) = expect_2_nums(name, args, span)?;
                 if !t.is_finite() || !length.is_finite() {
                     return Err(EvalError::non_finite(
                         "ping_pong() requires finite numeric arguments",
@@ -1449,7 +1621,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Float(Self::checked_f64(value, Some(span))?))
             }
             "fract" => {
-                let x = expect_1_num(name, &args, span)?;
+                let x = expect_1_num(name, args, span)?;
                 if !x.is_finite() {
                     return Err(EvalError::non_finite(
                         "fract() requires finite numeric argument",
@@ -1673,35 +1845,35 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 }
             }
             "floor" => {
-                let x = expect_1_num(name, &args, span)?;
+                let x = expect_1_num(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     libm::floor(x),
                     Some(span),
                 )?))
             }
             "ceil" => {
-                let x = expect_1_num(name, &args, span)?;
+                let x = expect_1_num(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     libm::ceil(x),
                     Some(span),
                 )?))
             }
             "round" => {
-                let x = expect_1_num(name, &args, span)?;
+                let x = expect_1_num(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     libm::round(x),
                     Some(span),
                 )?))
             }
             "vec2" => {
-                let (x, y) = expect_2_nums(name, &args, span)?;
+                let (x, y) = expect_2_nums(name, args, span)?;
                 Ok(ScriptValue::Vec2([
                     Self::checked_f64(x, Some(span))?,
                     Self::checked_f64(y, Some(span))?,
                 ]))
             }
             "vec3" => {
-                let (x, y, z) = expect_3_nums(name, &args, span)?;
+                let (x, y, z) = expect_3_nums(name, args, span)?;
                 Ok(ScriptValue::Vec3([
                     Self::checked_f64(x, Some(span))?,
                     Self::checked_f64(y, Some(span))?,
@@ -1824,14 +1996,14 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 got => Err(EvalError::arity_error(name, "2 or 4", got, Some(span))),
             },
             "deg_to_rad" => {
-                let deg = expect_1_num(name, &args, span)?;
+                let deg = expect_1_num(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     deg * (std::f64::consts::PI / 180.0),
                     Some(span),
                 )?))
             }
             "rad_to_deg" => {
-                let rad = expect_1_num(name, &args, span)?;
+                let rad = expect_1_num(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     rad * (180.0 / std::f64::consts::PI),
                     Some(span),
@@ -1840,24 +2012,24 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
 
             // --- Engine Host Builtins ---
             "entity_id" => {
-                expect_0(name, &args, span)?;
+                expect_0(name, args, span)?;
                 Ok(ScriptValue::Str(self.host.entity_id().to_owned()))
             }
             "tick" => {
-                expect_0(name, &args, span)?;
+                expect_0(name, args, span)?;
                 let tick = i64::try_from(self.host.tick())
                     .map_err(|_| EvalError::int_overflow(Some(span)))?;
                 Ok(ScriptValue::Int(tick))
             }
             "dt" => {
-                expect_0(name, &args, span)?;
+                expect_0(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     self.host.dt(),
                     Some(span),
                 )?))
             }
             "get_pos" => {
-                expect_0(name, &args, span)?;
+                expect_0(name, args, span)?;
                 let [x, y, z] = self.host.get_pos();
                 Ok(ScriptValue::Vec3([
                     canonical_f64(x),
@@ -1866,21 +2038,21 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 ]))
             }
             "set_pos" => {
-                let pos = expect_vec3_or_3_nums(name, &args, span)?;
+                let pos = expect_vec3_or_3_nums(name, args, span)?;
                 self.host
                     .set_pos(pos)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
             "translate" => {
-                let delta = expect_vec3_or_3_nums(name, &args, span)?;
+                let delta = expect_vec3_or_3_nums(name, args, span)?;
                 self.host
                     .translate(delta)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
             "get_entity_pos" => {
-                let id = expect_1_str(name, &args, span)?;
+                let id = expect_1_str(name, args, span)?;
                 Ok(match self.host.get_entity_pos(id) {
                     Some([x, y, z]) => {
                         ScriptValue::Vec3([canonical_f64(x), canonical_f64(y), canonical_f64(z)])
@@ -1996,7 +2168,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 })
             }
             "entity_count" => {
-                expect_0(name, &args, span)?;
+                expect_0(name, args, span)?;
                 let count = i64::try_from(self.host.entity_count())
                     .map_err(|_| EvalError::int_overflow(Some(span)))?;
                 Ok(ScriptValue::Int(count))
@@ -2118,28 +2290,28 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 })
             }
             "find_entity_by_label" => {
-                let label = expect_1_str(name, &args, span)?;
+                let label = expect_1_str(name, args, span)?;
                 Ok(match self.host.find_entity_by_label(label) {
                     Some(found) => ScriptValue::Str(found),
                     None => ScriptValue::Null,
                 })
             }
             "get_label" => {
-                let id = expect_1_str(name, &args, span)?;
+                let id = expect_1_str(name, args, span)?;
                 Ok(match self.host.get_label(id) {
                     Some(label) => ScriptValue::Str(label),
                     None => ScriptValue::Null,
                 })
             }
             "get_parent" => {
-                let id = expect_opt_1_str_or_self(name, &args, self.host.entity_id(), span)?;
+                let id = expect_opt_1_str_or_self(name, args, self.host.entity_id(), span)?;
                 Ok(match self.host.get_parent(id) {
                     Some(parent) => ScriptValue::Str(parent),
                     None => ScriptValue::Null,
                 })
             }
             "get_children_count" => {
-                let id = expect_opt_1_str_or_self(name, &args, self.host.entity_id(), span)?;
+                let id = expect_opt_1_str_or_self(name, args, self.host.entity_id(), span)?;
                 let count = i64::try_from(self.host.get_children_count(id))
                     .map_err(|_| EvalError::int_overflow(Some(span)))?;
                 Ok(ScriptValue::Int(count))
@@ -2186,7 +2358,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Bool(self.host.has_component(entity_id, kind)))
             }
             "count_entities_with_component" => {
-                let kind = expect_1_str(name, &args, span)?;
+                let kind = expect_1_str(name, args, span)?;
                 let count = i64::try_from(self.host.count_entities_with_component(kind))
                     .map_err(|_| EvalError::int_overflow(Some(span)))?;
                 Ok(ScriptValue::Int(count))
@@ -2238,14 +2410,14 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 )
             }
             "get_entity_rotation" => {
-                let id = expect_1_str(name, &args, span)?;
+                let id = expect_1_str(name, args, span)?;
                 match self.host.get_entity_rotation(id) {
                     Some(yaw) => Ok(ScriptValue::Float(Self::checked_f64(yaw, Some(span))?)),
                     None => Ok(ScriptValue::Null),
                 }
             }
             "get_entity_scale" => {
-                let id = expect_1_str(name, &args, span)?;
+                let id = expect_1_str(name, args, span)?;
                 match self.host.get_entity_scale(id) {
                     Some([sx, sy, sz]) => Ok(ScriptValue::Vec3([
                         Self::checked_f64(sx, Some(span))?,
@@ -2256,11 +2428,11 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 }
             }
             "is_active" => {
-                let id = expect_opt_1_str_or_self(name, &args, self.host.entity_id(), span)?;
+                let id = expect_opt_1_str_or_self(name, args, self.host.entity_id(), span)?;
                 Ok(ScriptValue::Bool(self.host.is_active(id)))
             }
             "distance_to" => {
-                let other_id = expect_1_str(name, &args, span)?;
+                let other_id = expect_1_str(name, args, span)?;
                 let Some(cur) = self.host.get_entity_pos(self.host.entity_id()) else {
                     return Ok(ScriptValue::Float(-1.0));
                 };
@@ -2346,35 +2518,35 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Bool(rem <= ARRIVE_EPS))
             }
             "get_rotation" => {
-                expect_0(name, &args, span)?;
+                expect_0(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     self.host.get_rotation(),
                     Some(span),
                 )?))
             }
             "set_rotation" => {
-                let yaw = expect_1_num(name, &args, span)?;
+                let yaw = expect_1_num(name, args, span)?;
                 self.host
                     .set_rotation(yaw)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
             "set_rotation_euler" => {
-                let [rx, ry, rz] = expect_vec3_or_3_nums(name, &args, span)?;
+                let [rx, ry, rz] = expect_vec3_or_3_nums(name, args, span)?;
                 self.host
                     .set_rotation_euler(rx, ry, rz)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
             "look_at" => {
-                let target = expect_vec3_or_3_nums(name, &args, span)?;
+                let target = expect_vec3_or_3_nums(name, args, span)?;
                 self.host
                     .look_at(target)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
             "get_scale" => {
-                expect_0(name, &args, span)?;
+                expect_0(name, args, span)?;
                 let [sx, sy, sz] = self.host.get_scale();
                 Ok(ScriptValue::Vec3([
                     canonical_f64(sx),
@@ -2383,14 +2555,14 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 ]))
             }
             "set_scale" => {
-                let scale = expect_vec3_or_3_nums(name, &args, span)?;
+                let scale = expect_vec3_or_3_nums(name, args, span)?;
                 self.host
                     .set_scale(scale)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
             "play_cue" => {
-                let cue = expect_1_str(name, &args, span)?;
+                let cue = expect_1_str(name, args, span)?;
                 self.host
                     .play_cue(cue)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
@@ -2621,7 +2793,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 )?))
             }
             "angle_diff" => {
-                let (a, b) = expect_2_nums(name, &args, span)?;
+                let (a, b) = expect_2_nums(name, args, span)?;
                 if !a.is_finite() || !b.is_finite() {
                     return Err(EvalError::non_finite(
                         "angle_diff() requires finite numeric arguments",
@@ -2632,7 +2804,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Float(Self::checked_f64(diff, Some(span))?))
             }
             "point_in_rect" => {
-                let [px, py, rx, ry, rw, rh] = expect_n_nums::<6>(name, &args, span)?;
+                let [px, py, rx, ry, rw, rh] = expect_n_nums::<6>(name, args, span)?;
                 if !px.is_finite()
                     || !py.is_finite()
                     || !rx.is_finite()
@@ -2664,7 +2836,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 ))
             }
             "point_in_circle" => {
-                let [px, py, cx, cy, r] = expect_n_nums::<5>(name, &args, span)?;
+                let [px, py, cx, cy, r] = expect_n_nums::<5>(name, args, span)?;
                 if !px.is_finite()
                     || !py.is_finite()
                     || !cx.is_finite()
@@ -2695,7 +2867,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Bool(dist_sq <= r_sq))
             }
             "circles_overlap" => {
-                let [x1, y1, r1, x2, y2, r2] = expect_n_nums::<6>(name, &args, span)?;
+                let [x1, y1, r1, x2, y2, r2] = expect_n_nums::<6>(name, args, span)?;
                 if !x1.is_finite()
                     || !y1.is_finite()
                     || !r1.is_finite()
@@ -2728,7 +2900,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Bool(dist_sq <= r_sum_sq))
             }
             "aabb_overlap_2d" => {
-                let [ax, ay, aw, ah, bx, by, bw, bh] = expect_n_nums::<8>(name, &args, span)?;
+                let [ax, ay, aw, ah, bx, by, bw, bh] = expect_n_nums::<8>(name, args, span)?;
                 if !ax.is_finite()
                     || !ay.is_finite()
                     || !aw.is_finite()
@@ -2768,7 +2940,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 ))
             }
             "closest_point_on_segment_2d" => {
-                let [px, py, ax, ay, bx, by] = expect_n_nums::<6>(name, &args, span)?;
+                let [px, py, ax, ay, bx, by] = expect_n_nums::<6>(name, args, span)?;
                 if !px.is_finite()
                     || !py.is_finite()
                     || !ax.is_finite()
@@ -2863,7 +3035,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 }
             }
             "get_var" => {
-                let (key, default) = expect_key_and_opt_default(name, &args, span)?;
+                let (key, default) = expect_key_and_opt_default(name, args, span)?;
                 Ok(self.host.get_var(key).unwrap_or(default))
             }
             "get_var_or" => {
@@ -2899,7 +3071,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Null)
             }
             "get_global" => {
-                let (key, default) = expect_key_and_opt_default(name, &args, span)?;
+                let (key, default) = expect_key_and_opt_default(name, args, span)?;
                 Ok(self.host.get_global(key).unwrap_or(default))
             }
             "set_global" => {
@@ -2918,15 +3090,15 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Null)
             }
             "get_param" => {
-                let (key, default) = expect_key_and_opt_default(name, &args, span)?;
+                let (key, default) = expect_key_and_opt_default(name, args, span)?;
                 Ok(self.host.get_param(key).unwrap_or(default))
             }
             "action_pressed" => {
-                let key = expect_1_str(name, &args, span)?;
+                let key = expect_1_str(name, args, span)?;
                 Ok(ScriptValue::Bool(self.host.action_pressed(key)))
             }
             "is_pressed" => {
-                let key = expect_1_str(name, &args, span)?;
+                let key = expect_1_str(name, args, span)?;
                 Ok(ScriptValue::Bool(self.host.action_value(key) > 0.5))
             }
             "get_input_axis" => {
@@ -2956,21 +3128,21 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Float(Self::checked_f64(axis, Some(span))?))
             }
             "action_value" => {
-                let key = expect_1_str(name, &args, span)?;
+                let key = expect_1_str(name, args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
                     self.host.action_value(key),
                     Some(span),
                 )?))
             }
             "emit_signal" => {
-                let key = expect_1_str(name, &args, span)?;
+                let key = expect_1_str(name, args, span)?;
                 self.host
                     .emit_signal(key)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
             "has_signal" => {
-                let key = expect_1_str(name, &args, span)?;
+                let key = expect_1_str(name, args, span)?;
                 Ok(ScriptValue::Bool(self.host.has_signal(key)))
             }
             "emit_event" => {
@@ -3004,7 +3176,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 Ok(ScriptValue::Null)
             }
             "despawn_self" => {
-                expect_0(name, &args, span)?;
+                expect_0(name, args, span)?;
                 self.host.despawn_self();
                 Ok(ScriptValue::Null)
             }
@@ -3318,21 +3490,25 @@ fn expect_key_and_opt_default<'a>(
     Ok((key, default))
 }
 
-/// Evaluate a parsed [`Program`] with strict fuel budgeting against `host`.
+/// Evaluate a parsed [`Program`] with strict fuel budgeting against `host`, reusing
+/// `scratch` storage for lexical scopes and call arguments.
 ///
 /// Top-level statements execute in declaration order. If a script defines a zero-argument
 /// `fn on_tick()` and has no top-level statements, `on_tick()` is invoked automatically.
 /// On error, returns `(EvalError, fuel_used)` so the runtime can record exact fuel receipts.
-pub fn evaluate_program<H: ScriptHost>(
+pub fn evaluate_program_with_scratch<H: ScriptHost>(
     program: &Program,
     host: &mut H,
     fuel_limit: u32,
+    scratch: &mut EvalScratch,
 ) -> Result<EvalOutcome, (EvalError, u32)> {
-    let mut eval = Evaluator::new(program, host, fuel_limit);
+    scratch.clear();
+    let mut eval = Evaluator::new(program, host, fuel_limit, scratch);
     let outcome = if program.statements.is_empty() {
-        if let Some(on_tick) = eval.functions.get("on_tick").copied() {
+        if let Some(on_tick) = eval.functions.get("on_tick") {
             if on_tick.params.is_empty() {
-                eval.call_user_fn(on_tick, Vec::new(), on_tick.span)
+                let arg_base = eval.scratch.arg_stack.len();
+                eval.call_user_fn(on_tick, arg_base, on_tick.span)
             } else {
                 Ok(ScriptValue::Null)
             }
@@ -3352,8 +3528,23 @@ pub fn evaluate_program<H: ScriptHost>(
         }
     };
     let fuel_used = eval.fuel_used();
+    eval.scratch.clear();
     match outcome {
         Ok(value) => Ok(EvalOutcome { value, fuel_used }),
         Err(err) => Err((err, fuel_used)),
     }
+}
+
+/// Evaluate a parsed [`Program`] with strict fuel budgeting against `host`.
+///
+/// Top-level statements execute in declaration order. If a script defines a zero-argument
+/// `fn on_tick()` and has no top-level statements, `on_tick()` is invoked automatically.
+/// On error, returns `(EvalError, fuel_used)` so the runtime can record exact fuel receipts.
+pub fn evaluate_program<H: ScriptHost>(
+    program: &Program,
+    host: &mut H,
+    fuel_limit: u32,
+) -> Result<EvalOutcome, (EvalError, u32)> {
+    let mut scratch = EvalScratch::default();
+    evaluate_program_with_scratch(program, host, fuel_limit, &mut scratch)
 }

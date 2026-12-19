@@ -1,7 +1,7 @@
 //! Engine host bindings, `ScriptPlugin`/`ScriptTypesPlugin`, validation, and
 //! compiled AST cache for `engine.script@1`.
 
-use super::eval::{ScriptHost, evaluate_program};
+use super::eval::{EvalScratch, ScriptHost, evaluate_program_with_scratch};
 use super::parser::{Program, parse_program};
 use super::{
     DEFAULT_SCRIPT_ACTION_THRESHOLD, DEFAULT_SCRIPT_FUEL, MAX_DRY_RUN_TICKS, MAX_SCRIPT_CUES,
@@ -20,25 +20,118 @@ use engine_core::{
 };
 use engine_model::{EntityDef, Scene};
 use serde_json::json;
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const COMPILED_CACHE_CAPACITY: usize = 256;
 
 #[derive(Clone)]
 struct CachedScript {
-    entity_id: String,
-    source_hash: [u8; 32],
     source: Arc<str>,
     program: Arc<Program>,
+    last_used: u64,
 }
 
 #[derive(Default)]
-struct CompiledScriptCache {
-    entries: Vec<CachedScript>,
+pub(crate) struct CompiledScriptCache {
+    entries: HashMap<String, CachedScript>,
+    clock: u64,
     hits: u64,
     misses: u64,
+}
+
+impl CompiledScriptCache {
+    fn has_valid_cached_source(&self, entity_id: &str, source: &str) -> bool {
+        self.entries
+            .get(entity_id)
+            .is_some_and(|entry| entry.source.as_ref() == source)
+    }
+
+    fn stats(&self) -> ScriptCacheStats {
+        ScriptCacheStats {
+            entries: self.entries.len(),
+            hits: self.hits,
+            misses: self.misses,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.clock = 0;
+        self.hits = 0;
+        self.misses = 0;
+    }
+
+    fn lookup_hit(&mut self, entity_id: &str, source: &str) -> Option<Arc<Program>> {
+        let next_clock = self.clock.wrapping_add(1);
+        if let Some(entry) = self.entries.get_mut(entity_id)
+            && entry.source.as_ref() == source
+        {
+            entry.last_used = next_clock;
+            let program = Arc::clone(&entry.program);
+            self.clock = next_clock;
+            self.hits += 1;
+            return Some(program);
+        }
+        None
+    }
+
+    fn insert_compiled(&mut self, entity_id: &str, source: Arc<str>, program: &Arc<Program>) {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+        // Replace any previous cached revision for this entity (hot-reload invalidation).
+        if let Some(existing) = self.entries.get_mut(entity_id) {
+            existing.source = source;
+            existing.program = Arc::clone(program);
+            existing.last_used = stamp;
+        } else {
+            if self.entries.len() >= COMPILED_CACHE_CAPACITY
+                && let Some(evict_key) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(k, v)| (v.last_used, k.as_str()))
+                    .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&evict_key);
+            }
+            self.entries.insert(
+                entity_id.to_owned(),
+                CachedScript {
+                    source,
+                    program: Arc::clone(program),
+                    last_used: stamp,
+                },
+            );
+        }
+        self.misses += 1;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_ptr(&self, entity_id: &str) -> Option<usize> {
+        self.entries
+            .get(entity_id)
+            .map(|entry| Arc::as_ptr(&entry.program) as usize)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn get_or_compile_local(
+        &mut self,
+        entity_id: &str,
+        source: &str,
+    ) -> Result<Arc<Program>, String> {
+        if let Some(program) = self.lookup_hit(entity_id, source) {
+            return Ok(program);
+        }
+        let program = Arc::new(parse_program(source).map_err(|err| err.to_string())?);
+        self.insert_compiled(entity_id, Arc::from(source), &program);
+        Ok(program)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn local_stats(&self) -> ScriptCacheStats {
+        self.stats()
+    }
 }
 
 /// Diagnostic counters for the process-local compiled script AST cache.
@@ -58,78 +151,33 @@ fn cache_lock() -> &'static Mutex<CompiledScriptCache> {
 /// Inspect current process-local compiled script AST cache counters.
 pub fn compiled_script_cache_stats() -> ScriptCacheStats {
     let guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-    ScriptCacheStats {
-        entries: guard.entries.len(),
-        hits: guard.hits,
-        misses: guard.misses,
-    }
+    guard.stats()
 }
 
 /// Clear the process-local compiled script AST cache (useful for isolated tests).
 pub fn clear_compiled_script_cache() {
     let mut guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-    guard.entries.clear();
-    guard.hits = 0;
-    guard.misses = 0;
+    guard.clear();
 }
 
 #[cfg(test)]
 pub(crate) fn cached_program_ptr(entity_id: &str) -> Option<usize> {
     let guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-    guard
-        .entries
-        .iter()
-        .find(|entry| entry.entity_id == entity_id)
-        .map(|entry| Arc::as_ptr(&entry.program) as usize)
-}
-
-fn sha256_bytes(source: &str) -> [u8; 32] {
-    let digest = Sha256::digest(source.as_bytes());
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    out
+    guard.cached_ptr(entity_id)
 }
 
 fn get_or_compile_script(entity_id: &str, source: &str) -> Result<Arc<Program>, String> {
-    let source_hash = sha256_bytes(source);
     {
         let mut guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = guard.entries.iter().position(|entry| {
-            entry.entity_id == entity_id
-                && entry.source_hash == source_hash
-                && entry.source.as_ref() == source
-        }) {
-            let last = guard.entries.len() - 1;
-            if pos != last {
-                let entry = guard.entries.remove(pos);
-                guard.entries.push(entry);
-            }
-            guard.hits += 1;
-            return Ok(Arc::clone(&guard.entries[last].program));
+        if let Some(program) = guard.lookup_hit(entity_id, source) {
+            return Ok(program);
         }
     }
 
     let program = Arc::new(parse_program(source).map_err(|err| err.to_string())?);
     let owned_source: Arc<str> = Arc::from(source);
     let mut guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-    // Replace any previous cached revision for this entity (hot-reload invalidation).
-    if let Some(old_pos) = guard
-        .entries
-        .iter()
-        .position(|entry| entry.entity_id == entity_id)
-    {
-        guard.entries.remove(old_pos);
-    }
-    if guard.entries.len() >= COMPILED_CACHE_CAPACITY {
-        guard.entries.remove(0);
-    }
-    guard.entries.push(CachedScript {
-        entity_id: entity_id.to_owned(),
-        source_hash,
-        source: owned_source,
-        program: Arc::clone(&program),
-    });
-    guard.misses += 1;
+    guard.insert_compiled(entity_id, owned_source, &program);
     Ok(program)
 }
 
@@ -161,9 +209,7 @@ fn transform_scale(t: &Transform) -> [f64; 3] {
     ]
 }
 
-/// Validate an authored [`ScriptComponent`] including bounded source length, fuel range,
-/// parameter bounds, and compile-time syntax parsing with `line:col` diagnostics.
-pub fn validate_script_component(component: &ScriptComponent) -> Result<(), String> {
+fn validate_script_component_metadata(component: &ScriptComponent) -> Result<(), String> {
     if component.source.len() > MAX_SCRIPT_SOURCE_BYTES {
         return Err(format!(
             "Script source exceeds maximum of {MAX_SCRIPT_SOURCE_BYTES} bytes"
@@ -188,6 +234,13 @@ pub fn validate_script_component(component: &ScriptComponent) -> Result<(), Stri
         }
         validate_script_value(value).map_err(|err| format!("Script parameter '{name}': {err}"))?;
     }
+    Ok(())
+}
+
+/// Validate an authored [`ScriptComponent`] including bounded source length, fuel range,
+/// parameter bounds, and compile-time syntax parsing with `line:col` diagnostics.
+pub fn validate_script_component(component: &ScriptComponent) -> Result<(), String> {
+    validate_script_component_metadata(component)?;
     parse_program(&component.source).map_err(|err| err.to_string())?;
     Ok(())
 }
@@ -428,11 +481,16 @@ fn validate_scripts_world(world: &EngineWorld) -> Result<(), String> {
             "Scene exceeds maximum of {MAX_SCRIPT_ENTITIES} entities with {SCRIPT}"
         ));
     }
+    let cache = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
     for id in &ids {
         if let Some(script) = world.get::<ScriptComponent>(id) {
-            validate_script_component(script)?;
+            validate_script_component_metadata(script)?;
+            if !cache.has_valid_cached_source(id, &script.source) {
+                parse_program(&script.source).map_err(|err| err.to_string())?;
+            }
         }
     }
+    drop(cache);
     if let Some(state) = world.resource::<ScriptState>() {
         validate_script_state(state)?;
     }
@@ -445,7 +503,7 @@ struct WorldScriptHost<'a> {
     entity_id: &'a str,
     params: &'a BTreeMap<String, ScriptValue>,
     active_signals: &'a [String],
-    entity_labels: &'a BTreeMap<String, String>,
+    label_index: &'a OnceCell<BTreeMap<String, Vec<String>>>,
     state: &'a mut ScriptState,
     despawn_requested: bool,
 }
@@ -654,19 +712,37 @@ impl ScriptHost for WorldScriptHost<'_> {
         if label.is_empty() {
             return None;
         }
-        // `entity_labels` is a BTreeMap keyed by UUID, guaranteeing deterministic
-        // lowest-UUID tie-breaking without allocating per lookup.
-        self.entity_labels
-            .iter()
-            .find(|(id, lbl)| lbl.as_str() == label && self.world.contains(id))
-            .map(|(id, _)| id.clone())
+        // Lazily build a label -> ascending-UUID index once per tick only when a script
+        // calls `find_entity_by_label`, preserving deterministic lowest-UUID tie-breaking
+        // and skipping entities despawned mid-tick.
+        let index = self.label_index.get_or_init(|| {
+            let mut by_label: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for id in self.world.ids() {
+                if let Some(lbl) = self.world.label(&id)
+                    && !lbl.is_empty()
+                {
+                    by_label.entry(lbl.to_owned()).or_default().push(id);
+                }
+            }
+            for ids in by_label.values_mut() {
+                ids.sort();
+            }
+            by_label
+        });
+        index
+            .get(label)
+            .and_then(|ids| ids.iter().find(|id| self.world.contains(id)))
+            .cloned()
     }
 
     fn get_label(&self, entity_id: &str) -> Option<String> {
         if !self.world.contains(entity_id) {
             return None;
         }
-        self.entity_labels.get(entity_id).cloned()
+        self.world
+            .label(entity_id)
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned)
     }
 
     fn get_parent(&self, entity_id: &str) -> Option<String> {
@@ -956,25 +1032,30 @@ impl ScriptHost for WorldScriptHost<'_> {
         }
         let value = value.canonicalize();
         validate_script_value(&value)?;
-        if !self.state.entity_vars.contains_key(self.entity_id)
-            && self.state.entity_vars.len() >= MAX_SCRIPT_ENTITIES_WITH_VARS
-        {
+        if let Some(vars) = self.state.entity_vars.get_mut(self.entity_id) {
+            if let Some(slot) = vars.get_mut(key) {
+                *slot = value;
+                return Ok(());
+            }
+            if vars.len() >= MAX_SCRIPT_ENTITY_VARS {
+                return Err(format!(
+                    "Entity variable limit ({MAX_SCRIPT_ENTITY_VARS}) exceeded for {}",
+                    self.entity_id
+                ));
+            }
+            vars.insert(key.to_owned(), value);
+            return Ok(());
+        }
+        if self.state.entity_vars.len() >= MAX_SCRIPT_ENTITIES_WITH_VARS {
             return Err(format!(
                 "ScriptState entity_vars entity limit ({MAX_SCRIPT_ENTITIES_WITH_VARS}) exceeded"
             ));
         }
-        let vars = self
-            .state
-            .entity_vars
-            .entry(self.entity_id.to_owned())
-            .or_default();
-        if !vars.contains_key(key) && vars.len() >= MAX_SCRIPT_ENTITY_VARS {
-            return Err(format!(
-                "Entity variable limit ({MAX_SCRIPT_ENTITY_VARS}) exceeded for {}",
-                self.entity_id
-            ));
-        }
+        let mut vars = BTreeMap::new();
         vars.insert(key.to_owned(), value);
+        self.state
+            .entity_vars
+            .insert(self.entity_id.to_owned(), vars);
         Ok(())
     }
 
@@ -988,7 +1069,11 @@ impl ScriptHost for WorldScriptHost<'_> {
         }
         let value = value.canonicalize();
         validate_script_value(&value)?;
-        if !self.state.globals.contains_key(key) && self.state.globals.len() >= MAX_SCRIPT_GLOBALS {
+        if let Some(slot) = self.state.globals.get_mut(key) {
+            *slot = value;
+            return Ok(());
+        }
+        if self.state.globals.len() >= MAX_SCRIPT_GLOBALS {
             return Err(format!(
                 "ScriptState globals capacity ({MAX_SCRIPT_GLOBALS}) exceeded"
             ));
@@ -1118,94 +1203,125 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
         ));
     }
 
-    let mut state = world
-        .resource::<ScriptState>()
-        .ok_or("ScriptState resource missing")?
-        .clone();
-    state.last_fuel_used.clear();
-    state.last_events.clear();
-    state.last_cues.clear();
-    state.last_errors.clear();
-
-    let promoted = std::mem::take(&mut state.next_tick_signals);
-    if state.signals.len() + promoted.len() > MAX_SCRIPT_SIGNALS {
-        return Err(format!(
-            "ScriptState signals capacity ({MAX_SCRIPT_SIGNALS}) exceeded"
-        ));
-    }
-    state.signals.extend(promoted);
-    let active_signals = state.signals.clone();
-    let mut entity_labels = BTreeMap::new();
-    for id in world.ids() {
-        if let Some(label) = world.label(&id)
-            && !label.is_empty()
+    if entity_ids.is_empty() {
+        let state = world
+            .resource::<ScriptState>()
+            .ok_or("ScriptState resource missing")?;
+        if state.signals.is_empty()
+            && state.next_tick_signals.is_empty()
+            && state.last_fuel_used.is_empty()
+            && state.last_events.is_empty()
+            && state.last_cues.is_empty()
+            && state.last_errors.is_empty()
         {
-            entity_labels.insert(id, label.to_owned());
+            return Ok(());
         }
     }
 
-    for entity_id in entity_ids {
-        if !world.contains(&entity_id) || !world.is_entity_active(&entity_id) {
-            continue;
+    let mut state = {
+        let res = world
+            .resource_mut::<ScriptState>()
+            .ok_or("ScriptState resource missing")?;
+        if res.signals.len() + res.next_tick_signals.len() > MAX_SCRIPT_SIGNALS {
+            return Err(format!(
+                "ScriptState signals capacity ({MAX_SCRIPT_SIGNALS}) exceeded"
+            ));
         }
-        let Some(component) = world.get::<ScriptComponent>(&entity_id).cloned() else {
-            continue;
-        };
-        if !component.enabled {
-            continue;
-        }
+        std::mem::take(res)
+    };
 
-        let program = get_or_compile_script(&entity_id, &component.source)?;
-        let fuel_limit = component.fuel_limit.clamp(MIN_SCRIPT_FUEL, MAX_SCRIPT_FUEL);
+    let step_result = (|| -> Result<(), String> {
+        state.last_fuel_used.clear();
+        state.last_events.clear();
+        state.last_cues.clear();
+        state.last_errors.clear();
 
-        let mut host = WorldScriptHost {
-            world,
-            tick,
-            entity_id: &entity_id,
-            params: &component.params,
-            active_signals: &active_signals,
-            entity_labels: &entity_labels,
-            state: &mut state,
-            despawn_requested: false,
-        };
+        let promoted = std::mem::take(&mut state.next_tick_signals);
+        state.signals.extend(promoted);
+        let active_signals = std::mem::take(&mut state.signals);
 
-        let despawn_requested = match evaluate_program(&program, &mut host, fuel_limit) {
-            Ok(outcome) => {
-                let despawn = host.despawn_requested;
-                state
-                    .last_fuel_used
-                    .insert(entity_id.clone(), outcome.fuel_used);
-                despawn
+        static EMPTY_PARAMS: OnceLock<BTreeMap<String, ScriptValue>> = OnceLock::new();
+        let empty_params = EMPTY_PARAMS.get_or_init(BTreeMap::new);
+        let label_index: OnceCell<BTreeMap<String, Vec<String>>> = OnceCell::new();
+        let mut eval_scratch = EvalScratch::with_capacity(16, 8, 8);
+
+        for entity_id in entity_ids {
+            if !world.contains(&entity_id) || !world.is_entity_active(&entity_id) {
+                continue;
             }
-            Err((err, fuel_used)) => {
-                let despawn = host.despawn_requested;
-                state.last_fuel_used.insert(entity_id.clone(), fuel_used);
-                if state.last_errors.len() == MAX_SCRIPT_ERRORS {
-                    state.last_errors.remove(0);
+            let (program, fuel_limit, owned_params) = {
+                let Some(component) = world.get::<ScriptComponent>(&entity_id) else {
+                    continue;
+                };
+                if !component.enabled {
+                    continue;
                 }
-                state.last_errors.push(ScriptErrorReceipt {
-                    tick: tick.tick,
-                    entity_id: entity_id.clone(),
-                    code: err.code.to_owned(),
-                    message: sanitize_error_message(&err.to_string()),
-                });
-                despawn
+                let program = get_or_compile_script(&entity_id, &component.source)?;
+                let fuel_limit = component.fuel_limit.clamp(MIN_SCRIPT_FUEL, MAX_SCRIPT_FUEL);
+                let owned_params = if component.params.is_empty() {
+                    None
+                } else {
+                    Some(component.params.clone())
+                };
+                (program, fuel_limit, owned_params)
+            };
+            let params = owned_params.as_ref().unwrap_or(empty_params);
+
+            let mut host = WorldScriptHost {
+                world,
+                tick,
+                entity_id: &entity_id,
+                params,
+                active_signals: &active_signals,
+                label_index: &label_index,
+                state: &mut state,
+                despawn_requested: false,
+            };
+
+            let eval_result =
+                evaluate_program_with_scratch(&program, &mut host, fuel_limit, &mut eval_scratch);
+            let despawn_requested = host.despawn_requested;
+
+            match eval_result {
+                Ok(outcome) => {
+                    if despawn_requested {
+                        state
+                            .last_fuel_used
+                            .insert(entity_id.clone(), outcome.fuel_used);
+                    } else {
+                        state.last_fuel_used.insert(entity_id, outcome.fuel_used);
+                        continue;
+                    }
+                }
+                Err((err, fuel_used)) => {
+                    state.last_fuel_used.insert(entity_id.clone(), fuel_used);
+                    if state.last_errors.len() == MAX_SCRIPT_ERRORS {
+                        state.last_errors.remove(0);
+                    }
+                    state.last_errors.push(ScriptErrorReceipt {
+                        tick: tick.tick,
+                        entity_id: entity_id.clone(),
+                        code: err.code.to_owned(),
+                        message: sanitize_error_message(&err.to_string()),
+                    });
+                }
             }
-        };
 
-        if despawn_requested && world.contains(&entity_id) {
-            world.despawn(&entity_id)?;
-            state.entity_vars.remove(&entity_id);
+            if despawn_requested && world.contains(&entity_id) {
+                world.despawn(&entity_id)?;
+                state.entity_vars.remove(&entity_id);
+            }
         }
-    }
 
-    // Current-tick signals are consumed; next_tick_signals stay queued for next tick.
-    state.signals.clear();
+        // Current-tick signals were moved into `active_signals` and consumed;
+        // `next_tick_signals` stay queued for next tick.
+        Ok(())
+    })();
 
     *world
         .resource_mut::<ScriptState>()
         .ok_or("ScriptState resource missing")? = state;
-    Ok(())
+    step_result
 }
 
 /// Validate a script source and optionally execute up to `MAX_DRY_RUN_TICKS` (120)
