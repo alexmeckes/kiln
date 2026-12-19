@@ -1219,3 +1219,340 @@ fn render_chunk_matches_next_frame_bit_for_bit_across_hermite_loop_spatial_and_r
         );
     }
 }
+
+#[test]
+fn wave42_block_mixer_matches_next_frame_across_all_voice_modes_and_streams() {
+    use engine_features::{AudioReflection, AudioRoomFrame};
+
+    let make_voices = || {
+        // 1. Unity-rate integer-phase mono looped voice (contiguous slice fast path).
+        let mono_len = 80usize;
+        let mono_samples: Vec<f32> = (0..mono_len)
+            .map(|i| ((i as f32) * 0.21).sin() * 0.2)
+            .collect();
+        let v_mono_unity = VoiceIntent {
+            input_gain: 0.85,
+            dsp: super::dsp::PreparedDsp::default(),
+            key: "v1-mono-unity".into(),
+            music_group: None,
+            window_ready: true,
+            clip: Arc::new(Clip {
+                samples: mono_samples,
+                stream: None,
+                sample_rate: 48_000,
+                channels: 1,
+                frames: mono_len,
+                reserved_bytes: 0,
+            }),
+            segments: Vec::new(),
+            position: 0.0,
+            end: mono_len as f64,
+            rate: 1.0,
+            looped: true,
+            paused: false,
+            gain: [0.4, 0.3],
+            spatial: false,
+        };
+
+        // 2. Unity-rate integer-phase stereo spatial voice (mono-fold contiguous slice path).
+        let stereo_len = 150usize;
+        let mut stereo_samples = Vec::with_capacity(stereo_len * 2);
+        for i in 0..stereo_len {
+            let t = i as f32 * 0.13;
+            stereo_samples.push(t.sin() * 0.18);
+            stereo_samples.push((t * 1.7).cos() * 0.14);
+        }
+        let v_stereo_spatial = VoiceIntent {
+            input_gain: 0.9,
+            dsp: super::dsp::PreparedDsp::default(),
+            key: "v2-stereo-spatial".into(),
+            music_group: None,
+            window_ready: true,
+            clip: Arc::new(Clip {
+                samples: stereo_samples.clone(),
+                stream: None,
+                sample_rate: 48_000,
+                channels: 2,
+                frames: stereo_len,
+                reserved_bytes: 0,
+            }),
+            segments: Vec::new(),
+            position: 12.0,
+            end: stereo_len as f64,
+            rate: 1.0,
+            looped: false,
+            paused: false,
+            gain: [0.25, 0.55],
+            spatial: true,
+        };
+
+        // 3. Linear-resampled stereo voice (rate == 1.0, clip_rate != output_rate -> linear).
+        let v_linear = VoiceIntent {
+            input_gain: 1.0,
+            dsp: super::dsp::PreparedDsp::default(),
+            key: "v3-linear".into(),
+            music_group: None,
+            window_ready: true,
+            clip: Arc::new(Clip {
+                samples: stereo_samples.clone(),
+                stream: None,
+                sample_rate: 24_000,
+                channels: 2,
+                frames: stereo_len,
+                reserved_bytes: 0,
+            }),
+            segments: Vec::new(),
+            position: 0.5,
+            end: 90.5,
+            rate: 1.0,
+            looped: true,
+            paused: false,
+            gain: [0.2, 0.2],
+            spatial: false,
+        };
+
+        // 4. Cubic Hermite resampled looped mono voice (rate = 1.63).
+        let v_hermite = VoiceIntent {
+            input_gain: 0.75,
+            dsp: super::dsp::PreparedDsp::default(),
+            key: "v4-hermite".into(),
+            music_group: None,
+            window_ready: true,
+            clip: Arc::new(Clip {
+                samples: (0..96).map(|i| ((i as f32) * 0.11).cos() * 0.15).collect(),
+                stream: None,
+                sample_rate: 48_000,
+                channels: 1,
+                frames: 96,
+                reserved_bytes: 0,
+            }),
+            segments: Vec::new(),
+            position: 3.25,
+            end: 96.0,
+            rate: 1.63,
+            looped: true,
+            paused: false,
+            gain: [0.3, 0.35],
+            spatial: false,
+        };
+
+        // 5. Streaming voice with 2 segments + an underrun gap + active biquad/compressor/reverb DSP.
+        let stream_manifest = engine_assets::audio::AudioStream::parse(
+            br#"{"format":"engine-audio-stream","version":1,"sample_rate":48000,"channels":1,"segments":[{"asset":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","frames":48000}]}"#,
+        )
+        .unwrap();
+        let seg_a: Vec<f32> = (0..100).map(|i| ((i as f32) * 0.15).sin() * 0.3).collect();
+        let seg_b: Vec<f32> = (0..100).map(|i| ((i as f32) * 0.25).cos() * 0.25).collect();
+        let room = AudioRoomFrame {
+            entity: "room-mix".into(),
+            reflections: vec![AudioReflection {
+                delay_seconds: 0.002,
+                gain: 0.12,
+            }],
+        };
+        let dsp_cfg: engine_features::AudioDsp = serde_json::from_value(json!({
+            "high_pass_hz": 120.0,
+            "low_pass_hz": 6000.0,
+            "compressor": {
+                "threshold_db": -18.0,
+                "ratio": 3.0,
+                "knee_db": 6.0,
+                "attack": 0.005,
+                "release": 0.05
+            },
+            "reverb": {
+                "wet": 0.5,
+                "decay_seconds": 0.4,
+                "pre_delay_seconds": 0.003,
+                "damping": 0.35,
+                "seed": 5
+            }
+        }))
+        .unwrap();
+        let v_stream_dsp = VoiceIntent {
+            input_gain: 1.0,
+            dsp: super::dsp::PreparedDsp::new_with_room(&dsp_cfg, Some(&room), 48_000),
+            key: "v5-stream-dsp-reverb".into(),
+            music_group: None,
+            window_ready: true,
+            clip: Arc::new(Clip {
+                samples: Vec::new(),
+                stream: Some(stream_manifest),
+                sample_rate: 48_000,
+                channels: 1,
+                frames: 220,
+                reserved_bytes: 0,
+            }),
+            segments: vec![
+                mixer::SegmentPcm {
+                    id: "a".repeat(64),
+                    start: 0,
+                    clip: Arc::new(Clip {
+                        samples: seg_a,
+                        stream: None,
+                        sample_rate: 48_000,
+                        channels: 1,
+                        frames: 100,
+                        reserved_bytes: 400,
+                    }),
+                },
+                // Gap at frames 100..120 exercises underrun handling + DSP history continuity.
+                mixer::SegmentPcm {
+                    id: "b".repeat(64),
+                    start: 120,
+                    clip: Arc::new(Clip {
+                        samples: seg_b,
+                        stream: None,
+                        sample_rate: 48_000,
+                        channels: 1,
+                        frames: 100,
+                        reserved_bytes: 400,
+                    }),
+                },
+            ],
+            position: 0.0,
+            end: 220.0,
+            rate: 1.0,
+            looped: false,
+            paused: false,
+            gain: [0.45, 0.35],
+            spatial: true,
+        };
+
+        // 6. Paused voice (must be skipped cleanly with zero contribution).
+        let v_paused = VoiceIntent {
+            input_gain: 1.0,
+            dsp: super::dsp::PreparedDsp::default(),
+            key: "v6-paused".into(),
+            music_group: None,
+            window_ready: true,
+            clip: v_mono_unity.clip.clone(),
+            segments: Vec::new(),
+            position: 0.0,
+            end: mono_len as f64,
+            rate: 1.0,
+            looped: true,
+            paused: true,
+            gain: [1.0, 1.0],
+            spatial: false,
+        };
+
+        PreparedAudio {
+            voices: vec![
+                v_mono_unity,
+                v_stereo_spatial,
+                v_linear,
+                v_hermite,
+                v_stream_dsp,
+                v_paused,
+            ],
+        }
+    };
+
+    const FRAMES: usize = 517;
+    const OUTPUT_RATE: u32 = 48_000;
+
+    for channels in [2usize, 1usize] {
+        let mut chunk_mixer = Mixer::default();
+        chunk_mixer.apply(make_voices());
+        let mut chunk_out = vec![0.0f32; FRAMES * channels];
+        let chunk_nonzero = chunk_mixer.render_chunk(&mut chunk_out, channels, OUTPUT_RATE);
+
+        let mut frame_mixer = Mixer::default();
+        frame_mixer.apply(make_voices());
+        let mut frame_out = vec![0.0f32; FRAMES * channels];
+        let mut frame_nonzero = 0u64;
+        for out_frame in frame_out.chunks_mut(channels) {
+            let stereo = frame_mixer.next_frame(OUTPUT_RATE);
+            if channels == 1 {
+                let v = (stereo[0] + stereo[1]) * 0.5;
+                frame_nonzero += u64::from(v != 0.);
+                out_frame[0] = v;
+            } else {
+                frame_nonzero += u64::from(stereo[0] != 0.) + u64::from(stereo[1] != 0.);
+                out_frame[0] = stereo[0];
+                out_frame[1] = stereo[1];
+            }
+        }
+
+        assert_eq!(chunk_nonzero, frame_nonzero, "channels={channels}");
+        assert_eq!(chunk_mixer.underrun_frames, frame_mixer.underrun_frames);
+        assert_eq!(chunk_mixer.underrun_frames, 20);
+        assert_eq!(chunk_mixer.segment_crossings, frame_mixer.segment_crossings);
+        assert_eq!(chunk_mixer.segment_crossings, 1);
+        for (i, (&a, &b)) in chunk_out.iter().zip(frame_out.iter()).enumerate() {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "channels={channels} sample {i} diverged: chunk={a:?} vs next_frame={b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wave42_mixer_apply_reconfigures_reverb_in_place_without_delay_line_reallocations() {
+    let make_voice = |wet: f32, decay: f32, damping: f32, paused: bool| {
+        let dsp_cfg: engine_features::AudioDsp = serde_json::from_value(json!({
+            "reverb": {
+                "wet": wet,
+                "decay_seconds": decay,
+                "pre_delay_seconds": 0.005,
+                "damping": damping,
+                "seed": 3
+            }
+        }))
+        .unwrap();
+        VoiceIntent {
+            input_gain: 1.0,
+            dsp: super::dsp::PreparedDsp::new(&dsp_cfg, 48_000),
+            key: "rev-live".into(),
+            music_group: None,
+            window_ready: true,
+            clip: Arc::new(Clip {
+                samples: (0..256).map(|i| if i < 16 { 0.5 } else { 0.0 }).collect(),
+                stream: None,
+                sample_rate: 48_000,
+                channels: 1,
+                frames: 256,
+                reserved_bytes: 1024,
+            }),
+            segments: Vec::new(),
+            position: 0.0,
+            end: 256.0,
+            rate: 1.0,
+            looped: true,
+            paused,
+            gain: [0.8, 0.8],
+            spatial: false,
+        }
+    };
+
+    let mut mixer = Mixer::default();
+    mixer.apply(frame(make_voice(0.4, 0.6, 0.3, false)));
+    let ptrs_initial = mixer.voice_reverb_ptrs("rev-live").expect("reverb present");
+    let mut buf = vec![0.0f32; 256 * 2];
+    mixer.render_chunk(&mut buf, 2, 48_000);
+
+    // Live parameter tweak preserves all 24 comb/allpass delay-line allocations in place.
+    mixer.apply(frame(make_voice(0.85, 1.4, 0.7, false)));
+    assert_eq!(
+        mixer.voice_reverb_ptrs("rev-live").expect("reverb present"),
+        ptrs_initial
+    );
+    let nz = mixer.render_chunk(&mut buf, 2, 48_000);
+    assert!(nz > 0);
+    assert!(buf.iter().all(|s| s.is_finite()));
+
+    // Pause + resume clears state in-place without reallocating the 24 delay lines.
+    mixer.apply(frame(make_voice(0.85, 1.4, 0.7, true)));
+    assert_eq!(
+        mixer.voice_reverb_ptrs("rev-live").expect("reverb present"),
+        ptrs_initial
+    );
+    mixer.apply(frame(make_voice(0.85, 1.4, 0.7, false)));
+    assert_eq!(
+        mixer.voice_reverb_ptrs("rev-live").expect("reverb present"),
+        ptrs_initial
+    );
+}

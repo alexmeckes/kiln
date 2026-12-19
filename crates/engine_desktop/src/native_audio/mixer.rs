@@ -95,15 +95,21 @@ struct Voice {
 #[derive(Default)]
 pub(super) struct Mixer {
     voices: Vec<Voice>,
+    /// Reusable scratch for pending music-group admission checks in `Mixer::apply`.
+    pending_groups_scratch: Vec<String>,
     pub underrun_frames: u64,
     pub segment_crossings: u64,
 }
 
-/// Retired voices/intents returned by `Mixer::apply` so the caller drops them
-/// (and frees their `String`/`Vec`/`Arc`s) after releasing the real-time mutex.
+/// Retired voices/intents/reverbs returned by `Mixer::apply` so the caller drops
+/// them (and frees their `String`/`Vec`/`Arc`s) after releasing the real-time mutex.
 pub(super) struct RetiredAudio {
     _voices: Vec<Voice>,
     _intents: Vec<VoiceIntent>,
+    // Keep already-boxed reverbs boxed so retiring them moves an 8-byte pointer
+    // instead of copying the ~1 KiB struct while holding the real-time mutex.
+    #[allow(clippy::vec_box)]
+    _reverbs: Vec<Box<super::reverb::StereoReverb>>,
 }
 
 /// Per-voice chunk-invariant parameters hoisted out of the inner sample loop.
@@ -127,6 +133,513 @@ impl VoiceChunkParams {
             hermite_eligible,
         }
     }
+}
+
+/// Stack-allocated sub-block size for voice-outer rendering (zero heap allocation).
+const MIX_BLOCK_FRAMES: usize = 128;
+
+/// Sample one non-streaming clip frame at `position`, returning `(stereo, underrun)`.
+#[inline(always)]
+fn sample_non_streaming_frame(
+    samples: &[f32],
+    ch: usize,
+    position: f64,
+    end_frames: usize,
+    looped: bool,
+    hermite_eligible: bool,
+    underrun_frames: &mut u64,
+) -> ([f32; 2], bool) {
+    let first = (position.floor() as usize).min(end_frames - 1);
+    let next = if first + 1 < end_frames {
+        first + 1
+    } else if looped {
+        0
+    } else {
+        first
+    };
+    let fraction = (position - first as f64) as f32;
+    let use_hermite = fraction != 0. && hermite_eligible;
+    let i0 = first * ch;
+    let i1 = next * ch;
+    if fraction == 0. {
+        if ch == 1 {
+            match samples.get(i0) {
+                Some(&s) => ([s, s], false),
+                None => {
+                    *underrun_frames = underrun_frames.saturating_add(1);
+                    ([0.; 2], true)
+                }
+            }
+        } else {
+            match (samples.get(i0), samples.get(i0 + 1)) {
+                (Some(&l), Some(&r)) => ([l, r], false),
+                _ => {
+                    *underrun_frames = underrun_frames.saturating_add(1);
+                    ([0.; 2], true)
+                }
+            }
+        }
+    } else if use_hermite {
+        let prev = if first > 0 {
+            first - 1
+        } else if looped {
+            end_frames - 1
+        } else {
+            0
+        };
+        let next2 = if next + 1 < end_frames {
+            next + 1
+        } else if looped {
+            0
+        } else {
+            next
+        };
+        let im1 = prev * ch;
+        let i2 = next2 * ch;
+        if ch == 1 {
+            match (
+                samples.get(im1),
+                samples.get(i0),
+                samples.get(i1),
+                samples.get(i2),
+            ) {
+                (Some(&ym1), Some(&y0), Some(&y1), Some(&y2)) => {
+                    let s = cubic_hermite(ym1, y0, y1, y2, fraction);
+                    ([s, s], false)
+                }
+                _ => {
+                    *underrun_frames = underrun_frames.saturating_add(1);
+                    ([0.; 2], true)
+                }
+            }
+        } else {
+            match (
+                samples.get(im1),
+                samples.get(i0),
+                samples.get(i1),
+                samples.get(i2),
+                samples.get(im1 + 1),
+                samples.get(i0 + 1),
+                samples.get(i1 + 1),
+                samples.get(i2 + 1),
+            ) {
+                (
+                    Some(&l_m1),
+                    Some(&l0),
+                    Some(&l1),
+                    Some(&l2),
+                    Some(&r_m1),
+                    Some(&r0),
+                    Some(&r1),
+                    Some(&r2),
+                ) => (
+                    [
+                        cubic_hermite(l_m1, l0, l1, l2, fraction),
+                        cubic_hermite(r_m1, r0, r1, r2, fraction),
+                    ],
+                    false,
+                ),
+                _ => {
+                    *underrun_frames = underrun_frames.saturating_add(1);
+                    ([0.; 2], true)
+                }
+            }
+        }
+    } else if ch == 1 {
+        match (samples.get(i0), samples.get(i1)) {
+            (Some(&a), Some(&b)) => {
+                let s = a + (b - a) * fraction;
+                ([s, s], false)
+            }
+            _ => {
+                *underrun_frames = underrun_frames.saturating_add(1);
+                ([0.; 2], true)
+            }
+        }
+    } else {
+        match (
+            samples.get(i0),
+            samples.get(i1),
+            samples.get(i0 + 1),
+            samples.get(i1 + 1),
+        ) {
+            (Some(&a0), Some(&b0), Some(&a1), Some(&b1)) => (
+                [a0 + (b0 - a0) * fraction, a1 + (b1 - a1) * fraction],
+                false,
+            ),
+            _ => {
+                *underrun_frames = underrun_frames.saturating_add(1);
+                ([0.; 2], true)
+            }
+        }
+    }
+}
+
+/// Sample one streaming voice frame at `voice.position`, updating segment crossings.
+#[inline(always)]
+fn sample_streaming_frame(
+    voice: &mut Voice,
+    params: VoiceChunkParams,
+    underrun_frames: &mut u64,
+    segment_crossings: &mut u64,
+) -> ([f32; 2], bool) {
+    let intent = &voice.intent;
+    let end_frames = params.end_frames;
+    let first = (voice.position.floor() as usize).min(end_frames - 1);
+    let next = if first + 1 < end_frames {
+        first + 1
+    } else if intent.looped {
+        0
+    } else {
+        first
+    };
+    let fraction = (voice.position - first as f64) as f32;
+    let use_hermite = fraction != 0. && params.hermite_eligible;
+    let segment = intent
+        .segments
+        .partition_point(|segment| segment.start <= first);
+    if let Some(segment) = segment
+        .checked_sub(1)
+        .and_then(|index| intent.segments.get(index))
+        && first < segment.start + segment.clip.frames
+    {
+        if voice
+            .last_segment
+            .is_some_and(|previous| previous != segment.start)
+        {
+            *segment_crossings = segment_crossings.saturating_add(1);
+        }
+        voice.last_segment = Some(segment.start);
+    }
+    let sample = |channel: usize| {
+        let channel = channel.min(intent.clip.channels - 1);
+        let a = intent.sample(first, channel)?;
+        if fraction == 0. {
+            return Some(a);
+        }
+        let b = intent.sample(next, channel)?;
+        if use_hermite {
+            let prev = if first > 0 {
+                first - 1
+            } else if intent.looped {
+                end_frames - 1
+            } else {
+                0
+            };
+            let next2 = if next + 1 < end_frames {
+                next + 1
+            } else if intent.looped {
+                0
+            } else {
+                next
+            };
+            if let (Some(ym1), Some(y2)) =
+                (intent.sample(prev, channel), intent.sample(next2, channel))
+            {
+                return Some(cubic_hermite(ym1, a, b, y2, fraction));
+            }
+        }
+        Some(a + (b - a) * fraction)
+    };
+    match (sample(0), sample(1)) {
+        (Some(left), Some(right)) => ([left, right], false),
+        _ => {
+            *underrun_frames = underrun_frames.saturating_add(1);
+            ([0.; 2], true)
+        }
+    }
+}
+
+/// Accumulate processed voice samples into `mix_buf` with hoisted `spatial` and `gain`.
+#[inline(always)]
+fn accumulate_voice_block(
+    mix: &mut [[f32; 2]],
+    voice_samples: &[[f32; 2]],
+    gain: [f32; 2],
+    spatial: bool,
+    underrun_mask: Option<&[bool]>,
+) {
+    let g0 = gain[0];
+    let g1 = gain[1];
+    match (spatial, underrun_mask) {
+        (false, None) => {
+            for (dst, &src) in mix.iter_mut().zip(voice_samples.iter()) {
+                dst[0] += src[0] * g0;
+                dst[1] += src[1] * g1;
+            }
+        }
+        (true, None) => {
+            for (dst, &src) in mix.iter_mut().zip(voice_samples.iter()) {
+                let mono = (src[0] + src[1]) * 0.5;
+                dst[0] += mono * g0;
+                dst[1] += mono * g1;
+            }
+        }
+        (false, Some(mask)) => {
+            for ((dst, &src), &underrun) in
+                mix.iter_mut().zip(voice_samples.iter()).zip(mask.iter())
+            {
+                if !underrun {
+                    dst[0] += src[0] * g0;
+                    dst[1] += src[1] * g1;
+                }
+            }
+        }
+        (true, Some(mask)) => {
+            for ((dst, &src), &underrun) in
+                mix.iter_mut().zip(voice_samples.iter()).zip(mask.iter())
+            {
+                if !underrun {
+                    let mono = (src[0] + src[1]) * 0.5;
+                    dst[0] += mono * g0;
+                    dst[1] += mono * g1;
+                }
+            }
+        }
+    }
+}
+
+/// Render up to `mix.len()` frames for a single active voice using block-specialized
+/// fast paths with zero heap allocation and bit-exact parity with `render_voice_sample`.
+fn render_voice_block(
+    voice: &mut Voice,
+    params: VoiceChunkParams,
+    mix: &mut [[f32; 2]],
+    voice_buf: &mut [[f32; 2]; MIX_BLOCK_FRAMES],
+    underrun_frames: &mut u64,
+    segment_crossings: &mut u64,
+) {
+    let block_len = mix.len();
+    let gain = voice.intent.gain;
+    let input_gain = voice.intent.input_gain;
+    let spatial = voice.intent.spatial;
+
+    // 1. Source already finished — drain remaining reverb tail in one DSP block.
+    if voice.source_finished {
+        let drain = voice.reverb_tail_remaining.min(block_len);
+        if drain == 0 {
+            voice.ended = true;
+            return;
+        }
+        voice_buf[..drain].fill([0.0; 2]);
+        voice
+            .dsp
+            .process_block(&voice.intent.dsp, &mut voice_buf[..drain]);
+        accumulate_voice_block(&mut mix[..drain], &voice_buf[..drain], gain, spatial, None);
+        voice.reverb_tail_remaining -= drain;
+        if voice.reverb_tail_remaining == 0 {
+            voice.ended = true;
+        }
+        return;
+    }
+
+    let dsp_bypassed = voice.intent.dsp.is_bypassed();
+    let is_contiguous = voice.intent.clip.stream.is_none();
+
+    // 2. Bypassed-DSP contiguous clip path (unity-rate slice fast path + hoisted resampler).
+    if dsp_bypassed && is_contiguous {
+        let ch = voice.intent.clip.channels;
+        let samples = &voice.intent.clip.samples;
+        let end = voice.intent.end;
+        let looped = voice.intent.looped;
+        let g0 = gain[0];
+        let g1 = gain[1];
+        let mut written = 0usize;
+
+        // 2a. Contiguous slice auto-vectorizable fast path for unity-rate integer phase.
+        if params.step == 1.0 && voice.position >= 0.0 && voice.position.fract() == 0.0 {
+            while written < block_len {
+                if voice.position >= end {
+                    if looped {
+                        voice.position = voice.position.rem_euclid(end);
+                        if voice.position.fract() != 0.0 {
+                            break;
+                        }
+                    } else {
+                        voice.ended = true;
+                        return;
+                    }
+                }
+                let start_frame = (voice.position as usize).min(params.end_frames - 1);
+                let remaining = ((end - voice.position).ceil() as usize).max(1);
+                let avail = remaining.min(block_len - written);
+                let sample_start = start_frame * ch;
+                let sample_end = (start_frame + avail) * ch;
+                if sample_end > samples.len() || (ch != 1 && ch != 2) {
+                    break;
+                }
+                let dst_slice = &mut mix[written..written + avail];
+                if ch == 1 {
+                    let src_slice = &samples[sample_start..sample_end];
+                    for (dst, &s) in dst_slice.iter_mut().zip(src_slice.iter()) {
+                        let v = s * input_gain;
+                        let v = if v.is_finite() { v } else { 0.0 };
+                        dst[0] += v * g0;
+                        dst[1] += v * g1;
+                    }
+                } else if !spatial {
+                    let src_slice = &samples[sample_start..sample_end];
+                    for (dst, src) in dst_slice.iter_mut().zip(src_slice.as_chunks::<2>().0) {
+                        let l = src[0] * input_gain;
+                        let r = src[1] * input_gain;
+                        let l = if l.is_finite() { l } else { 0.0 };
+                        let r = if r.is_finite() { r } else { 0.0 };
+                        dst[0] += l * g0;
+                        dst[1] += r * g1;
+                    }
+                } else {
+                    let src_slice = &samples[sample_start..sample_end];
+                    for (dst, src) in dst_slice.iter_mut().zip(src_slice.as_chunks::<2>().0) {
+                        let l = src[0] * input_gain;
+                        let r = src[1] * input_gain;
+                        let l = if l.is_finite() { l } else { 0.0 };
+                        let r = if r.is_finite() { r } else { 0.0 };
+                        let mono = (l + r) * 0.5;
+                        dst[0] += mono * g0;
+                        dst[1] += mono * g1;
+                    }
+                }
+                voice.position += avail as f64;
+                written += avail;
+            }
+        }
+
+        // 2b. Hoisted resampled (linear / cubic Hermite) or fallback tail for bypassed DSP.
+        for dst in &mut mix[written..block_len] {
+            if voice.position >= end {
+                if looped {
+                    voice.position = voice.position.rem_euclid(end);
+                } else {
+                    voice.ended = true;
+                    return;
+                }
+            }
+            let (raw, underrun) = sample_non_streaming_frame(
+                samples,
+                ch,
+                voice.position,
+                params.end_frames,
+                looped,
+                params.hermite_eligible,
+                underrun_frames,
+            );
+            voice.position += params.step;
+            if !underrun {
+                let l = raw[0] * input_gain;
+                let r = raw[1] * input_gain;
+                let l = if l.is_finite() { l } else { 0.0 };
+                let r = if r.is_finite() { r } else { 0.0 };
+                if spatial {
+                    let mono = (l + r) * 0.5;
+                    dst[0] += mono * g0;
+                    dst[1] += mono * g1;
+                } else {
+                    dst[0] += l * g0;
+                    dst[1] += r * g1;
+                }
+            }
+        }
+        return;
+    }
+
+    // 3. Bypassed-DSP streaming path.
+    if dsp_bypassed {
+        let g0 = gain[0];
+        let g1 = gain[1];
+        for dst in mix.iter_mut() {
+            if voice.position >= voice.intent.end {
+                if voice.intent.looped {
+                    voice.position = voice.position.rem_euclid(voice.intent.end);
+                } else {
+                    voice.ended = true;
+                    return;
+                }
+            }
+            let (raw, underrun) =
+                sample_streaming_frame(voice, params, underrun_frames, segment_crossings);
+            voice.position += params.step;
+            if !underrun {
+                let l = raw[0] * input_gain;
+                let r = raw[1] * input_gain;
+                let l = if l.is_finite() { l } else { 0.0 };
+                let r = if r.is_finite() { r } else { 0.0 };
+                if spatial {
+                    let mono = (l + r) * 0.5;
+                    dst[0] += mono * g0;
+                    dst[1] += mono * g1;
+                } else {
+                    dst[0] += l * g0;
+                    dst[1] += r * g1;
+                }
+            }
+        }
+        return;
+    }
+
+    // 4. Active DSP and/or Freeverb reverb path: gather voice samples into stack `voice_buf`,
+    //    run `dsp.process_block` once in cache, then accumulate into `mix`.
+    let mut underrun_mask = [false; MIX_BLOCK_FRAMES];
+    let mut any_underrun = false;
+    let mut count = 0usize;
+    let end = voice.intent.end;
+    let looped = voice.intent.looped;
+
+    while count < block_len {
+        if voice.position >= end {
+            if looped {
+                voice.position = voice.position.rem_euclid(end);
+            } else {
+                let tail = voice.intent.dsp.reverb_tail_frames();
+                if tail > 0 {
+                    voice.source_finished = true;
+                    let drain = tail.min(block_len - count);
+                    voice.reverb_tail_remaining = tail - drain;
+                    voice_buf[count..count + drain].fill([0.0; 2]);
+                    count += drain;
+                    if voice.reverb_tail_remaining == 0 {
+                        voice.ended = true;
+                    }
+                } else {
+                    voice.ended = true;
+                }
+                break;
+            }
+        }
+        let (raw, underrun) = if is_contiguous {
+            sample_non_streaming_frame(
+                &voice.intent.clip.samples,
+                voice.intent.clip.channels,
+                voice.position,
+                params.end_frames,
+                looped,
+                params.hermite_eligible,
+                underrun_frames,
+            )
+        } else {
+            sample_streaming_frame(voice, params, underrun_frames, segment_crossings)
+        };
+        voice_buf[count] = [raw[0] * input_gain, raw[1] * input_gain];
+        if underrun {
+            underrun_mask[count] = true;
+            any_underrun = true;
+        }
+        voice.position += params.step;
+        count += 1;
+    }
+
+    if count == 0 {
+        return;
+    }
+    voice
+        .dsp
+        .process_block(&voice.intent.dsp, &mut voice_buf[..count]);
+    accumulate_voice_block(
+        &mut mix[..count],
+        &voice_buf[..count],
+        gain,
+        spatial,
+        any_underrun.then_some(&underrun_mask[..count]),
+    );
 }
 
 /// Render a single stereo sample from `voice` using hoisted `params`, accumulating
@@ -418,7 +931,16 @@ impl Mixer {
         RetiredAudio {
             _voices: std::mem::take(&mut self.voices),
             _intents: Vec::new(),
+            _reverbs: Vec::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn voice_reverb_ptrs(&self, key: &str) -> Option<[usize; 24]> {
+        self.voices
+            .iter()
+            .find(|v| v.intent.key == key)
+            .and_then(|v| v.dsp.reverb_delay_line_ptrs())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -435,34 +957,41 @@ impl Mixer {
             .iter()
             .any(|intent| intent.music_group.is_some() && !intent.window_ready)
         {
-            let pending_groups: std::collections::BTreeSet<_> = frame
-                .voices
-                .iter()
-                .filter_map(|intent| intent.music_group.as_ref())
-                .filter(|group| {
-                    frame.voices.iter().any(|intent| {
-                        intent.music_group.as_ref() == Some(*group)
-                            && !self.voices.iter().any(|v| v.intent.key == intent.key)
-                    }) && frame.voices.iter().any(|intent| {
-                        intent.music_group.as_ref() == Some(*group) && !intent.window_ready
-                    })
-                })
-                .cloned()
-                .collect();
-            if !pending_groups.is_empty() {
+            self.pending_groups_scratch.clear();
+            for intent in &frame.voices {
+                let Some(group) = intent.music_group.as_ref() else {
+                    continue;
+                };
+                if self.pending_groups_scratch.iter().any(|g| g == group) {
+                    continue;
+                }
+                let has_new_member = frame.voices.iter().any(|candidate| {
+                    candidate.music_group.as_ref() == Some(group)
+                        && !self.voices.iter().any(|v| v.intent.key == candidate.key)
+                });
+                let has_unready_member = frame.voices.iter().any(|candidate| {
+                    candidate.music_group.as_ref() == Some(group) && !candidate.window_ready
+                });
+                if has_new_member && has_unready_member {
+                    self.pending_groups_scratch.push(group.clone());
+                }
+            }
+            if !self.pending_groups_scratch.is_empty() {
                 // Withheld voices remain in the pre-publication projection used by the
                 // resource owner. Admission retries at the latest logical source phase.
+                let pending = &self.pending_groups_scratch;
                 frame.voices.retain(|intent| {
                     self.voices.iter().any(|v| v.intent.key == intent.key)
                         || intent
                             .music_group
                             .as_ref()
-                            .is_none_or(|group| !pending_groups.contains(group))
+                            .is_none_or(|group| !pending.iter().any(|p| p == group))
                 });
             }
         }
         let mut retired_voices = Vec::new();
         let mut retired_intents = Vec::new();
+        let mut retired_reverbs = Vec::new();
         let mut i = 0;
         while i < self.voices.len() {
             if frame
@@ -487,25 +1016,28 @@ impl Mixer {
                 } else {
                     delta
                 };
-                let reset_dsp =
-                    voice.intent.paused != intent.paused || voice.intent.dsp != intent.dsp;
-                if reset_dsp {
-                    voice.dsp = super::dsp::State::new(&intent.dsp);
-                    if voice.source_finished {
-                        voice.reverb_tail_remaining = 0;
-                        voice.ended = true;
-                    }
-                }
-                if (voice.intent.paused && !intent.paused)
+                let seek_or_resume = (voice.intent.paused && !intent.paused)
                     || (!voice.ended
                         && !voice.source_finished
-                        && distance > f64::from(intent.clip.sample_rate) * 0.1)
-                {
-                    voice.dsp = super::dsp::State::new(&intent.dsp);
+                        && distance > f64::from(intent.clip.sample_rate) * 0.1);
+                let pause_changed = voice.intent.paused != intent.paused;
+                let dsp_changed = voice.intent.dsp != intent.dsp;
+                if seek_or_resume {
+                    if let Some(old_rev) = voice.dsp.reconfigure(&intent.dsp, true) {
+                        retired_reverbs.push(old_rev);
+                    }
                     voice.position = intent.position;
                     voice.ended = false;
                     voice.source_finished = false;
                     voice.reverb_tail_remaining = 0;
+                } else if pause_changed || dsp_changed {
+                    if let Some(old_rev) = voice.dsp.reconfigure(&intent.dsp, pause_changed) {
+                        retired_reverbs.push(old_rev);
+                    }
+                    if voice.source_finished {
+                        voice.reverb_tail_remaining = 0;
+                        voice.ended = true;
+                    }
                 }
                 retired_intents.push(std::mem::replace(&mut voice.intent, intent));
             } else {
@@ -524,16 +1056,17 @@ impl Mixer {
         RetiredAudio {
             _voices: retired_voices,
             _intents: retired_intents,
+            _reverbs: retired_reverbs,
         }
     }
 
     /// Render an entire audio callback buffer directly into `data`, returning the
     /// number of non-zero output samples. Fast-exits with a single fill when silent.
     ///
-    /// Processes stereo buffers in stack-allocated 64-frame blocks so per-voice
-    /// invariants (`eff_rate`, `end_frames`, `step`, `hermite_eligible`) are hoisted
-    /// out of the inner sample loop with zero heap allocation and bit-exact parity
-    /// with frame-by-frame [`Self::next_frame`].
+    /// Processes buffers in stack-allocated 128-frame voice-outer sub-blocks so
+    /// per-voice invariants, contiguous unity-rate slices, and block DSP/Freeverb
+    /// run tightly in cache with zero heap allocation and bit-exact parity with
+    /// frame-by-frame [`Self::next_frame`].
     pub fn render_chunk<T>(&mut self, data: &mut [T], channels: usize, output_rate: u32) -> u64
     where
         T: cpal::SizedSample + cpal::FromSample<f32>,
@@ -548,12 +1081,13 @@ impl Mixer {
             return 0;
         }
         let mut nonzero = 0u64;
+        let inv_output_rate = 1.0 / f64::from(output_rate);
+        let mut mix_buf = [[0.0f32; 2]; MIX_BLOCK_FRAMES];
+        let mut voice_buf = [[0.0f32; 2]; MIX_BLOCK_FRAMES];
+
         if channels == 2 {
-            const BLOCK_FRAMES: usize = 64;
-            let inv_output_rate = 1.0 / f64::from(output_rate);
-            let mut mix_buf = [[0.0f32; 2]; BLOCK_FRAMES];
             let frames = data.as_chunks_mut::<2>().0;
-            for block in frames.chunks_mut(BLOCK_FRAMES) {
+            for block in frames.chunks_mut(MIX_BLOCK_FRAMES) {
                 let block_len = block.len();
                 mix_buf[..block_len].fill([0.0; 2]);
                 for voice in &mut self.voices {
@@ -565,18 +1099,14 @@ impl Mixer {
                         continue;
                     }
                     let params = VoiceChunkParams::new(&voice.intent, inv_output_rate);
-                    for mixed in &mut mix_buf[..block_len] {
-                        if voice.ended {
-                            break;
-                        }
-                        render_voice_sample(
-                            voice,
-                            params,
-                            mixed,
-                            &mut self.underrun_frames,
-                            &mut self.segment_crossings,
-                        );
-                    }
+                    render_voice_block(
+                        voice,
+                        params,
+                        &mut mix_buf[..block_len],
+                        &mut voice_buf,
+                        &mut self.underrun_frames,
+                        &mut self.segment_crossings,
+                    );
                 }
                 for (output, mixed) in block.iter_mut().zip(&mix_buf[..block_len]) {
                     let left = mixed[0].clamp(-1., 1.);
@@ -586,15 +1116,41 @@ impl Mixer {
                     output[1] = T::from_sample(right);
                 }
             }
+        } else if channels == 1 {
+            for block in data.chunks_mut(MIX_BLOCK_FRAMES) {
+                let block_len = block.len();
+                mix_buf[..block_len].fill([0.0; 2]);
+                for voice in &mut self.voices {
+                    if voice.intent.paused || voice.ended {
+                        continue;
+                    }
+                    if !voice.intent.end.is_finite() || voice.intent.end <= 0. {
+                        voice.ended = true;
+                        continue;
+                    }
+                    let params = VoiceChunkParams::new(&voice.intent, inv_output_rate);
+                    render_voice_block(
+                        voice,
+                        params,
+                        &mut mix_buf[..block_len],
+                        &mut voice_buf,
+                        &mut self.underrun_frames,
+                        &mut self.segment_crossings,
+                    );
+                }
+                for (output, mixed) in block.iter_mut().zip(&mix_buf[..block_len]) {
+                    let left = mixed[0].clamp(-1., 1.);
+                    let right = mixed[1].clamp(-1., 1.);
+                    let value = (left + right) * 0.5;
+                    nonzero += u64::from(value != 0.);
+                    *output = T::from_sample(value);
+                }
+            }
         } else {
             for output in data.chunks_mut(channels) {
                 let stereo = self.next_frame(output_rate);
                 for (channel, sample) in output.iter_mut().enumerate() {
-                    let value = if channels == 1 {
-                        (stereo[0] + stereo[1]) * 0.5
-                    } else {
-                        stereo[channel]
-                    };
+                    let value = stereo[channel];
                     nonzero += u64::from(value != 0.);
                     *sample = T::from_sample(value);
                 }
