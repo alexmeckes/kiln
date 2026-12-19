@@ -4174,16 +4174,32 @@ budgets:
     non-scripted scenes and emits a `scene_script_budget` advisory when any
     scene exceeds `32` active `engine.script@1` entities or `250,000` total
     fuel/tick, while all five workspace examples stay at `advisory_count: 0`.
-- **Wave 43 zero-alloc animation blending, UI layout scratch & agent ergonomics benchmark**:
-  - **Contiguous indexed animation blending & UI layout scratch reuse (`crates/engine_features/src/{animation_blend_eval.rs, rig.rs, ui_layout.rs}`)**:
-    blends skeletal poses over contiguous joint slices (`Vec<Transform>`) with
-    reusable in-place `interpolate_into`/`additive_into` helpers (eliminating
-    per-blend-node `BTreeMap<String, Transform>` and joint-name `String` clones)
-    and pools bounded scratch buffers across UI layout child ordering, wrapping,
-    and traversal while preserving bit-exact pose and layout parity.
-  - **Measured AI agent ergonomics benchmark (`scripts/check-agent-ergonomics.py`)**:
+- **Wave 43–44 zero-alloc animation/UI/physics/desktop-UI passes & measured agent ergonomics**:
+  - **Contiguous indexed animation blending & zero-`BTreeMap` rig stepping (`crates/engine_features/src/{animation_blend_eval.rs, animation_blend.rs, rig.rs}`)**:
+    replaces per-node `BTreeMap<String, Transform>` evaluation and joint-name
+    `String` clones with reusable flat pose arenas (`BlendEvalScratch`,
+    `RigPoseScratch`) indexed by canonical sorted joint order and zero-copy
+    `interpolate_into`/`additive_into` helpers, preserving `.to_bits()` pose
+    parity across 1D/2D/masked/additive graphs and parallel workers.
+  - **Pooled stack-framed UI layout scratch (`crates/engine_features/src/{ui_layout.rs, ui_layout_geometry.rs}`)**:
+    introduces `UiLayoutScratch` (`resolve_ui_layout_with_scratch` + bounded
+    `shrink_to_cap()` thread-local pool) using LIFO stack-framed scratch slices
+    across Row/Column/Fill/Wrap/Grid/Scroll/Clip passes with zero steady-state
+    container `Vec` allocations and exact layout/diagnostic parity.
+  - **Physics 3D & 2D `reconcile`/`publish` zero-alloc sync pass (`crates/engine_physics/src/lib.rs`, `crates/engine_physics2d/src/simulation.rs`)**:
+    adds bounded thread-local `SimulationScratch3d` matching `SimulationScratch2d`,
+    skips unchanged-body `String`/pose cloning during steady-state `reconcile`
+    and `publish`, and prefers zero-alloc `world.iter::<...>()` traversal while
+    preserving 100% bit-exact native == `wasm32` physics & checkpoint parity.
+  - **Bounded native desktop UI glyph alpha-coverage cache (`crates/engine_desktop/src/{native_ui_canvas.rs, native_ui.rs}`)**:
+    caches compact `(offset_x, offset_y, width, height, alpha_bytes)` glyph
+    coverage masks under a strict deterministic byte/entry cap (`<= 2 MiB` /
+    `1,024` glyphs) and caches active variation weight on `EmbeddedFaces`,
+    eliminating per-frame curve re-tessellation and scanline sorting while
+    keeping 100% bit-exact RGBA8 pixel parity.
+  - **Measured zero-compile AI agent ergonomics (`scripts/check-agent-ergonomics.py` & `scripts/check-perf-smoke.py --check-agent-ergonomics`)**:
     verifies all 8 zero-compile `--compact` CLI commands (`context`, `health`,
     `scene-tree`, `budget`, `asset-audit`, `validate-scenes`, `find`, `schema`)
-    against `examples/sky-citadel` and `examples/neon-swarm` for exit `0`,
-    valid JSON envelopes, per-command (`16 KiB`) and full-loop (`64 KiB`)
-    context budgets, and wall-clock latency ceilings (plus `<0.1s` `--self-test`).
+    against `examples/sky-citadel` (**35.3 KiB** total loop) and
+    `examples/neon-swarm` (**33.6 KiB** total loop) well under the `64 KiB`
+    full-loop and `16 KiB`/command budgets (with `<0.1s` `--self-test`).

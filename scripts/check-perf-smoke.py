@@ -34,6 +34,11 @@ Optional Wave 42 deep performance gates:
   - --check-canonical-hash runs `canonical_hash_bench` (both default oracle
     allocation comparisons and `--scene-digest` 256-actor replay digest checks).
 
+Optional Wave 44 agent-ergonomics gate:
+  - --check-agent-ergonomics runs `scripts/check-agent-ergonomics.py --json`
+    against `examples/sky-citadel` and `examples/neon-swarm` (auto-detecting
+    `kiln` or skipping gracefully unless `--require-kiln` is set).
+
 Zero external dependencies (Python 3 stdlib only). Works on Windows, macOS, and
 Linux, inheriting CARGO_TARGET_DIR and RUSTFLAGS from the caller's environment.
 """
@@ -702,6 +707,153 @@ def run_canonical_hash_check(jobs):
     return evaluated
 
 
+def resolve_kiln_binary(explicit_path=None, env=None, root=ROOT):
+    """Auto-detect a built `kiln` binary under explicit path, CARGO_TARGET_DIR, or <repo>/target."""
+    if explicit_path:
+        return Path(explicit_path)
+    env_map = env if env is not None else os.environ
+    target_dir = env_map.get("CARGO_TARGET_DIR")
+    base = Path(target_dir) if target_dir else (Path(root) / "target")
+    exe_names = ("kiln.exe", "kiln") if os.name == "nt" else ("kiln", "kiln.exe")
+    for profile in ("release", "debug"):
+        for name in exe_names:
+            candidate = base / profile / name
+            if candidate.is_file():
+                return candidate
+    return base / "debug" / exe_names[0]
+
+
+def evaluate_agent_ergonomics_report(report):
+    """Evaluate `scripts/check-agent-ergonomics.py --json` output into a concise smoke summary."""
+    if not isinstance(report, dict):
+        return {
+            "status": "failed",
+            "passed": False,
+            "project_count": 0,
+            "max_loop_bytes": 0,
+            "projects_summary": [],
+            "failures": ["agent-ergonomics output is not a JSON object"],
+        }
+    projects = report.get("projects", [])
+    if not isinstance(projects, list) or not projects:
+        return {
+            "status": "failed",
+            "passed": False,
+            "project_count": 0,
+            "max_loop_bytes": 0,
+            "projects_summary": [],
+            "failures": ["agent-ergonomics report contains no projects"],
+        }
+    failures = []
+    projects_summary = []
+    max_loop_bytes = 0
+    all_projects_ok = True
+    for proj in projects:
+        if not isinstance(proj, dict):
+            all_projects_ok = False
+            failures.append("malformed project entry")
+            continue
+        name = str(proj.get("project", "unknown"))
+        total_bytes = int(proj.get("total_bytes", 0))
+        total_ms = round(float(proj.get("total_ms", 0.0)), 1)
+        proj_ok = proj.get("passed") is True
+        max_loop_bytes = max(max_loop_bytes, total_bytes)
+        projects_summary.append({
+            "project": name,
+            "total_bytes": total_bytes,
+            "total_ms": total_ms,
+            "passed": proj_ok,
+        })
+        if not proj_ok:
+            all_projects_ok = False
+            for reason in proj.get("failures", []) or ["project loop failed"]:
+                failures.append(f"{name}: {reason}")
+    passed = report.get("passed") is True and all_projects_ok and len(failures) == 0
+    return {
+        "status": "passed" if passed else "failed",
+        "passed": passed,
+        "project_count": len(projects_summary),
+        "max_loop_bytes": max_loop_bytes,
+        "projects_summary": projects_summary,
+        "failures": failures,
+    }
+
+
+def run_agent_ergonomics_check(
+    budget_scale=1.0,
+    kiln_bin=None,
+    require_kiln=False,
+    script_path=None,
+):
+    """Run `scripts/check-agent-ergonomics.py --json`, skipping gracefully if no `kiln` binary exists."""
+    script = (
+        Path(script_path)
+        if script_path is not None
+        else ROOT / "scripts" / "check-agent-ergonomics.py"
+    )
+    if not script.is_file():
+        return {
+            "status": "failed" if require_kiln else "skipped",
+            "passed": not require_kiln,
+            "elapsed_s": 0.0,
+            "reason": f"check-agent-ergonomics.py not found at {script}",
+        }
+    resolved_kiln = resolve_kiln_binary(kiln_bin)
+    if not resolved_kiln.is_file():
+        return {
+            "status": "failed" if require_kiln else "skipped",
+            "passed": not require_kiln,
+            "elapsed_s": 0.0,
+            "kiln_bin": str(resolved_kiln),
+            "reason": (
+                f"kiln binary not found at {resolved_kiln}; build with "
+                "`cargo build -p engine_cli --bin kiln --locked -j2` or pass --kiln-bin"
+            ),
+        }
+    cmd = [
+        sys.executable,
+        str(script),
+        "--kiln",
+        str(resolved_kiln),
+        "--budget-scale",
+        str(budget_scale),
+        "--json",
+    ]
+    started = time.monotonic()
+    completed = subprocess.run(
+        cmd,
+        cwd=str(ROOT),
+        env=os.environ.copy(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    elapsed_s = round(time.monotonic() - started, 3)
+    try:
+        raw_report = json.loads(completed.stdout.strip() or "{}")
+    except json.JSONDecodeError as exc:
+        return {
+            "status": "failed",
+            "passed": False,
+            "elapsed_s": elapsed_s,
+            "kiln_bin": str(resolved_kiln),
+            "project_count": 0,
+            "max_loop_bytes": 0,
+            "projects_summary": [],
+            "failures": [f"invalid JSON from check-agent-ergonomics.py: {exc}"],
+        }
+    evaluated = evaluate_agent_ergonomics_report(raw_report)
+    if completed.returncode != 0 and evaluated["passed"]:
+        evaluated["passed"] = False
+        evaluated["status"] = "failed"
+        evaluated["failures"].append(f"check-agent-ergonomics.py exited {completed.returncode}")
+    evaluated["elapsed_s"] = elapsed_s
+    evaluated["kiln_bin"] = str(resolved_kiln)
+    return evaluated
+
+
 def format_table(
     rows,
     invariants,
@@ -713,6 +865,7 @@ def format_table(
     sky_citadel_report=None,
     script_vm_report=None,
     canonical_hash_report=None,
+    agent_ergonomics_report=None,
 ):
     """Render a concise ASCII summary table for terminal output."""
     lines = []
@@ -796,6 +949,21 @@ def format_table(
             f"(max {canonical_hash_report['max_scene_calls']} calls / "
             f"{canonical_hash_report['max_scene_bytes']} B)  {status}"
         )
+    if agent_ergonomics_report is not None:
+        if agent_ergonomics_report["status"] == "skipped":
+            lines.append(
+                f"[agent-ergonomics] SKIP ({agent_ergonomics_report.get('reason', 'kiln absent')})"
+            )
+        else:
+            status = "PASS" if agent_ergonomics_report["passed"] else "FAIL"
+            proj_parts = ", ".join(
+                f"{p['project']}={p['total_bytes'] / 1024.0:.1f} KiB"
+                for p in agent_ergonomics_report.get("projects_summary", [])
+            )
+            lines.append(
+                f"[agent-ergonomics] projects={agent_ergonomics_report['project_count']} "
+                f"({proj_parts or 'none'})  {status}"
+            )
     lines.append("=" * 84)
     timing_parts = ", ".join(f"{k}={v:.1f}s" for k, v in timings_s.items())
     overall = "PASS" if passed else "FAIL"
@@ -979,9 +1147,19 @@ def self_test():
             "max_scene_calls": 12,
             "max_scene_bytes": 4096,
         },
+        agent_ergonomics_report={
+            "status": "passed",
+            "passed": True,
+            "project_count": 2,
+            "max_loop_bytes": 36147,
+            "projects_summary": [
+                {"project": "examples/sky-citadel", "total_bytes": 36147, "total_ms": 620.0, "passed": True},
+                {"project": "examples/neon-swarm", "total_bytes": 34406, "total_ms": 590.0, "passed": True},
+            ],
+        },
     )
     assert "[neon-swarm]" in table and "[sky-citadel]" in table and "[image-diff]" in table
-    assert "[script-vm]" in table and "[canonical-hash]" in table
+    assert "[script-vm]" in table and "[canonical-hash]" in table and "[agent-ergonomics]" in table
 
     # Wave 42 self-tests: Script VM benchmark & canonical_hash_bench evaluation
     svm_ok = evaluate_script_vm_report(
@@ -1080,10 +1258,69 @@ def self_test():
     ch_regressed = evaluate_canonical_hash_reports(sample_ch_default, bad_scene)
     assert not ch_regressed["passed"] and any("calls" in f for f in ch_regressed["failures"])
 
-    parsed_all = parse_args(["--check-all-showcases", "--check-script-vm", "--check-canonical-hash"])
+    # Wave 44 self-tests: Agent ergonomics integration
+    ae_ok = evaluate_agent_ergonomics_report(
+        {
+            "passed": True,
+            "projects": [
+                {
+                    "project": "examples/sky-citadel",
+                    "total_bytes": 36147,
+                    "total_ms": 610.0,
+                    "passed": True,
+                    "failures": [],
+                },
+                {
+                    "project": "examples/neon-swarm",
+                    "total_bytes": 34406,
+                    "total_ms": 580.0,
+                    "passed": True,
+                    "failures": [],
+                },
+            ],
+        }
+    )
+    assert ae_ok["passed"] and ae_ok["project_count"] == 2 and ae_ok["max_loop_bytes"] == 36147
+
+    ae_fail = evaluate_agent_ergonomics_report(
+        {
+            "passed": False,
+            "projects": [
+                {
+                    "project": "examples/sky-citadel",
+                    "total_bytes": 70000,
+                    "total_ms": 610.0,
+                    "passed": False,
+                    "failures": ["loop_bytes 70000 > 65536"],
+                }
+            ],
+        }
+    )
+    assert not ae_fail["passed"] and any("loop_bytes" in f for f in ae_fail["failures"])
+
+    with tempfile.TemporaryDirectory() as td:
+        ae_skip = run_agent_ergonomics_check(
+            kiln_bin=Path(td) / "missing-kiln", require_kiln=False
+        )
+        assert ae_skip["status"] == "skipped" and ae_skip["passed"]
+        ae_req_fail = run_agent_ergonomics_check(
+            kiln_bin=Path(td) / "missing-kiln", require_kiln=True
+        )
+        assert ae_req_fail["status"] == "failed" and not ae_req_fail["passed"]
+
+    parsed_all = parse_args(
+        [
+            "--check-all-showcases",
+            "--check-script-vm",
+            "--check-canonical-hash",
+            "--check-agent-ergonomics",
+            "--require-kiln",
+        ]
+    )
     assert parsed_all.check_all_showcases
     assert parsed_all.check_neon_swarm and parsed_all.check_sky_citadel
     assert parsed_all.check_script_vm and parsed_all.check_canonical_hash
+    assert parsed_all.check_agent_ergonomics and parsed_all.require_kiln
 
     print("check-perf-smoke self-test: PASS")
     return 0
@@ -1182,6 +1419,22 @@ def parse_args(argv=None):
         "--check-canonical-hash",
         action="store_true",
         help="Run release engine_core canonical_hash_bench (default + --scene-digest) allocation checks.",
+    )
+    parser.add_argument(
+        "--check-agent-ergonomics",
+        action="store_true",
+        help="Run scripts/check-agent-ergonomics.py --json against workspace examples.",
+    )
+    parser.add_argument(
+        "--kiln-bin",
+        type=str,
+        default=None,
+        help="Optional prebuilt kiln binary path for --check-agent-ergonomics.",
+    )
+    parser.add_argument(
+        "--require-kiln",
+        action="store_true",
+        help="With --check-agent-ergonomics, fail if no built kiln binary is found.",
     )
     parser.add_argument(
         "--self-test",
@@ -1302,6 +1555,28 @@ def main(argv=None):
         if not canonical_hash_report["passed"]:
             passed = False
 
+    agent_ergonomics_report = None
+    if args.check_agent_ergonomics:
+        try:
+            agent_ergonomics_report = run_agent_ergonomics_check(
+                budget_scale=args.budget_scale,
+                kiln_bin=args.kiln_bin or args.engine_bin,
+                require_kiln=args.require_kiln,
+            )
+        except Exception as exc:
+            agent_ergonomics_report = {
+                "status": "failed",
+                "passed": False,
+                "elapsed_s": 0.0,
+                "project_count": 0,
+                "max_loop_bytes": 0,
+                "projects_summary": [],
+                "error": str(exc),
+            }
+        timings_s["agent_ergonomics"] = agent_ergonomics_report["elapsed_s"]
+        if not agent_ergonomics_report["passed"]:
+            passed = False
+
     if args.json:
         payload = {
             "passed": passed,
@@ -1323,6 +1598,8 @@ def main(argv=None):
             payload["script_vm"] = script_vm_report
         if canonical_hash_report is not None:
             payload["canonical_hash"] = canonical_hash_report
+        if agent_ergonomics_report is not None:
+            payload["agent_ergonomics"] = agent_ergonomics_report
         print(json.dumps(payload, indent=2))
     else:
         print(
@@ -1337,6 +1614,7 @@ def main(argv=None):
                 sky_citadel_report=sky_citadel_report,
                 script_vm_report=script_vm_report,
                 canonical_hash_report=canonical_hash_report,
+                agent_ergonomics_report=agent_ergonomics_report,
             )
         )
 
