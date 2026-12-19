@@ -9,6 +9,7 @@ pub(super) struct Geometry {
     pub(super) content_size: [f32; 2],
     pub(super) overflows: bool,
 }
+
 pub(super) fn inner_rect(rect: [f32; 4], padding: [f32; 4]) -> [f32; 4] {
     let [top, right, bottom, left] = padding;
     [
@@ -18,6 +19,7 @@ pub(super) fn inner_rect(rect: [f32; 4], padding: [f32; 4]) -> [f32; 4] {
         (rect[3] - top - bottom).max(0.),
     ]
 }
+
 pub(super) fn dimension(node: &Node, axis: usize, available: f32, stretch: bool) -> f32 {
     let length = [node.layout.width, node.layout.height][axis];
     let value = match length {
@@ -50,9 +52,11 @@ pub(super) fn dimension(node: &Node, axis: usize, available: f32, stretch: bool)
     value.clamp(node.layout.min_size[axis], node.layout.max_size[axis])
 }
 
-/// Weighted allocation with min/max freezing. Fixed/percentage children never
-/// shrink implicitly; unsatisfied minimums produce honest overflow diagnostics.
-pub(super) fn flow_sizes(
+/// Weighted allocation with min/max freezing into `scratch.floats[sizes_base..]`.
+/// Fixed/percentage children never shrink implicitly; unsatisfied minimums
+/// produce honest overflow diagnostics.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn flow_sizes_into(
     tree: &Tree,
     children: &[&str],
     axis: usize,
@@ -60,9 +64,12 @@ pub(super) fn flow_sizes(
     cross_available: f32,
     stretch: bool,
     gap: f32,
-) -> Result<Vec<f32>, String> {
-    let mut sizes = vec![0.; children.len()];
-    let mut free = Vec::new();
+    scratch: &mut UiLayoutScratch,
+) -> Result<usize, String> {
+    let sizes_base = scratch.floats.len();
+    let free_base = scratch.fill_free.len();
+    let allocs_base = scratch.fill_allocs.len();
+    scratch.floats.resize(sizes_base + children.len(), 0.);
     let mut remaining = available - gap * children.len().saturating_sub(1) as f32;
     for (index, &id) in children.iter().enumerate() {
         let node = &tree.nodes[id];
@@ -71,63 +78,73 @@ pub(super) fn flow_sizes(
             value,
         }) = [node.layout.width, node.layout.height][axis]
         {
-            free.push((index, value));
+            scratch.fill_free.push((index, value));
         } else {
-            sizes[index] = if axis == 1 {
-                height_at_width(
-                    tree,
-                    node,
-                    available,
-                    dimension(node, 0, cross_available, stretch),
-                    false,
-                )?
+            let size = if axis == 1 {
+                let width = dimension(node, 0, cross_available, stretch);
+                match height_at_width(tree, node, available, width, false, scratch) {
+                    Ok(h) => h,
+                    Err(err) => {
+                        scratch.floats.truncate(sizes_base);
+                        scratch.fill_free.truncate(free_base);
+                        scratch.fill_allocs.truncate(allocs_base);
+                        return Err(err);
+                    }
+                }
             } else {
                 dimension(node, axis, available, false)
             };
-            remaining -= sizes[index];
+            scratch.floats[sizes_base + index] = size;
+            remaining -= size;
         }
     }
-    if free.is_empty() {
-        return Ok(sizes);
+    if scratch.fill_free.len() == free_base {
+        return Ok(sizes_base);
     }
-    let mut allocations = Vec::with_capacity(free.len());
-    while !free.is_empty() {
-        let total_weight: f32 = free.iter().map(|(_, weight)| *weight).sum();
-        allocations.clear();
+    while scratch.fill_free.len() > free_base {
+        let total_weight: f32 = scratch.fill_free[free_base..]
+            .iter()
+            .map(|(_, weight)| *weight)
+            .sum();
+        scratch.fill_allocs.truncate(allocs_base);
         let mut clamped_total = 0.0_f32;
-        for &(index, weight) in &free {
+        for &(index, weight) in &scratch.fill_free[free_base..] {
             let proposed = remaining.max(0.) * (weight / total_weight);
             let node = &tree.nodes[children[index]];
             let clamped = proposed.clamp(node.layout.min_size[axis], node.layout.max_size[axis]);
             clamped_total += clamped;
-            allocations.push((index, proposed, clamped));
+            scratch.fill_allocs.push((index, proposed, clamped));
         }
         // Freeze only constraints that move the total toward the available
         // size. Freezing lower and upper violations together can manufacture
         // overflow even when a feasible allocation exists (max40 + min80 in100).
         let freeze_minimums = clamped_total > remaining;
         let mut any_frozen = false;
-        let mut keep_idx = 0usize;
-        for i in 0..allocations.len() {
-            let (index, proposed, clamped) = allocations[i];
+        let mut keep_idx = free_base;
+        let alloc_count = scratch.fill_allocs.len() - allocs_base;
+        for i in 0..alloc_count {
+            let (index, proposed, clamped) = scratch.fill_allocs[allocs_base + i];
             if (freeze_minimums && clamped > proposed) || (!freeze_minimums && clamped < proposed) {
-                sizes[index] = clamped;
+                scratch.floats[sizes_base + index] = clamped;
                 remaining -= clamped;
                 any_frozen = true;
             } else {
-                free[keep_idx] = free[i];
+                scratch.fill_free[keep_idx] = scratch.fill_free[free_base + i];
                 keep_idx += 1;
             }
         }
         if !any_frozen {
-            for &(index, _, clamped) in &allocations {
-                sizes[index] = clamped;
+            for i in 0..alloc_count {
+                let (index, _, clamped) = scratch.fill_allocs[allocs_base + i];
+                scratch.floats[sizes_base + index] = clamped;
             }
             break;
         }
-        free.truncate(keep_idx);
+        scratch.fill_free.truncate(keep_idx);
     }
-    Ok(sizes)
+    scratch.fill_free.truncate(free_base);
+    scratch.fill_allocs.truncate(allocs_base);
+    Ok(sizes_base)
 }
 
 pub(super) fn measure_text(
@@ -157,6 +174,7 @@ pub(super) fn measure_text(
         measure_ui_text(text, plain, size, color, width)
     }
 }
+
 // Intrinsic sizing only consumes dimensions. Shaped/bitmap text retains its
 // full measurement path; only bundled scalar text has a dimensions-only path.
 pub(super) fn measure_text_metrics(
@@ -186,6 +204,7 @@ pub(super) fn height_at_width(
     available: f32,
     width: f32,
     stretch: bool,
+    scratch: &mut UiLayoutScratch,
 ) -> Result<f32, String> {
     if node
         .layout
@@ -195,7 +214,7 @@ pub(super) fn height_at_width(
         // Auto height is independent of the offered height. Memoization bounds
         // repeated flow basis/allocation queries across deep nested containers.
         let key = (node.memo_index, width.to_bits());
-        let height = if let Some(&height) = tree.heights.borrow().get(&key) {
+        let height = if let Some(&height) = scratch.heights.get(&key) {
             height
         } else {
             let inner_width =
@@ -225,7 +244,7 @@ pub(super) fn height_at_width(
                     let child = &tree.nodes[id];
                     let child_width = dimension(child, 0, inner_width, false);
                     height = height.max(
-                        height_at_width(tree, child, 0., child_width, false)?
+                        height_at_width(tree, child, 0., child_width, false, scratch)?
                             + child.ui.rect[1].max(0.),
                     );
                 }
@@ -233,21 +252,25 @@ pub(super) fn height_at_width(
             } else {
                 let align_override =
                     (node.layout.direction == UiDirection::Row).then_some(UiAlign::Start);
-                child_rects(
+                let rects_base = child_rects_into(
                     tree,
                     node,
                     [0., 0., inner_width, 0.],
                     align_override,
                     Some(UiJustify::Start),
-                )?
-                .into_iter()
-                .map(|(_, rect)| rect[1] + rect[3])
-                .fold(0., f32::max)
+                    scratch,
+                )?;
+                let max_y = scratch.child_rects[rects_base..]
+                    .iter()
+                    .map(|(_, rect)| rect[1] + rect[3])
+                    .fold(0., f32::max);
+                scratch.child_rects.truncate(rects_base);
+                max_y
             };
             let height =
                 (text_height.max(child_height) + node.layout.padding[0] + node.layout.padding[2])
                     .clamp(node.layout.min_size[1], node.layout.max_size[1]);
-            tree.heights.borrow_mut().insert(key, height);
+            scratch.heights.insert(key, height);
             height
         };
         if stretch {
@@ -261,111 +284,121 @@ pub(super) fn height_at_width(
     }
 }
 
-pub(super) fn child_rects<'a>(
-    tree: &Tree<'a>,
-    node: &Node<'a>,
+pub(super) fn child_rects_into(
+    tree: &Tree<'_>,
+    node: &Node<'_>,
     inner: [f32; 4],
     align_override: Option<UiAlign>,
     justify_override: Option<UiJustify>,
-) -> Result<Vec<(&'a str, [f32; 4])>, String> {
+    scratch: &mut UiLayoutScratch,
+) -> Result<usize, String> {
     if node.layout.direction == UiDirection::Overlay {
-        return node
-            .children
-            .iter()
-            .map(|&id| {
-                let child = &tree.nodes[id];
-                let width = dimension(child, 0, inner[2], false);
-                let size = [width, height_at_width(tree, child, inner[3], width, false)?];
-                let mut rect = crate::ui::anchored_rect(&child.ui, [inner[2], inner[3]], size);
-                rect[0] += inner[0];
-                rect[1] += inner[1];
-                Ok((id, rect))
-            })
-            .collect();
+        let out_base = scratch.child_rects.len();
+        for (slot, &id) in node.children.iter().enumerate() {
+            let child = &tree.nodes[id];
+            let width = dimension(child, 0, inner[2], false);
+            let h = match height_at_width(tree, child, inner[3], width, false, scratch) {
+                Ok(h) => h,
+                Err(err) => {
+                    scratch.child_rects.truncate(out_base);
+                    return Err(err);
+                }
+            };
+            let size = [width, h];
+            let mut rect = crate::ui::anchored_rect(&child.ui, [inner[2], inner[3]], size);
+            rect[0] += inner[0];
+            rect[1] += inner[1];
+            scratch.child_rects.push((slot, rect));
+        }
+        return Ok(out_base);
     }
     if node.layout.direction == UiDirection::Grid {
-        return grid_rects(tree, node, inner);
+        return grid_rects_into(tree, node, inner, scratch);
     }
-    flow_rects(tree, node, inner, align_override, justify_override)
+    flow_rects_into(tree, node, inner, align_override, justify_override, scratch)
 }
 
-pub(super) fn grid_rects<'a>(
-    tree: &Tree<'a>,
-    node: &Node<'a>,
+pub(super) fn grid_rects_into(
+    tree: &Tree<'_>,
+    node: &Node<'_>,
     inner: [f32; 4],
-) -> Result<Vec<(&'a str, [f32; 4])>, String> {
+    scratch: &mut UiLayoutScratch,
+) -> Result<usize, String> {
     let columns = node.layout.columns.len();
     let available = (inner[2] - node.layout.gap * columns.saturating_sub(1) as f32).max(0.);
     let weight: f32 = node.layout.columns.iter().sum();
-    let widths: Vec<f32> = node
-        .layout
-        .columns
-        .iter()
-        .map(|value| available * (*value / weight))
-        .collect();
-    let mut output = Vec::with_capacity(node.children.len());
+    let widths_base = scratch.floats.len();
+    for value in &node.layout.columns {
+        scratch.floats.push(available * (*value / weight));
+    }
+    let out_base = scratch.child_rects.len();
     let mut y = inner[1];
-    for row in node.children.chunks(columns) {
-        let heights: Vec<f32> = row
-            .iter()
-            .enumerate()
-            .map(|(column, &id)| {
-                let child = &tree.nodes[id];
-                let width = dimension(
-                    child,
-                    0,
-                    widths[column],
-                    node.layout.align == UiAlign::Stretch,
-                );
-                height_at_width(tree, child, inner[3], width, false)
-            })
-            .collect::<Result<_, String>>()?;
-        let height = heights.iter().copied().fold(0., f32::max);
-        let mut x = inner[0];
+    for (row_idx, row) in node.children.chunks(columns).enumerate() {
+        let heights_base = scratch.floats.len();
         for (column, &id) in row.iter().enumerate() {
             let child = &tree.nodes[id];
-            let width = dimension(
-                child,
-                0,
-                widths[column],
-                node.layout.align == UiAlign::Stretch,
-            );
+            let col_w = scratch.floats[widths_base + column];
+            let width = dimension(child, 0, col_w, node.layout.align == UiAlign::Stretch);
+            let h = match height_at_width(tree, child, inner[3], width, false, scratch) {
+                Ok(h) => h,
+                Err(err) => {
+                    scratch.floats.truncate(widths_base);
+                    scratch.child_rects.truncate(out_base);
+                    return Err(err);
+                }
+            };
+            scratch.floats.push(h);
+        }
+        let height = scratch.floats[heights_base..heights_base + row.len()]
+            .iter()
+            .copied()
+            .fold(0., f32::max);
+        let mut x = inner[0];
+        let row_slot_base = row_idx * columns;
+        for (column, &id) in row.iter().enumerate() {
+            let child = &tree.nodes[id];
+            let col_w = scratch.floats[widths_base + column];
+            let cell_h = scratch.floats[heights_base + column];
+            let width = dimension(child, 0, col_w, node.layout.align == UiAlign::Stretch);
             let offset = match node.layout.align {
-                UiAlign::Center => (widths[column] - width) / 2.,
-                UiAlign::End => widths[column] - width,
+                UiAlign::Center => (col_w - width) / 2.,
+                UiAlign::End => col_w - width,
                 _ => 0.,
             };
-            output.push((
-                id,
+            scratch.child_rects.push((
+                row_slot_base + column,
                 [
                     x + offset + child.ui.rect[0],
                     y + child.ui.rect[1],
                     width,
-                    heights[column],
+                    cell_h,
                 ],
             ));
-            x += widths[column] + node.layout.gap;
+            x += col_w + node.layout.gap;
         }
+        scratch.floats.truncate(heights_base);
         y += height + node.layout.gap;
     }
-    Ok(output)
+    scratch.floats.truncate(widths_base);
+    Ok(out_base)
 }
 
-pub(super) fn flow_rects<'a>(
-    tree: &Tree<'a>,
-    node: &Node<'a>,
+pub(super) fn flow_rects_into(
+    tree: &Tree<'_>,
+    node: &Node<'_>,
     inner: [f32; 4],
     align_override: Option<UiAlign>,
     justify_override: Option<UiJustify>,
-) -> Result<Vec<(&'a str, [f32; 4])>, String> {
+    scratch: &mut UiLayoutScratch,
+) -> Result<usize, String> {
     let align = align_override.unwrap_or(node.layout.align);
     let justify = justify_override.unwrap_or(node.layout.justify);
     let axis = usize::from(node.layout.direction == UiDirection::Column);
     let cross = 1 - axis;
     let stretch_cross = !node.layout.wrap && align == UiAlign::Stretch;
-    // Wrapping partitions the already ordered child list into contiguous slices.
-    // Both line grouping and rectangle placement can borrow IDs for this call.
-    let mut lines = Vec::with_capacity(1);
+    // Wrapping partitions the already ordered child list into contiguous index
+    // ranges stored on `scratch.line_ranges` without per-container heap allocations.
+    let lines_base = scratch.line_ranges.len();
     let mut line_start = 0;
     let mut used = 0.;
     for (index, &id) in node.children.iter().enumerate() {
@@ -376,7 +409,13 @@ pub(super) fn flow_rects<'a>(
             child.layout.min_size[axis]
         } else if axis == 1 {
             let width = dimension(child, 0, inner[2], stretch_cross);
-            height_at_width(tree, child, inner[3], width, false)?
+            match height_at_width(tree, child, inner[3], width, false, scratch) {
+                Ok(h) => h,
+                Err(err) => {
+                    scratch.line_ranges.truncate(lines_base);
+                    return Err(err);
+                }
+            }
         } else {
             dimension(child, axis, inner[axis + 2], false)
         };
@@ -384,7 +423,7 @@ pub(super) fn flow_rects<'a>(
             && index > line_start
             && used + node.layout.gap + basis > inner[axis + 2]
         {
-            lines.push(&node.children[line_start..index]);
+            scratch.line_ranges.push((line_start, index));
             line_start = index;
             used = basis;
         } else {
@@ -394,12 +433,15 @@ pub(super) fn flow_rects<'a>(
             used += basis;
         }
     }
-    lines.push(&node.children[line_start..]);
+    scratch.line_ranges.push((line_start, node.children.len()));
+    let lines_end = scratch.line_ranges.len();
     let wrapped = node.layout.wrap;
-    let mut output = Vec::with_capacity(node.children.len());
+    let out_base = scratch.child_rects.len();
     let mut line_offset = 0.;
-    for line in lines {
-        let mut sizes = flow_sizes(
+    for line_idx in lines_base..lines_end {
+        let (l_start, l_end) = scratch.line_ranges[line_idx];
+        let line = &node.children[l_start..l_end];
+        let sizes_base = match flow_sizes_into(
             tree,
             line,
             axis,
@@ -407,7 +449,15 @@ pub(super) fn flow_rects<'a>(
             inner[cross + 2],
             stretch_cross,
             node.layout.gap,
-        )?;
+            scratch,
+        ) {
+            Ok(base) => base,
+            Err(err) => {
+                scratch.line_ranges.truncate(lines_base);
+                scratch.child_rects.truncate(out_base);
+                return Err(err);
+            }
+        };
         if axis == 1 {
             for (index, &id) in line.iter().enumerate() {
                 let child = &tree.nodes[id];
@@ -417,24 +467,44 @@ pub(super) fn flow_rects<'a>(
                     .is_some_and(|l| l.kind == UiLengthKind::Auto)
                 {
                     let width = dimension(child, 0, inner[2], stretch_cross);
-                    sizes[index] = height_at_width(tree, child, inner[3], width, false)?;
+                    let h = match height_at_width(tree, child, inner[3], width, false, scratch) {
+                        Ok(h) => h,
+                        Err(err) => {
+                            scratch.floats.truncate(sizes_base);
+                            scratch.line_ranges.truncate(lines_base);
+                            scratch.child_rects.truncate(out_base);
+                            return Err(err);
+                        }
+                    };
+                    scratch.floats[sizes_base + index] = h;
                 }
             }
         }
-        let mut cross_sizes: Vec<f32> = line
-            .iter()
-            .enumerate()
-            .map(|(index, &id)| {
-                let child = &tree.nodes[id];
-                if cross == 1 {
-                    height_at_width(tree, child, inner[3], sizes[index], stretch_cross)
-                } else {
-                    Ok(dimension(child, cross, inner[cross + 2], stretch_cross))
+        let cross_base = scratch.floats.len();
+        for (index, &id) in line.iter().enumerate() {
+            let child = &tree.nodes[id];
+            let main_size = scratch.floats[sizes_base + index];
+            let cross_size = if cross == 1 {
+                match height_at_width(tree, child, inner[3], main_size, stretch_cross, scratch) {
+                    Ok(h) => h,
+                    Err(err) => {
+                        scratch.floats.truncate(sizes_base);
+                        scratch.line_ranges.truncate(lines_base);
+                        scratch.child_rects.truncate(out_base);
+                        return Err(err);
+                    }
                 }
-            })
-            .collect::<Result<_, String>>()?;
+            } else {
+                dimension(child, cross, inner[cross + 2], stretch_cross)
+            };
+            scratch.floats.push(cross_size);
+        }
+        let line_len = line.len();
         let line_cross = if wrapped {
-            let max_cross = cross_sizes.iter().copied().fold(0., f32::max);
+            let max_cross = scratch.floats[cross_base..cross_base + line_len]
+                .iter()
+                .copied()
+                .fold(0., f32::max);
             if cross == 1 && align == UiAlign::Stretch {
                 for (index, &id) in line.iter().enumerate() {
                     let child = &tree.nodes[id];
@@ -444,7 +514,8 @@ pub(super) fn flow_rects<'a>(
                             .height
                             .is_some_and(|l| l.kind == UiLengthKind::Auto);
                     if stretchable {
-                        cross_sizes[index] = cross_sizes[index]
+                        let slot = &mut scratch.floats[cross_base + index];
+                        *slot = (*slot)
                             .max(max_cross)
                             .clamp(child.layout.min_size[1], child.layout.max_size[1]);
                     }
@@ -454,8 +525,10 @@ pub(super) fn flow_rects<'a>(
         } else {
             inner[cross + 2]
         };
-        let used =
-            sizes.iter().sum::<f32>() + node.layout.gap * sizes.len().saturating_sub(1) as f32;
+        let used = scratch.floats[sizes_base..sizes_base + line_len]
+            .iter()
+            .sum::<f32>()
+            + node.layout.gap * line_len.saturating_sub(1) as f32;
         let spare = (inner[axis + 2] - used).max(0.);
         let mut cursor = match justify {
             UiJustify::Center => spare / 2.,
@@ -463,14 +536,15 @@ pub(super) fn flow_rects<'a>(
             _ => 0.,
         };
         let gap = node.layout.gap
-            + if justify == UiJustify::SpaceBetween && sizes.len() > 1 {
-                spare / (sizes.len() - 1) as f32
+            + if justify == UiJustify::SpaceBetween && line_len > 1 {
+                spare / (line_len - 1) as f32
             } else {
                 0.
             };
         for (index, &id) in line.iter().enumerate() {
             let child = &tree.nodes[id];
-            let cross_size = cross_sizes[index];
+            let main_size = scratch.floats[sizes_base + index];
+            let cross_size = scratch.floats[cross_base + index];
             let offset = match align {
                 UiAlign::Center => (line_cross - cross_size) / 2.,
                 UiAlign::End => line_cross - cross_size,
@@ -479,14 +553,16 @@ pub(super) fn flow_rects<'a>(
             let mut rect = [0.; 4];
             rect[axis] = inner[axis] + cursor + child.ui.rect[axis];
             rect[cross] = inner[cross] + line_offset + offset + child.ui.rect[cross];
-            rect[axis + 2] = sizes[index];
+            rect[axis + 2] = main_size;
             rect[cross + 2] = cross_size;
-            output.push((id, rect));
-            cursor += sizes[index] + gap;
+            scratch.child_rects.push((l_start + index, rect));
+            cursor += main_size + gap;
         }
+        scratch.floats.truncate(sizes_base);
         line_offset += line_cross + node.layout.gap;
     }
-    Ok(output)
+    scratch.line_ranges.truncate(lines_base);
+    Ok(out_base)
 }
 
 pub(super) fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -499,11 +575,13 @@ pub(super) fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
         (a[1] + a[3]).max(b[1] + b[3]) - top,
     ]
 }
+
 pub(super) fn geometry<'a>(
     tree: &Tree<'a>,
     id: &'a str,
     rect: [f32; 4],
     output: &mut BTreeMap<&'a str, Geometry>,
+    scratch: &mut UiLayoutScratch,
 ) -> Result<[f32; 4], String> {
     let node = &tree.nodes[id];
     let inner = inner_rect(rect, node.layout.padding);
@@ -530,9 +608,21 @@ pub(super) fn geometry<'a>(
     let mut extent = text.as_ref().map_or(inner, |text| {
         union(inner, [inner[0], inner[1], text.size[0], text.size[1]])
     });
-    for (child, rect) in child_rects(tree, node, inner, None, None)? {
-        extent = union(extent, geometry(tree, child, rect, output)?);
+    let rects_base = child_rects_into(tree, node, inner, None, None, scratch)?;
+    let rects_end = scratch.child_rects.len();
+    for idx in rects_base..rects_end {
+        let (slot, child_rect) = scratch.child_rects[idx];
+        let child = node.children[slot];
+        let child_extent = match geometry(tree, child, child_rect, output, scratch) {
+            Ok(ext) => ext,
+            Err(err) => {
+                scratch.child_rects.truncate(rects_base);
+                return Err(err);
+            }
+        };
+        extent = union(extent, child_extent);
     }
+    scratch.child_rects.truncate(rects_base);
     let content_size = [
         (extent[0] + extent[2] - inner[0]).max(inner[2]),
         (extent[1] + extent[3] - inner[1]).max(inner[3]),
@@ -560,6 +650,7 @@ pub(super) fn geometry<'a>(
         Ok(rect)
     }
 }
+
 pub(super) fn intersection(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let (x, width) = intersect_span(a[0], a[2], b[0], b[2]);
     let (y, height) = intersect_span(a[1], a[3], b[1], b[3]);
@@ -582,6 +673,7 @@ pub(super) fn intersect_span(a: f32, a_size: f32, b: f32, b_size: f32) -> (f32, 
     let start = a.max(b);
     (start, (a_end.min(b_end) - f64::from(start)).max(0.) as f32)
 }
+
 pub(super) fn translated(mut rect: [f32; 4], offset: [f32; 2]) -> [f32; 4] {
     rect[0] -= offset[0];
     rect[1] -= offset[1];
