@@ -430,8 +430,19 @@ impl ValidateScratch2d {
     }
 }
 
+const MAX_PAIR_SCRATCH_CAP_2D: usize = MAX_BODIES2D * 2;
+
+#[inline]
+fn cap_pair_vec_2d<T>(vec: &mut Vec<T>, cap: usize) {
+    vec.clear();
+    if vec.capacity() > cap {
+        vec.shrink_to(cap);
+    }
+}
+
 #[derive(Default)]
 struct PairDiffScratch2d {
+    current_indices: Vec<(usize, usize)>,
     to_add: Vec<Pair>,
     to_remove: Vec<Pair>,
 }
@@ -952,9 +963,22 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
+#[inline]
+fn collider_slot_from_index(
+    index: &[Option<(u32, String)>],
+    handle: ColliderHandle,
+) -> Option<(usize, &str)> {
+    let (idx, generation) = handle.into_raw_parts();
+    let idx = idx as usize;
+    index
+        .get(idx)
+        .and_then(|slot| slot.as_ref())
+        .and_then(|(g, id)| (*g == generation).then_some((idx, id.as_str())))
+}
 fn diff_pair_set(
     existing: &mut BTreeSet<Pair>,
-    current: &mut Vec<(&str, &str)>,
+    current: &mut Vec<(usize, usize)>,
+    collider_index: &[Option<(u32, String)>],
     started_kind: &'static str,
     ended_kind: &'static str,
     events: &mut Vec<(&'static str, Pair)>,
@@ -962,16 +986,19 @@ fn diff_pair_set(
     if current.is_empty() && existing.is_empty() {
         return;
     }
-    current.sort_unstable();
-    current.dedup();
-    let mut to_add = PAIR_DIFF_SCRATCH_2D.with(|cell| {
-        cell.try_borrow_mut()
-            .map(|mut s| std::mem::take(&mut s.to_add))
-            .unwrap_or_default()
+    let id_of = |idx: usize| collider_index[idx].as_ref().unwrap().1.as_str();
+    current.sort_unstable_by(|&(a1, b1), &(a2, b2)| {
+        (id_of(a1), id_of(b1)).cmp(&(id_of(a2), id_of(b2)))
     });
-    let mut to_remove = PAIR_DIFF_SCRATCH_2D.with(|cell| {
+    current.dedup_by(|(a1, b1), (a2, b2)| id_of(*a1) == id_of(*a2) && id_of(*b1) == id_of(*b2));
+    let (mut to_add, mut to_remove) = PAIR_DIFF_SCRATCH_2D.with(|cell| {
         cell.try_borrow_mut()
-            .map(|mut s| std::mem::take(&mut s.to_remove))
+            .map(|mut s| {
+                (
+                    std::mem::take(&mut s.to_add),
+                    std::mem::take(&mut s.to_remove),
+                )
+            })
             .unwrap_or_default()
     });
     to_add.clear();
@@ -979,8 +1006,9 @@ fn diff_pair_set(
     {
         let mut old_iter = existing.iter().peekable();
         let mut new_iter = current.iter().peekable();
-        while let (Some(&old), Some(&&new)) = (old_iter.peek(), new_iter.peek()) {
-            match (old.0.as_str(), old.1.as_str()).cmp(&new) {
+        while let (Some(&old), Some(&&(ia, ib))) = (old_iter.peek(), new_iter.peek()) {
+            let new_pair = (id_of(ia), id_of(ib));
+            match (old.0.as_str(), old.1.as_str()).cmp(&new_pair) {
                 std::cmp::Ordering::Equal => {
                     old_iter.next();
                     new_iter.next();
@@ -990,7 +1018,7 @@ fn diff_pair_set(
                     old_iter.next();
                 }
                 std::cmp::Ordering::Greater => {
-                    to_add.push((new.0.to_owned(), new.1.to_owned()));
+                    to_add.push((new_pair.0.to_owned(), new_pair.1.to_owned()));
                     new_iter.next();
                 }
             }
@@ -998,8 +1026,8 @@ fn diff_pair_set(
         for old in old_iter {
             to_remove.push(old.clone());
         }
-        for &new in new_iter {
-            to_add.push((new.0.to_owned(), new.1.to_owned()));
+        for &(ia, ib) in new_iter {
+            to_add.push((id_of(ia).to_owned(), id_of(ib).to_owned()));
         }
     }
     for pair in to_add.drain(..) {
@@ -1010,6 +1038,8 @@ fn diff_pair_set(
         existing.remove(&pair);
         events.push((ended_kind, pair));
     }
+    cap_pair_vec_2d(&mut to_add, MAX_PAIR_SCRATCH_CAP_2D);
+    cap_pair_vec_2d(&mut to_remove, MAX_PAIR_SCRATCH_CAP_2D);
     PAIR_DIFF_SCRATCH_2D.with(|cell| {
         if let Ok(mut s) = cell.try_borrow_mut() {
             s.to_add = to_add;
@@ -1020,22 +1050,28 @@ fn diff_pair_set(
 pub(crate) fn diff_pairs(state: &mut PhysicsState, events: &mut Vec<(&'static str, Pair)>) {
     state.ensure_collider_index();
     let collider_index = &state.collider_to_entity;
-    let mut current: Vec<(&str, &str)> = Vec::new();
+    let mut current = PAIR_DIFF_SCRATCH_2D.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut s.current_indices))
+            .unwrap_or_default()
+    });
+    current.clear();
     for p in state
         .world
         .contact_pairs()
         .filter(|p| p.has_any_active_contact())
     {
-        if let (Some(a), Some(b)) = (
-            collider_entity_from_index(collider_index, p.collider1),
-            collider_entity_from_index(collider_index, p.collider2),
+        if let (Some((ia, a)), Some((ib, b))) = (
+            collider_slot_from_index(collider_index, p.collider1),
+            collider_slot_from_index(collider_index, p.collider2),
         ) {
-            current.push(if a < b { (a, b) } else { (b, a) });
+            current.push(if a < b { (ia, ib) } else { (ib, ia) });
         }
     }
     diff_pair_set(
         &mut state.contacts,
         &mut current,
+        collider_index,
         "physics2d.collision.started",
         "physics2d.collision.ended",
         events,
@@ -1046,20 +1082,27 @@ pub(crate) fn diff_pairs(state: &mut PhysicsState, events: &mut Vec<(&'static st
         .intersection_pairs()
         .filter(|(_, _, _, _, hit)| *hit)
     {
-        if let (Some(a), Some(b)) = (
-            collider_entity_from_index(collider_index, a),
-            collider_entity_from_index(collider_index, b),
+        if let (Some((ia, sa)), Some((ib, sb))) = (
+            collider_slot_from_index(collider_index, a),
+            collider_slot_from_index(collider_index, b),
         ) {
-            current.push(if a < b { (a, b) } else { (b, a) });
+            current.push(if sa < sb { (ia, ib) } else { (ib, ia) });
         }
     }
     diff_pair_set(
         &mut state.sensors,
         &mut current,
+        collider_index,
         "physics2d.sensor.entered",
         "physics2d.sensor.exited",
         events,
     );
+    cap_pair_vec_2d(&mut current, MAX_PAIR_SCRATCH_CAP_2D);
+    PAIR_DIFF_SCRATCH_2D.with(|cell| {
+        if let Ok(mut s) = cell.try_borrow_mut() {
+            s.current_indices = current;
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1482,5 +1525,210 @@ mod tests {
         let handle = deserialized.links[movement::TILES].collider;
         deserialized.world.colliders[handle].set_shape(SharedShape::cuboid(1., 1.));
         assert!(validate(&deserialized).is_err());
+    }
+
+    #[test]
+    fn wave44_physics2d_sync_determinism_checkpoint_sleeping_removed_and_scratch_caps() {
+        use crate::{BodyKind2d, Collider2d, ColliderShape2d, Physics2dPlugin, RigidBody2d};
+        use engine_core::{EngineBuilder, Transform};
+        use engine_model::{EntityDef, Scene};
+        use serde_json::json;
+
+        const FLOOR: &str = "20440000-0000-4000-8000-000000000001";
+        const SENSOR: &str = "20440000-0000-4000-8000-000000000002";
+        const KINEMATIC: &str = "20440000-0000-4000-8000-000000000003";
+        const REMOVABLE: &str = "20440000-0000-4000-8000-000000000004";
+        const TOGGLEABLE: &str = "20440000-0000-4000-8000-000000000005";
+
+        let make_body = |label: &str,
+                         pos: [f32; 2],
+                         scale: [f32; 2],
+                         kind: BodyKind2d,
+                         shape: ColliderShape2d,
+                         sensor: bool| EntityDef {
+            label: label.into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform {
+                        translation: [pos[0], pos[1], 0.0],
+                        scale: [scale[0], scale[1], 1.0],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    crate::RIGID_BODY2D.into(),
+                    json!(RigidBody2d {
+                        kind,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    crate::COLLIDER2D.into(),
+                    json!(Collider2d {
+                        shape,
+                        sensor,
+                        ..Default::default()
+                    }),
+                ),
+            ]),
+        };
+
+        let mut entities = BTreeMap::from([
+            (
+                FLOOR.into(),
+                make_body(
+                    "Floor2D",
+                    [0.0, -0.5],
+                    [20.0, 1.0],
+                    BodyKind2d::Fixed,
+                    ColliderShape2d::Box,
+                    false,
+                ),
+            ),
+            (
+                SENSOR.into(),
+                make_body(
+                    "Sensor2D",
+                    [0.0, 1.0],
+                    [3.0, 2.0],
+                    BodyKind2d::Fixed,
+                    ColliderShape2d::Box,
+                    true,
+                ),
+            ),
+            (
+                KINEMATIC.into(),
+                make_body(
+                    "Kinematic2D",
+                    [-4.0, 1.0],
+                    [1.0, 1.0],
+                    BodyKind2d::Kinematic,
+                    ColliderShape2d::Box,
+                    false,
+                ),
+            ),
+            (
+                REMOVABLE.into(),
+                make_body(
+                    "Removable2D",
+                    [-2.0, 3.0],
+                    [1.0, 1.0],
+                    BodyKind2d::Dynamic,
+                    ColliderShape2d::Circle,
+                    false,
+                ),
+            ),
+            (
+                TOGGLEABLE.into(),
+                make_body(
+                    "Toggleable2D",
+                    [2.0, 3.0],
+                    [1.0, 1.0],
+                    BodyKind2d::Dynamic,
+                    ColliderShape2d::Circle,
+                    false,
+                ),
+            ),
+        ]);
+        for i in 0..4_u32 {
+            let id = format!("20440000-0000-4000-8000-00000000001{i}");
+            entities.insert(
+                id,
+                make_body(
+                    &format!("Stack2D_{i}"),
+                    [0.0, 1.0 + i as f32 * 1.15],
+                    [1.0, 1.0],
+                    BodyKind2d::Dynamic,
+                    ColliderShape2d::Box,
+                    false,
+                ),
+            );
+        }
+
+        let scene = Scene {
+            schema_version: 1,
+            id: "20440000-0000-4000-8000-000000000000".into(),
+            label: "Wave 44 Physics 2D Sync Determinism".into(),
+            entities,
+        };
+        let make = || {
+            let mut builder = EngineBuilder::new();
+            builder
+                .add_plugin(engine_core::activation::ActivationPlugin)
+                .unwrap();
+            builder.add_plugin(Physics2dPlugin).unwrap();
+            builder.build(scene.clone(), 44).unwrap()
+        };
+
+        let mut run_a = make();
+        let mut run_b = make();
+        for tick in 0..45_u32 {
+            if tick == 10 {
+                let edit_kin = |w: &mut EngineWorld| {
+                    let mut t = w.get::<Transform>(KINEMATIC).unwrap().clone();
+                    t.translation[0] += 0.25;
+                    w.insert(KINEMATIC, t)
+                };
+                run_a = run_a.edited_candidate(edit_kin).unwrap();
+                run_b = run_b.edited_candidate(edit_kin).unwrap();
+            }
+            if tick == 20 {
+                let deactivate = |w: &mut EngineWorld| w.set_entity_active(TOGGLEABLE, false);
+                run_a = run_a.edited_candidate(deactivate).unwrap();
+                run_b = run_b.edited_candidate(deactivate).unwrap();
+            }
+            if tick == 30 {
+                let despawn_and_wake = |w: &mut EngineWorld| {
+                    w.despawn(REMOVABLE)?;
+                    w.set_entity_active(TOGGLEABLE, true)
+                };
+                run_a = run_a.edited_candidate(despawn_and_wake).unwrap();
+                run_b = run_b.edited_candidate(despawn_and_wake).unwrap();
+            }
+            run_a.step(InputState::default()).unwrap();
+            run_b.step(InputState::default()).unwrap();
+        }
+        assert_eq!(
+            run_a.snapshot().unwrap().state_hash,
+            run_b.snapshot().unwrap().state_hash
+        );
+
+        let cp = run_a.checkpoint().unwrap();
+        let mut restored = make();
+        restored
+            .restore(serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap())
+            .unwrap();
+        run_a.advance(60, InputState::default()).unwrap();
+        restored.advance(60, InputState::default()).unwrap();
+        assert_eq!(
+            run_a.checkpoint().unwrap().checksum,
+            restored.checkpoint().unwrap().checksum
+        );
+        assert!(
+            !restored
+                .world()
+                .resource::<PhysicsState>()
+                .unwrap()
+                .links
+                .contains_key(REMOVABLE)
+        );
+
+        // Verify bounded capacity caps on PairDiffScratch2d and SimulationScratch2d.
+        PAIR_DIFF_SCRATCH_2D.with(|cell| {
+            let mut s = cell.borrow_mut();
+            s.current_indices.reserve(MAX_PAIR_SCRATCH_CAP_2D * 2);
+            s.to_add.reserve(MAX_PAIR_SCRATCH_CAP_2D * 2);
+        });
+        restored.step(InputState::default()).unwrap();
+        PAIR_DIFF_SCRATCH_2D.with(|cell| {
+            let s = cell.borrow();
+            assert!(s.current_indices.capacity() <= MAX_PAIR_SCRATCH_CAP_2D);
+            assert!(s.to_add.capacity() <= MAX_PAIR_SCRATCH_CAP_2D);
+        });
+        for cap in crate::simulation::simulation_scratch_2d_capacities() {
+            assert!(cap <= MAX_BODIES2D * 2);
+        }
     }
 }
