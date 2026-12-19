@@ -1,0 +1,99 @@
+# Kiln Project Constitution
+
+> **Purpose**: This document is the North Star for **Kiln**—what we are building, why it exists, the principles we refuse to compromise on, what we explicitly choose *not* to build, and how every human contributor and AI coding agent judges future work.
+
+---
+
+## Preamble — What We Are Trying to Do
+
+**Kiln** is a **deterministic, safe-Rust 2D and 3D game engine** built from first principles so that **AI coding agents and human developers are equal first-class creators** working on the exact same projects—and shipping **fast, lean, standalone games** to native desktop (Windows DX12, macOS Metal, Linux Vulkan), browser (WebGPU / WebGL2 WebAssembly), and bounded mobile runtimes.
+
+Traditional game engines trap project state inside opaque GUI editors, mix rendering side effects into gameplay state, and treat AI coding agents as an afterthought forced to guess formats or fight brittle diffs. Kiln inverts that model:
+
+1. **The complete `discover → inspect → guarded-edit → verify → ship` loop is the core product.** An agent or human can understand a project, edit scenes or Rust gameplay systems safely, dry-run scripts, run deterministic headless scenarios, diff screenshots, audit performance budgets, and export standalone games through one shared contract.
+2. **Real Rust performance and craft power every shipped game.** Agent-friendliness never excuses slow runtimes, bloated binaries, or janky desktop playback. Exported games are standalone Rust/Wasm executables with zero Studio, server, CLI, or AI dependencies.
+
+---
+
+## The Eight Constitutional Articles
+
+### Article I — Deterministic, Pure Simulation
+- **Fixed-tick authority**: All gameplay simulation advances in fixed ticks (`TICK_HZ`) on the CPU.
+- **Bit-exact native == `wasm32` parity**: Shared math (`scalar-math` + `libm`), deterministic canonical hashing, and deterministic parallel reduction ensure that native multi-threaded runs and single-threaded browser Wasm runs produce identical `state_hash()` checkpoints.
+- **Read-only presentation**: GPU rendering, post-processing, audio output devices, and window/browser callbacks *observe* sampled presentation state and **never mutate authoritative gameplay**. Skipping frames, lowering graphics quality, or running headlessly must never alter gameplay outcomes.
+
+### Article II — Agent-First Structured Authoring, Human-Equal Studio
+- **One canonical operation layer**: CLI (`kiln`), stdio MCP (`kiln mcp`), HTTP (`kiln serve`), and browser **Kiln Studio** (`web/`) all execute the exact same Rust `Project` service and component schema registry. There is no "editor-only magic" that agents cannot invoke, and no "CLI-only state" that Studio cannot inspect.
+- **Zero-compile observability**: Discovering project layout (`kiln context`), inspecting schemas (`kiln schema`), searching entities (`kiln find`), checking hierarchy (`kiln scene-tree`), auditing assets (`kiln asset-audit`), checking GPU/runtime ceilings (`kiln budget`), validating scenes & scripts (`kiln validate-scenes`, `kiln script-check`), and auditing health (`kiln health`) must work instantaneously without compiling game crates.
+- **Guarded, recoverable edits**: Entities use stable UUIDs; persistent writes carry optimistic-concurrency revision guards (`dry-run` preflight, atomic `transact`, idempotent request IDs); errors return actionable structured `suggestions` instead of cryptic failures.
+
+### Article III — Performance as a First-Class Invariant
+- **Zero-alloc steady-state hot paths**: Simulation ticks, presentation extraction, canonical hashing, culling, trail/particle/sprite assembly, Script VM evaluation, UI rasterization, and real-time audio callbacks reuse scratch storage and avoid per-tick/per-frame heap churn.
+- **Unified zero-dependency multithreading**: Data-parallel work uses the shared persistent scoped worker pool (`engine_model::parallel`) and live parallel ECS waves (`StagePlan`), degrading automatically and bit-identically on `wasm32`.
+- **Lean, modular builds**: Game projects compile only what they use (`physics2d = false` / `physics3d = false`, feature-gated decoders like `compressed-audio`, `gltf-3d`, `shader-compiler`, `text-shaping`), defaulting native exports to `opt-level = 3`, thin LTO, and stripped symbols.
+- **Measured, gated speed**: Performance work must be backed by deterministic benchmarks and protected by automated release gates ([`scripts/check-perf-smoke.py`](scripts/check-perf-smoke.py)). Never trade away hot-path speed silently.
+
+### Article IV — Safety, Architecture & Dependency Discipline
+- **Zero `unsafe` in engine hot paths**: Safety and clarity are non-negotiable. Reach for data-oriented safe Rust, slice chunking, and stack scratch buffers before ever considering `unsafe`.
+- **Strict, reviewable crate boundaries**: Dependencies flow cleanly through the layers defined in [architecture.md](docs/architecture.md) and enforced offline by [`scripts/check-architecture.py`](scripts/check-architecture.py). Never widen the allowlist merely to silence a check.
+- **Zero dependency sprawl**: Keep `Cargo.lock` tight and deliberate. Do not add external crates or `build.rs` scripts casually when clean, small, zero-dependency Rust solves the problem better and keeps compile times and Wasm sizes lean.
+- **Reproducible hygiene**: LF-only line endings (`0` CRLF), `--locked` builds, zero Clippy warnings (`-D warnings`), and clean formatting across Rust, Python, and Studio JS/CSS.
+
+### Article V — Separate Mechanism, Recipe, and Game Policy
+- **Engine crates own reusable mechanisms**: Kernel primitives, physics adapters, rendering passes, audio DSP, UI layout, and deterministic scripting belong in the lowest reusable engine crate.
+- **Recipes wire common arrangements**: Reusable gameplay wiring (`engine_runtime::recipes`) composes engine mechanisms without dictating game-specific rules.
+- **Game crates own game policy**: Health, combat math, economy, AI rules, and progression live in standalone game crates. Generic engine crates never depend on example games, and exported games ship completely free of Studio, MCP, CLI, or AI tooling.
+
+### Article VI — Evidence Over Claims
+- **Honest verification tiers**: Static schema validation, unit tests, headless simulation replay, live native GPU/audio playback, browser rendering, and human playtesting prove *different* things. Never present a lower tier as proof of a higher one.
+- **Reproducible proof**: Gameplay regressions get deterministic scenarios; visual changes get GPU/image-diff evidence; parallel and hot-path changes get sequential-vs-parallel bit-exact parity tests, `wasm32` build checks, and release perf-smoke measurements.
+
+### Article VII — Backwards Compatibility & Honest Evolution
+- **Stable public contracts**: Keep `engine.toml`, `engine.*@1` wire schemas, `crates/engine_*` crate names, the legacy `engine` CLI alias alongside `kiln`, and the standalone `web/ship/ship.js` export shell stable.
+- **Honest save semantics**: Exact checkpoints bind strictly to simulation identity (`identities.simulation`); durable player progress uses explicit versioned migrations ([`docs/progress-saves.md`](docs/progress-saves.md)). Never fake compatibility by silently dropping validation.
+
+### Article VIII — Shipped Games Must Feel Great to Play
+- **Native desktop excellence**: Windowed desktop players must launch fast (parallel asset decode), pick the discrete GPU by default, pace frames smoothly without OS timer stalls (`Mailbox`/`Immediate`/adaptive polling), mix glitch-free real-time audio, support instant `F6` live hot-reload and `F3` telemetry during development, and ship cleanly as standalone executables.
+- **Web portability without compromise**: Browser exports share the same Rust gameplay and `wgpu` rendering pipeline across WebGPU and constrained WebGL2 with lean `.wasm` footprints.
+- **Human taste still decides fun**: Tools and agents accelerate engineering and iteration, but humans judge game feel, visual clarity, and joy. Studio and standalone native/web players must stay responsive and pleasant for human review.
+
+---
+
+## Explicit Non-Goals (What Kiln Is *Not* Trying to Be)
+
+Staying sharp requires saying **no** clearly. Kiln is **not**:
+
+- **An AI-at-runtime engine or natural-language prompt DSL**: Coding agents author real Rust and deterministic `engine.script@1` scripts *during development*. Shipped games never require an LLM, API key, or inference service to run.
+- **A photorealistic AAA cinematic suite**: Kiln targets crisp, expressive, high-framerate 2D and stylized/PBR 3D games—not ray-traced Hollywood film pipelines, multi-gigabyte shader monoliths, or closed console SDK lock-in.
+- **A GUI-only black-box editor**: Kiln Studio is a fast, visual client of the structured project service—never a walled garden of opaque binary scenes or click-only workflows.
+- **A hosted cloud/MMO platform**: Hosted accounts, matchmaking servers, NAT-traversal relays, asset marketplaces, and built-in TLS termination stay outside core engine scope (bounded loopback/LAN authoritative co-op remains supported via [`docs/multiplayer.md`](docs/multiplayer.md)).
+- **A kitchen-sink crate aggregator**: Every dependency must earn its compile time, binary size, and maintenance cost.
+
+---
+
+## The Alignment Gate (Decision Rubric for Every Feature, Wave & PR)
+
+Before building a new feature, subsystem, or optimization—human or agent—run it through these six questions:
+
+1. **Purpose**: Does this concretely advance **game-making capability**, **runtime/desktop/web performance**, or the **agent + human edit-to-verify loop**?
+2. **Layering**: Is it placed in the **lowest reusable crate** ([`docs/architecture.md`](docs/architecture.md)) with zero game-policy leakage?
+3. **Invariants**: Does it preserve **bit-exact native == `wasm32` determinism**, **zero added `unsafe`**, **zero unnecessary external crates**, and **clean `web/ship/` isolation**?
+4. **Agent & Human Parity**: If it introduces an authored component, setting, or diagnostic, is it **schema-backed**, **zero-compile inspectable/validated** via `kiln` CLI/MCP, and surfaced cleanly in Studio where appropriate?
+5. **Performance Budget**: Does it keep steady-state hot paths **zero-alloc / scratch-reusing** and pass `scripts/check-perf-smoke.py` without regression?
+6. **Proof**: What exact test, GPU/audio check, parity test, or benchmark proves it works—and did we actually run it?
+
+If a proposal fails one of these checks, redesign it before shipping rather than accumulating silent debt.
+
+---
+
+## Governing Documents & Amendments
+
+- **Project Constitution**: `CONSTITUTION.md` *(this file — mission, non-negotiable principles, non-goals, and alignment gate)*
+- **Contributor & Agent Operating Rules**: [`AGENTS.md`](AGENTS.md)
+- **Layer & Dependency Policy**: [`docs/architecture.md`](docs/architecture.md) & [`docs/architecture.json`](docs/architecture.json)
+- **Subsystem Owners & Verification Routes**: [`docs/code-map.md`](docs/code-map.md)
+- **Domain Invariants**: [`docs/engine-contracts.md`](docs/engine-contracts.md)
+- **Implementation Reality**: [`docs/implementation-status.md`](docs/implementation-status.md)
+- **Performance Evidence & Budgets**: [`docs/performance.md`](docs/performance.md)
+
+**Amendments**: This constitution is living, not sacred dogma—but changes to core principles or non-goals must be made **explicitly** in a reviewed commit to `CONSTITUTION.md` (alongside any required updates to `docs/architecture.json` or `AGENTS.md`), never through quiet drift.

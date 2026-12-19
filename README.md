@@ -6,7 +6,7 @@ Build independent 2D and 3D games with fixed-tick simulation, zero-`unsafe` dete
 
 > *(Primary CLI binary: `kiln`. The legacy `engine` binary remains built as a backwards-compatible alias alongside stable `engine.toml` and `engine.*@1` schema identifiers.)*
 
-**Jump to:** [Why Kiln is Fast](#why-kiln-is-fast-rust--performance) · [Why Kiln is AI-Friendly](#why-kiln-is-ai-friendly) · [Quick Start](#quick-start) · [Choose a Runtime](#choose-a-runtime) · [Reference Games](#play-and-debug-the-reference-games) · [Capabilities](#capabilities) · [Verify & Export](#verify-and-export)
+**Jump to:** [Constitution](CONSTITUTION.md) · [Why Kiln is Fast](#why-kiln-is-fast-rust--performance) · [Why Kiln is AI-Friendly](#why-kiln-is-ai-friendly) · [Quick Start](#quick-start) · [Choose a Runtime](#choose-a-runtime) · [Reference Games](#play-and-debug-the-reference-games) · [Capabilities](#capabilities) · [Verify & Export](#verify-and-export)
 
 ---
 
@@ -61,7 +61,7 @@ Traditional game engines lock project state inside opaque GUI editors, making AI
 | A gameplay or visual regression | [Run one scenario](#fast-feedback), diff scenes with `kiln scene-diff`, diff screenshots with `kiln image-diff`, then [verify the target](#verify-and-export). |
 | Authoring deterministic scripts | Validate syntax, events, and fuel limits with `kiln script-check` ([scripting guide](docs/scripting.md)). |
 | Choosing game systems | [Find a primitive](#choose-a-runtime-primitive), check [implementation status](docs/implementation-status.md), and [select plugins](docs/feature-bundles.md). |
-| Modifying Kiln itself | Read [AGENTS.md](AGENTS.md), find owners in the [code map](docs/code-map.md#where-to-make-a-change), and follow [architecture](docs/architecture.md). |
+| Modifying Kiln itself | Read the [Project Constitution](CONSTITUTION.md) and [AGENTS.md](AGENTS.md), find owners in the [code map](docs/code-map.md#where-to-make-a-change), and follow [architecture](docs/architecture.md). |
 | Performance & budgets | [Collect a profile](docs/performance-api.md), run `python scripts/check-perf-smoke.py`, and compare with [published measurements](docs/performance.md). |
 
 ---

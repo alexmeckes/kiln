@@ -1,6 +1,6 @@
 # Working on Kiln
 
-Kiln is a deterministic Rust game engine with browser, native desktop and bounded Android/iOS players. Its authoring tools serve coding agents and a human editor. Keep the generic engine independent of example-game rules. (The primary CLI binary is `kiln`; `engine` remains built as a backwards-compatible alias alongside stable `engine.toml` and `engine.*@1` wire identifiers.)
+Kiln is a deterministic Rust game engine with browser, native desktop and bounded Android/iOS players. Its authoring tools serve coding agents and a human editor. Keep the generic engine independent of example-game rules. Align all design, feature, and optimization work with the [Project Constitution](CONSTITUTION.md). (The primary CLI binary is `kiln`; `engine` remains built as a backwards-compatible alias alongside stable `engine.toml` and `engine.*@1` wire identifiers.)
 
 ## Start with the task
 
