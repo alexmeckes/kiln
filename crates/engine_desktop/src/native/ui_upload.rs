@@ -192,9 +192,24 @@ pub(crate) fn dirty_rect(previous: &[u8], current: &[u8], size: [u32; 2]) -> Opt
     })
 }
 
+/// Maximum idle capacity (2 MiB) retained by the reusable sub-rect packing scratch buffer
+/// after a transient large partial upload drops back to small steady-state regions (<= 512 KiB).
+#[cfg(any(feature = "native", feature = "mobile", test))]
+pub(crate) const MAX_RETAINED_REGION_BYTES: usize = 2 * 1024 * 1024;
+
+#[cfg(any(feature = "native", feature = "mobile", test))]
+#[inline]
+fn prepare_region_buf(region: &mut Vec<u8>, total: usize) {
+    region.clear();
+    if region.capacity() > MAX_RETAINED_REGION_BYTES && total <= MAX_RETAINED_REGION_BYTES / 4 {
+        region.shrink_to(total.max(64 * 1024));
+    }
+    region.reserve(total);
+}
+
 /// Copy a sub-rectangle `[x, y, w, h]` from `current` into packed `region` bytes without
 /// mutating any full-surface shadow buffer.
-#[cfg(feature = "native")]
+#[cfg(any(feature = "native", feature = "mobile", test))]
 pub(crate) fn extract_subrect(
     current: &[u8],
     size: [u32; 2],
@@ -204,8 +219,16 @@ pub(crate) fn extract_subrect(
     let [x, y, w, h] = rect;
     let row_bytes = w as usize * 4;
     let stride = size[0] as usize * 4;
-    region.clear();
-    region.reserve(row_bytes * h as usize);
+    let total = row_bytes * h as usize;
+    prepare_region_buf(region, total);
+    if total == 0 {
+        return;
+    }
+    if x == 0 && w == size[0] {
+        let start = y as usize * stride;
+        region.extend_from_slice(&current[start..start + total]);
+        return;
+    }
     for r in y..y + h {
         let start = r as usize * stride + x as usize * 4;
         region.extend_from_slice(&current[start..start + row_bytes]);
@@ -234,7 +257,7 @@ fn union_optional_rect(a: Option<[u32; 4]>, b: Option<[u32; 4]>) -> Option<[u32;
 
 /// Copy a sub-rectangle `[x, y, w, h]` from `current` into packed `region` bytes and
 /// synchronize `previous` in place.
-#[cfg(feature = "native")]
+#[cfg(any(feature = "native", feature = "mobile", test))]
 pub(crate) fn pack_and_sync_region(
     previous: &mut [u8],
     current: &[u8],
@@ -245,8 +268,18 @@ pub(crate) fn pack_and_sync_region(
     let [x, y, w, h] = rect;
     let row_bytes = w as usize * 4;
     let stride = size[0] as usize * 4;
-    region.clear();
-    region.reserve(row_bytes * h as usize);
+    let total = row_bytes * h as usize;
+    prepare_region_buf(region, total);
+    if total == 0 {
+        return;
+    }
+    if x == 0 && w == size[0] {
+        let start = y as usize * stride;
+        let slice = &current[start..start + total];
+        region.extend_from_slice(slice);
+        previous[start..start + total].copy_from_slice(slice);
+        return;
+    }
     for r in y..y + h {
         let start = r as usize * stride + x as usize * 4;
         let slice = &current[start..start + row_bytes];
@@ -301,6 +334,9 @@ impl DesktopUiUpload {
         self.valid = false;
         self.last_paint_key = None;
         self.last_hud_rect = None;
+        if self.region.capacity() > MAX_RETAINED_REGION_BYTES {
+            self.region = Vec::new();
+        }
     }
 
     pub(crate) fn decide(&self, size: [u32; 2], rgba: &[u8]) -> UploadDecision {
@@ -762,5 +798,51 @@ mod tests {
             cache.decide_hud(size, &base, key_a, Some(hud_small)),
             HudUploadDecision::Full
         );
+    }
+
+    #[test]
+    fn wave49_region_packing_full_width_and_bounded_scratch_reuse() {
+        let size = [1280u32, 720u32];
+        let bytes = (size[0] * size[1] * 4) as usize;
+        let mut previous = vec![0u8; bytes];
+        let mut current = vec![0u8; bytes];
+        for (i, b) in current.iter_mut().enumerate() {
+            *b = ((i * 31 + 7) % 256) as u8;
+        }
+
+        let mut region = Vec::new();
+        // 1) Full-width strip (contiguous memcpy fast path) matches row-by-row reference bit-for-bit.
+        let full_strip = [0u32, 64, 1280, 128];
+        extract_subrect(&current, size, full_strip, &mut region);
+        let stride = size[0] as usize * 4;
+        let expected_strip = &current[64 * stride..(64 + 128) * stride];
+        assert_eq!(region.as_slice(), expected_strip);
+
+        pack_and_sync_region(&mut previous, &current, size, full_strip, &mut region);
+        assert_eq!(region.as_slice(), expected_strip);
+        assert_eq!(&previous[64 * stride..(64 + 128) * stride], expected_strip);
+        assert!(previous[..64 * stride].iter().all(|&b| b == 0));
+
+        // 2) Transient large spike (> 2 MiB) grows region, then steady-state small HUD rect
+        //    reclaims oversized capacity and stays completely stable (zero growth) across 60 frames.
+        let spike_rect = [0u32, 0, 1280, 500]; // 2.56 MiB > MAX_RETAINED_REGION_BYTES
+        extract_subrect(&current, size, spike_rect, &mut region);
+        assert!(region.capacity() > MAX_RETAINED_REGION_BYTES);
+
+        let small_hud = [16u32, 16, 360, 140]; // ~201 KiB <= MAX_RETAINED_REGION_BYTES / 4
+        extract_subrect(&current, size, small_hud, &mut region);
+        let steady_cap = region.capacity();
+        assert!(
+            steady_cap <= MAX_RETAINED_REGION_BYTES,
+            "oversized scratch capacity must be reclaimed after transient spike: {steady_cap}"
+        );
+        for _ in 0..60 {
+            extract_subrect(&current, size, small_hud, &mut region);
+            assert_eq!(
+                region.capacity(),
+                steady_cap,
+                "steady-state small HUD packing must incur zero reallocations"
+            );
+        }
     }
 }

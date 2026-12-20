@@ -846,3 +846,507 @@ fn wave44_glyph_cache_bounded_lru_eviction_and_caps_are_deterministic() {
     assert_eq!(byte_cache.stats().entries, 2);
     assert_eq!(byte_cache.stats().bytes, 80);
 }
+
+#[test]
+fn wave49_masked_row_span_and_rect_clear_match_scalar_reference_bit_exact() {
+    use super::canvas::{
+        blend_pixel_unchecked, clear_region_band, fill_rect_band, masked_row_span,
+    };
+
+    const W: u32 = 96;
+    const H: u32 = 64;
+
+    let mut seed = vec![0u8; (W * H * 4) as usize];
+    for (idx, px) in seed.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        px[0] = ((idx * 31 + 7) % 256) as u8;
+        px[1] = ((idx * 59 + 19) % 256) as u8;
+        px[2] = ((idx * 89 + 3) % 256) as u8;
+        px[3] = match idx % 4 {
+            0 => 0,
+            1 => 255,
+            2 => 128,
+            _ => ((idx * 13) % 254 + 1) as u8,
+        };
+    }
+
+    let mask_sets: Vec<(&str, Vec<UiResolvedMask>)> = vec![
+        (
+            "rounded_r0",
+            vec![UiResolvedMask {
+                rect: [8., 6., 60., 36.],
+                shape: UiMask::RoundedRect { radius: 0.0 },
+            }],
+        ),
+        (
+            "rounded_r2.5",
+            vec![UiResolvedMask {
+                rect: [6.25, 4.5, 68.5, 42.25],
+                shape: UiMask::RoundedRect { radius: 2.5 },
+            }],
+        ),
+        (
+            "rounded_r8",
+            vec![UiResolvedMask {
+                rect: [10., 8., 72., 44.],
+                shape: UiMask::RoundedRect { radius: 8.0 },
+            }],
+        ),
+        (
+            "rounded_pill",
+            vec![UiResolvedMask {
+                rect: [12., 18., 60., 20.],
+                shape: UiMask::RoundedRect { radius: 50.0 },
+            }],
+        ),
+        (
+            "ellipse_wide",
+            vec![UiResolvedMask {
+                rect: [8., 10., 76., 38.],
+                shape: UiMask::Ellipse,
+            }],
+        ),
+        (
+            "ellipse_sliver",
+            vec![UiResolvedMask {
+                rect: [20.3, 14.7, 9.4, 31.2],
+                shape: UiMask::Ellipse,
+            }],
+        ),
+        (
+            "polygon_diamond",
+            vec![UiResolvedMask {
+                rect: [10., 6., 70., 50.],
+                shape: UiMask::Polygon {
+                    points: vec![[0.5, 0.0], [1.0, 0.5], [0.5, 1.0], [0.0, 0.5]],
+                },
+            }],
+        ),
+        (
+            "polygon_octagon",
+            vec![UiResolvedMask {
+                rect: [6., 4., 80., 54.],
+                shape: UiMask::Polygon {
+                    points: vec![
+                        [0.3, 0.0],
+                        [0.7, 0.0],
+                        [1.0, 0.3],
+                        [1.0, 0.7],
+                        [0.7, 1.0],
+                        [0.3, 1.0],
+                        [0.0, 0.7],
+                        [0.0, 0.3],
+                    ],
+                },
+            }],
+        ),
+        (
+            "stacked_rounded_ellipse_poly",
+            vec![
+                UiResolvedMask {
+                    rect: [8., 6., 76., 48.],
+                    shape: UiMask::RoundedRect { radius: 14.0 },
+                },
+                UiResolvedMask {
+                    rect: [14., 8., 64., 44.],
+                    shape: UiMask::Ellipse,
+                },
+                UiResolvedMask {
+                    rect: [10., 4., 72., 52.],
+                    shape: UiMask::Polygon {
+                        points: vec![[0.5, 0.0], [1.0, 0.85], [0.0, 0.85]],
+                    },
+                },
+            ],
+        ),
+    ];
+
+    for (label, masks) in &mask_sets {
+        for &scale in &[0.75f32, 1.0, 1.5, 2.0] {
+            // 1) Exhaustive scanline interval parity against per-pixel `ui_masks_contain`.
+            for py in 0..H {
+                let expected: Vec<u32> = (0..W)
+                    .filter(|&px| {
+                        ui_masks_contain(
+                            masks,
+                            [(px as f32 + 0.5) / scale, (py as f32 + 0.5) / scale],
+                        )
+                    })
+                    .collect();
+                let got: Vec<u32> = masked_row_span(masks, py, 0, W, scale)
+                    .map(|(l, r)| (l..r).collect())
+                    .unwrap_or_default();
+                assert_eq!(
+                    got, expected,
+                    "masked_row_span mismatch ({label}, scale={scale}, py={py})"
+                );
+            }
+
+            // 2) Masked fill_rect_band (opaque + translucent + fractional clip) and border strips.
+            let rects = [
+                (
+                    [4.25f32, 3.5, 84.5, 55.25],
+                    [6.5, 5.0, 80.0, 52.0],
+                    [0.85, 0.35, 0.2, 1.0],
+                ),
+                (
+                    [2.0, 2.0, 90.0, 58.0],
+                    [0.0, 0.0, W as f32, H as f32],
+                    [0.2, 0.65, 0.9, 0.55],
+                ),
+                (
+                    [8.0, 6.0, 76.0, 3.0],
+                    [0.0, 0.0, W as f32, H as f32],
+                    [0.95, 0.85, 0.15, 0.72],
+                ),
+            ];
+            for &(rect, clip, color) in &rects {
+                let x0 = rect[0].max(clip[0]);
+                let x1 = (rect[0] + rect[2]).min(clip[0] + clip[2]);
+                let y0 = rect[1].max(clip[1]);
+                let y1 = (rect[1] + rect[3]).min(clip[1] + clip[3]);
+                let mut fast = seed.clone();
+                let mut reference = seed.clone();
+                fill_rect_band(
+                    &mut fast,
+                    W as usize * 4,
+                    0,
+                    0,
+                    W,
+                    x0,
+                    x1,
+                    y0,
+                    y1,
+                    color,
+                    masks,
+                    scale,
+                );
+                for py in 0..H {
+                    let vertical = ((py as f32 + 1.).min(y1) - (py as f32).max(y0)).clamp(0., 1.);
+                    if vertical <= 0. {
+                        continue;
+                    }
+                    for px in 0..W {
+                        if !ui_masks_contain(
+                            masks,
+                            [(px as f32 + 0.5) / scale, (py as f32 + 0.5) / scale],
+                        ) {
+                            continue;
+                        }
+                        let horizontal =
+                            ((px as f32 + 1.).min(x1) - (px as f32).max(x0)).clamp(0., 1.);
+                        let alpha = color[3] * horizontal * vertical;
+                        if alpha > 0. {
+                            let off = ((py * W + px) * 4) as usize;
+                            blend_pixel_unchecked(&mut reference[off..off + 4], color, alpha);
+                        }
+                    }
+                }
+                assert_eq!(
+                    fast, reference,
+                    "masked fill_rect_band mismatch ({label}, scale={scale}, color={color:?})"
+                );
+            }
+
+            // 3) Masked clear_region_band parity.
+            let rect = [6.25f32, 4.5, 82.0, 52.5];
+            let clip = [10.5f32, 8.0, 74.0, 46.0];
+            let mut fast = seed.clone();
+            let mut reference = seed.clone();
+            clear_region_band(&mut fast, W as usize * 4, 0, 0, W, rect, clip, masks, scale);
+            for py in 0..H {
+                for px in 0..W {
+                    let pt = [px as f32 + 0.5, py as f32 + 0.5];
+                    if contains(rect, pt)
+                        && contains(clip, pt)
+                        && ui_masks_contain(masks, [pt[0] / scale, pt[1] / scale])
+                    {
+                        let off = ((py * W + px) * 4) as usize;
+                        reference[off..off + 4].fill(0);
+                    }
+                }
+            }
+            assert_eq!(
+                fast, reference,
+                "masked clear_region_band mismatch ({label}, scale={scale})"
+            );
+        }
+    }
+}
+
+#[test]
+fn wave49_masked_and_nine_slice_blit_quad_and_glyph_match_scalar_reference_bit_exact() {
+    use super::canvas::{CachedGlyphMask, blend_pixel_unchecked, blit_quad_band};
+
+    const W: u32 = 80;
+    const H: u32 = 48;
+    let mut seed = vec![0u8; (W * H * 4) as usize];
+    for (idx, px) in seed.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        px[0] = ((idx * 41 + 5) % 256) as u8;
+        px[1] = ((idx * 67 + 13) % 256) as u8;
+        px[2] = ((idx * 97 + 23) % 256) as u8;
+        px[3] = match idx % 4 {
+            0 => 0,
+            1 => 255,
+            2 => 100,
+            _ => 210,
+        };
+    }
+
+    // 4x4 nine-slice atlas with opaque, translucent, and transparent texels.
+    let mut atlas_rgba = Vec::with_capacity(4 * 4 * 4);
+    for i in 0..16u32 {
+        atlas_rgba.extend_from_slice(&[
+            ((i * 17 + 10) % 256) as u8,
+            ((240 - i * 11) % 256) as u8,
+            ((i * 29 + 50) % 256) as u8,
+            match i % 4 {
+                0 => 255,
+                1 => 180,
+                2 => 0,
+                _ => 96,
+            },
+        ]);
+    }
+    let image = NativeUiImage {
+        width: 4,
+        height: 4,
+        rgba: atlas_rgba,
+    };
+
+    let rounded_mask = [UiResolvedMask {
+        rect: [8., 6., 64., 36.],
+        shape: UiMask::RoundedRect { radius: 10.0 },
+    }];
+
+    // Exercise 1-texel nine-slice stretch (constant-sx span path) and multi-texel quads,
+    // both unmasked and masked, unit-tint, custom-tint, and solid silhouette modes.
+    let cases = [
+        (
+            [1.0f32, 0.0, 1.0, 4.0],
+            [1.0f32, 1.0, 1.0, 1.0],
+            false,
+            false,
+        ),
+        ([0.0, 0.0, 1.0, 4.0], [1.0, 1.0, 1.0, 1.0], false, true),
+        ([1.0, 1.0, 1.0, 2.0], [0.8, 0.4, 0.9, 0.65], false, true),
+        ([1.0, 0.0, 1.0, 4.0], [0.2, 0.9, 0.5, 0.8], true, true),
+        ([0.0, 0.0, 4.0, 4.0], [1.0, 1.0, 1.0, 1.0], false, true),
+        ([0.0, 0.0, 4.0, 4.0], [0.9, 0.6, 0.3, 0.7], false, false),
+    ];
+    let rect = [6.25f32, 4.5, 66.5, 38.25];
+    let clip = [8.5f32, 6.0, 62.0, 35.0];
+    let x0 = rect[0].max(clip[0]);
+    let x1 = (rect[0] + rect[2]).min(clip[0] + clip[2]);
+    let y0 = rect[1].max(clip[1]);
+    let y1 = (rect[1] + rect[3]).min(clip[1] + clip[3]);
+    for &(source, tint, solid, use_mask) in &cases {
+        let masks: &[UiResolvedMask] = if use_mask { &rounded_mask } else { &[] };
+        let mut fast = seed.clone();
+        let mut reference = seed.clone();
+        blit_quad_band(
+            &mut fast,
+            W as usize * 4,
+            0,
+            0,
+            W,
+            x0,
+            x1,
+            y0,
+            y1,
+            rect,
+            &image,
+            source,
+            tint,
+            false,
+            solid,
+            masks,
+            1.0,
+        );
+        let inv_w = 1. / rect[2];
+        let inv_h = 1. / rect[3];
+        let inv_255 = 1. / 255.;
+        let tint_inv255 = [
+            tint[0] * inv_255,
+            tint[1] * inv_255,
+            tint[2] * inv_255,
+            tint[3] * inv_255,
+        ];
+        for py in 0..H {
+            let vertical = ((py as f32 + 1.).min(y1) - (py as f32).max(y0)).clamp(0., 1.);
+            if vertical <= 0. {
+                continue;
+            }
+            let v = ((py as f32 + 0.5 - rect[1]) * inv_h).clamp(0., 0.999999);
+            let sy = ((source[1] + v * source[3]).floor() as u32).min(image.height - 1);
+            for px in 0..W {
+                if !masks.is_empty() && !ui_masks_contain(masks, [px as f32 + 0.5, py as f32 + 0.5])
+                {
+                    continue;
+                }
+                let u = ((px as f32 + 0.5 - rect[0]) * inv_w).clamp(0., 0.999999);
+                let sx = ((source[0] + u * source[2]).floor() as u32).min(image.width - 1);
+                let src_off = ((sy * image.width + sx) * 4) as usize;
+                let src_a = image.rgba[src_off + 3];
+                if src_a == 0 {
+                    continue;
+                }
+                let alpha_f = src_a as f32 * tint_inv255[3];
+                let color = if solid {
+                    [tint[0], tint[1], tint[2], alpha_f]
+                } else {
+                    [
+                        image.rgba[src_off] as f32 * tint_inv255[0],
+                        image.rgba[src_off + 1] as f32 * tint_inv255[1],
+                        image.rgba[src_off + 2] as f32 * tint_inv255[2],
+                        alpha_f,
+                    ]
+                };
+                let horizontal = ((px as f32 + 1.).min(x1) - (px as f32).max(x0)).clamp(0., 1.);
+                let alpha = color[3] * horizontal * vertical;
+                if alpha > 0. {
+                    let off = ((py * W + px) * 4) as usize;
+                    blend_pixel_unchecked(&mut reference[off..off + 4], color, alpha);
+                }
+            }
+        }
+        assert_eq!(
+            fast, reference,
+            "blit_quad_band mismatch (source={source:?}, tint={tint:?}, solid={solid}, masked={use_mask})"
+        );
+    }
+
+    // Exercise blit_glyph_mask precomputed fast path (opaque + translucent, masked + unmasked).
+    let glyph = CachedGlyphMask {
+        offset_x: 12,
+        offset_y: 8,
+        width: 32,
+        height: 24,
+        alpha_bytes: (0..32 * 24)
+            .map(|i| match i % 5 {
+                0 => 0,
+                1 => 255,
+                2 => 64,
+                3 => 173,
+                _ => 250,
+            })
+            .collect(),
+    };
+    let options = RasterOptions::default();
+    for &(color, use_mask) in &[
+        ([1.0f32, 0.9, 0.2, 1.0], false),
+        ([0.3, 0.8, 0.95, 0.65], false),
+        ([0.95, 0.35, 0.55, 1.0], true),
+        ([0.4, 0.95, 0.6, 0.5], true),
+    ] {
+        let masks: &[UiResolvedMask] = if use_mask { &rounded_mask } else { &[] };
+        let mut fast = seed.clone();
+        let mut reference = seed.clone();
+        {
+            let mut canvas = Canvas {
+                masks,
+                width: W,
+                height: H,
+                pixels: &mut fast,
+                raster: Raster {
+                    scale: 1.0,
+                    options: &options,
+                },
+            };
+            canvas.blit_glyph_mask(&glyph, [0, 0], [0., 0., W as f32, H as f32], color);
+        }
+        for my in 0..glyph.height {
+            let py = (glyph.offset_y + my as i32) as u32;
+            for mx in 0..glyph.width {
+                let px = (glyph.offset_x + mx as i32) as u32;
+                let cov_byte = glyph.alpha_bytes[(my * glyph.width + mx) as usize];
+                if cov_byte == 0 {
+                    continue;
+                }
+                if !masks.is_empty() && !ui_masks_contain(masks, [px as f32 + 0.5, py as f32 + 0.5])
+                {
+                    continue;
+                }
+                let alpha = if cov_byte == 255 {
+                    color[3]
+                } else {
+                    color[3] * (f32::from(cov_byte) * (1. / 255.))
+                };
+                let off = ((py * W + px) * 4) as usize;
+                blend_pixel_unchecked(&mut reference[off..off + 4], color, alpha);
+            }
+        }
+        assert_eq!(
+            fast, reference,
+            "blit_glyph_mask mismatch (color={color:?}, masked={use_mask})"
+        );
+    }
+}
+
+#[test]
+fn wave49_grid_expansion_matches_scalar_reference_across_divisors_and_clipping() {
+    let src_w = 11u32;
+    let src_h = 7u32;
+    let src_rgba: Vec<u8> = (0..(src_w * src_h))
+        .flat_map(|i| {
+            [
+                ((i * 23 + 5) % 256) as u8,
+                ((i * 47 + 17) % 256) as u8,
+                ((i * 71 + 31) % 256) as u8,
+                255,
+            ]
+        })
+        .collect();
+    for &(divisor, origin, surface) in &[
+        (1u32, [0u32, 0u32], [11u32, 7u32]),
+        (1, [3, 2], [12, 8]),
+        (2, [1, 1], [20, 14]),
+        (3, [2, 1], [36, 24]),
+        (4, [5, 3], [40, 26]),
+    ] {
+        let frame = NativeUiFrame {
+            bitmap_text: false,
+            width: src_w,
+            height: src_h,
+            rgba: src_rgba.clone(),
+            raster_scale: 1.,
+            paint_key: [0; 32],
+            layout: UiLayoutReport {
+                grid: Some(engine_features::UiGridReport {
+                    divisor,
+                    viewport: [src_w as f32, src_h as f32],
+                    origin,
+                    points_per_unit: 1.,
+                }),
+                viewport: [src_w as f32, src_h as f32],
+                elements: BTreeMap::new(),
+                focus_order: vec![],
+                diagnostics: vec![],
+                routing: Default::default(),
+                popups: BTreeMap::new(),
+                popup_hover_surfaces: BTreeMap::new(),
+            },
+        };
+        let fast = frame.surface_rgba(surface).unwrap();
+        let mut reference = vec![0u8; surface[0] as usize * surface[1] as usize * 4];
+        for y in 0..src_h {
+            for x in 0..src_w {
+                let source = ((y * src_w + x) * 4) as usize;
+                for dy in 0..divisor {
+                    for dx in 0..divisor {
+                        let px = origin[0] + x * divisor + dx;
+                        let py = origin[1] + y * divisor + dy;
+                        if px < surface[0] && py < surface[1] {
+                            let target = ((py * surface[0] + px) * 4) as usize;
+                            reference[target..target + 4]
+                                .copy_from_slice(&src_rgba[source..source + 4]);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            fast, reference,
+            "grid expansion mismatch (divisor={divisor}, origin={origin:?}, surface={surface:?})"
+        );
+    }
+}

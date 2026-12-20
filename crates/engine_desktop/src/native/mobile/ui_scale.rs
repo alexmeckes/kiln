@@ -309,10 +309,6 @@ impl UiScale {
             Some(rect) if rect == [0, 0, size[0], size[1]] => Action::Full,
             Some(rect) => Action::Region(rect),
         };
-        let row = |y: u32, x: u32, w: u32| {
-            let start = ((y * size[0] + x) * 4) as usize;
-            start..start + w as usize * 4
-        };
         match &send {
             Action::Nothing => {
                 if paint.changed {
@@ -325,12 +321,14 @@ impl UiScale {
                 self.previous.extend_from_slice(&frame.rgba);
                 self.previous_size = size;
             }
-            Action::Region([x, y, w, h]) => {
-                self.region.clear();
-                for r in *y..y + h {
-                    self.region.extend_from_slice(&frame.rgba[row(r, *x, *w)]);
-                    self.previous[row(r, *x, *w)].copy_from_slice(&frame.rgba[row(r, *x, *w)]);
-                }
+            Action::Region(rect) => {
+                crate::native::ui_upload::pack_and_sync_region(
+                    &mut self.previous,
+                    &frame.rgba,
+                    size,
+                    *rect,
+                    &mut self.region,
+                );
             }
         }
         if send != Action::Nothing {
