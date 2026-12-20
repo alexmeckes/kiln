@@ -463,3 +463,102 @@ fn doctor_perf_only_cli_mode_runs_instant_static_audit_without_scenes_or_probes(
     assert_eq!(result["performance_readiness"]["status"], "ok");
     assert_eq!(result["performance_readiness"]["advisory_count"], 0);
 }
+
+#[test]
+fn doctor_fix_flag_previews_and_resolves_missing_release_profile_advisories() {
+    use clap::Parser;
+
+    let proj_dir = tempfile::tempdir().unwrap();
+    let project_path = proj_dir.path().to_path_buf();
+    let initial_cargo = "[workspace]\nmembers = []\n";
+    std::fs::write(project_path.join("Cargo.toml"), initial_cargo).unwrap();
+    let project = crate::project::Project::open(&project_path).unwrap();
+    project.create_scene("main.scene.json", "empty").unwrap();
+    std::fs::write(
+        project_path.join("engine.toml"),
+        "format_version = 1\nname = \"DoctorFix\"\nentry_scene = \"main.scene.json\"\ngame_crate = \"game\"\nengine_path = \".\"\n\n[build]\nphysics3d = false\n",
+    )
+    .unwrap();
+
+    // 1. --dry-run without --fix is rejected cleanly.
+    let err = project
+        .doctor(DoctorRequest {
+            dry_run: true,
+            perf_only: true,
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_doctor_options");
+
+    // 2. `kiln doctor --project <DIR> --perf-only --fix --dry-run` previews without touching disk.
+    let preview = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn({
+            let path = project_path.clone();
+            move || {
+                let cli = crate::Cli::try_parse_from([
+                    "kiln",
+                    "doctor",
+                    "--project",
+                    path.to_str().unwrap(),
+                    "--perf-only",
+                    "--fix",
+                    "--dry-run",
+                ])
+                .unwrap();
+                crate::execute(cli).unwrap()
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(preview["perf_fix"]["dry_run"], true);
+    assert_eq!(preview["perf_fix"]["changed"], true);
+    assert_eq!(
+        std::fs::read_to_string(project_path.join("Cargo.toml")).unwrap(),
+        initial_cargo,
+        "dry-run must not mutate Cargo.toml on disk"
+    );
+    assert_eq!(preview["performance_readiness"]["advisory_count"], 2);
+
+    // 3. `kiln doctor --project <DIR> --perf-only --fix` resolves both release profile advisories.
+    let applied = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn({
+            let path = project_path.clone();
+            move || {
+                let cli = crate::Cli::try_parse_from([
+                    "kiln",
+                    "doctor",
+                    "--project",
+                    path.to_str().unwrap(),
+                    "--perf-only",
+                    "--fix",
+                ])
+                .unwrap();
+                crate::execute(cli).unwrap()
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(applied["perf_fix"]["dry_run"], false);
+    assert_eq!(applied["perf_fix"]["changed"], true);
+    assert_eq!(applied["performance_readiness"]["status"], "ok");
+    assert_eq!(applied["performance_readiness"]["advisory_count"], 0);
+    let updated_cargo = std::fs::read_to_string(project_path.join("Cargo.toml")).unwrap();
+    assert!(updated_cargo.contains("[profile.release]"));
+    assert!(updated_cargo.contains("[profile.wasm-release]"));
+
+    // 4. Subsequent `doctor --fix` is idempotent (`changed == false`) and stays `status == "ok"`.
+    let second = project
+        .doctor(DoctorRequest {
+            fix: true,
+            perf_only: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(second["perf_fix"]["changed"], false);
+    assert_eq!(second["performance_readiness"]["status"], "ok");
+    assert_eq!(second["performance_readiness"]["advisory_count"], 0);
+}

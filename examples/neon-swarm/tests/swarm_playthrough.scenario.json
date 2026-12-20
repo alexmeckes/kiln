@@ -1,0 +1,703 @@
+{
+  "actions": [
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35,
+        "pulse_nova": 1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": 1.0,
+        "move_y": 0.35
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6,
+        "dash": 1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": -0.8,
+        "move_y": 0.6
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0,
+        "pulse_nova": 1.0
+      }
+    },
+    {
+      "actions": {
+        "move_x": 0.0,
+        "move_y": -1.0
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/neon_swarm.state@1/tick",
+      "value": 110
+    },
+    {
+      "op": "eq",
+      "path": "/resources/neon_swarm.state@1/active_swarm",
+      "value": 2048
+    },
+    {
+      "op": "eq",
+      "path": "/resources/neon_swarm.state@1/phase",
+      "value": "victory"
+    },
+    {
+      "op": "ge",
+      "path": "/resources/neon_swarm.state@1/wave",
+      "value": 4
+    },
+    {
+      "op": "ge",
+      "path": "/resources/neon_swarm.state@1/nova_uses",
+      "value": 1
+    },
+    {
+      "op": "ge",
+      "path": "/resources/neon_swarm.state@1/nova_clears",
+      "value": 10
+    }
+  ],
+  "checkpoint_at": 55,
+  "path": "scenes/arena.scene.json",
+  "seed": 7,
+  "ticks": 110
+}

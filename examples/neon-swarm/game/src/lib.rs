@@ -1,16 +1,17 @@
-//! Neon Swarm: deterministic 2D arcade horde-survival vertical slice.
+//! Neon Swarm: playable deterministic 2D arcade horde-survival vertical slice.
 //!
-//! Showcases Wave 10–18 engine capabilities together in one independent project:
+//! Showcases high-throughput 2D gameplay & engine capabilities together in one project:
 //! - 2,048-unit `engine.sprite_batches@1` (`SpriteBatches2d`) zero-entity swarm rendering
 //! - Parallel `SpatialHash2d` batch queries (`query_radius_batch` & `raycast_nearest_batch`)
 //! - Live parallel ECS read-only observer + disjoint-write waves (`EngineBuilder::add_parallel_system` & `add_parallel_write_system` + `ParallelWriteBuffer`)
-//! - Wave 17–18 2D spot lighting (`direction`, `cone_angle_deg`, `falloff`) + `Light2dReceiver` (`emissive_color`, `emissive_intensity`, `specular_intensity`) + `Light2dEnvironment`
-//! - Authored `AudioMixer` cues using generated stereo Freeverb reverb and independent `speed` resampling
+//! - 2D spot lighting (`direction`, `cone_angle_deg`, `falloff`) + `Light2dReceiver` (`emissive_color`, `emissive_intensity`, `specular_intensity`) + `Light2dEnvironment`
+//! - Authored `AudioMixer` cues using generated stereo Freeverb reverb and independent `speed` resampling (`pulse_fire`, `swarm_pop`, `pulse_nova`)
 //! - Custom `ProgramDomain::Sprite` WGSL shaders (`assets/shaders/{hit_flash,dissolve}.program.json`)
+//! - Playable arcade loop: `move_x`/`move_y` WASD+Arrows, `pulse_nova` Space shockwave on cooldown, `dash` Shift, 3 shields, `Playing`/`Victory`/`Defeated` phases, and instant `restart`
 use engine_core::{
-    Component, EngineBuilder, EngineWorld, ParallelCommandBuffer, ParallelWriteBuffer, Plugin,
-    ReadWorld, SPRITE_BATCHES2D, SpriteBatch2d, SpriteBatches2d, SpriteBlend, SpriteInstance2d,
-    SystemDescriptor, TickContext, Transform,
+    Component, EngineBuilder, EngineWorld, Light2d, ParallelCommandBuffer, ParallelWriteBuffer,
+    Plugin, ReadWorld, SPRITE_BATCHES2D, SpriteBatch2d, SpriteBatches2d, SpriteBlend,
+    SpriteInstance2d, SystemDescriptor, TickContext, Transform,
 };
 use engine_features::{AudioPlayOptions, FeaturesPlugin, SpatialHash2d, UI, UiElement, play_cue};
 use serde::{Deserialize, Serialize};
@@ -25,11 +26,21 @@ pub const PLAYER: &str = "30000000-0000-4000-8000-000000000002";
 pub const AUDIO_DIRECTOR: &str = "30000000-0000-4000-8000-000000000003";
 pub const HUD_STATUS: &str = "30000000-0000-4000-8000-000000000004";
 pub const PLAYER_SPOTLIGHT: &str = "30000000-0000-4000-8000-000000000005";
+pub const HUD_HINT: &str = "30000000-0000-4000-8000-000000000006";
 pub const SWARM_TEXTURE: &str = "f854f2977f618ac6b2b156b22621e57e000513b70f6443e93991ccc4eb06ae12";
 
 const MAX_SWARM_UNITS: u32 = 2_048;
 const SECTOR_PROBES: usize = 32;
 const VOLLEY_RAYS: usize = 16;
+pub const PLAYER_MAX_SHIELDS: u8 = 3;
+pub const TARGET_VICTORY_WAVE: u32 = 4;
+const NOVA_RADIUS: f32 = 5.5;
+const NOVA_COOLDOWN_TICKS: u32 = 90;
+const NOVA_FLASH_TICKS: u16 = 14;
+const CONTACT_RADIUS: f32 = 0.65;
+const CONTACT_REPEL_RADIUS: f32 = 1.9;
+const HIT_INVULN_TICKS: u16 = 45;
+const DASH_INVULN_TICKS: u16 = 12;
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -80,6 +91,15 @@ impl SwarmConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmPhase {
+    #[default]
+    Playing,
+    Victory,
+    Defeated,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SwarmUnit {
@@ -92,7 +112,7 @@ pub struct SwarmUnit {
     pub flash_ticks: u8,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SwarmState {
     pub tick: u64,
@@ -107,6 +127,47 @@ pub struct SwarmState {
     pub threat_nearby: u32,
     pub nearest_target_id: Option<u32>,
     pub units: Vec<SwarmUnit>,
+    pub phase: SwarmPhase,
+    pub player_shields: u8,
+    pub max_shields: u8,
+    pub invuln_ticks: u16,
+    pub nova_cooldown: u32,
+    pub nova_flash_ticks: u16,
+    pub nova_clears: u32,
+    pub nova_uses: u32,
+    pub target_wave: u32,
+    pub aim_dir: [f32; 2],
+    pub restart_held: bool,
+}
+
+impl Default for SwarmState {
+    fn default() -> Self {
+        Self {
+            tick: 0,
+            wave: 1,
+            score: 0,
+            kills: 0,
+            player_pos: [0.0, 0.0],
+            player_hp: 100,
+            fire_cooldown: 0,
+            dash_cooldown: 0,
+            active_swarm: 0,
+            threat_nearby: 0,
+            nearest_target_id: None,
+            units: Vec::new(),
+            phase: SwarmPhase::Playing,
+            player_shields: PLAYER_MAX_SHIELDS,
+            max_shields: PLAYER_MAX_SHIELDS,
+            invuln_ticks: 0,
+            nova_cooldown: 0,
+            nova_flash_ticks: 0,
+            nova_clears: 0,
+            nova_uses: 0,
+            target_wave: TARGET_VICTORY_WAVE,
+            aim_dir: [1.0, 0.0],
+            restart_held: false,
+        }
+    }
 }
 
 impl SwarmState {
@@ -117,6 +178,10 @@ impl SwarmState {
                 .player_pos
                 .iter()
                 .all(|v| v.is_finite() && v.abs() <= 1_000.0)
+            || !self.aim_dir.iter().all(|v| v.is_finite())
+            || self.max_shields == 0
+            || self.player_shields > self.max_shields
+            || self.target_wave == 0
         {
             return Err("Invalid neon_swarm.state@1 bounds".into());
         }
@@ -178,9 +243,20 @@ fn hash_u32(mut x: u32) -> u32 {
 }
 
 fn spawn_ring_unit(id: u32, salt: u32, half_x: f32, half_y: f32) -> SwarmUnit {
+    spawn_ring_unit_with_min_radial(id, salt, half_x, half_y, 0.35)
+}
+
+fn spawn_ring_unit_with_min_radial(
+    id: u32,
+    salt: u32,
+    half_x: f32,
+    half_y: f32,
+    min_radial: f32,
+) -> SwarmUnit {
     let h = hash_u32(id.wrapping_mul(0x9E37_79B9) ^ salt.wrapping_mul(0x85EB_CA6B));
     let angle = ((h & 0xFFFF) as f32 / 65536.0) * std::f32::consts::TAU;
-    let radial = 0.35 + (((h >> 16) & 0xFF) as f32 / 255.0) * 0.63;
+    let span = (0.98 - min_radial).max(0.05);
+    let radial = min_radial + (((h >> 16) & 0xFF) as f32 / 255.0) * span;
     let x = libm::cosf(angle) * half_x * radial;
     let y = libm::sinf(angle) * half_y * radial;
     SwarmUnit {
@@ -191,6 +267,15 @@ fn spawn_ring_unit(id: u32, salt: u32, half_x: f32, half_y: f32) -> SwarmUnit {
         vy: 0.0,
         tier: ((h >> 24) % 3) as u8,
         flash_ticks: 0,
+    }
+}
+
+fn hp_for_shields(shields: u8) -> u32 {
+    match shields {
+        3.. => 100,
+        2 => 66,
+        1 => 33,
+        0 => 0,
     }
 }
 
@@ -222,15 +307,33 @@ impl Plugin for NeonSwarmPlugin {
             SwarmTelemetry::validate,
         )?;
         builder.register_resource(SWARM_PACING, SwarmPacing::default(), SwarmPacing::validate)?;
-        for (action, description) in [
-            ("move_left", "Move player left"),
-            ("move_right", "Move player right"),
-            ("move_up", "Move player up"),
-            ("move_down", "Move player down"),
-            ("dash", "Trigger invulnerability speed dash"),
-            ("restart", "Reset the arena wave"),
+        for (action, description, min, max) in [
+            (
+                "move_x",
+                "Move player horizontally (-1 left, +1 right)",
+                -1.0,
+                1.0,
+            ),
+            (
+                "move_y",
+                "Move player vertically (-1 down, +1 up)",
+                -1.0,
+                1.0,
+            ),
+            (
+                "pulse_nova",
+                "Emit a Pulse Nova shockwave clearing nearby swarm units on cooldown",
+                0.0,
+                1.0,
+            ),
+            ("move_left", "Move player left (legacy action)", 0.0, 1.0),
+            ("move_right", "Move player right (legacy action)", 0.0, 1.0),
+            ("move_up", "Move player up (legacy action)", 0.0, 1.0),
+            ("move_down", "Move player down (legacy action)", 0.0, 1.0),
+            ("dash", "Trigger invulnerability speed dash", 0.0, 1.0),
+            ("restart", "Reset the arena wave and shields", 0.0, 1.0),
         ] {
-            builder.register_action(action, description, 0.0, 1.0)?;
+            builder.register_action(action, description, min, max)?;
         }
 
         builder.add_startup_system(
@@ -239,7 +342,8 @@ impl Plugin for NeonSwarmPlugin {
                 .reads(SWARM_CONFIG)
                 .writes(SWARM_STATE)
                 .writes(SPRITE_BATCHES2D)
-                .writes("engine.transform3d@1"),
+                .writes("engine.transform3d@1")
+                .writes("engine.light2d@1"),
             initialize,
         )?;
 
@@ -251,6 +355,7 @@ impl Plugin for NeonSwarmPlugin {
                 .writes(SWARM_STATE)
                 .writes(SPRITE_BATCHES2D)
                 .writes("engine.transform3d@1")
+                .writes("engine.light2d@1")
                 .writes(UI),
             simulate,
         )?;
@@ -297,6 +402,10 @@ impl Plugin for NeonSwarmPlugin {
 }
 
 fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    reset_world_state(world, false)
+}
+
+fn reset_world_state(world: &mut EngineWorld, restart_held: bool) -> Result<(), String> {
     let config = world
         .get::<SwarmConfig>(DIRECTOR)
         .ok_or("Missing neon_swarm.config@1 on Arena Director")?
@@ -312,13 +421,24 @@ fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
         score: 0,
         kills: 0,
         player_pos: [0.0, 0.0],
-        player_hp: 100,
+        player_hp: hp_for_shields(PLAYER_MAX_SHIELDS),
         fire_cooldown: 0,
         dash_cooldown: 0,
         active_swarm: units.len() as u32,
         threat_nearby: 0,
         nearest_target_id: None,
         units,
+        phase: SwarmPhase::Playing,
+        player_shields: PLAYER_MAX_SHIELDS,
+        max_shields: PLAYER_MAX_SHIELDS,
+        invuln_ticks: 0,
+        nova_cooldown: 0,
+        nova_flash_ticks: 0,
+        nova_clears: 0,
+        nova_uses: 0,
+        target_wave: TARGET_VICTORY_WAVE,
+        aim_dir: [1.0, 0.0],
+        restart_held,
     };
     *world.resource_mut::<SwarmState>().unwrap() = state;
     sync_batches_and_hud(world, &config)?;
@@ -333,166 +453,261 @@ fn simulate(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
     let dt = context.dt;
     let [hx, hy] = config.arena_half_extent;
 
-    let move_x = context.input.action("move_right") - context.input.action("move_left");
-    let move_y = context.input.action("move_up") - context.input.action("move_down");
+    let move_x = (context.input.action("move_x") + context.input.action("move_right")
+        - context.input.action("move_left"))
+    .clamp(-1.0, 1.0);
+    let move_y = (context.input.action("move_y") + context.input.action("move_up")
+        - context.input.action("move_down"))
+    .clamp(-1.0, 1.0);
     let dash_pressed = context.input.action("dash") > 0.5;
+    let nova_pressed = context.input.action("pulse_nova") > 0.5;
     let restart_pressed = context.input.action("restart") > 0.5;
 
-    if restart_pressed {
-        return initialize(world, context);
+    let was_restart_held = world
+        .resource::<SwarmState>()
+        .map(|s| s.restart_held)
+        .unwrap_or(false);
+    if restart_pressed && !was_restart_held {
+        return reset_world_state(world, true);
     }
 
     let mut state = world.resource::<SwarmState>().unwrap().clone();
+    state.restart_held = restart_pressed;
     state.tick = state.tick.saturating_add(1);
-
-    // 1) Move player with normalized input and optional dash burst.
-    let mut dir_x = move_x;
-    let mut dir_y = move_y;
-    let len = libm::hypotf(dir_x, dir_y);
-    if len > 1e-4 {
-        dir_x /= len;
-        dir_y /= len;
-    }
-    let dash_mult = if dash_pressed && state.dash_cooldown == 0 && len > 1e-4 {
-        state.dash_cooldown = 24;
-        2.6
-    } else {
-        state.dash_cooldown = state.dash_cooldown.saturating_sub(1);
-        1.0
-    };
-    state.player_pos[0] =
-        (state.player_pos[0] + dir_x * config.player_speed * dash_mult * dt).clamp(-hx, hx);
-    state.player_pos[1] =
-        (state.player_pos[1] + dir_y * config.player_speed * dash_mult * dt).clamp(-hy, hy);
-
-    // 2) Populate SpatialHash2d with all active swarm units.
-    let mut grid = SpatialHash2d::with_capacity(2.0, state.units.len())?;
-    for (idx, unit) in state.units.iter().enumerate() {
-        grid.insert(idx as u32, unit.x, unit.y, 0.28)?;
-    }
-
-    // 3) Parallel batch radius queries: sector density + player threat ring.
-    let mut radius_queries = Vec::with_capacity(SECTOR_PROBES);
-    radius_queries.push((
-        state.player_pos[0],
-        state.player_pos[1],
-        config.threat_radius,
-    ));
-    for s in 1..SECTOR_PROBES {
-        let angle = (s as f32) * (std::f32::consts::TAU / (SECTOR_PROBES - 1) as f32);
-        let qx = libm::cosf(angle) * (hx * 0.55);
-        let qy = libm::sinf(angle) * (hy * 0.55);
-        radius_queries.push((qx, qy, 3.0));
-    }
-    let mut radius_results: Vec<Vec<u32>> = vec![Vec::new(); SECTOR_PROBES];
-    grid.query_radius_batch(&radius_queries, &mut radius_results);
-    state.threat_nearby = radius_results[0].len() as u32;
-
-    // 4) Parallel batch raycasts: 16-ray radial auto-turret scan around the player.
-    let mut ray_queries = Vec::with_capacity(VOLLEY_RAYS);
-    let spin = (state.tick as f32) * 0.11;
-    for r in 0..VOLLEY_RAYS {
-        let angle = spin + (r as f32) * (std::f32::consts::TAU / VOLLEY_RAYS as f32);
-        ray_queries.push((
-            state.player_pos[0],
-            state.player_pos[1],
-            libm::cosf(angle),
-            libm::sinf(angle),
-            config.fire_range,
-            0.35,
-        ));
-    }
-    let mut ray_hits: Vec<Option<(u32, f32)>> = vec![None; VOLLEY_RAYS];
-    grid.raycast_nearest_batch(&ray_queries, &mut ray_hits);
+    state.invuln_ticks = state.invuln_ticks.saturating_sub(1);
+    state.nova_cooldown = state.nova_cooldown.saturating_sub(1);
+    state.nova_flash_ticks = state.nova_flash_ticks.saturating_sub(1);
 
     let mut fired = false;
     let mut popped = false;
-    let nearest = ray_hits
-        .iter()
-        .flatten()
-        .copied()
-        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-    state.nearest_target_id = nearest.map(|(idx, _)| state.units[idx as usize].id);
+    let mut nova_triggered = false;
 
-    if state.fire_cooldown == 0 {
-        // Pick up to 2 closest distinct hits across the radial volley.
-        let mut sorted_hits: Vec<(u32, f32)> = ray_hits.into_iter().flatten().collect();
-        sorted_hits.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        let mut targets = Vec::new();
-        for (idx, _) in sorted_hits {
-            if !targets.contains(&idx) {
-                targets.push(idx);
-                if targets.len() == 2 {
-                    break;
+    if state.phase == SwarmPhase::Playing {
+        // 1) Move player with normalized input and optional invulnerable dash burst.
+        let mut dir_x = move_x;
+        let mut dir_y = move_y;
+        let len = libm::hypotf(dir_x, dir_y);
+        if len > 1e-4 {
+            dir_x /= len;
+            dir_y /= len;
+            state.aim_dir = [dir_x, dir_y];
+        }
+        let dash_mult = if dash_pressed && state.dash_cooldown == 0 && len > 1e-4 {
+            state.dash_cooldown = 24;
+            state.invuln_ticks = state.invuln_ticks.max(DASH_INVULN_TICKS);
+            2.6
+        } else {
+            state.dash_cooldown = state.dash_cooldown.saturating_sub(1);
+            1.0
+        };
+        state.player_pos[0] =
+            (state.player_pos[0] + dir_x * config.player_speed * dash_mult * dt).clamp(-hx, hx);
+        state.player_pos[1] =
+            (state.player_pos[1] + dir_y * config.player_speed * dash_mult * dt).clamp(-hy, hy);
+
+        // 2) Populate SpatialHash2d with all active swarm units.
+        let mut grid = SpatialHash2d::with_capacity(2.0, state.units.len())?;
+        for (idx, unit) in state.units.iter().enumerate() {
+            grid.insert(idx as u32, unit.x, unit.y, 0.28)?;
+        }
+
+        // 3) Parallel batch radius queries: sector density + player threat ring.
+        let mut radius_queries = Vec::with_capacity(SECTOR_PROBES);
+        radius_queries.push((
+            state.player_pos[0],
+            state.player_pos[1],
+            config.threat_radius,
+        ));
+        for s in 1..SECTOR_PROBES {
+            let angle = (s as f32) * (std::f32::consts::TAU / (SECTOR_PROBES - 1) as f32);
+            let qx = libm::cosf(angle) * (hx * 0.55);
+            let qy = libm::sinf(angle) * (hy * 0.55);
+            radius_queries.push((qx, qy, 3.0));
+        }
+        let mut radius_results: Vec<Vec<u32>> = vec![Vec::new(); SECTOR_PROBES];
+        grid.query_radius_batch(&radius_queries, &mut radius_results);
+        state.threat_nearby = radius_results[0].len() as u32;
+
+        // 3b) Pulse Nova shockwave (Space): clears nearby swarm units on cooldown + SFX cue.
+        if nova_pressed && state.nova_cooldown == 0 {
+            nova_triggered = true;
+            state.nova_cooldown = NOVA_COOLDOWN_TICKS;
+            state.nova_flash_ticks = NOVA_FLASH_TICKS;
+            state.invuln_ticks = state.invuln_ticks.max(18);
+            state.nova_uses = state.nova_uses.saturating_add(1);
+            let nova_r2 = NOVA_RADIUS * NOVA_RADIUS;
+            let [px, py] = state.player_pos;
+            for unit in &mut state.units {
+                let dx = unit.x - px;
+                let dy = unit.y - py;
+                if dx * dx + dy * dy <= nova_r2 {
+                    state.kills = state.kills.saturating_add(1);
+                    state.nova_clears = state.nova_clears.saturating_add(1);
+                    state.score = state.score.saturating_add(75 + u32::from(unit.tier) * 25);
+                    let mut respawned = spawn_ring_unit_with_min_radial(
+                        unit.id,
+                        state.tick as u32 + state.kills,
+                        hx,
+                        hy,
+                        0.78,
+                    );
+                    respawned.flash_ticks = 10;
+                    *unit = respawned;
+                    popped = true;
                 }
             }
         }
-        if !targets.is_empty() {
-            fired = true;
-            state.fire_cooldown = config.fire_cooldown_ticks;
-            for idx in targets {
-                let unit = &mut state.units[idx as usize];
-                state.kills = state.kills.saturating_add(1);
-                state.score = state.score.saturating_add(100 + u32::from(unit.tier) * 50);
-                // Respawn defeated unit on outer perimeter with flash effect.
-                let mut respawned =
-                    spawn_ring_unit(unit.id, state.tick as u32 + state.kills, hx, hy);
-                respawned.flash_ticks = 6;
-                *unit = respawned;
-                popped = true;
+
+        // 4) Parallel batch raycasts: 16-ray radial auto-turret scan around the player.
+        let mut ray_queries = Vec::with_capacity(VOLLEY_RAYS);
+        let spin = (state.tick as f32) * 0.11;
+        for r in 0..VOLLEY_RAYS {
+            let angle = spin + (r as f32) * (std::f32::consts::TAU / VOLLEY_RAYS as f32);
+            ray_queries.push((
+                state.player_pos[0],
+                state.player_pos[1],
+                libm::cosf(angle),
+                libm::sinf(angle),
+                config.fire_range,
+                0.35,
+            ));
+        }
+        let mut ray_hits: Vec<Option<(u32, f32)>> = vec![None; VOLLEY_RAYS];
+        grid.raycast_nearest_batch(&ray_queries, &mut ray_hits);
+
+        let nearest = ray_hits
+            .iter()
+            .flatten()
+            .copied()
+            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        state.nearest_target_id = nearest.map(|(idx, _)| state.units[idx as usize].id);
+
+        if state.fire_cooldown == 0 {
+            // Pick up to 2 closest distinct hits across the radial volley.
+            let mut sorted_hits: Vec<(u32, f32)> = ray_hits.into_iter().flatten().collect();
+            sorted_hits.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            let mut targets = Vec::new();
+            for (idx, _) in sorted_hits {
+                if !targets.contains(&idx) {
+                    targets.push(idx);
+                    if targets.len() == 2 {
+                        break;
+                    }
+                }
+            }
+            if !targets.is_empty() {
+                fired = true;
+                state.fire_cooldown = config.fire_cooldown_ticks;
+                for idx in targets {
+                    let unit = &mut state.units[idx as usize];
+                    state.kills = state.kills.saturating_add(1);
+                    state.score = state.score.saturating_add(100 + u32::from(unit.tier) * 50);
+                    // Respawn defeated unit on outer perimeter with flash effect.
+                    let mut respawned =
+                        spawn_ring_unit(unit.id, state.tick as u32 + state.kills, hx, hy);
+                    respawned.flash_ticks = 6;
+                    *unit = respawned;
+                    popped = true;
+                }
+            }
+        } else {
+            state.fire_cooldown = state.fire_cooldown.saturating_sub(1);
+        }
+
+        // 5) Steer all 2,048 swarm units deterministically toward the player with orbital swirl.
+        let [px, py] = state.player_pos;
+        let contact_r2 = CONTACT_RADIUS * CONTACT_RADIUS;
+        let mut contacted = false;
+        for unit in &mut state.units {
+            if unit.flash_ticks > 0 {
+                unit.flash_ticks -= 1;
+            }
+            let dx = px - unit.x;
+            let dy = py - unit.y;
+            let dist = libm::hypotf(dx, dy).max(0.05);
+            let swirl = if unit.tier == 1 { 0.35 } else { -0.25 };
+            let speed = config.swarm_speed * (0.85 + f32::from(unit.tier) * 0.15);
+            let ux = dx / dist;
+            let uy = dy / dist;
+            unit.vx = (ux - uy * swirl) * speed;
+            unit.vy = (uy + ux * swirl) * speed;
+            unit.x = (unit.x + unit.vx * dt).clamp(-hx, hx);
+            unit.y = (unit.y + unit.vy * dt).clamp(-hy, hy);
+            let post_dx = px - unit.x;
+            let post_dy = py - unit.y;
+            if post_dx * post_dx + post_dy * post_dy <= contact_r2 {
+                contacted = true;
+            }
+        }
+
+        // 5b) Resolve wave progression / victory vs shield damage / defeat.
+        state.wave = 1 + state.kills / 25;
+        if state.wave >= state.target_wave {
+            state.phase = SwarmPhase::Victory;
+        } else if contacted && state.invuln_ticks == 0 {
+            state.player_shields = state.player_shields.saturating_sub(1);
+            state.player_hp = hp_for_shields(state.player_shields);
+            state.invuln_ticks = HIT_INVULN_TICKS;
+            popped = true;
+
+            // Push back nearby units so the player gets clean recovery space.
+            let repel_r2 = CONTACT_REPEL_RADIUS * CONTACT_REPEL_RADIUS;
+            for unit in &mut state.units {
+                let dx = unit.x - px;
+                let dy = unit.y - py;
+                let d2 = dx * dx + dy * dy;
+                if d2 < repel_r2 {
+                    let d = libm::sqrtf(d2).max(0.05);
+                    unit.x = (px + (dx / d) * CONTACT_REPEL_RADIUS).clamp(-hx, hx);
+                    unit.y = (py + (dy / d) * CONTACT_REPEL_RADIUS).clamp(-hy, hy);
+                    unit.flash_ticks = 6;
+                }
+            }
+            if state.player_shields == 0 {
+                state.phase = SwarmPhase::Defeated;
             }
         }
     } else {
-        state.fire_cooldown = state.fire_cooldown.saturating_sub(1);
-    }
-
-    // 5) Steer all 2,048 swarm units deterministically toward the player with orbital swirl.
-    let [px, py] = state.player_pos;
-    for unit in &mut state.units {
-        if unit.flash_ticks > 0 {
-            unit.flash_ticks -= 1;
+        // Post-match visual polish: fade flash ticks while keeping all 2,048 batch units intact.
+        for unit in &mut state.units {
+            if unit.flash_ticks > 0 {
+                unit.flash_ticks -= 1;
+            }
         }
-        let dx = px - unit.x;
-        let dy = py - unit.y;
-        let dist = libm::hypotf(dx, dy).max(0.05);
-        let swirl = if unit.tier == 1 { 0.35 } else { -0.25 };
-        let speed = config.swarm_speed * (0.85 + f32::from(unit.tier) * 0.15);
-        let ux = dx / dist;
-        let uy = dy / dist;
-        unit.vx = (ux - uy * swirl) * speed;
-        unit.vy = (uy + ux * swirl) * speed;
-        unit.x = (unit.x + unit.vx * dt).clamp(-hx, hx);
-        unit.y = (unit.y + unit.vy * dt).clamp(-hy, hy);
     }
 
-    state.wave = 1 + state.kills / 25;
     state.active_swarm = state.units.len() as u32;
     *world.resource_mut::<SwarmState>().unwrap() = state;
 
-    // 6) Trigger authored stereo-reverb + speed-shifted SFX cues when firing/popping.
-    if fired
-        && world
-            .get::<engine_features::AudioMixer>(AUDIO_DIRECTOR)
-            .is_some()
-    {
-        let _ = play_cue(
-            world,
-            AUDIO_DIRECTOR,
-            "pulse_fire",
-            AudioPlayOptions::default(),
-        );
-    }
-    if popped
-        && world
-            .get::<engine_features::AudioMixer>(AUDIO_DIRECTOR)
-            .is_some()
-    {
-        let _ = play_cue(
-            world,
-            AUDIO_DIRECTOR,
-            "swarm_pop",
-            AudioPlayOptions::default(),
-        );
+    // 6) Trigger authored stereo-reverb + speed-shifted SFX cues when firing/popping/nova.
+    let has_audio = world
+        .get::<engine_features::AudioMixer>(AUDIO_DIRECTOR)
+        .is_some();
+    if has_audio {
+        if nova_triggered {
+            let _ = play_cue(
+                world,
+                AUDIO_DIRECTOR,
+                "pulse_nova",
+                AudioPlayOptions::default(),
+            );
+        }
+        if fired {
+            let _ = play_cue(
+                world,
+                AUDIO_DIRECTOR,
+                "pulse_fire",
+                AudioPlayOptions::default(),
+            );
+        }
+        if popped {
+            let _ = play_cue(
+                world,
+                AUDIO_DIRECTOR,
+                "swarm_pop",
+                AudioPlayOptions::default(),
+            );
+        }
     }
 
     sync_batches_and_hud(world, &config)?;
@@ -503,6 +718,24 @@ fn sync_batches_and_hud(world: &mut EngineWorld, _config: &SwarmConfig) -> Resul
     let state = world.resource::<SwarmState>().unwrap().clone();
     if let Some(transform) = world.get_mut::<Transform>(PLAYER) {
         transform.translation = [state.player_pos[0], state.player_pos[1], 0.2];
+        let scale = if state.nova_flash_ticks > 0 {
+            1.3
+        } else if state.phase == SwarmPhase::Defeated {
+            0.55
+        } else {
+            1.0
+        };
+        transform.scale = [scale, scale, 1.0];
+    }
+    if let Some(spotlight) = world.get_mut::<Light2d>(PLAYER_SPOTLIGHT) {
+        spotlight.0.direction = Some(state.aim_dir);
+        if state.nova_flash_ticks > 0 {
+            spotlight.0.intensity = 6.0;
+            spotlight.0.radius = 18.0;
+        } else {
+            spotlight.0.intensity = 3.2;
+            spotlight.0.radius = 14.0;
+        }
     }
 
     // Build single homogeneous additive 2,048-unit SpriteBatch2d for GPU instancing.
@@ -536,10 +769,46 @@ fn sync_batches_and_hud(world: &mut EngineWorld, _config: &SwarmConfig) -> Resul
         }];
     }
     if let Some(hud) = world.get_mut::<UiElement>(HUD_STATUS) {
-        hud.text = format!(
-            "NEON SWARM // WAVE {} // SWARM {} // KILLS {} // SCORE {}",
-            state.wave, state.active_swarm, state.kills, state.score
-        );
+        let nova_status = if state.nova_cooldown == 0 {
+            "READY".to_owned()
+        } else {
+            format!("{}t", state.nova_cooldown)
+        };
+        hud.text = match state.phase {
+            SwarmPhase::Playing => format!(
+                "NEON SWARM [PLAYING] // WAVE {}/{} // SHIELDS {}/{} // NOVA {} // KILLS {} // SCORE {}",
+                state.wave,
+                state.target_wave,
+                state.player_shields,
+                state.max_shields,
+                nova_status,
+                state.kills,
+                state.score,
+            ),
+            SwarmPhase::Victory => format!(
+                "NEON SWARM [VICTORY!] // WAVE {} CLEARED // SHIELDS {}/{} // KILLS {} // SCORE {}",
+                state.wave, state.player_shields, state.max_shields, state.kills, state.score,
+            ),
+            SwarmPhase::Defeated => format!(
+                "NEON SWARM [DEFEATED] // WAVE {} // KILLS {} // SCORE {} // PRESS R TO RETRY",
+                state.wave, state.kills, state.score,
+            ),
+        };
+    }
+    if let Some(hint) = world.get_mut::<UiElement>(HUD_HINT) {
+        hint.text = match state.phase {
+            SwarmPhase::Playing => {
+                "WASD/ARROWS MOVE // SPACE PULSE NOVA // SHIFT DASH // R RESTART // REACH WAVE 4 TO WIN"
+                    .to_owned()
+            }
+            SwarmPhase::Victory => {
+                "SWARM OVERCOME! PRESS R TO LAUNCH ANOTHER RUN".to_owned()
+            }
+            SwarmPhase::Defeated => {
+                "SHIELDS DEPLETED! PRESS R TO RETRY — USE SPACE PULSE NOVA TO CLEAR CLUSTERS"
+                    .to_owned()
+            }
+        };
     }
     Ok(())
 }
@@ -567,7 +836,7 @@ fn observe_threat(
             dx * dx + dy * dy <= r2
         })
         .count();
-    if close_count >= 16 && state.tick % 10 == 0 {
+    if close_count >= 16 && state.tick.is_multiple_of(10) {
         commands.emit(
             "neon_swarm.threat_alert",
             PLAYER,
@@ -587,7 +856,7 @@ fn observe_milestones(
     let Some(state) = world.resource::<SwarmState>()? else {
         return Ok(());
     };
-    if state.kills > 0 && state.tick % 15 == 0 {
+    if state.kills > 0 && state.tick.is_multiple_of(15) {
         commands.emit(
             "neon_swarm.wave_milestone",
             DIRECTOR,
@@ -689,6 +958,17 @@ mod tests {
     use super::*;
     use engine_core::InputState;
     use std::collections::BTreeMap;
+
+    fn actions_input(pairs: &[(&str, f32)]) -> InputState {
+        let mut actions = BTreeMap::new();
+        for &(k, v) in pairs {
+            actions.insert(k.to_owned(), v);
+        }
+        InputState {
+            actions,
+            ..Default::default()
+        }
+    }
 
     fn move_input(x_action: &str, dash: bool) -> InputState {
         let mut actions = BTreeMap::new();
@@ -819,35 +1099,76 @@ mod tests {
 
     #[test]
     fn scenario_json_is_valid_and_satisfies_assertions() {
-        let raw = include_str!("../../tests/swarm_wave.scenario.json");
-        let spec: serde_json::Value = serde_json::from_str(raw).expect("valid scenario json");
-        let ticks = spec["ticks"].as_u64().expect("ticks") as usize;
-        let seed = spec["seed"].as_u64().expect("seed");
-        let actions: Vec<InputState> =
-            serde_json::from_value(spec["actions"].clone()).expect("valid input tape");
+        for (name, raw) in [
+            (
+                "swarm_wave.scenario.json",
+                include_str!("../../tests/swarm_wave.scenario.json"),
+            ),
+            (
+                "swarm_playthrough.scenario.json",
+                include_str!("../../tests/swarm_playthrough.scenario.json"),
+            ),
+        ] {
+            let spec: serde_json::Value =
+                serde_json::from_str(raw).unwrap_or_else(|e| panic!("{name}: invalid json: {e}"));
+            let ticks = spec["ticks"].as_u64().expect("ticks") as usize;
+            let seed = spec["seed"].as_u64().expect("seed");
+            let checkpoint_at = spec["checkpoint_at"].as_u64().expect("checkpoint_at") as usize;
+            let actions: Vec<InputState> =
+                serde_json::from_value(spec["actions"].clone()).expect("valid input tape");
 
-        let builder = application().unwrap();
-        let arena = scene(&builder).unwrap();
-        let mut engine = builder.build(arena, seed).unwrap();
+            let builder = application().unwrap();
+            let arena = scene(&builder).unwrap();
+            let mut engine = builder.build(arena, seed).unwrap();
 
-        for tick in 0..ticks {
-            let input = actions.get(tick).cloned().unwrap_or_default();
-            engine.step(input).unwrap();
+            let mut checkpoint = None;
+            let mut hash_at_cp = None;
+            for tick in 0..ticks {
+                if tick == checkpoint_at {
+                    checkpoint = Some(engine.checkpoint().unwrap());
+                    hash_at_cp = Some(engine.state_hash().unwrap());
+                }
+                let input = actions.get(tick).cloned().unwrap_or_default();
+                engine.step(input).unwrap();
+            }
+
+            let final_hash = engine.state_hash().unwrap();
+            let state_json =
+                serde_json::to_value(engine.world().resource::<SwarmState>().unwrap()).unwrap();
+            for assertion in spec["assertions"].as_array().expect("assertions") {
+                let path = assertion["path"].as_str().expect("path");
+                let op = assertion["op"].as_str().expect("op");
+                let expected = &assertion["value"];
+                let field = path
+                    .strip_prefix("/resources/neon_swarm.state@1/")
+                    .unwrap_or_else(|| panic!("{name}: unexpected path {path}"));
+                let actual = &state_json[field];
+                match op {
+                    "eq" => assert_eq!(
+                        actual, expected,
+                        "{name}: assertion {path} == {expected} failed (got {actual})"
+                    ),
+                    "ge" => assert!(
+                        actual.as_i64().unwrap() >= expected.as_i64().unwrap(),
+                        "{name}: assertion {path} >= {expected} failed (got {actual})"
+                    ),
+                    other => panic!("{name}: unsupported op {other}"),
+                }
+            }
+
+            // Verify checkpoint_at continuation produces the exact same final state hash.
+            engine.restore(checkpoint.expect("checkpoint")).unwrap();
+            assert_eq!(engine.state_hash().unwrap(), hash_at_cp.unwrap());
+            for tick in checkpoint_at..ticks {
+                let input = actions.get(tick).cloned().unwrap_or_default();
+                engine.step(input).unwrap();
+            }
+            assert_eq!(
+                engine.state_hash().unwrap(),
+                final_hash,
+                "{name}: checkpoint continuation hash mismatch"
+            );
         }
-
-        let state = engine.world().resource::<SwarmState>().unwrap();
-        assert_eq!(state.tick, 45);
-        assert_eq!(state.active_swarm, 2_048);
-        assert!(
-            state.kills >= 4,
-            "scenario expected >= 4 kills, got {}",
-            state.kills
-        );
-        assert!(
-            state.score >= 400,
-            "scenario expected >= 400 score, got {}",
-            state.score
-        );
     }
 
     #[test]
@@ -862,7 +1183,7 @@ mod tests {
         let mut seq = build_engine(false);
         let mut par = build_engine(true);
 
-        // Verify Wave 18 StagePlanSummary detects our 4-wide conflict-free parallel wave
+        // Verify StagePlanSummary detects our 4-wide conflict-free parallel wave
         // (2 read-only observers + 2 disjoint-write resource systems).
         let summary = par.tick_stage_summary();
         assert!(
@@ -875,7 +1196,7 @@ mod tests {
             summary.max_wave_width
         );
 
-        // Verify Wave 17–18 2D lighting components exist on the arena scene.
+        // Verify 2D lighting components exist on the arena scene.
         assert!(
             par.world()
                 .get::<engine_core::Light2dEnvironment>(DIRECTOR)
@@ -915,5 +1236,113 @@ mod tests {
         assert_eq!(par_pacing, seq_pacing);
         assert_eq!(par_pacing.wave_ticks, 25);
         assert!(par_pacing.highest_score > 0);
+    }
+
+    #[test]
+    fn playable_movement_pulse_nova_reaches_victory_and_restarts_cleanly() {
+        let builder = application().unwrap();
+        let arena = scene(&builder).unwrap();
+        let mut engine = builder.build(arena, 7).unwrap();
+
+        // Move toward dense swarm cluster and trigger Pulse Nova twice to reach Wave 3 Victory.
+        for tick in 0..120 {
+            let phase = engine.world().resource::<SwarmState>().unwrap().phase;
+            if phase != SwarmPhase::Playing {
+                break;
+            }
+            let input = if tick == 18 || tick == 108 {
+                actions_input(&[("move_x", 1.0), ("move_y", 0.2), ("pulse_nova", 1.0)])
+            } else if tick < 35 {
+                actions_input(&[("move_x", 1.0), ("move_y", 0.35)])
+            } else if tick < 70 {
+                actions_input(&[("move_x", -0.8), ("move_y", 0.6)])
+            } else {
+                actions_input(&[("move_x", 0.0), ("move_y", -1.0)])
+            };
+            engine.step(input).unwrap();
+        }
+
+        let won = engine.world().resource::<SwarmState>().unwrap().clone();
+        assert_eq!(won.phase, SwarmPhase::Victory);
+        assert!(won.wave >= TARGET_VICTORY_WAVE);
+        assert!(won.nova_uses >= 1);
+        assert!(won.nova_clears >= 10);
+        assert_eq!(won.active_swarm, MAX_SWARM_UNITS);
+        let hud = engine.world().get::<UiElement>(HUD_STATUS).unwrap();
+        assert!(
+            hud.text.contains("VICTORY"),
+            "HUD must show victory: {}",
+            hud.text
+        );
+
+        // Instant restart resets wave, shields, nova counters, kills, score, and phase cleanly.
+        engine.step(actions_input(&[("restart", 1.0)])).unwrap();
+        let reset = engine.world().resource::<SwarmState>().unwrap().clone();
+        assert_eq!(reset.phase, SwarmPhase::Playing);
+        assert_eq!(reset.wave, 1);
+        assert_eq!(reset.player_shields, PLAYER_MAX_SHIELDS);
+        assert_eq!(reset.kills, 0);
+        assert_eq!(reset.score, 0);
+        assert_eq!(reset.nova_uses, 0);
+        assert_eq!(reset.nova_clears, 0);
+        assert_eq!(reset.active_swarm, MAX_SWARM_UNITS);
+    }
+
+    #[test]
+    fn swarm_contact_drains_shields_to_defeat_and_checkpoint_parity_holds() {
+        let builder = application().unwrap();
+        let arena = scene(&builder).unwrap();
+        let mut engine = builder.build(arena, 7).unwrap();
+
+        // Mid-run Pulse Nova + movement checkpoint parity test first.
+        for tick in 0..20 {
+            let input = if tick == 18 {
+                actions_input(&[("move_x", 1.0), ("pulse_nova", 1.0)])
+            } else {
+                actions_input(&[("move_x", 1.0)])
+            };
+            engine.step(input).unwrap();
+        }
+        let cp = engine.checkpoint().unwrap();
+        let hash_at_20 = engine.state_hash().unwrap();
+        let tail_inputs: Vec<InputState> = (0..25)
+            .map(|i| {
+                if i == 8 {
+                    actions_input(&[("move_y", 1.0), ("dash", 1.0)])
+                } else {
+                    actions_input(&[("move_x", -0.6), ("move_y", 0.8)])
+                }
+            })
+            .collect();
+        for input in &tail_inputs {
+            engine.step(input.clone()).unwrap();
+        }
+        let hash_at_45 = engine.state_hash().unwrap();
+        engine.restore(cp).unwrap();
+        assert_eq!(engine.state_hash().unwrap(), hash_at_20);
+        for input in &tail_inputs {
+            engine.step(input.clone()).unwrap();
+        }
+        assert_eq!(engine.state_hash().unwrap(), hash_at_45);
+
+        // Now stand still in the swarm without using Pulse Nova until shields drain to Defeated.
+        engine.step(actions_input(&[("restart", 1.0)])).unwrap();
+        for _ in 0..420 {
+            let state = engine.world().resource::<SwarmState>().unwrap();
+            if state.phase != SwarmPhase::Playing {
+                break;
+            }
+            engine.step(InputState::default()).unwrap();
+        }
+        let defeated = engine.world().resource::<SwarmState>().unwrap().clone();
+        assert_eq!(defeated.phase, SwarmPhase::Defeated);
+        assert_eq!(defeated.player_shields, 0);
+        assert_eq!(defeated.player_hp, 0);
+        let hud = engine.world().get::<UiElement>(HUD_STATUS).unwrap();
+        assert!(
+            hud.text.contains("DEFEATED"),
+            "HUD must show defeat: {}",
+            hud.text
+        );
     }
 }

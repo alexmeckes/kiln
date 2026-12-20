@@ -47,6 +47,14 @@ pub struct DoctorRequest {
     #[arg(long)]
     #[serde(default)]
     pub perf_only: bool,
+    /// Apply guarded `Cargo.toml` performance profile fixes (`perf-fix`) before running doctor checks.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fix: bool,
+    /// Preview `--fix` changes without modifying project files (requires `--fix`).
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
 }
 impl DoctorRequest {
     fn backend(&self) -> DesktopBackend {
@@ -74,6 +82,13 @@ impl DoctorRequest {
                 json!({}),
             ));
         }
+        if self.dry_run && !self.fix {
+            return Err(CliError::new(
+                "invalid_doctor_options",
+                "--dry-run on `kiln doctor` requires --fix",
+                json!({}),
+            ));
+        }
         if self.scenes.len() > MAX_SCENES {
             return Err(CliError::new(
                 "doctor_scene_limit",
@@ -93,12 +108,27 @@ pub fn request_schema() -> Value {
         "ios_platform":{"enum":["simulator","device"],"default":"simulator"},
         "scenes":{"type":"array","maxItems":MAX_SCENES,"items":{"type":"string"},"description":"Optional project-relative scene paths to check instead of scanning all authored scenes"},
         "compact":{"type":"boolean","default":false,"description":"Deduplicate per-stage remediations into remediations_by_stage and omit static not_checked prose when passed"},
-        "perf_only":{"type":"boolean","default":false,"description":"Run only the instant zero-compile static performance readiness audit, skipping toolchain, SDK, browser, and scene probes"}
+        "perf_only":{"type":"boolean","default":false,"description":"Run only the instant zero-compile static performance readiness audit, skipping toolchain, SDK, browser, and scene probes"},
+        "fix":{"type":"boolean","default":false,"description":"Apply guarded Cargo.toml perf-fix before running doctor checks"},
+        "dry_run":{"type":"boolean","default":false,"description":"Preview --fix changes without writing disk (requires --fix)"}
     }})
 }
 impl Project {
-    pub fn doctor(&self, request: DoctorRequest) -> Result<Value, CliError> {
+    pub fn doctor(&self, mut request: DoctorRequest) -> Result<Value, CliError> {
         request.validate()?;
+        if request.fix {
+            let perf_fix_result = crate::perf_fix::apply_perf_fix(self.root(), request.dry_run)?;
+            request.fix = false;
+            request.dry_run = false;
+            let mut report = self.doctor_inner(request)?;
+            if let Some(obj) = report.as_object_mut() {
+                obj.insert("perf_fix".into(), perf_fix_result);
+            }
+            return Ok(report);
+        }
+        self.doctor_inner(request)
+    }
+    fn doctor_inner(&self, request: DoctorRequest) -> Result<Value, CliError> {
         if request.perf_only {
             let readiness = performance::audit(self.root());
             return Ok(json!({
