@@ -17,12 +17,14 @@ import {
   hexToLinearRgb,
   linearRgbToHex,
   matchesEffectObservation,
+  patchEnvironmentSettings,
   patchLutPreset,
   patchShadowCascadeSettings,
   patchSkySettings,
   patchToneMapping,
   readFogStartDistance,
   readFogSunScatter,
+  readHemisphereAmbient,
   readLutPreset,
   readPostBloomKnee,
   readPostDither,
@@ -30,6 +32,7 @@ import {
   readPostSharpen,
   readShadowCascadeSettings,
   readSkySettings,
+  readSpecularAa,
   readToneMapping,
   validatePostFxValues,
 } from '../web/effects-panel.js';
@@ -1627,11 +1630,181 @@ for (const marker of [
   assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 43 marker: ${marker}`);
 }
 
+// ---------------------------------------------------------------------------
+// Wave 45: Hemisphere Ambient GI & Geometric Specular AA (#fxHemisphereAmbient, #fxSpecularAa)
+// ---------------------------------------------------------------------------
+assert.deepEqual(POST_FX_BOUNDS.hemisphere_ambient, [0, 1]);
+assert.deepEqual(POST_FX_BOUNDS.specular_aa, [0, 1]);
+assert.equal(POST_FX_DEFAULTS.hemisphere_ambient, 0);
+assert.equal(POST_FX_DEFAULTS.specular_aa, 0);
+
+// Readers & clamping
+assert.equal(readHemisphereAmbient({}), 0);
+assert.equal(readSpecularAa({}), 0);
+assert.equal(readHemisphereAmbient({ environment: { hemisphere_ambient: 0.65 } }), 0.65);
+assert.equal(readSpecularAa({ environment: { specular_aa: 0.8 } }), 0.8);
+assert.equal(readHemisphereAmbient({ environment: { hemisphere_ambient: 3.5 } }), 1);
+assert.equal(readHemisphereAmbient({ environment: { hemisphere_ambient: -0.2 } }), 0);
+assert.equal(readSpecularAa({ environment: { specular_aa: 4.0 } }), 1);
+assert.equal(readSpecularAa({ environment: { specular_aa: -1.0 } }), 0);
+assert.equal(
+  readPostFx({ environment: { hemisphere_ambient: 0.5, specular_aa: 0.4 } }).hemisphere_ambient,
+  0.5,
+);
+assert.equal(
+  readPostFx({ environment: { hemisphere_ambient: 0.5, specular_aa: 0.4 } }).specular_aa,
+  0.4,
+);
+
+// Validation bounds
+assert.equal(validatePostFxValues({ hemisphere_ambient: 0.7, specular_aa: 0.5 }).ok, true);
+assert.equal(validatePostFxValues({ hemisphere_ambient: -0.1 }).ok, false);
+assert.equal(validatePostFxValues({ hemisphere_ambient: 1.5 }).ok, false);
+assert.equal(validatePostFxValues({ specular_aa: -0.1 }).ok, false);
+assert.equal(validatePostFxValues({ specular_aa: 1.2 }).ok, false);
+
+// patchEnvironmentSettings: 0 defaults omitted, clamping, sibling preservation, reset cleanup
+assert.deepEqual(patchEnvironmentSettings({}, { hemisphere_ambient: 0, specular_aa: 0 }), {});
+const envPatched = patchEnvironmentSettings(
+  { environment: { ibl_specular: 1.2 } },
+  { hemisphere_ambient: 0.75, specular_aa: 0.5 },
+);
+assert.equal(envPatched.environment.ibl_specular, 1.2);
+assert.equal(envPatched.environment.hemisphere_ambient, 0.75);
+assert.equal(envPatched.environment.specular_aa, 0.5);
+
+const envReset = patchEnvironmentSettings(envPatched, { hemisphere_ambient: 0, specular_aa: 0 });
+assert.deepEqual(envReset, { environment: { ibl_specular: 1.2 } });
+assert.deepEqual(
+  patchEnvironmentSettings(
+    { environment: { hemisphere_ambient: 0.5, specular_aa: 0.5 } },
+    { hemisphere_ambient: 0, specular_aa: 0 },
+  ),
+  {},
+);
+
+// buildPostFxPatch integration
+const envFxPatch = buildPostFxPatch({}, { hemisphere_ambient: 0.85, specular_aa: 0.6 });
+assert.equal(envFxPatch.environment.hemisphere_ambient, 0.85);
+assert.equal(envFxPatch.environment.specular_aa, 0.6);
+const envFxReset = buildPostFxPatch(envFxPatch, POST_FX_DEFAULTS);
+assert.equal('hemisphere_ambient' in envFxReset.environment, false);
+assert.equal('specular_aa' in envFxReset.environment, false);
+
+// EffectsPanel DOM sync, input, apply & reset for #fxHemisphereAmbient and #fxSpecularAa
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => ({
+    dataset: { effect: name },
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    addEventListener(type, fn) {
+      if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+      listeners.get(`${name}:${type}`).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+    },
+  });
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'fxHemisphereAmbient',
+    'fxHemisphereAmbientVal',
+    'fxSpecularAa',
+    'fxSpecularAaVal',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: { querySelectorAll: () => Object.values(controls) },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxHemisphereAmbient.value, '0');
+  assert.equal(controls.fxHemisphereAmbientVal.textContent, '0.00');
+  assert.equal(controls.fxSpecularAa.value, '0');
+  assert.equal(controls.fxSpecularAaVal.textContent, '0.00');
+
+  panel.syncPostFxFromScene(
+    {
+      entities: {
+        world: {
+          components: {
+            'engine.render_pipeline@1': {
+              environment: { hemisphere_ambient: 0.7, specular_aa: 0.45 },
+            },
+          },
+        },
+      },
+    },
+    'world',
+  );
+  assert.equal(controls.fxHemisphereAmbient.value, '0.7');
+  assert.equal(controls.fxHemisphereAmbientVal.textContent, '0.70');
+  assert.equal(controls.fxSpecularAa.value, '0.45');
+  assert.equal(controls.fxSpecularAaVal.textContent, '0.45');
+  assert.match(controls.fxStatus.textContent, /Hemi GI 0\.70 · Spec AA 0\.45/);
+
+  controls.fxHemisphereAmbient.value = '0.9';
+  controls.fxSpecularAa.value = '0.65';
+  await controls.fxHemisphereAmbient.emit('input');
+  await controls.fxSpecularAa.emit('input');
+  assert.equal(controls.fxHemisphereAmbientVal.textContent, '0.90');
+  assert.equal(controls.fxSpecularAaVal.textContent, '0.65');
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.hemisphere_ambient, 0.9);
+  assert.equal(committed.specular_aa, 0.65);
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxHemisphereAmbient.value, '0');
+  assert.equal(controls.fxHemisphereAmbientVal.textContent, '0.00');
+  assert.equal(controls.fxSpecularAa.value, '0');
+  assert.equal(controls.fxSpecularAaVal.textContent, '0.00');
+}
+
+// Verify web/index.html Wave 45 #fxHemisphereAmbient & #fxSpecularAa markers
+for (const marker of [
+  'id="fxHemisphereAmbient"',
+  'id="fxHemisphereAmbientVal"',
+  'data-effect="fxHemisphereAmbient"',
+  'id="fxSpecularAa"',
+  'id="fxSpecularAaVal"',
+  'data-effect="fxSpecularAa"',
+]) {
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 45 marker: ${marker}`);
+}
+
 console.log(
   JSON.stringify({
     ok: true,
-    checks: 182,
+    checks: 212,
     scope:
-      'effect-preview-guards-sky-dome-clouds-stars-shadow-cascades-tone-mapping-lut-preset-fog-sun-scatter-fog-start-sharpen-dither-and-bloom-knee',
+      'effect-preview-guards-sky-dome-clouds-stars-shadow-cascades-tone-mapping-lut-preset-hemisphere-gi-specular-aa-fog-sun-scatter-fog-start-sharpen-dither-and-bloom-knee',
   }),
 );

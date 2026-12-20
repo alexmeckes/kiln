@@ -310,10 +310,22 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   so distant geometry toward the sun warms atmospherically while geometry away
   from the sun retains the base fog color (`sun_scatter == 0.0` stays 100%
   bit-exact across WebGPU and WebGL2 GLSL ES 300).
-- **Analytic sky/ground hemisphere IBL specular (`environment.ibl_specular`)**:
-  `f32` in `0.0..=4.0` (default `0.0`). Evaluates procedural zenith / horizon /
-  ground-bounce reflection along `reflect(-V, N)` weighted by roughness,
-  metallicity, and Schlick Fresnel `F0` without requiring an external cubemap.
+- **Analytic sky/ground hemisphere IBL specular (`environment.ibl_specular`), hemisphere ambient GI bounce (`environment.hemisphere_ambient`, Wave 45) & geometric specular AA (`environment.specular_aa`, Wave 45)**:
+  - `ibl_specular`: `f32` in `0.0..=4.0` (default `0.0`). Evaluates procedural
+    zenith / horizon / ground-bounce reflection along `reflect(-V, N)` weighted
+    by roughness, metallicity, and Schlick Fresnel `F0` without requiring an
+    external cubemap.
+  - `hemisphere_ambient`: `f32` in `0.0..=1.0` (default `0.0`, omitted on
+    serialization at `0.0`). Blends PBR diffuse ambient lighting between scalar
+    `environment.ambient` (`0.0`, 100% bit-exact legacy output) and a
+    sky-to-ground hemisphere gradient (`sky_ground` → `sky_horizon` →
+    `sky_zenith` modulated by ambient luminance) for warm ground bounce and
+    cool sky fill on 3D surfaces.
+  - `specular_aa`: `f32` in `0.0..=1.0` (default `0.0`, omitted on serialization
+    at `0.0`). Applies Kaplanyan/Toksvig screen-space geometric specular
+    anti-aliasing using `dpdx(n)` / `dpdy(n)` normal variance to widen GGX
+    roughness on high-curvature edges and eliminate specular fireflies (WebGPU +
+    WebGL2 GLSL ES 300 portable, 100% bit-exact at `0.0`).
 - **3D soft 9-tap PCF shadow radius & 2-cascade directional shadow maps (`environment.shadow`)**:
   - `pcf_radius`: `f32` in `0.0..=4.0` (default `1.0`). Scales the 9-tap
     percentage-closer filter kernel in `arena.wgsl` cleanly while preserving
@@ -429,6 +441,8 @@ provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
 `post.dither` (`#fxDither`), `post.ssao`, `environment.fog.height_falloff`,
 `environment.fog.sun_scatter` (`fxFogSunScatter`),
 `environment.fog.start_distance` (`#fxFogStart`), `environment.ibl_specular`,
+`environment.hemisphere_ambient` (`#fxHemisphereAmbient`),
+`environment.specular_aa` (`#fxSpecularAa`),
 procedural Sky Dome presets (`daylight`, `golden_hour`, `twilight`, `overcast`,
 `starlit_night`), sky cloud & starfield sliders (`#fxSkyCloudCoverage`,
 `#fxSkyCloudDensity`, `#fxSkyCloudSpeed`, `#fxSkyStars`),

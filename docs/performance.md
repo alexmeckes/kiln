@@ -4203,3 +4203,16 @@ budgets:
     against `examples/sky-citadel` (**35.3 KiB** total loop) and
     `examples/neon-swarm` (**33.6 KiB** total loop) well under the `64 KiB`
     full-loop and `16 KiB`/command budgets (with `<0.1s` `--self-test`).
+- **Wave 45 pooled parallel ECS wave buffers & zero-alloc multi-emitter particle scratch**:
+  - **Pooled parallel ECS wave execution scratch (`crates/engine_core/src/`)**:
+    retains bounded reusable per-wave `ParallelCommandBuffer` and
+    `ParallelWriteBuffer` slots and temporary wave result vectors across ticks
+    so live parallel ECS waves (`add_parallel_system`,
+    `add_parallel_write_system`) incur zero steady-state per-tick buffer `Vec`
+    allocations while preserving strict ascending registration-order commit
+    determinism and native == `wasm32` parity.
+  - **Zero-alloc multi-emitter particle update scratch (`crates/engine_features/src/particles_runtime.rs`)**:
+    introduces bounded thread-local `ParticleRuntimeScratch` reusing
+    `emitter_ids`, `deliveries`, and non-colliding `work` / chunk buffers across
+    ticks, preserving ascending-UUID spawn/sub-emitter ordering and bit-exact
+    checkpoint parity.

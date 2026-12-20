@@ -123,14 +123,21 @@ alongside Valve's Steamworks Partner checklist:
   and [UI visuals](ui-visuals.md)) for Steam Deck Verified/Playable readiness.
 - **Save slots & Steam Cloud**: Configure Steam Cloud Auto-Cloud or
   `SteamCloudBridge` slot mirroring, and verify restore after relaunch.
-- **Export hygiene & `steam_appid.txt` verification**: Confirm the exported
-  desktop package (`desktop.json`, executable, and `player/` directory) contains
-  no `.engine/` build caches, no private multiplayer invitation/ticket files,
-  and no dev-only markers. For Steam-targeted desktop packages, write
-  `steam_appid.txt` using `engine_platform_host::steam::write_steam_appid_file`
-  and verify the package with `kiln verify-package --require-steam` (or
-  `--steam-appid <ID>`) to validate `steam_appid.txt` presence and positive
-  numeric AppID parity.
+- **End-to-end Steam desktop export & verification (`--steam-appid`, Wave 45)**:
+  Export a native desktop package targeting Steam and verify `steam_appid.txt`
+  in one repeatable pipeline:
+  ```sh
+  kiln export --project "$PROJECT" --target windows --backend native \
+    --app-id com.example.mygame --steam-appid 480 --output "$OUT"
+  kiln verify-package --package "$OUT" --require-steam --steam-appid 480
+  ```
+  `kiln export` validates `--steam-appid` (positive non-zero `u32`, desktop
+  targets `windows`/`macos`/`linux` only; rejected on web/android/ios), writes
+  `steam_appid.txt` via `engine_platform_host::steam::write_steam_appid_file`,
+  and records `steam_appid` in the export manifest. Confirm the exported
+  desktop package (`desktop.json`, executable, `steam_appid.txt`, and `player/`
+  directory) contains no `.engine/` build caches, no private multiplayer
+  invitation/ticket files, and no dev-only markers.
 - **Scope reminder**: The engine provides the `engine_platform_host::steam`
   adapter boundary and `MockSteamBackend`, not bundled Valve binaries, SteamPipe
   upload scripts, Steam Networking Sockets/NAT punch-through, or Valve
