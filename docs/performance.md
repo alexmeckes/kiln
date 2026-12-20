@@ -4216,3 +4216,22 @@ budgets:
     `emitter_ids`, `deliveries`, and non-colliding `work` / chunk buffers across
     ticks, preserving ascending-UUID spawn/sub-emitter ordering and bit-exact
     checkpoint parity.
+- **Wave 46 navigation scratch, GPU staging tightening & showcase export proof**:
+  - **Zero-alloc 3D & 2D navigation scratch (`crates/engine_features/src/{navigation_query.rs, navigation_smoothing.rs}`, `crates/engine_physics2d/src/navigation2d_runtime.rs`)**:
+    introduces bounded thread-local scratch reuse (`NavQueryScratch`,
+    `NavSmoothScratch`, and 2D navigation scratch) for open-set, g-score/closed
+    state, parent pointers, portal corridors, and smoothed waypoints across
+    repeated pathfinding and funnel passes while preserving 100% bit-exact
+    deterministic paths and checkpoints.
+  - **GPU upload/staging tightening & bilateral SSAO (`crates/engine_render/src/{renderer_staging.rs, renderer_upload.rs, tone.wgsl}`)**:
+    eliminates remaining per-frame temporary staging allocations under bounded
+    pooled caps and pairs packed-depth SSAO with a depth-aware bilateral
+    cross-filter (zero-cost bit-exact skip when `post.ssao.enabled == false`).
+  - **End-to-end showcase export & package verification (`scripts/check-showcase-exports.py`)**:
+    validates zero-issue/zero-advisory `kiln health` plus optional standalone
+    ship web exports (`--export-web` with `manifest.size_summary` `.wasm`
+    raw/gzip reporting) and Steam-targeted native desktop exports
+    (`--export-native` with `kiln verify-package --require-steam`) across
+    `examples/sky-citadel` (upgraded with `hemisphere_ambient: 0.65` and
+    `specular_aa: 0.75`) and `examples/neon-swarm`, always cleaning temporary
+    export directories in `finally` (with `<0.1s` `--self-test`).

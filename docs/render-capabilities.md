@@ -285,12 +285,17 @@ new block defaults to a zero-overhead pass-through and is omitted on
 serialization at its default so existing scenes retain 100% bit-exact pixel
 parity across WebGPU and WebGL2 GLSL ES 300:
 
-- **Depth-buffer SSAO (`post.ssao`)**: `SsaoSettings { enabled: bool, radius: f32, bias: f32, intensity: f32 }`
+- **Depth-buffer SSAO & bilateral edge-preserving denoise (`post.ssao`)**:
+  `SsaoSettings { enabled: bool, radius: f32, bias: f32, intensity: f32 }`
   (`enabled: false`, `radius: 0.5` in `0.05..=4.0`, `bias: 0.025` in
   `0.0..=0.5`, `intensity: 1.0` in `0.0..=2.0`). Samples the primary opaque
   depth buffer with a deterministic 8-direction golden-angle depth-horizon
-  kernel to darken concave 3D creases and corners, bypassing the pass completely
-  when `!ssao.enabled || ssao.intensity == 0.0`.
+  kernel to darken concave 3D creases and corners, upgraded in Wave 46 with a
+  WebGPU + WebGL2 portable depth-aware bilateral cross-filter in `tone.wgsl`
+  (IGN rotation + neighbor depth-similarity weights) that smooths creases while
+  preventing dark AO halos from bleeding across sharp depth silhouettes, and
+  bypassing the pass completely (100% bit-exact no-op) when
+  `!ssao.enabled || ssao.intensity == 0.0`.
 - **Height-based exponential fog, foreground fog start distance & aerial-perspective sun scatter (`environment.fog`)**:
   `FogSettings { height_falloff: f32, base_height: f32, sun_scatter: f32, start_distance: f32 }`
   (`height_falloff: 0.0` in `0.0..=2.0`, `base_height: 0.0` in

@@ -237,6 +237,28 @@ export const SCRIPT_SNIPPETS = Object.freeze([
       '}',
     ].join('\n'),
   }),
+  Object.freeze({
+    id: 'visual_ray_beacon',
+    label: 'Visual Ray & HUD Beacon (VM v12)',
+    summary:
+      'Casts an analytical 3D ray against a sphere, pulses emissive/color feedback, updates HUD text, and fires an audio cue.',
+    source: [
+      '// Visual Ray & HUD Beacon — Wave 46 Script VM v12 visual, HUD & analytical ray builtins',
+      'let pos = get_pos();',
+      'let hit = ray_hits_sphere(pos.x, pos.y, pos.z, 0.0, 0.0, -1.0, 0.0, 1.0, -6.0, 1.5);',
+      'let hit2d = ray_hits_aabb_2d(pos.x, pos.z, 0.0, -1.0, -2.0, -8.0, 2.0, -4.0);',
+      'if hit >= 0.0 || hit2d >= 0.0 {',
+      '  set_color(0.2, 0.95, 0.75);',
+      '  set_emissive(0.4, 2.5, 1.8);',
+      '  set_sprite_tint(0.8, 1.0, 0.95, 1.0);',
+      '  set_ui_text(entity_id(), "Target locked");',
+      '  play_cue("beam_lock");',
+      '} else {',
+      '  set_color(0.6, 0.7, 0.85);',
+      '  set_emissive(0.0, 0.0, 0.0);',
+      '}',
+    ].join('\n'),
+  }),
 ]);
 
 export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
@@ -364,6 +386,17 @@ export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
       'circles_overlap(x1, y1, r1, x2, y2, r2)',
       'aabb_overlap_2d(ax, ay, aw, ah, bx, by, bw, bh)',
       'closest_point_on_segment_2d(px, py, ax, ay, bx, by)',
+    ]),
+  }),
+  Object.freeze({
+    category: 'Visuals, HUD & Analytical Rays (VM v12)',
+    builtins: Object.freeze([
+      'set_color(r, g, b)',
+      'set_emissive(r, g, b)',
+      'set_sprite_tint(r, g, b, a)',
+      'set_ui_text(entity_id, text)',
+      'ray_hits_sphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, radius)',
+      'ray_hits_aabb_2d(ox, oy, dx, dy, min_x, min_y, max_x, max_y)',
     ]),
   }),
   Object.freeze({
