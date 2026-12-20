@@ -2,7 +2,7 @@
 use super::schema::descriptor;
 use crate::{
     ANIMATION, ANIMATION_STATE, AnimationClip, AnimationPlugin, AnimationProperty, AnimationState,
-    AnimationTypesPlugin, animation, validate_animation, validate_animation_state,
+    AnimationTypesPlugin, validate_animation, validate_animation_state,
 };
 use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
 use engine_model::{Diagnostic, EntityDef, ValidationContext};
@@ -63,7 +63,7 @@ impl Plugin for AnimationPlugin {
         builder.add_plugin(AnimationTypesPlugin)?;
         builder.add_startup_system(
             SystemDescriptor::new("animation.initialize"),
-            animation::initialize,
+            engine_animation::__animation_internal::animation_initialize,
         )?;
         let physics = builder.catalog()["systems"]
             .as_array()
@@ -75,9 +75,11 @@ impl Plugin for AnimationPlugin {
         install_system(builder, physics)?;
         builder.add_reconcile_system(
             SystemDescriptor::new("animation.reconcile"),
-            animation::initialize,
+            engine_animation::__animation_internal::animation_initialize,
         )?;
-        builder.add_restore_validator(animation::validate_world);
+        builder.add_restore_validator(
+            engine_animation::__animation_internal::animation_validate_world,
+        );
         Ok(())
     }
 }
@@ -108,7 +110,10 @@ pub(super) fn install_system(builder: &mut EngineBuilder, physics: bool) -> Resu
     if physics {
         animation = animation.before("physics.step");
     }
-    builder.add_system(animation, animation::update)?;
+    builder.add_system(
+        animation,
+        engine_animation::__animation_internal::animation_update,
+    )?;
     Ok(())
 }
 

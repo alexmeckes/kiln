@@ -14,7 +14,7 @@ pub use runtime::{
     TileAnimationCell, TileAnimationSample, sample_tile_animation, tile_animation_pause,
     tile_animation_play, tile_animation_restart, tile_animation_seek,
 };
-pub(crate) use runtime::{initialize, sampled_frames, update};
+pub(crate) use runtime::{initialize, sampled_frames, update_parallel};
 pub use schema::tile_frame_animations_schema;
 pub use validation::{tile_animation_source_hash, validate_tile_animation_state};
 pub(crate) use validation::{validate_definitions, validate_seek_position, validate_world};

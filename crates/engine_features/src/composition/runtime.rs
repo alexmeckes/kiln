@@ -84,12 +84,12 @@ impl Plugin for FeaturesPlugin {
             sequencing = sequencing.before("physics2d.step");
         }
         builder.add_system(sequencing, sequence::update)?;
-        builder.add_system(
+        builder.add_parallel_write_system(
             SystemDescriptor::new("features.morph_animation")
                 .reads(MORPH_ANIMATION)
                 .writes(MORPH_ANIMATION_STATE)
                 .writes(engine_core::MORPH_WEIGHTS),
-            morph_animation::update,
+            engine_animation::__animation_internal::morph_animation_update_parallel,
         )?;
         builder.add_system(
             SystemDescriptor::new("features.animation_machine")
@@ -103,7 +103,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(TWO_BONE_IK_STATE)
                 .writes(FULL_BODY_IK_STATE)
                 .writes("engine.transform3d@1"),
-            animation_machine::update,
+            engine_animation::__animation_internal::animation_machine_update,
         )?;
         builder.add_system(
             SystemDescriptor::new("features.animation_blend")
@@ -124,7 +124,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(ANIMATION_CONTROLLER_STATE)
                 .writes(ROOT_MOTION_STATE)
                 .writes("engine.transform3d@1"),
-            animation_blend::update,
+            engine_animation::__animation_internal::animation_blend_update,
         )?;
         builder.add_system(
             SystemDescriptor::new("features.rig")
@@ -138,7 +138,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(TWO_BONE_IK_STATE)
                 .writes(FULL_BODY_IK_STATE)
                 .writes("engine.transform3d@1"),
-            rig::update,
+            engine_animation::__animation_internal::rig_update,
         )?;
         builder.add_system(
             SystemDescriptor::new("features.motion_warp")
@@ -148,7 +148,7 @@ impl Plugin for FeaturesPlugin {
                 .reads(ROOT_MOTION_STATE)
                 .reads("engine.transform3d@1")
                 .writes(MOTION_WARP_STATE),
-            motion_warp::update,
+            engine_animation::__animation_internal::motion_warp_update,
         )?;
         let mut camera = SystemDescriptor::new("features.follow_camera")
             .after("features.rig")
@@ -192,13 +192,14 @@ impl Plugin for FeaturesPlugin {
             particles = particles.after("physics2d.step");
         }
         builder.add_system(particles, particles::update)?;
-        builder.add_system(
+        builder.add_parallel_write_system(
             SystemDescriptor::new("features.gpu_particles")
                 .after("features.particles")
+                .reads(engine_core::system_access::ENTITIES)
                 .reads(engine_model::gpu_particles::GPU_PARTICLE_EMITTER)
                 .reads("engine.transform3d@1")
                 .writes(engine_model::gpu_particles::GPU_PARTICLE_STATE),
-            gpu_particles::update,
+            gpu_particles::update_parallel,
         )?;
         // Trail history observes completed pose and movement. Reciprocal edges
         // in each physics plugin cover the opposite plugin installation order.
@@ -220,13 +221,13 @@ impl Plugin for FeaturesPlugin {
                 .writes(ANIMATION_OBSERVATIONS)
                 .reads(SPRITE_ANIMATION)
                 .writes(SPRITE_ANIMATION_STATE),
-            sprite_animation::update,
+            engine_animation::__animation_internal::sprite_animation_update,
         )?;
-        builder.add_system(
+        builder.add_parallel_write_system(
             SystemDescriptor::new("features.tile_animation")
                 .reads(LEVEL_MAP)
                 .writes(TILE_ANIMATION_STATE),
-            tile_animation::update,
+            tile_animation::update_parallel,
         )?;
         camera_shake2d::install(builder)?;
         camera_shake3d::install(builder)?;
@@ -269,28 +270,28 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     terrain::stream::validate_world(world)?;
     sequence::validate_world(world)?;
     runtime_tweens::validate_world(world)?;
-    animation::validate_world(world)?;
-    morph_animation::validate_world(world)?;
-    rig::validate_world(world)?;
-    animation_machine::validate_world(world)?;
-    animation_blend::validate_world(world)?;
-    animation_controller::validate_world(world)?;
-    root_motion::validate_world(world)?;
-    motion_warp::validate_world(world)?;
-    ik::validate_world(world)?;
+    engine_animation::__animation_internal::animation_validate_world(world)?;
+    engine_animation::__animation_internal::morph_animation_validate_world(world)?;
+    engine_animation::__animation_internal::rig_validate_world(world)?;
+    engine_animation::__animation_internal::animation_machine_validate_world(world)?;
+    engine_animation::__animation_internal::animation_blend_validate_world(world)?;
+    engine_animation::__animation_internal::animation_controller_validate_world(world)?;
+    engine_animation::__animation_internal::root_motion_validate_world(world)?;
+    engine_animation::__animation_internal::motion_warp_validate_world(world)?;
+    engine_animation::__animation_internal::ik_validate_world(world)?;
     camera::validate_world(world)?;
     super::audio_bundle::validate_world(world)?;
     particles::validate_world(world)?;
     gpu_particles::validate_world(world)?;
     trails::validate_world(world)?;
-    sprite_animation::validate_world(world)?;
+    engine_animation::__animation_internal::sprite_animation_validate_world(world)?;
     tile_animation::validate_world(world)?;
     behavior_animation::validate_world(world)?;
     super::ui_bundle::validate_controls(world)?;
-    ui::validate_actions(world)?;
-    crate::ui_focus::validate_actions(world)?;
+    engine_ui::__ui_internal::ui_validate_actions(world)?;
+    engine_ui::__ui_internal::ui_focus_validate_actions(world)?;
     input::validate_actions(world)?;
-    ui_control::validate_actions(world)
+    engine_ui::__ui_internal::ui_control_validate_actions(world)
 }
 
 /// Admission of a closed entity fragment must not advance or resample retained
@@ -299,17 +300,17 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
 fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     paths::initialize(world)?;
     super::ui_bundle::initialize_controls(world)?;
-    ui::validate_actions(world)?;
-    crate::ui_focus::validate_actions(world)?;
+    engine_ui::__ui_internal::ui_validate_actions(world)?;
+    engine_ui::__ui_internal::ui_focus_validate_actions(world)?;
     input::validate_actions(world)?;
-    ui_control::validate_actions(world)?;
-    animation::initialize(world, context)?;
-    morph_animation::initialize(world, context)?;
-    rig::initialize(world, context)?;
-    animation_machine::initialize(world)?;
-    animation_blend::initialize(world)?;
-    animation_controller::initialize(world)?;
-    motion_warp::initialize(world)?;
+    engine_ui::__ui_internal::ui_control_validate_actions(world)?;
+    engine_animation::__animation_internal::animation_initialize(world, context)?;
+    engine_animation::__animation_internal::morph_animation_initialize(world, context)?;
+    engine_animation::__animation_internal::rig_initialize(world, context)?;
+    engine_animation::__animation_internal::animation_machine_initialize(world)?;
+    engine_animation::__animation_internal::animation_blend_initialize(world)?;
+    engine_animation::__animation_internal::animation_controller_initialize(world)?;
+    engine_animation::__animation_internal::motion_warp_initialize(world)?;
     sequence::initialize(world, context)?;
     transform_constraints::initialize(world)?;
     camera::initialize(world, context)?;
@@ -317,7 +318,7 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     particles::initialize(world, context)?;
     gpu_particles::initialize(world, context)?;
     trails::initialize(world, context)?;
-    sprite_animation::initialize(world, context)?;
+    engine_animation::__animation_internal::sprite_animation_initialize(world, context)?;
     tile_animation::initialize(world, context)?;
     super::ui_bundle::initialize_elements(world)?;
     Ok(())

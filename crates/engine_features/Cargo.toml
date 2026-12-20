@@ -8,25 +8,22 @@ publish.workspace = true
 
 [features]
 default = ["text-shaping"]
-text-shaping = ["dep:rustybuzz", "dep:unicode-bidi", "dep:unicode-script"]
+text-shaping = ["engine_ui/text-shaping"]
 
 [dependencies]
 engine_core.workspace = true
 bevy_ecs.workspace = true
 engine_model.workspace = true
+engine_ui = { path = "../engine_ui", default-features = false }
+engine_audio.workspace = true
+engine_animation.workspace = true
+engine_script.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 glam.workspace = true
 libm.workspace = true
 sha2.workspace = true
 uuid.workspace = true
-ttf-parser = "=0.25.1"
-rustybuzz = { version = "=0.20.1", optional = true }
-unicode-bidi = { version = "=0.3.18", optional = true }
-unicode-segmentation = "=1.12.0"
-intl_pluralrules = "=7.0.2"
-unic-langid = "=0.9.6"
-unicode-script = { version = "=0.5.8", optional = true }
 base64 = "=0.22.1"
 
 [dev-dependencies]

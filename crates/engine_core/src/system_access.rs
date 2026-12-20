@@ -1116,10 +1116,29 @@ impl ReadWorld<'_> {
             .map_err(|e| e.to_string())
     }
 
+    pub fn has_component_type<T: Component>(&self) -> bool {
+        self.world.has_component_type::<T>()
+    }
+
+    pub fn tick(&self) -> u64 {
+        self.world.tick()
+    }
+
+    pub fn is_entity_active(&self, id: &str) -> Result<bool, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self.world.is_entity_active(id))
+    }
+
     pub fn world_transform(&self, id: &str) -> Result<Transform, String> {
         self.permit_cap(CAP_ENTITIES, ENTITIES)?;
         self.component::<Transform>()?;
         self.world.world_transform(id)
+    }
+
+    pub fn world_matrix(&self, id: &str) -> Result<glam::Mat4, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        self.component::<Transform>()?;
+        self.world.world_matrix(id)
     }
 }
 

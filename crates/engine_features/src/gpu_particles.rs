@@ -333,18 +333,94 @@ fn advance_stream(
     stream.dropped += requested - u64::from(admitted);
     Ok(())
 }
-pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    if !world.has_component_type::<GpuParticleEmitter>()
-        && !world.has_component_type::<GpuParticleState>()
-    {
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    let has_emitters = world.has_component_type::<GpuParticleEmitter>();
+    let has_states = world.has_component_type::<GpuParticleState>();
+    if !has_emitters && !has_states {
         return Ok(());
     }
-    initialize(world, context)?;
-    if context.dt == 0. || !world.has_component_type::<GpuParticleEmitter>() {
+    let ids = if has_emitters {
+        world.query::<GpuParticleEmitter>()?
+    } else {
+        Vec::new()
+    };
+    if ids.len() > MAX_GPU_PARTICLE_EMITTERS {
+        return Err("GPU particle emitter budget exceeded".into());
+    }
+    let mut initialized: std::collections::BTreeMap<
+        String,
+        engine_model::gpu_particles::GpuParticleState,
+    > = std::collections::BTreeMap::new();
+    let mut count = 0u64;
+    for id in &ids {
+        let source = &world.get::<GpuParticleEmitter>(id)?.unwrap().0;
+        source.validate()?;
+        count += u64::from(source.count);
+        let state = match world.get::<GpuParticleState>(id)? {
+            Some(existing) => &existing.0,
+            None => {
+                let init = initial_state(source)?;
+                initialized.insert(id.clone(), init);
+                &initialized[id]
+            }
+        };
+        state.validate_for(source)?;
+        if state.source_hash != gpu_particle_source_hash(source)?
+            || state.phase_tick >= source.lifetime_ticks
+        {
+            return Err(
+                "GPU particle source changed without restart or invalid saved phase".into(),
+            );
+        }
+    }
+    if has_states {
+        for id in world.query::<GpuParticleState>()? {
+            if world.get::<GpuParticleEmitter>(&id)?.is_none() {
+                return Err("Orphan GPU particle state".into());
+            }
+        }
+    }
+    if count > u64::from(MAX_GPU_PARTICLES) {
+        return Err("GPU particle population exceeds 65536".into());
+    }
+    if context.dt == 0. || !has_emitters {
+        for (id, init) in initialized {
+            out.set_component(id, GpuParticleState(init))?;
+        }
         return Ok(());
     }
-    for id in world.query::<GpuParticleEmitter>() {
-        update_owner(world, &id)?;
+    for id in ids {
+        let source = &world
+            .get::<GpuParticleEmitter>(&id)?
+            .ok_or("GPU emitter missing")?
+            .0;
+        let (mut state, was_missing) = match initialized.remove(&id) {
+            Some(init) => (init, true),
+            None => (
+                world
+                    .get::<GpuParticleState>(&id)?
+                    .ok_or("GPU particle state missing")?
+                    .0
+                    .clone(),
+                false,
+            ),
+        };
+        if !source.playing || !world.is_entity_active(&id)? {
+            if was_missing {
+                out.set_component(&id, GpuParticleState(state))?;
+            }
+            continue;
+        }
+        if let Some(stream) = &mut state.stream {
+            advance_stream(source, stream, world.world_matrix(&id)?.to_cols_array_2d())?;
+        }
+        state.phase_tick = (state.phase_tick + 1) % source.lifetime_ticks;
+        state.validate_for(source)?;
+        out.set_component(&id, GpuParticleState(state))?;
     }
     Ok(())
 }

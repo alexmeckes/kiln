@@ -263,6 +263,7 @@ impl Plugin for CameraShake3dPlugin {
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    engine_script::register_camera_shake_trigger(builder, trigger_camera_shake3d);
     builder.register_component::<CameraShake3d>(
         CAMERA_SHAKE3D,
         json!({
@@ -287,22 +288,26 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
 }
 
 pub(crate) fn install(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.add_system(
+    builder.add_parallel_write_system(
         SystemDescriptor::new("features.camera_shake3d")
+            .reads(engine_core::system_access::ENTITIES)
             .reads(CAMERA_SHAKE3D)
             .writes(CAMERA_SHAKE3D),
-        update,
+        update_parallel,
     )?;
     Ok(())
 }
 
-pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
     if !world.has_component_type::<CameraShake3d>() {
         return Ok(());
     }
-    let mut updates: Vec<(String, f32, [f32; 3], f32)> = Vec::new();
-    for (id, shake) in world.iter::<CameraShake3d>() {
-        if !world.is_entity_active(id) {
+    for (id, shake) in world.iter::<CameraShake3d>()? {
+        if !world.is_entity_active(id)? {
             continue;
         }
         let (next_trauma, offset, roll) = if !shake.active {
@@ -322,14 +327,11 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             || offset != shake.last_offset
             || roll.to_bits() != shake.last_roll.to_bits()
         {
-            updates.push((id.to_owned(), next_trauma, offset, roll));
-        }
-    }
-    for (id, next_trauma, offset, roll) in updates {
-        if let Some(shake) = world.get_mut::<CameraShake3d>(&id) {
-            shake.trauma = next_trauma;
-            shake.last_offset = offset;
-            shake.last_roll = roll;
+            let mut next_shake = shake.clone();
+            next_shake.trauma = next_trauma;
+            next_shake.last_offset = offset;
+            next_shake.last_roll = roll;
+            out.set_component(id, next_shake)?;
         }
     }
     Ok(())

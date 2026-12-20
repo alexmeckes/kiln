@@ -60,12 +60,41 @@ impl EngineBuilder {
     pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
         get(&self.registry)
     }
+
+    /// Update a typed, non-catalog internal hook shared across modular domain crates.
+    /// Hooks must be pure deterministic code; they never enter catalog identity or saves.
+    #[doc(hidden)]
+    pub fn update_internal_hook<T: Clone + Default + Send + Sync + 'static>(
+        &mut self,
+        update: impl FnOnce(&mut T),
+    ) {
+        let mut current = self
+            .registry
+            .internal_hooks
+            .get(&TypeId::of::<T>())
+            .and_then(|v| v.downcast_ref::<T>())
+            .cloned()
+            .unwrap_or_default();
+        update(&mut current);
+        self.registry
+            .internal_hooks
+            .insert(TypeId::of::<T>(), Arc::new(current));
+    }
 }
 
 impl EngineWorld {
     /// Immutable services are shared across worlds and are never checkpoint data.
     pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
         get(&self.registry)
+    }
+
+    /// Read a typed, non-catalog internal hook installed during builder composition.
+    #[doc(hidden)]
+    pub fn internal_hook<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.registry
+            .internal_hooks
+            .get(&TypeId::of::<T>())
+            .and_then(|v| v.downcast_ref::<T>())
     }
 }
 
