@@ -257,16 +257,45 @@ pub struct ExportOptions {
     pub app_id: Option<String>,
     #[arg(long)]
     pub app_version: Option<String>,
-    #[arg(long, value_enum, default_value = "webgl")]
-    pub backend: DesktopBackend,
+    /// Player backend. Omitted, desktop and mobile targets export the native Rust/wgpu
+    /// player and web exports keep `webgl`. `webgl`, `webgpu` and `auto` select the
+    /// opt-in WebView shell on macOS and Windows.
+    #[arg(long, value_enum)]
+    pub backend: Option<DesktopBackend>,
     #[arg(long)]
     pub width: Option<u32>,
     #[arg(long)]
     pub height: Option<u32>,
+    /// Native desktop only: stage content with the native application and skip the web
+    /// (Wasm, wasm-bindgen) build entirely. Chosen automatically when that build cannot
+    /// be produced on this host; the receipt reports `web_build`.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub native_only: bool,
     /// Desktop only: write `steam_appid.txt` into the exported package root for Steamworks builds.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steam_appid: Option<u32>,
+}
+
+impl ExportOptions {
+    /// The backend an export uses: the requested one, else native for every packaged
+    /// target and `webgl` for the web player. Dispatch and packaging read only this.
+    pub fn resolved_backend(&self) -> DesktopBackend {
+        self.backend
+            .unwrap_or(DesktopBackend::default_for(self.target))
+    }
+}
+
+impl DesktopBackend {
+    /// Default backend of a target. Native is the primary desktop player; the
+    /// WebView shell is an explicit fallback (`docs/desktop-exports.md`).
+    pub fn default_for(target: ExportTarget) -> Self {
+        match target {
+            ExportTarget::Web => Self::Webgl,
+            _ => Self::Native,
+        }
+    }
 }
 
 pub fn targets() -> Value {
@@ -284,7 +313,7 @@ pub fn targets() -> Value {
                     {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later; native GPU/audio or WebView2 Runtime"},
                     {"target":"linux","label":"Linux native app","available":host == "linux","reason":if host == "linux" {None} else {Some("Build this target on Linux")},"runtime_requirement":"Linux (x86_64/arm64) with Vulkan GPU and ALSA/PulseAudio; no WebView"}
                 ],
-                "desktop":{"signing":"unsigned","backend_default":"webgl","app_id_required":true,"cross_compilation":false,"architecture":"host","backends":["webgl","webgpu","auto","native"],"native_runtime":"Rust simulation and wgpu; bounded native device capabilities"}
+                "desktop":{"signing":"unsigned","backend_default":"native","webview_backends":["webgl","webgpu","auto"],"app_id_required":true,"cross_compilation":false,"architecture":"host","backends":["webgl","webgpu","auto","native"],"native_runtime":"Rust simulation and wgpu; bounded native device capabilities"}
             })
         })
         .clone()
@@ -308,9 +337,10 @@ pub fn options_schema() -> Value {
                 "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
                 "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
                 "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
-                "backend":{"type":"string","enum":["auto","webgl","webgpu","native"],"default":"webgl"},
+                "backend":{"type":"string","enum":["auto","webgl","webgpu","native"],"description":"Omitted: native for macos, windows, linux, android and ios; webgl for web. webgl, webgpu and auto select the opt-in WebView shell on macos and windows."},
                 "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
                 "height":{"type":"integer","minimum":240,"maximum":8192,"default":720},
+                "native_only":{"type":"boolean","default":false,"description":"Native desktop exports only: stage content with the native application and skip the Wasm/wasm-bindgen build. Selected automatically when the web build is unavailable on this host; the result reports web_build."},
                 "steam_appid":{"type":"integer","minimum":1,"description":"Desktop only: write steam_appid.txt for Steamworks packaging."}
             }})
         })
@@ -373,6 +403,10 @@ impl Project {
             }
         }
         options.target.validate_host()?;
+        // Resolve the default once, before validation and dispatch, so a project's own
+        // toolchain worker receives the same explicit backend this process validated.
+        let backend = options.resolved_backend();
+        options.backend = Some(backend);
         if options.target != ExportTarget::Ios && options.ios_platform.is_some() {
             return Err(CliError::new(
                 "invalid_export_options",
@@ -381,7 +415,7 @@ impl Project {
             ));
         }
         if matches!(options.target, ExportTarget::Android | ExportTarget::Ios)
-            && options.backend != DesktopBackend::Native
+            && backend != DesktopBackend::Native
         {
             return Err(CliError::new(
                 "invalid_export_options",
@@ -389,11 +423,23 @@ impl Project {
                 json!({}),
             ));
         }
-        if options.target == ExportTarget::Linux && options.backend != DesktopBackend::Native {
+        if options.target == ExportTarget::Linux && backend != DesktopBackend::Native {
             return Err(CliError::new(
                 "invalid_export_options",
                 "Linux exports require --backend native",
-                json!({"target":"linux","backend":options.backend}),
+                json!({"target":"linux","backend":backend}),
+            ));
+        }
+
+        let desktop_target = matches!(
+            options.target,
+            ExportTarget::Macos | ExportTarget::Windows | ExportTarget::Linux
+        );
+        if options.native_only && !(desktop_target && backend == DesktopBackend::Native) {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "--native-only requires a macos, windows, or linux target with the native backend",
+                json!({"target":options.target,"backend":backend}),
             ));
         }
 
@@ -426,7 +472,7 @@ impl Project {
                 || options.app_version.is_some()
                 || options.width.is_some()
                 || options.height.is_some()
-                || options.backend != DesktopBackend::Webgl
+                || backend != DesktopBackend::Webgl
             {
                 return Err(CliError::new(
                     "invalid_export_options",
@@ -438,6 +484,18 @@ impl Project {
         } else {
             Some(desktop_config(self, &options)?)
         };
+        // A native desktop package contains no browser runtime, so it does not need the
+        // web build. Stage it with the native application alone when asked to, or when
+        // this host cannot produce the paired Wasm build (`docs/desktop-exports.md`).
+        // Inside a compiled application worker the parent has already decided.
+        if let Some(config) = &desktop
+            && desktop_target
+            && backend == DesktopBackend::Native
+            && !engine_runtime::has_application()
+            && let Some(reason) = native_only_reason(self, web, options.native_only)
+        {
+            return self.export_native_only(relative, output, &options, config.clone(), reason);
+        }
         if let Some(result) = crate::toolchain::dispatch(
             self.root(),
             "export",
@@ -481,7 +539,7 @@ impl Project {
             options.steam_appid,
             |project, player| project.export_web_payload(relative, web, player),
             |project| {
-                if options.backend == DesktopBackend::Native {
+                if backend == DesktopBackend::Native {
                     crate::toolchain::build_native_player(
                         project.root(),
                         &sdk,
@@ -493,6 +551,88 @@ impl Project {
                 }
             },
         )
+    }
+}
+
+/// Why a native desktop export skips the web build, or `None` to keep the paired route.
+/// The paired route stays the default while it is available so its publication
+/// (`application_build.build_id`) and native/Wasm replay evidence are unchanged.
+fn native_only_reason(project: &Project, web: &Path, requested: bool) -> Option<&'static str> {
+    if requested {
+        return Some("requested");
+    }
+    if crate::toolchain::has_manifest(project.root()) {
+        let manifest = crate::toolchain::manifest(project.root()).ok()?.1;
+        crate::toolchain::web_build_prerequisite_missing(&manifest)
+            .then_some("wasm_bindgen_unavailable")
+    } else {
+        // The bundled player's generated Wasm lives in `web/pkg` (`scripts/build-web.sh`).
+        (!web.join("pkg").is_dir()).then_some("web_build_missing")
+    }
+}
+
+impl Project {
+    /// Native desktop packaging without the web build. An independent project compiles
+    /// the same private worker and player as `engine play` for the release profile and
+    /// publishes nothing; the bundled application stages its content in this process.
+    fn export_native_only(
+        &self,
+        relative: &str,
+        output: &Path,
+        options: &ExportOptions,
+        config: engine_desktop::DesktopConfig,
+        reason: &'static str,
+    ) -> Result<Value, CliError> {
+        use crate::toolchain::{BuildProfile, native_play};
+        let profile = BuildProfile::Release;
+        let mut exported = if crate::toolchain::has_manifest(self.root()) {
+            let sdk = crate::toolchain::manifest(self.root())?.1.engine_path;
+            let (build, selection) = native_play::native_play_build(self.root(), profile)?;
+            let expected = build.expected();
+            let root = self.root().to_path_buf();
+            package_desktop_with_steam(
+                self,
+                output,
+                options.target,
+                config,
+                options.steam_appid,
+                |_, player| {
+                    // The build guard keeps the worker artifact in place until it has staged.
+                    let _selection = selection;
+                    native_play::stage_content(
+                        &root,
+                        &build,
+                        relative,
+                        player,
+                        native_play::ContentPurpose::Export,
+                    )
+                },
+                |project| {
+                    crate::toolchain::build_native_player(
+                        project.root(),
+                        &sdk,
+                        profile,
+                        Some(&expected),
+                    )
+                },
+            )?
+        } else {
+            let sdk = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+                .map_err(|error| CliError::io(self.root(), error))?;
+            package_desktop_with_steam(
+                self,
+                output,
+                options.target,
+                config,
+                options.steam_appid,
+                |project, player| project.export_bundled_native_content(relative, player),
+                |project| {
+                    crate::toolchain::build_native_player(project.root(), &sdk, profile, None)
+                },
+            )?
+        };
+        exported["web_build"] = json!({"status":"skipped","reason":reason});
+        Ok(exported)
     }
 }
 
@@ -606,7 +746,7 @@ pub(crate) fn desktop_config(
             .app_version
             .clone()
             .unwrap_or_else(|| "0.1.0".into()),
-        backend: match options.backend {
+        backend: match options.resolved_backend() {
             DesktopBackend::Auto => engine_desktop::RendererBackend::Auto,
             DesktopBackend::Webgl => engine_desktop::RendererBackend::Webgl,
             DesktopBackend::Webgpu => engine_desktop::RendererBackend::Webgpu,
@@ -1226,9 +1366,12 @@ mod tests {
         (directory, project, web)
     }
 
+    /// Shell-layout fixtures: these tests package a placeholder WebView shell, so they
+    /// request that route explicitly now that an omitted backend means native.
     fn options(target: ExportTarget) -> ExportOptions {
         ExportOptions {
             target,
+            backend: Some(DesktopBackend::Webgl),
             app_name: Some("Example Game".into()),
             app_id: Some("com.example.test-game".into()),
             ..ExportOptions::default()
@@ -1264,7 +1407,7 @@ mod tests {
         let linux_opts: ExportOptions =
             serde_json::from_value(json!({"target":"linux","backend":"native"})).unwrap();
         assert_eq!(linux_opts.target, ExportTarget::Linux);
-        assert_eq!(linux_opts.backend, DesktopBackend::Native);
+        assert_eq!(linux_opts.backend, Some(DesktopBackend::Native));
         assert!(serde_json::from_value::<ExportOptions>(json!({"target":"plan9"})).is_err());
         assert!(
             serde_json::from_value::<ExportOptions>(json!({"target":"web","unknown":true}))
@@ -1964,12 +2107,12 @@ mod tests {
             panic!("expected Export command");
         };
         assert_eq!(parsed.target, ExportTarget::Linux);
-        assert_eq!(parsed.backend, DesktopBackend::Native);
+        assert_eq!(parsed.backend, Some(DesktopBackend::Native));
 
         // Non-native backend fails on Linux (or host refusal on non-Linux hosts).
         let webgl_linux = ExportOptions {
             target: ExportTarget::Linux,
-            backend: DesktopBackend::Webgl,
+            backend: Some(DesktopBackend::Webgl),
             app_id: Some("com.example.linux".into()),
             ..ExportOptions::default()
         };
@@ -1982,6 +2125,169 @@ mod tests {
             assert_eq!(err.code, "export_target_unavailable");
             assert_eq!(err.details["required_host_os"], "linux");
         }
+    }
+
+    #[test]
+    fn omitted_backend_is_native_for_packaged_targets_and_webgl_for_web() {
+        for target in [
+            ExportTarget::Macos,
+            ExportTarget::Windows,
+            ExportTarget::Linux,
+            ExportTarget::Android,
+            ExportTarget::Ios,
+        ] {
+            let options = ExportOptions {
+                target,
+                ..ExportOptions::default()
+            };
+            assert_eq!(options.resolved_backend(), DesktopBackend::Native);
+        }
+        assert_eq!(
+            ExportOptions::default().resolved_backend(),
+            DesktopBackend::Webgl
+        );
+        // An explicit WebView request survives resolution on its supported targets.
+        let webview = ExportOptions {
+            target: ExportTarget::Macos,
+            backend: Some(DesktopBackend::Webgpu),
+            ..ExportOptions::default()
+        };
+        assert_eq!(webview.resolved_backend(), DesktopBackend::Webgpu);
+
+        // The CLI and the JSON transports agree: no flag and no field both mean "default".
+        let cli = crate::Cli::try_parse_from([
+            "engine",
+            "export",
+            "--scene",
+            "scene.json",
+            "--output",
+            "exports/game",
+            "--target",
+            "windows",
+            "--app-id",
+            "com.example.game",
+        ])
+        .unwrap();
+        let crate::Command::Export { options, .. } = cli.command else {
+            panic!("expected export");
+        };
+        assert_eq!(options.backend, None);
+        assert_eq!(options.resolved_backend(), DesktopBackend::Native);
+        let wire: ExportOptions =
+            serde_json::from_value(json!({"target":"macos","app_id":"com.example.game"})).unwrap();
+        assert_eq!(wire.backend, None);
+        assert_eq!(wire.resolved_backend(), DesktopBackend::Native);
+
+        assert_eq!(targets()["desktop"]["backend_default"], "native");
+        assert!(
+            options_schema()["properties"]["backend"]
+                .get("default")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn native_only_staging_needs_no_web_directory_and_matches_the_stripped_web_route() {
+        let (directory, project, web) = fixture();
+
+        // Reference: today's route stages the web player and strips the browser runtime.
+        let via_web = directory.path().join("via-web");
+        let web_export = project
+            .export_web_payload("scene.json", &web, &via_web)
+            .unwrap();
+        let stripped = prepare_native_content(&via_web, &web_export).unwrap();
+
+        // Native-only: the web directory is gone entirely before staging.
+        fs::remove_dir_all(&web).unwrap();
+        let direct = directory.path().join("direct");
+        let staged = project
+            .export_bundled_native_content("scene.json", &direct)
+            .unwrap();
+        for browser_file in ["index.html", "player.js", "pkg"] {
+            assert!(!direct.join(browser_file).exists(), "{browser_file}");
+        }
+        assert!(direct.join("scene.json").is_file());
+        assert_eq!(
+            fs::read_to_string(direct.join("CREDITS.md")).unwrap(),
+            "Original fixture attribution"
+        );
+        let payloads = prepare_native_content(&direct, &staged).unwrap();
+
+        // Same delivered content either way; only the manifest (which lists it) may differ.
+        let content = |list: &[engine_desktop::DesktopPayload]| {
+            list.iter()
+                .filter(|payload| payload.path != "export-manifest.json")
+                .map(|payload| (payload.path.clone(), payload.sha256.clone(), payload.bytes))
+                .collect::<Vec<_>>()
+        };
+        assert!(!content(&payloads).is_empty());
+        assert_eq!(content(&payloads), content(&stripped));
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(direct.join("export-manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(manifest["package_kind"], "native_content");
+        assert!(manifest.get("entrypoint").is_none());
+    }
+
+    #[test]
+    fn native_only_is_chosen_when_asked_or_when_the_web_build_is_absent() {
+        let (_directory, project, web) = fixture();
+        // The bundled fixture has `web/pkg`: the paired route stays the default.
+        assert_eq!(native_only_reason(&project, &web, false), None);
+        assert_eq!(native_only_reason(&project, &web, true), Some("requested"));
+        fs::remove_dir_all(web.join("pkg")).unwrap();
+        assert_eq!(
+            native_only_reason(&project, &web, false),
+            Some("web_build_missing")
+        );
+
+        // The flag is refused before any build where there is no native desktop player.
+        for (target, backend) in [
+            (ExportTarget::Web, None),
+            (ExportTarget::Android, Some(DesktopBackend::Native)),
+            (ExportTarget::Macos, Some(DesktopBackend::Webgl)),
+        ] {
+            // Host refusal precedes option checks on a foreign desktop target.
+            if target.validate_host().is_err() {
+                continue;
+            }
+            let err = project
+                .export_with_options(
+                    "scene.json",
+                    &web,
+                    &project.root().join("exports/native-only"),
+                    ExportOptions {
+                        target,
+                        backend,
+                        native_only: true,
+                        app_id: Some("com.example.game".into()),
+                        ..ExportOptions::default()
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(err.code, "invalid_export_options", "{target:?}");
+        }
+        let cli = crate::Cli::try_parse_from([
+            "engine",
+            "export",
+            "--scene",
+            "scene.json",
+            "--output",
+            "exports/game",
+            "--target",
+            "linux",
+            "--app-id",
+            "com.example.game",
+            "--native-only",
+        ])
+        .unwrap();
+        let crate::Command::Export { options, .. } = cli.command else {
+            panic!("expected export");
+        };
+        assert!(options.native_only);
+        // Omitted, the field leaves a request's bytes unchanged.
+        let defaults = serde_json::to_value(ExportOptions::default()).unwrap();
+        assert!(defaults.get("native_only").is_none());
     }
 
     #[test]
@@ -2004,7 +2310,7 @@ mod tests {
                     &output,
                     ExportOptions {
                         target,
-                        backend,
+                        backend: Some(backend),
                         app_id: Some("com.example.steam".into()),
                         steam_appid: Some(480),
                         ..ExportOptions::default()

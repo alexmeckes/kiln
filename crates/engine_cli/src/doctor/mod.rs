@@ -30,7 +30,7 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 pub struct DoctorRequest {
     #[arg(long, value_enum, default_value = "web")]
     pub target: ExportTarget,
-    /// Defaults to webgl for web/desktop WebView, native for Android/iOS.
+    /// Defaults to the export default: native for desktop and mobile targets, webgl for web.
     #[arg(long, value_enum)]
     pub backend: Option<DesktopBackend>,
     #[arg(long, value_enum)]
@@ -59,11 +59,7 @@ pub struct DoctorRequest {
 impl DoctorRequest {
     fn backend(&self) -> DesktopBackend {
         self.backend
-            .unwrap_or(if self.mobile() || self.target == ExportTarget::Linux {
-                DesktopBackend::Native
-            } else {
-                DesktopBackend::Webgl
-            })
+            .unwrap_or(DesktopBackend::default_for(self.target))
     }
     fn mobile(&self) -> bool {
         matches!(self.target, ExportTarget::Android | ExportTarget::Ios)

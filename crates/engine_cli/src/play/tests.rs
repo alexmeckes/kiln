@@ -286,7 +286,7 @@ fn dev_default_app_id_is_separate_stable_and_valid() {
     for app_id in [release, dev] {
         let options = crate::export::ExportOptions {
             target: crate::export::ExportTarget::Macos,
-            backend: crate::export::DesktopBackend::Native,
+            backend: Some(crate::export::DesktopBackend::Native),
             app_id: Some(app_id),
             app_name: Some("Game".into()),
             ..Default::default()

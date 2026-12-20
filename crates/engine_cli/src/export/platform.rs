@@ -299,7 +299,7 @@ mod tests {
             &project,
             &ExportOptions {
                 target: ExportTarget::Android,
-                backend: DesktopBackend::Native,
+                backend: Some(DesktopBackend::Native),
                 app_id: Some("com.example.game".into()),
                 app_name: Some("Game".into()),
                 ..ExportOptions::default()
