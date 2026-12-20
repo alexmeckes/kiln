@@ -1127,12 +1127,12 @@ impl EngineBuilder {
         for system in &systems {
             processing::validate_system(&world, &system.descriptor)?;
         }
-        let tick_waves = system_access::StagePlan::from_registered(&systems).parallel_waves();
+        let tick_schedule = Arc::new(engine::TickWaveSchedule::from_registered(&systems));
         let engine = Engine {
             world,
             registry,
             systems,
-            tick_waves,
+            tick_schedule,
             reconcile,
             restore_validators: self.restore_validators,
             restore_validator_names: Arc::new(self.restore_validator_names),
@@ -1148,6 +1148,7 @@ impl EngineBuilder {
             last_step: LastStepRecord::default(),
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
+            wave_scratch: engine::ParallelWaveScratch::default(),
         };
         Ok((engine, startup))
     }

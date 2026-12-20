@@ -202,8 +202,157 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
 }
 const PARALLEL_PARTICLE_THRESHOLD: usize = 1_024;
 const PARALLEL_EMITTER_THRESHOLD: usize = 4;
+const MAX_PARTICLE_CHUNKS: usize = 32;
+const MAX_EMITTER_SCRATCH_CAP: usize = 256;
+const MAX_DELIVERY_SCRATCH_CAP: usize = 2_048;
+const MAX_CHUNK_DELIVERY_SCRATCH_CAP: usize = 512;
+const MAX_PENDING_BURST_SCRATCH_CAP: usize = MAX_PARTICLE_BURSTS;
 
 type SubDelivery = (String, ParticleSubEmitter, [f32; 3]);
+
+fn cap_vec<T>(vec: &mut Vec<T>, max_cap: usize) {
+    vec.clear();
+    if vec.capacity() > max_cap {
+        vec.shrink_to_fit();
+    }
+}
+
+fn push_reused_id(ids: &mut Vec<String>, count: &mut usize, id: &str) {
+    if *count < ids.len() {
+        let slot = &mut ids[*count];
+        slot.clear();
+        slot.push_str(id);
+    } else {
+        ids.push(id.to_owned());
+    }
+    *count += 1;
+}
+
+struct ParticleChunkOutput {
+    any_expired: bool,
+    deliveries: Vec<SubDelivery>,
+}
+
+struct EmitterWork {
+    id: String,
+    local_frame: Option<Mat4>,
+    state: ParticleState,
+    deliveries: Vec<SubDelivery>,
+}
+
+#[derive(Default)]
+struct ParticleRuntimeScratch {
+    emitter_ids: Vec<String>,
+    deliveries: Vec<SubDelivery>,
+    work: Vec<EmitterWork>,
+    chunk_outputs: Vec<ParticleChunkOutput>,
+    pending_bursts: Vec<ParticleBurst>,
+}
+
+impl ParticleRuntimeScratch {
+    fn reset_and_cap(&mut self) {
+        if self.emitter_ids.len() > MAX_EMITTER_SCRATCH_CAP {
+            self.emitter_ids.truncate(MAX_EMITTER_SCRATCH_CAP);
+        }
+        if self.emitter_ids.capacity() > MAX_EMITTER_SCRATCH_CAP {
+            self.emitter_ids.shrink_to_fit();
+        }
+        for id in &mut self.emitter_ids {
+            id.clear();
+            if id.capacity() > 64 {
+                id.shrink_to_fit();
+            }
+        }
+        cap_vec(&mut self.deliveries, MAX_DELIVERY_SCRATCH_CAP);
+        if self.work.len() > MAX_EMITTER_SCRATCH_CAP {
+            self.work.truncate(MAX_EMITTER_SCRATCH_CAP);
+        }
+        if self.work.capacity() > MAX_EMITTER_SCRATCH_CAP {
+            self.work.shrink_to_fit();
+        }
+        for slot in &mut self.work {
+            slot.id.clear();
+            if slot.id.capacity() > 64 {
+                slot.id.shrink_to_fit();
+            }
+            slot.local_frame = None;
+            slot.state = empty_particle_state();
+            cap_vec(&mut slot.deliveries, MAX_CHUNK_DELIVERY_SCRATCH_CAP);
+        }
+        if self.chunk_outputs.len() > MAX_PARTICLE_CHUNKS {
+            self.chunk_outputs.truncate(MAX_PARTICLE_CHUNKS);
+        }
+        if self.chunk_outputs.capacity() > MAX_PARTICLE_CHUNKS {
+            self.chunk_outputs.shrink_to_fit();
+        }
+        for chunk in &mut self.chunk_outputs {
+            chunk.any_expired = false;
+            cap_vec(&mut chunk.deliveries, MAX_CHUNK_DELIVERY_SCRATCH_CAP);
+        }
+        cap_vec(&mut self.pending_bursts, MAX_PENDING_BURST_SCRATCH_CAP);
+    }
+}
+
+thread_local! {
+    static PARTICLE_RUNTIME_SCRATCH: std::cell::RefCell<ParticleRuntimeScratch> =
+        std::cell::RefCell::new(ParticleRuntimeScratch::default());
+}
+
+fn with_particle_scratch<R>(f: impl FnOnce(&mut ParticleRuntimeScratch) -> R) -> R {
+    let mut scratch = PARTICLE_RUNTIME_SCRATCH
+        .try_with(|cell| {
+            cell.try_borrow_mut()
+                .map(|mut slot| std::mem::take(&mut *slot))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let result = f(&mut scratch);
+    scratch.reset_and_cap();
+    let _ = PARTICLE_RUNTIME_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ParticleScratchCaps {
+    emitter_ids_cap: usize,
+    deliveries_cap: usize,
+    work_cap: usize,
+    chunk_outputs_cap: usize,
+    pending_bursts_cap: usize,
+    max_work_deliveries_cap: usize,
+    max_chunk_deliveries_cap: usize,
+}
+
+#[cfg(test)]
+fn particle_runtime_scratch_caps() -> ParticleScratchCaps {
+    PARTICLE_RUNTIME_SCRATCH.with(|cell| {
+        let scratch = cell.borrow();
+        ParticleScratchCaps {
+            emitter_ids_cap: scratch.emitter_ids.capacity(),
+            deliveries_cap: scratch.deliveries.capacity(),
+            work_cap: scratch.work.capacity(),
+            chunk_outputs_cap: scratch.chunk_outputs.capacity(),
+            pending_bursts_cap: scratch.pending_bursts.capacity(),
+            max_work_deliveries_cap: scratch
+                .work
+                .iter()
+                .map(|w| w.deliveries.capacity())
+                .max()
+                .unwrap_or(0),
+            max_chunk_deliveries_cap: scratch
+                .chunk_outputs
+                .iter()
+                .map(|c| c.deliveries.capacity())
+                .max()
+                .unwrap_or(0),
+        }
+    })
+}
 
 fn advance_particles_chunk(
     id: &str,
@@ -211,9 +360,9 @@ fn advance_particles_chunk(
     local_frame: Option<Mat4>,
     particles: &mut [Particle],
     has_death_sub: bool,
-) -> Result<(bool, Vec<SubDelivery>), String> {
+    deliveries: &mut Vec<SubDelivery>,
+) -> Result<bool, String> {
     let mut any_expired = false;
-    let mut deliveries = Vec::new();
     if !has_death_sub {
         for particle in particles {
             particle.age_ticks += 1;
@@ -221,7 +370,7 @@ fn advance_particles_chunk(
                 any_expired = true;
             }
         }
-        return Ok((any_expired, deliveries));
+        return Ok(any_expired);
     }
     let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
     for particle in particles {
@@ -251,7 +400,7 @@ fn advance_particles_chunk(
             }
         }
     }
-    Ok((any_expired, deliveries))
+    Ok(any_expired)
 }
 
 fn advance_non_colliding_particles(
@@ -260,13 +409,25 @@ fn advance_non_colliding_particles(
     local_frame: Option<Mat4>,
     particles: &mut [Particle],
     allow_parallel: bool,
-) -> Result<(bool, Vec<SubDelivery>), String> {
+    deliveries: &mut Vec<SubDelivery>,
+    chunk_outputs: Option<&mut Vec<ParticleChunkOutput>>,
+) -> Result<bool, String> {
     let has_death_sub = source
         .sub_emitters
         .iter()
         .any(|child| child.trigger == ParticleTrigger::Death);
-    if !allow_parallel || particles.len() < PARALLEL_PARTICLE_THRESHOLD {
-        return advance_particles_chunk(id, source, local_frame, particles, has_death_sub);
+    if !allow_parallel
+        || particles.len() < PARALLEL_PARTICLE_THRESHOLD
+        || crate::parallel::worker_count() <= 1
+    {
+        return advance_particles_chunk(
+            id,
+            source,
+            local_frame,
+            particles,
+            has_death_sub,
+            deliveries,
+        );
     }
     if !has_death_sub {
         let expired = std::sync::atomic::AtomicBool::new(false);
@@ -282,39 +443,55 @@ fn advance_non_colliding_particles(
                 expired.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         });
-        return Ok((expired.into_inner(), Vec::new()));
+        return Ok(expired.into_inner());
     }
     // Split into bounded deterministic chunks so death sub-emitter deliveries
-    // and errors preserve exact ascending particle order.
-    type ChunkOutcome = (bool, Vec<SubDelivery>);
-    let chunk_size = (particles.len().div_ceil(crate::parallel::worker_count())).max(256);
+    // and errors preserve exact ascending particle order with zero per-tick
+    // Vec allocations for chunk slices or pairings.
+    let target_chunks = crate::parallel::worker_count().clamp(1, MAX_PARTICLE_CHUNKS);
+    let chunk_size = particles
+        .len()
+        .div_ceil(target_chunks)
+        .max(256)
+        .max(particles.len().div_ceil(MAX_PARTICLE_CHUNKS));
     let num_chunks = particles.len().div_ceil(chunk_size);
-    let mut chunk_outputs: Vec<Option<ChunkOutcome>> = vec![None; num_chunks];
-    let mut slices: Vec<&mut [Particle]> = particles.chunks_mut(chunk_size).collect();
-    let mut paired: Vec<(&mut [Particle], &mut Option<ChunkOutcome>)> = slices
-        .iter_mut()
-        .map(|s| &mut **s)
-        .zip(chunk_outputs.iter_mut())
-        .collect();
-    crate::parallel::try_for_each_chunk_mut(&mut paired, 1, |_, batch| {
-        for (slice, out) in batch.iter_mut() {
-            **out = Some(advance_particles_chunk(
-                id,
-                source,
-                local_frame,
-                slice,
-                true,
-            )?);
+    let mut local_outputs = Vec::new();
+    let outputs = match chunk_outputs {
+        Some(pooled) => pooled,
+        None => &mut local_outputs,
+    };
+    if outputs.len() < num_chunks {
+        outputs.resize_with(num_chunks, || ParticleChunkOutput {
+            any_expired: false,
+            deliveries: Vec::new(),
+        });
+    }
+    let mut paired: [Option<(&mut [Particle], &mut ParticleChunkOutput)>; MAX_PARTICLE_CHUNKS] =
+        std::array::from_fn(|_| None);
+    let mut chunk_count = 0usize;
+    for (slice, out) in particles
+        .chunks_mut(chunk_size)
+        .zip(outputs[..num_chunks].iter_mut())
+    {
+        out.any_expired = false;
+        out.deliveries.clear();
+        paired[chunk_count] = Some((slice, out));
+        chunk_count += 1;
+    }
+    crate::parallel::try_for_each_chunk_mut(&mut paired[..chunk_count], 1, |_, batch| {
+        for slot in batch.iter_mut() {
+            let (slice, out) = slot.as_mut().expect("active particle chunk");
+            out.any_expired =
+                advance_particles_chunk(id, source, local_frame, slice, true, &mut out.deliveries)?;
         }
         Ok::<(), String>(())
     })?;
     let mut any_expired = false;
-    let mut deliveries = Vec::new();
-    for (exp, mut sub) in chunk_outputs.into_iter().flatten() {
-        any_expired |= exp;
-        deliveries.append(&mut sub);
+    for out in &mut outputs[..chunk_count] {
+        any_expired |= out.any_expired;
+        deliveries.append(&mut out.deliveries);
     }
-    Ok((any_expired, deliveries))
+    Ok(any_expired)
 }
 
 fn step_non_colliding_emitter_body(
@@ -323,19 +500,23 @@ fn step_non_colliding_emitter_body(
     local_frame: Option<Mat4>,
     state: &mut ParticleState,
     allow_particle_parallel: bool,
-) -> Result<Vec<SubDelivery>, String> {
+    deliveries: &mut Vec<SubDelivery>,
+    chunk_outputs: Option<&mut Vec<ParticleChunkOutput>>,
+) -> Result<(), String> {
     state.elapsed_ticks = state
         .elapsed_ticks
         .checked_add(1)
         .filter(|n| *n <= engine_core::MAX_TICK)
         .ok_or("Particle clock exhausted")?;
     attached_trails::expire(source, state);
-    let (any_expired, deliveries) = advance_non_colliding_particles(
+    let any_expired = advance_non_colliding_particles(
         id,
         source,
         local_frame,
         &mut state.particles,
         allow_particle_parallel,
+        deliveries,
+        chunk_outputs,
     )?;
     attached_trails::sample_existing(source, state)?;
     if any_expired {
@@ -343,7 +524,7 @@ fn step_non_colliding_emitter_body(
         state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
         state.expired += (before - state.particles.len()) as u64;
     }
-    Ok(deliveries)
+    Ok(())
 }
 
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
@@ -353,183 +534,239 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     // Capacity is reserved by the complete authored population. An emitter cannot
     // steal another emitter's reservation; despawning it releases the reservation.
     validation::validate_population(world)?;
-    let emitter_ids = world.query::<ParticleEmitter>();
-    let mut deliveries = Vec::new();
-
-    // Fast multi-emitter parallel path when >= 4 active playing non-colliding
-    // emitters exist: integrate particle lifetimes/trails across disjoint emitter
-    // states in parallel, then run strictly sequential RNG spawns and sub-emitter
-    // deliveries in deterministic UUID order.
-    let mut active_non_colliding = 0usize;
-    let mut any_colliding_active = false;
-    for id in &emitter_ids {
-        ensure_state(world, id)?;
-        let view = world.entity_view(id).unwrap();
-        let source = view.get::<ParticleEmitter>().unwrap();
-        let state = view.get::<ParticleState>().unwrap();
-        if !validation::particle_source_hash_matches(source, &state.source_hash)? {
-            return Err("Particle source changed without restart_particles".into());
-        }
-        if state.playing && view.is_active() {
-            if source.collision.is_some() {
-                any_colliding_active = true;
-            } else {
-                active_non_colliding += 1;
-            }
-        }
-    }
-
-    if !any_colliding_active && active_non_colliding >= PARALLEL_EMITTER_THRESHOLD {
-        struct EmitterWork {
-            id: String,
-            local_frame: Option<Mat4>,
-            state: ParticleState,
-            deliveries: Vec<SubDelivery>,
-        }
-        let mut work = Vec::with_capacity(active_non_colliding);
-        for id in emitter_ids {
-            let (active_playing, local_space) = {
-                let view = world.entity_view(&id).unwrap();
-                let source = view.get::<ParticleEmitter>().unwrap();
-                let state = view.get::<ParticleState>().unwrap();
-                (
-                    state.playing && view.is_active(),
-                    source.space == ParticleSpace::Local,
-                )
-            };
-            if !active_playing {
-                continue;
-            }
-            let local_frame = if local_space {
-                Some(world.world_matrix(&id)?)
-            } else {
-                None
-            };
-            let state = std::mem::replace(
-                world.get_mut::<ParticleState>(&id).unwrap(),
-                empty_particle_state(),
-            );
-            work.push(EmitterWork {
-                id,
-                local_frame,
-                state,
-                deliveries: Vec::new(),
-            });
-        }
-        // Borrow immutable &ParticleEmitter references (Sync) across the parallel pass.
-        let sources: Vec<&ParticleEmitter> = work
-            .iter()
-            .map(|item| world.get::<ParticleEmitter>(&item.id).unwrap())
-            .collect();
-        let parallel_result =
-            crate::parallel::try_for_each_chunk_mut(&mut work, 1, |start, chunk| {
-                for (offset, item) in chunk.iter_mut().enumerate() {
-                    let source = sources[start + offset];
-                    item.deliveries = step_non_colliding_emitter_body(
-                        &item.id,
-                        source,
-                        item.local_frame,
-                        &mut item.state,
-                        false,
-                    )?;
-                }
-                Ok::<(), String>(())
-            });
-        if let Err(err) = parallel_result {
-            for item in work {
-                *world.get_mut::<ParticleState>(&item.id).unwrap() = item.state;
-            }
-            return Err(err);
-        }
-        for mut item in work {
-            deliveries.append(&mut item.deliveries);
-            let result =
-                finish_emitter_spawn_and_validate(world, &item.id, &mut item.state, context);
-            *world.get_mut::<ParticleState>(&item.id).unwrap() = item.state;
-            result?;
-        }
-        return apply_deliveries(world, deliveries);
-    }
-
-    for id in emitter_ids {
-        {
-            let view = world.entity_view(&id).unwrap();
-            let state = view.get::<ParticleState>().unwrap();
-            if !state.playing || !view.is_active() {
-                continue;
-            }
-        }
-        let mut state = std::mem::replace(
-            world.get_mut::<ParticleState>(&id).unwrap(),
-            empty_particle_state(),
-        );
-        let result = (|| -> Result<(), String> {
-            let source = world.get::<ParticleEmitter>(&id).unwrap();
-            let local_frame = if source.space == ParticleSpace::Local {
-                Some(world.world_matrix(&id)?)
-            } else {
-                None
-            };
-            if source.collision.is_none() {
-                let mut sub =
-                    step_non_colliding_emitter_body(&id, source, local_frame, &mut state, true)?;
-                deliveries.append(&mut sub);
-            } else {
-                state.elapsed_ticks = state
-                    .elapsed_ticks
-                    .checked_add(1)
-                    .filter(|n| *n <= engine_core::MAX_TICK)
-                    .ok_or("Particle clock exhausted")?;
-                attached_trails::expire(source, &mut state);
-                let has_sub_emitters = !source.sub_emitters.is_empty();
-                let mut any_expired = false;
-                let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
-                for particle in &mut state.particles {
-                    particle.age_ticks += 1;
-                    let collision = dynamics::advance(world, &id, source, particle)?;
-                    let dead = particle.age_ticks >= particle.lifetime_ticks;
-                    if dead {
-                        any_expired = true;
+    with_particle_scratch(|scratch| {
+        let mut emitter_count = 0usize;
+        let mut missing_state = false;
+        let mut active_non_colliding = 0usize;
+        let mut any_colliding_active = false;
+        for (view, source) in world.iter_views_with::<ParticleEmitter>() {
+            push_reused_id(&mut scratch.emitter_ids, &mut emitter_count, view.id());
+            if let Some(state) = view.get::<ParticleState>() {
+                if !missing_state {
+                    if !validation::particle_source_hash_matches(source, &state.source_hash)? {
+                        return Err("Particle source changed without restart_particles".into());
                     }
-                    if has_sub_emitters && (collision || dead) {
-                        let birth_mat = match cached_frame {
-                            Some((prev, mat)) if prev == &particle.birth_frame => mat,
-                            _ => {
-                                let mat = Mat4::from_cols_array_2d(&particle.birth_frame);
-                                cached_frame = Some((&particle.birth_frame, mat));
-                                mat
-                            }
-                        };
-                        let (pos, _) = presentation::particle_kinematics_with_frame(
-                            source,
-                            particle,
-                            birth_mat,
-                            local_frame,
-                            false,
-                        )?;
-                        let position = pos.to_array();
-                        for child in &source.sub_emitters {
-                            if (child.trigger == ParticleTrigger::Collision && collision)
-                                || (child.trigger == ParticleTrigger::Death && dead)
-                            {
-                                deliveries.push((id.clone(), child.clone(), position));
-                            }
+                    if state.playing && view.is_active() {
+                        if source.collision.is_some() {
+                            any_colliding_active = true;
+                        } else {
+                            active_non_colliding += 1;
                         }
                     }
                 }
-                attached_trails::sample_existing(source, &mut state)?;
-                if any_expired {
-                    let before = state.particles.len();
-                    state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
-                    state.expired += (before - state.particles.len()) as u64;
+            } else {
+                missing_state = true;
+            }
+        }
+        if emitter_count == 0 {
+            return Ok(());
+        }
+        if missing_state {
+            active_non_colliding = 0;
+            any_colliding_active = false;
+            for id in &scratch.emitter_ids[..emitter_count] {
+                ensure_state(world, id)?;
+                let view = world.entity_view(id).unwrap();
+                let source = view.get::<ParticleEmitter>().unwrap();
+                let state = view.get::<ParticleState>().unwrap();
+                if !validation::particle_source_hash_matches(source, &state.source_hash)? {
+                    return Err("Particle source changed without restart_particles".into());
+                }
+                if state.playing && view.is_active() {
+                    if source.collision.is_some() {
+                        any_colliding_active = true;
+                    } else {
+                        active_non_colliding += 1;
+                    }
                 }
             }
-            finish_emitter_spawn_and_validate(world, &id, &mut state, context)
-        })();
-        *world.get_mut::<ParticleState>(&id).unwrap() = state;
-        result?;
-    }
-    apply_deliveries(world, deliveries)
+        }
+        if active_non_colliding == 0 && !any_colliding_active {
+            return Ok(());
+        }
+
+        // Fast multi-emitter parallel path when >= 4 active playing non-colliding
+        // emitters exist: integrate particle lifetimes/trails across disjoint emitter
+        // states in parallel, then run strictly sequential RNG spawns and sub-emitter
+        // deliveries in deterministic UUID order.
+        if !any_colliding_active && active_non_colliding >= PARALLEL_EMITTER_THRESHOLD {
+            let mut work_len = 0usize;
+            for id in &scratch.emitter_ids[..emitter_count] {
+                let (active_playing, local_space) = {
+                    let view = world.entity_view(id).unwrap();
+                    let source = view.get::<ParticleEmitter>().unwrap();
+                    let state = view.get::<ParticleState>().unwrap();
+                    (
+                        state.playing && view.is_active(),
+                        source.space == ParticleSpace::Local,
+                    )
+                };
+                if !active_playing {
+                    continue;
+                }
+                let local_frame = if local_space {
+                    Some(world.world_matrix(id)?)
+                } else {
+                    None
+                };
+                let state = std::mem::replace(
+                    world.get_mut::<ParticleState>(id).unwrap(),
+                    empty_particle_state(),
+                );
+                if work_len < scratch.work.len() {
+                    let slot = &mut scratch.work[work_len];
+                    slot.id.clear();
+                    slot.id.push_str(id);
+                    slot.local_frame = local_frame;
+                    slot.state = state;
+                    slot.deliveries.clear();
+                } else {
+                    scratch.work.push(EmitterWork {
+                        id: id.clone(),
+                        local_frame,
+                        state,
+                        deliveries: Vec::new(),
+                    });
+                }
+                work_len += 1;
+            }
+            let world_ref: &EngineWorld = &*world;
+            let parallel_result = crate::parallel::try_for_each_chunk_mut(
+                &mut scratch.work[..work_len],
+                1,
+                |_, chunk| {
+                    for item in chunk.iter_mut() {
+                        let source = world_ref.get::<ParticleEmitter>(&item.id).unwrap();
+                        step_non_colliding_emitter_body(
+                            &item.id,
+                            source,
+                            item.local_frame,
+                            &mut item.state,
+                            false,
+                            &mut item.deliveries,
+                            None,
+                        )?;
+                    }
+                    Ok::<(), String>(())
+                },
+            );
+            if let Err(err) = parallel_result {
+                for item in &mut scratch.work[..work_len] {
+                    *world.get_mut::<ParticleState>(&item.id).unwrap() =
+                        std::mem::replace(&mut item.state, empty_particle_state());
+                }
+                return Err(err);
+            }
+            for item in &mut scratch.work[..work_len] {
+                scratch.deliveries.append(&mut item.deliveries);
+                let result = finish_emitter_spawn_and_validate(
+                    world,
+                    &item.id,
+                    &mut item.state,
+                    context,
+                    &mut scratch.pending_bursts,
+                );
+                *world.get_mut::<ParticleState>(&item.id).unwrap() =
+                    std::mem::replace(&mut item.state, empty_particle_state());
+                result?;
+            }
+            return apply_deliveries(world, &mut scratch.deliveries);
+        }
+
+        for id in &scratch.emitter_ids[..emitter_count] {
+            {
+                let view = world.entity_view(id).unwrap();
+                let state = view.get::<ParticleState>().unwrap();
+                if !state.playing || !view.is_active() {
+                    continue;
+                }
+            }
+            let mut state = std::mem::replace(
+                world.get_mut::<ParticleState>(id).unwrap(),
+                empty_particle_state(),
+            );
+            let result = (|| -> Result<(), String> {
+                let source = world.get::<ParticleEmitter>(id).unwrap();
+                let local_frame = if source.space == ParticleSpace::Local {
+                    Some(world.world_matrix(id)?)
+                } else {
+                    None
+                };
+                if source.collision.is_none() {
+                    step_non_colliding_emitter_body(
+                        id,
+                        source,
+                        local_frame,
+                        &mut state,
+                        true,
+                        &mut scratch.deliveries,
+                        Some(&mut scratch.chunk_outputs),
+                    )?;
+                } else {
+                    state.elapsed_ticks = state
+                        .elapsed_ticks
+                        .checked_add(1)
+                        .filter(|n| *n <= engine_core::MAX_TICK)
+                        .ok_or("Particle clock exhausted")?;
+                    attached_trails::expire(source, &mut state);
+                    let has_sub_emitters = !source.sub_emitters.is_empty();
+                    let mut any_expired = false;
+                    let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
+                    for particle in &mut state.particles {
+                        particle.age_ticks += 1;
+                        let collision = dynamics::advance(world, id, source, particle)?;
+                        let dead = particle.age_ticks >= particle.lifetime_ticks;
+                        if dead {
+                            any_expired = true;
+                        }
+                        if has_sub_emitters && (collision || dead) {
+                            let birth_mat = match cached_frame {
+                                Some((prev, mat)) if prev == &particle.birth_frame => mat,
+                                _ => {
+                                    let mat = Mat4::from_cols_array_2d(&particle.birth_frame);
+                                    cached_frame = Some((&particle.birth_frame, mat));
+                                    mat
+                                }
+                            };
+                            let (pos, _) = presentation::particle_kinematics_with_frame(
+                                source,
+                                particle,
+                                birth_mat,
+                                local_frame,
+                                false,
+                            )?;
+                            let position = pos.to_array();
+                            for child in &source.sub_emitters {
+                                if (child.trigger == ParticleTrigger::Collision && collision)
+                                    || (child.trigger == ParticleTrigger::Death && dead)
+                                {
+                                    scratch
+                                        .deliveries
+                                        .push((id.clone(), child.clone(), position));
+                                }
+                            }
+                        }
+                    }
+                    attached_trails::sample_existing(source, &mut state)?;
+                    if any_expired {
+                        let before = state.particles.len();
+                        state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
+                        state.expired += (before - state.particles.len()) as u64;
+                    }
+                }
+                finish_emitter_spawn_and_validate(
+                    world,
+                    id,
+                    &mut state,
+                    context,
+                    &mut scratch.pending_bursts,
+                )
+            })();
+            *world.get_mut::<ParticleState>(id).unwrap() = state;
+            result?;
+        }
+        apply_deliveries(world, &mut scratch.deliveries)
+    })
 }
 
 fn finish_emitter_spawn_and_validate(
@@ -537,11 +774,13 @@ fn finish_emitter_spawn_and_validate(
     id: &str,
     state: &mut ParticleState,
     context: &TickContext,
+    pending_bursts: &mut Vec<ParticleBurst>,
 ) -> Result<(), String> {
     let source = world.get::<ParticleEmitter>(id).unwrap();
     if !state.pending.is_empty() {
-        let pending = std::mem::take(&mut state.pending);
-        for burst in pending {
+        pending_bursts.clear();
+        pending_bursts.append(&mut state.pending);
+        for burst in pending_bursts.drain(..) {
             spawn(source, state, burst, context.tick + 1)?;
         }
     }
@@ -604,10 +843,13 @@ fn finish_emitter_spawn_and_validate(
     validate_particle_state(state)
 }
 
-fn apply_deliveries(world: &mut EngineWorld, deliveries: Vec<SubDelivery>) -> Result<(), String> {
+fn apply_deliveries(
+    world: &mut EngineWorld,
+    deliveries: &mut Vec<SubDelivery>,
+) -> Result<(), String> {
     // Delivery after every emitter has updated makes the latency independent of UUID order.
     // Queue saturation is expected VFX loss, never a trusted-system failure.
-    for (origin, child, position) in deliveries {
+    for (origin, child, position) in deliveries.drain(..) {
         ensure_state(world, &child.target)?;
         let target = world.get::<ParticleState>(&child.target).unwrap();
         let fits = target.pending.len() < MAX_PARTICLE_BURSTS
@@ -724,26 +966,320 @@ mod parallel_tests {
             .unwrap();
             let mut par_state = seq_state.clone();
             let id = "00000000-0000-4000-8000-000000000001";
+            let mut chunk_outputs = Vec::new();
             for _ in 0..4 {
+                let mut seq_deliveries = Vec::new();
                 let seq = advance_non_colliding_particles(
                     id,
                     &source,
                     None,
                     &mut seq_state.particles,
                     false,
+                    &mut seq_deliveries,
+                    None,
                 )
                 .unwrap();
+                let mut par_deliveries = Vec::new();
                 let par = advance_non_colliding_particles(
                     id,
                     &source,
                     None,
                     &mut par_state.particles,
                     true,
+                    &mut par_deliveries,
+                    Some(&mut chunk_outputs),
                 )
                 .unwrap();
-                assert_eq!(par, seq);
+                assert_eq!((par, par_deliveries), (seq, seq_deliveries));
                 assert_eq!(par_state.particles, seq_state.particles);
             }
         }
+    }
+
+    #[test]
+    fn wave45_multi_emitter_particle_scratch_parity_checkpoint_and_caps() {
+        use engine_core::{EngineBuilder, InputState, Transform};
+        use engine_model::{EntityDef, Scene, TRANSFORM};
+        use serde_json::json;
+        use std::collections::BTreeMap;
+
+        const SCENE_ID: &str = "f4500000-0000-4000-8000-000000000000";
+        const PARENT_IDS: [&str; 4] = [
+            "f4500000-0000-4000-8000-000000000001",
+            "f4500000-0000-4000-8000-000000000002",
+            "f4500000-0000-4000-8000-000000000003",
+            "f4500000-0000-4000-8000-000000000004",
+        ];
+        const CHILD_IDS: [&str; 2] = [
+            "f4500000-0000-4000-8000-000000000005",
+            "f4500000-0000-4000-8000-000000000006",
+        ];
+
+        let mut entities = BTreeMap::new();
+        for (idx, &id) in PARENT_IDS.iter().enumerate() {
+            let mut emitter = ParticleEmitter {
+                space: if idx % 2 == 0 {
+                    ParticleSpace::World
+                } else {
+                    ParticleSpace::Local
+                },
+                capacity: 64,
+                seed: 100 + idx as u32,
+                burst: 8,
+                rate_per_second: 120,
+                lifetime_ticks: [2, 5],
+                autoplay: true,
+                ..Default::default()
+            };
+            if idx < 2 {
+                emitter.sub_emitters.push(ParticleSubEmitter {
+                    trigger: ParticleTrigger::Death,
+                    target: CHILD_IDS[idx].into(),
+                    count: 1,
+                });
+            }
+            entities.insert(
+                id.into(),
+                EntityDef {
+                    label: format!("ParentEmitter{idx}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            TRANSFORM.into(),
+                            json!(Transform {
+                                translation: [idx as f32 * 2.0, 1.0, 0.0],
+                                ..Transform::default()
+                            }),
+                        ),
+                        (PARTICLE_EMITTER.into(), json!(emitter)),
+                    ]),
+                },
+            );
+        }
+        for (idx, &id) in CHILD_IDS.iter().enumerate() {
+            let emitter = ParticleEmitter {
+                capacity: 128,
+                seed: 200 + idx as u32,
+                burst: 0,
+                rate_per_second: 0,
+                lifetime_ticks: [3, 6],
+                autoplay: false,
+                ..Default::default()
+            };
+            entities.insert(
+                id.into(),
+                EntityDef {
+                    label: format!("ChildEmitter{idx}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (TRANSFORM.into(), json!(Transform::default())),
+                        (PARTICLE_EMITTER.into(), json!(emitter)),
+                    ]),
+                },
+            );
+        }
+
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Wave 45 Multi-Emitter Particles".into(),
+            entities,
+        };
+
+        let build = || {
+            let mut builder = EngineBuilder::new();
+            builder.add_plugin(crate::FeaturesPlugin).unwrap();
+            builder.build(scene.clone(), 45).unwrap()
+        };
+
+        let mut run_a = build();
+        let mut run_b = build();
+        let mut mid_cp = None;
+        let mut steady_caps = None;
+
+        for tick in 0..24 {
+            run_a.step(InputState::default()).unwrap();
+            run_b.step(InputState::default()).unwrap();
+            assert_eq!(
+                run_a.state_hash().unwrap(),
+                run_b.state_hash().unwrap(),
+                "multi-emitter determinism mismatch at tick {tick}"
+            );
+            if tick == 8 {
+                steady_caps = Some(particle_runtime_scratch_caps());
+            }
+            if tick == 11 {
+                mid_cp = Some(run_a.checkpoint().unwrap());
+            }
+        }
+
+        // Death sub-emitters fired and delivered deterministically into child emitters.
+        for idx in 0..2 {
+            let parent_state = run_a.world().get::<ParticleState>(PARENT_IDS[idx]).unwrap();
+            let child_state = run_a.world().get::<ParticleState>(CHILD_IDS[idx]).unwrap();
+            assert!(parent_state.sub_emitted > 0, "parent {idx} should sub-emit");
+            assert!(child_state.emitted > 0, "child {idx} should receive bursts");
+        }
+
+        // Mid-run checkpoint save/restore parity across remaining 12 ticks.
+        let mut restored = build();
+        restored.restore(mid_cp.unwrap()).unwrap();
+        for _ in 12..24 {
+            restored.step(InputState::default()).unwrap();
+        }
+        assert_eq!(restored.state_hash().unwrap(), run_a.state_hash().unwrap());
+        assert_eq!(restored.checkpoint().unwrap(), run_a.checkpoint().unwrap());
+
+        // Scratch capacities remain warm, bounded, and stable in steady state.
+        let early = steady_caps.unwrap();
+        let late = particle_runtime_scratch_caps();
+        assert!(early.emitter_ids_cap >= 6);
+        assert!(early.work_cap >= 4);
+        assert!(early.deliveries_cap > 0);
+        assert!(late.emitter_ids_cap <= MAX_EMITTER_SCRATCH_CAP);
+        assert!(late.work_cap <= MAX_EMITTER_SCRATCH_CAP);
+        assert!(late.deliveries_cap <= MAX_DELIVERY_SCRATCH_CAP);
+        assert!(late.chunk_outputs_cap <= MAX_PARTICLE_CHUNKS);
+        assert!(late.pending_bursts_cap <= MAX_PENDING_BURST_SCRATCH_CAP);
+        assert_eq!(early.emitter_ids_cap, late.emitter_ids_cap);
+        assert_eq!(early.work_cap, late.work_cap);
+
+        // Oversized transient spikes are strictly capped on reset_and_cap().
+        let mut spike = ParticleRuntimeScratch::default();
+        spike
+            .emitter_ids
+            .resize(MAX_EMITTER_SCRATCH_CAP + 64, "x".repeat(128));
+        spike.deliveries.reserve(MAX_DELIVERY_SCRATCH_CAP + 64);
+        for _ in 0..(MAX_EMITTER_SCRATCH_CAP + 32) {
+            spike.work.push(EmitterWork {
+                id: "y".repeat(128),
+                local_frame: None,
+                state: empty_particle_state(),
+                deliveries: Vec::with_capacity(MAX_CHUNK_DELIVERY_SCRATCH_CAP + 32),
+            });
+        }
+        for _ in 0..(MAX_PARTICLE_CHUNKS + 16) {
+            spike.chunk_outputs.push(ParticleChunkOutput {
+                any_expired: true,
+                deliveries: Vec::with_capacity(MAX_CHUNK_DELIVERY_SCRATCH_CAP + 32),
+            });
+        }
+        spike
+            .pending_bursts
+            .reserve(MAX_PENDING_BURST_SCRATCH_CAP + 32);
+
+        spike.reset_and_cap();
+        assert!(spike.emitter_ids.capacity() <= MAX_EMITTER_SCRATCH_CAP);
+        assert!(
+            spike
+                .emitter_ids
+                .iter()
+                .all(|s| s.is_empty() && s.capacity() <= 64)
+        );
+        assert!(spike.deliveries.capacity() <= MAX_DELIVERY_SCRATCH_CAP);
+        assert!(spike.work.capacity() <= MAX_EMITTER_SCRATCH_CAP);
+        assert!(spike.work.iter().all(|w| {
+            w.id.is_empty()
+                && w.id.capacity() <= 64
+                && w.deliveries.capacity() <= MAX_CHUNK_DELIVERY_SCRATCH_CAP
+        }));
+        assert!(spike.chunk_outputs.capacity() <= MAX_PARTICLE_CHUNKS);
+        assert!(
+            spike.chunk_outputs.iter().all(
+                |c| !c.any_expired && c.deliveries.capacity() <= MAX_CHUNK_DELIVERY_SCRATCH_CAP
+            )
+        );
+        assert!(spike.pending_bursts.capacity() <= MAX_PENDING_BURST_SCRATCH_CAP);
+    }
+
+    #[test]
+    fn wave45_single_large_emitter_chunk_scratch_parity_and_reuse() {
+        use engine_core::{EngineBuilder, InputState, Transform};
+        use engine_model::{EntityDef, Scene, TRANSFORM};
+        use serde_json::json;
+        use std::collections::BTreeMap;
+
+        const SCENE_ID: &str = "f4510000-0000-4000-8000-000000000000";
+        const BIG_ID: &str = "f4510000-0000-4000-8000-000000000001";
+        const SUB_ID: &str = "f4510000-0000-4000-8000-000000000002";
+
+        let mut big = ParticleEmitter {
+            capacity: 1_536,
+            seed: 77,
+            burst: 1_536,
+            rate_per_second: 0,
+            lifetime_ticks: [2, 6],
+            autoplay: true,
+            ..Default::default()
+        };
+        big.sub_emitters.push(ParticleSubEmitter {
+            trigger: ParticleTrigger::Death,
+            target: SUB_ID.into(),
+            count: 1,
+        });
+        let sub = ParticleEmitter {
+            capacity: 2_048,
+            seed: 88,
+            burst: 0,
+            rate_per_second: 0,
+            lifetime_ticks: [3, 5],
+            autoplay: false,
+            ..Default::default()
+        };
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Wave 45 Single Large Emitter".into(),
+            entities: BTreeMap::from([
+                (
+                    BIG_ID.into(),
+                    EntityDef {
+                        label: "BigEmitter".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (TRANSFORM.into(), json!(Transform::default())),
+                            (PARTICLE_EMITTER.into(), json!(big)),
+                        ]),
+                    },
+                ),
+                (
+                    SUB_ID.into(),
+                    EntityDef {
+                        label: "SubReceiver".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (TRANSFORM.into(), json!(Transform::default())),
+                            (PARTICLE_EMITTER.into(), json!(sub)),
+                        ]),
+                    },
+                ),
+            ]),
+        };
+
+        let build = || {
+            let mut builder = EngineBuilder::new();
+            builder.add_plugin(crate::FeaturesPlugin).unwrap();
+            builder.build(scene.clone(), 91).unwrap()
+        };
+
+        let mut run_a = build();
+        let mut run_b = build();
+        for tick in 0..10 {
+            run_a.step(InputState::default()).unwrap();
+            run_b.step(InputState::default()).unwrap();
+            assert_eq!(
+                run_a.state_hash().unwrap(),
+                run_b.state_hash().unwrap(),
+                "single large emitter mismatch at tick {tick}"
+            );
+        }
+        let big_state = run_a.world().get::<ParticleState>(BIG_ID).unwrap();
+        let sub_state = run_a.world().get::<ParticleState>(SUB_ID).unwrap();
+        assert_eq!(big_state.expired, 1_536);
+        assert!(big_state.sub_emitted + big_state.sub_dropped == 1_536);
+        assert!(sub_state.emitted > 0);
+        let caps = particle_runtime_scratch_caps();
+        assert!(caps.chunk_outputs_cap <= MAX_PARTICLE_CHUNKS);
+        assert!(caps.max_chunk_deliveries_cap <= MAX_CHUNK_DELIVERY_SCRATCH_CAP);
     }
 }
