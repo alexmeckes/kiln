@@ -6268,3 +6268,283 @@ fn wave43_builtin_lut_presets_render_distinct_cached_grades_and_report_capabilit
     }
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave45_hemisphere_ambient_and_specular_aa_preserve_defaults_and_render_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 5.5,
+                "ortho_height": 6.0,
+                "fov_y": 0.78,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |bytes: &[u8]| -> String { format!("{:x}", Sha256::digest(bytes)) };
+    let pixel_rgb = |frame: &CapturedFrame, x: usize, y: usize| -> [f64; 3] {
+        let idx = (y * (frame.width as usize) + x) * 4;
+        [
+            f64::from(frame.rgba[idx]),
+            f64::from(frame.rgba[idx + 1]),
+            f64::from(frame.rgba[idx + 2]),
+        ]
+    };
+
+    // Part 1 & 2: Neutral matte sphere under ambient-only lighting with distinct sky zenith (cool blue)
+    // vs ground bounce (warm orange) proves bit-exact 0.0 parity and hemisphere normal tinting.
+    let matte_sphere: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8450000-0000-4000-8000-000000000010",
+        "label": "MatteSphere",
+        "kind": "sphere",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [3.0, 3.0, 3.0],
+        "color": [0.85, 0.85, 0.85],
+        "roughness": 0.9,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_hemi_pipe =
+        |sky_enabled: bool, hemisphere: Option<f32>, spec_aa: Option<f32>| -> RenderEntity {
+            let mut env = serde_json::json!({
+                "light_direction": [0.0, 0.6, 0.8],
+                "light_color": [0.0, 0.0, 0.0],
+                "ambient": [0.65, 0.65, 0.65],
+                "fog_color": [0.05, 0.06, 0.08],
+                "clear_color": [0.02, 0.02, 0.03],
+                "fog_density": 0.0,
+                "shadows": false,
+                "sky": {
+                    "enabled": sky_enabled,
+                    "zenith_color": [0.08, 0.25, 0.95],
+                    "horizon_color": [0.55, 0.55, 0.55],
+                    "ground_color": [0.95, 0.42, 0.06]
+                }
+            });
+            if let Some(h) = hemisphere {
+                env["hemisphere_ambient"] = serde_json::json!(h);
+            }
+            if let Some(s) = spec_aa {
+                env["specular_aa"] = serde_json::json!(s);
+            }
+            serde_json::from_value(serde_json::json!({
+                "id": "e8450000-0000-4000-8000-000000000001",
+                "label": "HemiPipeline",
+                "kind": "none",
+                "translation": [0.0, 0.0, 0.0],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0],
+                "color": [1.0, 1.0, 1.0],
+                "role": "object",
+                "active": true,
+                "render_pipeline": {
+                    "hdr": "auto",
+                    "environment": env,
+                    "post": { "exposure": 1.0, "tone_mapping": "aces" }
+                }
+            }))
+            .unwrap()
+        };
+
+    let render_entities =
+        |renderer: &mut SceneRenderer, entities: &[RenderEntity]| -> CapturedFrame {
+            pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+            renderer.draw_entities(entities, &[]).unwrap();
+            renderer.capture_rgba().unwrap()
+        };
+
+    let f_omitted = render_entities(
+        &mut renderer,
+        &[make_hemi_pipe(true, None, None), matte_sphere.clone()],
+    );
+    let f_zero = render_entities(
+        &mut renderer,
+        &[
+            make_hemi_pipe(true, Some(0.0), Some(0.0)),
+            matte_sphere.clone(),
+        ],
+    );
+    assert_eq!(
+        sha(&f_omitted.rgba),
+        sha(&f_zero.rgba),
+        "explicit hemisphere_ambient=0.0 and specular_aa=0.0 must match omitted defaults bit-for-bit"
+    );
+
+    let f_hemi_sky = render_entities(
+        &mut renderer,
+        &[
+            make_hemi_pipe(true, Some(1.0), Some(0.0)),
+            matte_sphere.clone(),
+        ],
+    );
+    let top_zero = pixel_rgb(&f_zero, 64, 38);
+    let bot_zero = pixel_rgb(&f_zero, 64, 90);
+    assert!(
+        (top_zero[0] - top_zero[2]).abs() <= 3.0 && top_zero[0] > 80.0,
+        "sanity check: neutral ambient top sphere pixel should be grey: {top_zero:?}"
+    );
+    assert!(
+        (bot_zero[0] - bot_zero[2]).abs() <= 3.0 && bot_zero[0] > 60.0,
+        "sanity check: neutral ambient bottom sphere pixel should be grey: {bot_zero:?}"
+    );
+
+    let top_hemi = pixel_rgb(&f_hemi_sky, 64, 38);
+    let bot_hemi = pixel_rgb(&f_hemi_sky, 64, 90);
+    assert!(
+        top_hemi[2] > top_hemi[0] + 25.0,
+        "upward normal with hemisphere_ambient=1.0 must tint cool blue toward sky zenith: {top_hemi:?}"
+    );
+    assert!(
+        bot_hemi[0] > bot_hemi[2] + 25.0,
+        "downward normal with hemisphere_ambient=1.0 must tint warm orange toward sky ground bounce: {bot_hemi:?}"
+    );
+
+    // Fallback hemisphere palette when sky.enabled=false still distinguishes upward (cool) vs downward (warm).
+    let f_hemi_nosky = render_entities(
+        &mut renderer,
+        &[make_hemi_pipe(false, Some(1.0), Some(0.0)), matte_sphere],
+    );
+    let top_nosky = pixel_rgb(&f_hemi_nosky, 64, 38);
+    let bot_nosky = pixel_rgb(&f_hemi_nosky, 64, 90);
+    let top_cool_bias = top_nosky[2] - top_nosky[0];
+    let bot_cool_bias = bot_nosky[2] - bot_nosky[0];
+    assert!(
+        top_cool_bias > bot_cool_bias + 10.0,
+        "sky-off hemisphere fallback must still cool upward normals relative to downward bounce (top={top_nosky:?}, bot={bot_nosky:?})"
+    );
+
+    // Part 3: Geometric specular anti-aliasing widens roughness on high-curvature geometry,
+    // reducing peak GGX specular intensity while leaving flat surfaces unchanged.
+    let glossy_sphere: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8450000-0000-4000-8000-000000000020",
+        "label": "HighCurvatureGlossySphere",
+        "kind": "sphere",
+        // Offset by +0.5/-0.5 pixel at distance=5.5, fov_y=0.78 on 128x128 so pixel (64, 64)
+        // samples the exact (0, 0, 1) specular apex where n == h.
+        "translation": [0.01763, -0.01763, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [0.55, 0.55, 0.55],
+        "color": [0.85, 0.85, 0.85],
+        "roughness": 0.24,
+        "metallic": 1.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let flat_box: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8450000-0000-4000-8000-000000000021",
+        "label": "FlatGlossyBox",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [2.2, 2.2, 0.4],
+        "color": [0.85, 0.85, 0.85],
+        "roughness": 0.24,
+        "metallic": 1.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_spec_pipe = |spec_aa: Option<f32>| -> RenderEntity {
+        let mut env = serde_json::json!({
+            "light_direction": [0.0, 0.0, 1.0],
+            "light_color": [0.035, 0.035, 0.035],
+            "ambient": [0.02, 0.02, 0.02],
+            "fog_color": [0.0, 0.0, 0.0],
+            "clear_color": [0.0, 0.0, 0.0],
+            "fog_density": 0.0,
+            "shadows": false
+        });
+        if let Some(s) = spec_aa {
+            env["specular_aa"] = serde_json::json!(s);
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8450000-0000-4000-8000-000000000002",
+            "label": "SpecAaPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": env,
+                "post": { "exposure": 1.0, "tone_mapping": "none" }
+            }
+        }))
+        .unwrap()
+    };
+
+    let f_spec_omitted = render_entities(
+        &mut renderer,
+        &[make_spec_pipe(None), glossy_sphere.clone()],
+    );
+    let f_spec_zero = render_entities(
+        &mut renderer,
+        &[make_spec_pipe(Some(0.0)), glossy_sphere.clone()],
+    );
+    assert_eq!(
+        sha(&f_spec_omitted.rgba),
+        sha(&f_spec_zero.rgba),
+        "specular_aa=0.0 must match omitted specular_aa bit-for-bit"
+    );
+
+    let f_spec_on = render_entities(&mut renderer, &[make_spec_pipe(Some(1.0)), glossy_sphere]);
+    let max_luma = |frame: &CapturedFrame| -> u8 {
+        frame
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0].max(p[1]).max(p[2]))
+            .max()
+            .unwrap_or(0)
+    };
+    let peak_off = max_luma(&f_spec_zero);
+    let peak_on = max_luma(&f_spec_on);
+    assert!(
+        peak_off > 150,
+        "sanity check: glossy sphere must produce a bright specular highlight when specular_aa=0 (peak_off={peak_off})"
+    );
+    assert!(
+        peak_on + 8 <= peak_off,
+        "specular_aa=1.0 must attenuate high-curvature specular peak (peak_off={peak_off}, peak_on={peak_on})"
+    );
+
+    // On a flat surface (constant normal -> dpdx(n) = dpdy(n) = 0), specular_aa=1.0 preserves center brightness.
+    let f_flat_off = render_entities(
+        &mut renderer,
+        &[make_spec_pipe(Some(0.0)), flat_box.clone()],
+    );
+    let f_flat_on = render_entities(&mut renderer, &[make_spec_pipe(Some(1.0)), flat_box]);
+    let flat_center_off = pixel_rgb(&f_flat_off, 64, 64);
+    let flat_center_on = pixel_rgb(&f_flat_on, 64, 64);
+    assert!(
+        (flat_center_off[0] - flat_center_on[0]).abs() <= 1.0
+            && (flat_center_off[1] - flat_center_on[1]).abs() <= 1.0
+            && (flat_center_off[2] - flat_center_on[2]).abs() <= 1.0,
+        "flat box interior (zero normal variance) must remain unaffected by specular_aa=1.0 (off={flat_center_off:?}, on={flat_center_on:?})"
+    );
+
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

@@ -963,6 +963,8 @@ impl SceneRenderer {
             fog_sun_scatter: 0.0,
             fog_start_distance: 0.0,
             ibl_specular: 0.0,
+            hemisphere_ambient: 0.0,
+            specular_aa: 0.0,
             sky_settings: engine_model::SkySettings::default(),
             sky_pass,
         };

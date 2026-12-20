@@ -2208,6 +2208,7 @@ impl SceneRenderer {
                 1. / directional_w as f32,
                 1. / directional_h as f32,
             ],
+            env_fx: [self.hemisphere_ambient, self.specular_aa, 0.0, 0.0],
             view_projection: self.view_projection.to_cols_array_2d(),
             light_projection: light_projection.to_cols_array_2d(),
             eye: self.effective_camera().eye().extend(1.).to_array(),

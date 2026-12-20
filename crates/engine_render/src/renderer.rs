@@ -312,6 +312,8 @@ struct Uniforms {
     light_projection_far: [[f32; 4]; 4],
     /// `(cascades, cascade_blend, atlas_texel_u, atlas_texel_v)`
     shadow_cascade: [f32; 4],
+    /// `(hemisphere_ambient, specular_aa, 0.0, 0.0)`
+    env_fx: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -1280,6 +1282,8 @@ pub struct SceneRenderer {
     fog_sun_scatter: f32,
     fog_start_distance: f32,
     ibl_specular: f32,
+    hemisphere_ambient: f32,
+    specular_aa: f32,
     sky_settings: engine_model::SkySettings,
     sky_pass: sky::Sky,
 }
@@ -2730,6 +2734,8 @@ impl SceneRenderer {
             self.fog_sun_scatter,
             self.fog_start_distance,
             self.ibl_specular,
+            self.hemisphere_ambient,
+            self.specular_aa,
             self.sky_settings,
             self.shadows,
         );
@@ -2747,6 +2753,8 @@ impl SceneRenderer {
             self.fog_sun_scatter = environment.fog.sun_scatter;
             self.fog_start_distance = environment.fog.start_distance;
             self.ibl_specular = environment.ibl_specular;
+            self.hemisphere_ambient = environment.hemisphere_ambient;
+            self.specular_aa = environment.specular_aa;
             self.sky_settings = environment.sky;
             self.shadows = environment.shadows;
             self.shadow_settings = environment.shadow;
@@ -2894,6 +2902,8 @@ impl SceneRenderer {
             self.fog_sun_scatter,
             self.fog_start_distance,
             self.ibl_specular,
+            self.hemisphere_ambient,
+            self.specular_aa,
             self.sky_settings,
             self.shadows,
         ) = host_environment;

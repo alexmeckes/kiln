@@ -2803,3 +2803,16 @@ fn wave43_arena_wgsl_cascade_3d_box_blend_translates_to_wgsl_and_webgl2_glsl_es_
     assert!(mesh.contains("let edge = max(max(abs(p0.x), abs(p0.y)), abs(p0.z * 2.0 - 1.0));"));
     validate_shader(&mesh);
 }
+
+#[test]
+fn wave45_arena_wgsl_hemisphere_ambient_and_specular_aa_translate_to_wgsl_and_webgl2_glsl_es_300() {
+    let mesh = program_shader::mesh(&program_shader::default_program());
+    assert!(mesh.contains("env_fx: vec4<f32>,"));
+    assert!(mesh.contains("fn _engine_hemisphere_ambient(n: vec3<f32>) -> vec3<f32>"));
+    assert!(mesh.contains("let hemi_weight = _engine_camera.env_fx.x;"));
+    assert!(mesh.contains("let spec_aa = _engine_camera.env_fx.y;"));
+    assert!(mesh.contains("let dndx = dpdx(n);"));
+    assert!(mesh.contains("let dndy = dpdy(n);"));
+    assert!(mesh.contains("normal_variance * spec_aa * 0.5"));
+    validate_shader(&mesh);
+}
