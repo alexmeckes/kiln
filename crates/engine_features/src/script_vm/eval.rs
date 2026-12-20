@@ -179,6 +179,18 @@ pub trait ScriptHost {
     fn has_signal(&self, name: &str) -> bool;
     fn emit_event(&mut self, name: &str, value: ScriptValue) -> Result<(), String>;
     fn play_cue(&mut self, cue: &str) -> Result<(), String>;
+    fn set_color(&mut self, _color: [f64; 3]) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn set_emissive(&mut self, _emissive: [f64; 3]) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn set_sprite_tint(&mut self, _tint: [f64; 4]) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn set_ui_text(&mut self, _entity_id: &str, _text: &str) -> Result<bool, String> {
+        Ok(false)
+    }
     fn set_active(&mut self, active: bool) -> Result<(), String>;
     fn despawn_self(&mut self);
 }
@@ -3159,6 +3171,250 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     .emit_event(key, args[1].clone().canonicalize())
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
+            }
+            "set_color" => {
+                let (r, g, b) = expect_3_nums(name, args, span)?;
+                if !r.is_finite() || !g.is_finite() || !b.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "set_color() requires finite RGB components",
+                        Some(span),
+                    ));
+                }
+                let rgb = [
+                    canonical_f64(r.clamp(0.0, 1.0)),
+                    canonical_f64(g.clamp(0.0, 1.0)),
+                    canonical_f64(b.clamp(0.0, 1.0)),
+                ];
+                let updated = self
+                    .host
+                    .set_color(rgb)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Bool(updated))
+            }
+            "set_emissive" => {
+                let (r, g, b) = expect_3_nums(name, args, span)?;
+                if !r.is_finite() || !g.is_finite() || !b.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "set_emissive() requires finite RGB components",
+                        Some(span),
+                    ));
+                }
+                let rgb = [
+                    canonical_f64(r.clamp(0.0, 10.0)),
+                    canonical_f64(g.clamp(0.0, 10.0)),
+                    canonical_f64(b.clamp(0.0, 10.0)),
+                ];
+                let updated = self
+                    .host
+                    .set_emissive(rgb)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Bool(updated))
+            }
+            "set_sprite_tint" => {
+                let (r, g, b, a) = expect_4_nums(name, args, span)?;
+                if !r.is_finite() || !g.is_finite() || !b.is_finite() || !a.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "set_sprite_tint() requires finite RGBA components",
+                        Some(span),
+                    ));
+                }
+                let rgba = [
+                    canonical_f64(r.clamp(0.0, 1.0)),
+                    canonical_f64(g.clamp(0.0, 1.0)),
+                    canonical_f64(b.clamp(0.0, 1.0)),
+                    canonical_f64(a.clamp(0.0, 1.0)),
+                ];
+                let updated = self
+                    .host
+                    .set_sprite_tint(rgba)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Bool(updated))
+            }
+            "set_ui_text" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                let target_id = args[0].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "set_ui_text() entity_id must be str, got {}",
+                            args[0].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                let text = args[1].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "set_ui_text() text must be str, got {}",
+                            args[1].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                if text.len() > MAX_SCRIPT_STRING_BYTES
+                    || text
+                        .chars()
+                        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+                {
+                    return Err(EvalError::type_error(
+                        format!(
+                            "set_ui_text() text must be <= {MAX_SCRIPT_STRING_BYTES} bytes of valid text without control characters"
+                        ),
+                        Some(span),
+                    ));
+                }
+                let updated = self
+                    .host
+                    .set_ui_text(target_id, text)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Bool(updated))
+            }
+            "ray_hits_sphere" => {
+                let [ox, oy, oz, dx, dy, dz, cx, cy, cz, radius] =
+                    expect_n_nums::<10>(name, args, span)?;
+                if ![ox, oy, oz, dx, dy, dz, cx, cy, cz, radius]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    return Err(EvalError::non_finite(
+                        "ray_hits_sphere() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                if radius < 0.0 {
+                    return Err(EvalError::type_error(
+                        "ray_hits_sphere() radius must be >= 0",
+                        Some(span),
+                    ));
+                }
+                let dir_len_sq = dx * dx + dy * dy + dz * dz;
+                if !dir_len_sq.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "ray_hits_sphere() direction length overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                if dir_len_sq == 0.0 {
+                    return Err(EvalError::type_error(
+                        "ray_hits_sphere() direction must be non-zero",
+                        Some(span),
+                    ));
+                }
+                let dir_len = libm::sqrt(dir_len_sq);
+                let ndx = dx / dir_len;
+                let ndy = dy / dir_len;
+                let ndz = dz / dir_len;
+                let ocx = ox - cx;
+                let ocy = oy - cy;
+                let ocz = oz - cz;
+                let c = ocx * ocx + ocy * ocy + ocz * ocz - radius * radius;
+                if !c.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "ray_hits_sphere() distance overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                if c <= 0.0 {
+                    return Ok(ScriptValue::Float(0.0));
+                }
+                let b = ocx * ndx + ocy * ndy + ocz * ndz;
+                if !b.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "ray_hits_sphere() projection overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                if b > 0.0 {
+                    return Ok(ScriptValue::Float(-1.0));
+                }
+                let disc = b * b - c;
+                if !disc.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "ray_hits_sphere() discriminant overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                if disc < 0.0 {
+                    return Ok(ScriptValue::Float(-1.0));
+                }
+                let t = (-b - libm::sqrt(disc)).max(0.0);
+                Ok(ScriptValue::Float(Self::checked_f64(t, Some(span))?))
+            }
+            "ray_hits_aabb_2d" => {
+                let [ox, oy, dx, dy, min_x, min_y, max_x, max_y] =
+                    expect_n_nums::<8>(name, args, span)?;
+                if ![ox, oy, dx, dy, min_x, min_y, max_x, max_y]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    return Err(EvalError::non_finite(
+                        "ray_hits_aabb_2d() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                if min_x > max_x || min_y > max_y {
+                    return Err(EvalError::type_error(
+                        "ray_hits_aabb_2d() requires min <= max",
+                        Some(span),
+                    ));
+                }
+                let dir_len_sq = dx * dx + dy * dy;
+                if !dir_len_sq.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "ray_hits_aabb_2d() direction length overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                if dir_len_sq == 0.0 {
+                    return Err(EvalError::type_error(
+                        "ray_hits_aabb_2d() direction must be non-zero",
+                        Some(span),
+                    ));
+                }
+                let dir_len = libm::sqrt(dir_len_sq);
+                let ndx = dx / dir_len;
+                let ndy = dy / dir_len;
+                if ox >= min_x && ox <= max_x && oy >= min_y && oy <= max_y {
+                    return Ok(ScriptValue::Float(0.0));
+                }
+                let mut t_min = 0.0_f64;
+                let mut t_max = f64::INFINITY;
+                for (o, nd, lo, hi) in [(ox, ndx, min_x, max_x), (oy, ndy, min_y, max_y)] {
+                    if nd == 0.0 {
+                        if o < lo || o > hi {
+                            return Ok(ScriptValue::Float(-1.0));
+                        }
+                    } else {
+                        let mut t1 = (lo - o) / nd;
+                        let mut t2 = (hi - o) / nd;
+                        if !t1.is_finite() || !t2.is_finite() {
+                            return Err(EvalError::non_finite(
+                                "ray_hits_aabb_2d() slab intersection overflowed finite f64",
+                                Some(span),
+                            ));
+                        }
+                        if t1 > t2 {
+                            std::mem::swap(&mut t1, &mut t2);
+                        }
+                        if t1 > t_min {
+                            t_min = t1;
+                        }
+                        if t2 < t_max {
+                            t_max = t2;
+                        }
+                        if t_max < t_min {
+                            return Ok(ScriptValue::Float(-1.0));
+                        }
+                    }
+                }
+                if t_max < 0.0 {
+                    return Ok(ScriptValue::Float(-1.0));
+                }
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    t_min.max(0.0),
+                    Some(span),
+                )?))
             }
             "set_active" => {
                 if args.len() != 1 {
