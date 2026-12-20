@@ -7021,3 +7021,168 @@ fn wave47_material_uv_scroll_preserves_zero_and_scrolls_and_wraps_on_gpu() {
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave48_contact_shadow_preserves_zero_and_grounds_low_surfaces_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 1.2, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.22,
+                "distance": 5.5,
+                "ortho_height": 6.0,
+                "fov_y": 0.78,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let pixel_rgb = |frame: &CapturedFrame, x: usize, y: usize| -> [u8; 3] {
+        let idx = (y * frame.width as usize + x) * 4;
+        [frame.rgba[idx], frame.rgba[idx + 1], frame.rgba[idx + 2]]
+    };
+
+    // Vertical pillar spanning y=0.0..2.4 (front face normal n=(0,0,1)) resting on a ground plane at y=0.0 (n=(0,1,0)).
+    let pillar: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8480000-0000-4000-8000-000000000010",
+        "label": "Pillar",
+        "kind": "box",
+        "translation": [0.0, 1.2, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.4, 2.4, 1.4],
+        "color": [0.85, 0.85, 0.85],
+        "roughness": 0.9,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let ground: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8480000-0000-4000-8000-000000000011",
+        "label": "Ground",
+        "kind": "box",
+        "translation": [0.0, -0.5, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [14.0, 1.0, 14.0],
+        "color": [0.7, 0.7, 0.7],
+        "roughness": 0.9,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_pipe = |contact_shadow: Option<f32>, base_height: f32| -> RenderEntity {
+        let mut env = serde_json::json!({
+            "light_direction": [0.0, 0.8, 0.6],
+            "light_color": [0.0, 0.0, 0.0],
+            "ambient": [0.75, 0.75, 0.75],
+            "fog_color": [0.05, 0.06, 0.08],
+            "clear_color": [0.02, 0.03, 0.04],
+            "fog_density": 0.0,
+            "shadows": false
+        });
+        if let Some(cs) = contact_shadow {
+            env["contact_shadow"] = serde_json::json!(cs);
+        }
+        if base_height != 0.0 {
+            env["fog"] = serde_json::json!({ "base_height": base_height });
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8480000-0000-4000-8000-000000000001",
+            "label": "ContactPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": env,
+                "post": { "exposure": 1.0, "tone_mapping": "aces" }
+            }
+        }))
+        .unwrap()
+    };
+
+    let render = |renderer: &mut SceneRenderer,
+                  contact_shadow: Option<f32>,
+                  base_height: f32|
+     -> CapturedFrame {
+        let entities = [
+            make_pipe(contact_shadow, base_height),
+            pillar.clone(),
+            ground.clone(),
+        ];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    let f_omitted = render(&mut renderer, None, 0.0);
+    let f_zero = render(&mut renderer, Some(0.0), 0.0);
+    assert_eq!(
+        sha(&f_omitted),
+        sha(&f_zero),
+        "contact_shadow=0.0 must be 100% bit-exact with omitted contact_shadow"
+    );
+
+    let f_contact = render(&mut renderer, Some(1.0), 0.0);
+    assert_ne!(sha(&f_zero), sha(&f_contact));
+
+    // Scan center column x=64 from bottom up to find pillar base (brightest drop) vs elevated upper pillar (y=36).
+    let mut max_base_drop = 0i32;
+    for y in 76..118 {
+        let off = pixel_rgb(&f_zero, 64, y);
+        let on = pixel_rgb(&f_contact, 64, y);
+        max_base_drop = max_base_drop.max(i32::from(off[0]) - i32::from(on[0]));
+    }
+    let upper_off = pixel_rgb(&f_zero, 64, 34);
+    let upper_on = pixel_rgb(&f_contact, 64, 34);
+    let floor_off = pixel_rgb(&f_zero, 108, 114);
+    let floor_on = pixel_rgb(&f_contact, 108, 114);
+
+    assert!(
+        upper_off[0] > 100,
+        "sanity check: elevated pillar pixel must be lit: {upper_off:?}"
+    );
+    assert!(
+        floor_off[0] > 100,
+        "sanity check: open horizontal ground pixel must be lit: {floor_off:?}"
+    );
+    assert!(
+        max_base_drop >= 35,
+        "contact_shadow=1.0 must darken low-height pillar base strongly (max_base_drop={max_base_drop})"
+    );
+    assert_eq!(
+        upper_off, upper_on,
+        "elevated pillar (>0.9m above ground) must be unaffected by contact_shadow"
+    );
+    assert_eq!(
+        floor_off, floor_on,
+        "upward-facing open ground plane (n.y=1) must remain unaffected by contact_shadow"
+    );
+
+    // Shifting fog.base_height to 2.0 moves the contact band up to the elevated pillar region!
+    let f_raised_base = render(&mut renderer, Some(1.0), 2.0);
+    let upper_raised = pixel_rgb(&f_raised_base, 64, 34);
+    assert!(
+        i32::from(upper_off[0]) - i32::from(upper_raised[0]) >= 35,
+        "contact_shadow must track fog.base_height (off={upper_off:?}, raised={upper_raised:?})"
+    );
+
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

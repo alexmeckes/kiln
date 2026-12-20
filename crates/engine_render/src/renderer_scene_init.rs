@@ -965,6 +965,7 @@ impl SceneRenderer {
             ibl_specular: 0.0,
             hemisphere_ambient: 0.0,
             specular_aa: 0.0,
+            contact_shadow: 0.0,
             sky_settings: engine_model::SkySettings::default(),
             sky_pass,
         };
