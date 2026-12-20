@@ -76,6 +76,10 @@ fn current_exe_canonical() -> Option<&'static PathBuf> {
         .as_ref()
 }
 
+/// Operations whose result comes from the native application alone. They accept a
+/// native-only publication and build one when `wasm-bindgen` is unavailable.
+const NATIVE_SIMULATION_OPERATIONS: [&str; 2] = ["simulate", "scenario"];
+
 pub(super) fn dispatch_operation(
     root: &Path,
     operation: &str,
@@ -122,6 +126,10 @@ pub(super) fn dispatch_operation(
             }
         } else if operation == "export" {
             production_build(root)
+        } else if NATIVE_SIMULATION_OPERATIONS.contains(&operation) {
+            // Fixed-tick simulation runs the native application only. Like
+            // `engine test`, reuse a current paired build but never demand Wasm.
+            ensure_current_native_build(root)
         } else {
             ensure_current_build(root)
         } {

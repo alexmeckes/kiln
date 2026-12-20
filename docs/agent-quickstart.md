@@ -58,7 +58,10 @@ iteration (skipping Wasm compilation and `wasm-bindgen`), run
 `engine_build {"profile":"dev","native_only":true}` and HTTP `POST /api/build`).
 For registry discovery, queries, browser preview, or publishing a paired build,
 run `"$ENGINE" build --project "$PROJECT" --profile dev` (without `--native-only`).
-Ordinary `inspect`, `project`, `scenario` and `test` may build implicitly. For
+Ordinary `inspect`, `project`, `scenario` and `test` may build implicitly.
+`simulate`, `scenario` and `test` run the native application only: they reuse a
+current paired build, accept a native-only one, and build native-only when no
+matching `wasm-bindgen` is installed. For
 repeated status checks use `build-status`. [Application selection and build effects](agent-workflows.md#find-the-right-application)
 
 Keep editable scenes as project files. Rust tests and scenario recorders can load
