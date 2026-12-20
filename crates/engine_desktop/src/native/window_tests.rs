@@ -1371,3 +1371,105 @@ fn prepared_perf_hud_formats_culled_sprites_without_reallocation_and_omits_when_
     .unwrap();
     assert_eq!(report_stats["culled_sprites"], 42);
 }
+
+#[test]
+fn wave49_perf_hud_span_stamping_matches_scalar_reference_bit_exact() {
+    let mut perf = PerfOverlay {
+        enabled: true,
+        frame_ms: 14.2,
+        tick_ms: 0.75,
+        ..Default::default()
+    };
+    for i in 0..75 {
+        let ms = match i % 3 {
+            0 => 10.5,
+            1 => 22.4,
+            _ => 41.0,
+        };
+        perf.record_frame_ms(ms);
+    }
+    let stats = engine_render::RenderFrameStats {
+        sprite_quads: 2048,
+        culled_sprites: 64,
+        sprite_batches: 5,
+        ui_upload_mode: engine_render::UiUploadMode::Partial,
+        ui_upload_bytes: 32_768,
+        ui_overlay_uploads: 3,
+        present_mode: "mailbox",
+        backend: "Dx12",
+    };
+
+    // Exercise both scale=1 (<1200) and scale=2 (>=1200) across full surface,
+    // exact HUD sub-rect, and tightly clipped partial sub-rects.
+    for &(full_size, region_rect) in &[
+        ([320u32, 140u32], [0u32, 0, 320, 140]),
+        ([320, 140], [10, 10, 100, 60]),
+        ([1280, 720], [0, 0, 1280, 720]),
+        ([1280, 720], [16, 16, 420, 220]),
+        ([1280, 720], [30, 24, 180, 90]),
+        ([40, 30], [0, 0, 40, 30]),
+    ] {
+        let hud =
+            PreparedPerfHud::prepare(full_size, &perf, 512, Some(stats), None, None, None).unwrap();
+        let [rx, ry, rw, rh] = region_rect;
+        let mut seed = vec![0u8; (rw * rh * 4) as usize];
+        for (i, px) in seed.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *px = [
+                ((i * 19 + 3) % 256) as u8,
+                ((i * 37 + 11) % 256) as u8,
+                ((i * 53 + 29) % 256) as u8,
+                255,
+            ];
+        }
+        let mut fast = seed.clone();
+        hud.stamp_into_region(&mut fast, region_rect, full_size, &perf);
+
+        // Compare full-surface stamp cropped to region_rect against direct region stamp.
+        let mut full = vec![0u8; (full_size[0] * full_size[1] * 4) as usize];
+        // Pre-fill full surface with matching seed inside region_rect.
+        for ly in 0..rh {
+            let y = ry + ly;
+            if y < full_size[1] {
+                for lx in 0..rw {
+                    let x = rx + lx;
+                    if x < full_size[0] {
+                        let dst = ((y * full_size[0] + x) * 4) as usize;
+                        let src = ((ly * rw + lx) * 4) as usize;
+                        full[dst..dst + 4].copy_from_slice(&seed[src..src + 4]);
+                    }
+                }
+            }
+        }
+        hud.stamp_into_region(
+            &mut full,
+            [0, 0, full_size[0], full_size[1]],
+            full_size,
+            &perf,
+        );
+        let mut expected_sub = Vec::with_capacity(fast.len());
+        for ly in 0..rh {
+            let y = ry + ly;
+            let row = (y * full_size[0] + rx) as usize * 4;
+            expected_sub.extend_from_slice(&full[row..row + rw as usize * 4]);
+        }
+        assert_eq!(
+            fast, expected_sub,
+            "HUD sub-rect stamp mismatch full={full_size:?} region={region_rect:?}"
+        );
+
+        // Verify exact border vs interior colors on full-surface stamp.
+        if region_rect == [0, 0, full_size[0], full_size[1]] {
+            let [bx, by, bw, bh] = hud.rect().unwrap();
+            let px_at = |x: u32, y: u32| -> [u8; 4] {
+                let off = ((y * full_size[0] + x) * 4) as usize;
+                [fast[off], fast[off + 1], fast[off + 2], fast[off + 3]]
+            };
+            // Top-left corner is border color.
+            assert_eq!(px_at(bx, by), [90, 110, 130, 230]);
+            if bw > 2 && bh > 2 {
+                // Interior padding pixel (1,1) inside box is background color.
+                assert_eq!(px_at(bx + 1, by + 1), [12, 16, 22, 210]);
+            }
+        }
+    }
+}

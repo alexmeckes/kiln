@@ -117,18 +117,39 @@ impl NativeUiFrame {
             };
         }
         let mut rgba = vec![0; surface[0] as usize * surface[1] as usize * 4];
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let source = ((y * self.width + x) * 4) as usize;
-                for dy in 0..grid.divisor {
-                    for dx in 0..grid.divisor {
-                        let px = grid.origin[0] + x * grid.divisor + dx;
-                        let py = grid.origin[1] + y * grid.divisor + dy;
-                        if px < surface[0] && py < surface[1] {
-                            let target = ((py * surface[0] + px) * 4) as usize;
-                            rgba[target..target + 4]
-                                .copy_from_slice(&self.rgba[source..source + 4]);
+        let d = grid.divisor as usize;
+        let surf_w = surface[0] as usize;
+        let surf_h = surface[1] as usize;
+        let ox = grid.origin[0] as usize;
+        let oy = grid.origin[1] as usize;
+        if d > 0 && ox < surf_w && oy < surf_h {
+            let src_w = self.width as usize;
+            let max_src_y = (surf_h - oy).div_ceil(d).min(self.height as usize);
+            let max_src_x = (surf_w - ox).div_ceil(d).min(src_w);
+            let dst_row_end = (ox + max_src_x * d).min(surf_w);
+            let span_len = dst_row_end - ox;
+            if span_len > 0 {
+                let src_pixels = self.rgba.as_chunks::<4>().0;
+                let dst_pixels = rgba.as_chunks_mut::<4>().0;
+                for y in 0..max_src_y {
+                    let py0 = oy + y * d;
+                    let py_end = (py0 + d).min(surf_h);
+                    let src_row = &src_pixels[y * src_w..y * src_w + max_src_x];
+                    let src_start = py0 * surf_w + ox;
+                    let first_dst_row = &mut dst_pixels[src_start..src_start + span_len];
+                    if d == 1 {
+                        first_dst_row.copy_from_slice(src_row);
+                    } else {
+                        let mut dst_pos = 0usize;
+                        for &px in src_row {
+                            let end = (dst_pos + d).min(span_len);
+                            first_dst_row[dst_pos..end].fill(px);
+                            dst_pos = end;
                         }
+                    }
+                    for py in (py0 + 1)..py_end {
+                        let dst_start = py * surf_w + ox;
+                        dst_pixels.copy_within(src_start..src_start + span_len, dst_start);
                     }
                 }
             }
@@ -728,7 +749,9 @@ impl NativeUi {
         self.drag.flush(&report);
         self.drag
             .command(&report, engine_features::UiDragCommand::Reconcile);
-        self.world_projections = projections.clone();
+        if self.world_projections != *projections {
+            self.world_projections.clone_from(projections);
+        }
         // The solver can clamp offsets after a resize or content change. Keep
         // the event accumulator aligned with the last admitted layout.
         for (id, offset) in &mut self.scroll {
@@ -736,7 +759,16 @@ impl NativeUi {
                 *offset = node.scroll;
             }
         }
-        let bitmap_labels = report
+        let mut bitmap_text = false;
+        let mut bitmap_text_nonintegral = 0usize;
+        let check_nonintegral = report.grid.is_none();
+        // A device-scale raster is drawn 1:1 (or exactly ×d); a point-sized one is stretched.
+        let nonintegral_scale = if raster_scale == 1. {
+            self.device.as_ref().map_or(1., |d| d.scale)
+        } else {
+            raster_scale
+        };
+        for bitmap in report
             .elements
             .values()
             .filter(|e| e.visible)
@@ -752,22 +784,13 @@ impl NativeUi {
             })
             .filter_map(|t| t.bitmap.as_ref())
             .filter(|b| !b.glyphs.is_empty())
-            .collect::<Vec<_>>();
-        let bitmap_text = !bitmap_labels.is_empty();
-        self.bitmap_text_nonintegral = if report.grid.is_none() {
-            // A device-scale raster is drawn 1:1 (or exactly ×d); a point-sized one is stretched.
-            let scale = if raster_scale == 1. {
-                self.device.as_ref().map_or(1., |d| d.scale)
-            } else {
-                raster_scale
-            };
-            bitmap_labels
-                .iter()
-                .filter(|b| (scale * f32::from(b.scale)).fract() != 0.)
-                .count()
-        } else {
-            0
-        };
+        {
+            bitmap_text = true;
+            if check_nonintegral && (nonintegral_scale * f32::from(bitmap.scale)).fract() != 0. {
+                bitmap_text_nonintegral += 1;
+            }
+        }
+        self.bitmap_text_nonintegral = bitmap_text_nonintegral;
         self.grid_frame_oversized = report.grid.is_some()
             && self
                 .device
@@ -1180,28 +1203,59 @@ impl NativeUi {
         if self.key_owner.as_ref().is_some_and(|(_, id)| !eligible(id)) {
             self.key_owner = None;
         }
-        let options_orig = options.clone();
-        let options = RasterOptions {
-            snap: options.snap && !grid_frame,
-            ..options.clone()
-        };
-        let raster = (raster_scale.to_bits(), options, img_fp);
+        let scale_bits = raster_scale.to_bits();
+        let effective_snap = options.snap && !grid_frame;
+        let raster_unchanged = self.painted_raster.as_ref().is_some_and(|r| {
+            r.0 == scale_bits
+                && r.1.snap == effective_snap
+                && r.1.aliased_fonts == options.aliased_fonts
+                && r.1.nearest_images == options.nearest_images
+                && r.2 == img_fp
+        });
         let changed = self.nodes != nodes
             || self.frame.width != raster_width
             || self.frame.height != raster_height
-            || self.painted_raster.as_ref() != Some(&raster)
+            || !raster_unchanged
             || self.painted_focus != self.focused
             || self.painted_drag != self.drag.feedback;
         self.nodes = nodes;
         self.frame.layout = report;
         if changed {
+            let effective_options = RasterOptions {
+                snap: effective_snap,
+                ..options.clone()
+            };
+            let raster = (scale_bits, effective_options, img_fp);
             // Reuse existing RGBA backing buffer in-place to avoid 8-15 MiB allocations per HUD change.
             let needed = raster_width as usize * raster_height as usize * 4;
             let mut pixels = std::mem::take(&mut self.frame.rgba);
             pixels.resize(needed, 0);
             clear_rgba_buffer(&mut pixels);
-            let mut ordered: Vec<_> = self.nodes.iter().collect();
-            ordered.sort_by_key(|(id, node)| (node.resolved.z_index, *id));
+            enum PaintOrder<'a> {
+                Direct(std::collections::btree_map::Iter<'a, String, Node>),
+                Sorted(std::vec::IntoIter<(&'a String, &'a Node)>),
+            }
+            impl<'a> Iterator for PaintOrder<'a> {
+                type Item = (&'a String, &'a Node);
+                fn next(&mut self) -> Option<Self::Item> {
+                    match self {
+                        Self::Direct(iter) => iter.next(),
+                        Self::Sorted(iter) => iter.next(),
+                    }
+                }
+            }
+            let uniform_z = self.nodes.values().next().is_none_or(|first| {
+                self.nodes
+                    .values()
+                    .all(|n| n.resolved.z_index == first.resolved.z_index)
+            });
+            let ordered = if uniform_z {
+                PaintOrder::Direct(self.nodes.iter())
+            } else {
+                let mut vec: Vec<_> = self.nodes.iter().collect();
+                vec.sort_by_key(|(id, node)| (node.resolved.z_index, *id));
+                PaintOrder::Sorted(vec.into_iter())
+            };
             let mut canvas = Canvas {
                 masks: &[],
                 width: raster_width,
@@ -1253,13 +1307,16 @@ impl NativeUi {
                 if let Some(paint) = &node.paint {
                     let [x, y, w, h] = face_rect;
                     let b = paint.border_width.unwrap().min(w / 2.).min(h / 2.);
-                    for rect in [
-                        [x, y, w, b],
-                        [x, y + h - b, w, b],
-                        [x, y + b, b, h - 2. * b],
-                        [x + w - b, y + b, b, h - 2. * b],
-                    ] {
-                        canvas.rect(rect, paint_clip, paint.border_color.unwrap());
+                    let border_color = paint.border_color.unwrap();
+                    if b > 0. && border_color[3] > 0. {
+                        for rect in [
+                            [x, y, w, b],
+                            [x, y + h - b, w, b],
+                            [x, y + b, b, h - 2. * b],
+                            [x + w - b, y + b, b, h - 2. * b],
+                        ] {
+                            canvas.rect(rect, paint_clip, border_color);
+                        }
                     }
                 }
                 if let Some(image) = node.paint.as_ref().and_then(|p| p.face_image.as_ref()) {
@@ -1310,13 +1367,16 @@ impl NativeUi {
                             .min(face[2] * 0.5)
                             .min(face[3] * 0.5);
                         let [x, y, w, h] = face;
-                        for border in [
-                            [x, y, w, b],
-                            [x, y + h - b, w, b],
-                            [x, y + b, b, h - 2. * b],
-                            [x + w - b, y + b, b, h - 2. * b],
-                        ] {
-                            canvas.rect(border, clip, tint(p.paint.border_color.unwrap()));
+                        let border_color = tint(p.paint.border_color.unwrap());
+                        if b > 0. && border_color[3] > 0. {
+                            for border in [
+                                [x, y, w, b],
+                                [x, y + h - b, w, b],
+                                [x, y + b, b, h - 2. * b],
+                                [x + w - b, y + b, b, h - 2. * b],
+                            ] {
+                                canvas.rect(border, clip, border_color);
+                            }
                         }
                         if let Some(image) = &p.paint.face_image {
                             let mut image = image.resolve([w, h]);
@@ -1482,13 +1542,31 @@ impl NativeUi {
                 paint_key(self.paint_epoch, [raster_width, raster_height], &raster);
             self.painted_raster = Some(raster);
         }
-        self.steady_cache = world_cache_key.map(|world_key| SteadyRenderKey {
-            world_key,
-            interaction_epoch: self.interaction_epoch,
-            size: [width, height],
-            raster: (raster_scale.to_bits(), options_orig, img_fp),
-            projections: projections.clone(),
-        });
+        if let Some(world_key) = world_cache_key {
+            if let Some(cached) = &mut self.steady_cache {
+                cached.world_key = world_key;
+                cached.interaction_epoch = self.interaction_epoch;
+                cached.size = [width, height];
+                cached.raster.0 = scale_bits;
+                if cached.raster.1 != *options {
+                    cached.raster.1.clone_from(options);
+                }
+                cached.raster.2 = img_fp;
+                if cached.projections != *projections {
+                    cached.projections.clone_from(projections);
+                }
+            } else {
+                self.steady_cache = Some(SteadyRenderKey {
+                    world_key,
+                    interaction_epoch: self.interaction_epoch,
+                    size: [width, height],
+                    raster: (scale_bits, options.clone(), img_fp),
+                    projections: projections.clone(),
+                });
+            }
+        } else {
+            self.steady_cache = None;
+        }
         Ok(&self.frame)
     }
 
@@ -2322,6 +2400,7 @@ fn ui_accent() -> [f32; 4] {
     [0.3, 0.8, 1., 1.]
 }
 
+#[cfg(test)]
 fn contains(rect: [f32; 4], point: [f32; 2]) -> bool {
     point[0] >= rect[0]
         && point[1] >= rect[1]

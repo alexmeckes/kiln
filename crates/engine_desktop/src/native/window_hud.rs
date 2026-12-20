@@ -567,45 +567,87 @@ impl PreparedPerfHud {
         let box_w = self.box_w;
         let box_h = self.box_h;
 
-        let put = |buf: &mut [u8], x: u32, y: u32, color: [u8; 4]| {
-            if x >= rx && x < rx_end && y >= ry && y < ry_end {
-                let lx = (x - rx) as usize;
-                let ly = (y - ry) as usize;
-                let offset = (ly * (rw as usize) + lx) * 4;
-                buf[offset..offset + 4].copy_from_slice(&color);
+        let fill_rect = |buf: &mut [u8], x0: u32, y0: u32, x1: u32, y1: u32, color: [u8; 4]| {
+            let cx0 = x0.max(rx);
+            let cy0 = y0.max(ry);
+            let cx1 = x1.min(rx_end);
+            let cy1 = y1.min(ry_end);
+            if cx0 >= cx1 || cy0 >= cy1 {
+                return;
+            }
+            let lx0 = (cx0 - rx) as usize;
+            let lx1 = (cx1 - rx) as usize;
+            let stride = rw as usize;
+            let pixels = buf.as_chunks_mut::<4>().0;
+            for y in cy0..cy1 {
+                let row_base = (y - ry) as usize * stride;
+                pixels[row_base + lx0..row_base + lx1].fill(color);
             }
         };
 
-        for y in box_y.max(ry)..box_y.saturating_add(box_h).min(ry_end) {
-            for x in box_x.max(rx)..box_x.saturating_add(box_w).min(rx_end) {
-                let border =
-                    x == box_x || y == box_y || x + 1 == box_x + box_w || y + 1 == box_y + box_h;
-                let color = if border {
-                    [90, 110, 130, 230]
+        // Panel background + 1px border via horizontal row span fills.
+        const BORDER_COLOR: [u8; 4] = [90, 110, 130, 230];
+        const BG_COLOR: [u8; 4] = [12, 16, 22, 210];
+        let bx0 = box_x.max(rx);
+        let bx1 = box_x.saturating_add(box_w).min(rx_end);
+        let by0 = box_y.max(ry);
+        let by1 = box_y.saturating_add(box_h).min(ry_end);
+        if bx0 < bx1 && by0 < by1 {
+            let box_right_edge = box_x + box_w - 1;
+            let box_bottom_edge = box_y + box_h - 1;
+            let has_left = bx0 == box_x;
+            let has_right = bx1 - 1 == box_right_edge;
+            let lx0 = (bx0 - rx) as usize;
+            let lx1 = (bx1 - rx) as usize;
+            let inner_lx0 = if has_left { (lx0 + 1).min(lx1) } else { lx0 };
+            let inner_lx1 = if has_right {
+                lx1.saturating_sub(1).max(inner_lx0)
+            } else {
+                lx1
+            };
+            let stride = rw as usize;
+            let pixels = region.as_chunks_mut::<4>().0;
+            for y in by0..by1 {
+                let row_base = (y - ry) as usize * stride;
+                if y == box_y || y == box_bottom_edge {
+                    pixels[row_base + lx0..row_base + lx1].fill(BORDER_COLOR);
                 } else {
-                    [12, 16, 22, 210]
-                };
-                put(region, x, y, color);
+                    if has_left {
+                        pixels[row_base + lx0] = BORDER_COLOR;
+                    }
+                    if inner_lx0 < inner_lx1 {
+                        pixels[row_base + inner_lx0..row_base + inner_lx1].fill(BG_COLOR);
+                    }
+                    if has_right {
+                        pixels[row_base + lx1 - 1] = BORDER_COLOR;
+                    }
+                }
             }
         }
         for (row_index, text) in active.iter().enumerate() {
             let base_y = box_y + pad + (row_index as u32) * line_h;
+            if base_y >= ry_end || base_y.saturating_add(7 * scale) <= ry {
+                continue;
+            }
             for (col_index, &ch) in text.as_bytes().iter().enumerate() {
-                let glyph = glyph_5x7(ch);
                 let base_x = box_x + pad + (col_index as u32) * char_w;
-                for (gy, bits) in glyph.iter().enumerate() {
+                if base_x >= rx_end || base_x.saturating_add(5 * scale) <= rx {
+                    continue;
+                }
+                let glyph = glyph_5x7(ch);
+                for (gy, &bits) in glyph.iter().enumerate() {
+                    if bits == 0 {
+                        continue;
+                    }
+                    let gy0 = base_y + (gy as u32) * scale;
+                    let gy1 = gy0 + scale;
+                    if gy0 >= ry_end || gy1 <= ry {
+                        continue;
+                    }
                     for gx in 0..5u32 {
                         if (bits & (1 << (4 - gx))) != 0 {
-                            for sy in 0..scale {
-                                for sx in 0..scale {
-                                    put(
-                                        region,
-                                        base_x + gx * scale + sx,
-                                        base_y + (gy as u32) * scale + sy,
-                                        [235, 248, 255, 255],
-                                    );
-                                }
-                            }
+                            let gx0 = base_x + gx * scale;
+                            fill_rect(region, gx0, gy0, gx0 + scale, gy1, [235, 248, 255, 255]);
                         }
                     }
                 }
@@ -616,20 +658,28 @@ impl PreparedPerfHud {
         let graph_x = box_x + pad;
         let graph_y = box_y + pad + text_h + graph_gap;
         let graph_bottom = graph_y + graph_h;
-        for y in graph_y.max(ry)..graph_bottom.min(ry_end) {
-            for x in graph_x.max(rx)..graph_x.saturating_add(graph_w).min(rx_end) {
-                put(region, x, y, [6, 9, 14, 220]);
-            }
-        }
+        fill_rect(
+            region,
+            graph_x,
+            graph_y,
+            graph_x.saturating_add(graph_w),
+            graph_bottom,
+            [6, 9, 14, 220],
+        );
         let ref_offset = ((16.7_f32 / PERF_SPARKLINE_MAX_MS) * (graph_h.saturating_sub(1) as f32))
             .round() as u32;
         let ref_y = graph_bottom.saturating_sub(1 + ref_offset);
         for sy in 0..scale {
             let line_y = ref_y.saturating_sub(sy);
             if line_y >= graph_y && line_y < graph_bottom {
-                for x in graph_x.max(rx)..graph_x.saturating_add(graph_w).min(rx_end) {
-                    put(region, x, line_y, PERF_SPARKLINE_REF_LINE);
-                }
+                fill_rect(
+                    region,
+                    graph_x,
+                    line_y,
+                    graph_x.saturating_add(graph_w),
+                    line_y + 1,
+                    PERF_SPARKLINE_REF_LINE,
+                );
             }
         }
         let skip = perf.history_len.saturating_sub(PERF_SPARKLINE_LEN);
@@ -648,11 +698,14 @@ impl PreparedPerfHud {
                 PERF_SPARKLINE_RED
             };
             let bar_top = graph_bottom.saturating_sub(bar_h.min(graph_h));
-            for y in bar_top.max(ry)..graph_bottom.min(ry_end) {
-                for x in bar_x.max(rx)..bar_x.saturating_add(bar_w).min(rx_end) {
-                    put(region, x, y, color);
-                }
-            }
+            fill_rect(
+                region,
+                bar_x,
+                bar_top,
+                bar_x.saturating_add(bar_w),
+                graph_bottom,
+                color,
+            );
         }
     }
 }
