@@ -170,10 +170,13 @@ fn normalized(request: &NavigationRouteRequest) -> NavigationRouteRequest {
 pub(super) fn enabled(world: &EngineWorld) -> bool {
     world.resource::<Planning>().is_some()
 }
-pub(super) fn order(world: &EngineWorld, ids: &mut [String]) {
-    if let Some(cursor) = world.resource::<Planning>().and_then(|p| p.cursor.as_ref()) {
-        let next = ids.partition_point(|id| id <= cursor);
-        ids.rotate_left(next);
+pub(super) fn order_by_id<T>(world: &EngineWorld, items: &mut [T], id_of: impl Fn(&T) -> &str) {
+    if let Some(cursor) = world
+        .resource::<Planning>()
+        .and_then(|p| p.cursor.as_deref())
+    {
+        let next = items.partition_point(|item| id_of(item) <= cursor);
+        items.rotate_left(next);
     }
 }
 fn source_live(world: &EngineWorld, s: &Source) -> bool {
