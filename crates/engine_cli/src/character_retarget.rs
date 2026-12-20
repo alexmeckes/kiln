@@ -129,6 +129,7 @@ pub(super) fn prepare(project: &Project, input: Preparation) -> Result<Value, Cl
     }
     let rig = Rig {
         clips,
+        clips_asset: None,
         autoplay: input.autoplay,
     };
     engine_features::validate_rig(&rig).map_err(|message| {

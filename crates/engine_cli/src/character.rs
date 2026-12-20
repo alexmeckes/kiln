@@ -568,7 +568,11 @@ pub(crate) fn prepare(
         }
         clips.insert(name, clip);
     }
-    let rig = Rig { clips, autoplay };
+    let rig = Rig {
+        clips,
+        clips_asset: None,
+        autoplay,
+    };
     engine_features::validate_rig(&rig)
         .map_err(|message| invalid(message, json!({"root_id":root_id})))?;
     prepare_rig(

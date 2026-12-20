@@ -358,6 +358,7 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
                 | "tile"
                 | "terrain"
                 | "instances"
+                | "rig"
         )
 }
 
@@ -729,6 +730,7 @@ fn payload_allowlist_covers_exported_asset_formats_without_arbitrary_paths() {
         "tile",
         "terrain",
         "instances",
+        "rig",
     ] {
         assert!(allowed_payload(&format!("assets/{id}.{extension}")));
     }

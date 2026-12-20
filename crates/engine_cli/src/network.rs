@@ -585,12 +585,15 @@ pub fn serve_project_with_all_transports(
                 "Network world hosting requires --view and a reviewed public client",
             ));
         }
-        let resolved = project.resolve_world(scene)?;
+        let mut resolved = project.resolve_world(scene)?;
+        project.hydrate_world_rigs(&mut resolved.bundle)?;
         let world =
             engine_runtime::session::WorldSession::new(resolved.bundle, 1).map_err(failure)?;
         NetworkServer::from_world(world, session_id, tickets).map_err(failure)?
     } else {
-        let sim = Simulation::new(source.clone(), 1).map_err(failure)?;
+        let mut hydrated = source.clone();
+        project.hydrate_scene_rigs(&mut hydrated)?;
+        let sim = Simulation::new(hydrated, 1).map_err(failure)?;
         NetworkServer::new(sim, session_id, tickets).map_err(failure)?
     };
     if let Some(path) = view {

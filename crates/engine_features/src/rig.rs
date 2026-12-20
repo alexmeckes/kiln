@@ -16,15 +16,29 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const RIG: &str = "engine.rig@1";
 pub const JOINT: &str = "engine.joint@1";
 pub const RIG_STATE: &str = "engine.rig_state@1";
+pub const RIG_CLIPS_FORMAT: &str = "engine-rig-clips";
+pub const RIG_CLIPS_VERSION: u32 = 1;
+pub const MAX_RIG_CLIPS_ASSET_BYTES: usize = 16 * 1024 * 1024;
 const MAX_JOINTS: usize = 128;
 pub const MAX_RIG_KEYS: usize = 128 * 1024;
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Rig {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clips: BTreeMap<String, RigClip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clips_asset: Option<String>,
     #[serde(default)]
     pub autoplay: Option<String>,
+}
+/// External content-addressed clip bank for `engine.rig@1` (`clips_asset`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RigClipsAsset {
+    pub format: String,
+    pub version: u32,
+    pub clips: BTreeMap<String, RigClip>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -89,12 +103,12 @@ pub(crate) fn validate_pose(pose: &Transform) -> Result<(), String> {
     }
     Ok(())
 }
-pub fn validate_rig(rig: &Rig) -> Result<(), String> {
-    if rig.clips.is_empty() || rig.clips.len() > 32 {
+pub fn validate_rig_clips(clips: &BTreeMap<String, RigClip>) -> Result<(), String> {
+    if clips.is_empty() || clips.len() > 32 {
         return Err("A rig requires 1..32 named clips".into());
     }
     let mut total_keys = 0;
-    for (name, clip) in &rig.clips {
+    for (name, clip) in clips {
         if !valid_name(name) || clip.tracks.len() > MAX_JOINTS * 3 {
             return Err("Invalid rig clip name or track count".into());
         }
@@ -131,6 +145,112 @@ pub fn validate_rig(rig: &Rig) -> Result<(), String> {
             )?;
         }
     }
+    Ok(())
+}
+
+pub fn parse_rig_clips_asset(bytes: &[u8]) -> Result<RigClipsAsset, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let value = engine_model::parse_unique_json(text, MAX_RIG_CLIPS_ASSET_BYTES)?;
+    let asset: RigClipsAsset = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    if asset.format != RIG_CLIPS_FORMAT || asset.version != RIG_CLIPS_VERSION {
+        return Err("Rig clips asset requires format engine-rig-clips v1".into());
+    }
+    validate_rig_clips(&asset.clips)?;
+    Ok(asset)
+}
+
+/// Whether this rig references an external `clips_asset` whose clips have not
+/// yet been hydrated into `rig.clips`.
+pub fn rig_has_unhydrated_clips(rig: &Rig) -> bool {
+    rig.clips.is_empty() && rig.clips_asset.is_some()
+}
+
+/// True when the raw scene JSON explicitly authored `"clips": {}`.
+/// Externalized scenes omit `"clips"` altogether; an explicit empty object is
+/// always invalid so overlays/edits clearing clips are diagnosed immediately.
+pub(crate) fn rig_raw_clips_explicitly_empty(context: &ValidationContext<'_>, id: &str) -> bool {
+    context
+        .scene()
+        .entities
+        .get(id)
+        .and_then(|e| e.components.get(RIG))
+        .and_then(serde_json::Value::as_object)
+        .and_then(|rig| rig.get("clips"))
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(serde_json::Map::is_empty)
+}
+
+/// Populate `clips` on every `engine.rig@1` component in `scene` that specifies
+/// `clips_asset` without inline `clips`. Verifies SHA-256 content identity and
+/// validates every clip bank; preserves `clips_asset` for asset dependency tracking.
+pub fn hydrate_scene_rig_clips<E: std::fmt::Display>(
+    scene: &mut engine_model::Scene,
+    mut load_asset: impl FnMut(&str) -> Result<Vec<u8>, E>,
+) -> Result<bool, String> {
+    use sha2::{Digest, Sha256};
+    let mut cache: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    let mut hydrated = false;
+    for (entity_id, entity) in &mut scene.entities {
+        let Some(rig_value) = entity.components.get_mut(RIG) else {
+            continue;
+        };
+        let Some(obj) = rig_value.as_object_mut() else {
+            continue;
+        };
+        if obj.get("clips").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        let Some(asset_id) = obj
+            .get("clips_asset")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        if !engine_model::is_lowercase_sha256(&asset_id) {
+            return Err(format!(
+                "Entity {entity_id} has invalid engine.rig@1 clips_asset ID"
+            ));
+        }
+        let clips_json = if let Some(cached) = cache.get(&asset_id) {
+            cached.clone()
+        } else {
+            let bytes = load_asset(&asset_id).map_err(|e| {
+                format!("Failed to load rig clips asset {asset_id} for {entity_id}: {e}")
+            })?;
+            let actual = format!("{:x}", Sha256::digest(&bytes));
+            if actual != asset_id {
+                return Err(format!(
+                    "Rig clips asset {asset_id} content hash mismatch (got {actual})"
+                ));
+            }
+            let asset = parse_rig_clips_asset(&bytes)?;
+            let value = serde_json::to_value(&asset.clips).map_err(|e| e.to_string())?;
+            cache.insert(asset_id, value.clone());
+            value
+        };
+        obj.insert("clips".into(), clips_json);
+        hydrated = true;
+    }
+    Ok(hydrated)
+}
+
+pub fn validate_rig(rig: &Rig) -> Result<(), String> {
+    if let Some(asset_id) = &rig.clips_asset
+        && !engine_model::is_lowercase_sha256(asset_id)
+    {
+        return Err("Rig clips_asset must be a 64-character lowercase SHA256 content ID".into());
+    }
+    if rig.clips.is_empty() {
+        if rig.clips_asset.is_none() {
+            return Err("A rig requires 1..32 named clips".into());
+        }
+        if rig.autoplay.as_ref().is_some_and(|name| !valid_name(name)) {
+            return Err("Autoplay must name a valid rig clip".into());
+        }
+        return Ok(());
+    }
+    validate_rig_clips(&rig.clips)?;
     if rig
         .autoplay
         .as_ref()
@@ -183,6 +303,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "description": "Engine-native skeletal timeline: named descendant joints animate local transforms and may drive rigid parts or engine.skin palettes. GLB import prepares these same tracks through project character operations. Graph-owned rigs may opt into translation root motion through engine.root_motion@1; standalone playback has no root-motion extraction; engine.two_bone_ik@1 may modify either playback path. Untracked channels use joint rest poses. At most 32 rigs per scene, 128 joints per rig.",
         "fields": {
             "autoplay": {"type":"string_or_null","default":null},
+            "clips_asset": {"type":"string_or_null","format":"sha256","default":null,"description":"Optional content-addressed engine-rig-clips v1 asset SHA-256 hydrated into clips before runtime playback."},
             "clips": {
                 "type":"object","min_length":1,"max_length":32,
                 "values": {
@@ -198,6 +319,22 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             }
         }
     }), validate_rig)?;
+    builder.register_component_asset_references(
+        RIG,
+        vec![engine_model::AssetReferenceDeclaration::new(
+            engine_model::AssetKind::RigClips,
+            [engine_model::AssetPathSegment::optional_field(
+                "clips_asset",
+            )],
+        )],
+    )?;
+    builder
+        .model_registry_mut()
+        .replace_live_component_validator::<Rig>(
+            RIG,
+            validate_live_rig,
+            Some(validate_live_rig_assets),
+        )?;
     builder.enable_runtime_component_validation::<Rig>(RIG, runtime_eligible)?;
     // Stream every key into the replay digest without allocating its JSON tree.
     builder.enable_runtime_component_hash::<Rig>(RIG)?;
@@ -234,10 +371,36 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_live_rig(rig: &Rig, path: &str) -> Option<Vec<Diagnostic>> {
+    Some(
+        validate_rig(rig)
+            .err()
+            .map(|error| vec![Diagnostic::new("invalid_component", path, error)])
+            .unwrap_or_default(),
+    )
+}
+
+fn validate_live_rig_assets(
+    rig: &Rig,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), Diagnostic> {
+    engine_model::validate_optional_field_asset_ref(
+        "/clips_asset",
+        rig.clips_asset.as_deref(),
+        visits,
+        references,
+    )
+}
+
 // All timeline indices use u32. Only the keyframe scalars can fail the
 // JSON number roundtrip. Leave those cases to the original wire diagnostics.
 fn runtime_eligible(rig: &Rig) -> bool {
-    let Rig { clips, autoplay: _ } = rig;
+    let Rig {
+        clips,
+        clips_asset: _,
+        autoplay: _,
+    } = rig;
     clips.values().all(|clip| {
         let RigClip {
             duration_ticks: _,
@@ -292,6 +455,7 @@ pub(crate) fn validation_rig<'a>(
 fn runtime_validation_checks_every_rig_key_scalar() {
     let rig = |last| Rig {
         autoplay: None,
+        clips_asset: None,
         clips: BTreeMap::from([(
             "idle".into(),
             RigClip {
@@ -389,6 +553,13 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
         }
     }
     for (id, rig) in rigs {
+        if rig_raw_clips_explicitly_empty(context, id) {
+            errors.push(Diagnostic::new(
+                "rig_clips_empty",
+                format!("/entities/{id}/components/{RIG}"),
+                "A rig requires 1..32 named clips",
+            ));
+        }
         let names = joint_names.get(id.as_str());
         for clip in rig.clips.values() {
             for track in &clip.tracks {
@@ -447,6 +618,9 @@ fn ensure_state_with_joints(
     }
     if world.get::<RigState>(id).is_none() {
         let rig = world.get::<Rig>(id).ok_or("Entity has no rig")?;
+        if rig.clips.is_empty() {
+            return Err("Rig clips_asset must be hydrated before runtime playback".into());
+        }
         let state = RigState {
             clip: rig.autoplay.clone(),
             playing: rig.autoplay.is_some(),
@@ -554,6 +728,9 @@ fn base_poses_into_vec(
 ) -> Result<(), String> {
     if !rig_validated {
         validate_rig(rig)?;
+    }
+    if rig.clips.is_empty() {
+        return Err("Rig clips_asset must be hydrated before runtime playback".into());
     }
     validate_rig_state(state)?;
     out.clear();
@@ -1285,6 +1462,7 @@ mod tests {
                     } else {
                         Some("walk".into())
                     },
+                    clips_asset: None,
                     clips: clips.clone(),
                 };
                 entities.insert(
@@ -1402,5 +1580,176 @@ mod tests {
         for (tick, (s, p)) in seq.iter().zip(par.iter()).enumerate() {
             assert_eq!(s, p, "rig parallel parity mismatch on tick {tick}");
         }
+    }
+
+    #[test]
+    fn external_rig_clips_asset_validates_hydrates_and_preserves_inline_fallback() {
+        use sha2::{Digest, Sha256};
+
+        let rig_id = "00000000-0000-4000-8000-000000009001";
+        let joint_id = "00000000-0000-4000-8000-000000009002";
+        let clips = BTreeMap::from([(
+            "idle".to_owned(),
+            RigClip {
+                duration_ticks: 10,
+                looped: true,
+                markers: vec![],
+                tracks: vec![JointTrack {
+                    joint: "root".into(),
+                    property: AnimationProperty::Translation,
+                    keys: vec![
+                        Keyframe {
+                            tick: 0,
+                            value: vec![0.0, 0.0, 0.0],
+                        },
+                        Keyframe {
+                            tick: 10,
+                            value: vec![1.0, 0.0, 0.0],
+                        },
+                    ],
+                }],
+            },
+        )]);
+        let asset_bytes = serde_json::to_vec(&RigClipsAsset {
+            format: RIG_CLIPS_FORMAT.into(),
+            version: RIG_CLIPS_VERSION,
+            clips: clips.clone(),
+        })
+        .unwrap();
+        let asset_id = format!("{:x}", Sha256::digest(&asset_bytes));
+
+        let make_builder = || {
+            let mut builder = EngineBuilder::new();
+            builder.add_plugin(crate::FeaturesPlugin).unwrap();
+            builder
+        };
+        let builder = make_builder();
+
+        let make_scene = |rig_component: serde_json::Value| engine_model::Scene {
+            schema_version: 1,
+            id: "11000000-0000-4000-8000-000000009000".into(),
+            label: "rig asset test".into(),
+            entities: BTreeMap::from([
+                (
+                    rig_id.into(),
+                    engine_model::EntityDef {
+                        label: "Rig".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (
+                                "engine.transform3d@1".into(),
+                                serde_json::to_value(Transform::default()).unwrap(),
+                            ),
+                            (RIG.into(), rig_component),
+                        ]),
+                    },
+                ),
+                (
+                    joint_id.into(),
+                    engine_model::EntityDef {
+                        label: "Joint".into(),
+                        parent: Some(rig_id.into()),
+                        components: BTreeMap::from([
+                            (
+                                "engine.transform3d@1".into(),
+                                serde_json::to_value(Transform::default()).unwrap(),
+                            ),
+                            (
+                                JOINT.into(),
+                                serde_json::to_value(Joint {
+                                    rig: rig_id.into(),
+                                    name: "root".into(),
+                                    rest: Transform::default(),
+                                })
+                                .unwrap(),
+                            ),
+                        ]),
+                    },
+                ),
+            ]),
+        };
+
+        // 1. Backwards-compatible inline scene validates and runs unchanged.
+        let inline_scene = make_scene(json!({
+            "autoplay": "idle",
+            "clips": clips,
+        }));
+        assert!(
+            inline_scene
+                .validate_with_registry(builder.model_registry())
+                .is_empty()
+        );
+        let inline_refs = builder
+            .model_registry()
+            .entity_asset_references(&inline_scene.entities[rig_id])
+            .unwrap();
+        assert!(inline_refs.is_empty());
+
+        // 2. Externalized scene validates and declares AssetKind::RigClips.
+        let mut external_scene = make_scene(json!({
+            "autoplay": "idle",
+            "clips_asset": asset_id,
+        }));
+        assert!(
+            external_scene
+                .validate_with_registry(builder.model_registry())
+                .is_empty()
+        );
+        let refs = builder
+            .model_registry()
+            .entity_asset_references(&external_scene.entities[rig_id])
+            .unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].kind, engine_model::AssetKind::RigClips);
+        assert_eq!(refs[0].field, "/clips_asset");
+        assert_eq!(refs[0].asset_id, asset_id);
+
+        // 3. Explicit empty "clips": {} must still fail validation even when clips_asset is set.
+        let explicit_empty = make_scene(json!({
+            "autoplay": null,
+            "clips_asset": asset_id,
+            "clips": {},
+        }));
+        assert!(
+            !explicit_empty
+                .validate_with_registry(builder.model_registry())
+                .is_empty()
+        );
+
+        // 4. Unhydrated externalized rig must fail cleanly if built for runtime playback.
+        assert!(
+            make_builder()
+                .build(external_scene.clone(), 1)
+                .err()
+                .unwrap()
+                .contains("hydrated")
+        );
+
+        // 5. Tampered bytes fail SHA-256 content check.
+        let mut tampered = external_scene.clone();
+        assert!(
+            hydrate_scene_rig_clips(&mut tampered, |_| Ok::<_, String>(b"{}".to_vec()))
+                .unwrap_err()
+                .contains("hash mismatch")
+        );
+
+        // 6. Hydrating loads clips, preserves clips_asset, validates, and plays cleanly.
+        assert!(
+            hydrate_scene_rig_clips(&mut external_scene, |id| {
+                assert_eq!(id, asset_id);
+                Ok::<_, String>(asset_bytes.clone())
+            })
+            .unwrap()
+        );
+        assert!(
+            external_scene
+                .validate_with_registry(builder.model_registry())
+                .is_empty()
+        );
+        let mut engine = make_builder().build(external_scene, 1).unwrap();
+        engine.step(Default::default()).unwrap();
+        let state = engine.world().get::<RigState>(rig_id).unwrap();
+        assert_eq!(state.clip.as_deref(), Some("idle"));
+        assert!(state.playing);
     }
 }

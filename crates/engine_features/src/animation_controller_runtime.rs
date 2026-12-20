@@ -144,7 +144,13 @@ fn definitions_with_joints<'id>(
     for (_, rest) in joints.values() {
         crate::rig::validate_pose(rest)?;
     }
-    validate_mapping(c, rig, params, &joints.keys().map(String::as_str).collect())?;
+    validate_mapping(
+        c,
+        rig,
+        params,
+        &joints.keys().map(String::as_str).collect(),
+        false,
+    )?;
     Ok(CheckedController { id, joints })
 }
 fn initial_blend(graph: &AnimationBlendGraph, playing: bool, tick: u64) -> AnimationBlendState {
@@ -578,6 +584,7 @@ fn validate_owner_with_joints<'id>(
         rig,
         &state.sampled_parameters,
         &checked.joints.keys().map(String::as_str).collect(),
+        false,
     )?;
     crate::animation_blend::validate_clocks(graph, rig, blend)?;
     validate_sync_clocks(node, rig, &blend.clips)?;

@@ -1138,6 +1138,27 @@ pub fn validate_required_field_asset_ref(
 }
 
 #[doc(hidden)]
+pub fn validate_optional_field_asset_ref(
+    field_path: &str,
+    asset_id: Option<&str>,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), Diagnostic> {
+    let Some(asset_id) = asset_id else {
+        *visits += 1;
+        if *visits > MAX_ASSET_REFERENCE_VISITS {
+            return Err(Diagnostic::new(
+                "asset_reference_limit",
+                "",
+                "Asset resolution exceeds 65536 visited values per entity.",
+            ));
+        }
+        return Ok(());
+    };
+    validate_required_field_asset_ref(field_path, asset_id, visits, references)
+}
+
+#[doc(hidden)]
 pub fn validate_sprite_texture_asset_ref(
     texture: &str,
     visits: &mut usize,

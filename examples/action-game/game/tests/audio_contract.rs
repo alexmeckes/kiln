@@ -5,12 +5,13 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 fn fixture() -> Scene {
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../scenes/main.scene.json"
-    ))
-    .unwrap();
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = std::fs::read_to_string(manifest_dir.join("../scenes/main.scene.json")).unwrap();
     let mut scene: Scene = serde_json::from_str(&source).unwrap();
+    engine_features::rig::hydrate_scene_rig_clips(&mut scene, |id| {
+        std::fs::read(manifest_dir.join(format!("../assets/{id}.rig")))
+    })
+    .unwrap();
     let mut cues = serde_json::Map::new();
     for name in ["step", "jump", "impact", "hurt", "pickup", "victory", "ui"] {
         cues.insert(

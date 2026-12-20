@@ -283,13 +283,22 @@ pub(crate) fn validate_mapping(
     values: &AnimationParameters,
     joints: &BTreeSet<&str>,
 ) -> Result<(), String> {
+    validate_mapping_with_options(graph, rig, values, joints, false)
+}
+pub(crate) fn validate_mapping_with_options(
+    graph: &AnimationBlendGraph,
+    rig: &Rig,
+    values: &AnimationParameters,
+    joints: &BTreeSet<&str>,
+    skip_unhydrated_clips: bool,
+) -> Result<(), String> {
     if rig.autoplay.is_some() {
         return Err("Blend graph owns playback; Rig.autoplay must be null".into());
     }
     parameters(graph, values)?;
     for node in graph.nodes.values() {
         match node {
-            BlendNode::Clip { clip } if !rig.clips.contains_key(clip) => {
+            BlendNode::Clip { clip } if !skip_unhydrated_clips && !rig.clips.contains_key(clip) => {
                 return Err(format!("Blend leaf references missing rig clip {clip}"));
             }
             BlendNode::Layer { mask, .. } if mask.iter().any(|n| !joints.contains(n.as_str())) => {
@@ -373,11 +382,14 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
                 })
                 .get(id)
                 .unwrap_or(&empty_names);
-            validate_mapping(
+            let skip_unhydrated = crate::rig::rig_has_unhydrated_clips(&rig)
+                && !crate::rig::rig_raw_clips_explicitly_empty(context, id);
+            validate_mapping_with_options(
                 &graph,
                 &rig,
                 &values,
                 &names.iter().map(String::as_str).collect(),
+                skip_unhydrated,
             )
         })();
         if let Err(message) = result {
@@ -1181,6 +1193,7 @@ mod parallel_tests {
                 let spine_id = format!("00000000-0000-4000-8000-00001200{:04x}", i + 1);
                 let rig = Rig {
                     autoplay: None,
+                    clips_asset: None,
                     clips: clips.clone(),
                 };
                 let mut g = graph.clone();
@@ -1417,6 +1430,7 @@ mod parallel_tests {
 
         let rig = Rig {
             autoplay: None,
+            clips_asset: None,
             clips: BTreeMap::from([
                 (
                     "idle".into(),

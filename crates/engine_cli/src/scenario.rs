@@ -390,15 +390,16 @@ impl PreparedScenario {
                 } else {
                     SceneStore::open(&path)?
                 };
-                let loaded = store.read_scene_model()?;
+                let mut loaded = store.read_scene_model()?;
                 let metadata = json!({
                     "document_revision": loaded.document_revision,
                     "scene_revision": loaded.model.revision(),
                 });
+                project.hydrate_scene_rigs(&mut loaded.model)?;
                 (ScenarioSource::Scene(loaded.model), metadata)
             }
             ScenarioMode::Session => {
-                let world = if observation_only {
+                let mut world = if observation_only {
                     project.observe_world(&request.path)?
                 } else {
                     project.resolve_world(&request.path)?
@@ -411,6 +412,7 @@ impl PreparedScenario {
                     "world_revision": graph["world_revision"],
                     "scenes": graph["scenes"],
                 });
+                project.hydrate_world_rigs(&mut world.bundle)?;
                 (ScenarioSource::Session(world.bundle), metadata)
             }
         };

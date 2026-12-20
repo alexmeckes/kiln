@@ -181,13 +181,16 @@ fn validate_mapping(
     machine: &AnimationMachine,
     parameters: &AnimationParameters,
     rig: &Rig,
+    skip_unhydrated_clips: bool,
 ) -> Result<(), String> {
-    for (state, node) in &machine.states {
-        if !rig.clips.contains_key(&node.clip) {
-            return Err(format!(
-                "Animation state {state} maps to unknown rig clip {}",
-                node.clip
-            ));
+    if !skip_unhydrated_clips {
+        for (state, node) in &machine.states {
+            if !rig.clips.contains_key(&node.clip) {
+                return Err(format!(
+                    "Animation state {state} maps to unknown rig clip {}",
+                    node.clip
+                ));
+            }
         }
     }
     for transition in &machine.transitions {
@@ -213,14 +216,16 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             .ok()
             .flatten();
         let rig = crate::rig::validation_rig(context, id).ok().flatten();
-        if let (Some(parameters), Some(rig)) = (parameters, rig)
-            && let Err(message) = validate_mapping(&machine, &parameters, &rig)
-        {
-            diagnostics.push(Diagnostic::new(
-                "animation_machine_mapping",
-                format!("/entities/{id}/components/{ANIMATION_MACHINE}"),
-                message,
-            ));
+        if let (Some(parameters), Some(rig)) = (parameters, rig) {
+            let skip_unhydrated = crate::rig::rig_has_unhydrated_clips(&rig)
+                && !crate::rig::rig_raw_clips_explicitly_empty(context, id);
+            if let Err(message) = validate_mapping(&machine, &parameters, &rig, skip_unhydrated) {
+                diagnostics.push(Diagnostic::new(
+                    "animation_machine_mapping",
+                    format!("/entities/{id}/components/{ANIMATION_MACHINE}"),
+                    message,
+                ));
+            }
         }
     }
     diagnostics
@@ -340,7 +345,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .get::<AnimationParameters>(&id)
             .ok_or("Machine missing parameters")?;
         let rig = world.get::<Rig>(&id).ok_or("Machine missing rig")?;
-        validate_mapping(machine, parameters, rig)?;
+        validate_mapping(machine, parameters, rig, false)?;
         if let Some(state) = world.get::<AnimationMachineState>(&id) {
             let node = machine
                 .states

@@ -405,11 +405,13 @@ fn imported_rig_key_budget_accepts_dense_clips_and_rejects_over_budget_without_c
     };
     let dense = Rig {
         autoplay: None,
+        clips_asset: None,
         clips: [("run".into(), clip(17, 1025))].into(),
     };
     validate_rig(&dense).unwrap();
     let excessive = Rig {
         autoplay: None,
+        clips_asset: None,
         clips: [("run".into(), clip(33, 4096))].into(),
     };
     assert!(validate_rig(&excessive).unwrap_err().contains("131072"));

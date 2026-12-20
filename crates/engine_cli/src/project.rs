@@ -528,10 +528,11 @@ impl Project {
         }
         let guard = self.authored_guard()?;
         let store = SceneStore::open(&self.scene_path(relative)?)?;
-        let loaded = store.read_scene_model()?;
+        let mut loaded = store.read_scene_model()?;
         let scene_revision = loaded.model.revision();
         drop(store);
         drop(guard);
+        self.hydrate_scene_rigs(&mut loaded.model)?;
         let mut simulation = Simulation::new(loaded.model, seed).map_err(crate::runtime_error)?;
         let mut inputs = inputs.into_iter();
         for _ in 0..ticks {
@@ -837,6 +838,7 @@ impl Project {
         crate::terrain_assets::validate(scene, read_asset)?;
         crate::mesh_lod::validate(scene, &read_asset)?;
         crate::instance_assets::validate(scene, &read_asset)?;
+        validate_rig_clips_bindings(scene, &read_asset)?;
         Ok(kinds.into_keys().collect())
     }
 
@@ -893,9 +895,64 @@ impl Project {
         crate::terrain_assets::validate(scene, &read_asset)?;
         crate::mesh_lod::validate(scene, &read_asset)?;
         crate::instance_assets::validate(scene, &read_asset)?;
+        validate_rig_clips_bindings(scene, &read_asset)?;
         Ok(())
     }
 
+    pub(crate) fn hydrate_scene_rigs(&self, scene: &mut Scene) -> Result<(), CliError> {
+        engine_features::rig::hydrate_scene_rig_clips(scene, |id| {
+            self.asset_bytes(id).map_err(|e| e.message)
+        })
+        .map_err(|message| CliError::new("rig_clips", message, json!({})))?;
+        Ok(())
+    }
+
+    pub(crate) fn hydrate_world_rigs(
+        &self,
+        bundle: &mut engine_runtime::session::WorldBundle,
+    ) -> Result<(), CliError> {
+        for scene in bundle.scenes.values_mut() {
+            self.hydrate_scene_rigs(scene)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_rig_clips_bindings(
+    scene: &Scene,
+    read_asset: &impl Fn(&str) -> Result<Vec<u8>, CliError>,
+) -> Result<(), CliError> {
+    let needs_hydration = scene.entities.values().any(|entity| {
+        entity
+            .components
+            .get(engine_features::RIG)
+            .and_then(Value::as_object)
+            .is_some_and(|rig| {
+                rig.get("clips").is_none_or(Value::is_null)
+                    && rig.get("clips_asset").and_then(Value::as_str).is_some()
+            })
+    });
+    if !needs_hydration {
+        return Ok(());
+    }
+    let mut hydrated = scene.clone();
+    engine_features::rig::hydrate_scene_rig_clips(&mut hydrated, |id| {
+        read_asset(id).map_err(|e| e.message)
+    })
+    .map_err(|message| CliError::new("rig_clips", message, json!({})))?;
+    let registry = crate::asset_references::application_registry()?;
+    let diagnostics = hydrated.validate_with_registry(&registry);
+    if !diagnostics.is_empty() {
+        return Err(CliError::new(
+            "rig_clips_validation",
+            "Hydrated rig clips failed scene validation",
+            json!({"diagnostics": diagnostics}),
+        ));
+    }
+    Ok(())
+}
+
+impl Project {
     /// Compatibility entrypoint for the original standalone web package.
     pub fn export(&self, relative: &str, web: &Path, output: &Path) -> Result<Value, CliError> {
         self.export_with_options(
@@ -1007,12 +1064,16 @@ impl Project {
             None => vec![&loaded.model],
         };
         let runtime_catalog = if let Some(world) = &world {
-            engine_runtime::session::WorldSession::new(world.bundle.clone(), 1)
+            let mut hydrated = world.bundle.clone();
+            self.hydrate_world_rigs(&mut hydrated)?;
+            engine_runtime::session::WorldSession::new(hydrated, 1)
                 .map_err(|error| CliError::new(&error.code, error.message, error.details))?
                 .active()
                 .catalog()
         } else {
-            Simulation::new(loaded.model.clone(), 1)
+            let mut hydrated = loaded.model.clone();
+            self.hydrate_scene_rigs(&mut hydrated)?;
+            Simulation::new(hydrated, 1)
                 .map_err(crate::runtime_error)?
                 .catalog()
         };
@@ -1563,6 +1624,7 @@ pub fn asset_kind(extension: &str) -> &'static str {
         "tile" => "tile_chunk",
         "terrain" => "terrain_page",
         "instances" => "instance_table",
+        "rig" => "rig_clips",
         _ => "unknown",
     }
 }
@@ -1578,7 +1640,7 @@ pub fn asset_mime(extension: &str) -> &'static str {
         "aac" => "audio/aac",
         "opus" => "audio/ogg",
         "audio" => "application/json",
-        "material" | "tile" | "terrain" => "application/json",
+        "material" | "tile" | "terrain" | "rig" => "application/json",
         _ => "application/octet-stream",
     }
 }
@@ -1622,6 +1684,11 @@ pub fn asset_format(bytes: &[u8]) -> Result<(&'static str, &'static str), CliErr
                 engine_features::terrain::stream::parse_terrain_page(bytes)
                     .map_err(|e| CliError::new("terrain_page", e, json!({})))?;
                 return Ok(("terrain", asset_mime("terrain")));
+            }
+            Some("engine-rig-clips") => {
+                engine_features::rig::parse_rig_clips_asset(bytes)
+                    .map_err(|e| CliError::new("rig_clips", e, json!({})))?;
+                return Ok(("rig", asset_mime("rig")));
             }
             _ => {
                 crate::material::parse_program(bytes)?;

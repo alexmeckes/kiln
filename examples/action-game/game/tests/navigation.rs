@@ -13,8 +13,13 @@ fn scene_engine(name: &str) -> Engine {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scenes"));
     let source = std::fs::read_to_string(directory.join(format!("{name}.scene.json"))).unwrap();
-    let scene =
+    let mut scene =
         engine_model::Scene::from_json_with_registry(&source, builder.model_registry()).unwrap();
+    let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
+    engine_features::rig::hydrate_scene_rig_clips(&mut scene, |id| {
+        std::fs::read(assets_dir.join(format!("{id}.rig")))
+    })
+    .unwrap();
     builder.build(scene, 17).unwrap()
 }
 
