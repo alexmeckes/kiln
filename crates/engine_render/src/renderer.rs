@@ -312,7 +312,7 @@ struct Uniforms {
     light_projection_far: [[f32; 4]; 4],
     /// `(cascades, cascade_blend, atlas_texel_u, atlas_texel_v)`
     shadow_cascade: [f32; 4],
-    /// `(hemisphere_ambient, specular_aa, 0.0, 0.0)`
+    /// `(hemisphere_ambient, specular_aa, contact_shadow, 0.0)`
     env_fx: [f32; 4],
 }
 #[repr(C)]
@@ -1288,6 +1288,7 @@ pub struct SceneRenderer {
     ibl_specular: f32,
     hemisphere_ambient: f32,
     specular_aa: f32,
+    contact_shadow: f32,
     sky_settings: engine_model::SkySettings,
     sky_pass: sky::Sky,
 }
@@ -2740,6 +2741,7 @@ impl SceneRenderer {
             self.ibl_specular,
             self.hemisphere_ambient,
             self.specular_aa,
+            self.contact_shadow,
             self.sky_settings,
             self.shadows,
         );
@@ -2759,6 +2761,7 @@ impl SceneRenderer {
             self.ibl_specular = environment.ibl_specular;
             self.hemisphere_ambient = environment.hemisphere_ambient;
             self.specular_aa = environment.specular_aa;
+            self.contact_shadow = environment.contact_shadow;
             self.sky_settings = environment.sky;
             self.shadows = environment.shadows;
             self.shadow_settings = environment.shadow;
@@ -2908,6 +2911,7 @@ impl SceneRenderer {
             self.ibl_specular,
             self.hemisphere_ambient,
             self.specular_aa,
+            self.contact_shadow,
             self.sky_settings,
             self.shadows,
         ) = host_environment;

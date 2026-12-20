@@ -717,14 +717,23 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
                 sky = legacy_sky;
             }
         }
-        color = sky * base * (1.0 - metallic * 0.65) * occlusion;
+        var pbr_occlusion = occlusion;
+        let contact_strength = _engine_camera.env_fx.z;
+        if contact_strength > 0.0 {
+            let height_dist = abs(input.world.y - _engine_camera.light_color.w);
+            let proximity = 1.0 - smoothstep(0.0, 0.9, height_dist);
+            let facing_ground = 1.0 - max(n.y, 0.0);
+            let contact_factor = 1.0 - proximity * facing_ground * 0.72;
+            pbr_occlusion *= mix(1.0, contact_factor, contact_strength);
+        }
+        color = sky * base * (1.0 - metallic * 0.65) * pbr_occlusion;
         if _engine_image_lighting.sh[0].w > 0.5 {
             let reflected = _engine_environment_specular(reflect(-v, n), roughness);
             let f0 = mix(vec3<f32>(0.04), base, metallic);
             let omt = 1.0 - max(dot(n, v), 0.0);
             let omt2 = omt * omt;
             let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omt2 * omt2 * omt);
-            color += reflected * fresnel * occlusion;
+            color += reflected * fresnel * pbr_occlusion;
         }
         if _engine_camera.lights_info.y > 0.0 {
             let reflected = _engine_analytic_ibl_specular(reflect(-v, n), roughness);
@@ -733,7 +742,7 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
             let omt2 = omt * omt;
             let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omt2 * omt2 * omt);
             let spec_att = (1.0 - roughness * 0.65) * _engine_camera.lights_info.y;
-            color += reflected * fresnel * (spec_att * occlusion);
+            color += reflected * fresnel * (spec_att * pbr_occlusion);
         }
         if nl > 0.0 {
             color += _engine_brdf(n, v, l, base, roughness, metallic) * _engine_camera.light_color.rgb * shadow;
@@ -798,7 +807,7 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
             let sheen_tint = mix(vec3<f32>(1.0), base, 0.35) * sheen;
             let nv_rim = 1.0 - max(dot(n, v), 0.0);
             let rim = nv_rim * nv_rim * nv_rim;
-            color += sheen_tint * sky * (rim * (0.45 + 0.35 * (1.0 - sheen_roughness)) * occlusion);
+            color += sheen_tint * sky * (rim * (0.45 + 0.35 * (1.0 - sheen_roughness)) * pbr_occlusion);
             color += sheen_tint * sheen_local;
             if nl > 0.0 {
                 color += sheen_tint * _engine_camera.light_color.rgb * (_engine_sheen_lobe(n, v, l, sheen_roughness) * shadow);
@@ -811,11 +820,11 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
                 color += _engine_camera.light_color.rgb * (_engine_clearcoat_spec(n, v, l, cc_roughness) * clearcoat * shadow);
             }
             if _engine_image_lighting.sh[0].w > 0.5 {
-                color += _engine_environment_specular(reflect(-v, n), cc_roughness) * (fc * occlusion);
+                color += _engine_environment_specular(reflect(-v, n), cc_roughness) * (fc * pbr_occlusion);
             }
             if _engine_camera.lights_info.y > 0.0 {
                 let cc_spec_att = (1.0 - cc_roughness * 0.65) * _engine_camera.lights_info.y;
-                color += _engine_analytic_ibl_specular(reflect(-v, n), cc_roughness) * (fc * cc_spec_att * occlusion);
+                color += _engine_analytic_ibl_specular(reflect(-v, n), cc_roughness) * (fc * cc_spec_att * pbr_occlusion);
             }
         }
         let rim = max(_engine_surface.transforms[4].rotation_set.w, 0.0);
