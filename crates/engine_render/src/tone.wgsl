@@ -24,6 +24,10 @@ fn bayer(cell: vec2<u32>) -> f32 {
     let x = cell.x ^ cell.y;
     return f32(((x & 1u) << 3u) | ((cell.y & 1u) << 2u) | (((x >> 1u) & 1u) << 1u) | ((cell.y >> 1u) & 1u));
 }
+// Jorge Jimenez Interleaved Gradient Noise for blue-noise SSAO spiral rotation and 8-bit sRGB debanding.
+fn ign_noise(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+}
 fn unpack_depth(pixel: vec2<i32>, dims: vec2<i32>) -> f32 {
     let p = clamp(pixel, vec2<i32>(0), dims - vec2<i32>(1));
     let packed = textureLoad(depth_image, p, 0).rgb;
@@ -35,17 +39,14 @@ fn reconstruct_world(pixel: vec2<i32>, depth: f32, inv_dims: vec2<f32>) -> vec3<
     let h = settings.ssao_inv_vp * ndc;
     return h.xyz / select(h.w, 1.0, abs(h.w) < 1e-6);
 }
-fn compute_ssao(pixel: vec2<i32>) -> f32 {
-    let dims = vec2<i32>(textureDimensions(depth_image, 0));
-    if dims.x <= 1 || dims.y <= 1 {
-        return 1.0;
-    }
-    let d0 = unpack_depth(pixel, dims);
-    if d0 >= 0.99998 {
-        return 1.0;
-    }
-    let inv_dims = vec2<f32>(1.0) / vec2<f32>(dims);
-    let p0 = reconstruct_world(pixel, d0, inv_dims);
+fn reconstruct_normal(
+    pixel: vec2<i32>,
+    dims: vec2<i32>,
+    inv_dims: vec2<f32>,
+    d0: f32,
+    p0: vec3<f32>,
+    forward: vec3<f32>,
+) -> vec3<f32> {
     let dr = unpack_depth(pixel + vec2<i32>(1, 0), dims);
     let dl = unpack_depth(pixel - vec2<i32>(1, 0), dims);
     let dd = unpack_depth(pixel + vec2<i32>(0, 1), dims);
@@ -63,23 +64,31 @@ fn compute_ssao(pixel: vec2<i32>) -> f32 {
     let raw_n = cross(dy, dx);
     let n_len_sq = dot(raw_n, raw_n);
     if n_len_sq < 1e-12 {
-        return 1.0;
+        return vec3<f32>(0.0);
     }
     var n0 = raw_n * inverseSqrt(n_len_sq);
-    let forward = settings.ssao_forward.xyz;
     if dot(n0, forward) > 0.0 {
         n0 = -n0;
     }
+    return n0;
+}
+fn sample_ssao_raw(
+    pixel: vec2<i32>,
+    dims: vec2<i32>,
+    inv_dims: vec2<f32>,
+    p0: vec3<f32>,
+    n0: vec3<f32>,
+    forward: vec3<f32>,
+) -> f32 {
     let radius = settings.ssao.x;
     let bias = settings.ssao.y;
     let intensity = settings.ssao.z;
     let cam_depth = select(1.0, max(dot(p0 - settings.ssao_eye.xyz, forward), 0.1), settings.view.w > 0.5);
     let screen_r = clamp(radius * settings.view.z / cam_depth, 3.0, 36.0);
-    let cell = bitcast<vec2<u32>>(pixel) & vec2<u32>(3u);
-    let angle0 = bayer(cell) * (6.2831853 / 16.0);
+    let angle0 = ign_noise(vec2<f32>(pixel)) * 6.2831853;
     var occ = 0.0;
-    for (var i = 0u; i < 8u; i += 1u) {
-        let frac = (f32(i) + 0.5) * 0.125;
+    for (var i = 0u; i < 6u; i += 1u) {
+        let frac = (f32(i) + 0.5) * (1.0 / 6.0);
         let theta = angle0 + f32(i) * 2.3999632;
         let step_px = vec2<f32>(cos(theta), sin(theta)) * (screen_r * (0.25 + 0.75 * frac));
         let sp = clamp(pixel + vec2<i32>(round(step_px)), vec2<i32>(0), dims - vec2<i32>(1));
@@ -99,7 +108,61 @@ fn compute_ssao(pixel: vec2<i32>) -> f32 {
             occ += max(0.0, horizon - bias) * range_w;
         }
     }
-    return clamp(1.0 - (occ * 0.125) * intensity * 1.8, 0.0, 1.0);
+    return clamp(1.0 - (occ * (1.0 / 6.0)) * intensity * 1.8, 0.0, 1.0);
+}
+fn compute_ssao(pixel: vec2<i32>) -> f32 {
+    let dims = vec2<i32>(textureDimensions(depth_image, 0));
+    if dims.x <= 1 || dims.y <= 1 {
+        return 1.0;
+    }
+    let d0 = unpack_depth(pixel, dims);
+    if d0 >= 0.99998 {
+        return 1.0;
+    }
+    let inv_dims = vec2<f32>(1.0) / vec2<f32>(dims);
+    let forward = settings.ssao_forward.xyz;
+    let p0 = reconstruct_world(pixel, d0, inv_dims);
+    let n0 = reconstruct_normal(pixel, dims, inv_dims, d0, p0, forward);
+    if dot(n0, n0) < 0.5 {
+        return 1.0;
+    }
+    let ao0 = sample_ssao_raw(pixel, dims, inv_dims, p0, n0, forward);
+    var ao_sum = ao0 * 2.0;
+    var w_sum = 2.0;
+    let sigma = max(settings.ssao.x * 0.2, 0.04);
+    let offsets = array<vec2<i32>, 4>(
+        vec2<i32>(1, 0),
+        vec2<i32>(-1, 0),
+        vec2<i32>(0, 1),
+        vec2<i32>(0, -1),
+    );
+    for (var tap = 0u; tap < 4u; tap += 1u) {
+        let np = pixel + offsets[tap];
+        if np.x < 0 || np.y < 0 || np.x >= dims.x || np.y >= dims.y {
+            continue;
+        }
+        let dn = unpack_depth(np, dims);
+        if dn >= 0.99998 {
+            continue;
+        }
+        let pn = reconstruct_world(np, dn, inv_dims);
+        let plane_dist = abs(dot(pn - p0, n0));
+        let view_dz = abs(dot(pn - p0, forward));
+        let delta = max(plane_dist, view_dz * 0.5) / sigma;
+        if delta >= 2.5 {
+            continue;
+        }
+        let nn = reconstruct_normal(np, dims, inv_dims, dn, pn, forward);
+        if dot(nn, nn) < 0.5 {
+            continue;
+        }
+        let w = exp(-delta * delta) * smoothstep(0.2, 0.85, dot(n0, nn));
+        if w > 0.001 {
+            ao_sum += sample_ssao_raw(np, dims, inv_dims, pn, nn, forward) * w;
+            w_sum += w;
+        }
+    }
+    return clamp(ao_sum / w_sum, 0.0, 1.0);
 }
 fn source(uv: vec2<f32>) -> vec3<f32> { return sample_image(source_image,uv).rgb; }
 fn cas_tap(pixel: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
@@ -211,10 +274,6 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
 }
 @fragment fn bloom_vertical(input: FullscreenOutput) -> @location(0) vec4<f32> {
     return blur(input.uv,vec2(0.,1.));
-}
-// Jorge Jimenez Interleaved Gradient Noise for 8-bit sRGB debanding.
-fn ign_noise(pixel: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
 }
 @fragment fn tone_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
     var color = source(input.uv);

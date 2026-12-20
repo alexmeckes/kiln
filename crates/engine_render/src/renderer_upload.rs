@@ -198,32 +198,38 @@ impl PendingUpload {
                 bytes,
             } => {
                 renderer.check_texture_budget(bytes, 3)?;
-                let view = &self.views[&(0, true)];
+                let mut views = self.views;
+                let srgb_view = views.remove(&(0, true)).expect("staged sRGB texture view");
+                let linear_view = views
+                    .remove(&(0, false))
+                    .expect("staged linear texture view");
+                let sprite_nearest = texture_gpu::bind(
+                    &renderer.device,
+                    &renderer.texture_layout,
+                    &srgb_view,
+                    texture::Sampler::sprite(false),
+                );
+                let sprite_linear = texture_gpu::bind(
+                    &renderer.device,
+                    &renderer.texture_layout,
+                    &srgb_view,
+                    texture::Sampler::sprite(true),
+                );
                 let asset = TextureAsset {
                     size,
                     environment,
                     bytes,
                     maps: GpuTexture {
-                        srgb: view.clone(),
-                        linear: self.views[&(0, false)].clone(),
+                        srgb: srgb_view,
+                        linear: linear_view,
                         sampler: texture_gpu::create_sampler(
                             &renderer.device,
                             texture::Sampler::default(),
                             renderer.anisotropy_clamp,
                         ),
                     },
-                    sprite_nearest: texture_gpu::bind(
-                        &renderer.device,
-                        &renderer.texture_layout,
-                        view,
-                        texture::Sampler::sprite(false),
-                    ),
-                    sprite_linear: texture_gpu::bind(
-                        &renderer.device,
-                        &renderer.texture_layout,
-                        view,
-                        texture::Sampler::sprite(true),
-                    ),
+                    sprite_nearest,
+                    sprite_linear,
                 };
                 renderer.textures.insert(self.id, asset);
             }
@@ -256,40 +262,57 @@ impl ImageWork {
             }));
             return (0, false);
         }
-        let mip = &self.image.levels[self.level];
-        let (rows, bytes) = texture_rows(mip.width, mip.height - self.row, budget);
-        let offset = self.row as usize * mip.width as usize * 4;
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: self.texture.as_ref().unwrap(),
-                mip_level: self.level as u32,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: self.row,
-                    z: 0,
+        // Coalesce consecutive small tail mip levels within a single byte budget
+        // so streaming a full mip chain does not stall for 6+ frames on <64 KiB tail mips.
+        let mut total_bytes = 0usize;
+        let mut remaining_budget = budget;
+        while self.level < self.image.levels.len() {
+            let mip = &self.image.levels[self.level];
+            let (rows, bytes) = texture_rows(mip.width, mip.height - self.row, remaining_budget);
+            if rows == 0 {
+                break;
+            }
+            let offset = self.row as usize * mip.width as usize * 4;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: self.texture.as_ref().unwrap(),
+                    mip_level: self.level as u32,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: self.row,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &mip.rgba[offset..offset + bytes],
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(mip.width * 4),
-                rows_per_image: Some(rows),
-            },
-            wgpu::Extent3d {
-                width: mip.width,
-                height: rows,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.row += rows;
-        if self.row == mip.height {
-            // Release CPU mip bytes immediately once every row of this level is queued.
-            self.image.levels[self.level].rgba = Vec::new();
-            self.level += 1;
-            self.row = 0;
+                &mip.rgba[offset..offset + bytes],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(mip.width * 4),
+                    rows_per_image: Some(rows),
+                },
+                wgpu::Extent3d {
+                    width: mip.width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+            total_bytes += bytes;
+            remaining_budget -= bytes;
+            self.row += rows;
+            if self.row == mip.height {
+                // Release CPU mip bytes immediately once every row of this level is queued.
+                self.image.levels[self.level].rgba = Vec::new();
+                self.level += 1;
+                self.row = 0;
+            } else {
+                break;
+            }
         }
-        (bytes, self.level == self.image.levels.len())
+        let done = self.level == self.image.levels.len();
+        if done {
+            self.image.levels = Vec::new();
+        }
+        (total_bytes, done)
     }
 }
 impl MeshWork {
@@ -445,5 +468,54 @@ mod tests {
                 remaining -= bytes;
             }
         }
+    }
+    #[test]
+    fn wave46_tail_mip_coalescing_respects_budget_and_reduces_step_count() {
+        // Simulate a 256x256 mip chain (9 levels: 256 -> 128 -> ... -> 1) under a 64 KiB budget.
+        let mut levels = Vec::new();
+        let mut side = 256u32;
+        loop {
+            levels.push((side, side));
+            if side == 1 {
+                break;
+            }
+            side = (side / 2).max(1);
+        }
+        let budget = 64 * 1024usize;
+        let expected_total: usize = levels
+            .iter()
+            .map(|&(w, h)| w as usize * h as usize * 4)
+            .sum();
+        let mut level = 0usize;
+        let mut row = 0u32;
+        let mut steps = 0usize;
+        let mut uploaded = 0usize;
+        while level < levels.len() {
+            let mut step_bytes = 0usize;
+            let mut rem = budget;
+            while level < levels.len() {
+                let (w, h) = levels[level];
+                let (rows, bytes) = texture_rows(w, h - row, rem);
+                if rows == 0 {
+                    break;
+                }
+                step_bytes += bytes;
+                rem -= bytes;
+                row += rows;
+                if row == h {
+                    level += 1;
+                    row = 0;
+                } else {
+                    break;
+                }
+            }
+            assert!(step_bytes > 0 && step_bytes <= budget);
+            uploaded += step_bytes;
+            steps += 1;
+        }
+        assert_eq!(uploaded, expected_total);
+        // 256x256 (256 KiB) takes 4 steps + 128x128 (64 KiB) takes 1 step + all 7 tail mips
+        // (64x64..1x1 = ~21.8 KiB) coalesce into 1 step => 6 steps total instead of 12!
+        assert_eq!(steps, 6);
     }
 }

@@ -2816,3 +2816,15 @@ fn wave45_arena_wgsl_hemisphere_ambient_and_specular_aa_translate_to_wgsl_and_we
     assert!(mesh.contains("normal_variance * spec_aa * 0.5"));
     validate_shader(&mesh);
 }
+
+#[test]
+fn wave46_tone_wgsl_bilateral_ssao_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    assert!(program_shader::TONE.contains("fn reconstruct_normal("));
+    assert!(program_shader::TONE.contains("fn sample_ssao_raw("));
+    assert!(program_shader::TONE.contains("ign_noise(vec2<f32>(pixel))"));
+    assert!(program_shader::TONE.contains("let plane_dist = abs(dot(pn - p0, n0));"));
+    assert!(
+        program_shader::TONE.contains("exp(-delta * delta) * smoothstep(0.2, 0.85, dot(n0, nn))")
+    );
+    validate_shader(program_shader::TONE);
+}

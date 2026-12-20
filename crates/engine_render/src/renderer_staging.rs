@@ -1,6 +1,38 @@
 //! Owned upload data only; never retain scene references or draw-list identities.
 use serde_json::{Value, json};
 pub(super) const PER_BUFFER_LIMIT: usize = 2 * 1024 * 1024;
+
+/// Maximum elements of `T` that fit inside `PER_BUFFER_LIMIT` without triggering a trim.
+pub(super) const fn max_elements<T>() -> usize {
+    match PER_BUFFER_LIMIT.checked_div(std::mem::size_of::<T>()) {
+        Some(0) => 1,
+        Some(count) => count,
+        None => usize::MAX,
+    }
+}
+
+/// Reserve room for `total_len` elements while capping geometric growth at
+/// [`max_elements`] whenever `total_len <= max_elements::<T>()`.
+/// Prevents standard 2x `Vec` doubling from overshooting `PER_BUFFER_LIMIT`
+/// (e.g. growing from 60% to 95% of the lane budget) and triggering spurious
+/// trim-to-zero reallocations on subsequent frames. Oversized draws reserve
+/// exact capacity so they never double transient memory before trimming.
+pub(super) fn reserve_bounded<T>(buffer: &mut Vec<T>, total_len: usize) {
+    if buffer.capacity() >= total_len {
+        return;
+    }
+    let cap_limit = max_elements::<T>();
+    let target = if total_len <= cap_limit {
+        buffer
+            .capacity()
+            .saturating_mul(2)
+            .max(total_len)
+            .min(cap_limit)
+    } else {
+        total_len
+    };
+    buffer.reserve_exact(target.saturating_sub(buffer.len()));
+}
 pub(super) struct Buffers<M, Q> {
     pub meshes: Vec<M>,
     pub sprites: Vec<Q>,
@@ -88,5 +120,69 @@ impl<M, Q> Pool<M, Q> {
         ];
         let bytes: [usize; 3] = std::array::from_fn(|i| self.buffers.capacities()[i] * sizes[i]);
         json!({"lanes":["meshes","sprites","billboards"],"per_buffer_limit_bytes":PER_BUFFER_LIMIT,"limit_bytes":PER_BUFFER_LIMIT*3,"retained_bytes":bytes,"lengths":self.buffers.lengths(),"growth_views":self.growth_views,"trims":self.trims,"last_view_lengths":self.last_lengths,"last_view_success":self.last_success})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DummyQuad([f32; 40]); // 160 bytes, matching sprites::Instance
+
+    #[test]
+    fn wave46_reserve_bounded_prevents_doubling_overshoot_trims_and_caps_oversized() {
+        let max_quads = max_elements::<DummyQuad>();
+        assert_eq!(max_quads, PER_BUFFER_LIMIT / 160);
+        let mut pool: Pool<[u8; 64], DummyQuad> = Pool::default();
+
+        // View 1: 60% of lane cap.
+        let count_a = (max_quads * 6) / 10;
+        let mut bufs = pool.take();
+        reserve_bounded(&mut bufs.sprites, count_a);
+        bufs.sprites.resize(count_a, DummyQuad([0.0; 40]));
+        pool.finish(bufs, true);
+        assert_eq!(pool.trims, [0, 0, 0]);
+        assert_eq!(pool.growth_views, [0, 1, 0]);
+
+        // View 2: 95% of lane cap (standard Vec::reserve would double 60% -> 120% and trim!).
+        let count_b = (max_quads * 95) / 100;
+        let mut bufs = pool.take();
+        reserve_bounded(&mut bufs.sprites, count_b);
+        assert!(
+            bufs.sprites.capacity() <= max_quads,
+            "bounded reserve must never overshoot max_elements ({} > {})",
+            bufs.sprites.capacity(),
+            max_quads
+        );
+        bufs.sprites.resize(count_b, DummyQuad([0.0; 40]));
+        pool.finish(bufs, true);
+        assert_eq!(
+            pool.trims,
+            [0, 0, 0],
+            "growing from 60% to 95% of PER_BUFFER_LIMIT must trigger zero trims"
+        );
+
+        // View 3: steady-state 95% reuses retained buffer with zero growth and zero trims.
+        let retained_cap = pool.buffers.sprites.capacity();
+        let mut bufs = pool.take();
+        reserve_bounded(&mut bufs.sprites, count_b);
+        bufs.sprites.resize(count_b, DummyQuad([0.0; 40]));
+        assert_eq!(bufs.sprites.capacity(), retained_cap);
+        pool.finish(bufs, true);
+        assert_eq!(pool.trims, [0, 0, 0]);
+        assert_eq!(pool.growth_views, [0, 2, 0]);
+
+        // View 4: oversized draw (> PER_BUFFER_LIMIT) reserves exact capacity and trims on finish.
+        let oversized = max_quads + 128;
+        let mut bufs = pool.take();
+        reserve_bounded(&mut bufs.sprites, oversized);
+        assert!(bufs.sprites.capacity() >= oversized);
+        assert!(bufs.sprites.capacity() < oversized * 2);
+        bufs.sprites.resize(oversized, DummyQuad([0.0; 40]));
+        pool.finish(bufs, true);
+        assert_eq!(pool.trims, [0, 1, 0]);
+        assert_eq!(pool.buffers.sprites.capacity(), 0);
     }
 }

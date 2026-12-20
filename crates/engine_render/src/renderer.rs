@@ -710,6 +710,10 @@ struct GroupListPool {
 }
 
 impl GroupListPool {
+    fn total_len(&self) -> usize {
+        self.instances.len()
+    }
+
     fn push(&mut self, slot: usize, instance: Instance) {
         if slot >= self.spans.len() {
             self.spans.resize(slot + 1, GroupSpan::EMPTY);
