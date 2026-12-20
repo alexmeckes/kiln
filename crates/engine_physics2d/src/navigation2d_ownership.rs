@@ -108,9 +108,13 @@ pub(super) fn synchronize_into(
     if membership_same {
         let mut missing_states: Vec<String> = Vec::new();
         let mut count = 0usize;
-        for (id, agent) in world.iter::<NavigationAgent2d>() {
-            let (start, profile, controller) = runtime::geometry_ref(world, id, agent)?;
-            if world.get::<NavigationAgentState2d>(id).is_none() {
+        let has_activation = world.has_activation_overrides();
+        let physics = world.resource::<crate::state::PhysicsState>();
+        for (view, agent) in world.iter_views_with::<NavigationAgent2d>() {
+            let id = view.id();
+            let (start, profile, controller) =
+                runtime::geometry_ref_from_view(world, &view, agent, physics)?;
+            if view.get::<NavigationAgentState2d>().is_none() {
                 if !startup
                     && !budgeted::owner_replaced(world, id)
                     && !shared::owner_replaced(world, id)
@@ -121,14 +125,8 @@ pub(super) fn synchronize_into(
                 }
                 missing_states.push(id.to_owned());
             }
-            push_follower(
-                &mut count,
-                id,
-                world.is_entity_active(id),
-                start,
-                profile,
-                controller.clone(),
-            );
+            let active = !has_activation || view.is_active();
+            push_follower(&mut count, id, active, start, profile, controller.clone());
         }
         for id in missing_states {
             world.insert(

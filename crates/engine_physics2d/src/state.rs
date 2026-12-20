@@ -385,16 +385,15 @@ fn shape_matches(expected: &dyn Shape, actual: &dyn Shape) -> Option<bool> {
 }
 
 fn same_integration_parameters(actual: &IntegrationParameters) -> Result<bool, String> {
+    static DEFAULT_BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let expected = DEFAULT_BYTES.get_or_init(|| {
+        postcard::to_allocvec(&IntegrationParameters::default())
+            .expect("serializable default IntegrationParameters")
+    });
     let mut actual_buf = [0u8; 256];
-    let mut default_buf = [0u8; 256];
-    let default_params = IntegrationParameters::default();
-    match (
-        postcard::to_slice(actual, &mut actual_buf),
-        postcard::to_slice(&default_params, &mut default_buf),
-    ) {
-        (Ok(a), Ok(b)) => Ok(a == b),
-        _ => Ok(postcard::to_allocvec(actual).map_err(|e| e.to_string())?
-            == postcard::to_allocvec(&default_params).map_err(|e| e.to_string())?),
+    match postcard::to_slice(actual, &mut actual_buf) {
+        Ok(a) => Ok(a == expected.as_slice()),
+        Err(_) => Ok(postcard::to_allocvec(actual).map_err(|e| e.to_string())? == *expected),
     }
 }
 
@@ -800,28 +799,52 @@ fn pairs_match(state: &PhysicsState) -> bool {
         };
         Some(if a < b { (a, b) } else { (b, a) })
     };
-    let mut pairs: Vec<(&str, &str)> = Vec::new();
-    for p in state
-        .world
-        .contact_pairs()
-        .filter(|p| p.has_any_active_contact())
-    {
-        if let Some(pair) = ordered(p.collider1, p.collider2) {
-            pairs.push(pair);
+    if state.contacts.is_empty() {
+        for p in state
+            .world
+            .contact_pairs()
+            .filter(|p| p.has_any_active_contact())
+        {
+            if ordered(p.collider1, p.collider2).is_some() {
+                return false;
+            }
+        }
+    } else {
+        let mut pairs: Vec<(&str, &str)> = Vec::with_capacity(state.contacts.len());
+        for p in state
+            .world
+            .contact_pairs()
+            .filter(|p| p.has_any_active_contact())
+        {
+            if let Some(pair) = ordered(p.collider1, p.collider2) {
+                pairs.push(pair);
+            }
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        if pairs.len() != state.contacts.len()
+            || !state
+                .contacts
+                .iter()
+                .zip(&pairs)
+                .all(|((a, b), &(pa, pb))| a.as_str() == pa && b.as_str() == pb)
+        {
+            return false;
         }
     }
-    pairs.sort_unstable();
-    pairs.dedup();
-    if pairs.len() != state.contacts.len()
-        || !state
-            .contacts
-            .iter()
-            .zip(&pairs)
-            .all(|((a, b), &(pa, pb))| a.as_str() == pa && b.as_str() == pb)
-    {
-        return false;
+    if state.sensors.is_empty() {
+        for (a, _, b, _, _) in state
+            .world
+            .intersection_pairs()
+            .filter(|(_, _, _, _, hit)| *hit)
+        {
+            if ordered(a, b).is_some() {
+                return false;
+            }
+        }
+        return true;
     }
-    pairs.clear();
+    let mut pairs: Vec<(&str, &str)> = Vec::with_capacity(state.sensors.len());
     for (a, _, b, _, _) in state
         .world
         .intersection_pairs()

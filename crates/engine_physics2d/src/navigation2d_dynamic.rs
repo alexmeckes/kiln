@@ -278,23 +278,31 @@ pub(super) fn sample(w: &mut EngineWorld, tick: u64) -> Result<(), String> {
         .ok_or("Missing carving resource")? = s;
     Ok(())
 }
+pub(super) fn exclusions_cow_parts<'a>(
+    w: &'a EngineWorld,
+    grid: &str,
+    excluded_cells: &'a BTreeSet<GridCell>,
+) -> std::borrow::Cow<'a, BTreeSet<GridCell>> {
+    if let Some(carving) = w.resource::<NavigationCarving2d>()
+        && !carving.grids.is_empty()
+        && let Some(g) = carving.grids.get(grid)
+        && !g.excluded_cells.is_empty()
+        && w.get::<GridMap>(grid) == Some(&g.map)
+        && w.get::<NavigationGrid2d>(grid) == Some(&g.frame)
+    {
+        if excluded_cells.is_empty() {
+            return std::borrow::Cow::Borrowed(&g.excluded_cells);
+        }
+        let mut excluded = excluded_cells.clone();
+        excluded.extend(&g.excluded_cells);
+        return std::borrow::Cow::Owned(excluded);
+    }
+    std::borrow::Cow::Borrowed(excluded_cells)
+}
+
 pub(super) fn exclusions_cow<'a>(
     w: &'a EngineWorld,
     a: &'a NavigationAgent2d,
 ) -> std::borrow::Cow<'a, BTreeSet<GridCell>> {
-    if let Some(g) = w
-        .resource::<NavigationCarving2d>()
-        .and_then(|s| s.grids.get(&a.grid))
-        && !g.excluded_cells.is_empty()
-        && w.get::<GridMap>(&a.grid) == Some(&g.map)
-        && w.get::<NavigationGrid2d>(&a.grid) == Some(&g.frame)
-    {
-        if a.excluded_cells.is_empty() {
-            return std::borrow::Cow::Borrowed(&g.excluded_cells);
-        }
-        let mut excluded = a.excluded_cells.clone();
-        excluded.extend(&g.excluded_cells);
-        return std::borrow::Cow::Owned(excluded);
-    }
-    std::borrow::Cow::Borrowed(&a.excluded_cells)
+    exclusions_cow_parts(w, &a.grid, &a.excluded_cells)
 }
