@@ -1,5 +1,6 @@
 //! Explicit legacy wire adapters. Arena schemas require the `arena-schema` feature.
 //! This crate registers nothing implicitly and contains no game simulation.
+#![forbid(unsafe_code)]
 use engine_core::InputState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

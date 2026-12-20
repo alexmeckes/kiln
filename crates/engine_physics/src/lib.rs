@@ -2,6 +2,7 @@
 //!
 //! Authoring components are engine-owned. Backend state is a version-pinned,
 //! lossless binary resource so checkpoints retain contacts, sleeping and solver state.
+#![forbid(unsafe_code)]
 use engine_core::{
     Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, Terrain, TickContext,
     Transform,

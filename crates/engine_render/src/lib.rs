@@ -3,6 +3,7 @@
 //! Hosts supply sampled presentation data. This crate cannot access their runtime,
 //! input routing, application factory, checkpoint store, or simulation stepping.
 //! Its source can therefore change independently of simulation compatibility.
+#![forbid(unsafe_code)]
 
 pub mod parallel;
 mod source_stamp;

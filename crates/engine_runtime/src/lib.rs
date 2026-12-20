@@ -1,6 +1,7 @@
 //! Default engine composition and backwards-compatible tool/browser facade.
 //! Reusable scheduling/state lives in engine_core; legacy arena glue is isolated
 //! in compatibility. New games install their own application factory.
+#![forbid(unsafe_code)]
 pub use engine_core::{
     AlphaMode, Checkpoint, GameEvent, LightKind, MAX_ADVANCE_TICKS, RenderEntity, RenderLight,
     RenderMaterialFeatures, TICK_HZ,
