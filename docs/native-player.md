@@ -1,18 +1,22 @@
 # Native desktop player
 
-`engine export --target macos|windows --backend native` packages a Rust
+`engine export --target macos|windows|linux` packages a Rust
 application that runs `engine_runtime` and draws through the shared
 `engine_render::SceneRenderer` on an OS GPU surface. Tao supplies the window and
 input events; CPAL supplies audio output. No browser, WebView, JavaScript runtime
-or loopback server runs inside this player. The existing WebView export remains
-the default; see [desktop packaging](desktop-exports.md) for both routes.
+or loopback server runs inside this player. It is the default desktop backend
+(`--backend native` states it explicitly); the WebView shell is opt-in. See
+[desktop packaging](desktop-exports.md) for both routes.
 
 ## Build and export
 
 Build on the destination OS and architecture with the pinned Rust toolchain and
 native linker. A macOS build requires Xcode Command Line Tools. Windows requires
-MSVC build tools; the native player itself does not require WebView2. Linux,
-cross-compilation and universal macOS binaries are not export targets here.
+MSVC build tools; the native player itself does not require WebView2. Linux
+exports the same player on Vulkan (`--target linux`). Cross-compilation and
+universal macOS binaries are not export targets here. Device acceptance is
+recorded for macOS Metal and Windows DX12; see the limits below before relying on
+another host.
 
 ```sh
 cargo build -p engine_cli --locked
@@ -33,12 +37,18 @@ The first native export may download host dependencies through Cargo. Configured
 offline builds require those dependencies to be cached; no separate native
 warmup build is required.
 
-The exporter currently uses the common web-export operation to validate and
-stage complete scene/world content, assets and application bindings. Keep the
-matching Web build available even for native export. It then removes browser
-files and Wasm from the delivered native payload. This staging requirement is
-build tooling, not a runtime browser dependency. Selected development previews
-remain selected, and scene locks are released before compilation.
+While the paired web build is available the exporter uses the common web-export
+operation to validate and stage complete scene/world content, assets and
+application bindings, then removes browser files and Wasm from the delivered
+native payload. That keeps the package bound to the release publication
+(`application_build.build_id`). It is build tooling, not a runtime browser
+dependency, and it is no longer required: with `--native-only`, or when the web
+build cannot be produced on the host, export stages the same content with the
+native application alone and omits `./scripts/build-web.sh` and `wasm-bindgen`
+entirely. See [native export without the web
+build](desktop-exports.md#native-export-without-the-web-build). Selected
+development previews remain selected, and scene locks are released before
+compilation.
 
 `engine play` does not use that route for an independent game. It compiles the
 game's native worker (`engine_project_native`) and the player for one profile,
@@ -326,7 +336,8 @@ non-device admission without opening a window; its result says
 export check exercises public packaging, relocation, three real processes,
 exact saved-state restoration, continuation and corruption rejection. Its
 `--project ROOT --scene PATH` option verifies a custom application factory;
-the default backend continues to exercise WebView packaging.
+its own `--backend` option still defaults to `webgl`, so run it with `--backend native`
+to exercise the default export route.
 
 Exact parity here means authoritative simulation and saved continuation. It does
 not mean identical GPU pixels, audio samples, physical keyboard/controller

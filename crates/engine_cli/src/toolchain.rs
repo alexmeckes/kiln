@@ -394,8 +394,10 @@ pub fn build_with_profile(path: &Path, profile: BuildProfile) -> Result<Value, C
 }
 
 /// Compile and publish only the native application without Wasm or wasm-bindgen.
-/// Native-only publications serve `engine test`, `engine profile`, `discover`,
-/// `doctor`, and `inspect`, while web/export routes still require a paired build.
+/// Native-only publications serve `engine test`, `engine simulate`, `engine scenario`,
+/// `engine profile`, `discover`, `doctor`, and `inspect`. Web routes and web/WebView
+/// export still require a paired build; native desktop export has its own
+/// native-only route (`export --native-only`).
 pub fn build_native_only(path: &Path, profile: BuildProfile) -> Result<Value, CliError> {
     let result = build_profile_inner(path, profile, true, true);
     operation_session::invalidate_active(path);
@@ -1344,6 +1346,12 @@ fn ensure_current_native_build(root: &Path) -> Result<Value, CliError> {
     } else {
         build_native_only(root, profile)
     }
+}
+
+/// Whether this host cannot produce the paired Wasm build (no matching `wasm-bindgen`).
+/// Native-only routes use it to decide before any compilation starts.
+pub(crate) fn web_build_prerequisite_missing(manifest: &Manifest) -> bool {
+    prerequisites::check_bindgen(manifest).is_err()
 }
 
 /// Compatibility alias for `ensure_current_build`; this may compile and select.

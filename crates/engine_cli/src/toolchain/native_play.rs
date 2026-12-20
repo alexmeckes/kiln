@@ -100,13 +100,14 @@ pub(crate) fn stage_content(
     build: &NativePlayBuild,
     scene: &str,
     output: &Path,
+    purpose: ContentPurpose,
 ) -> Result<Value, CliError> {
     verify_worker(build)?;
     let staged = super::call_application(
         &build.native,
         root,
         "native_play_content",
-        &json!({"path":scene,"output":output,"expected":build.expected_content()}),
+        &json!({"path":scene,"output":output,"expected":build.expected_content(),"purpose":purpose}),
     )?;
     verify_worker(build)?;
     Ok(staged)
@@ -124,12 +125,35 @@ fn verify_worker(build: &NativePlayBuild) -> Result<(), CliError> {
     Ok(())
 }
 
+/// What staged native content is for. It only labels the manifest's
+/// `application_build.kind`; admission and bounds are identical.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ContentPurpose {
+    /// The private package `engine play` launches.
+    #[default]
+    Play,
+    /// A delivered `engine export --backend native` package staged without the web build.
+    Export,
+}
+
+impl ContentPurpose {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Play => "native_play",
+            Self::Export => "native_export",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContentRequest {
     path: String,
     output: PathBuf,
     expected: ExpectedContent,
+    #[serde(default)]
+    purpose: ContentPurpose,
 }
 
 #[derive(Deserialize)]
@@ -149,7 +173,7 @@ pub(crate) fn execute_content(project: &Project, args: &Value) -> Result<Value, 
     // The inputs this worker was compiled from must still be the current ones.
     require_unchanged_inputs(&root, &manifest, expected.profile, &expected.source_hash)?;
     // The manifest's `application_build`: the identities the package was admitted against.
-    let application_build = json!({"kind":"native_play","profile":expected.profile,"source_hash":expected.source_hash,"identities":expected.identities});
+    let application_build = json!({"kind":request.purpose.kind(),"profile":expected.profile,"source_hash":expected.source_hash,"identities":expected.identities});
     project.export_native_content(&request.path, &request.output, &application_build)
 }
 

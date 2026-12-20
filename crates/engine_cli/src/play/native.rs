@@ -308,7 +308,7 @@ pub(super) fn run(
         .unwrap_or_else(|| default_app_id(root, profile));
     let settings = ExportOptions {
         target,
-        backend: DesktopBackend::Native,
+        backend: Some(DesktopBackend::Native),
         app_id: Some(app_id.clone()),
         app_name: options.app_name.clone(),
         ..Default::default()
@@ -341,7 +341,13 @@ pub(super) fn run(
             |_, player| {
                 // The build guard keeps the worker artifact in place until it has staged.
                 let _selection = selection;
-                native_play::stage_content(root, &build, scene, player)
+                native_play::stage_content(
+                    root,
+                    &build,
+                    scene,
+                    player,
+                    native_play::ContentPurpose::Play,
+                )
             },
             |project| {
                 toolchain::build_native_player(project.root(), &sdk, profile, Some(&expected))

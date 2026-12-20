@@ -381,7 +381,7 @@ fn refused(bindings: Value, channel: ReleaseChannel) {
                 &output,
                 ExportOptions {
                     target: ExportTarget::Android,
-                    backend: DesktopBackend::Native,
+                    backend: Some(DesktopBackend::Native),
                     package: PackageKind::Project,
                     channel,
                     app_id: Some("com.example.platformtest".into()),
