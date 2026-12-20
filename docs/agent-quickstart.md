@@ -17,34 +17,36 @@ from its `engine.toml`. Read its project instructions and check `git status --sh
 before editing.
 
 ```sh
-ENGINE="$PWD/target/debug/engine"
+KILN="$PWD/target/debug/kiln"   # legacy `engine` binary alias also remains supported
 PROJECT="$PWD/examples/workshop-game"
 SCENE=scenes/main.scene.json
 
 # One-shot zero-compile AI onboarding snapshot (manifest, bounded entry scene entities, perf readiness, next commands):
-"$ENGINE" --compact context --project "$PROJECT"
+"$KILN" context --project "$PROJECT" --compact
 # Single-call zero-build bootstrap (manifest, build status, scenes, test_suite, counts):
-"$ENGINE" --compact project --project "$PROJECT" --summary
+"$KILN" --compact project --project "$PROJECT" --summary
 # Or inspect a specific scene without compiling:
-"$ENGINE" --compact inspect --source-only --summary --project "$PROJECT" "$SCENE"
+"$KILN" --compact inspect --source-only --summary --project "$PROJECT" "$SCENE"
 ```
 
 Build a missing CLI with `cargo build -p engine_cli --locked -j2`. Pass `--compact`
-(before the subcommand), `--compact-json` (anywhere), or `ENGINE_CLI_COMPACT=1`
+(before any subcommand, or after subcommands that support it like `context`, `scene-diff`, `set`, `health`, `find`, `schema`), `--compact-json` (anywhere), or `ENGINE_CLI_COMPACT=1`
 for single-line JSON output. For instant (`<10 ms`) AI onboarding, run
 `kiln context --project "$PROJECT" --compact` (optional `--scene <REL_PATH>`
-override and `--max-entities N`, default `64`; also MCP `engine_project_context`
+override and `--max-entities N`, default `64`; also MCP `kiln_project_context`
 with `scene_path` / `max_entities` in `1..=256`, and HTTP `GET /api/context` via
 `ProjectApi.context` in `web/project-api.js`) to read `engine.toml` metadata,
 discovered multi-scene paths (`project.scenes` & `project.scenes_truncated`), a
 bounded scene entity/script directory, static `performance_readiness`, and
-ready-to-run next-step commands in one zero-compile call. `project --summary` (also MCP `engine_project {"summary":true}`
+ready-to-run next-step commands in one zero-compile call. `project --summary` (also MCP `kiln_project {"summary":true}`
 and HTTP `GET /api/project?summary=true`) returns manifest metadata, `build`,
 `scenes`, `test_suite`, and asset/prefab counts in one zero-build call; use
-`build-status` or `test-suite` (MCP `engine_test_suite`, HTTP `GET /api/test-suite`)
+`build-status` or `test-suite` (MCP `kiln_test_suite`, HTTP `GET /api/test-suite`)
 when you only need one slice. On `inspect`, pass `--summary` for guards plus a
 compact entity directory, or `--entity-id UUID` to filter specific entities. The
 commands above inspect the project without compiling the game or running startup.
+
+*(Note: MCP exposes canonical `kiln_*` tool names in `tools/list`; all legacy `engine_*` tool names remain accepted as aliases.)*
 
 | Read this result | Use it for |
 | --- | --- |
@@ -54,10 +56,10 @@ commands above inspect the project without compiling the game or running startup
 
 For native feedback you can go straight to the scenario. For fast native-only
 iteration (skipping Wasm compilation and `wasm-bindgen`), run
-`"$ENGINE" build --project "$PROJECT" --profile dev --native-only` (also MCP
-`engine_build {"profile":"dev","native_only":true}` and HTTP `POST /api/build`).
+`"$KILN" build --project "$PROJECT" --profile dev --native-only` (also MCP
+`kiln_build {"profile":"dev","native_only":true}` and HTTP `POST /api/build`).
 For registry discovery, queries, browser preview, or publishing a paired build,
-run `"$ENGINE" build --project "$PROJECT" --profile dev` (without `--native-only`).
+run `"$KILN" build --project "$PROJECT" --profile dev` (without `--native-only`).
 Ordinary `inspect`, `project`, `scenario` and `test` may build implicitly. For
 repeated status checks use `build-status`. [Application selection and build effects](agent-workflows.md#find-the-right-application)
 
@@ -76,15 +78,15 @@ request searches the selected registry without running startup:
 
 ```sh
 printf '%s\n' '{"operation":"list","kind":"component","search":"sprite"}' | \
-  "$ENGINE" --compact discover --project "$PROJECT" --request -
+  "$KILN" --compact discover --project "$PROJECT" --request -
 # Or pass inline JSON directly without a scratch file:
-"$ENGINE" --compact discover --project "$PROJECT" --request-json '{"operation":"list","kind":"component","search":"sprite"}'
+"$KILN" --compact discover --project "$PROJECT" --request-json '{"operation":"list","kind":"component","search":"sprite"}'
 ```
 
 All `--request` commands accept a JSON file path, `-` for stdin, or inline JSON
-via `--request-json`. For MCP clients, launch `engine mcp --project "$PROJECT"
---web web --compact-schemas` to keep the full `engine_discover` schema while
-shrinking the remaining tool schemas on `tools/list`.
+via `--request-json`. For MCP clients, `kiln mcp --project "$PROJECT" --web web`
+serves compact tool schemas (`<30 KiB`, preserving the full `kiln_discover` schema)
+by default; pass `--full-schemas` to opt into full uncompacted schemas on `tools/list`.
 
 Use the returned name and `catalog_revision` in an `operation:"get"` or batched
 `operation:"get_many"` (1–16 items) request, and pass `"include_metadata":false`
@@ -101,15 +103,16 @@ Legacy `schema` selects the custom application from its working directory.
 
 - **Gameplay rule:** edit the game's Rust crate. Register typed state, actions
   and ordered systems there. Run the scenario below for fast feedback.
-- **Scene or content edit:** inspect the scene or [query across documents](project-query.md).
+- **Quick single-field scene edit:** run `kiln set --project "$PROJECT" [--scene "$SCENE"] --entity UUID_OR_LABEL --component KIND [--pointer /field] --value JSON [--dry-run] --compact` (or MCP `kiln_set`), which inspects the current revision/expected value automatically and commits through guarded atomic `apply`.
+- **Multi-operation scene or content edit:** inspect the scene or [query across documents](project-query.md).
   Use stable UUIDs. Prepare against the observed revision, catalog and complete
   read set, including unchanged dependencies. Preflight a candidate with
   `apply --dry-run` (or `"params":{"dry_run":true,...}` via MCP/HTTP) to validate
   guards, operations, schemas and assets with zero disk writes, then publish one
   scene with `apply` or coordinated edits with `transact`. Both non-dry-run
   operations write to the project. Compare two scene files concisely without
-  dumping full JSON via `engine scene-diff --from A.scene.json --to B.scene.json`
-  (or MCP `engine_scene_diff`).
+  dumping full JSON via `kiln scene-diff --from A.scene.json --to B.scene.json --compact`
+  (or MCP `kiln_scene_diff`).
   [Runnable edit and undo example](agent-workflows.md#create-inspect-edit-verify-undo)
 - **Candidate requiring tests before publication:** run the declared suite against
   the prepared change, then publish the exact tested writes. Retry an uncertain
@@ -122,7 +125,7 @@ For Workshop's launch rule, run this from the same shell. In another game,
 replace the request with a path from its declared suite.
 
 ```sh
-"$ENGINE" feedback --project "$PROJECT" --request "$PROJECT/tests/launch.scenario.json"
+"$KILN" feedback --project "$PROJECT" --request "$PROJECT/tests/launch.scenario.json"
 ```
 
 Read `result.passed` for the gameplay outcome (and `result.failure_summary` when
@@ -135,37 +138,38 @@ exact replay.
 
 | What you need to know | Next operation |
 | --- | --- |
-| Need an instant one-shot AI onboarding snapshot of a project? | Run zero-compile `kiln context --project "$PROJECT" --compact` (`<10 ms`, optional `--scene <PATH>` & `--max-entities N`), MCP `engine_project_context` (`scene_path`, `max_entities`), or HTTP `GET /api/context` (`ProjectApi.context` in `web/project-api.js`) for manifest metadata, discovered `project.scenes` (`scenes_truncated`), bounded scene entities & scripts, `performance_readiness`, and next-step commands. |
-| Want zero-compile validation of every `engine.script@1` across all scenes? | Run `kiln script-check --project "$PROJECT" --all-scenes --compact` (or MCP `engine_script_check` / HTTP `POST /api/script-check` with `"all_scenes": true`, `ProjectApi.scriptCheckAllScenes`, or Studio's one-click **Check All Scenes** button `#script-check-all-btn`) to syntax-check and dry-run every discovered scene's scripts in one pass. |
-| Need to locate entities by label or component across scenes without compiling? | Run `kiln find --project "$PROJECT" [--label <SUBSTR>] [--component <KIND>] [--scene <REL_PATH>] [--limit <1..=256>] --compact` (also MCP `engine_find_entities`, HTTP `GET /api/find` via `ProjectApi.findEntities`, and Studio's `Ctrl+K` Cross-Scene Quick-Search in `web/entity-search-ui.js`) for bounded, deterministic cross-scene entity discovery. |
-| Need a zero-compile scene parent/child hierarchy tree with component tags? | Run `kiln scene-tree --project "$PROJECT" [--scene <REL_PATH>] [--max-depth <1..=32>] [--max-nodes <1..=512>] --compact` (also MCP `engine_scene_tree` and HTTP `GET /api/scene-tree` via `ProjectApi.sceneTree` in `web/project-api.js`) for cycle-safe, bounded hierarchy topology. |
-| Need a zero-compile check for missing/orphan assets and disk size breakdown? | Run `kiln asset-audit --project "$PROJECT" [--top <1..=50>] --compact` (also MCP `engine_asset_audit` and HTTP `GET /api/asset-audit` via `ProjectApi.assetAudit` in `web/project-api.js`) to inspect missing references, orphan asset bytes, extension totals, and largest assets. |
-| Want one zero-compile 5-pillar pass/fail health gate (scenes, scripts, assets, perf & scene budgets)? | Run `kiln health --project "$PROJECT" [--dry-run-ticks <0..=120>] --compact` (also MCP `engine_project_health`, HTTP `GET /api/health` via `ProjectApi.health`, and live inside Kiln Studio's Perf/Health popover `#perf-audit-health` in `web/perf-audit-ui.js`, including Pillar #1 full built-in component validation, Pillar #5 `health.budget` warnings and exceeded-limit alerts, one-click `#perf-audit-autofix-btn` via `POST /api/perf-fix`, and collapsible `#perf-audit-tree` / `#perf-audit-budget` / `#perf-audit-assets` quick-inspect panels). |
-| Need zero-compile validation of every built-in `engine.*@1` component across project scenes? | Run `kiln validate-scenes [--project "$PROJECT"] [--scene <REL_PATH>] [--compact]` (also MCP `engine_validate_scenes`) to validate every built-in component payload against the authoritative `ComponentRegistry` while cleanly skipping game-specific custom components. |
+| Need an instant one-shot AI onboarding snapshot of a project? | Run zero-compile `kiln context --project "$PROJECT" --compact` (`<10 ms`, optional `--scene <PATH>` & `--max-entities N`), MCP `kiln_project_context` (`scene_path`, `max_entities`), or HTTP `GET /api/context` (`ProjectApi.context` in `web/project-api.js`) for manifest metadata, discovered `project.scenes` (`scenes_truncated`), bounded scene entities & scripts, `performance_readiness`, and next-step commands. |
+| Want to change one component field (or replace/add a component) without hand-crafting an `apply` envelope? | Run `kiln set --project "$PROJECT" [--scene <PATH>] --entity <UUID-or-label> --component <KIND> [--pointer </field>] --value <JSON> [--dry-run] --compact` (or MCP `kiln_set`) to inspect guards automatically and commit through atomic `apply`. |
+| Want zero-compile validation of every `engine.script@1` across all scenes? | Run `kiln script-check --project "$PROJECT" --all-scenes --compact` (or MCP `kiln_script_check` / HTTP `POST /api/script-check` with `"all_scenes": true`, `ProjectApi.scriptCheckAllScenes`, or Studio's one-click **Check All Scenes** button `#script-check-all-btn`) to syntax-check and dry-run every discovered scene's scripts in one pass. |
+| Need to locate entities by label or component across scenes without compiling? | Run `kiln find --project "$PROJECT" [--label <SUBSTR>] [--component <KIND>] [--scene <REL_PATH>] [--limit <1..=256>] --compact` (also MCP `kiln_find_entities`, HTTP `GET /api/find` via `ProjectApi.findEntities`, and Studio's `Ctrl+K` Cross-Scene Quick-Search in `web/entity-search-ui.js`) for bounded, deterministic cross-scene entity discovery. |
+| Need a zero-compile scene parent/child hierarchy tree with component tags? | Run `kiln scene-tree --project "$PROJECT" [--scene <REL_PATH>] [--max-depth <1..=32>] [--max-nodes <1..=512>] --compact` (also MCP `kiln_scene_tree` and HTTP `GET /api/scene-tree` via `ProjectApi.sceneTree` in `web/project-api.js`) for cycle-safe, bounded hierarchy topology. |
+| Need a zero-compile check for missing/orphan assets and disk size breakdown? | Run `kiln asset-audit --project "$PROJECT" [--top <1..=50>] --compact` (also MCP `kiln_asset_audit` and HTTP `GET /api/asset-audit` via `ProjectApi.assetAudit` in `web/project-api.js`) to inspect missing references, orphan asset bytes, extension totals, and largest assets. |
+| Want one zero-compile 5-pillar pass/fail health gate (scenes, scripts, assets, perf & scene budgets)? | Run `kiln health --project "$PROJECT" [--dry-run-ticks <0..=120>] --compact` (also MCP `kiln_project_health`, HTTP `GET /api/health` via `ProjectApi.health`, and live inside Kiln Studio's Perf/Health popover `#perf-audit-health` in `web/perf-audit-ui.js`, including Pillar #1 full built-in component validation, Pillar #5 `health.budget` warnings and exceeded-limit alerts, one-click `#perf-audit-autofix-btn` via `POST /api/perf-fix`, and collapsible `#perf-audit-tree` / `#perf-audit-budget` / `#perf-audit-assets` quick-inspect panels). |
+| Need zero-compile validation of every built-in `engine.*@1` component across project scenes? | Run `kiln validate-scenes [--project "$PROJECT"] [--scene <REL_PATH>] [--compact]` (also MCP `kiln_validate_scenes`) to validate every built-in component payload against the authoritative `ComponentRegistry` while cleanly skipping game-specific custom components. |
 | Want to benchmark Kiln's zero-compile AI agent CLI payload sizes and latency? | Run `python scripts/check-agent-ergonomics.py [--kiln <PATH>] [--json]` (or `--self-test` in `<0.1s` with zero subprocesses) to measure all 8 `--compact` zero-compile commands (`context`, `health`, `scene-tree`, `budget`, `asset-audit`, `validate-scenes`, `find`, `schema`) against per-command (`16 KiB`), full-loop (`64 KiB`), and latency ceilings. |
-| Want a zero-compile check against GPU/runtime scene resource limits? | Run `kiln budget --project "$PROJECT" [--scene <REL_PATH>] --compact` (also MCP `engine_scene_budget` and HTTP `GET /api/budget` via `ProjectApi.budget` in `web/project-api.js`) to audit local lights (`16`), local shadow faces (`12`), scripts (`256`), render views (`4`), post effects (`4`), and scene complexity counts. |
-| Need an instant zero-compile schema lookup for any built-in `engine.*@1` component? | Run `kiln schema [--component <KIND>] [--filter <SUBSTR>] [--compact]` (no `--project` required; also MCP `engine_component_schema` and HTTP `GET /api/schema` via `ProjectApi.schema` in `web/project-api.js`) to list built-in component kinds or inspect authoritative JSON schemas with fuzzy typo suggestions on unknown kinds. |
-| What changed between two authored scene files? | `scene-diff --from A.scene.json --to B.scene.json` (MCP `engine_scene_diff`) returns a deterministic compact `summary` plus sorted `entities_added`, `entities_removed`, and `entities_modified` with bounded JSON pointer diffs (`path`/`from`/`to`). |
-| Did two rendered PNG captures differ, and where? | `image-diff --from A.png --to B.png` (MCP `engine_image_diff`; optional `--channel-tolerance`, `--max-diff-percent`, `--heatmap OUT.png`, `--compact`) reports `matched`, `dimensions_match`, `changed_pixels`, `changed_percent`, `max_channel_delta`, `mean_abs_error`, `psnr_db`, tight `changed_bounds { x, y, width, height }`, and an optional diff heatmap PNG. |
+| Want a zero-compile check against GPU/runtime scene resource limits? | Run `kiln budget --project "$PROJECT" [--scene <REL_PATH>] --compact` (also MCP `kiln_scene_budget` and HTTP `GET /api/budget` via `ProjectApi.budget` in `web/project-api.js`) to audit local lights (`16`), local shadow faces (`12`), scripts (`256`), render views (`4`), post effects (`4`), and scene complexity counts. |
+| Need an instant zero-compile schema lookup for any built-in `engine.*@1` component? | Run `kiln schema [--component <KIND>] [--filter <SUBSTR>] [--compact]` (no `--project` required; also MCP `kiln_component_schema` and HTTP `GET /api/schema` via `ProjectApi.schema` in `web/project-api.js`) to list built-in component kinds or inspect authoritative JSON schemas with fuzzy typo suggestions on unknown kinds. |
+| What changed between two authored scene files? | `kiln scene-diff --from A.scene.json --to B.scene.json --compact` (MCP `kiln_scene_diff`) returns a deterministic compact `summary` plus sorted `entities_added`, `entities_removed`, and `entities_modified` with bounded JSON pointer diffs (`path`/`from`/`to`). |
+| Did two rendered PNG captures differ, and where? | `kiln image-diff --from A.png --to B.png` (MCP `kiln_image_diff`; optional `--channel-tolerance`, `--max-diff-percent`, `--heatmap OUT.png`, `--compact`) reports `matched`, `dimensions_match`, `changed_pixels`, `changed_percent`, `max_channel_delta`, `mean_abs_error`, `psnr_db`, tight `changed_bounds { x, y, width, height }`, and an optional diff heatmap PNG. |
 | How much ECS parallelism does the registered schedule achieve? | Inspect the additive `StagePlan` schedule telemetry in `profile` / `inspect` output (total waves, parallel wave count, max wave width, per-wave system names, and access conflict pairs preventing concurrency). |
-| Did a target or authored asset fail validation? | `doctor --project "$PROJECT" --target web` (add `--scene "$SCENE"` to scope scenes or `--compact` to deduplicate per-stage remediations). Read `findings`, blocked coverage, and non-blocking `observations.performance_readiness`. [Diagnostics](project-doctor.md) |
-| Are desktop/Wasm release profiles and physics stripping tuned? | Run instant zero-compile `kiln doctor --perf-only --project "$PROJECT"` (`<10 ms`, `--compact`-compatible), MCP `engine_perf_audit`, or HTTP `GET /api/perf-audit` (`ProjectApi.perfAudit` in `web/project-api.js`) for actionable `ok` / `advisory` checks on `[profile.release]` (`opt-level = 3`, `lto`, `strip`), `[profile.wasm-release]`, and `engine.toml` `[build]` `physics2d`/`physics3d`. To apply the missing `[profile.release]` / `[profile.wasm-release]` profile advisories automatically with TOML validation and dry-run preview, run `kiln doctor --project "$PROJECT" --fix` (or standalone `kiln perf-fix --project "$PROJECT" [--dry-run] [--compact]`, MCP `engine_perf_fix`, HTTP `POST /api/perf-fix` via `ProjectApi.perfFix`, or Studio's one-click **Auto-Fix Perf** button `#perf-audit-autofix-btn`). |
+| Did a target or authored asset fail validation? | `kiln doctor --project "$PROJECT" --target web` (add `--scene "$SCENE"` to scope scenes or `--compact` to deduplicate per-stage remediations). Read `findings`, blocked coverage, and non-blocking `observations.performance_readiness`. [Diagnostics](project-doctor.md) |
+| Are desktop/Wasm release profiles and physics stripping tuned? | Run instant zero-compile `kiln doctor --perf-only --project "$PROJECT"` (`<10 ms`, `--compact`-compatible), MCP `kiln_perf_audit`, or HTTP `GET /api/perf-audit` (`ProjectApi.perfAudit` in `web/project-api.js`) for actionable `ok` / `advisory` checks on `[profile.release]` (`opt-level = 3`, `lto`, `strip`), `[profile.wasm-release]`, and `engine.toml` `[build]` `physics2d`/`physics3d`. To apply the missing `[profile.release]` / `[profile.wasm-release]` profile advisories automatically with TOML validation and dry-run preview, run `kiln doctor --project "$PROJECT" --fix` (or standalone `kiln perf-fix --project "$PROJECT" [--dry-run] [--compact]`, MCP `kiln_perf_fix`, HTTP `POST /api/perf-fix` via `ProjectApi.perfFix`, or Studio's one-click **Auto-Fix Perf** button `#perf-audit-autofix-btn`). |
 | Did several cases pass, or does the next scene edit work? | Use a [feedback batch](native-feedback.md#check-a-batch-with-one-build) (with `"compact_passing":true`) for multiple cases and a [feedback session](native-feedback.md#check-successive-scene-edits) for successive edits. |
 | Can I wire a new Rust contract or check the HUD before compiling Wasm? | Use [native authoring](native-authoring.md) for guarded edits and layout batches. Pass `entity_ids` (up to 256) or `diagnostics_only:true` on `ui-layout` / `ui_layout_batch` to scope resolved boxes while preserving revisions and diagnostics. Use [scenario UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries) for bound text, geometry and interaction. |
 | What does the state look like? | Add [`--capture-ui DIR`](native-feedback-capture.md) to `feedback` for screenshots of the scenario's UI observations. Use [scene capture](scene-capture.md) for an engine-only fixture. |
-| Has a character landed or the mission finished? | [Read one component](game-verification.md#reading-one-live-component) by entity UUID and registered name, or [one resource](game-verification.md#reading-one-live-resource) by name. From CLI/MCP, pass `--paths` and `--no-checkpoint` on `simulate` (`engine_simulate`) or use `operation:"read"` on `engine_debug` to read selected pointers plus `state_hash` without full snapshots. Keep full snapshots for parity checks. |
-| Do native and Wasm agree? | Run `verify --mode iteration` for the declared suite, authored UI, exact state and saves. |
+| Has a character landed or the mission finished? | [Read one component](game-verification.md#reading-one-live-component) by entity UUID and registered name, or [one resource](game-verification.md#reading-one-live-resource) by name. From CLI/MCP, pass `--paths` and `--no-checkpoint` on `simulate` (`kiln_simulate`) or use `operation:"read"` on `kiln_debug` to read selected pointers plus `state_hash` without full snapshots. Keep full snapshots for parity checks. |
+| Do native and Wasm agree? | Run `kiln verify --mode iteration` for the declared suite, authored UI, exact state and saves. |
 | Do the already-built release runtimes agree? | From the SDK run [`node scripts/verify-simulation.mjs --current-release --project "$PROJECT" --output NEW_DIR --gzip-snapshots`](game-verification.md#replay-the-selected-release). It checks the selected release without compiling. |
-| Did all native regression cases pass? | Run `test --project "$PROJECT" --compact` for Rust tests, assertion details and save continuation verdicts across the [declared suite](game-verification.md#complete-declared-suite), or `test --project "$PROJECT" --rust-target NAME` (MCP `engine_test`) to run one Cargo integration test target. Native-only builds (`--native-only`) and `feedback --batch` (up to 500 cases / 1,000,000 ticks locally) skip `wasm-bindgen`. Full `verify` and Wasm targets require it. |
-| Can someone play the build? | `play --project "$PROJECT" --profile dev` opens a native desktop window (verified on macOS Metal and Windows DX12). Use `--target web --no-open` for a standalone browser URL. Scene-only projects also require `--scene`. [Standalone play](../README.md#play-without-the-editor) |
+| Did all native regression cases pass? | Run `kiln test --project "$PROJECT" --compact` for Rust tests, assertion details and save continuation verdicts across the [declared suite](game-verification.md#complete-declared-suite), or `kiln test --project "$PROJECT" --rust-target NAME` (MCP `kiln_test`) to run one Cargo integration test target. Native-only builds (`--native-only`) and `feedback --batch` (up to 500 cases / 1,000,000 ticks locally) skip `wasm-bindgen`. Full `verify` and Wasm targets require it. |
+| Can someone play the build? | `kiln play --project "$PROJECT" --profile dev` opens a native desktop window (verified on macOS Metal and Windows DX12). Use `--target web --no-open` for a standalone browser URL. Scene-only projects also require `--scene`. [Standalone play](../README.md#play-without-the-editor) |
 | Which 2D batching, rich UI, and host storage primitives exist? | Discover `engine.sprite_batches@1` (instanced 2D sprite batches), `UiWorldAnchor.position`, per-span `UiTextSpan.binding`, layered `UiImage.overlays`, and `host.save`/`host.write_document` where registered by the game crate. |
 | Can I iterate gameplay rules without recompiling Rust? | Opt into `engine_features::RulesPlugin` (`engine.rules@1` / `engine.rules_state@1`) for bounded, deterministic, checkpoint-safe triggers (`Always`/`Once`/`EveryTicks`/`OnSignal`/`OnAction`), flag/stat conditions, cooldowns, and scene effects that hot-reload live (`F6`). |
-| Is a package ready? | Run full `verify` on the intended target and inspect `coverage` and `full_acceptance`. [Target checks](game-verification.md#target-selection) |
+| Is a package ready? | Run full `kiln verify` on the intended target and inspect `coverage` and `full_acceptance`. [Target checks](game-verification.md#target-selection) |
 
 For iteration, choose a fresh output path on each run:
 
 ```sh
-"$ENGINE" verify --project "$PROJECT" --mode iteration --output "$PROJECT/.engine/evidence/iteration-01"
+"$KILN" verify --project "$PROJECT" --mode iteration --output "$PROJECT/.engine/evidence/iteration-01"
 ```
 
 ### Read failure evidence

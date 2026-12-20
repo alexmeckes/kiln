@@ -1,6 +1,6 @@
 # Working on Kiln
 
-Kiln is a deterministic Rust game engine with browser, native desktop and bounded Android/iOS players. Its authoring tools serve coding agents and a human editor. Keep the generic engine independent of example-game rules. Align all design, feature, and optimization work with the [Project Constitution](CONSTITUTION.md). (The primary CLI binary is `kiln`; `engine` remains built as a backwards-compatible alias alongside stable `engine.toml` and `engine.*@1` wire identifiers.)
+Kiln is a deterministic Rust game engine with browser, native desktop and bounded Android/iOS players. Its authoring tools serve coding agents and a human editor. Keep the generic engine independent of example-game rules. Align all design, feature, and optimization work with the [Project Constitution](CONSTITUTION.md). (The primary CLI binary is `kiln` with canonical `kiln_*` MCP tools; `engine` and `engine_*` remain supported as backwards-compatible aliases alongside stable `engine.toml` and `engine.*@1` wire identifiers.)
 
 ## Start with the task
 
@@ -53,7 +53,7 @@ focused on shared working rules.
 ```sh
 cargo build -p engine_cli --locked -j2
 ./scripts/build-web.sh
-cargo engine serve --project . --port 4180 --web web
+cargo kiln serve --project . --port 4180 --web web
 ```
 
 Rust and wasm-bindgen versions are pinned. Do not hand-edit generated `web/pkg`. Rebuild the native CLI and Wasm together after changing simulation, registries or checkpoint semantics. Restart a running project service after rebuilding its binary.
@@ -86,9 +86,9 @@ check owns and removes its temporary DerivedData; never erase a user's Simulator
 
 ## Author through public operations
 
-Bootstrap zero-build with `engine --compact project --project ROOT --summary` (MCP `engine_project {"summary":true}`, HTTP `GET /api/project?summary=true`) or inspect slices via `engine test-suite` (add `--with-build` to include `build-status` in one call; MCP `engine_test_suite`, HTTP `GET /api/test-suite`), `engine schema`, and `engine inspect SCENE` (add `--summary` or `--entity-id UUID` for compact output). During native iteration, `engine build --profile dev --native-only` (MCP `engine_build {"profile":"dev","native_only":true}`, HTTP `POST /api/build`) skips Wasm compilation, and `engine test --rust-target NAME` runs one Rust integration target. For targeted state reads without full snapshots, pass `--paths` / `--no-checkpoint` on `engine simulate` (MCP `engine_simulate`) or use `operation:"read"` on `engine_debug`. Use `--compact` / `--compact-json` for single-line JSON output, and pass `--request -` (stdin) or `--request-json '{...}'` on request-taking commands to avoid scratch files. Use `engine world --project ROOT --request REQUEST.json` for world graph discovery; `docs/worlds.md` defines transitions, session resources and campaign saves. An MCP client can launch `target/debug/engine mcp --project ROOT --web ABSOLUTE_WEB_DIR --compact-schemas` to keep the full `engine_discover` schema while shrinking other tool schemas on `tools/list`.
+Bootstrap zero-build with `kiln context --project ROOT --compact` (MCP `kiln_project_context`) or `kiln --compact project --project ROOT --summary` (MCP `kiln_project {"summary":true}`, HTTP `GET /api/project?summary=true`), or inspect slices via `kiln test-suite` (add `--with-build` to include `build-status` in one call; MCP `kiln_test_suite`, HTTP `GET /api/test-suite`), `kiln schema`, and `kiln inspect SCENE` (add `--summary` or `--entity-id UUID` for compact output). During native iteration, `kiln build --profile dev --native-only` (MCP `kiln_build {"profile":"dev","native_only":true}`, HTTP `POST /api/build`) skips Wasm compilation, and `kiln test --rust-target NAME` runs one Rust integration target. For targeted state reads without full snapshots, pass `--paths` / `--no-checkpoint` on `kiln simulate` (MCP `kiln_simulate`) or use `operation:"read"` on `kiln_debug`. Use `--compact` / `--compact-json` for single-line JSON output, and pass `--request -` (stdin) or `--request-json '{...}'` on request-taking commands to avoid scratch files. Use `kiln world --project ROOT --request REQUEST.json` for world graph discovery; `docs/worlds.md` defines transitions, session resources and campaign saves. An MCP client launches `target/debug/kiln mcp --project ROOT --web ABSOLUTE_WEB_DIR` with compact tool schemas (`<30 KiB`, preserving full `kiln_discover`) active by default; pass `--full-schemas` to opt into full schemas on `tools/list`.
 
-Prefer `engine discover --project ROOT --request-json '{...}'` for a compact
+Prefer `kiln discover --project ROOT --request-json '{...}'` for a compact
 catalog search, single `get`, or batched `get_many` (1–16 items) over exact
 registered contracts (including `kind:"operation"` for `feedback`, `feedback-batch`,
 and `prefab.<op>`); pass `"include_metadata":false` to omit static `limits`
@@ -99,10 +99,10 @@ Component descriptors are not universally JSON Schema, and system access remains
 advisory. Keep full-schema providers shared rather than copying contracts.
 
 `docs/project-query.md` defines bounded authored entity and declared asset-consumer
-queries. Use `engine query` / `engine_query` (optionally with `"include_metadata":false`,
+queries. Use `kiln query` / `kiln_query` (optionally with `"include_metadata":false`,
 and `suggestions` on unregistered component filters) to obtain an original project
 observation; queries require a current selected application and never build or
-run startup. For targeted diagnostics, use `engine doctor --project ROOT --scene PATH --compact`;
+run startup. For targeted diagnostics, use `kiln doctor --project ROOT --scene PATH --compact`;
 for scoped UI checks, pass `entity_ids` (<=256) or `diagnostics_only:true` on
 `ui-layout` / `ui_layout_batch`.
 Preserve that `query_observation` through asset preparation or project
@@ -111,9 +111,9 @@ documents. Use `apply_content` for read sets containing prefabs or recipes; pref
 sources are read guards only. New authored documents invalidate the observation.
 Never refresh query-derived guards without reconsidering the edit.
 
-For persistent project edits, preflight with `engine apply RELATIVE_SCENE --project ROOT --request REQUEST.json --dry-run` (or `"params":{"dry_run":true,...}` via MCP/HTTP) to validate guards, operations, schemas and assets with zero disk writes, then publish with `engine apply` (without `--dry-run`) or the matching HTTP/MCP operation. Supply the observed document revision and validation catalog. Reuse the same request ID and payload when retrying an uncertain outcome; obtain a new revision and reconsider the edit after a confirmed conflict. Do not substitute a newer guard blindly. Use stable UUIDs, not labels or ECS indices. Use `engine scene-diff --from A --to B` (MCP `engine_scene_diff`) to inspect bounded structural scene changes. For native feedback checks, read `result.failure_summary` on failures and pass `"compact_passing":true` on `feedback-batch`.
+For ergonomic single-field (or single-component) scene edits, use `kiln set --project ROOT [--scene PATH] --entity UUID_OR_LABEL --component KIND [--pointer /field] --value JSON [--dry-run] [--compact]` (MCP `kiln_set`), which wraps `inspect` -> guarded atomic `apply` automatically. For multi-operation persistent edits, preflight with `kiln apply RELATIVE_SCENE --project ROOT --request REQUEST.json --dry-run` (or `"params":{"dry_run":true,...}` via MCP/HTTP) to validate guards, operations, schemas and assets with zero disk writes, then publish with `kiln apply` (without `--dry-run`) or the matching HTTP/MCP operation. Supply the observed document revision and validation catalog. Reuse the same request ID and payload when retrying an uncertain outcome; obtain a new revision and reconsider the edit after a confirmed conflict. Do not substitute a newer guard blindly. Use stable UUIDs, not labels or ECS indices. Use `kiln scene-diff --from A --to B --compact` (MCP `kiln_scene_diff`) to inspect bounded structural scene changes. For native feedback checks, read `result.failure_summary` on failures and pass `"compact_passing":true` on `feedback-batch`.
 
-For coordinated scene changes, use `engine transact --project ROOT --request REQUEST.json` / `engine_transact`. Guard the complete consumed read set, including unchanged world members, and validate the candidate world before publication. [Project transactions](docs/project-transactions.md) defines creation/deletion, retries, recovery and grouped undo. Acquire the project guard before content/scene locks, after application dispatch; release source locks before startup or stepping callbacks.
+For coordinated scene changes, use `kiln transact --project ROOT --request REQUEST.json` / `kiln_transact`. Guard the complete consumed read set, including unchanged world members, and validate the candidate world before publication. [Project transactions](docs/project-transactions.md) defines creation/deletion, retries, recovery and grouped undo. Acquire the project guard before content/scene locks, after application dispatch; release source locks before startup or stepping callbacks.
 
 `docs/changes.md` defines immutable scene-change candidates, declared regression
 suites and supervised evaluation jobs. Manifest plans pin the complete suite;
@@ -180,7 +180,7 @@ auto-discovered integration targets run with `--test target_name`. For example,
 | Parallel passes or hot-path performance | Affected sequential-vs-parallel bit-exact parity tests, `wasm32` `cargo check`, and `python scripts/check-perf-smoke.py` |
 
 The [scripts guide](scripts/README.md) states prerequisites and output effects.
-Bundled runtime conformance uses fresh `target/debug/engine` and `web/pkg`;
+Bundled runtime conformance uses fresh `target/debug/kiln` (or `engine` alias) and `web/pkg`;
 independent-game proofs use that project's current native/Wasm build. Native tests
 cannot establish GPU or browser behavior. `docs/debugger.md` defines isolated
 runtime experiments; `docs/performance.md` records measurement methods and limits.
