@@ -461,8 +461,18 @@ pub fn follow_camera_view_for_entity(
         Some(state) => state.clone(),
         None => initial_state(world, camera)?,
     };
+    let mut target = state.target_position;
+    if world.has_component_type::<crate::CameraShake3d>()
+        && let Some(shake) = world.get::<crate::CameraShake3d>(id)
+        && shake.active
+        && shake.last_offset != [0.0, 0.0, 0.0]
+    {
+        target[0] += shake.last_offset[0];
+        target[1] += shake.last_offset[1];
+        target[2] += shake.last_offset[2];
+    }
     Ok(Some(FollowCameraView {
-        target: state.target_position,
+        target,
         yaw: state.yaw,
         pitch: state.pitch,
         distance: if camera.obstruction.is_some() {

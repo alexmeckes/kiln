@@ -3729,3 +3729,178 @@ fn wave46_script_vm_v12_visual_hud_and_ray_builtins() {
         assert!(used > 0);
     }
 }
+
+#[test]
+fn wave47_script_vm_v13_trigger_camera_shake_2d_3d_and_errors() {
+    use crate::{CAMERA_SHAKE2D, CAMERA_SHAKE3D, CameraShake2d, CameraShake3d};
+
+    const SCENE_ID: &str = "e9470000-0000-4000-8000-000000000000";
+    const CAM_2D: &str = "e9470000-0000-4000-8000-000000000001";
+    const CAM_3D: &str = "e9470000-0000-4000-8000-000000000002";
+    const CAM_INACTIVE: &str = "e9470000-0000-4000-8000-000000000003";
+    const DRIVER: &str = "e9470000-0000-4000-8000-000000000004";
+
+    let script_src = r#"
+        fn on_tick() {
+            if tick() == 0 {
+                set_var("zero_hit", trigger_camera_shake(0.0));
+                set_var("hit_a", trigger_camera_shake(0.6));
+                set_var("hit_clamped", trigger_camera_shake(2.5));
+            }
+        }
+    "#;
+
+    let make_engine = || {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(crate::FeaturesPlugin).unwrap();
+        builder.add_plugin(ScriptPlugin).unwrap();
+        let scene: Scene = serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": SCENE_ID,
+            "label": "Wave 47 Trigger Camera Shake",
+            "entities": {
+                CAM_2D: {
+                    "label": "Cam2D",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [0.0, 0.0, 10.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        "engine.camera2d@1": { "height": 10.0 },
+                        CAMERA_SHAKE2D: { "trauma": 0.0, "decay": 0.0, "seed": 11 }
+                    }
+                },
+                CAM_3D: {
+                    "label": "Cam3D",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [0.0, 4.0, 8.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        CAMERA_SHAKE3D: { "trauma": 0.0, "decay": 0.0, "seed": 22 }
+                    }
+                },
+                CAM_INACTIVE: {
+                    "label": "CamInactive",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [0.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        CAMERA_SHAKE3D: { "trauma": 0.0, "decay": 0.0, "seed": 33 },
+                        engine_core::activation::ACTIVATION: { "enabled": false }
+                    }
+                },
+                DRIVER: {
+                    "label": "Driver",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [0.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        SCRIPT: { "source": script_src }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        builder.build(scene, 47).unwrap()
+    };
+
+    let mut eng = make_engine();
+    eng.step(InputState::default()).unwrap();
+    let state = eng.world().resource::<ScriptState>().unwrap();
+    assert!(state.last_errors.is_empty(), "{:?}", state.last_errors);
+    let vars = &state.entity_vars[DRIVER];
+    assert_eq!(vars["zero_hit"], ScriptValue::Bool(false));
+    assert_eq!(vars["hit_a"], ScriptValue::Bool(true));
+    assert_eq!(vars["hit_clamped"], ScriptValue::Bool(true));
+    assert_eq!(
+        eng.world().get::<CameraShake2d>(CAM_2D).unwrap().trauma,
+        1.0
+    );
+    assert_eq!(
+        eng.world().get::<CameraShake3d>(CAM_3D).unwrap().trauma,
+        1.0
+    );
+    assert_eq!(
+        eng.world()
+            .get::<CameraShake3d>(CAM_INACTIVE)
+            .unwrap()
+            .trauma,
+        0.0
+    );
+
+    // Scene with no camera shake components returns false cleanly.
+    let mut empty_b = EngineBuilder::new();
+    empty_b.add_plugin(ScriptPlugin).unwrap();
+    let empty_scene: Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "e9470000-0000-4000-8000-000000000010",
+        "label": "No Shake",
+        "entities": {
+            DRIVER: {
+                "label": "Driver",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    SCRIPT: { "source": "set_var(\"none\", trigger_camera_shake(0.5));" }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let mut empty_eng = empty_b.build(empty_scene, 1).unwrap();
+    empty_eng.step(InputState::default()).unwrap();
+    assert_eq!(
+        empty_eng
+            .world()
+            .resource::<ScriptState>()
+            .unwrap()
+            .entity_vars[DRIVER]["none"],
+        ScriptValue::Bool(false)
+    );
+
+    // Validation error paths via MockHost.
+    let mut host = MockHost::default();
+    host.vars.insert("nan".into(), ScriptValue::Float(f64::NAN));
+    host.vars
+        .insert("inf".into(), ScriptValue::Float(f64::INFINITY));
+    for (src, code) in [
+        (
+            "let x = trigger_camera_shake(get_var(\"nan\"));",
+            "script_non_finite",
+        ),
+        (
+            "let x = trigger_camera_shake(get_var(\"inf\"));",
+            "script_non_finite",
+        ),
+        ("let x = trigger_camera_shake(-0.1);", "script_type_error"),
+        (
+            "let x = trigger_camera_shake(\"hard\");",
+            "script_type_error",
+        ),
+        ("let x = trigger_camera_shake();", "script_arity_error"),
+        (
+            "let x = trigger_camera_shake(0.5, 1.0);",
+            "script_arity_error",
+        ),
+    ] {
+        let p = parse_program(src).unwrap();
+        let (err, used) = evaluate_program(&p, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, code, "src={src} err={err:?}");
+        assert!(used > 0);
+    }
+}
