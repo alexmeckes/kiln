@@ -52,11 +52,16 @@ pub struct Material {
     pub sheen_roughness: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rim: f32,
+    #[serde(default, skip_serializing_if = "is_zero_vec2")]
+    pub uv_scroll: [f32; 2],
     #[serde(default, skip_serializing_if = "is_default_transforms")]
     pub texture_transforms: engine_model::MaterialTextureTransforms,
 }
 fn is_zero(v: &f32) -> bool {
     *v == 0.
+}
+fn is_zero_vec2(v: &[f32; 2]) -> bool {
+    *v == [0.; 2]
 }
 fn is_default_transforms(v: &engine_model::MaterialTextureTransforms) -> bool {
     *v == engine_model::MaterialTextureTransforms::default()
@@ -105,6 +110,7 @@ impl Material {
             sheen: self.sheen,
             sheen_roughness: self.sheen_roughness,
             rim: self.rim,
+            uv_scroll: self.uv_scroll,
             texture_transforms: self.texture_transforms,
         };
         (features != RenderMaterialFeatures::default()).then_some(features)
@@ -207,5 +213,38 @@ mod tests {
         let roundtrip: Material =
             serde_json::from_value(serde_json::to_value(&rimmed).unwrap()).unwrap();
         assert_eq!(roundtrip, rimmed);
+    }
+
+    #[test]
+    fn wave47_material_uv_scroll_defaults_and_features_propagation() {
+        let legacy: Material = serde_json::from_value(json!({
+            "color": [0.8, 0.8, 0.8],
+            "roughness": 0.5,
+            "metallic": 0.0
+        }))
+        .unwrap();
+        assert_eq!(legacy.uv_scroll, [0.0, 0.0]);
+        assert!(legacy.features().is_none());
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("uv_scroll")
+                .is_none()
+        );
+
+        let scrolling: Material = serde_json::from_value(json!({
+            "color": [0.8, 0.8, 0.8],
+            "roughness": 0.5,
+            "metallic": 0.0,
+            "uv_scroll": [0.5, -0.25]
+        }))
+        .unwrap();
+        let features = scrolling
+            .features()
+            .expect("non-zero uv_scroll must emit features");
+        assert_eq!(features.uv_scroll, [0.5, -0.25]);
+        let roundtrip: Material =
+            serde_json::from_value(serde_json::to_value(&scrolling).unwrap()).unwrap();
+        assert_eq!(roundtrip, scrolling);
     }
 }

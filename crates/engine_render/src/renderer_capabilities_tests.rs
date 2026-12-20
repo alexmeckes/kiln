@@ -6865,3 +6865,159 @@ fn wave46_bilateral_ssao_denoise_preserves_silhouettes_smooths_creases_and_stagi
 
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave47_material_uv_scroll_preserves_zero_and_scrolls_and_wraps_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 3.0,
+                "ortho_height": 4.0,
+                "fov_y": 0.78,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    // 4x2 split-color texture: left half (u < 0.5) bright red, right half (u >= 0.5) bright blue.
+    let mut split_rgba = Vec::with_capacity(4 * 2 * 4);
+    for _y in 0..2 {
+        for x in 0..4 {
+            if x < 2 {
+                split_rgba.extend_from_slice(&[240, 20, 20, 255]);
+            } else {
+                split_rgba.extend_from_slice(&[20, 30, 240, 255]);
+            }
+        }
+    }
+    let split_png = CapturedFrame {
+        width: 4,
+        height: 2,
+        rgba: split_rgba,
+    }
+    .png_bytes()
+    .expect("split png");
+    let split_tex = format!("{:x}", Sha256::digest(&split_png));
+    renderer
+        .import_texture(&split_tex, &split_png)
+        .expect("import split texture");
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let pixel_rgb = |frame: &CapturedFrame, x: usize, y: usize| -> [u8; 3] {
+        let idx = (y * frame.width as usize + x) * 4;
+        [frame.rgba[idx], frame.rgba[idx + 1], frame.rgba[idx + 2]]
+    };
+
+    let make_box = |uv_scroll: Option<[f32; 2]>| -> RenderEntity {
+        let mut features = serde_json::json!({
+            "shading": "unlit"
+        });
+        if let Some(scroll) = uv_scroll {
+            features["uv_scroll"] = serde_json::json!(scroll);
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8470000-0000-4000-8000-000000000010",
+            "label": "ScrollPanel",
+            "kind": "box",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [2.0, 2.0, 0.2],
+            "color": [1.0, 1.0, 1.0],
+            "roughness": 1.0,
+            "metallic": 0.0,
+            "color_texture": split_tex,
+            "material_features": features,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+
+    let render_at =
+        |renderer: &mut SceneRenderer, uv_scroll: Option<[f32; 2]>, time: f32| -> CapturedFrame {
+            renderer.set_presentation_time(time).unwrap();
+            let entities = [make_box(uv_scroll)];
+            renderer.draw_entities(&entities, &[]).unwrap();
+            renderer.capture_rgba().unwrap()
+        };
+
+    // 1) uv_scroll = [0.0, 0.0] matches omitted bit-for-bit at both t=0.0 and t=0.5.
+    let f_omitted_0 = render_at(&mut renderer, None, 0.0);
+    let f_zero_0 = render_at(&mut renderer, Some([0.0, 0.0]), 0.0);
+    let f_zero_half = render_at(&mut renderer, Some([0.0, 0.0]), 0.5);
+    assert_eq!(sha(&f_omitted_0), sha(&f_zero_0));
+    assert_eq!(
+        sha(&f_omitted_0),
+        sha(&f_zero_half),
+        "zero uv_scroll must stay bit-exact as presentation_time advances"
+    );
+
+    // 2) uv_scroll = [0.5, 0.0]: shifts pixels across t=0.0 -> t=0.5 -> t=1.0 (exact swap)
+    // and wraps 100% bit-exact back to t=0.0 at t=2.0.
+    let f_scroll_0 = render_at(&mut renderer, Some([0.5, 0.0]), 0.0);
+    let f_scroll_half = render_at(&mut renderer, Some([0.5, 0.0]), 0.5);
+    let f_scroll_1 = render_at(&mut renderer, Some([0.5, 0.0]), 1.0);
+    let f_scroll_2 = render_at(&mut renderer, Some([0.5, 0.0]), 2.0);
+
+    assert_eq!(
+        sha(&f_scroll_0),
+        sha(&f_omitted_0),
+        "uv_scroll at t=0.0 must match un-scrolled frame bit-for-bit"
+    );
+    assert_ne!(
+        sha(&f_scroll_half),
+        sha(&f_scroll_0),
+        "uv_scroll=[0.5, 0.0] must shift textured pixels between t=0.0 and t=0.5"
+    );
+    assert_eq!(
+        sha(&f_scroll_2),
+        sha(&f_scroll_0),
+        "uv_scroll=[0.5, 0.0] must wrap cleanly back to t=0.0 at t=2.0"
+    );
+
+    // Verify left (x=46, y=64) and right (x=82, y=64) halves flip from red/blue at t=0.0
+    // to blue/red at t=1.0 (half-cycle offset du = 0.5).
+    let left_t0 = pixel_rgb(&f_scroll_0, 46, 64);
+    let right_t0 = pixel_rgb(&f_scroll_0, 82, 64);
+    let left_t1 = pixel_rgb(&f_scroll_1, 46, 64);
+    let right_t1 = pixel_rgb(&f_scroll_1, 82, 64);
+    assert!(
+        left_t0[0] > 140 && left_t0[0] > left_t0[2] + 80,
+        "t=0 left half must sample red: {left_t0:?}"
+    );
+    assert!(
+        right_t0[2] > 140 && right_t0[2] > right_t0[0] + 80,
+        "t=0 right half must sample blue: {right_t0:?}"
+    );
+    assert!(
+        left_t1[2] > 140 && left_t1[2] > left_t1[0] + 80,
+        "t=1.0 (du=0.5) left half must wrap to blue: {left_t1:?}"
+    );
+    assert!(
+        right_t1[0] > 140 && right_t1[0] > right_t1[2] + 80,
+        "t=1.0 (du=0.5) right half must wrap to red: {right_t1:?}"
+    );
+
+    // 3) Material cache recycles bindings across animated timestamps without unbounded growth.
+    for step in 1..=12 {
+        let _ = render_at(&mut renderer, Some([0.5, 0.25]), step as f32 * 0.13);
+    }
+    assert!(
+        renderer.materials.len() <= 2,
+        "scrolling UV materials must recycle RetiredPool bindings rather than growing MaterialTable (len={})",
+        renderer.materials.len()
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

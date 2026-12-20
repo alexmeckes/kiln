@@ -73,6 +73,7 @@ impl<'a> From<&'a engine_model::MaterialFeatures> for BorrowedBufferFeatures<'a>
             sheen,
             sheen_roughness,
             rim,
+            uv_scroll: _,
             texture_transforms,
         } = features;
         Self {

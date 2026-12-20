@@ -282,10 +282,15 @@ pub struct MaterialFeatures {
     pub sheen_roughness: f32,
     #[serde(skip_serializing_if = "is_zero_f32")]
     pub rim: f32,
+    #[serde(skip_serializing_if = "is_zero_vec2")]
+    pub uv_scroll: [f32; 2],
     pub texture_transforms: MaterialTextureTransforms,
 }
 fn is_zero_f32(value: &f32) -> bool {
     *value == 0.
+}
+fn is_zero_vec2(value: &[f32; 2]) -> bool {
+    *value == [0., 0.]
 }
 impl Default for MaterialFeatures {
     fn default() -> Self {
@@ -309,6 +314,7 @@ impl Default for MaterialFeatures {
             sheen: 0.,
             sheen_roughness: 0.,
             rim: 0.,
+            uv_scroll: [0., 0.],
             texture_transforms: MaterialTextureTransforms::default(),
         }
     }
@@ -429,6 +435,7 @@ fn is_known_material_field(name: &str) -> bool {
             | "sheen"
             | "sheen_roughness"
             | "rim"
+            | "uv_scroll"
             | "texture_transforms"
     )
 }
@@ -492,6 +499,18 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
                 "invalid_material_channel",
                 format!("{path}/{name}"),
                 format!("Expected a finite number in [0,{maximum}]"),
+            ));
+        }
+    }
+    if let Some(value) = object.get("uv_scroll") {
+        let valid = value
+            .as_array()
+            .is_some_and(|pair| pair.len() == 2 && pair.iter().all(|v| number_in(v, -100., 100.)));
+        if !valid {
+            errors.push(Diagnostic::new(
+                "invalid_material_channel",
+                format!("{path}/uv_scroll"),
+                "Expected two finite numbers in [-100,100]",
             ));
         }
     }
@@ -698,6 +717,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "sheen":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Charlie grazing fabric/velvet sheen strength in [0,1]; 0 disables."},
             "sheen_roughness":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Charlie sheen microfacet roughness in [0,1] (clamped to 0.07..1 in shader)."},
             "rim":{"type":"number","minimum":0,"maximum":4,"default":0,"description":"Fresnel grazing silhouette rim lighting intensity in [0,4]; 0 disables."},
+            "uv_scroll":{"type":"number_array","length":2,"minimum":-100,"maximum":100,"default":[0,0],"description":"Deterministic animated UV scroll velocity [u,v] in UV cycles per second driven by presentation time; [0,0] disables."},
             "texture_transforms":{"type":"object","optional":true,"maps":["color","normal","metallic_roughness","emissive","occlusion"],"map_fields":{"offset":{"type":"number_array","length":2,"default":[0,0]},"scale":{"type":"number_array","length":2,"default":[1,1]},"rotation":{"type":"number","default":0},"tex_coord":{"enum":[0,1],"default":0}},"numeric_absolute_maximum":10000}
         }
     }"#,
@@ -967,6 +987,56 @@ mod tests {
             assert!(
                 diags.iter().any(|d| d.path == "/material/rim"),
                 "expected diagnostic on /material/rim, got {diags:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wave47_material_uv_scroll_defaults_roundtrip_and_bounds() {
+        let legacy: MaterialFeatures = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(legacy.uv_scroll, [0.0, 0.0]);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(
+            serialized.get("uv_scroll").is_none(),
+            "zero uv_scroll must be omitted when serialized"
+        );
+
+        for value in [[0.0f32, 0.0], [0.5, -0.25], [-100.0, 100.0]] {
+            let mat: MaterialFeatures =
+                serde_json::from_value(json!({ "uv_scroll": value })).unwrap();
+            assert_eq!(mat.uv_scroll, value);
+            let encoded = serde_json::to_value(&mat).unwrap();
+            if value == [0.0, 0.0] {
+                assert!(encoded.get("uv_scroll").is_none());
+            } else {
+                assert_eq!(encoded["uv_scroll"], json!(value));
+            }
+            let roundtrip: MaterialFeatures = serde_json::from_value(encoded).unwrap();
+            assert_eq!(roundtrip, mat);
+        }
+
+        let valid_doc = json!({
+            "color": [0.8, 0.8, 0.8],
+            "roughness": 0.5,
+            "metallic": 0.0,
+            "uv_scroll": [0.5, -0.25]
+        });
+        assert!(validate_material(&valid_doc, "/material").is_empty());
+
+        for bad in [
+            json!([100.01, 0.0]),
+            json!([0.0, -100.01]),
+            json!([0.5]),
+            json!([0.5, 0.5, 0.5]),
+            json!("fast"),
+            json!([0.5, null]),
+        ] {
+            let mut doc = valid_doc.clone();
+            doc["uv_scroll"] = bad;
+            let diags = validate_material(&doc, "/material");
+            assert!(
+                diags.iter().any(|d| d.path == "/material/uv_scroll"),
+                "expected diagnostic on /material/uv_scroll, got {diags:?}"
             );
         }
     }

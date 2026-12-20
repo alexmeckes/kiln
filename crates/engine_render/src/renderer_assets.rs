@@ -1418,7 +1418,9 @@ impl SceneRenderer {
         material_name: Option<&str>,
     ) -> Result<(material::Values, MaterialKey), RenderError> {
         let features = e.material_features.as_deref();
-        let values = features.map(material::Values::authored).unwrap_or_default();
+        let values = features
+            .map(|f| material::Values::authored_at(f, self.presentation_time))
+            .unwrap_or_default();
         let textures = [
             self.external_texture(e.color_texture.as_deref())?,
             self.external_texture(features.and_then(|f| f.normal_texture.as_deref()))?,
