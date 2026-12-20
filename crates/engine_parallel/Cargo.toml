@@ -1,0 +1,10 @@
+[package]
+name = "engine_parallel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Zero-dependency persistent scoped worker pool for deterministic data-parallel passes"
+
+# Foundation leaf crate: strictly std-only with zero external dependencies.
+[dependencies]

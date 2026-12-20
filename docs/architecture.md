@@ -9,7 +9,7 @@ different consumers. Start with this map to choose an owner, then use the
 
 | Role | Owner | Responsibility |
 | --- | --- | --- |
-| Foundations | `engine_model`, `engine_numeric`, `engine_assets` | Authored data/validation, portable numeric values, asset decoding. No game or runtime dependencies. |
+| Foundations | `engine_parallel`, `engine_model`, `engine_numeric`, `engine_assets` | Shared persistent worker pool, authored data/validation, portable numeric values, asset decoding. No game or runtime dependencies. |
 | Kernel primitives | `engine_core` | Typed state, entities/lifetimes, time, signals, actions, scheduling, checkpoints and presentation samples. No features, physics, runtime or game dependency. |
 | Domain mechanisms and composed systems | `engine_features`, `engine_physics`, `engine_physics2d` | Reusable animation, navigation, UI, audio and physics behavior. `engine_features` includes both small mechanisms and systems composed from them; it is not a bag of equally low-level primitives. Physics consumes feature contracts; features do not depend on the solver crates. |
 | Presentation | `engine_render` | Read-only GPU rendering from sampled data. Depends on domain data, never runtime sessions, game rules or host adapters. |
