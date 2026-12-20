@@ -8,8 +8,91 @@ use super::{
 use engine_core::{EngineWorld, MAX_TICK, TickContext};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 use std::ops::Deref;
 use std::sync::Arc;
+
+const MAX_AUDIO_MIXER_IDS_CAP: usize = 64;
+const MAX_FINISHED_VOICES_CAP: usize = 256;
+const MAX_AUDIO_EVENT_MSG_CAP: usize = 64;
+
+#[derive(Default)]
+struct AudioMixerRuntimeScratch {
+    mixer_ids: Vec<String>,
+    finished_voices: Vec<u64>,
+    event_msg: String,
+}
+
+impl AudioMixerRuntimeScratch {
+    fn reset_and_cap(&mut self) {
+        if self.mixer_ids.len() > MAX_AUDIO_MIXER_IDS_CAP {
+            self.mixer_ids.truncate(MAX_AUDIO_MIXER_IDS_CAP);
+        }
+        if self.mixer_ids.capacity() > MAX_AUDIO_MIXER_IDS_CAP {
+            self.mixer_ids.shrink_to_fit();
+        }
+        for id in &mut self.mixer_ids {
+            id.clear();
+            if id.capacity() > 64 {
+                id.shrink_to_fit();
+            }
+        }
+        self.finished_voices.clear();
+        if self.finished_voices.capacity() > MAX_FINISHED_VOICES_CAP {
+            self.finished_voices.shrink_to_fit();
+        }
+        self.event_msg.clear();
+        if self.event_msg.capacity() > MAX_AUDIO_EVENT_MSG_CAP {
+            self.event_msg.shrink_to_fit();
+        }
+    }
+}
+
+fn push_reused_id(ids: &mut Vec<String>, count: &mut usize, id: &str) {
+    if *count < ids.len() {
+        let slot = &mut ids[*count];
+        slot.clear();
+        slot.push_str(id);
+    } else {
+        ids.push(id.to_owned());
+    }
+    *count += 1;
+}
+
+thread_local! {
+    static AUDIO_MIXER_RUNTIME_SCRATCH: std::cell::RefCell<AudioMixerRuntimeScratch> =
+        std::cell::RefCell::new(AudioMixerRuntimeScratch::default());
+}
+
+fn with_audio_mixer_scratch<R>(f: impl FnOnce(&mut AudioMixerRuntimeScratch) -> R) -> R {
+    let mut scratch = AUDIO_MIXER_RUNTIME_SCRATCH
+        .try_with(|cell| {
+            cell.try_borrow_mut()
+                .map(|mut slot| std::mem::take(&mut *slot))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let result = f(&mut scratch);
+    scratch.reset_and_cap();
+    let _ = AUDIO_MIXER_RUNTIME_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
+}
+
+#[cfg(test)]
+fn audio_mixer_scratch_caps() -> (usize, usize, usize) {
+    AUDIO_MIXER_RUNTIME_SCRATCH.with(|cell| {
+        let scratch = cell.borrow();
+        (
+            scratch.mixer_ids.capacity(),
+            scratch.finished_voices.capacity(),
+            scratch.event_msg.capacity(),
+        )
+    })
+}
 
 /// One immutable source admission, never checkpoint authority. Exact typed
 /// source equality guards reuse; a restored world starts with an empty cache.
@@ -537,17 +620,22 @@ pub fn set_music_state(
     }
     publish_validated_state(world, id, &source, state)
 }
-fn update_state(source: &AdmittedMixer, state: &mut AudioMixerState) -> Result<Vec<u64>, String> {
+fn update_state(
+    source: &AdmittedMixer,
+    state: &mut AudioMixerState,
+    finished: &mut Vec<u64>,
+) -> Result<(), String> {
+    finished.clear();
     if state.paused {
-        return Ok(vec![]);
+        return Ok(());
     }
     state.clock = next_safe_counter(state.clock)?;
     advance_fades_and_music_transition(&source.source, state);
-    let finished = advance_voice_transport(&source.source, state);
+    advance_voice_transport(&source.source, state, finished);
     // Retire finished voices before checking duck activity. Newly selected music
     // gains already reflect this clock's transition boundary and zero sample.
     advance_duck_envelopes(source, state);
-    Ok(finished)
+    Ok(())
 }
 
 fn advance_fades_and_music_transition(source: &AudioMixer, state: &mut AudioMixerState) {
@@ -561,19 +649,23 @@ fn advance_fades_and_music_transition(source: &AudioMixer, state: &mut AudioMixe
     }
     // A boundary starts the destination ramp at its exact zero sample. Subsequent
     // ticks advance it. Existing layer clocks never restart at a transition.
+    let clock = state.clock;
     if state
         .music
         .as_ref()
         .and_then(|m| m.pending.as_ref())
-        .is_some_and(|pending| pending.at_clock <= state.clock)
-        && let Some(pending) = state.music.as_ref().and_then(|m| m.pending.clone())
+        .is_some_and(|pending| pending.at_clock <= clock)
+        && let Some(pending) = state.music.as_mut().and_then(|m| m.pending.take())
     {
         transition(source, state, &pending.state, pending.fade_ticks);
     }
 }
 
-fn advance_voice_transport(source: &AudioMixer, state: &mut AudioMixerState) -> Vec<u64> {
-    let mut finished = Vec::new();
+fn advance_voice_transport(
+    source: &AudioMixer,
+    state: &mut AudioMixerState,
+    finished: &mut Vec<u64>,
+) {
     let clock = state.clock;
     state.voices.retain_mut(|voice| {
         let cue = &source.cues[&voice.cue];
@@ -595,7 +687,6 @@ fn advance_voice_transport(source: &AudioMixer, state: &mut AudioMixerState) -> 
             }
         }
     });
-    finished
 }
 
 fn advance_duck_envelopes(admitted: &AdmittedMixer, state: &mut AudioMixerState) {
@@ -675,41 +766,236 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     if !world.has_component_type::<AudioMixer>() {
         return Ok(());
     }
-    for id in world.query_active::<AudioMixer>() {
-        let (source, hit) = admitted_source_with_hit(world, &id)?;
-        if !hit {
-            world
-                .resource_mut::<AudioSourceCache>()
-                .ok_or("Missing audio source admission cache")?
-                .source = Some(Arc::clone(&source));
-        }
-        let finished = if let Some(current) = world.get::<AudioMixerState>(&id) {
-            source.validate(current)?;
-            if current.paused {
-                continue;
+    with_audio_mixer_scratch(|scratch| {
+        let mut mixer_count = 0usize;
+        for (view, _) in world.iter_views_with::<AudioMixer>() {
+            if view.is_active() {
+                push_reused_id(&mut scratch.mixer_ids, &mut mixer_count, view.id());
             }
-            let mut state = std::mem::replace(
-                world.get_mut::<AudioMixerState>(&id).unwrap(),
-                empty_audio_mixer_state(),
-            );
-            let result = update_state(&source, &mut state);
-            *world.get_mut::<AudioMixerState>(&id).unwrap() = state;
-            result?
-        } else {
-            let mut state = initial_state(&source)?;
-            source.validate(&state)?;
-            let finished = update_state(&source, &mut state)?;
-            publish_validated_state(world, &id, &source, state)?;
-            finished
-        };
-        for voice in finished {
-            world.emit(
-                "audio.voice_finished",
-                &id,
-                None,
-                &format!("Voice {voice} finished"),
-            );
         }
+        if mixer_count == 0 {
+            return Ok(());
+        }
+        for idx in 0..mixer_count {
+            let id = &scratch.mixer_ids[idx];
+            let (source, hit) = admitted_source_with_hit(world, id)?;
+            if !hit {
+                world
+                    .resource_mut::<AudioSourceCache>()
+                    .ok_or("Missing audio source admission cache")?
+                    .source = Some(Arc::clone(&source));
+            }
+            scratch.finished_voices.clear();
+            if let Some(current) = world.get::<AudioMixerState>(id) {
+                source.validate(current)?;
+                if current.paused {
+                    continue;
+                }
+                let mut state = std::mem::replace(
+                    world.get_mut::<AudioMixerState>(id).unwrap(),
+                    empty_audio_mixer_state(),
+                );
+                let result = update_state(&source, &mut state, &mut scratch.finished_voices);
+                *world.get_mut::<AudioMixerState>(id).unwrap() = state;
+                result?;
+            } else {
+                let mut state = initial_state(&source)?;
+                source.validate(&state)?;
+                update_state(&source, &mut state, &mut scratch.finished_voices)?;
+                publish_validated_state(world, id, &source, state)?;
+            }
+            for voice in scratch.finished_voices.drain(..) {
+                scratch.event_msg.clear();
+                let _ = write!(&mut scratch.event_msg, "Voice {voice} finished");
+                world.emit("audio.voice_finished", id, None, &scratch.event_msg);
+            }
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod runtime_scratch_tests {
+    use super::*;
+    use crate::FeaturesPlugin;
+    use crate::audio_mixer::{
+        AUDIO_MIXER, AudioBus, AudioDuck, AudioMixer, SoundCue, SoundVariant,
+    };
+    use engine_core::{EngineBuilder, InputState, Transform};
+    use engine_model::{EntityDef, Scene};
+    use serde_json::json;
+
+    #[test]
+    fn wave47_audio_mixer_runtime_scratch_parity_reuse_and_bounded_caps() {
+        const SCENE_ID: &str = "a0470000-0000-4000-8000-000000000000";
+        const MIXER_ID: &str = "a0470000-0000-4000-8000-000000000001";
+        let asset = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        let mixer = AudioMixer {
+            seed: 47,
+            voice_limit: 16,
+            buses: BTreeMap::from([
+                (
+                    "master".into(),
+                    AudioBus {
+                        parent: None,
+                        gain: 1.0,
+                        mute: false,
+                        solo: false,
+                    },
+                ),
+                (
+                    "sfx".into(),
+                    AudioBus {
+                        parent: Some("master".into()),
+                        gain: 0.9,
+                        mute: false,
+                        solo: false,
+                    },
+                ),
+                (
+                    "music".into(),
+                    AudioBus {
+                        parent: Some("master".into()),
+                        gain: 0.8,
+                        mute: false,
+                        solo: false,
+                    },
+                ),
+            ]),
+            cues: BTreeMap::from([(
+                "laser".into(),
+                SoundCue {
+                    speed: None,
+                    variants: vec![SoundVariant {
+                        asset: asset.into(),
+                        duration_ticks: 4,
+                        weight: 1,
+                        gain: 1.0,
+                    }],
+                    bus: "sfx".into(),
+                    priority: 1,
+                    concurrency: 8,
+                    cooldown_ticks: 0,
+                    looped: false,
+                    gain: [1.0, 1.0],
+                    pitch: [1.0, 1.0],
+                    dsp: Default::default(),
+                    spatial: None,
+                },
+            )]),
+            ducks: vec![AudioDuck {
+                source_bus: "sfx".into(),
+                target_bus: "music".into(),
+                gain: 0.4,
+                attack_ticks: 2,
+                release_ticks: 4,
+            }],
+            music: None,
+        };
+
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Wave 47 Audio Scratch".into(),
+            entities: BTreeMap::from([(
+                MIXER_ID.into(),
+                EntityDef {
+                    label: "Mixer".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (AUDIO_MIXER.into(), serde_json::to_value(&mixer).unwrap()),
+                    ]),
+                },
+            )]),
+        };
+
+        let build = || {
+            let mut b = EngineBuilder::new();
+            b.add_plugin(FeaturesPlugin).unwrap();
+            b.build(scene.clone(), 47).unwrap()
+        };
+
+        let mut run_a = build();
+        let mut run_b = build();
+        let mut mid_cp = None;
+        let mut caps_early = None;
+        let mut finished_events = 0usize;
+
+        for tick in 0..24 {
+            if tick % 3 == 0 {
+                run_a = run_a
+                    .edited_candidate(|w| {
+                        play_cue(w, MIXER_ID, "laser", AudioPlayOptions::default())?;
+                        Ok(())
+                    })
+                    .unwrap();
+                run_b = run_b
+                    .edited_candidate(|w| {
+                        play_cue(w, MIXER_ID, "laser", AudioPlayOptions::default())?;
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            run_a.step(InputState::default()).unwrap();
+            run_b.step(InputState::default()).unwrap();
+            assert_eq!(
+                run_a.state_hash().unwrap(),
+                run_b.state_hash().unwrap(),
+                "audio scratch determinism mismatch at tick {tick}"
+            );
+            finished_events += run_a
+                .world()
+                .events()
+                .iter()
+                .filter(|e| e.kind == "audio.voice_finished")
+                .count();
+            if tick == 6 {
+                caps_early = Some(audio_mixer_scratch_caps());
+            }
+            if tick == 11 {
+                mid_cp = Some(run_a.checkpoint().unwrap());
+            }
+        }
+        assert!(finished_events > 0, "expected voice completion events");
+
+        // Mid-run checkpoint save/restore parity across remaining ticks (with no edits).
+        let mut from_cp = build();
+        from_cp.restore(mid_cp.unwrap()).unwrap();
+        let mut plain = from_cp
+            .restored_candidate(from_cp.checkpoint().unwrap())
+            .unwrap();
+        for _ in 0..8 {
+            from_cp.step(InputState::default()).unwrap();
+            plain.step(InputState::default()).unwrap();
+        }
+        assert_eq!(from_cp.state_hash().unwrap(), plain.state_hash().unwrap());
+
+        // Steady-state scratch reuse: capacities warm up and stay stable across ticks.
+        let early = caps_early.unwrap();
+        let late = audio_mixer_scratch_caps();
+        assert!(early.0 >= 1);
+        assert!(early.1 >= 1);
+        assert!(early.2 >= 16);
+        assert_eq!(early, late, "audio mixer scratch grew in steady state");
+
+        // Bounded capacity cap enforcement after an oversized transient spike.
+        let mut spike = AudioMixerRuntimeScratch::default();
+        spike
+            .mixer_ids
+            .resize(MAX_AUDIO_MIXER_IDS_CAP + 32, "z".repeat(128));
+        spike.finished_voices.reserve(MAX_FINISHED_VOICES_CAP + 64);
+        spike.event_msg.reserve(MAX_AUDIO_EVENT_MSG_CAP + 128);
+        spike.reset_and_cap();
+        assert!(spike.mixer_ids.capacity() <= MAX_AUDIO_MIXER_IDS_CAP);
+        assert!(
+            spike
+                .mixer_ids
+                .iter()
+                .all(|s| s.is_empty() && s.capacity() <= 64)
+        );
+        assert!(spike.finished_voices.capacity() <= MAX_FINISHED_VOICES_CAP);
+        assert!(spike.event_msg.capacity() <= MAX_AUDIO_EVENT_MSG_CAP);
     }
-    Ok(())
 }

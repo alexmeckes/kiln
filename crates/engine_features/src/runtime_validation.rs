@@ -81,6 +81,7 @@ fn scene_reads_cached() -> &'static BTreeSet<String> {
                 crate::camera::FOLLOW_CAMERA_STATE,
                 crate::camera::CAMERA_OBSTRUCTION_STATE,
                 crate::camera_shake2d::CAMERA_SHAKE2D,
+                crate::camera_shake3d::CAMERA_SHAKE3D,
                 crate::chunked_tiles::CHUNKED_LEVEL_MAP,
                 crate::chunked_tiles::LEVEL_CHUNK,
                 crate::chunked_tiles::CHUNK_STREAM_STATE,

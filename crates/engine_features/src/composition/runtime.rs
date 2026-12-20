@@ -229,6 +229,7 @@ impl Plugin for FeaturesPlugin {
             tile_animation::update,
         )?;
         camera_shake2d::install(builder)?;
+        camera_shake3d::install(builder)?;
         builder.add_reconcile_system(
             SystemDescriptor::new("features.reconcile")
                 .writes(PATH_FOLLOWER_STATE)

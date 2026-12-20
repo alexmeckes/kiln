@@ -191,6 +191,9 @@ pub trait ScriptHost {
     fn set_ui_text(&mut self, _entity_id: &str, _text: &str) -> Result<bool, String> {
         Ok(false)
     }
+    fn trigger_camera_shake(&mut self, _intensity: f64) -> Result<bool, String> {
+        Ok(false)
+    }
     fn set_active(&mut self, active: bool) -> Result<(), String>;
     fn despawn_self(&mut self);
 }
@@ -3415,6 +3418,27 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     t_min.max(0.0),
                     Some(span),
                 )?))
+            }
+            "trigger_camera_shake" => {
+                let intensity = expect_1_num(name, args, span)?;
+                if !intensity.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "trigger_camera_shake() intensity must be finite",
+                        Some(span),
+                    ));
+                }
+                if intensity < 0.0 {
+                    return Err(EvalError::type_error(
+                        "trigger_camera_shake() intensity must be >= 0",
+                        Some(span),
+                    ));
+                }
+                let clamped = canonical_f64(intensity.clamp(0.0, 1.0));
+                let updated = self
+                    .host
+                    .trigger_camera_shake(clamped)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Bool(updated))
             }
             "set_active" => {
                 if args.len() != 1 {

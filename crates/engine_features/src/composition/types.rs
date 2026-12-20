@@ -80,6 +80,7 @@ impl Plugin for FeaturesTypesPlugin {
         transform_constraints::register(builder)?;
         behavior::register(builder)?;
         camera_shake2d::register(builder)?;
+        camera_shake3d::register(builder)?;
         dormancy::register(builder)?;
         // Pair only the built-in feature callbacks installed above with their
         // fine-grained payload-read, trigger, and blocker contracts.

@@ -158,6 +158,27 @@ fn wire_eligible(shake: &CameraShake2d) -> bool {
         && *seed <= SAFE_WIRE_U64
 }
 
+/// Add `amount` trauma (clamped to `0..=1`) to every active `CameraShake2d`
+/// entity whose `active` flag is enabled. Returns the count of updated entities.
+pub fn trigger_camera_shake2d(world: &mut EngineWorld, amount: f32) -> usize {
+    if !amount.is_finite() || amount <= 0.0 || !world.has_component_type::<CameraShake2d>() {
+        return 0;
+    }
+    let targets: Vec<String> = world
+        .iter::<CameraShake2d>()
+        .filter(|&(id, shake)| shake.active && world.is_entity_active(id))
+        .map(|(id, _)| id.to_owned())
+        .collect();
+    let mut updated = 0usize;
+    for id in targets {
+        if let Some(shake) = world.get_mut::<CameraShake2d>(&id) {
+            shake.add_trauma(amount);
+            updated += 1;
+        }
+    }
+    updated
+}
+
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<CameraShake2d>(
         CAMERA_SHAKE2D,

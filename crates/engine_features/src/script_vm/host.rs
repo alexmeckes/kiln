@@ -1303,6 +1303,19 @@ impl ScriptHost for WorldScriptHost<'_> {
         Ok(updated)
     }
 
+    fn trigger_camera_shake(&mut self, intensity: f64) -> Result<bool, String> {
+        if !intensity.is_finite() || intensity < 0.0 {
+            return Err("trigger_camera_shake intensity must be finite and >= 0".into());
+        }
+        let amount = canonical_f32(intensity.clamp(0.0, 1.0) as f32);
+        if amount <= 0.0 {
+            return Ok(false);
+        }
+        let count_2d = crate::camera_shake2d::trigger_camera_shake2d(self.world, amount);
+        let count_3d = crate::camera_shake3d::trigger_camera_shake3d(self.world, amount);
+        Ok(count_2d + count_3d > 0)
+    }
+
     fn set_active(&mut self, active: bool) -> Result<(), String> {
         self.world.set_entity_active(self.entity_id, active)
     }
