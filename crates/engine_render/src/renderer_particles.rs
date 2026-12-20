@@ -11,18 +11,36 @@ pub(super) struct ParticleQuad<'a> {
     pub quad: sprites::Quad<'a>,
 }
 
-pub(super) struct Frame<'a> {
+#[derive(Default)]
+pub(super) struct ParticleChunk<'a> {
     pub xy: Vec<sprites::Quad<'a>>,
     pub billboards: Vec<ParticleQuad<'a>>,
     pub culled: usize,
     pub frustum_culled: usize,
     pub hidden: usize,
+    pub error: Option<String>,
 }
+
+pub(super) struct Frame<'a> {
+    pub xy: Vec<sprites::Quad<'a>>,
+    pub billboards: Vec<ParticleQuad<'a>>,
+    pub chunks: Vec<ParticleChunk<'a>>,
+    pub culled: usize,
+    pub frustum_culled: usize,
+    pub hidden: usize,
+}
+
+const PARALLEL_PARTICLE_THRESHOLD: usize = 512;
+const PARALLEL_PARTICLE_MIN_CHUNK: usize = 128;
 
 /// Conservative world-space AABB enclosing a billboard or XY particle quad,
 /// including rotated quads and velocity-stretched billboards. Returns `None`
 /// on non-finite inputs so invalid/degenerate transforms are never culled.
-pub(super) fn world_aabb(particle: &ParticleRenderInstance) -> Option<(Vec3, Vec3)> {
+#[inline]
+fn world_aabb_with_speed(
+    particle: &ParticleRenderInstance,
+    precomputed_speed: Option<f32>,
+) -> Option<(Vec3, Vec3)> {
     let position = Vec3::from_array(particle.position);
     if !position.is_finite() || !particle.size.is_finite() || particle.size < 0.0 {
         return None;
@@ -39,7 +57,9 @@ pub(super) fn world_aabb(particle: &ParticleRenderInstance) -> Option<(Vec3, Vec
             return None;
         }
         let width = particle.size * style.aspect_ratio;
-        let height = if let Some(vel) = particle.velocity {
+        let height = if let Some(speed) = precomputed_speed {
+            (particle.size + speed * style.stretch_seconds).min(style.max_length)
+        } else if let Some(vel) = particle.velocity {
             let v = Vec3::from_array(vel);
             if !v.is_finite() {
                 return None;
@@ -61,19 +81,31 @@ pub(super) fn world_aabb(particle: &ParticleRenderInstance) -> Option<(Vec3, Vec
     (min.is_finite() && max.is_finite()).then_some((min, max))
 }
 
+/// Conservative frustum classification for a particle instance. Always returns
+/// `FrustumContainment::Intersecting` when `frustum` is `None` or bounds are non-finite.
+#[inline]
+pub(super) fn classify_visibility(
+    particle: &ParticleRenderInstance,
+    precomputed_speed: Option<f32>,
+    frustum: Option<&super::gpu_bounds::FrustumPlanes>,
+) -> super::gpu_bounds::FrustumContainment {
+    let Some(frustum) = frustum else {
+        return super::gpu_bounds::FrustumContainment::Intersecting;
+    };
+    let Some((min, max)) = world_aabb_with_speed(particle, precomputed_speed) else {
+        return super::gpu_bounds::FrustumContainment::Intersecting;
+    };
+    frustum.classify_aabb(min, max)
+}
+
 /// Conservative frustum test for a particle instance. Always returns `true`
 /// when `frustum` is `None` or when the particle's world bounds are non-finite.
+#[cfg(test)]
 pub(super) fn is_visible(
     particle: &ParticleRenderInstance,
     frustum: Option<&super::gpu_bounds::FrustumPlanes>,
 ) -> bool {
-    let Some(frustum) = frustum else {
-        return true;
-    };
-    let Some((min, max)) = world_aabb(particle) else {
-        return true;
-    };
-    frustum.intersects_aabb(min, max)
+    classify_visibility(particle, None, frustum) != super::gpu_bounds::FrustumContainment::Outside
 }
 
 /// A quad is culled only if all four vertices lie outside a common homogeneous
@@ -109,6 +141,7 @@ fn validate_billboard(particle: &ParticleRenderInstance) -> Result<Option<Vec3>,
 fn billboard_axes(
     particle: &ParticleRenderInstance,
     velocity: Option<Vec3>,
+    speed: f32,
     mut bx: Vec4,
     mut by: Vec4,
 ) -> (Vec4, Vec4, f32, f32) {
@@ -132,8 +165,7 @@ fn billboard_axes(
             by = ry;
         }
     }
-    let height =
-        (particle.size + speed_squared.sqrt() * style.stretch_seconds).min(style.max_length);
+    let height = (particle.size + speed * style.stretch_seconds).min(style.max_length);
     (bx, by, particle.size * style.aspect_ratio, height)
 }
 
@@ -151,6 +183,7 @@ pub(super) fn frame<'a>(
     let mut result = Frame {
         xy: Vec::new(),
         billboards: Vec::new(),
+        chunks: Vec::new(),
         culled: 0,
         frustum_culled: 0,
         hidden: 0,
@@ -166,33 +199,63 @@ pub(super) fn frame<'a>(
     Ok(result)
 }
 
-pub(super) fn fill_frame<'a>(
+#[derive(Clone, Copy)]
+struct FrameBasis {
+    eye: Vec3,
+    forward: Vec3,
+    view_projection: Mat4,
+    view_frustum: Option<super::gpu_bounds::FrustumPlanes>,
+    billboard_x: Vec4,
+    billboard_y: Vec4,
+    billboard_z: Vec4,
+}
+
+impl FrameBasis {
+    fn new(
+        camera: &Camera,
+        aspect: f32,
+        precomputed: Option<(Mat4, Option<super::gpu_bounds::FrustumPlanes>)>,
+    ) -> Self {
+        let eye = camera.eye();
+        let (view_projection, view_frustum) = match precomputed {
+            Some(pair) => pair,
+            None => {
+                let vp = camera.matrix(aspect);
+                let frustum = vp
+                    .to_cols_array()
+                    .iter()
+                    .all(|v| v.is_finite())
+                    .then(|| super::gpu_bounds::FrustumPlanes::new(vp));
+                (vp, frustum)
+            }
+        };
+        let forward = (camera.target - eye).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward).normalize();
+        Self {
+            eye,
+            forward,
+            view_projection,
+            view_frustum,
+            billboard_x: right.extend(0.),
+            billboard_y: up.extend(0.),
+            billboard_z: (-forward).extend(0.),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_particle_slice<'a>(
     particles: &'a [ParticleRenderInstance],
-    camera: &Camera,
-    aspect: f32,
+    basis: &FrameBasis,
     hidden_emitters: &[&str],
     surfaces: &[(&str, &'a engine_model::SurfaceDefinition)],
-    result: &mut Frame<'a>,
+    xy_out: &mut Vec<sprites::Quad<'a>>,
+    billboards_out: &mut Vec<ParticleQuad<'a>>,
+    culled_out: &mut usize,
+    frustum_culled_out: &mut usize,
+    hidden_out: &mut usize,
 ) -> Result<(), String> {
-    #[cfg(feature = "allocation-tracing")]
-    let _preparation = crate::allocation_probe::PreparationScope::new(1);
-    if particles.len() > engine_features::MAX_WORLD_PARTICLES as usize {
-        return Err("Particle presentation exceeds 8192 live particles".into());
-    }
-    let eye = camera.eye();
-    let view_projection = camera.matrix(aspect);
-    let view_frustum = view_projection
-        .to_cols_array()
-        .iter()
-        .all(|v| v.is_finite())
-        .then(|| super::gpu_bounds::FrustumPlanes::new(view_projection));
-    let forward = (camera.target - eye).normalize();
-    let right = forward.cross(Vec3::Y).normalize();
-    let up = right.cross(forward).normalize();
-    let billboard_x = right.extend(0.);
-    let billboard_y = up.extend(0.);
-    let billboard_z = (-forward).extend(0.);
-    debug_assert!(result.xy.is_empty() && result.billboards.is_empty());
     // Particles from the same emitter are typically contiguous; cache emitter
     // lookups and validated texture IDs across consecutive instances.
     let mut cached_emitter: Option<(&str, bool, Option<&'a engine_model::SurfaceDefinition>)> =
@@ -219,7 +282,7 @@ pub(super) fn fill_frame<'a>(
             }
         };
         if is_hidden {
-            result.hidden += 1;
+            *hidden_out += 1;
             continue;
         }
         if surface.is_some() && particle.mesh.is_some() {
@@ -285,19 +348,27 @@ pub(super) fn fill_frame<'a>(
         }
         let velocity = validate_billboard(particle)?;
         if particle.size == 0. || (particle.color[3] <= 0. && surface.is_none()) {
-            result.culled += 1;
+            *culled_out += 1;
             continue;
         }
-        if !is_visible(particle, view_frustum.as_ref()) {
-            result.culled += 1;
-            result.frustum_culled += 1;
+        let speed = velocity.map_or(0.0, Vec3::length);
+        let containment = classify_visibility(
+            particle,
+            velocity.map(|_| speed),
+            basis.view_frustum.as_ref(),
+        );
+        if containment == super::gpu_bounds::FrustumContainment::Outside {
+            *culled_out += 1;
+            *frustum_culled_out += 1;
             continue;
         }
         let (bx, by, bz) = match particle.dimension {
             ParticleDimension::Xy => (Vec4::X, Vec4::Y, Vec4::Z),
-            ParticleDimension::Billboard => (billboard_x, billboard_y, billboard_z),
+            ParticleDimension::Billboard => {
+                (basis.billboard_x, basis.billboard_y, basis.billboard_z)
+            }
         };
-        let (bx, by, width, height) = billboard_axes(particle, velocity, bx, by);
+        let (bx, by, width, height) = billboard_axes(particle, velocity, speed, bx, by);
         let (x_axis, y_axis) = if particle.rotation == 0. {
             (bx * width, by * height)
         } else {
@@ -309,9 +380,11 @@ pub(super) fn fill_frame<'a>(
         };
         let w_axis = position.extend(1.) - 0.5 * (x_axis + y_axis);
         let model = Mat4::from_cols(x_axis, y_axis, bz, w_axis);
-        if !visible(model, view_projection) {
-            result.culled += 1;
-            result.frustum_culled += 1;
+        if containment != super::gpu_bounds::FrustumContainment::Inside
+            && !visible(model, basis.view_projection)
+        {
+            *culled_out += 1;
+            *frustum_culled_out += 1;
             continue;
         }
         let quad = sprites::Quad {
@@ -337,14 +410,157 @@ pub(super) fn fill_frame<'a>(
             },
         };
         match particle.dimension {
-            ParticleDimension::Xy => result.xy.push(quad),
-            ParticleDimension::Billboard => result.billboards.push(ParticleQuad {
-                depth: (position - eye).dot(forward),
+            ParticleDimension::Xy => xy_out.push(quad),
+            ParticleDimension::Billboard => billboards_out.push(ParticleQuad {
+                depth: (position - basis.eye).dot(basis.forward),
                 quad,
             }),
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn fill_frame<'a>(
+    particles: &'a [ParticleRenderInstance],
+    camera: &Camera,
+    aspect: f32,
+    hidden_emitters: &[&str],
+    surfaces: &[(&str, &'a engine_model::SurfaceDefinition)],
+    result: &mut Frame<'a>,
+) -> Result<(), String> {
+    fill_frame_impl(
+        particles,
+        camera,
+        aspect,
+        None,
+        hidden_emitters,
+        surfaces,
+        result,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fill_frame_with_view<'a>(
+    particles: &'a [ParticleRenderInstance],
+    camera: &Camera,
+    aspect: f32,
+    view_projection: Mat4,
+    view_frustum: Option<super::gpu_bounds::FrustumPlanes>,
+    hidden_emitters: &[&str],
+    surfaces: &[(&str, &'a engine_model::SurfaceDefinition)],
+    result: &mut Frame<'a>,
+) -> Result<(), String> {
+    fill_frame_impl(
+        particles,
+        camera,
+        aspect,
+        Some((view_projection, view_frustum)),
+        hidden_emitters,
+        surfaces,
+        result,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_frame_impl<'a>(
+    particles: &'a [ParticleRenderInstance],
+    camera: &Camera,
+    aspect: f32,
+    precomputed_view: Option<(Mat4, Option<super::gpu_bounds::FrustumPlanes>)>,
+    hidden_emitters: &[&str],
+    surfaces: &[(&str, &'a engine_model::SurfaceDefinition)],
+    result: &mut Frame<'a>,
+    allow_parallel: bool,
+) -> Result<(), String> {
+    #[cfg(feature = "allocation-tracing")]
+    let _preparation = crate::allocation_probe::PreparationScope::new(1);
+    if particles.len() > engine_features::MAX_WORLD_PARTICLES as usize {
+        return Err("Particle presentation exceeds 8192 live particles".into());
+    }
+    debug_assert!(result.xy.is_empty() && result.billboards.is_empty());
+    let basis = FrameBasis::new(camera, aspect, precomputed_view);
+    let worker_count = crate::parallel::worker_count();
+    if allow_parallel && worker_count > 1 && particles.len() >= PARALLEL_PARTICLE_THRESHOLD {
+        let num_chunks = worker_count
+            .min(particles.len() / PARALLEL_PARTICLE_MIN_CHUNK)
+            .max(1);
+        if result.chunks.len() < num_chunks {
+            result
+                .chunks
+                .resize_with(num_chunks, ParticleChunk::default);
+        }
+        let base_chunk = particles.len() / num_chunks;
+        let remainder = particles.len() % num_chunks;
+        crate::parallel::for_each_chunk_mut(
+            &mut result.chunks[..num_chunks],
+            1,
+            |offset, slots| {
+                for (local_i, chunk) in slots.iter_mut().enumerate() {
+                    let chunk_idx = offset + local_i;
+                    let start = chunk_idx * base_chunk + chunk_idx.min(remainder);
+                    let len = base_chunk + usize::from(chunk_idx < remainder);
+                    let end = start + len;
+                    chunk.xy.clear();
+                    chunk.billboards.clear();
+                    chunk.culled = 0;
+                    chunk.frustum_culled = 0;
+                    chunk.hidden = 0;
+                    chunk.error = process_particle_slice(
+                        &particles[start..end],
+                        &basis,
+                        hidden_emitters,
+                        surfaces,
+                        &mut chunk.xy,
+                        &mut chunk.billboards,
+                        &mut chunk.culled,
+                        &mut chunk.frustum_culled,
+                        &mut chunk.hidden,
+                    )
+                    .err();
+                }
+            },
+        );
+        // Surface the exact first error in ascending particle index order.
+        for chunk in &mut result.chunks[..num_chunks] {
+            if let Some(err) = chunk.error.take() {
+                for slot in &mut result.chunks[..num_chunks] {
+                    slot.xy.clear();
+                    slot.billboards.clear();
+                    slot.error = None;
+                }
+                return Err(err);
+            }
+        }
+        let total_xy: usize = result.chunks[..num_chunks].iter().map(|c| c.xy.len()).sum();
+        let total_billboards: usize = result.chunks[..num_chunks]
+            .iter()
+            .map(|c| c.billboards.len())
+            .sum();
+        result.xy.reserve(total_xy);
+        result.billboards.reserve(total_billboards);
+        for chunk in &mut result.chunks[..num_chunks] {
+            result.culled += chunk.culled;
+            result.frustum_culled += chunk.frustum_culled;
+            result.hidden += chunk.hidden;
+            result.xy.append(&mut chunk.xy);
+            result.billboards.append(&mut chunk.billboards);
+        }
+        return Ok(());
+    }
+    process_particle_slice(
+        particles,
+        &basis,
+        hidden_emitters,
+        surfaces,
+        &mut result.xy,
+        &mut result.billboards,
+        &mut result.culled,
+        &mut result.frustum_culled,
+        &mut result.hidden,
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -549,4 +765,254 @@ pub(super) fn fill_meshes_sorted_into(
             }),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::gpu_bounds::{FrustumContainment, FrustumPlanes};
+    use super::super::particle_scratch;
+    use super::*;
+
+    fn make_particle(serial: u32, pos: [f32; 3], dim: ParticleDimension) -> ParticleRenderInstance {
+        ParticleRenderInstance {
+            emitter: if serial.is_multiple_of(37) {
+                "hidden-emitter".into()
+            } else {
+                format!("emitter-{}", serial % 4)
+            },
+            serial,
+            position: pos,
+            size: if serial.is_multiple_of(53) { 0.0 } else { 0.4 },
+            rotation: if serial.is_multiple_of(3) {
+                0.0
+            } else {
+                (serial as f32) * 0.17
+            },
+            color: [
+                0.8,
+                0.5,
+                0.2,
+                if serial.is_multiple_of(41) { 0.0 } else { 0.9 },
+            ],
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            texture: None,
+            dimension: dim,
+            blend: if serial.is_multiple_of(2) {
+                ParticleBlend::Additive
+            } else {
+                ParticleBlend::Alpha
+            },
+            layer: (serial % 5) as i32 - 2,
+            soft_distance: if dim == ParticleDimension::Billboard {
+                0.5
+            } else {
+                0.0
+            },
+            mesh: None,
+            billboard: (dim == ParticleDimension::Billboard && serial.is_multiple_of(5)).then_some(
+                engine_model::ParticleBillboard {
+                    velocity_aligned: true,
+                    aspect_ratio: 0.75,
+                    stretch_seconds: 0.25,
+                    max_length: 2.5,
+                },
+            ),
+            velocity: (dim == ParticleDimension::Billboard && serial.is_multiple_of(5))
+                .then_some([2.0, 3.0, -1.0]),
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct QuadSig {
+        entity: String,
+        layer: i32,
+        depth: u32,
+        index: usize,
+        additive: bool,
+        model: [u32; 16],
+        tint: [u32; 4],
+    }
+
+    fn quad_signature(q: &sprites::Quad<'_>) -> QuadSig {
+        let model: [u32; 16] = std::array::from_fn(|i| q.instance.model[i / 4][i % 4].to_bits());
+        let tint: [u32; 4] = q.instance.tint.map(f32::to_bits);
+        QuadSig {
+            entity: q.entity.to_string(),
+            layer: q.layer,
+            depth: q.depth.to_bits(),
+            index: q.index,
+            additive: q.additive,
+            model,
+            tint,
+        }
+    }
+
+    #[test]
+    fn wave49_parallel_particle_fill_frame_matches_sequential_bit_exact_and_reuses_pool() {
+        let camera = Camera {
+            perspective: false,
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 10.0,
+            ortho_height: 8.0,
+            ..Default::default()
+        };
+        let vp = camera.matrix(1.0);
+        let frustum = FrustumPlanes::new(vp);
+
+        // Verify Inside / Intersecting / Outside classification on individual particles.
+        let p_in = make_particle(1, [0.0, 0.0, 0.0], ParticleDimension::Billboard);
+        let p_edge = make_particle(2, [4.0, 0.0, 0.0], ParticleDimension::Billboard);
+        let p_out = make_particle(3, [40.0, 0.0, 0.0], ParticleDimension::Billboard);
+        assert_eq!(
+            classify_visibility(&p_in, None, Some(&frustum)),
+            FrustumContainment::Inside
+        );
+        assert_eq!(
+            classify_visibility(&p_edge, None, Some(&frustum)),
+            FrustumContainment::Intersecting
+        );
+        assert_eq!(
+            classify_visibility(&p_out, None, Some(&frustum)),
+            FrustumContainment::Outside
+        );
+
+        // Build 2,048 mixed particles crossing Inside, Intersecting, Outside, Xy, Billboard, hidden, zero-alpha.
+        let particles: Vec<ParticleRenderInstance> = (0..2_048u32)
+            .map(|i| {
+                let x = match i % 4 {
+                    0 => ((i % 32) as f32) * 0.15 - 2.4, // strictly inside [-4, 4]
+                    1 => 4.0 + ((i % 5) as f32 - 2.0) * 0.12, // boundary intersecting
+                    2 => 30.0 + (i % 10) as f32,         // strictly outside
+                    _ => ((i % 24) as f32) * 0.2 - 2.4,  // inside
+                };
+                let y = ((i / 32) as f32 % 16.0) * 0.3 - 2.4;
+                let dim = if i.is_multiple_of(3) {
+                    ParticleDimension::Xy
+                } else {
+                    ParticleDimension::Billboard
+                };
+                make_particle(i, [x, y, (i % 7) as f32 * 0.1 - 0.3], dim)
+            })
+            .collect();
+
+        let hidden = ["hidden-emitter"];
+        let mut seq_frame = Frame {
+            xy: Vec::new(),
+            billboards: Vec::new(),
+            chunks: Vec::new(),
+            culled: 0,
+            frustum_culled: 0,
+            hidden: 0,
+        };
+        fill_frame_impl(
+            &particles,
+            &camera,
+            1.0,
+            Some((vp, Some(frustum))),
+            &hidden,
+            &[],
+            &mut seq_frame,
+            false,
+        )
+        .unwrap();
+
+        let mut pool = particle_scratch::Pool::default();
+        {
+            let mut par_frame = pool.lease();
+            fill_frame_with_view(
+                &particles,
+                &camera,
+                1.0,
+                vp,
+                Some(frustum),
+                &hidden,
+                &[],
+                &mut par_frame,
+            )
+            .unwrap();
+            assert_eq!(par_frame.culled, seq_frame.culled);
+            assert_eq!(par_frame.frustum_culled, seq_frame.frustum_culled);
+            assert_eq!(par_frame.hidden, seq_frame.hidden);
+            assert_eq!(par_frame.xy.len(), seq_frame.xy.len());
+            assert_eq!(par_frame.billboards.len(), seq_frame.billboards.len());
+            assert!(par_frame.frustum_culled > 300);
+            assert!(par_frame.xy.len() > 200 && par_frame.billboards.len() > 400);
+            for (a, b) in par_frame.xy.iter().zip(&seq_frame.xy) {
+                assert_eq!(quad_signature(a), quad_signature(b));
+            }
+            for (a, b) in par_frame.billboards.iter().zip(&seq_frame.billboards) {
+                assert_eq!(a.depth.to_bits(), b.depth.to_bits());
+                assert_eq!(quad_signature(&a.quad), quad_signature(&b.quad));
+            }
+        }
+        // Second identical frame reuses pooled billboards, xy, and per-worker chunks with zero growth/trims.
+        let growth_after_first = pool.receipt()["growth_views"].as_u64().unwrap();
+        {
+            let mut par_frame = pool.lease();
+            fill_frame_with_view(
+                &particles,
+                &camera,
+                1.0,
+                vp,
+                Some(frustum),
+                &hidden,
+                &[],
+                &mut par_frame,
+            )
+            .unwrap();
+            assert_eq!(par_frame.xy.len(), seq_frame.xy.len());
+            assert_eq!(par_frame.billboards.len(), seq_frame.billboards.len());
+        }
+        assert_eq!(
+            pool.receipt()["growth_views"].as_u64().unwrap(),
+            growth_after_first,
+            "steady-state parallel particle frame must reuse pooled buffers without growth"
+        );
+        assert_eq!(pool.receipt()["trims"], 0);
+
+        // Deterministic first-error priority across parallel chunks.
+        let mut bad_particles = particles.clone();
+        bad_particles[700].billboard = Some(engine_model::ParticleBillboard {
+            velocity_aligned: false,
+            aspect_ratio: 1.0,
+            stretch_seconds: 0.0,
+            max_length: 1.0,
+        });
+        bad_particles[700].velocity = None; // paired velocity error at index 700
+        bad_particles[1500].size = -5.0; // invalid geometry error at index 1500
+        let mut seq_err_frame = Frame {
+            xy: Vec::new(),
+            billboards: Vec::new(),
+            chunks: Vec::new(),
+            culled: 0,
+            frustum_culled: 0,
+            hidden: 0,
+        };
+        let seq_err = fill_frame_impl(
+            &bad_particles,
+            &camera,
+            1.0,
+            None,
+            &hidden,
+            &[],
+            &mut seq_err_frame,
+            false,
+        )
+        .unwrap_err();
+        let mut par_err_frame = pool.lease();
+        let par_err = fill_frame_with_view(
+            &bad_particles,
+            &camera,
+            1.0,
+            vp,
+            Some(frustum),
+            &hidden,
+            &[],
+            &mut par_err_frame,
+        )
+        .unwrap_err();
+        assert_eq!(par_err, seq_err);
+    }
 }

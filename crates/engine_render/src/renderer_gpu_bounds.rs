@@ -120,7 +120,9 @@ pub(super) enum FrustumContainment {
 #[derive(Clone, Copy)]
 pub(super) struct FrustumPlanes {
     finite: bool,
-    planes: [(DVec4, DVec4); 6],
+    /// Precomputed `(plane = a + b, plane.xyz.abs(), a.abs() + b.abs())` per frustum face
+    /// so every `classify_aabb` avoids recomputing 18 `DVec4` additions and `abs()` ops.
+    planes: [(DVec4, DVec3, DVec4); 6],
 }
 
 impl FrustumPlanes {
@@ -128,21 +130,25 @@ impl FrustumPlanes {
         if !projection.is_finite() {
             return Self {
                 finite: false,
-                planes: [(DVec4::ZERO, DVec4::ZERO); 6],
+                planes: [(DVec4::ZERO, DVec3::ZERO, DVec4::ZERO); 6],
             };
         }
         let m = DMat4::from_cols_array(&projection.to_cols_array().map(f64::from)).transpose();
         let rows = [m.x_axis, m.y_axis, m.z_axis, m.w_axis];
+        let pack = |a: DVec4, b: DVec4| {
+            let plane = a + b;
+            (plane, plane.truncate().abs(), a.abs() + b.abs())
+        };
         // WebGPU homogeneous clipping: -w<=x,y<=w and 0<=z<=w.
         Self {
             finite: true,
             planes: [
-                (rows[3], rows[0]),
-                (rows[3], -rows[0]),
-                (rows[3], rows[1]),
-                (rows[3], -rows[1]),
-                (rows[2], DVec4::ZERO),
-                (rows[3], -rows[2]),
+                pack(rows[3], rows[0]),
+                pack(rows[3], -rows[0]),
+                pack(rows[3], rows[1]),
+                pack(rows[3], -rows[1]),
+                pack(rows[2], DVec4::ZERO),
+                pack(rows[3], -rows[2]),
             ],
         }
     }
@@ -193,11 +199,10 @@ impl Bounds {
         let center4 = self.center.extend(1.);
         let abs_extent4 = (self.center.abs() + self.half).extend(1.);
         let mut all_inside = true;
-        for &(a, b) in &frustum.planes {
-            let plane = a + b;
+        for &(plane, abs_plane_xyz, abs_sum) in &frustum.planes {
             let center_dot = plane.dot(center4);
-            let extent = plane.truncate().abs().dot(self.half);
-            let magnitude = (a.abs() + b.abs()).dot(abs_extent4);
+            let extent = abs_plane_xyz.dot(self.half);
+            let magnitude = abs_sum.dot(abs_extent4);
             let margin = 64. * f64::from(f32::EPSILON) * magnitude.max(1.);
             if center_dot + extent < -margin {
                 return FrustumContainment::Outside;
