@@ -14,8 +14,11 @@ use super::{
     is_valid_script_string, validate_script_value,
 };
 use crate::audio_mixer::{AudioMixer, AudioPlayOptions};
+use crate::ui::{UiElement, UiState};
+use crate::ui_text::{UiText, UiTextSpan};
 use engine_core::{
-    EngineBuilder, EngineWorld, InputState, Plugin, SystemDescriptor, TickContext, Transform,
+    EngineBuilder, EngineWorld, InputState, Material, Plugin, Shape, Sprite, SystemDescriptor,
+    TickContext, Transform,
     activation::{ACTIVATION, ActivationPlugin},
 };
 use engine_model::{EntityDef, Scene};
@@ -1172,6 +1175,132 @@ impl ScriptHost for WorldScriptHost<'_> {
             }
         }
         Ok(())
+    }
+
+    fn set_color(&mut self, color: [f64; 3]) -> Result<bool, String> {
+        if !color.iter().all(|v| v.is_finite()) {
+            return Err("set_color RGB components must be finite".into());
+        }
+        let rgb = [
+            canonical_f32(color[0].clamp(0.0, 1.0) as f32),
+            canonical_f32(color[1].clamp(0.0, 1.0) as f32),
+            canonical_f32(color[2].clamp(0.0, 1.0) as f32),
+        ];
+        let mut updated = false;
+        if self.world.has_component_type::<Shape>()
+            && let Some(mut shape) = self.world.get::<Shape>(self.entity_id).cloned()
+        {
+            shape.color = rgb;
+            self.world.insert(self.entity_id, shape)?;
+            updated = true;
+        }
+        if self.world.has_component_type::<Material>()
+            && let Some(mut material) = self.world.get::<Material>(self.entity_id).cloned()
+        {
+            material.color = rgb;
+            self.world.insert(self.entity_id, material)?;
+            updated = true;
+        }
+        Ok(updated)
+    }
+
+    fn set_emissive(&mut self, emissive: [f64; 3]) -> Result<bool, String> {
+        if !emissive.iter().all(|v| v.is_finite()) {
+            return Err("set_emissive RGB components must be finite".into());
+        }
+        let rgb = [
+            canonical_f32(emissive[0].clamp(0.0, 10.0) as f32),
+            canonical_f32(emissive[1].clamp(0.0, 10.0) as f32),
+            canonical_f32(emissive[2].clamp(0.0, 10.0) as f32),
+        ];
+        if self.world.has_component_type::<Material>()
+            && let Some(mut material) = self.world.get::<Material>(self.entity_id).cloned()
+        {
+            material.emissive = rgb;
+            self.world.insert(self.entity_id, material)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn set_sprite_tint(&mut self, tint: [f64; 4]) -> Result<bool, String> {
+        if !tint.iter().all(|v| v.is_finite()) {
+            return Err("set_sprite_tint RGBA components must be finite".into());
+        }
+        let rgba = [
+            canonical_f32(tint[0].clamp(0.0, 1.0) as f32),
+            canonical_f32(tint[1].clamp(0.0, 1.0) as f32),
+            canonical_f32(tint[2].clamp(0.0, 1.0) as f32),
+            canonical_f32(tint[3].clamp(0.0, 1.0) as f32),
+        ];
+        if self.world.has_component_type::<Sprite>()
+            && let Some(mut sprite) = self.world.get::<Sprite>(self.entity_id).cloned()
+        {
+            sprite.tint = rgba;
+            self.world.insert(self.entity_id, sprite)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn set_ui_text(&mut self, entity_id: &str, text: &str) -> Result<bool, String> {
+        if text.len() > MAX_SCRIPT_STRING_BYTES
+            || text
+                .chars()
+                .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+        {
+            return Err(format!(
+                "set_ui_text content must be <= {MAX_SCRIPT_STRING_BYTES} bytes of valid text"
+            ));
+        }
+        if entity_id.is_empty()
+            || !self.world.contains(entity_id)
+            || !self.world.is_entity_active(entity_id)
+        {
+            return Ok(false);
+        }
+        let mut updated = false;
+        let has_ui_element = self.world.has_component_type::<UiElement>()
+            && self.world.get::<UiElement>(entity_id).is_some();
+        if self.world.has_component_type::<UiText>()
+            && let Some(mut ui_text) = self.world.get::<UiText>(entity_id).cloned()
+        {
+            if let Some(first) = ui_text.spans.first_mut() {
+                first.text.clear();
+                first.text.push_str(text);
+                first.binding = None;
+                ui_text.spans.truncate(1);
+                self.world.insert(entity_id, ui_text)?;
+                updated = true;
+            } else if !has_ui_element {
+                ui_text.spans.push(UiTextSpan {
+                    text: text.to_owned(),
+                    binding: None,
+                    color: None,
+                    font_size: None,
+                    bold: false,
+                    italic: false,
+                    underline: false,
+                });
+                self.world.insert(entity_id, ui_text)?;
+                updated = true;
+            }
+        }
+        if has_ui_element && let Some(mut element) = self.world.get::<UiElement>(entity_id).cloned()
+        {
+            element.text.clear();
+            element.text.push_str(text);
+            self.world.insert(entity_id, element)?;
+            if self.world.has_component_type::<UiState>()
+                && let Some(mut state) = self.world.get::<UiState>(entity_id).cloned()
+            {
+                state.text.clear();
+                state.text.push_str(text);
+                self.world.insert(entity_id, state)?;
+            }
+            updated = true;
+        }
+        Ok(updated)
     }
 
     fn set_active(&mut self, active: bool) -> Result<(), String> {

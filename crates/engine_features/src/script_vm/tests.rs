@@ -3436,3 +3436,296 @@ fn wave42_lazy_labels_mid_tick_despawn_and_empty_tick_fast_path() {
         Some(&ScriptValue::Int(77))
     );
 }
+
+#[test]
+fn wave46_script_vm_v12_visual_hud_and_ray_builtins() {
+    use crate::UI;
+    use crate::ui::{UiElement, UiState};
+    use crate::ui_text::{UI_TEXT, UiText};
+    use engine_core::{Material, Shape, Sprite};
+    use engine_model::SHAPE;
+    const MATERIAL: &str = "engine.material@1";
+    const SPRITE: &str = "engine.sprite@1";
+
+    const SCENE_ID: &str = "e9460000-0000-4000-8000-000000000000";
+    const MESH_ENT: &str = "e9460000-0000-4000-8000-000000000001";
+    const SPRITE_ENT: &str = "e9460000-0000-4000-8000-000000000002";
+    const HUD_ENT: &str = "e9460000-0000-4000-8000-000000000003";
+    const RICH_HUD_ENT: &str = "e9460000-0000-4000-8000-000000000004";
+    const INACTIVE_HUD_ENT: &str = "e9460000-0000-4000-8000-000000000005";
+    const MISSING_ENT: &str = "e9460000-0000-4000-8000-000000000099";
+
+    let mesh_script = format!(
+        r#"
+        fn on_tick() {{
+            set_var("color_ok", set_color(1.5, -0.2, 0.4));
+            set_var("emissive_ok", set_emissive(15.0, -1.0, 2.5));
+            set_var("sprite_missing", set_sprite_tint(0.5, 0.5, 0.5, 1.0));
+            set_var("hud_ok", set_ui_text("{HUD_ENT}", "SCORE: 42"));
+            set_var("rich_hud_ok", set_ui_text("{RICH_HUD_ENT}", "HP: 100"));
+            set_var("inactive_hud_ok", set_ui_text("{INACTIVE_HUD_ENT}", "NOPE"));
+            set_var("missing_hud_ok", set_ui_text("{MISSING_ENT}", "NOPE"));
+
+            // ray_hits_sphere cases (normalized direction)
+            set_var("sph_hit", ray_hits_sphere(0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 5.0, 0.0, 0.0, 1.0));
+            set_var("sph_inside", ray_hits_sphere(5.2, 0.0, 0.0, 1.0, 0.0, 0.0, 5.0, 0.0, 0.0, 1.0));
+            set_var("sph_surface", ray_hits_sphere(4.0, 0.0, 0.0, 1.0, 0.0, 0.0, 5.0, 0.0, 0.0, 1.0));
+            set_var("sph_tangent", ray_hits_sphere(0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 5.0, 0.0, 0.0, 1.0));
+            set_var("sph_miss", ray_hits_sphere(0.0, 2.0, 0.0, 1.0, 0.0, 0.0, 5.0, 0.0, 0.0, 1.0));
+            set_var("sph_behind", ray_hits_sphere(0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 5.0, 0.0, 0.0, 1.0));
+            set_var("sph_r0_hit", ray_hits_sphere(0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 7.0, 0.0, 0.0));
+            set_var("sph_r0_miss", ray_hits_sphere(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 7.0, 0.0, 0.0));
+
+            // ray_hits_aabb_2d cases
+            set_var("box_axis_hit", ray_hits_aabb_2d(0.0, 2.0, 5.0, 0.0, 3.0, 1.0, 6.0, 4.0));
+            set_var("box_diag_hit", ray_hits_aabb_2d(0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 4.0, 4.0));
+            set_var("box_inside", ray_hits_aabb_2d(4.0, 2.0, 1.0, 0.0, 3.0, 1.0, 6.0, 4.0));
+            set_var("box_graze", ray_hits_aabb_2d(0.0, 1.0, 1.0, 0.0, 3.0, 1.0, 6.0, 4.0));
+            set_var("box_parallel_miss", ray_hits_aabb_2d(0.0, 5.0, 1.0, 0.0, 3.0, 1.0, 6.0, 4.0));
+            set_var("box_behind", ray_hits_aabb_2d(0.0, 2.0, -1.0, 0.0, 3.0, 1.0, 6.0, 4.0));
+            set_var("box_miss", ray_hits_aabb_2d(0.0, 0.0, 1.0, 3.0, 3.0, 1.0, 6.0, 4.0));
+        }}
+        "#
+    );
+
+    let sprite_script = r#"
+        fn on_tick() {
+            set_var("tint_ok", set_sprite_tint(1.2, -0.5, 0.25, 0.75));
+            set_var("color_missing", set_color(0.2, 0.3, 0.4));
+            set_var("emissive_missing", set_emissive(1.0, 1.0, 1.0));
+        }
+    "#;
+
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(crate::FeaturesPlugin).unwrap();
+    builder.add_plugin(ScriptPlugin).unwrap();
+
+    let texture_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let scene: Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": SCENE_ID,
+        "label": "Wave 46 Script VM v12",
+        "entities": {
+            MESH_ENT: {
+                "label": "Crystal",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    SHAPE: { "kind": "box", "color": [0.1, 0.1, 0.1] },
+                    MATERIAL: { "color": [0.1, 0.1, 0.1], "roughness": 0.4, "metallic": 0.0 },
+                    SCRIPT: { "source": mesh_script }
+                }
+            },
+            SPRITE_ENT: {
+                "label": "Ship",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [1.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    SPRITE: { "texture": texture_hash, "tint": [1.0, 1.0, 1.0, 1.0] },
+                    SCRIPT: { "source": sprite_script }
+                }
+            },
+            HUD_ENT: {
+                "label": "HudScore",
+                "parent": null,
+                "components": {
+                    UI: { "kind": "text", "text": "SCORE: 0", "rect": [10.0, 10.0, 200.0, 32.0] },
+                    UI_TEXT: { "spans": [] }
+                }
+            },
+            RICH_HUD_ENT: {
+                "label": "HudHp",
+                "parent": null,
+                "components": {
+                    UI: { "kind": "text", "text": "HP: 0", "rect": [10.0, 50.0, 200.0, 32.0] },
+                    UI_TEXT: {
+                        "spans": [
+                            { "text": "HP: 0", "color": null, "font_size": null, "bold": true, "italic": false, "underline": false },
+                            { "text": " / 100", "color": null, "font_size": null, "bold": false, "italic": false, "underline": false }
+                        ]
+                    }
+                }
+            },
+            INACTIVE_HUD_ENT: {
+                "label": "HudHidden",
+                "parent": null,
+                "components": {
+                    UI: { "kind": "text", "text": "KEEP", "rect": [10.0, 90.0, 200.0, 32.0] },
+                    engine_core::activation::ACTIVATION: { "enabled": false }
+                }
+            }
+        }
+    }))
+    .unwrap();
+
+    // 1) Live Engine + FeaturesPlugin + ScriptPlugin run + checkpoint/restore parity.
+    let mut eng = builder.build(scene, 46).unwrap();
+    eng.step(InputState::default()).unwrap();
+    let cp = eng.checkpoint().unwrap();
+    let mut restored = eng.restored_candidate(cp).unwrap();
+    for _ in 0..3 {
+        eng.step(InputState::default()).unwrap();
+        restored.step(InputState::default()).unwrap();
+    }
+    assert_eq!(
+        eng.checkpoint().unwrap().checksum,
+        restored.checkpoint().unwrap().checksum
+    );
+
+    let state = restored.world().resource::<ScriptState>().unwrap();
+    assert!(
+        state.last_errors.is_empty(),
+        "unexpected script errors: {:?}",
+        state.last_errors
+    );
+    let mvars = &state.entity_vars[MESH_ENT];
+    let svars = &state.entity_vars[SPRITE_ENT];
+
+    assert_eq!(mvars["color_ok"], ScriptValue::Bool(true));
+    assert_eq!(mvars["emissive_ok"], ScriptValue::Bool(true));
+    assert_eq!(mvars["sprite_missing"], ScriptValue::Bool(false));
+    assert_eq!(mvars["hud_ok"], ScriptValue::Bool(true));
+    assert_eq!(mvars["rich_hud_ok"], ScriptValue::Bool(true));
+    assert_eq!(mvars["inactive_hud_ok"], ScriptValue::Bool(false));
+    assert_eq!(mvars["missing_hud_ok"], ScriptValue::Bool(false));
+    assert_eq!(svars["tint_ok"], ScriptValue::Bool(true));
+    assert_eq!(svars["color_missing"], ScriptValue::Bool(false));
+    assert_eq!(svars["emissive_missing"], ScriptValue::Bool(false));
+
+    // Visual & HUD component state updated and clamped cleanly.
+    assert_eq!(
+        restored.world().get::<Shape>(MESH_ENT).unwrap().color,
+        [1.0, 0.0, 0.4]
+    );
+    assert_eq!(
+        restored.world().get::<Material>(MESH_ENT).unwrap().color,
+        [1.0, 0.0, 0.4]
+    );
+    assert_eq!(
+        restored.world().get::<Material>(MESH_ENT).unwrap().emissive,
+        [10.0, 0.0, 2.5]
+    );
+    assert_eq!(
+        restored.world().get::<Sprite>(SPRITE_ENT).unwrap().tint,
+        [1.0, 0.0, 0.25, 0.75]
+    );
+    assert_eq!(
+        restored.world().get::<UiElement>(HUD_ENT).unwrap().text,
+        "SCORE: 42"
+    );
+    assert_eq!(
+        restored.world().get::<UiState>(HUD_ENT).unwrap().text,
+        "SCORE: 42"
+    );
+    let rich = restored.world().get::<UiText>(RICH_HUD_ENT).unwrap();
+    assert_eq!(rich.spans.len(), 1);
+    assert_eq!(rich.spans[0].text, "HP: 100");
+    assert_eq!(
+        restored
+            .world()
+            .get::<UiElement>(INACTIVE_HUD_ENT)
+            .unwrap()
+            .text,
+        "KEEP"
+    );
+
+    // Analytical ray-sphere assertions.
+    assert!((mvars["sph_hit"].as_f64().unwrap() - 4.0).abs() < 1e-12);
+    assert_eq!(
+        mvars["sph_inside"].as_f64().unwrap().to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_eq!(
+        mvars["sph_surface"].as_f64().unwrap().to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert!((mvars["sph_tangent"].as_f64().unwrap() - 5.0).abs() < 1e-12);
+    assert_eq!(mvars["sph_miss"], ScriptValue::Float(-1.0));
+    assert_eq!(mvars["sph_behind"], ScriptValue::Float(-1.0));
+    assert!((mvars["sph_r0_hit"].as_f64().unwrap() - 7.0).abs() < 1e-12);
+    assert_eq!(mvars["sph_r0_miss"], ScriptValue::Float(-1.0));
+
+    // Analytical ray-AABB 2D assertions.
+    assert!((mvars["box_axis_hit"].as_f64().unwrap() - 3.0).abs() < 1e-12);
+    assert!((mvars["box_diag_hit"].as_f64().unwrap() - libm::sqrt(8.0)).abs() < 1e-12);
+    assert_eq!(
+        mvars["box_inside"].as_f64().unwrap().to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert!((mvars["box_graze"].as_f64().unwrap() - 3.0).abs() < 1e-12);
+    assert_eq!(mvars["box_parallel_miss"], ScriptValue::Float(-1.0));
+    assert_eq!(mvars["box_behind"], ScriptValue::Float(-1.0));
+    assert_eq!(mvars["box_miss"], ScriptValue::Float(-1.0));
+
+    // 2) Validation error paths: non-finite, type/domain, and arity.
+    let mut host = MockHost::default();
+    host.vars.insert("nan".into(), ScriptValue::Float(f64::NAN));
+    host.vars
+        .insert("inf".into(), ScriptValue::Float(f64::INFINITY));
+    host.vars.insert("huge".into(), ScriptValue::Float(1e308));
+    host.vars.insert(
+        "long_str".into(),
+        ScriptValue::Str("a".repeat(MAX_SCRIPT_STRING_BYTES + 1)),
+    );
+    host.vars.insert(
+        "ctrl_str".into(),
+        ScriptValue::Str("bad\u{0000}text".into()),
+    );
+
+    for bad in [
+        "let x = set_color(get_var(\"nan\"), 0.0, 0.0);",
+        "let x = set_emissive(0.0, get_var(\"inf\"), 0.0);",
+        "let x = set_sprite_tint(0.0, 0.0, 0.0, get_var(\"nan\"));",
+        "let x = ray_hits_sphere(get_var(\"nan\"), 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 1.0);",
+        "let x = ray_hits_sphere(0.0, 0.0, 0.0, get_var(\"huge\"), 0.0, 0.0, 2.0, 0.0, 0.0, 1.0);",
+        "let x = ray_hits_aabb_2d(get_var(\"inf\"), 0.0, 1.0, 0.0, 1.0, 1.0, 2.0, 2.0);",
+        "let x = ray_hits_aabb_2d(0.0, 0.0, get_var(\"huge\"), 0.0, 1.0, 1.0, 2.0, 2.0);",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_non_finite", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    for bad in [
+        "let x = set_color(\"r\", 0.0, 0.0);",
+        "let x = set_emissive(0.0, false, 0.0);",
+        "let x = set_sprite_tint(0.0, 0.0, 0.0, null);",
+        "let x = set_ui_text(123, \"hi\");",
+        "let x = set_ui_text(\"id\", 456);",
+        "let x = set_ui_text(\"id\", get_var(\"long_str\"));",
+        "let x = set_ui_text(\"id\", get_var(\"ctrl_str\"));",
+        "let x = ray_hits_sphere(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0);",
+        "let x = ray_hits_sphere(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -0.5);",
+        "let x = ray_hits_aabb_2d(0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0);",
+        "let x = ray_hits_aabb_2d(0.0, 0.0, 1.0, 0.0, 5.0, 1.0, 2.0, 2.0);",
+        "let x = ray_hits_aabb_2d(0.0, 0.0, 1.0, 0.0, 1.0, 5.0, 2.0, 2.0);",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_type_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    for bad in [
+        "let x = set_color(1.0, 1.0);",
+        "let x = set_emissive(1.0);",
+        "let x = set_sprite_tint(1.0, 1.0, 1.0);",
+        "let x = set_ui_text(\"id\");",
+        "let x = ray_hits_sphere(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);",
+        "let x = ray_hits_aabb_2d(0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 2.0);",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_arity_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+}
