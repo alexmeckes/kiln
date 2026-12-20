@@ -42,6 +42,19 @@ pub(super) fn eligible(source: &SpriteAnimation) -> bool {
     })
 }
 
+pub(super) fn state_eligible(state: &SpriteAnimationState) -> bool {
+    let SpriteAnimationState {
+        source_hash: _,
+        clip: _,
+        position_ticks: _,
+        cycles,
+        playing: _,
+        flip_x: _,
+        flip_y: _,
+    } = state;
+    *cycles <= 9_007_199_254_740_991
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

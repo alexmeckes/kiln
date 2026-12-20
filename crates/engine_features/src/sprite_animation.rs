@@ -125,6 +125,11 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         live_validation::eligible,
     )?;
     builder.enable_runtime_component_hash::<SpriteAnimation>(SPRITE_ANIMATION)?;
+    builder.enable_runtime_component_validation::<SpriteAnimationState>(
+        SPRITE_ANIMATION_STATE,
+        live_validation::state_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<SpriteAnimationState>(SPRITE_ANIMATION_STATE)?;
     // RowLocal (CONT-5): `project` reads only the row and its own entity's
     // `SpriteAnimation` and `SpriteAnimationState` (the source memo is a pure cache).
     builder.add_scoped_presentation_modifier_when_present(

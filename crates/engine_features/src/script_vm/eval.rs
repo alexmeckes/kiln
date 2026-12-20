@@ -230,6 +230,32 @@ impl EvalScratch {
         self.scope_marks.clear();
         self.arg_stack.clear();
     }
+
+    /// Clear transient entries and shrink oversized transient capacities back to bounded caps.
+    pub(crate) fn clear_and_cap(&mut self) {
+        const MAX_VAR_CAP: usize = 256;
+        const MAX_SCOPE_CAP: usize = 128;
+        const MAX_ARG_CAP: usize = 128;
+        self.clear();
+        if self.var_values.capacity() > MAX_VAR_CAP {
+            self.var_values.shrink_to_fit();
+        }
+        if self.scope_marks.capacity() > MAX_SCOPE_CAP {
+            self.scope_marks.shrink_to_fit();
+        }
+        if self.arg_stack.capacity() > MAX_ARG_CAP {
+            self.arg_stack.shrink_to_fit();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capacities(&self) -> (usize, usize, usize) {
+        (
+            self.var_values.capacity(),
+            self.scope_marks.capacity(),
+            self.arg_stack.capacity(),
+        )
+    }
 }
 
 /// Zero-allocation stack of borrowed variable names for up to 64 live locals

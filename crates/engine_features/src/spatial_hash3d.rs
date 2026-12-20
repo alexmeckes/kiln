@@ -110,6 +110,12 @@ impl SpatialHash3d {
     /// allocated storage across ticks and matching `clear()` + `insert()` bit-for-bit.
     /// Returns the number of accepted entries.
     pub fn rebuild(&mut self, entries: &[(u32, [f32; 3], f32)]) -> usize {
+        let desired_buckets = (entries.len() / 2)
+            .clamp(MIN_BUCKETS, MAX_BUCKETS)
+            .next_power_of_two();
+        if self.buckets.len() < desired_buckets {
+            self.buckets.resize(desired_buckets, EMPTY_BUCKET);
+        }
         self.clear();
         if self.entries.capacity() < entries.len() {
             self.entries.reserve(entries.len() - self.entries.len());

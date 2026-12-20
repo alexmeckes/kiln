@@ -3904,3 +3904,167 @@ fn wave47_script_vm_v13_trigger_camera_shake_2d_3d_and_errors() {
         assert!(used > 0);
     }
 }
+
+#[test]
+fn wave50_script_host_inplace_mutations_error_atomicity_and_bounded_scratch() {
+    const DRIVER_A: &str = "e9500000-0000-4000-8000-000000000001";
+    const DRIVER_B: &str = "e9500000-0000-4000-8000-000000000002";
+    const TARGET: &str = "e9500000-0000-4000-8000-000000000003";
+    const ERR_ENT: &str = "e9500000-0000-4000-8000-000000000004";
+
+    let build_scene = || -> Scene {
+        serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "e9500000-0000-4000-8000-000000000000",
+            "label": "Wave50 Script Host Perf",
+            "entities": {
+                DRIVER_A: {
+                    "label": "Runner_A",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [0.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        "engine.material@1": {
+                            "color": [0.2, 0.3, 0.4],
+                            "roughness": 0.5,
+                            "metallic": 0.0,
+                            "emissive": [0.0, 0.0, 0.0]
+                        },
+                        "engine.sprite@1": {
+                            "texture": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "size": [1.0, 1.0],
+                            "tint": [1.0, 1.0, 1.0, 1.0]
+                        },
+                        SCRIPT: {
+                            "source": r#"
+                                let n = tick();
+                                translate(0.25, 0.0, 0.0);
+                                set_rotation(0.1 * n);
+                                set_rotation_euler(0.05, 0.1 * n, 0.0);
+                                set_scale(1.0 + 0.01 * n, 1.0, 1.0);
+                                set_color(0.5, 0.6, 0.7);
+                                set_emissive(0.1, 0.2, 0.3);
+                                set_sprite_tint(0.9, 0.8, 0.7, 1.0);
+                                set_entity_pos("e9500000-0000-4000-8000-000000000003", 5.0, 0.0, 0.0);
+                                look_at(5.0, 0.0, 0.0);
+                                set_var("cnt", entity_count());
+                                set_var("near", find_nearest_entity("Target_", 20.0));
+                                set_var("in_rad", count_entities_in_radius(5.0, 0.0, 0.0, 1.0));
+                                set_var("found", find_entity_in_radius(5.0, 0.0, 0.0, 1.0, 0));
+                                set_var("with_mat", find_nearest_with_component("engine.material@1", 20.0));
+                            "#
+                        }
+                    }
+                },
+                DRIVER_B: {
+                    "label": "Runner_B",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [2.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        SCRIPT: {
+                            "source": r#"
+                                let t = tick();
+                                set_pos(2.0 + 0.1 * t, 0.0, 0.0);
+                                if t >= 3 {
+                                    despawn_self();
+                                }
+                            "#
+                        }
+                    }
+                },
+                TARGET: {
+                    "label": "Target_One",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [4.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        "engine.material@1": {
+                            "color": [0.8, 0.2, 0.2],
+                            "roughness": 0.5,
+                            "metallic": 0.0,
+                            "emissive": [0.0, 0.0, 0.0]
+                        }
+                    }
+                },
+                ERR_ENT: {
+                    "label": "ErrorGuard",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [1.0, 2.0, 3.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        SCRIPT: {
+                            "source": "translate(1000000.0, 0.0, 0.0);"
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap()
+    };
+
+    let run_once = || -> (String, ScriptState, Transform, Transform) {
+        let mut b = EngineBuilder::new();
+        b.add_plugin(FeaturesPlugin).unwrap();
+        b.add_plugin(ScriptPlugin).unwrap();
+        let mut eng = b.build(build_scene(), 1).unwrap();
+        // Warmup 2 ticks so steady-state scratch stabilizes, then advance through despawn and beyond.
+        eng.advance(2, InputState::default()).unwrap();
+        let caps_after_warmup = host::script_step_scratch_caps();
+        eng.advance(8, InputState::default()).unwrap();
+        let caps_after_steady = host::script_step_scratch_caps();
+        assert_eq!(caps_after_steady, caps_after_warmup);
+
+        let state = eng.world().resource::<ScriptState>().unwrap().clone();
+        let driver_a_tf = eng.world().get::<Transform>(DRIVER_A).unwrap().clone();
+        let err_ent_tf = eng.world().get::<Transform>(ERR_ENT).unwrap().clone();
+        (eng.state_hash().unwrap(), state, driver_a_tf, err_ent_tf)
+    };
+
+    let (hash1, state1, driver_tf1, err_tf1) = run_once();
+    let (hash2, state2, driver_tf2, err_tf2) = run_once();
+
+    // Bit-exact determinism across independent runs.
+    assert_eq!(hash1, hash2);
+    assert_eq!(state1, state2);
+    assert_eq!(driver_tf1, driver_tf2);
+    assert_eq!(err_tf1, err_tf2);
+
+    // Error atomicity: invalid translate left ERR_ENT's Transform completely untouched.
+    assert_eq!(err_tf1.translation, [1.0, 2.0, 3.0]);
+    assert!(
+        state1.last_errors.iter().any(|e| e.entity_id == ERR_ENT),
+        "expected error recorded for ERR_ENT: {:?}",
+        state1.last_errors
+    );
+
+    // DRIVER_B despawned on tick 3 => pruned from steady-state last_fuel_used.
+    assert!(state1.last_fuel_used.contains_key(DRIVER_A));
+    assert!(!state1.last_fuel_used.contains_key(DRIVER_B));
+
+    // Spatial queries & in-place mutations took effect cleanly.
+    assert!(
+        !state1.last_errors.iter().any(|e| e.entity_id == DRIVER_A),
+        "unexpected DRIVER_A errors: {:?}",
+        state1.last_errors
+    );
+    let vars = &state1.entity_vars[DRIVER_A];
+    assert_eq!(vars["cnt"], ScriptValue::Int(3));
+    assert_eq!(vars["near"], ScriptValue::Str(TARGET.into()));
+    assert_eq!(vars["in_rad"], ScriptValue::Int(1));
+    assert_eq!(vars["found"], ScriptValue::Str(TARGET.into()));
+    assert_eq!(vars["with_mat"], ScriptValue::Str(TARGET.into()));
+    assert!((driver_tf1.translation[0] - 2.5).abs() < 1e-4);
+}

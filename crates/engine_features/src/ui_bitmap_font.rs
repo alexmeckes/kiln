@@ -4,8 +4,14 @@ use engine_core::{Component, EngineBuilder};
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::cell::OnceCell;
+use std::borrow::Cow;
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashSet;
 pub const UI_BITMAP_FONT: &str = "engine.ui_bitmap_font@1";
+
+thread_local! {
+    static KERNING_PAIR_SCRATCH: RefCell<HashSet<(char, char)>> = RefCell::new(HashSet::new());
+}
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct UiBitmapFont {
@@ -108,13 +114,40 @@ pub fn validate_ui_bitmap_font(font: &UiBitmapFont) -> Result<(), String> {
     if !has(&font.fallback) {
         return fail();
     }
-    let mut pairs = std::collections::BTreeSet::new();
-    for k in &font.kerning {
-        if !has(&k.left)
-            || !has(&k.right)
-            || !(-16..=16).contains(&k.adjust)
-            || !pairs.insert((&k.left, &k.right))
-        {
+    if !font.kerning.is_empty() {
+        let ok = KERNING_PAIR_SCRATCH.with(|cell| {
+            let mut slot = cell.try_borrow_mut().ok();
+            let mut local = HashSet::new();
+            let pairs: &mut HashSet<(char, char)> = match slot.as_deref_mut() {
+                Some(buf) => {
+                    buf.clear();
+                    buf
+                }
+                None => &mut local,
+            };
+            let mut valid = true;
+            for k in &font.kerning {
+                if !has(&k.left)
+                    || !has(&k.right)
+                    || !(-16..=16).contains(&k.adjust)
+                    || !pairs.insert((
+                        k.left.chars().next().unwrap(),
+                        k.right.chars().next().unwrap(),
+                    ))
+                {
+                    valid = false;
+                    break;
+                }
+            }
+            if let Some(buf) = slot.as_deref_mut() {
+                buf.clear();
+                if buf.capacity() > 8_192 {
+                    buf.shrink_to_fit();
+                }
+            }
+            valid
+        });
+        if !ok {
             return fail();
         }
     }
@@ -179,7 +212,7 @@ fn label(hash: &str) -> String {
     format!("bitmap:{hash}")
 }
 fn font_hash(font: &UiBitmapFont) -> Result<String, String> {
-    engine_core::canonical_hash(&serde_json::to_value(font).map_err(|e| e.to_string())?)
+    engine_core::canonical_hash(font)
 }
 pub fn measure_bitmap_text(
     text: &UiText,
@@ -208,42 +241,66 @@ fn bitmap_layout(
     if plain.len() > 8192 || !width.is_finite() || !(0.0..=32768.).contains(&width) {
         return Err("Bitmap text measurement exceeds bounds".into());
     }
-    let fallback = [UiTextSpan {
-        text: plain.into(),
-        ..Default::default()
-    }];
-    let spans = if text.spans.is_empty() {
+    let use_plain = text.spans.is_empty();
+    let fallback = [UiTextSpan::default()];
+    let spans = if use_plain {
         &fallback[..]
     } else {
         &text.spans
     };
-    let mut logical = String::new();
-    let mut input = Vec::new();
+    let est_len = if use_plain {
+        plain.len()
+    } else {
+        spans.iter().map(|s| s.text.len()).sum()
+    };
+    let mut logical = String::with_capacity(est_len);
+    let mut input = Vec::with_capacity(est_len);
     let mut missing = 0;
+    let fallback_idx = font
+        .glyphs
+        .binary_search_by(|g| g.char.cmp(&font.fallback))
+        .unwrap();
+    let mut char_buf = [0u8; 4];
     for span in spans {
-        let normalized = span
-            .text
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\t', "    ");
+        let raw_text = if use_plain { plain } else { span.text.as_str() };
+        let normalized: Cow<'_, str> = if raw_text.contains(['\r', '\t']) {
+            let mut out = String::with_capacity(raw_text.len());
+            let mut chars = raw_text.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\r' => {
+                        if chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                        out.push('\n');
+                    }
+                    '\t' => out.push_str("    "),
+                    _ => out.push(c),
+                }
+            }
+            Cow::Owned(out)
+        } else {
+            Cow::Borrowed(raw_text)
+        };
         logical.push_str(&normalized);
+        let span_color = span.color.unwrap_or(color);
         for c in normalized.chars() {
             if c == '\r' {
                 continue;
             }
             if c == '\n' {
-                input.push((c, None, span.color.unwrap_or(color)));
+                input.push((c, None, span_color));
                 continue;
             }
-            let key = c.to_string();
-            let found = font.glyphs.binary_search_by(|g| g.char.cmp(&key));
-            let i = found.unwrap_or_else(|_| {
-                missing += 1;
-                font.glyphs
-                    .binary_search_by(|g| g.char.cmp(&font.fallback))
-                    .unwrap()
-            });
-            input.push((c, Some(i), span.color.unwrap_or(color)));
+            let key = c.encode_utf8(&mut char_buf);
+            let i = font
+                .glyphs
+                .binary_search_by(|g| g.char.as_str().cmp(key))
+                .unwrap_or_else(|_| {
+                    missing += 1;
+                    fallback_idx
+                });
+            input.push((c, Some(i), span_color));
         }
     }
     let scale = f32::from(options.scale);
@@ -384,6 +441,8 @@ fn bitmap_layout(
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiBitmapFont>(UI_BITMAP_FONT,json!({"description":"Integer-metric RGBA atlas font; glyphs sorted by Unicode scalar","fields":{"name":{"type":"string","max_length":64},"texture":{"type":"string","format":"sha256"},"size":{"type":"integer_array","length":2},"line_height":{"type":"integer","range":[1,256]},"baseline":{"type":"integer","range":[0,256]},"glyphs":{"type":"array","max_items":1024},"kerning":{"type":"array","max_items":4096},"fallback":{"type":"string"},"license":{"type":"string","max_length":65536}}}),validate_ui_bitmap_font)?;
+    builder.enable_runtime_component_validation::<UiBitmapFont>(UI_BITMAP_FONT, |_| true)?;
+    builder.enable_runtime_component_hash::<UiBitmapFont>(UI_BITMAP_FONT)?;
     builder
         .model_registry_mut()
         .cache_component_decode::<UiBitmapFont>(UI_BITMAP_FONT)?;
@@ -396,4 +455,95 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             )],
         )
         .map(|_| ())
+}
+
+#[cfg(test)]
+mod wave50_tests {
+    use super::*;
+
+    fn sample_font() -> UiBitmapFont {
+        UiBitmapFont {
+            name: "test_bitmap".into(),
+            texture: "a".repeat(64),
+            size: [64, 64],
+            line_height: 16,
+            baseline: 12,
+            glyphs: vec![
+                UiBitmapGlyph {
+                    char: " ".into(),
+                    source: [0, 0, 0, 0],
+                    offset: [0, 0],
+                    advance: 4,
+                },
+                UiBitmapGlyph {
+                    char: "?".into(),
+                    source: [0, 0, 8, 12],
+                    offset: [0, 0],
+                    advance: 8,
+                },
+                UiBitmapGlyph {
+                    char: "A".into(),
+                    source: [8, 0, 8, 12],
+                    offset: [0, 0],
+                    advance: 8,
+                },
+                UiBitmapGlyph {
+                    char: "V".into(),
+                    source: [16, 0, 8, 12],
+                    offset: [0, 0],
+                    advance: 8,
+                },
+            ],
+            kerning: vec![UiBitmapKerning {
+                left: "A".into(),
+                right: "V".into(),
+                adjust: -2,
+            }],
+            fallback: "?".into(),
+            license: "MIT".into(),
+        }
+    }
+
+    #[test]
+    fn wave50_bitmap_font_validation_hash_and_text_measure_fast_paths() {
+        let font = sample_font();
+        // Repeated validation exercises pooled kerning scratch without false duplicate errors.
+        validate_ui_bitmap_font(&font).unwrap();
+        validate_ui_bitmap_font(&font).unwrap();
+
+        let mut dup = font.clone();
+        dup.kerning.push(UiBitmapKerning {
+            left: "A".into(),
+            right: "V".into(),
+            adjust: -1,
+        });
+        assert!(validate_ui_bitmap_font(&dup).is_err());
+        // Valid font still passes right after a failed validation.
+        validate_ui_bitmap_font(&font).unwrap();
+
+        // Streaming font_hash matches serde_json::to_value canonical hash bit-for-bit.
+        let streamed = font_hash(&font).unwrap();
+        let via_value = engine_core::canonical_hash(&serde_json::to_value(&font).unwrap()).unwrap();
+        assert_eq!(streamed, via_value);
+
+        // Fast-path plain text (no \r or \t) + normalized path (\r\n, \t, missing glyph Z).
+        let text = UiText {
+            bitmap: Some(UiBitmapText {
+                font: "e9520000-0000-4000-8000-000000000001".into(),
+                scale: 1,
+            }),
+            line_height: 1.0,
+            ..UiText::default()
+        };
+        let white = [1.0, 1.0, 1.0, 1.0];
+        let plain = measure_bitmap_text(&text, "AV", white, 200.0, &font).unwrap();
+        assert_eq!(plain.plain_text, "AV");
+        assert_eq!(plain.size[0], 14.0); // 8 + 8 - 2 kerning
+        assert_eq!(plain.missing_glyphs, 0);
+
+        let normalized = measure_bitmap_text(&text, "A\tV\r\nZ", white, 200.0, &font).unwrap();
+        assert_eq!(normalized.plain_text, "A    V\nZ");
+        assert_eq!(normalized.line_count, 2);
+        assert_eq!(normalized.missing_glyphs, 1);
+    }
 }
