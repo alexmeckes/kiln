@@ -36,6 +36,7 @@ changes rather than widening the allowlist just to make the check pass.
 - `engine_render`: read-only GPU rendering, geometry, picking and shaders. Accept sampled presentation data; do not depend on runtime sessions or browser bindings.
 - `engine_web`: Wasm runtime bindings and the renderer adapter. Keep authoritative state reads, interpolation sampling and input here. `web/` is Studio, a client of project operations.
 - `engine_desktop`: optional WebView shell or native Tao/wgpu player (Windows DX12 & macOS Metal) using the same Rust application factory and renderer, including opt-in live scene hot-reload (`--hot-reload`, `F6`), live TCP/relay co-op (`NativeCoopSession`, `F3` HUD), and parallel software UI rasterization. Device adapters consume shared input/UI/audio contracts; bounded package verification and app-scoped saves stay independent of game rules. No authoring bridge.
+- `engine_sim_module`, `engine_sim_host`: prototype only (`docs/wasm-simulation-module.md`). The module exports `engine_runtime::Simulation` through an import-free Wasm boundary; the host loads it in an interpreter. No player, export or CLI path uses them. Changes need `scripts/check-sim-module.sh`.
 - `engine_platform`, `engine_platform_host`: platform service channel contracts, EI-438 commit-barrier driver, mock host, and zero-SDK-dep Steamworks desktop adapter boundary (`engine_platform_host::steam`).
 
 ## Domain contracts

@@ -1,0 +1,24 @@
+[package]
+name = "engine_sim_module"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Prototype (docs/wasm-simulation-module.md): the authoritative simulation as a
+# self-contained Wasm module with no imports. `cdylib` is the bundled module;
+# `rlib` lets a game crate export its own factory through `export_simulation!`.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["bundled"]
+# Export the bundled registry (the same composition the bundled web player runs).
+bundled = ["physics3d", "physics2d", "engine_runtime/bundled-arena"]
+physics3d = ["engine_runtime/physics3d"]
+physics2d = ["engine_runtime/physics2d"]
+
+[dependencies]
+engine_core.workspace = true
+engine_runtime = { path = "../engine_runtime", default-features = false }
+serde_json.workspace = true

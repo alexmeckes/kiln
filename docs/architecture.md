@@ -17,6 +17,7 @@ different consumers. Start with this map to choose an owner, then use the
 | Application composition | `engine_runtime` | Factories, plugin assembly, recipes, sessions, scene admission and save envelopes. Chooses and wires mechanisms. |
 | Game policy | `game_arena` or an independent game's crate | Health, rewards, win conditions and game-specific ability/AI rules. Game plugins register against lower-level contracts. |
 | Hosts | `engine_web`, `engine_desktop`, `engine_android`, `engine_ios`, `engine_ios_scene` | Translate platform input, UI, audio, rendering and persistence into shared contracts. They do not define simulation rules. |
+| Hosts (prototype) | `engine_sim_module`, `engine_sim_host` | The simulation as an import-free Wasm module and a native host for it. Not used by any player or export; see [the prototype guide](wasm-simulation-module.md). |
 | Authoring and transport | `engine_cli`, browser Studio in `web/` | Guarded project operations and clients. Project operations own editing semantics; HTTP/MCP/CLI and Studio expose them. |
 
 These are roles, not a promise that every crate has exactly one level. The

@@ -1,0 +1,30 @@
+[package]
+name = "engine_sim_host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Prototype (docs/wasm-simulation-module.md): a native host for the import-free
+# simulation module built from `engine_sim_module`.
+[dependencies]
+engine_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Interpreter only: no JIT, so the same host runs where code generation is
+# forbidden (iOS, consoles) and execution does not depend on the host CPU.
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate"] }
+
+[dev-dependencies]
+# The native reference the hosted module must match bit for bit.
+engine_runtime = { path = "../engine_runtime", default-features = false, features = ["physics3d", "physics2d", "bundled-arena"] }
+engine_sim_module = { path = "../engine_sim_module" }
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "wat"] }
+
+[[test]]
+name = "parity"
+path = "tests/parity.rs"
+
+[[example]]
+name = "sim_module_overhead"
+path = "examples/sim_module_overhead.rs"

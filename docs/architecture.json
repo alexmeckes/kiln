@@ -216,6 +216,26 @@
       "forbidden_default_features": [
         "arena-schema"
       ]
+    },
+    "engine_sim_module": {
+      "role": "host",
+      "normal": [
+        "engine_core",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_sim_host": {
+      "role": "host",
+      "normal": [
+        "engine_core"
+      ],
+      "build": [],
+      "dev": [
+        "engine_runtime",
+        "engine_sim_module"
+      ]
     }
   },
   "exceptions": [
