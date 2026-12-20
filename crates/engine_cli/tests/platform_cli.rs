@@ -865,7 +865,7 @@ fn platform_catalog_over_http_and_mcp() {
         assert_eq!(called["structuredContent"]["ok"], true);
         assert_eq!(called["structuredContent"]["result"], direct);
         let listed = mcp(project.root(), json!({"method":"tools/list","params":{}}));
-        let tool = listed["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "engine_platform").unwrap();
+        let tool = listed["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "kiln_platform").unwrap();
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
     })
     .join()

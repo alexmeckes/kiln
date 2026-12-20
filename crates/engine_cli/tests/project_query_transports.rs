@@ -168,14 +168,18 @@ fn cli_http_and_mcp_share_bounded_authored_rows_observations_and_discovery() {
                 .contains(&json!(operation))
         );
     }
-    let tools = adapter
+    let mut full_adapter =
+        McpAdapter::new_with_options(project.root(), &project.root().join("web"), false).unwrap();
+    full_adapter.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    full_adapter.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let tools = full_adapter
         .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
         .unwrap();
     let tool = tools["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "engine_query")
+        .find(|tool| tool["name"] == "kiln_query")
         .unwrap();
     assert_eq!(
         tool["inputSchema"]["properties"]["request"],

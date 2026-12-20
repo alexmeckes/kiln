@@ -94,7 +94,7 @@ def main():
                 assert handshake["protocolVersion"] == "2025-11-25"
                 client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
                 tools = {tool["name"]: tool for tool in client.rpc("tools/list")["tools"]}
-                required = {"engine_project", "engine_schema", "engine_inspect", "engine_apply", "engine_undo", "engine_scene_create", "engine_scenario", "engine_asset_import", "engine_export"}
+                required = {"kiln_project", "kiln_schema", "kiln_inspect", "kiln_set", "kiln_apply", "kiln_undo", "kiln_scene_create", "kiln_scenario", "kiln_asset_import", "kiln_export"}
                 assert required <= tools.keys(), tools.keys()
                 schema = client.tool("engine_schema")
                 assert len(schema["request_schema"]["properties"]["params"]["properties"]["operations"]["items"]["oneOf"]) == 8

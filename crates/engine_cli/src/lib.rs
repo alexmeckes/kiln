@@ -52,6 +52,7 @@ pub mod schema;
 pub mod script_check;
 pub mod sequence;
 pub mod service;
+pub mod set;
 pub mod sprites;
 pub mod store;
 pub mod tiles;
@@ -349,15 +350,18 @@ pub enum Command {
     },
     /// List the capabilities implemented by this local CLI.
     Capabilities,
-    /// Expose project tools through MCP 2025-11-25 stdio.
+    /// Expose project tools through MCP 2025-11-25 stdio (compact tool schemas by default).
     Mcp {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long, default_value = "web")]
         web: PathBuf,
-        /// Serve compact tool schemas (preserving full engine_discover) to cut LLM context overhead.
-        #[arg(long)]
+        /// Serve compact tool schemas (default behavior; kept for backwards compatibility).
+        #[arg(long, conflicts_with = "full_schemas")]
         compact_schemas: bool,
+        /// Serve full, uncompacted JSON schemas for every MCP tool on `tools/list`.
+        #[arg(long, conflicts_with = "compact_schemas")]
+        full_schemas: bool,
     },
     /// Discover scenes, imported assets, and supported project operations.
     Project {
@@ -435,6 +439,12 @@ pub enum Command {
         path: PathBuf,
         #[arg(long, default_value = "game")]
         template: String,
+        /// Explicit local Kiln SDK path (relative or absolute) written into the scaffolded workspace.
+        #[arg(long, conflicts_with = "sdk_git")]
+        sdk_path: Option<PathBuf>,
+        /// Portable Git repository URL for Kiln crates instead of a local SDK path.
+        #[arg(long, conflicts_with = "sdk_path")]
+        sdk_git: Option<String>,
     },
     /// Discover or mutate reusable prefab sources and instances.
     Prefab {
@@ -480,6 +490,9 @@ pub enum Command {
         /// Maximum component-level JSON pointer changes to retain (1..=512, default 64).
         #[arg(long, default_value_t = scene_diff::DEFAULT_MAX_CHANGES)]
         max_changes: usize,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
     /// Compare two PNG images for visual regression testing with optional diff heatmap output.
     ImageDiff {
@@ -763,6 +776,8 @@ pub enum Command {
         #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
+    /// Ergonomically set one component field (or replace/add a component) via guarded `apply`.
+    Set(Box<set::SetArgs>),
     /// Apply a guarded project.apply request to exactly one scene file.
     Apply {
         scene: PathBuf,
@@ -1315,9 +1330,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::Mcp {
             project,
             web,
-            compact_schemas,
+            compact_schemas: _,
+            full_schemas,
         } => {
-            mcp::run_stdio_with_options(&project, &web, compact_schemas)?;
+            mcp::run_stdio_with_options(&project, &web, !full_schemas)?;
             Ok(Value::Null)
         }
         Command::NetworkServe {
@@ -1397,6 +1413,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             from,
             to,
             max_changes,
+            compact: _,
         } => scene_diff::diff_files(&from, &to, scene_diff::SceneDiffOptions { max_changes }),
         Command::ImageDiff {
             from,
@@ -1511,10 +1528,19 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "Project operation session workers require a supervised parent-watch channel",
             json!({}),
         )),
-        Command::New { path, template } => {
+        Command::New {
+            path,
+            template,
+            sdk_path,
+            sdk_git,
+        } => {
             if template.trim() != "scene" {
                 let parsed = toolchain::ScaffoldTemplate::parse(&template)?;
-                return toolchain::scaffold_with_template(&path, parsed);
+                return toolchain::scaffold_with_options(
+                    &path,
+                    parsed,
+                    toolchain::ScaffoldOptions { sdk_path, sdk_git },
+                );
             }
             // create_dir refuses an existing directory, so new never replaces user files.
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1676,6 +1702,17 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 )?;
             }
             Ok(result)
+        }
+        Command::Set(args) => {
+            let parsed_value = set::parse_json_value(&args.value)?;
+            project::Project::open(&args.project)?.set_field(set::SetRequest {
+                scene: args.scene,
+                entity: args.entity,
+                component: args.component,
+                pointer: args.pointer,
+                value: parsed_value,
+                dry_run: args.dry_run,
+            })
         }
         Command::Apply {
             scene,
@@ -2226,16 +2263,16 @@ mod replay_release_tests {
             );
         }
 
-        // MCP exposes engine_replay_release in both full and compact definitions
+        // MCP exposes kiln_replay_release in both full and compact definitions
         assert!(
             mcp::tool_definitions()
                 .iter()
-                .any(|t| t["name"] == "engine_replay_release")
+                .any(|t| t["name"] == "kiln_replay_release")
         );
         assert!(
             mcp::compact_tool_definitions()
                 .iter()
-                .any(|t| t["name"] == "engine_replay_release")
+                .any(|t| t["name"] == "kiln_replay_release")
         );
     }
 }

@@ -195,7 +195,12 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                 || parsed.compact_json
                 || matches!(
                     &parsed.command,
-                    Command::ImageDiff { compact: true, .. }
+                    Command::Set(args) if args.compact
+                )
+                || matches!(
+                    &parsed.command,
+                    Command::SceneDiff { compact: true, .. }
+                        | Command::ImageDiff { compact: true, .. }
                         | Command::ScriptCheck { compact: true, .. }
                         | Command::Context { compact: true, .. }
                         | Command::Find { compact: true, .. }
@@ -923,6 +928,84 @@ mod tests {
             parsed.command,
             Command::Mcp {
                 compact_schemas: true,
+                full_schemas: false,
+                ..
+            }
+        ));
+
+        let parsed = EntryCli::try_parse_from(["kiln", "mcp", "--project", "."]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Mcp {
+                compact_schemas: false,
+                full_schemas: false,
+                ..
+            }
+        ));
+
+        let parsed =
+            EntryCli::try_parse_from(["kiln", "mcp", "--project", ".", "--full-schemas"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Mcp {
+                compact_schemas: false,
+                full_schemas: true,
+                ..
+            }
+        ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "scene-diff",
+            "--from",
+            "a.scene.json",
+            "--to",
+            "b.scene.json",
+            "--compact",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::SceneDiff { compact: true, .. }
+        ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "set",
+            "--project",
+            ".",
+            "--scene",
+            "scenes/main.scene.json",
+            "--entity",
+            "player",
+            "--component",
+            "engine.transform3d@1",
+            "--pointer",
+            "/translation/0",
+            "--value",
+            "5.0",
+            "--dry-run",
+            "--compact",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Set(ref args) if args.dry_run && args.compact
+        ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "new",
+            "my-git-game",
+            "--sdk-git",
+            "https://github.com/alexmeckes/kiln.git",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::New {
+                sdk_path: None,
+                sdk_git: Some(_),
                 ..
             }
         ));

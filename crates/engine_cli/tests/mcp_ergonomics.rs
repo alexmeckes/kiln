@@ -84,20 +84,17 @@ fn mcp_compact_schemas_cuts_payload_and_preserves_discover_and_error_hints() {
         .handle(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
         .unwrap();
     let tools = listed["result"]["tools"].as_array().unwrap();
-    let discover = tools
-        .iter()
-        .find(|t| t["name"] == "engine_discover")
-        .unwrap();
+    let discover = tools.iter().find(|t| t["name"] == "kiln_discover").unwrap();
     assert_eq!(
         discover["inputSchema"]["properties"]["request"],
         engine_cli::discovery::request_schema()
     );
-    let tiles = tools.iter().find(|t| t["name"] == "engine_tiles").unwrap();
+    let tiles = tools.iter().find(|t| t["name"] == "kiln_tiles").unwrap();
     assert!(
         tiles["inputSchema"]["properties"]["request"]["description"]
             .as_str()
             .unwrap()
-            .contains("engine_discover")
+            .contains("kiln_discover")
     );
     let actions = tiles["inputSchema"]["properties"]["request"]["properties"]["action"]["enum"]
         .as_array()
@@ -715,18 +712,15 @@ fn discover_exposes_feedback_and_prefab_schemas_and_compact_mcp_shrinks_export()
         compact_bytes < 30_000,
         "expected compact MCP tool list < 30 KiB, got {compact_bytes} B"
     );
-    let export_tool = compact
-        .iter()
-        .find(|t| t["name"] == "engine_export")
-        .unwrap();
+    let export_tool = compact.iter().find(|t| t["name"] == "kiln_export").unwrap();
     let export_bytes = serde_json::to_vec(export_tool).unwrap().len();
     assert!(
         export_bytes < 1_500,
-        "expected compact engine_export < 1500 B, got {export_bytes} B"
+        "expected compact kiln_export < 1500 B, got {export_bytes} B"
     );
     let prefab_tool = compact
         .iter()
-        .find(|t| t["name"] == "engine_prefab_instantiate")
+        .find(|t| t["name"] == "kiln_prefab_instantiate")
         .unwrap();
     assert!(
         prefab_tool["inputSchema"]["description"]
@@ -1207,7 +1201,7 @@ fn mcp_engine_image_diff_computes_metrics_writes_heatmap_and_enforces_confinemen
         .handle(json!({"jsonrpc": "2.0", "id": 20, "method": "tools/list"}))
         .unwrap();
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert!(tools.iter().any(|t| t["name"] == "engine_image_diff"));
+    assert!(tools.iter().any(|t| t["name"] == "kiln_image_diff"));
 
     // MCP engine_image_diff returns exact metrics, tight bounds, and writes confined heatmap PNG.
     let diff = adapter
@@ -1336,7 +1330,7 @@ fn mcp_engine_script_check_validates_source_file_scene_and_enforces_confinement(
         .handle(json!({"jsonrpc":"2.0","id":30,"method":"tools/list","params":{}}))
         .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert!(tools.iter().any(|t| t["name"] == "engine_script_check"));
+    assert!(tools.iter().any(|t| t["name"] == "kiln_script_check"));
 
     // 1. Inline source with dry_run_ticks & params.
     let inline = adapter
@@ -1514,16 +1508,16 @@ fn mcp_engine_perf_audit_lists_and_audits_optimal_and_suboptimal_projects() {
     let dir = tempfile::tempdir().unwrap();
     write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
 
-    // Verify engine_perf_audit appears in both full and compact MCP tool definitions.
+    // Verify kiln_perf_audit appears in both full and compact MCP tool definitions.
     assert!(
         tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_perf_audit")
+            .any(|t| t["name"] == "kiln_perf_audit")
     );
     assert!(
         compact_tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_perf_audit")
+            .any(|t| t["name"] == "kiln_perf_audit")
     );
 
     // 1. Suboptimal project (no Cargo.toml / engine.toml) reports structured advisories.
@@ -1542,7 +1536,7 @@ fn mcp_engine_perf_audit_lists_and_audits_optimal_and_suboptimal_projects() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["name"] == "engine_perf_audit")
+            .any(|t| t["name"] == "kiln_perf_audit")
     );
 
     let sub = adapter
@@ -1602,7 +1596,7 @@ fn mcp_engine_perf_audit_lists_and_audits_optimal_and_suboptimal_projects() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["name"] == "engine_perf_audit")
+            .any(|t| t["name"] == "kiln_perf_audit")
     );
     let opt = compact_adapter
         .handle(json!({
@@ -1649,15 +1643,15 @@ fn mcp_engine_project_context_lists_and_returns_bounded_onboarding_snapshot() {
     assert!(
         tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_project_context")
+            .any(|t| t["name"] == "kiln_project_context")
     );
     assert!(
         compact_tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_project_context")
+            .any(|t| t["name"] == "kiln_project_context")
     );
 
-    // Live compact MCP adapter lists and calls engine_project_context.
+    // Live compact MCP adapter lists kiln_project_context and accepts engine_project_context alias.
     let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
     init_mcp(&mut adapter);
     let listed = adapter
@@ -1673,7 +1667,7 @@ fn mcp_engine_project_context_lists_and_returns_bounded_onboarding_snapshot() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["name"] == "engine_project_context")
+            .any(|t| t["name"] == "kiln_project_context")
     );
 
     let called = adapter
@@ -1873,12 +1867,12 @@ fn mcp_and_cli_engine_find_entities_searches_across_scenes_and_enforces_confinem
     assert!(
         tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_find_entities")
+            .any(|t| t["name"] == "kiln_find_entities")
     );
     assert!(
         compact_tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_find_entities")
+            .any(|t| t["name"] == "kiln_find_entities")
     );
 
     let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
@@ -1986,12 +1980,12 @@ fn mcp_and_cli_engine_asset_audit_reports_integrity_orphans_and_sizes() {
     assert!(
         tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_asset_audit")
+            .any(|t| t["name"] == "kiln_asset_audit")
     );
     assert!(
         compact_tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_asset_audit")
+            .any(|t| t["name"] == "kiln_asset_audit")
     );
 
     let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
@@ -2070,12 +2064,12 @@ fn mcp_and_cli_engine_project_health_combines_all_zero_compile_checks() {
     assert!(
         tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_project_health")
+            .any(|t| t["name"] == "kiln_project_health")
     );
     assert!(
         compact_tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_project_health")
+            .any(|t| t["name"] == "kiln_project_health")
     );
 
     let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
@@ -2167,12 +2161,12 @@ fn mcp_and_cli_engine_scene_tree_returns_hierarchy_and_enforces_confinement() {
     assert!(
         tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_scene_tree")
+            .any(|t| t["name"] == "kiln_scene_tree")
     );
     assert!(
         compact_tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_scene_tree")
+            .any(|t| t["name"] == "kiln_scene_tree")
     );
 
     let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
@@ -2268,12 +2262,12 @@ fn mcp_and_cli_engine_scene_budget_audits_ceilings_and_enforces_confinement() {
     assert!(
         tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_scene_budget")
+            .any(|t| t["name"] == "kiln_scene_budget")
     );
     assert!(
         compact_tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_scene_budget")
+            .any(|t| t["name"] == "kiln_scene_budget")
     );
 
     let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
@@ -2362,12 +2356,12 @@ fn mcp_and_cli_engine_perf_fix_and_five_pillar_health() {
     assert!(
         tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_perf_fix")
+            .any(|t| t["name"] == "kiln_perf_fix")
     );
     assert!(
         compact_tool_definitions()
             .iter()
-            .any(|t| t["name"] == "engine_perf_fix")
+            .any(|t| t["name"] == "kiln_perf_fix")
     );
 
     let mut adapter = McpAdapter::new_with_options(root, root, true).unwrap();
@@ -2454,20 +2448,19 @@ fn mcp_and_cli_engine_component_schema_lookup_filter_and_typo_suggestions() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
 
-    assert!(tool_definitions().iter().any(
-        |t| t["name"] == "engine_component_schema" && t["annotations"]["readOnlyHint"] == true
-    ));
+    assert!(
+        tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "kiln_component_schema"
+                && t["annotations"]["readOnlyHint"] == true)
+    );
     let compact = compact_tool_definitions();
     let compact_bytes = serde_json::to_vec(&compact).unwrap().len();
     assert!(
         compact_bytes < 30_000,
         "expected compact MCP tool list < 30 KiB, got {compact_bytes} B"
     );
-    assert!(
-        compact
-            .iter()
-            .any(|t| t["name"] == "engine_component_schema")
-    );
+    assert!(compact.iter().any(|t| t["name"] == "kiln_component_schema"));
 
     let mut adapter = McpAdapter::new_with_options(root, root, true).unwrap();
     init_mcp(&mut adapter);
@@ -2577,10 +2570,9 @@ fn mcp_and_cli_engine_validate_scenes_and_health_pillar_one() {
     write_scene(root, "scenes/valid.scene.json", valid_entities);
 
     assert!(
-        tool_definitions()
-            .iter()
-            .any(|t| t["name"] == "engine_validate_scenes"
-                && t["annotations"]["readOnlyHint"] == true)
+        tool_definitions().iter().any(
+            |t| t["name"] == "kiln_validate_scenes" && t["annotations"]["readOnlyHint"] == true
+        )
     );
     let compact = compact_tool_definitions();
     let compact_bytes = serde_json::to_vec(&compact).unwrap().len();
@@ -2588,11 +2580,7 @@ fn mcp_and_cli_engine_validate_scenes_and_health_pillar_one() {
         compact_bytes < 30_000,
         "expected compact MCP tool list < 30 KiB, got {compact_bytes} B"
     );
-    assert!(
-        compact
-            .iter()
-            .any(|t| t["name"] == "engine_validate_scenes")
-    );
+    assert!(compact.iter().any(|t| t["name"] == "kiln_validate_scenes"));
 
     let mut adapter = McpAdapter::new_with_options(root, root, true).unwrap();
     init_mcp(&mut adapter);
@@ -2667,4 +2655,315 @@ fn mcp_and_cli_engine_validate_scenes_and_health_pillar_one() {
     assert_eq!(cli_bad_json["ok"], true);
     assert_eq!(cli_bad_json["result"]["passed"], false);
     assert_eq!(cli_bad_json["result"]["status"], "failed");
+}
+
+#[test]
+fn mcp_defaults_to_compact_schemas_with_kiln_names_and_engine_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+
+    // Default McpAdapter::new serves compact schemas (<30 KiB) with canonical kiln_* names.
+    let mut default_adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
+    let init = init_mcp(&mut default_adapter);
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Compact tool schemas are active (default)")
+    );
+    let default_list = default_adapter
+        .handle(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        .unwrap();
+    let default_tools = default_list["result"]["tools"].as_array().unwrap();
+    assert!(
+        default_tools
+            .iter()
+            .all(|t| t["name"].as_str().unwrap().starts_with("kiln_")),
+        "expected every canonical tools/list entry to start with kiln_"
+    );
+    assert!(default_tools.iter().any(|t| t["name"] == "kiln_set"));
+    let default_bytes = serde_json::to_vec(default_tools).unwrap().len();
+    assert!(
+        default_bytes < 30_000,
+        "default compact MCP tools/list must stay <30 KiB, got {default_bytes} B"
+    );
+
+    // Explicit full-schema mode returns uncompacted schemas (>4x larger).
+    let mut full_adapter = McpAdapter::new_with_options(dir.path(), dir.path(), false).unwrap();
+    init_mcp(&mut full_adapter);
+    let full_list = full_adapter
+        .handle(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        .unwrap();
+    let full_tools = full_list["result"]["tools"].as_array().unwrap();
+    assert_eq!(full_tools.len(), default_tools.len());
+    let full_bytes = serde_json::to_vec(full_tools).unwrap().len();
+    assert!(
+        default_bytes * 4 < full_bytes,
+        "expected default compact ({default_bytes} B) < 25% of full ({full_bytes} B)"
+    );
+
+    // Both canonical kiln_* and backwards-compatible engine_* names dispatch identically.
+    for (kiln_name, engine_name, arguments) in [
+        ("kiln_project", "engine_project", json!({"summary": true})),
+        (
+            "kiln_inspect",
+            "engine_inspect",
+            json!({"path": "scenes/main.scene.json", "source_only": true, "summary": true}),
+        ),
+        (
+            "kiln_find_entities",
+            "engine_find_entities",
+            json!({"label": "player"}),
+        ),
+        ("kiln_prefab_list", "engine_prefab_list", json!({})),
+    ] {
+        let kiln_reply = default_adapter
+            .handle(json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {"name": kiln_name, "arguments": arguments.clone()}
+            }))
+            .unwrap();
+        let engine_reply = default_adapter
+            .handle(json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {"name": engine_name, "arguments": arguments}
+            }))
+            .unwrap();
+        assert_eq!(kiln_reply["result"]["isError"], false, "{kiln_reply}");
+        assert_eq!(
+            kiln_reply["result"]["structuredContent"], engine_reply["result"]["structuredContent"],
+            "expected {kiln_name} and {engine_name} to return identical results"
+        );
+    }
+
+    // Stdio CLI `kiln mcp` defaults to compact schemas and `--full-schemas` opts into full schemas.
+    let run_mcp_list_bytes = |extra_args: &[&str]| -> usize {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args(["mcp", "--project"])
+            .arg(dir.path())
+            .arg("--web")
+            .arg(dir.path())
+            .args(extra_args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-11-25"}}}}"#
+            )
+            .unwrap();
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+            )
+            .unwrap();
+            writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#).unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lines: Vec<&str> = std::str::from_utf8(&out.stdout).unwrap().lines().collect();
+        assert_eq!(lines.len(), 2);
+        lines[1].len()
+    };
+    let stdio_default_bytes = run_mcp_list_bytes(&[]);
+    let stdio_full_bytes = run_mcp_list_bytes(&["--full-schemas"]);
+    assert!(stdio_default_bytes < 32_000, "got {stdio_default_bytes} B");
+    assert!(stdio_default_bytes * 4 < stdio_full_bytes);
+}
+
+#[test]
+fn kiln_set_cli_and_mcp_edit_fields_components_dry_run_and_suggest_on_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+
+    // 1. CLI `kiln set --dry-run --compact` validates without mutating the scene.
+    let before_bytes = fs::read(dir.path().join("scenes/main.scene.json")).unwrap();
+    let dry = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["set", "--project"])
+        .arg(dir.path())
+        .args([
+            "--scene",
+            "scenes/main.scene.json",
+            "--entity",
+            "player",
+            "--component",
+            "engine.transform3d@1",
+            "--pointer",
+            "/translation/0",
+            "--value",
+            "9.5",
+            "--dry-run",
+            "--compact",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stdout)
+    );
+    let dry_text = String::from_utf8(dry.stdout).unwrap();
+    assert_eq!(dry_text.trim_end().lines().count(), 1);
+    let dry_json: Value = serde_json::from_str(&dry_text).unwrap();
+    assert_eq!(dry_json["ok"], true);
+    assert_eq!(dry_json["result"]["entity_id"], E1);
+    assert_eq!(dry_json["result"]["operation"], "component.set");
+    assert_eq!(dry_json["result"]["before"], 1.0);
+    assert_eq!(dry_json["result"]["after"], 9.5);
+    assert_eq!(dry_json["result"]["dry_run"], true);
+    assert_eq!(
+        fs::read(dir.path().join("scenes/main.scene.json")).unwrap(),
+        before_bytes
+    );
+
+    // 2. CLI `kiln set` commits atomically (also accepting pointer without leading '/').
+    let committed = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["set", "--project"])
+        .arg(dir.path())
+        .args([
+            "--scene",
+            "scenes/main.scene.json",
+            "--entity",
+            E1,
+            "--component",
+            "engine.transform3d@1",
+            "--pointer",
+            "translation/0",
+            "--value",
+            "9.5",
+            "--compact",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stdout)
+    );
+    let committed_json: Value = serde_json::from_slice(&committed.stdout).unwrap();
+    assert_eq!(committed_json["result"]["dry_run"], false);
+    assert!(committed_json["result"]["transaction_id"].is_string());
+    assert_ne!(
+        committed_json["result"]["before_revision"],
+        committed_json["result"]["after_revision"]
+    );
+
+    // 3. MCP `kiln_set` and legacy `engine_set` add and then update a component field.
+    let mut adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
+    init_mcp(&mut adapter);
+
+    let add_mat = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "kiln_set",
+                "arguments": {
+                    "scene": "scenes/main.scene.json",
+                    "entity": "player",
+                    "component": "engine.material@1",
+                    "value": {"color": [0.2, 0.4, 0.8], "metallic": 0.1, "roughness": 0.6}
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(add_mat["result"]["isError"], false, "{add_mat}");
+    assert_eq!(
+        add_mat["result"]["structuredContent"]["result"]["operation"],
+        "component.add"
+    );
+
+    let update_via_alias = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_set",
+                "arguments": {
+                    "scene": "scenes/main.scene.json",
+                    "entity": "player",
+                    "component": "engine.material@1",
+                    "pointer": "/roughness",
+                    "value": 0.25
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(
+        update_via_alias["result"]["isError"], false,
+        "{update_via_alias}"
+    );
+    let res = &update_via_alias["result"]["structuredContent"]["result"];
+    assert_eq!(res["before"], 0.6);
+    assert_eq!(res["after"], 0.25);
+
+    // 4. Unknown entity returns structured entity_not_found with fuzzy suggestions.
+    let bad_entity = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {
+                "name": "kiln_set",
+                "arguments": {
+                    "scene": "scenes/main.scene.json",
+                    "entity": "playr",
+                    "component": "engine.transform3d@1",
+                    "pointer": "/translation/0",
+                    "value": 0.0
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(bad_entity["result"]["isError"], true);
+    let err = &bad_entity["result"]["structuredContent"]["error"];
+    assert_eq!(err["code"], "entity_not_found");
+    assert!(
+        err["details"]["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "player")
+    );
+}
+
+#[test]
+fn kiln_scene_diff_accepts_trailing_compact_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/a.scene.json", sample_entities());
+    let mut b_entities = sample_entities();
+    b_entities[E1]["components"]["engine.transform3d@1"]["translation"][0] = json!(42.0);
+    write_scene(dir.path(), "scenes/b.scene.json", b_entities);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["scene-diff", "--from"])
+        .arg(dir.path().join("scenes/a.scene.json"))
+        .arg("--to")
+        .arg(dir.path().join("scenes/b.scene.json"))
+        .arg("--compact")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.trim_end().lines().count(), 1);
+    let parsed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["result"]["summary"]["modified_entities"], 1);
 }

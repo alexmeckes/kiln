@@ -373,7 +373,7 @@ fn world_requests_share_cli_http_mcp_results_and_reject_plain_scenes() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|tool| tool["name"] == "engine_world")
+            .any(|tool| tool["name"] == "kiln_world")
     );
     let response = adapter.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_world","arguments":{"request":request}}})).unwrap();
     assert_eq!(response["result"]["structuredContent"]["result"], expected);

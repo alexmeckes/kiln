@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory(prefix="engine-debug-acceptance-") as directory
         rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
         rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, False)
         tools = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-        assert any(tool["name"] == "engine_debug" for tool in tools["result"]["tools"])
+        assert any(tool["name"] == "kiln_debug" for tool in tools["result"]["tools"])
         result = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "engine_debug", "arguments": {"request": {"operation": "query", "session_id": session_id, "generation": current["identity"]["generation"], "tick": 1, "paths": ["/resources/fixture.counter@1/value"]}}}})
         assert result["result"]["structuredContent"]["result"]["fields"][0]["value"] == 2, result
         result = rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "engine_debug", "arguments": {"request": {"operation": "trace", "session_id": session_id, "generation": current["identity"]["generation"], "limit": 1}}}})
