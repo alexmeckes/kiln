@@ -4308,3 +4308,34 @@ budgets:
     and replaces 128-bit remainder calculation in `div_pow10_le18` with low-64
     wrapping arithmetic + inlined `mul_nonzero` in `checked_powi` (`112.1 ns` →
     **`31.4–35.9 ns`**, `3.3×` faster; `checked_mul` `9.5 ns` → **`6.2–7.3 ns`**).
+- **Wave 50 `engine_model` parallel pool, `SpriteBatches2d`, asset-ref validation & instance-table deep performance pass (`crates/engine_model/src/{asset_references.rs, presentation2d.rs, parallel.rs, instances.rs}`)**:
+  - **Zero-alloc validation-only asset-ref traversal (`crates/engine_model/src/asset_references.rs`)**:
+    adds `resolve_validate_only` / `walk_validate_only` tracking only exact
+    escaped pointer byte lengths and visit/reference budgets (with a leaf-array
+    SHA-256 fast path and sorted-map check avoiding temporary `Vec` sorts),
+    falling back to full path-building `resolve` only on error for 100%
+    byte-identical diagnostics—cutting `asset_reference_validation_bench`
+    `validate_median_us` on 512 refs from `19.17 µs` down to **`9.24–10.23 µs`**
+    (`~2.0×` faster; 32 refs `1.03 µs` → **`0.53–0.66 µs`**).
+  - **Fused single-pass `SpriteBatches2d` interpolation & branchless instance validation (`crates/engine_model/src/presentation2d.rs`)**:
+    fuses Fast Path A classification (`all_same_ascending` / `all_zero` with
+    exact cross-chunk boundary checks) directly into the optimistic parallel
+    and sequential interpolation passes (eliminating the serial pre-scan and
+    halving memory bandwidth), lowers `PARALLEL_SPRITE_THRESHOLD` (`4,096` →
+    `2,048`, `MIN_CHUNK` `1,024` → `512`), and adds branchless
+    `SpriteInstance2d::is_valid_fast()` with exact `validate_slow()` fallback.
+    On `horde_bench --mode batches --batch-counts 4000,16000,65000` (100%
+    bit-exact `final_state_hash`): `4,000` sprites `interpolate` `0.0340 ms` →
+    **`0.0094 ms`** (`3.62×` faster) & `world_validation` `0.0477 ms` →
+    **`0.0214 ms`** (`2.23×`); `16,000` sprites `interpolate` `0.2462 ms` →
+    **`0.0389 ms`** (`6.33×` faster) & `tick_ms` `0.3029 ms` → **`0.1464 ms`**
+    (`2.07×`); `65,000` sprites `interpolate` `1.4758 ms` → **`0.4578 ms`**
+    (`3.22×`), `world_validation` `0.3933 ms` → **`0.1095 ms`** (`3.59×`), &
+    `tick_ms` `1.2231 ms` → **`0.5980 ms`** (`2.05×`).
+  - **Lock-free non-panic dispatch & cache-line alignment (`crates/engine_model/src/parallel.rs`, `instances.rs`)**:
+    adds `#[repr(align(64))]` on `WorkerSlot`/`CompletionBarrier`, skips the
+    per-dispatch `panic_slot.lock()` via `has_panic: AtomicBool` on 100% of
+    non-panicking dispatches, widens bounded `SPIN_ITERATIONS` (`256` → `2,048`)
+    for warm back-to-back frame stages (`0` added `unsafe`), and adds a
+    `norm_sq` fast-accept guard in `instances.rs` skipping `libm::sqrt` for
+    valid unit quaternions with exact `libm::sqrt` boundary fallback.

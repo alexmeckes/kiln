@@ -494,7 +494,7 @@ mod native {
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
 
-    const SPIN_ITERATIONS: u32 = 256;
+    const SPIN_ITERATIONS: u32 = 2048;
 
     thread_local! {
         static IN_POOL: Cell<bool> = const { Cell::new(false) };
@@ -566,6 +566,7 @@ mod native {
     /// Dedicated per-worker wakeup & job slot. Only the dispatcher (holding `dispatch_lock`)
     /// writes `job` and advances `epoch`, and only after this worker completed its previous
     /// job (`remaining == 0`, Acquire). Non-participating workers never wake or read `job`.
+    #[repr(align(64))]
     struct WorkerSlot {
         epoch: AtomicU64,
         parked: AtomicBool,
@@ -580,9 +581,11 @@ mod native {
     // SAFETY: Same synchronization invariant as `Send`.
     unsafe impl Sync for WorkerSlot {}
 
+    #[repr(align(64))]
     struct CompletionBarrier {
         remaining: AtomicUsize,
         done_waiting: AtomicBool,
+        has_panic: AtomicBool,
         done_lock: Mutex<()>,
         done_cv: Condvar,
         panic_slot: Mutex<Option<Box<dyn Any + Send>>>,
@@ -604,6 +607,7 @@ mod native {
             let barrier = Arc::new(CompletionBarrier {
                 remaining: AtomicUsize::new(0),
                 done_waiting: AtomicBool::new(false),
+                has_panic: AtomicBool::new(false),
                 done_lock: Mutex::new(()),
                 done_cv: Condvar::new(),
                 panic_slot: Mutex::new(None),
@@ -699,12 +703,15 @@ mod native {
                     *slot.job.get() = None;
                 }
             }
-            let worker_panic = self
-                .barrier
-                .panic_slot
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .take();
+            let worker_panic = if self.barrier.has_panic.swap(false, Ordering::Relaxed) {
+                self.barrier
+                    .panic_slot
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .take()
+            } else {
+                None
+            };
 
             drop(_reentrancy);
             drop(_dispatch_guard);
@@ -793,6 +800,7 @@ mod native {
                     if panic_slot.is_none() {
                         *panic_slot = Some(payload);
                     }
+                    barrier.has_panic.store(true, Ordering::Relaxed);
                 }
             }
 

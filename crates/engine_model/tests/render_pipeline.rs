@@ -522,7 +522,9 @@ fn lut_tone_mapping_defaults_to_aces_and_documents_without_it_serialize_unchange
         RenderPipeline::parse_value(serde_json::to_value(&pipeline).unwrap()).unwrap(),
         pipeline
     );
-    assert!(!valid(&json!({"post":{"tone_mapping":"reinhard"}})));
+    assert!(valid(&json!({"post":{"tone_mapping":"reinhard"}})));
+    assert!(valid(&json!({"post":{"tone_mapping":"agx"}})));
+    assert!(!valid(&json!({"post":{"tone_mapping":"filmic"}})));
 }
 
 #[test]

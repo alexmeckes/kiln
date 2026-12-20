@@ -22,6 +22,20 @@ pub struct InstanceTable {
 fn position(v: &[f32; 3]) -> bool {
     v.iter().all(|x| x.is_finite() && x.abs() <= 10_000.)
 }
+#[inline]
+fn rotation_unit_valid(rotation: &[f32; 4]) -> bool {
+    let norm_sq = f64::from(rotation[0]) * f64::from(rotation[0])
+        + f64::from(rotation[1]) * f64::from(rotation[1])
+        + f64::from(rotation[2]) * f64::from(rotation[2])
+        + f64::from(rotation[3]) * f64::from(rotation[3]);
+    // Inside [0.99980002, 1.00019998], `|sqrt(norm_sq) - 1.0| < 1e-4` is guaranteed
+    // without calling `libm::sqrt`; outside, fall back to exact `libm::sqrt`.
+    if (0.999_800_02..=1.000_199_98).contains(&norm_sq) {
+        return true;
+    }
+    let norm = libm::sqrt(norm_sq);
+    norm.is_finite() && (norm - 1.).abs() <= 1e-4
+}
 fn hash(v: &str) -> bool {
     crate::is_lowercase_sha256(v)
 }
@@ -51,16 +65,9 @@ impl InstanceTable {
             let p = vector(i);
             let rotation: [f32; 4] = std::array::from_fn(|j| f32::from_bits(word(i + 12 + j * 4)));
             let scale = f32::from_bits(word(i + 28));
-            let norm = libm::sqrt(
-                rotation
-                    .iter()
-                    .map(|x| f64::from(*x) * f64::from(*x))
-                    .sum::<f64>(),
-            );
             if !position(&p)
                 || (0..3).any(|j| p[j] < min[j] || p[j] > max[j])
-                || !norm.is_finite()
-                || (norm - 1.).abs() > 1e-4
+                || !rotation_unit_valid(&rotation)
                 || !scale.is_finite()
                 || scale <= 0.
                 || scale > 1000.
@@ -87,16 +94,9 @@ impl InstanceTable {
             return Err("Invalid EINS position bounds".into());
         }
         for (n, r) in self.records.iter().enumerate() {
-            let norm = libm::sqrt(
-                r.rotation
-                    .iter()
-                    .map(|x| f64::from(*x) * f64::from(*x))
-                    .sum::<f64>(),
-            );
             if !position(&r.position)
                 || (0..3).any(|j| r.position[j] < self.min[j] || r.position[j] > self.max[j])
-                || !norm.is_finite()
-                || (norm - 1.).abs() > 1e-4
+                || !rotation_unit_valid(&r.rotation)
                 || !r.scale.is_finite()
                 || r.scale <= 0.
                 || r.scale > 1000.
@@ -622,5 +622,28 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn wave50_rotation_unit_valid_matches_libm_sqrt_at_boundaries() {
+        let reference = |r: &[f32; 4]| {
+            let norm = libm::sqrt(r.iter().map(|x| f64::from(*x) * f64::from(*x)).sum::<f64>());
+            norm.is_finite() && (norm - 1.).abs() <= 1e-4
+        };
+        let cases: [[f32; 4]; 10] = [
+            [0.0, 0.0, 0.0, 1.0],
+            [0.5, 0.5, 0.5, 0.5],
+            [0.0, 0.0, 0.0, 1.0 + 9e-5],
+            [0.0, 0.0, 0.0, 1.0 - 9e-5],
+            [0.0, 0.0, 0.0, 1.0 + 1.1e-4],
+            [0.0, 0.0, 0.0, 1.0 - 1.1e-4],
+            [0.0, 0.0, 0.0, 0.0],
+            [f32::NAN, 0.0, 0.0, 1.0],
+            [f32::INFINITY, 0.0, 0.0, 0.0],
+            [0.70710677, 0.0, 0.70710677, 0.0],
+        ];
+        for r in cases {
+            assert_eq!(rotation_unit_valid(&r), reference(&r), "rot={r:?}");
+        }
     }
 }

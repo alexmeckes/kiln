@@ -690,7 +690,36 @@ impl Default for SpriteInstance2d {
 
 impl SpriteInstance2d {
     #[inline]
-    pub fn validate(&self) -> Result<(), String> {
+    fn is_valid_fast(&self) -> bool {
+        let [x, y, z] = self.position;
+        let [r, g, b, a] = self.tint;
+        let [w, h] = self.size;
+        let [ax, ay] = self.anchor;
+        let [u0, v0, u1, v1] = self.uv_rect;
+        let pos_ok = (-100_000.0..=100_000.0).contains(&x)
+            & (-100_000.0..=100_000.0).contains(&y)
+            & (-100_000.0..=100_000.0).contains(&z)
+            & (-100_000.0..=100_000.0).contains(&self.rotation);
+        let tint_ok = (0.0..=MAX_SPRITE_TINT_RGB).contains(&r)
+            & (0.0..=MAX_SPRITE_TINT_RGB).contains(&g)
+            & (0.0..=MAX_SPRITE_TINT_RGB).contains(&b)
+            & (0.0..=1.0).contains(&a);
+        let geom_ok = (0.001..=1000.0).contains(&w)
+            & (0.001..=1000.0).contains(&h)
+            & (0.0..=1.0).contains(&ax)
+            & (0.0..=1.0).contains(&ay)
+            & (0.0..=1.0).contains(&u0)
+            & (0.0..=1.0).contains(&v0)
+            & (0.0..=1.0).contains(&u1)
+            & (0.0..=1.0).contains(&v1)
+            & (u0 < u1)
+            & (v0 < v1);
+        pos_ok & tint_ok & geom_ok
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn validate_slow(&self) -> Result<(), String> {
         let [x, y, z] = self.position;
         if !(-100_000.0..=100_000.0).contains(&x)
             || !(-100_000.0..=100_000.0).contains(&y)
@@ -703,6 +732,14 @@ impl SpriteInstance2d {
         }
         validate_sprite_tint(&self.tint)?;
         validate_sprite_geometry(&self.size, &self.anchor, &self.uv_rect)
+    }
+
+    #[inline]
+    pub fn validate(&self) -> Result<(), String> {
+        if self.is_valid_fast() {
+            return Ok(());
+        }
+        self.validate_slow()
     }
 }
 
@@ -923,8 +960,8 @@ fn copy_batch_into(src: &SpriteBatch2d, dst: &mut SpriteBatch2d) {
     dst.instances.extend_from_slice(&src.instances);
 }
 
-const PARALLEL_SPRITE_THRESHOLD: usize = 4_096;
-const PARALLEL_SPRITE_MIN_CHUNK: usize = 1_024;
+const PARALLEL_SPRITE_THRESHOLD: usize = 2_048;
+const PARALLEL_SPRITE_MIN_CHUNK: usize = 512;
 
 #[inline]
 fn resize_instance_output(out: &mut Vec<SpriteInstance2d>, len: usize) {
@@ -948,69 +985,129 @@ fn interpolate_batch_instances_into(
     let use_parallel =
         curr.len() >= PARALLEL_SPRITE_THRESHOLD && crate::parallel::worker_count() > 1;
 
-    // Single-pass classification: checks Fast Path A (1:1 ascending or all-zero),
-    // Fast Path B (both strictly ascending non-zero), and General fallback flags without
-    // rescanning `prev` and `curr` multiple times.
+    // Fused single-pass Fast Path A when `prev.len() == curr.len()`:
+    // Optimistically interpolate 1:1 into `out` while verifying whether all elements
+    // form either identical strictly-ascending non-zero IDs or all-zero positional IDs.
+    // On steady-state frames this halves memory traffic and eliminates the serial pre-scan.
     let (both_ascending_nonzero, any_prev_id, any_curr_id) = if prev.len() == curr.len() {
-        let mut all_same_ascending = true;
-        let mut prev_ascending = true;
-        let mut curr_ascending = true;
-        let mut any_prev_id = false;
-        let mut any_curr_id = false;
-        let mut last_prev = 0u32;
-        let mut last_curr = 0u32;
-        for (p, c) in prev.iter().zip(curr.iter()) {
-            let pid = p.id;
-            let cid = c.id;
-            if pid != 0 {
-                any_prev_id = true;
-            }
-            if cid != 0 {
-                any_curr_id = true;
-            }
-            if pid <= last_prev {
-                prev_ascending = false;
-                all_same_ascending = false;
-            }
-            if cid <= last_curr {
-                curr_ascending = false;
-                all_same_ascending = false;
-            }
-            if pid != cid {
-                all_same_ascending = false;
-            }
-            last_prev = pid;
-            last_curr = cid;
-            if !prev_ascending && !curr_ascending && any_prev_id && any_curr_id {
-                break;
-            }
-        }
-        if all_same_ascending || (!any_prev_id && !any_curr_id) {
-            if use_parallel {
-                resize_instance_output(out, curr.len());
-                crate::parallel::for_each_chunk_mut(
-                    out,
-                    PARALLEL_SPRITE_MIN_CHUNK,
-                    |offset, dst_chunk| {
-                        let end = offset + dst_chunk.len();
-                        for (dst, (p, c)) in dst_chunk
-                            .iter_mut()
-                            .zip(prev[offset..end].iter().zip(&curr[offset..end]))
-                        {
-                            *dst = interpolate_instance(p, c, alpha);
+        resize_instance_output(out, curr.len());
+        if use_parallel {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let all_same_ascending = AtomicBool::new(true);
+            let all_zero = AtomicBool::new(true);
+            let prev_ascending = AtomicBool::new(true);
+            let curr_ascending = AtomicBool::new(true);
+            let any_prev_id = AtomicBool::new(false);
+            let any_curr_id = AtomicBool::new(false);
+            crate::parallel::for_each_chunk_mut(
+                out,
+                PARALLEL_SPRITE_MIN_CHUNK,
+                |offset, dst_chunk| {
+                    let end = offset + dst_chunk.len();
+                    let prev_chunk = &prev[offset..end];
+                    let curr_chunk = &curr[offset..end];
+                    let mut last_prev = if offset > 0 { prev[offset - 1].id } else { 0 };
+                    let mut last_curr = if offset > 0 { curr[offset - 1].id } else { 0 };
+                    let mut c_same_asc = true;
+                    let mut c_all_zero = true;
+                    let mut c_prev_asc = true;
+                    let mut c_curr_asc = true;
+                    let mut c_any_prev = false;
+                    let mut c_any_curr = false;
+                    for (dst, (p, c)) in dst_chunk
+                        .iter_mut()
+                        .zip(prev_chunk.iter().zip(curr_chunk.iter()))
+                    {
+                        let pid = p.id;
+                        let cid = c.id;
+                        if pid != 0 {
+                            c_any_prev = true;
+                            c_all_zero = false;
                         }
-                    },
-                );
-            } else {
-                out.clear();
-                out.reserve(curr.len());
-                for (p, c) in prev.iter().zip(curr.iter()) {
-                    out.push(interpolate_instance(p, c, alpha));
-                }
+                        if cid != 0 {
+                            c_any_curr = true;
+                            c_all_zero = false;
+                        }
+                        if pid <= last_prev {
+                            c_prev_asc = false;
+                            c_same_asc = false;
+                        }
+                        if cid <= last_curr {
+                            c_curr_asc = false;
+                            c_same_asc = false;
+                        }
+                        if pid != cid {
+                            c_same_asc = false;
+                        }
+                        last_prev = pid;
+                        last_curr = cid;
+                        *dst = interpolate_instance(p, c, alpha);
+                    }
+                    if !c_same_asc {
+                        all_same_ascending.store(false, Ordering::Relaxed);
+                    }
+                    if !c_all_zero {
+                        all_zero.store(false, Ordering::Relaxed);
+                    }
+                    if !c_prev_asc {
+                        prev_ascending.store(false, Ordering::Relaxed);
+                    }
+                    if !c_curr_asc {
+                        curr_ascending.store(false, Ordering::Relaxed);
+                    }
+                    if c_any_prev {
+                        any_prev_id.store(true, Ordering::Relaxed);
+                    }
+                    if c_any_curr {
+                        any_curr_id.store(true, Ordering::Relaxed);
+                    }
+                },
+            );
+            if all_same_ascending.load(Ordering::Relaxed) || all_zero.load(Ordering::Relaxed) {
+                return;
             }
-            return;
+            (
+                prev_ascending.load(Ordering::Relaxed) && curr_ascending.load(Ordering::Relaxed),
+                any_prev_id.load(Ordering::Relaxed),
+                any_curr_id.load(Ordering::Relaxed),
+            )
+        } else {
+            let mut all_same_ascending = true;
+            let mut prev_ascending = true;
+            let mut curr_ascending = true;
+            let mut any_prev_id = false;
+            let mut any_curr_id = false;
+            let mut last_prev = 0u32;
+            let mut last_curr = 0u32;
+            for (dst, (p, c)) in out.iter_mut().zip(prev.iter().zip(curr.iter())) {
+                let pid = p.id;
+                let cid = c.id;
+                if pid != 0 {
+                    any_prev_id = true;
+                }
+                if cid != 0 {
+                    any_curr_id = true;
+                }
+                if pid <= last_prev {
+                    prev_ascending = false;
+                    all_same_ascending = false;
+                }
+                if cid <= last_curr {
+                    curr_ascending = false;
+                    all_same_ascending = false;
+                }
+                if pid != cid {
+                    all_same_ascending = false;
+                }
+                last_prev = pid;
+                last_curr = cid;
+                *dst = interpolate_instance(p, c, alpha);
+            }
+            if all_same_ascending || (!any_prev_id && !any_curr_id) {
+                return;
+            }
+            (prev_ascending && curr_ascending, any_prev_id, any_curr_id)
         }
-        (prev_ascending && curr_ascending, any_prev_id, any_curr_id)
     } else {
         let (prev_asc, any_p) = scan_instance_ids(prev);
         let (curr_asc, any_c) = scan_instance_ids(curr);
@@ -1958,5 +2055,119 @@ mod wave2_tests {
         for (batch, expected) in multi_out.batches.iter().zip(multi_expected.iter()) {
             assert_instances_bit_exact(&batch.instances, expected);
         }
+    }
+
+    #[test]
+    fn wave50_fused_parallel_boundary_violation_and_branchless_validate_parity() {
+        let tex = "d".repeat(64);
+        let alpha = 0.25f32;
+
+        // 1. Branchless `SpriteInstance2d::validate` matches `validate_slow` across valid & invalid cases.
+        let base = SpriteInstance2d::default();
+        assert!(base.validate().is_ok());
+        assert!(base.validate_slow().is_ok());
+
+        let mut bad_cases = Vec::new();
+        for mut inst in [base; 10] {
+            let idx = bad_cases.len();
+            match idx {
+                0 => inst.position[0] = f32::NAN,
+                1 => inst.position[2] = 100_001.0,
+                2 => inst.rotation = -100_001.0,
+                3 => inst.tint[0] = -0.1,
+                4 => inst.tint[3] = 1.1,
+                5 => inst.size[0] = 0.0,
+                6 => inst.size[1] = 1001.0,
+                7 => inst.anchor[1] = 1.5,
+                8 => inst.uv_rect = [0.6, 0.0, 0.4, 1.0],
+                _ => inst.uv_rect = [0.0, 0.5, 1.0, 0.5],
+            }
+            bad_cases.push(inst);
+        }
+        for inst in &bad_cases {
+            assert_eq!(inst.validate(), inst.validate_slow());
+            assert!(inst.validate().is_err());
+        }
+
+        // 2. Non-monotonic ID strictly across a parallel chunk boundary (511 -> 512) must
+        // detect the boundary violation and match the sequential oracle bit-for-bit.
+        let n = 2_500u32;
+        let mut prev: Vec<SpriteInstance2d> = (1..=n)
+            .map(|id| SpriteInstance2d {
+                id,
+                position: [id as f32, -(id as f32) * 0.25, 0.0],
+                rotation: 0.2,
+                ..Default::default()
+            })
+            .collect();
+        let mut curr: Vec<SpriteInstance2d> = (1..=n)
+            .map(|id| SpriteInstance2d {
+                id,
+                position: [id as f32 + 4.0, -(id as f32) * 0.25 + 1.0, 0.5],
+                rotation: 0.6,
+                ..Default::default()
+            })
+            .collect();
+        prev.swap(511, 512);
+        curr.swap(511, 512);
+        let expected = sequential_oracle_batch(&prev, &curr, alpha);
+        let mut out = SpriteBatches2d::default();
+        interpolate_sprite_batches_validated_into(
+            &SpriteBatches2d {
+                batches: vec![SpriteBatch2d {
+                    texture: tex.clone(),
+                    instances: prev,
+                    ..Default::default()
+                }],
+            },
+            &SpriteBatches2d {
+                batches: vec![SpriteBatch2d {
+                    texture: tex.clone(),
+                    instances: curr,
+                    ..Default::default()
+                }],
+            },
+            alpha,
+            &mut out,
+        )
+        .unwrap();
+        assert_instances_bit_exact(&out.batches[0].instances, &expected);
+
+        // 3. Mixed zero + non-zero IDs across chunk boundaries must also fall back accurately.
+        let prev_mixed: Vec<SpriteInstance2d> = (0..n)
+            .map(|i| SpriteInstance2d {
+                id: if i < 1_000 { 0 } else { i + 1 },
+                position: [i as f32, 0.0, 0.0],
+                ..Default::default()
+            })
+            .collect();
+        let curr_mixed: Vec<SpriteInstance2d> = (0..n)
+            .map(|i| SpriteInstance2d {
+                id: if i < 1_000 { 0 } else { i + 1 },
+                position: [i as f32 + 2.0, 1.0, 0.0],
+                ..Default::default()
+            })
+            .collect();
+        let expected_mixed = sequential_oracle_batch(&prev_mixed, &curr_mixed, alpha);
+        interpolate_sprite_batches_validated_into(
+            &SpriteBatches2d {
+                batches: vec![SpriteBatch2d {
+                    texture: tex.clone(),
+                    instances: prev_mixed,
+                    ..Default::default()
+                }],
+            },
+            &SpriteBatches2d {
+                batches: vec![SpriteBatch2d {
+                    texture: tex,
+                    instances: curr_mixed,
+                    ..Default::default()
+                }],
+            },
+            alpha,
+            &mut out,
+        )
+        .unwrap();
+        assert_instances_bit_exact(&out.batches[0].instances, &expected_mixed);
     }
 }

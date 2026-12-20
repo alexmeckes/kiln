@@ -172,12 +172,24 @@ impl ComponentRegistry {
                 format!("Component {component} is not registered."),
             )]
         })?;
+        let declarations = spec.asset_references.as_deref().unwrap_or_default();
+        if declarations.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut budget = ResolutionBudget::default();
+        if !collect {
+            if resolve_validate_only(declarations, value, &mut budget).is_ok() {
+                return Ok(Vec::new());
+            }
+            // Fall back to exact path-building walk only on failure to preserve
+            // byte-identical diagnostics, escaped pointers, and first-error order.
+            budget = ResolutionBudget::default();
+        }
         let mut references = collect.then(Vec::new);
         let mut path = String::new();
         resolve(
             component,
-            spec.asset_references.as_deref().unwrap_or_default(),
+            declarations,
             value,
             &mut path,
             &mut budget,
@@ -185,7 +197,12 @@ impl ComponentRegistry {
         )
         .map_err(|error| vec![error])?;
         let mut references = references.unwrap_or_default();
-        references.sort_by(|left, right| left.field.cmp(&right.field));
+        if !references
+            .windows(2)
+            .all(|pair| pair[0].field <= pair[1].field)
+        {
+            references.sort_by(|left, right| left.field.cmp(&right.field));
+        }
         Ok(references)
     }
 
@@ -237,6 +254,13 @@ impl ComponentRegistry {
             if declarations.is_empty() {
                 continue;
             }
+            if !collect {
+                let saved_budget = budget;
+                if resolve_validate_only(declarations, value, &mut budget).is_ok() {
+                    continue;
+                }
+                budget = saved_budget;
+            }
             path_buf.clear();
             resolve(
                 component,
@@ -252,9 +276,13 @@ impl ComponentRegistry {
             })?;
         }
         let mut references = references.unwrap_or_default();
-        references.sort_by(|left, right| {
-            (&left.component, &left.field).cmp(&(&right.component, &right.field))
-        });
+        if !references.windows(2).all(|pair| {
+            (&pair[0].component, &pair[0].field) <= (&pair[1].component, &pair[1].field)
+        }) {
+            references.sort_by(|left, right| {
+                (&left.component, &left.field).cmp(&(&right.component, &right.field))
+            });
+        }
         Ok(references)
     }
 }
@@ -326,10 +354,177 @@ fn paths_conflict(left: &[AssetPathSegment], right: &[AssetPathSegment]) -> bool
     true
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct ResolutionBudget {
     visits: usize,
     references: usize,
+}
+
+#[inline]
+fn decimal_len(n: usize) -> usize {
+    if n < 10 {
+        1
+    } else if n < 100 {
+        2
+    } else if n < 1_000 {
+        3
+    } else if n < 10_000 {
+        4
+    } else {
+        let mut len = 5;
+        let mut v = n / 10_000;
+        while v >= 10 {
+            v /= 10;
+            len += 1;
+        }
+        len
+    }
+}
+
+#[inline]
+fn escaped_segment_len(path_len: usize, key: &str) -> Result<usize, ()> {
+    let raw_total = path_len + 1 + key.len();
+    if raw_total > MAX_ASSET_REFERENCE_POINTER_BYTES {
+        return Err(());
+    }
+    if path_len + 1 + 2 * key.len() <= MAX_ASSET_REFERENCE_POINTER_BYTES {
+        let extra = key.bytes().filter(|&b| b == b'~' || b == b'/').count();
+        return Ok(raw_total + extra);
+    }
+    let extra = key.bytes().filter(|&b| b == b'~' || b == b'/').count();
+    let escaped_total = raw_total + extra;
+    if escaped_total > MAX_ASSET_REFERENCE_POINTER_BYTES {
+        Err(())
+    } else {
+        Ok(escaped_total)
+    }
+}
+
+#[inline]
+fn map_keys_sorted(values: &serde_json::Map<String, Value>) -> bool {
+    let mut prev: Option<&str> = None;
+    for key in values.keys() {
+        let k = key.as_str();
+        if let Some(p) = prev
+            && k < p
+        {
+            return false;
+        }
+        prev = Some(k);
+    }
+    true
+}
+
+fn resolve_validate_only(
+    declarations: &[AssetReferenceDeclaration],
+    value: &Value,
+    budget: &mut ResolutionBudget,
+) -> Result<(), ()> {
+    for declaration in declarations {
+        walk_validate_only(&declaration.path, value, 0, budget)?;
+    }
+    Ok(())
+}
+
+/// Zero-allocation validation traversal that tracks only the exact escaped
+/// pointer byte length and shared visit/reference budgets. Any error returns
+/// `Err(())` so the caller replays `walk` to construct the exact `Diagnostic`.
+fn walk_validate_only(
+    segments: &[AssetPathSegment],
+    value: &Value,
+    path_len: usize,
+    budget: &mut ResolutionBudget,
+) -> Result<(), ()> {
+    budget.visits += 1;
+    if budget.visits > MAX_ASSET_REFERENCE_VISITS {
+        return Err(());
+    }
+    let Some((segment, rest)) = segments.split_first() else {
+        let Some(asset_id) = value.as_str() else {
+            return Err(());
+        };
+        if !crate::is_lowercase_sha256(asset_id) {
+            return Err(());
+        }
+        budget.references += 1;
+        if budget.references > MAX_RESOLVED_ASSET_REFERENCES {
+            return Err(());
+        }
+        return Ok(());
+    };
+    match segment {
+        AssetPathSegment::Field { name, optional } => {
+            let fields = value.as_object().ok_or(())?;
+            let field = fields.get(name);
+            if *optional && field.is_none_or(Value::is_null) {
+                if path_len + 1 + 2 * name.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
+                    let _ = escaped_segment_len(path_len, name)?;
+                }
+                return Ok(());
+            }
+            let next_len = escaped_segment_len(path_len, name)?;
+            let child = field.ok_or(())?;
+            walk_validate_only(rest, child, next_len, budget)
+        }
+        AssetPathSegment::ArrayItems { max_items } => {
+            let values = value.as_array().ok_or(())?;
+            if values.len() > *max_items as usize {
+                return Err(());
+            }
+            if rest.is_empty() {
+                // Leaf array fast path: check all SHA-256 items & bounds directly.
+                let count = values.len();
+                if count == 0 {
+                    return Ok(());
+                }
+                if budget.visits + count > MAX_ASSET_REFERENCE_VISITS
+                    || budget.references + count > MAX_RESOLVED_ASSET_REFERENCES
+                    || path_len + 1 + decimal_len(count - 1) > MAX_ASSET_REFERENCE_POINTER_BYTES
+                {
+                    return Err(());
+                }
+                for item in values {
+                    let Some(id) = item.as_str() else {
+                        return Err(());
+                    };
+                    if !crate::is_lowercase_sha256(id) {
+                        return Err(());
+                    }
+                }
+                budget.visits += count;
+                budget.references += count;
+                return Ok(());
+            }
+            for (index, item) in values.iter().enumerate() {
+                let next_len = path_len + 1 + decimal_len(index);
+                if next_len > MAX_ASSET_REFERENCE_POINTER_BYTES {
+                    return Err(());
+                }
+                walk_validate_only(rest, item, next_len, budget)?;
+            }
+            Ok(())
+        }
+        AssetPathSegment::ObjectValues { max_entries } => {
+            let values = value.as_object().ok_or(())?;
+            if values.len() > *max_entries as usize {
+                return Err(());
+            }
+            if map_keys_sorted(values) {
+                for (key, item) in values {
+                    let next_len = escaped_segment_len(path_len, key)?;
+                    walk_validate_only(rest, item, next_len, budget)?;
+                }
+            } else {
+                let mut entries: Vec<_> = values.iter().collect();
+                entries.sort_by_key(|(key, _)| *key);
+                for (key, item) in entries {
+                    let next_len = escaped_segment_len(path_len, key)?;
+                    walk_validate_only(rest, item, next_len, budget)?;
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 fn resolve(
@@ -473,6 +668,11 @@ fn walk(
                     format!("Declared asset array exceeds its {max_items}-item bound."),
                 ));
             }
+            if rest.is_empty()
+                && let Some(refs) = references.as_mut()
+            {
+                refs.reserve(values.len());
+            }
             for (index, value) in values.iter().enumerate() {
                 let mut digits = [0u8; 20];
                 let mut n = index;
@@ -486,7 +686,16 @@ fn walk(
                     }
                 }
                 let index_str = std::str::from_utf8(&digits[pos..]).expect("ASCII decimal digits");
-                push_segment(path, index_str)?;
+                // Decimal ASCII digits never contain '~' or '/', so push directly without escaping.
+                if path.len() + 1 + index_str.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
+                    return Err(Diagnostic::new(
+                        "asset_reference_limit",
+                        path.as_str(),
+                        "Concrete asset reference pointer exceeds 1024 bytes.",
+                    ));
+                }
+                path.push('/');
+                path.push_str(index_str);
                 let result = walk(component, kind, rest, value, path, budget, references);
                 path.truncate(parent_len);
                 result?;
@@ -503,17 +712,127 @@ fn walk(
                     format!("Declared asset map exceeds its {max_entries}-entry bound."),
                 ));
             }
+            if rest.is_empty()
+                && let Some(refs) = references.as_mut()
+            {
+                refs.reserve(values.len());
+            }
             // Explicit sorting preserves order even if serde_json's map backend
-            // changes to insertion order through feature unification.
-            let mut entries: Vec<_> = values.iter().collect();
-            entries.sort_by_key(|(key, _)| *key);
-            for (key, value) in entries {
-                push_segment(path, key)?;
-                let result = walk(component, kind, rest, value, path, budget, references);
-                path.truncate(parent_len);
-                result?;
+            // changes to insertion order through feature unification. Skip the
+            // temporary Vec when keys are already in ascending order.
+            if map_keys_sorted(values) {
+                for (key, value) in values {
+                    push_segment(path, key)?;
+                    let result = walk(component, kind, rest, value, path, budget, references);
+                    path.truncate(parent_len);
+                    result?;
+                }
+            } else {
+                let mut entries: Vec<_> = values.iter().collect();
+                entries.sort_by_key(|(key, _)| *key);
+                for (key, value) in entries {
+                    push_segment(path, key)?;
+                    let result = walk(component, kind, rest, value, path, budget, references);
+                    path.truncate(parent_len);
+                    result?;
+                }
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod wave50_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn wave50_validate_only_fast_path_matches_full_resolution_and_diagnostics() {
+        let mut registry = ComponentRegistry::new();
+        registry
+            .register_raw("test.refs@1", json!({}), |_, _| vec![])
+            .unwrap();
+        registry
+            .register_component_asset_references(
+                "test.refs@1",
+                vec![
+                    AssetReferenceDeclaration::new(
+                        AssetKind::Texture,
+                        vec![
+                            AssetPathSegment::field("items"),
+                            AssetPathSegment::array_items(1024),
+                        ],
+                    ),
+                    AssetReferenceDeclaration::new(
+                        AssetKind::Mesh,
+                        vec![
+                            AssetPathSegment::optional_field("slots"),
+                            AssetPathSegment::object_values(64),
+                            AssetPathSegment::field("mesh~id/0"),
+                        ],
+                    ),
+                ],
+            )
+            .unwrap();
+
+        let valid_hash = "a".repeat(64);
+        let valid_value = json!({
+            "items": vec![valid_hash.clone(); 512],
+            "slots": {
+                "alpha/one": { "mesh~id/0": "b".repeat(64) },
+                "beta~two": { "mesh~id/0": "c".repeat(64) }
+            }
+        });
+        assert!(
+            registry
+                .validate_component_asset_references("test.refs@1", &valid_value)
+                .is_ok()
+        );
+        let refs = registry
+            .component_asset_references("test.refs@1", &valid_value)
+            .unwrap();
+        assert_eq!(refs.len(), 514);
+        assert!(refs.windows(2).all(|w| w[0].field <= w[1].field));
+
+        // Escaped key pushing pointer over 1024 bytes must produce identical diagnostics.
+        let long_tilde_key = "~".repeat(600);
+        let over_limit = json!({
+            "items": [valid_hash.clone()],
+            "slots": { long_tilde_key: { "mesh~id/0": valid_hash.clone() } }
+        });
+        let err_collect = registry
+            .component_asset_references("test.refs@1", &over_limit)
+            .unwrap_err();
+        let err_validate = registry
+            .validate_component_asset_references("test.refs@1", &over_limit)
+            .unwrap_err();
+        assert_eq!(err_validate, err_collect);
+        assert_eq!(err_validate[0].code, "asset_reference_limit");
+
+        // Invalid SHA-256 inside leaf array fast path must report exact index path.
+        let bad_array = json!({ "items": [valid_hash.clone(), "not-a-hash"] });
+        let err_collect = registry
+            .component_asset_references("test.refs@1", &bad_array)
+            .unwrap_err();
+        let err_validate = registry
+            .validate_component_asset_references("test.refs@1", &bad_array)
+            .unwrap_err();
+        assert_eq!(err_validate, err_collect);
+        assert_eq!(err_validate[0].code, "invalid_asset_id");
+        assert_eq!(err_validate[0].path, "/items/1");
+
+        // Entity-level validation matches entity_asset_references error path prefixing.
+        let entity = EntityDef {
+            label: "RefEntity".into(),
+            parent: None,
+            components: BTreeMap::from([("test.refs@1".into(), bad_array)]),
+        };
+        let e_collect = registry.entity_asset_references(&entity).unwrap_err();
+        let e_validate = registry
+            .validate_entity_asset_references(&entity)
+            .unwrap_err();
+        assert_eq!(e_validate, e_collect);
+        assert_eq!(e_validate[0].path, "/components/test.refs@1/items/1");
+    }
 }
