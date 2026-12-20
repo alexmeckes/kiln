@@ -204,6 +204,15 @@ for (const token of [
   );
 }
 
+assert.ok(
+  SCRIPT_BUILTIN_REFERENCE.some((g) => g.category === 'Camera Feel (VM v13)'),
+  'SCRIPT_BUILTIN_REFERENCE missing Wave 47 VM v13 category',
+);
+assert.ok(
+  allRefBuiltins.includes('trigger_camera_shake(intensity)'),
+  'SCRIPT_BUILTIN_REFERENCE missing Wave 47 VM v13 builtin: trigger_camera_shake(intensity)',
+);
+
 const pursuitSnippet = findScriptSnippet('label_pursuit_guard');
 assert.ok(pursuitSnippet, 'expected Wave 27 label_pursuit_guard snippet in SCRIPT_SNIPPETS');
 for (const token of [
@@ -1861,7 +1870,7 @@ console.log(
   JSON.stringify({
     ok: true,
     cases: [
-      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7/v8/v9/v10/v11/v12 builtins cheatsheet',
+      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7/v8/v9/v10/v11/v12/v13 builtins cheatsheet',
       'fuel budget formatting & thresholds',
       'rust script-check report summarization',
       'local quick-check diagnostics & bounds',

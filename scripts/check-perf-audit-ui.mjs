@@ -549,6 +549,7 @@ for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
   let treeCalls = 0;
   let budgetCalls = 0;
   let assetCalls = 0;
+  const selectedIds = [];
 
   const wCtrl = createPerfAuditController({
     button: wButton,
@@ -563,6 +564,9 @@ for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
     budgetDetails: wBudget,
     assetsDetails: wAssets,
     document: wDoc,
+    onSelectEntity: (entityId) => {
+      selectedIds.push(entityId);
+    },
     fetchAudit: async () =>
       fixed
         ? { status: 'ok', advisory_count: 0, checks: [] }
@@ -600,8 +604,24 @@ for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
       treeCalls += 1;
       return {
         scene: 'scenes/main.scene.json',
-        total_entities: 1,
-        roots: [{ id: '1', label: 'Hero <b>1</b>', components: ['engine.script@1'], children: [] }],
+        total_entities: 2,
+        roots: [
+          {
+            id: 'e-hero',
+            label: 'Hero <b>1</b>',
+            active: true,
+            components: ['engine.script@1', 'engine.transform3d@1'],
+            children: [
+              {
+                id: 'e-shield',
+                label: '<img src=x onerror=alert(1)> Shield',
+                active: false,
+                components: ['engine.material@1'],
+                children: [],
+              },
+            ],
+          },
+        ],
       };
     },
     loadSceneBudget: async () => {
@@ -648,7 +668,37 @@ for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(treeCalls, 1);
   assert.equal(wTree.body.innerHtmlWrites, 0);
-  assert.equal(wTree.body.children[1].children[0].textContent, 'Hero <b>1</b> [engine.script@1]');
+  const treeUl = wTree.body.children[1];
+  assert.equal(treeUl.children.length, 2);
+  const heroBtn = treeUl.children[0].children[0];
+  const shieldBtn = treeUl.children[1].children[0];
+  assert.equal(heroBtn.tagName, 'BUTTON');
+  assert.equal(heroBtn.children[0].textContent, 'Hero <b>1</b>');
+  assert.equal(heroBtn.children[1].children[0].textContent, '●');
+  assert.equal(heroBtn.children[1].children[1].textContent, '2c');
+  assert.equal(heroBtn.innerHtmlWrites, 0);
+
+  assert.equal(shieldBtn.tagName, 'BUTTON');
+  assert.equal(shieldBtn.children[0].textContent, '  ↳ <img src=x onerror=alert(1)> Shield');
+  assert.equal(shieldBtn.children[1].children[0].textContent, 'off');
+  assert.equal(shieldBtn.children[1].children[1].textContent, '1c');
+  assert.equal(shieldBtn.classList.contains('is-inactive'), true);
+  assert.equal(shieldBtn.innerHtmlWrites, 0);
+
+  // Wave 47: Clicking interactive Scene Tree buttons selects entity & highlights active row
+  await heroBtn.emit('click');
+  assert.deepEqual(selectedIds, ['e-hero']);
+  assert.equal(wCtrl.observation().selectedEntityId, 'e-hero');
+  assert.equal(heroBtn.classList.contains('is-selected'), true);
+  assert.equal(heroBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(shieldBtn.classList.contains('is-selected'), false);
+
+  await shieldBtn.emit('click');
+  assert.deepEqual(selectedIds, ['e-hero', 'e-shield']);
+  assert.equal(wCtrl.observation().selectedEntityId, 'e-shield');
+  assert.equal(heroBtn.classList.contains('is-selected'), false);
+  assert.equal(shieldBtn.classList.contains('is-selected'), true);
+  assert.equal(shieldBtn.getAttribute('aria-pressed'), 'true');
 
   wBudget.open = true;
   await wBudget.emit('toggle');
@@ -697,8 +747,14 @@ for (const marker of [
   '.perf-health-budget-alert-exceeded',
   '.perf-audit-autofix',
   '.perf-audit-detail',
+  '.perf-tree-row',
+  '.perf-tree-row.is-selected',
+  '.perf-tree-count',
 ]) {
-  assert.ok(styleCss.includes(marker), `web/style.css missing Wave 29/36/39/43 marker: ${marker}`);
+  assert.ok(
+    styleCss.includes(marker),
+    `web/style.css missing Wave 29/36/39/43/47 marker: ${marker}`,
+  );
 }
 
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
@@ -714,8 +770,9 @@ for (const marker of [
   'loadSceneTree:',
   'loadSceneBudget:',
   'loadAssetAudit:',
+  'onSelectEntity:',
 ]) {
-  assert.ok(appJs.includes(marker), `web/app.js missing Wave 29/36/43 marker: ${marker}`);
+  assert.ok(appJs.includes(marker), `web/app.js missing Wave 29/36/43/47 marker: ${marker}`);
 }
 
 console.log(
@@ -727,7 +784,7 @@ console.log(
       'xss-safe textContent rendering without innerHTML',
       '404 and offline graceful fallback',
       'summarizeProjectHealth & XSS-safe health/assets/budget section in popover',
-      'auto-fix perf action & collapsible scene-tree/budget/asset-audit quick-inspect',
+      'auto-fix perf action & interactive click-to-select scene-tree/budget/asset-audit quick-inspect',
       'studio html, css & app.js markers',
     ],
   }),

@@ -573,6 +573,13 @@ const perfAudit = createPerfAuditController({
   loadSceneTree: () => apiSceneTree({ scene: state.path || null }),
   loadSceneBudget: () => apiSceneBudget({ scene: state.path || null }),
   loadAssetAudit: () => apiAssetAudit(),
+  getSelectedEntityId: () => state.selected || null,
+  onSelectEntity: (entityId) => {
+    if (state.scene?.entities?.[entityId]) {
+      select(entityId);
+      frameSelection();
+    }
+  },
 });
 const entitySearch = createEntitySearchController({
   button: $('entity-search-btn'),

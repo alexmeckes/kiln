@@ -4235,3 +4235,27 @@ budgets:
     `examples/sky-citadel` (upgraded with `hemisphere_ambient: 0.65` and
     `specular_aa: 0.75`) and `examples/neon-swarm`, always cleaning temporary
     export directories in `finally` (with `<0.1s` `--self-test`).
+- **Wave 47 zero-alloc 3D navigation & audio mixer scratch, animated UV scrolling, 3D camera shake & interactive Studio scene tree**:
+  - **Zero-alloc 3D navigation avoidance & budgeted scratch (`crates/engine_physics/src/{navigation_avoidance.rs, navigation_budgeted.rs, navigation_runtime.rs}`)**:
+    reuses bounded thread-local scratch buffers across per-tick crowd velocity
+    scoring, neighbor sweeps, and budgeted route queue passes so steady-state
+    3D navigation ticks avoid per-tick heap churn while preserving 100%
+    bit-exact native == `wasm32` paths and checkpoints.
+  - **Zero-alloc audio mixer runtime scratch (`crates/engine_features/src/audio_mixer_runtime.rs`)**:
+    reuses bounded thread-local per-tick voice/bus update scratch buffers
+    across steady-state ticks without altering cue admission, voice stealing,
+    or deterministic checkpoint parity.
+  - **Zero-shader-change animated UV scrolling (`material.uv_scroll`) & 3D camera shake (`engine.camera_shake3d@1`)**:
+    `material.uv_scroll: [f32; 2]` advances UV offsets via `f64` modulo-`1.0`
+    presentation-clock wrapping in `engine_render` with zero shader overhead
+    and bit-exact bypass at `[0.0, 0.0]`; `CameraShake3d`
+    (`crates/engine_features/src/camera_shake3d.rs`, `CameraShake3dPlugin`,
+    `trigger_camera_shake3d`) pairs with Script VM v13
+    `trigger_camera_shake(intensity)` using `libm` harmonics for native ==
+    `wasm32` parity.
+  - **Interactive click-to-select Studio Scene Tree (`web/perf-audit-ui.js`, `web/app.js`, `web/style.css`)**:
+    upgrades `#perf-audit-tree` into accessible `<button>` rows with indented
+    hierarchy depth, active/inactive status indicators, component count badges,
+    active selection highlighting (`is-selected`, `aria-pressed`), and
+    click-to-select + camera framing wired to `select(entityId); frameSelection();`
+    strictly via `createElement` + `textContent` (zero `innerHTML`).

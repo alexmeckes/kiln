@@ -263,6 +263,7 @@ export function summarizeSceneTree(report) {
       totalEntities: 0,
       rootCount: 0,
       lines: [],
+      nodes: [],
       summaryText: 'Scene tree unavailable (service offline).',
     };
   }
@@ -273,14 +274,26 @@ export function summarizeSceneTree(report) {
     Math.trunc(Number(report.total_entities ?? report.node_count ?? roots.length)) || 0,
   );
   const lines = [];
+  const flatNodes = [];
   const walk = (nodes, depth) => {
     for (const node of nodes) {
-      if (!node || typeof node !== 'object' || lines.length >= 24) break;
-      const indent = '  '.repeat(Math.min(depth, 6));
-      const label = String(node.label || node.id || 'entity');
-      const comps = Array.isArray(node.components) ? node.components : [];
+      if (!node || typeof node !== 'object' || flatNodes.length >= 48) break;
+      const clampedDepth = Math.min(depth, 6);
+      const indent = '  '.repeat(clampedDepth);
+      const id = String(node.id ?? '');
+      const label = String(node.label || id || 'entity');
+      const comps = Array.isArray(node.components) ? node.components.map((c) => String(c)) : [];
+      const active = node.active !== false;
       const tag = comps.length > 0 ? ` [${comps.slice(0, 3).join(', ')}]` : '';
       lines.push(`${indent}${label}${tag}`);
+      flatNodes.push({
+        id,
+        label,
+        depth: clampedDepth,
+        components: comps,
+        componentCount: comps.length,
+        active,
+      });
       if (Array.isArray(node.children) && node.children.length > 0) {
         walk(node.children, depth + 1);
       }
@@ -288,7 +301,15 @@ export function summarizeSceneTree(report) {
   };
   walk(roots, 0);
   const summaryText = `${scene || 'Active scene'} · ${totalEntities} entit${totalEntities === 1 ? 'y' : 'ies'} (${roots.length} root${roots.length === 1 ? '' : 's'})`;
-  return { ok: true, scene, totalEntities, rootCount: roots.length, lines, summaryText };
+  return {
+    ok: true,
+    scene,
+    totalEntities,
+    rootCount: roots.length,
+    lines,
+    nodes: flatNodes,
+    summaryText,
+  };
 }
 
 /**
@@ -377,6 +398,8 @@ export function createPerfAuditController({
   loadSceneTree = null,
   loadSceneBudget = null,
   loadAssetAudit = null,
+  onSelectEntity = null,
+  getSelectedEntityId = null,
   document: docOverride = null,
 } = {}) {
   let open = false;
@@ -387,6 +410,8 @@ export function createPerfAuditController({
   let lastHealth = summarizeProjectHealth(null);
   let lastHealthError = null;
   let lastFixStatus = '';
+  let selectedEntityId = typeof getSelectedEntityId === 'function' ? getSelectedEntityId() : null;
+  let treeRowButtons = [];
   const detailState = {
     tree: null,
     budget: null,
@@ -581,6 +606,20 @@ export function createPerfAuditController({
     return lastHealth;
   };
 
+  const syncTreeSelectionHighlight = () => {
+    for (const rowBtn of treeRowButtons) {
+      const isSelected = Boolean(selectedEntityId && rowBtn.dataset?.entityId === selectedEntityId);
+      rowBtn.classList?.toggle?.('is-selected', isSelected);
+      rowBtn.setAttribute?.('aria-pressed', String(isSelected));
+    }
+  };
+
+  const setSelectedEntity = (entityId) => {
+    selectedEntityId = entityId ? String(entityId) : null;
+    syncTreeSelectionHighlight();
+    return selectedEntityId;
+  };
+
   const renderDetail = (kind, detailsEl, summarized, error = null) => {
     detailState[kind] = { ...summarized, error };
     const body = resolveDetailBody(detailsEl);
@@ -598,7 +637,66 @@ export function createPerfAuditController({
         error ? `${summarized.summaryText} (${error})` : summarized.summaryText,
       ),
     ];
-    if (summarized.lines.length > 0) {
+    if (kind === 'tree') {
+      if (typeof getSelectedEntityId === 'function') {
+        const current = getSelectedEntityId();
+        if (current) selectedEntityId = String(current);
+      }
+      treeRowButtons = [];
+      if (Array.isArray(summarized.nodes) && summarized.nodes.length > 0) {
+        const ul = makeNode(doc, 'ul', 'perf-audit-detail-list perf-audit-tree-list');
+        for (const item of summarized.nodes) {
+          const li = makeNode(doc, 'li', 'perf-tree-item');
+          const isSelected = Boolean(selectedEntityId && item.id === selectedEntityId);
+          const rowClasses = [
+            'mono',
+            'perf-tree-row',
+            isSelected ? 'is-selected' : '',
+            item.active ? '' : 'is-inactive',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const btn = makeNode(doc, 'button', rowClasses);
+          btn.type = 'button';
+          btn.classList?.toggle?.('is-selected', isSelected);
+          btn.classList?.toggle?.('is-inactive', !item.active);
+          if (btn.dataset) {
+            btn.dataset.entityId = item.id;
+            btn.dataset.depth = String(item.depth);
+          }
+          btn.setAttribute?.('aria-pressed', String(isSelected));
+          btn.setAttribute?.(
+            'aria-label',
+            `${item.label} (${item.componentCount} components, ${item.active ? 'active' : 'inactive'})`,
+          );
+          const indentPrefix = item.depth > 0 ? `${'  '.repeat(item.depth)}↳ ` : '';
+          const labelSpan = makeNode(
+            doc,
+            'span',
+            'perf-tree-label',
+            `${indentPrefix}${item.label}`,
+          );
+          const metaSpan = makeNode(doc, 'span', 'perf-tree-meta');
+          const stateSpan = makeNode(
+            doc,
+            'span',
+            `perf-tree-status ${item.active ? 'perf-tree-status-active' : 'perf-tree-status-inactive'}`,
+            item.active ? '●' : 'off',
+          );
+          const countSpan = makeNode(doc, 'span', 'perf-tree-count', `${item.componentCount}c`);
+          metaSpan.append(stateSpan, countSpan);
+          btn.append(labelSpan, metaSpan);
+          btn.addEventListener?.('click', () => {
+            setSelectedEntity(item.id);
+            onSelectEntity?.(item.id, item);
+          });
+          treeRowButtons.push(btn);
+          li.append(btn);
+          ul.append(li);
+        }
+        nodes.push(ul);
+      }
+    } else if (summarized.lines.length > 0) {
       const ul = makeNode(doc, 'ul', 'perf-audit-detail-list');
       for (const line of summarized.lines) {
         ul.append(makeNode(doc, 'li', 'mono perf-audit-detail-item', line));
@@ -730,6 +828,7 @@ export function createPerfAuditController({
     refresh,
     autoFix,
     loadDetail,
+    setSelectedEntity,
     toggle,
     setOpen,
     render,
@@ -747,6 +846,7 @@ export function createPerfAuditController({
       health: lastHealth,
       healthError: lastHealthError,
       fixStatus: lastFixStatus,
+      selectedEntityId,
       details: { ...detailState },
     }),
   };
