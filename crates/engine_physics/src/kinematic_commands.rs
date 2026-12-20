@@ -145,7 +145,10 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
             let mut target_transform = link.last_transform.clone();
             target_transform.translation = next.translation.to_array();
             target_transform.rotation = next.rotation.to_array();
-            let local = crate::physical_local_transform(&target_transform, link.parent_matrix);
+            let local = crate::physical_local_transform(
+                &target_transform,
+                link.parent_matrix.as_deref().copied(),
+            );
             if !local
                 .translation
                 .iter()

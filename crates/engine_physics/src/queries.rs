@@ -138,44 +138,149 @@ pub struct RayHit3d {
     pub point: [f32; 3],
     pub normal: [f32; 3],
 }
+#[inline]
+fn aabb_padded(aabb: Aabb) -> (Vector, Vector, f32) {
+    let scale = aabb.mins.abs().max(aabb.maxs.abs()).max_element().max(1.0);
+    let pad = scale * 1e-4;
+    (
+        aabb.mins - Vector::splat(pad),
+        aabb.maxs + Vector::splat(pad),
+        pad,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct PreparedRay {
+    ray: Ray,
+    inv_dir: Vector,
+    fin_x: bool,
+    fin_y: bool,
+    fin_z: bool,
+}
+
+impl PreparedRay {
+    #[inline]
+    fn new(origin: Vector, dir: Vector) -> Self {
+        let inv_dir = Vector::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
+        Self {
+            ray: Ray::new(origin, dir),
+            inv_dir,
+            fin_x: dir.x != 0.0 && inv_dir.x.is_finite(),
+            fin_y: dir.y != 0.0 && inv_dir.y.is_finite(),
+            fin_z: dir.z != 0.0 && inv_dir.z.is_finite(),
+        }
+    }
+}
+
 /// Conservative padded AABB ray test returning `Some(tmin)` if the ray may hit
 /// the padded AABB within `[0.0, max_toi]`. Guards against grazing-ray ULP error,
 /// exact `t == max_toi` boundaries, and subnormal `1.0 / dir` overflow.
 #[inline]
-fn ray_aabb_tmin(ray: &Ray, inv_dir: Vector, aabb: Aabb, max_toi: f32) -> Option<f32> {
-    let scale = aabb.mins.abs().max(aabb.maxs.abs()).max_element().max(1.0);
-    let pad = scale * 1e-4;
-    let mins = aabb.mins - Vector::splat(pad);
-    let maxs = aabb.maxs + Vector::splat(pad);
+fn ray_aabb_tmin_padded(
+    prepared: &PreparedRay,
+    mins: Vector,
+    maxs: Vector,
+    pad: f32,
+    max_toi: f32,
+) -> Option<f32> {
+    let origin = prepared.ray.origin;
+    let inv_dir = prepared.inv_dir;
     let mut tmin = 0.0_f32;
     let mut tmax = max_toi + pad;
-    for axis in 0..3 {
-        let dir = ray.dir[axis];
-        let inv = inv_dir[axis];
-        let origin = ray.origin[axis];
-        if dir == 0.0 || !inv.is_finite() {
-            if origin < mins[axis] || origin > maxs[axis] {
-                return None;
-            }
-        } else {
-            let mut t1 = (mins[axis] - origin) * inv;
-            let mut t2 = (maxs[axis] - origin) * inv;
-            if t1 > t2 {
-                std::mem::swap(&mut t1, &mut t2);
-            }
-            tmin = tmin.max(t1);
-            tmax = tmax.min(t2);
-            if tmin > tmax {
-                return None;
-            }
+    if !prepared.fin_x {
+        if origin.x < mins.x || origin.x > maxs.x {
+            return None;
+        }
+    } else {
+        let t1 = (mins.x - origin.x) * inv_dir.x;
+        let t2 = (maxs.x - origin.x) * inv_dir.x;
+        let (lo, hi) = if t1 <= t2 { (t1, t2) } else { (t2, t1) };
+        tmin = tmin.max(lo);
+        tmax = tmax.min(hi);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    if !prepared.fin_y {
+        if origin.y < mins.y || origin.y > maxs.y {
+            return None;
+        }
+    } else {
+        let t1 = (mins.y - origin.y) * inv_dir.y;
+        let t2 = (maxs.y - origin.y) * inv_dir.y;
+        let (lo, hi) = if t1 <= t2 { (t1, t2) } else { (t2, t1) };
+        tmin = tmin.max(lo);
+        tmax = tmax.min(hi);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    if !prepared.fin_z {
+        if origin.z < mins.z || origin.z > maxs.z {
+            return None;
+        }
+    } else {
+        let t1 = (mins.z - origin.z) * inv_dir.z;
+        let t2 = (maxs.z - origin.z) * inv_dir.z;
+        let (lo, hi) = if t1 <= t2 { (t1, t2) } else { (t2, t1) };
+        tmin = tmin.max(lo);
+        tmax = tmax.min(hi);
+        if tmin > tmax {
+            return None;
         }
     }
     Some(tmin)
 }
 
 #[inline]
-fn ray_may_hit_aabb(ray: &Ray, inv_dir: Vector, aabb: Aabb, max_toi: f32) -> bool {
-    ray_aabb_tmin(ray, inv_dir, aabb, max_toi).is_some()
+fn ray_aabb_tmin(prepared: &PreparedRay, aabb: Aabb, max_toi: f32) -> Option<f32> {
+    let (mins, maxs, pad) = aabb_padded(aabb);
+    ray_aabb_tmin_padded(prepared, mins, maxs, pad, max_toi)
+}
+
+enum QueryShape {
+    Ball(rapier3d::parry::shape::Ball),
+    Cuboid(rapier3d::parry::shape::Cuboid),
+    Capsule(rapier3d::parry::shape::Capsule),
+    Shared(SharedShape),
+}
+
+impl QueryShape {
+    fn from_convex(shape: &ConvexShape3d) -> Result<Self, String> {
+        let size_valid = |v: f32| bounded(v, 0.001, 1000.);
+        match shape {
+            ConvexShape3d::Box { size }
+                if size_valid(size[0]) && size_valid(size[1]) && size_valid(size[2]) =>
+            {
+                Ok(Self::Cuboid(rapier3d::parry::shape::Cuboid::new(
+                    Vector::new(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5),
+                )))
+            }
+            ConvexShape3d::Sphere { radius } if size_valid(*radius) => {
+                Ok(Self::Ball(rapier3d::parry::shape::Ball::new(*radius)))
+            }
+            ConvexShape3d::Capsule { radius, height }
+                if size_valid(*radius) && size_valid(*height) && *height >= 2. * radius =>
+            {
+                Ok(Self::Capsule(rapier3d::parry::shape::Capsule::new_y(
+                    (height - 2. * radius) * 0.5,
+                    *radius,
+                )))
+            }
+            ConvexShape3d::Hull { .. } => Ok(Self::Shared(convex::convex_shape(shape, [1.; 3])?)),
+            _ => Err("Convex dimensions must be finite in 0.001..1000; capsules require height >= 2*radius and curved parts require uniform scale".into()),
+        }
+    }
+
+    #[inline]
+    fn as_shape(&self) -> &dyn Shape {
+        match self {
+            Self::Ball(b) => b,
+            Self::Cuboid(c) => c,
+            Self::Capsule(c) => c,
+            Self::Shared(s) => s.as_ref(),
+        }
+    }
 }
 
 /// Query completed physics geometry (also available at startup). No solver state
@@ -330,6 +435,9 @@ struct IndexedCollider3d {
     id_len: u32,
     handle: ColliderHandle,
     aabb: Aabb,
+    padded_mins: Vector,
+    padded_maxs: Vector,
+    pad: f32,
     groups: InteractionGroups,
     is_sensor: bool,
 }
@@ -337,6 +445,9 @@ struct IndexedCollider3d {
 #[derive(Clone, Copy)]
 struct BvhNode3d {
     aabb: Aabb,
+    padded_mins: Vector,
+    padded_maxs: Vector,
+    pad: f32,
     /// When `count > 0`, leaf covering `order[first..first + count]`.
     /// When `count == 0`, internal node with children `first` and `first + 1`.
     first: u32,
@@ -367,11 +478,16 @@ impl QueryIndex {
             let collider = &state.world.colliders[link.collider];
             let id_start = id_arena.len() as u32;
             id_arena.push_str(id);
+            let aabb = collider.compute_aabb();
+            let (padded_mins, padded_maxs, pad) = aabb_padded(aabb);
             colliders.push(IndexedCollider3d {
                 id_start,
                 id_len: id.len() as u32,
                 handle: link.collider,
-                aabb: collider.compute_aabb(),
+                aabb,
+                padded_mins,
+                padded_maxs,
+                pad,
                 groups: collider.collision_groups(),
                 is_sensor: collider.is_sensor(),
             });
@@ -400,8 +516,12 @@ impl QueryIndex {
             })
             .collect();
         let mut nodes = Vec::with_capacity((n / 2).max(1) * 2);
+        let c0 = &colliders[0];
         nodes.push(BvhNode3d {
-            aabb: colliders[0].aabb,
+            aabb: c0.aabb,
+            padded_mins: c0.padded_mins,
+            padded_maxs: c0.padded_maxs,
+            pad: c0.pad,
             first: 0,
             count: n as u32,
         });
@@ -435,11 +555,15 @@ impl QueryIndex {
                 }
             }
         }
+        let (padded_mins, padded_maxs, pad) = aabb_padded(aabb);
         let count = end - start;
         if count <= BVH_LEAF_MAX3D {
             order[start..end].sort_unstable();
             nodes[node_idx] = BvhNode3d {
                 aabb,
+                padded_mins,
+                padded_maxs,
+                pad,
                 first: start as u32,
                 count: count as u32,
             };
@@ -460,18 +584,21 @@ impl QueryIndex {
                 .then_with(|| a.cmp(&b))
         });
         let left_idx = nodes.len();
-        nodes.push(BvhNode3d {
+        let placeholder = BvhNode3d {
             aabb,
+            padded_mins,
+            padded_maxs,
+            pad,
             first: 0,
             count: 0,
-        });
-        nodes.push(BvhNode3d {
-            aabb,
-            first: 0,
-            count: 0,
-        });
+        };
+        nodes.push(placeholder);
+        nodes.push(placeholder);
         nodes[node_idx] = BvhNode3d {
             aabb,
+            padded_mins,
+            padded_maxs,
+            pad,
             first: left_idx as u32,
             count: 0,
         };
@@ -565,7 +692,7 @@ impl<'a> QueryScene<'a> {
             })
     }
 
-    fn prepare_ray_params(query: &RayQuery3d) -> Result<(Ray, Vector, InteractionGroups), String> {
+    fn prepare_ray_params(query: &RayQuery3d) -> Result<(PreparedRay, InteractionGroups), String> {
         let origin = Vector::from_array(query.origin);
         let direction = Vector::from_array(query.direction);
         if !origin.is_finite()
@@ -581,20 +708,19 @@ impl<'a> QueryScene<'a> {
                     .into(),
             );
         }
-        let dir = direction.normalize();
-        let ray = Ray::new(origin, dir);
-        let inv_dir = Vector::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
+        let prepared = PreparedRay::new(origin, direction.normalize());
         let groups = InteractionGroups::new(
             Group::from_bits_retain(query.memberships),
             Group::from_bits_retain(query.filter),
             InteractionTestMode::And,
         );
-        Ok((ray, inv_dir, groups))
+        Ok((prepared, groups))
     }
 
     fn prepare_shape_params(
         query: &ShapeQuery3d,
-    ) -> Result<(SharedShape, Pose, InteractionGroups), String> {
+        geometry: Option<SharedShape>,
+    ) -> Result<(QueryShape, Pose, InteractionGroups), String> {
         if !query
             .position
             .iter()
@@ -607,7 +733,10 @@ impl<'a> QueryScene<'a> {
                     .into(),
             );
         }
-        let shape = convex::convex_shape(&query.shape, [1.; 3])?;
+        let shape = match geometry {
+            Some(shared) => QueryShape::Shared(shared),
+            None => QueryShape::from_convex(&query.shape)?,
+        };
         let pose = Pose::from_parts(
             Vector::from_array(query.position),
             Rotation::from_array(query.rotation),
@@ -621,11 +750,12 @@ impl<'a> QueryScene<'a> {
     }
 
     fn filtered_ray_cast_unchecked(&self, query: &RayQuery3d) -> Result<Option<RayHit3d>, String> {
-        let (ray, inv_dir, groups) = Self::prepare_ray_params(query)?;
+        let (prepared, groups) = Self::prepare_ray_params(query)?;
         let entries = &self.index.colliders;
         if entries.is_empty() {
             return Ok(None);
         }
+        let ray = prepared.ray;
         let mut best_toi = query.max_distance;
         let mut nearest: Option<(u32, rapier3d::parry::query::RayIntersection)> = None;
 
@@ -635,7 +765,14 @@ impl<'a> QueryScene<'a> {
              nearest: &mut Option<(u32, rapier3d::parry::query::RayIntersection)>| {
                 let entry = &entries[entry_idx as usize];
                 if !self.allows_ray_entry(query, groups, entry)
-                    || !ray_may_hit_aabb(&ray, inv_dir, entry.aabb, *best_toi)
+                    || ray_aabb_tmin_padded(
+                        &prepared,
+                        entry.padded_mins,
+                        entry.padded_maxs,
+                        entry.pad,
+                        *best_toi,
+                    )
+                    .is_none()
                 {
                     return;
                 }
@@ -657,7 +794,7 @@ impl<'a> QueryScene<'a> {
         if self.index.nodes.is_empty() {
             for entry_idx in 0..entries.len() as u32 {
                 test_entry(entry_idx, &mut best_toi, &mut nearest);
-                if best_toi == 0.0 {
+                if best_toi == 0.0 && nearest.is_some() {
                     break;
                 }
             }
@@ -666,7 +803,14 @@ impl<'a> QueryScene<'a> {
             let order = &self.index.order;
             let mut stack = [(0u32, 0.0f32); 64];
             let mut sp = 0usize;
-            if let Some(root_t) = ray_aabb_tmin(&ray, inv_dir, nodes[0].aabb, best_toi) {
+            let root = &nodes[0];
+            if let Some(root_t) = ray_aabb_tmin_padded(
+                &prepared,
+                root.padded_mins,
+                root.padded_maxs,
+                root.pad,
+                best_toi,
+            ) {
                 stack[sp] = (0, root_t);
                 sp += 1;
             }
@@ -689,8 +833,22 @@ impl<'a> QueryScene<'a> {
                 } else {
                     let left = node.first;
                     let right = left + 1;
-                    let lt = ray_aabb_tmin(&ray, inv_dir, nodes[left as usize].aabb, best_toi);
-                    let rt = ray_aabb_tmin(&ray, inv_dir, nodes[right as usize].aabb, best_toi);
+                    let ln = &nodes[left as usize];
+                    let rn = &nodes[right as usize];
+                    let lt = ray_aabb_tmin_padded(
+                        &prepared,
+                        ln.padded_mins,
+                        ln.padded_maxs,
+                        ln.pad,
+                        best_toi,
+                    );
+                    let rt = ray_aabb_tmin_padded(
+                        &prepared,
+                        rn.padded_mins,
+                        rn.padded_maxs,
+                        rn.pad,
+                        best_toi,
+                    );
                     match (lt, rt) {
                         (Some(lt), Some(rt)) => {
                             if lt <= rt {
@@ -725,16 +883,24 @@ impl<'a> QueryScene<'a> {
     }
 
     fn ray_intersects_unchecked(&self, query: &RayQuery3d) -> Result<bool, String> {
-        let (ray, inv_dir, groups) = Self::prepare_ray_params(query)?;
+        let (prepared, groups) = Self::prepare_ray_params(query)?;
         let entries = &self.index.colliders;
         if entries.is_empty() {
             return Ok(false);
         }
+        let ray = prepared.ray;
         let max_toi = query.max_distance;
         let hits_entry = |entry_idx: u32| -> bool {
             let entry = &entries[entry_idx as usize];
             if !self.allows_ray_entry(query, groups, entry)
-                || !ray_may_hit_aabb(&ray, inv_dir, entry.aabb, max_toi)
+                || ray_aabb_tmin_padded(
+                    &prepared,
+                    entry.padded_mins,
+                    entry.padded_maxs,
+                    entry.pad,
+                    max_toi,
+                )
+                .is_none()
             {
                 return false;
             }
@@ -758,7 +924,16 @@ impl<'a> QueryScene<'a> {
         let order = &self.index.order;
         let mut stack = [0u32; 64];
         let mut sp = 0usize;
-        if ray_aabb_tmin(&ray, inv_dir, nodes[0].aabb, max_toi).is_some() {
+        let root = &nodes[0];
+        if ray_aabb_tmin_padded(
+            &prepared,
+            root.padded_mins,
+            root.padded_maxs,
+            root.pad,
+            max_toi,
+        )
+        .is_some()
+        {
             stack[sp] = 0;
             sp += 1;
         }
@@ -776,8 +951,22 @@ impl<'a> QueryScene<'a> {
             } else {
                 let left = node.first;
                 let right = left + 1;
-                let lt = ray_aabb_tmin(&ray, inv_dir, nodes[left as usize].aabb, max_toi);
-                let rt = ray_aabb_tmin(&ray, inv_dir, nodes[right as usize].aabb, max_toi);
+                let ln = &nodes[left as usize];
+                let rn = &nodes[right as usize];
+                let lt = ray_aabb_tmin_padded(
+                    &prepared,
+                    ln.padded_mins,
+                    ln.padded_maxs,
+                    ln.pad,
+                    max_toi,
+                );
+                let rt = ray_aabb_tmin_padded(
+                    &prepared,
+                    rn.padded_mins,
+                    rn.padded_maxs,
+                    rn.pad,
+                    max_toi,
+                );
                 match (lt, rt) {
                     (Some(lt), Some(rt)) => {
                         if lt <= rt {
@@ -824,24 +1013,23 @@ impl<'a> QueryScene<'a> {
             );
         }
         let direction = direction.normalize();
-        let (shape, pose, groups) = Self::prepare_shape_params(&query.query)?;
-        let shape = geometry.unwrap_or(shape);
+        let (shape, pose, groups) = Self::prepare_shape_params(&query.query, geometry)?;
+        let shape_ref = shape.as_shape();
         let entries = &self.index.colliders;
         if entries.is_empty() {
             return Ok(None);
         }
-        let start_bounds = shape.compute_aabb(&pose);
+        let start_bounds = shape_ref.compute_aabb(&pose);
         let start_bounds_padded = start_bounds.loosened(1e-4);
         let start_center = (start_bounds.mins + start_bounds.maxs) * 0.5;
         let half_extents = (start_bounds.maxs - start_bounds.mins) * 0.5 + Vector::splat(1e-4);
-        let sweep_ray = Ray::new(start_center, direction);
-        let sweep_inv_dir = Vector::new(1.0 / direction.x, 1.0 / direction.y, 1.0 / direction.z);
+        let sweep_ray = PreparedRay::new(start_center, direction);
         let mut best_toi = query.max_distance;
-        let mut end_pose = pose;
-        end_pose.translation += direction * best_toi;
-        let mut swept_bounds = start_bounds
-            .merged(&shape.compute_aabb(&end_pose))
-            .loosened(1e-4);
+        let delta0 = direction * best_toi;
+        let mut swept_bounds = Aabb::new(
+            start_bounds.mins + delta0.min(Vector::ZERO) - Vector::splat(1e-4),
+            start_bounds.maxs + delta0.max(Vector::ZERO) + Vector::splat(1e-4),
+        );
         struct BorrowedHit {
             entry_idx: u32,
             distance: f32,
@@ -867,15 +1055,9 @@ impl<'a> QueryScene<'a> {
             }
             let collider = &self.colliders[entry.handle];
             let initial = if start_bounds_padded.intersects(&collider_aabb) {
-                contact(
-                    collider.position(),
-                    collider.shape(),
-                    &pose,
-                    shape.as_ref(),
-                    0.,
-                )
-                .map_err(|_| "3D initial-overlap geometry is unsupported")?
-                .filter(|hit| hit.dist <= 0.)
+                contact(collider.position(), collider.shape(), &pose, shape_ref, 0.)
+                    .map_err(|_| "3D initial-overlap geometry is unsupported")?
+                    .filter(|hit| hit.dist <= 0.)
             } else {
                 None
             };
@@ -895,7 +1077,7 @@ impl<'a> QueryScene<'a> {
                     collider.shape(),
                     &pose,
                     direction,
-                    shape.as_ref(),
+                    shape_ref,
                     ShapeCastOptions {
                         max_time_of_impact: *best_toi,
                         target_distance: 0.,
@@ -935,11 +1117,11 @@ impl<'a> QueryScene<'a> {
             {
                 *best_toi = hit.distance;
                 *nearest = Some(hit);
-                let mut next_end = pose;
-                next_end.translation += direction * *best_toi;
-                *swept_bounds = start_bounds
-                    .merged(&shape.compute_aabb(&next_end))
-                    .loosened(1e-4);
+                let delta = direction * *best_toi;
+                *swept_bounds = Aabb::new(
+                    start_bounds.mins + delta.min(Vector::ZERO) - Vector::splat(1e-4),
+                    start_bounds.maxs + delta.max(Vector::ZERO) + Vector::splat(1e-4),
+                );
             }
             Ok(())
         };
@@ -947,7 +1129,7 @@ impl<'a> QueryScene<'a> {
         if self.index.nodes.is_empty() {
             for entry_idx in 0..entries.len() as u32 {
                 test_entry(entry_idx, &mut best_toi, &mut swept_bounds, &mut nearest)?;
-                if best_toi == 0.0 {
+                if best_toi == 0.0 && nearest.is_some() {
                     break;
                 }
             }
@@ -958,9 +1140,7 @@ impl<'a> QueryScene<'a> {
             let order = &self.index.order;
             let mut stack = [(0u32, 0.0f32); 64];
             let mut sp = 0usize;
-            if let Some(root_t) =
-                ray_aabb_tmin(&sweep_ray, sweep_inv_dir, expanded(nodes[0].aabb), best_toi)
-            {
+            if let Some(root_t) = ray_aabb_tmin(&sweep_ray, expanded(nodes[0].aabb), best_toi) {
                 stack[sp] = (0, root_t);
                 sp += 1;
             }
@@ -986,18 +1166,10 @@ impl<'a> QueryScene<'a> {
                 } else {
                     let left = node.first;
                     let right = left + 1;
-                    let lt = ray_aabb_tmin(
-                        &sweep_ray,
-                        sweep_inv_dir,
-                        expanded(nodes[left as usize].aabb),
-                        best_toi,
-                    );
-                    let rt = ray_aabb_tmin(
-                        &sweep_ray,
-                        sweep_inv_dir,
-                        expanded(nodes[right as usize].aabb),
-                        best_toi,
-                    );
+                    let lt =
+                        ray_aabb_tmin(&sweep_ray, expanded(nodes[left as usize].aabb), best_toi);
+                    let rt =
+                        ray_aabb_tmin(&sweep_ray, expanded(nodes[right as usize].aabb), best_toi);
                     match (lt, rt) {
                         (Some(lt), Some(rt)) => {
                             if lt <= rt {
@@ -1040,7 +1212,8 @@ impl<'a> QueryScene<'a> {
         if !(1..=MAX_OVERLAP_RESULTS3D).contains(&query.limit) {
             return Err("3D overlap result limit must be 1..256".into());
         }
-        let (shape, pose, groups) = Self::prepare_shape_params(&query.query)?;
+        let (shape, pose, groups) = Self::prepare_shape_params(&query.query, None)?;
+        let shape_ref = shape.as_shape();
         let entries = &self.index.colliders;
         if entries.is_empty() {
             return Ok(OverlapResult3d {
@@ -1049,8 +1222,10 @@ impl<'a> QueryScene<'a> {
                 total_matches: 0,
             });
         }
-        let query_bounds = shape.compute_aabb(&pose);
-        let mut matched_indices: Vec<u32> = Vec::new();
+        let query_bounds = shape_ref.compute_aabb(&pose);
+        let mut stack_matches = [0u32; 32];
+        let mut stack_len = 0usize;
+        let mut overflow_matches: Vec<u32> = Vec::new();
 
         let mut test_entry = |entry_idx: u32| -> Result<(), String> {
             let entry = &entries[entry_idx as usize];
@@ -1060,22 +1235,26 @@ impl<'a> QueryScene<'a> {
                 return Ok(());
             }
             let collider = &self.colliders[entry.handle];
-            let touching = contact(
-                collider.position(),
-                collider.shape(),
-                &pose,
-                shape.as_ref(),
-                0.,
-            )
-            .map_err(|_| "3D overlap geometry is unsupported")?
-            .is_some_and(|hit| hit.dist <= 0.);
+            let touching = contact(collider.position(), collider.shape(), &pose, shape_ref, 0.)
+                .map_err(|_| "3D overlap geometry is unsupported")?
+                .is_some_and(|hit| hit.dist <= 0.);
             if touching {
-                matched_indices.push(entry_idx);
+                if overflow_matches.is_empty() && stack_len < stack_matches.len() {
+                    stack_matches[stack_len] = entry_idx;
+                    stack_len += 1;
+                } else {
+                    if overflow_matches.is_empty() {
+                        overflow_matches.reserve(stack_matches.len() * 2);
+                        overflow_matches.extend_from_slice(&stack_matches[..stack_len]);
+                    }
+                    overflow_matches.push(entry_idx);
+                }
             }
             Ok(())
         };
 
-        if self.index.nodes.is_empty() {
+        let needs_sort = !self.index.nodes.is_empty();
+        if !needs_sort {
             for entry_idx in 0..entries.len() as u32 {
                 test_entry(entry_idx)?;
             }
@@ -1110,17 +1289,26 @@ impl<'a> QueryScene<'a> {
                     }
                 }
             }
-            if matched_indices.len() > 1 {
-                matched_indices.sort_unstable();
-            }
         }
 
-        let total_matches = matched_indices.len();
-        let entity_ids: Vec<String> = matched_indices
-            .into_iter()
-            .take(query.limit)
-            .map(|idx| self.index.id_of(&entries[idx as usize]).to_owned())
-            .collect();
+        let matched_slice: &[u32] = if overflow_matches.is_empty() {
+            if needs_sort && stack_len > 1 {
+                stack_matches[..stack_len].sort_unstable();
+            }
+            &stack_matches[..stack_len]
+        } else {
+            if needs_sort && overflow_matches.len() > 1 {
+                overflow_matches.sort_unstable();
+            }
+            overflow_matches.as_slice()
+        };
+
+        let total_matches = matched_slice.len();
+        let take = total_matches.min(query.limit);
+        let mut entity_ids = Vec::with_capacity(take);
+        for &idx in &matched_slice[..take] {
+            entity_ids.push(self.index.id_of(&entries[idx as usize]).to_owned());
+        }
         Ok(OverlapResult3d {
             truncated: total_matches > entity_ids.len(),
             entity_ids,
@@ -1149,10 +1337,15 @@ impl<'a> QueryScene<'a> {
                 .map(|query| self.filtered_ray_cast_unchecked(query))
                 .collect();
         }
+        let mut results: Vec<Option<RayHit3d>> = vec![None; requests.len()];
         let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
-        crate::parallel::try_map_indexed(requests.len(), min_chunk, |idx| {
-            self.filtered_ray_cast_unchecked(&requests[idx])
-        })
+        crate::parallel::try_for_each_chunk_mut(&mut results, min_chunk, |base, chunk| {
+            for (offset, slot) in chunk.iter_mut().enumerate() {
+                *slot = self.filtered_ray_cast_unchecked(&requests[base + offset])?;
+            }
+            Ok::<(), String>(())
+        })?;
+        Ok(results)
     }
 
     pub fn ray_intersects_batch(
@@ -1213,10 +1406,15 @@ impl<'a> QueryScene<'a> {
                 .map(|query| self.shape_cast_unchecked(query))
                 .collect();
         }
+        let mut results: Vec<Option<ShapeHit3d>> = vec![None; requests.len()];
         let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
-        crate::parallel::try_map_indexed(requests.len(), min_chunk, |idx| {
-            self.shape_cast_unchecked(&requests[idx])
-        })
+        crate::parallel::try_for_each_chunk_mut(&mut results, min_chunk, |base, chunk| {
+            for (offset, slot) in chunk.iter_mut().enumerate() {
+                *slot = self.shape_cast_unchecked(&requests[base + offset])?;
+            }
+            Ok::<(), String>(())
+        })?;
+        Ok(results)
     }
 
     pub fn overlap_batch(
@@ -1245,10 +1443,21 @@ impl<'a> QueryScene<'a> {
                 .map(|query| self.overlap_unchecked(query))
                 .collect();
         }
+        let mut results: Vec<OverlapResult3d> = (0..requests.len())
+            .map(|_| OverlapResult3d {
+                entity_ids: Vec::new(),
+                total_matches: 0,
+                truncated: false,
+            })
+            .collect();
         let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
-        crate::parallel::try_map_indexed(requests.len(), min_chunk, |idx| {
-            self.overlap_unchecked(&requests[idx])
-        })
+        crate::parallel::try_for_each_chunk_mut(&mut results, min_chunk, |base, chunk| {
+            for (offset, slot) in chunk.iter_mut().enumerate() {
+                *slot = self.overlap_unchecked(&requests[base + offset])?;
+            }
+            Ok::<(), String>(())
+        })?;
+        Ok(results)
     }
 }
 
@@ -1741,5 +1950,86 @@ mod tests {
         engine.step(engine_core::InputState::default()).unwrap();
         let after_move = filtered_ray_cast(engine.world(), &tie_ray).unwrap();
         assert_eq!(after_move.unwrap().entity_id, tie_ids[1]);
+    }
+
+    #[test]
+    fn wave50_stack_query_shapes_and_overlap_overflow_match_exact_bounds() {
+        let mut entities = BTreeMap::new();
+        // Place 40 coincident boxes at the origin to exercise the >32 overlap overflow path.
+        for i in 0..40usize {
+            let id = format!("c2000000-0000-4000-8000-{i:012}");
+            entities.insert(id, box_entity([0., 0., 0.], [0., 0., 0., 1.], [2., 2., 2.]));
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "c2000000-0000-4000-9000-000000000000".into(),
+            label: "Wave50 stack shape and overlap overflow".into(),
+            entities,
+        };
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        let engine = builder.build(scene, 50).unwrap();
+        let world = engine.world();
+
+        for shape in [
+            ConvexShape3d::Sphere { radius: 0.4 },
+            ConvexShape3d::Box {
+                size: [0.8, 0.8, 0.8],
+            },
+            ConvexShape3d::Capsule {
+                radius: 0.25,
+                height: 1.0,
+            },
+        ] {
+            let ov = overlap(
+                world,
+                &OverlapQuery3d {
+                    query: ShapeQuery3d {
+                        shape: shape.clone(),
+                        position: [0., 0., 0.],
+                        ..Default::default()
+                    },
+                    limit: 36,
+                },
+            )
+            .unwrap();
+            assert_eq!(ov.total_matches, 40);
+            assert!(ov.truncated);
+            assert_eq!(ov.entity_ids.len(), 36);
+            assert!(ov.entity_ids.windows(2).all(|w| w[0] < w[1]));
+
+            let hit = shape_cast(
+                world,
+                &ShapeCastQuery3d {
+                    query: ShapeQuery3d {
+                        shape,
+                        position: [0., 6., 0.],
+                        ..Default::default()
+                    },
+                    direction: [0., -1., 0.],
+                    max_distance: 10.,
+                },
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(hit.entity_id, "c2000000-0000-4000-8000-000000000000");
+        }
+
+        // Invalid dimensions still reject with the exact convex dimension error.
+        let invalid = overlap(
+            world,
+            &OverlapQuery3d {
+                query: ShapeQuery3d {
+                    shape: ConvexShape3d::Capsule {
+                        radius: 0.5,
+                        height: 0.5,
+                    },
+                    position: [0., 0., 0.],
+                    ..Default::default()
+                },
+                limit: 8,
+            },
+        );
+        assert!(invalid.is_err());
     }
 }

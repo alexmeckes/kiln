@@ -115,7 +115,7 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Vec<TransientFor
                     body.apply_torque_impulse(Vector::from_array(impulse), true)
                 }
                 BodyCommand::SetVelocity { linear, angular } => {
-                    let settings = link.motion_settings.clone().unwrap_or_default();
+                    let settings = link.motion_settings.as_deref().cloned().unwrap_or_default();
                     if (0..3).any(|i| {
                         (settings.lock_translation[i] && linear[i] != 0.)
                             || (settings.lock_rotation[i] && angular[i] != 0.)

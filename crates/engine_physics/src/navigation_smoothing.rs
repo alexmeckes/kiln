@@ -28,11 +28,16 @@ pub(super) fn refresh(
         .zip(agent.smoothing)
     else {
         state.path = None;
-        world
-            .resource_mut::<NavigationCache>()
-            .unwrap()
-            .paths
-            .remove(id);
+        if world
+            .resource::<NavigationCache>()
+            .is_some_and(|c| c.paths.contains_key(id))
+        {
+            world
+                .resource_mut::<NavigationCache>()
+                .unwrap()
+                .paths
+                .remove(id);
+        }
         return Ok(());
     };
     if let Some(c) = world

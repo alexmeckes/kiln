@@ -210,29 +210,35 @@ fn bindings(
     Ok(())
 }
 pub(crate) fn validate_live(w: &EngineWorld) -> Result<(), String> {
-    let ids = w.query::<GroundProbe>();
-    if ids.len() > 64 {
-        return Err("At most64 ground probes per scene".into());
+    if !w.has_component_type::<GroundProbe>() {
+        return Ok(());
     }
-    for id in ids {
-        let p = w.get::<GroundProbe>(&id).unwrap();
+    let mut count = 0usize;
+    for (view, p) in w.iter_views_with::<GroundProbe>() {
+        count += 1;
+        if count > 64 {
+            return Err("At most64 ground probes per scene".into());
+        }
         bindings(
             p,
             w.get::<CharacterController>(&p.body).is_some(),
-            w.get::<TwoBoneIk>(&id),
-            w.get::<FootPlant>(&id).is_some(),
-            w.get::<FootPlantSurface>(&id).is_some(),
-            w.get::<JointConstraint>(&id),
+            view.get::<TwoBoneIk>(),
+            view.get::<FootPlant>().is_some(),
+            view.get::<FootPlantSurface>().is_some(),
+            view.get::<JointConstraint>(),
         )?;
     }
     Ok(())
 }
 fn sample(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     validate_live(w)?;
+    if !w.has_component_type::<GroundProbe>() {
+        return Ok(());
+    }
     // Compute all query results before publishing any animation controls.
     let mut samples = Vec::new();
-    for id in w.query::<GroundProbe>() {
-        let p = w.get::<GroundProbe>(&id).unwrap().clone();
+    for (view, p) in w.iter_views_with::<GroundProbe>() {
+        let id = view.id();
         let backend = w
             .resource::<PhysicsState>()
             .ok_or("Missing physics backend")?;
@@ -243,7 +249,7 @@ fn sample(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
             .last_transform
             .clone();
         let hit = if p.enabled {
-            filtered_ray_cast(w, &query(&p, &t))?
+            filtered_ray_cast(w, &query(p, &t))?
         } else {
             None
         };
@@ -252,12 +258,12 @@ fn sample(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
             t.scale = [1.; 3];
             t
         });
-        let previous = w
-            .get::<GroundProbeState>(&id)
-            .filter(|s| s.sampled == p)
+        let previous = view
+            .get::<GroundProbeState>()
+            .filter(|s| &s.sampled == p)
             .and_then(|s| s.anchor.clone());
         let mut s = GroundProbeState {
-            sampled: p,
+            sampled: p.clone(),
             tick: w.tick(),
             body_frame: t,
             hit,
@@ -269,7 +275,7 @@ fn sample(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
         };
         (s.anchor, s.contact, s.normal) = resolve(&s)?;
         validate_state(&s)?;
-        samples.push((id, s));
+        samples.push((id.to_owned(), s));
     }
     for (id, s) in samples {
         let plant = w.get_mut::<FootPlant>(&id).unwrap();
@@ -286,27 +292,36 @@ fn sample(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
 }
 fn restored(w: &EngineWorld) -> Result<(), String> {
     validate_live(w)?;
-    for id in w.query::<GroundProbe>() {
-        let s = w
-            .get::<GroundProbeState>(&id)
-            .ok_or("Ground probe missing sample")?;
-        validate_state(s)?;
-        if (s.tick != w.tick() && s.tick.checked_add(1) != Some(w.tick()))
-            || s.sampled.body != w.get::<GroundProbe>(&id).unwrap().body
-        {
-            return Err("Ground probe sample has stale binding/clock".into());
+    if w.has_component_type::<GroundProbe>() {
+        for (view, p) in w.iter_views_with::<GroundProbe>() {
+            let s = view
+                .get::<GroundProbeState>()
+                .ok_or("Ground probe missing sample")?;
+            validate_state(s)?;
+            if (s.tick != w.tick() && s.tick.checked_add(1) != Some(w.tick()))
+                || s.sampled.body != p.body
+            {
+                return Err("Ground probe sample has stale binding/clock".into());
+            }
         }
     }
-    for id in w.query::<GroundProbeState>() {
-        if w.get::<GroundProbe>(&id).is_none() {
-            return Err("Orphan ground probe sample".into());
-        }
+    if w.has_component_type::<GroundProbeState>()
+        && w.iter_views_with::<GroundProbeState>()
+            .any(|(view, _)| view.get::<GroundProbe>().is_none())
+    {
+        return Err("Orphan ground probe sample".into());
     }
     Ok(())
 }
 fn reconcile(w: &mut EngineWorld, c: &TickContext) -> Result<(), String> {
-    for id in w.query::<GroundProbeState>() {
-        if w.get::<GroundProbe>(&id).is_none() {
+    if w.has_component_type::<GroundProbeState>() {
+        let mut orphans = Vec::new();
+        for (view, _) in w.iter_views_with::<GroundProbeState>() {
+            if view.get::<GroundProbe>().is_none() {
+                orphans.push(view.id().to_owned());
+            }
+        }
+        for id in orphans {
             w.remove_component::<GroundProbeState>(&id)?;
         }
     }

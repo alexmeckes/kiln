@@ -123,7 +123,7 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
     for (id, settings) in desired {
         let link = state.links.get_mut(&id).unwrap();
         let s = settings.clone().unwrap_or_default();
-        let changed = s != link.motion_settings.clone().unwrap_or_default();
+        let changed = s != link.motion_settings.as_deref().cloned().unwrap_or_default();
         let body = &state.world.bodies[link.body];
         let mut linear = body.linvel().to_array();
         let mut angular = body.angvel().to_array();
@@ -157,7 +157,10 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
             link.config.velocity = linear;
             updates.push((id, link.config.clone()));
         }
-        link.motion_settings = settings;
+        link.motion_settings = settings.map(Box::new);
+    }
+    if !updates.is_empty() {
+        state.invalidate_character_cache();
     }
     state.clean_no_motion_settings = !state.links.values().any(|l| l.motion_settings.is_some());
     for (id, body) in updates {

@@ -750,3 +750,221 @@ fn wave44_physics3d_sync_determinism_checkpoint_sleeping_removed_and_scratch_cap
         );
     }
 }
+
+#[test]
+fn wave50_character_query_cache_parity_invalidation_and_bounded_scratch() {
+    let floor = "20000000-0000-4000-8000-000000000001";
+    let platform = "20000000-0000-4000-8000-000000000002";
+    let dyn_box = "20000000-0000-4000-8000-000000000003";
+    let char_a = "20000000-0000-4000-8000-000000000004";
+    let char_b = "20000000-0000-4000-8000-000000000005";
+
+    let mut entities = BTreeMap::new();
+    entities.insert(
+        floor.into(),
+        EntityDef {
+            label: "Floor".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [0., -0.5, 0.],
+                        scale: [40., 1., 40.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "fixed".into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+            ]),
+        },
+    );
+    entities.insert(
+        platform.into(),
+        EntityDef {
+            label: "MovingPlatform".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [5., 0.25, 0.],
+                        scale: [4., 0.5, 4.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "kinematic".into(),
+                        velocity: [1.0, 0., 0.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+                (
+                    CHARACTER_PLATFORM.into(),
+                    json!(CharacterPlatform::default()),
+                ),
+            ]),
+        },
+    );
+    entities.insert(
+        dyn_box.into(),
+        EntityDef {
+            label: "DynamicBox".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [0., 2.0, 3.0],
+                        scale: [1., 1., 1.],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "dynamic".into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+            ]),
+        },
+    );
+    for (id, pos, vel) in [
+        (char_a, [-2.0, 1.0, 0.0], [2.5, 0.0]),
+        (char_b, [5.0, 1.5, 0.0], [0.5, 0.0]),
+    ] {
+        entities.insert(
+            id.into(),
+            EntityDef {
+                label: "Character".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: pos,
+                            scale: [0.8, 1.8, 0.8],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: "kinematic".into(),
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER.into(),
+                        json!(Collider {
+                            shape: "capsule".into(),
+                            sensor: false,
+                        }),
+                    ),
+                    (
+                        CHARACTER_CONTROLLER.into(),
+                        json!(CharacterController::default()),
+                    ),
+                    (
+                        CHARACTER_MOTOR.into(),
+                        json!(CharacterMotor {
+                            desired_velocity: vel,
+                            ..Default::default()
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "20000000-0000-4000-9000-000000000000".into(),
+        label: "Wave50 Character Cache Parity".into(),
+        entities,
+    };
+    let make = || {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder.build(scene.clone(), 50).unwrap()
+    };
+
+    let mut run_cached = make();
+    run_cached.advance(20, InputState::default()).unwrap();
+    assert!(
+        run_cached
+            .world()
+            .resource::<PhysicsState>()
+            .unwrap()
+            .character_cache
+            .is_some()
+    );
+    let cp = run_cached.checkpoint().unwrap();
+
+    // Cold restore starts with `character_cache == None` and must produce 100%
+    // bit-exact identical continuation hashes across 30 more ticks.
+    let mut run_restored = make();
+    run_restored.restore(cp).unwrap();
+    assert!(
+        run_restored
+            .world()
+            .resource::<PhysicsState>()
+            .unwrap()
+            .character_cache
+            .is_none()
+    );
+
+    let caps_warmup = character::character_scratch_3d_capacities();
+    for _ in 0..30 {
+        run_cached.step(InputState::default()).unwrap();
+        run_restored.step(InputState::default()).unwrap();
+        assert_eq!(
+            run_cached.state_hash().unwrap(),
+            run_restored.state_hash().unwrap()
+        );
+    }
+    assert_eq!(
+        run_cached.checkpoint().unwrap().checksum,
+        run_restored.checkpoint().unwrap().checksum
+    );
+
+    // Steady-state scratch capacities must not grow and stay bounded.
+    let caps_steady = character::character_scratch_3d_capacities();
+    assert_eq!(caps_warmup, caps_steady);
+    for (idx, cap) in caps_steady.iter().enumerate() {
+        let limit = if idx == 4 { 128 * 4 } else { 128 };
+        assert!(
+            *cap <= limit,
+            "character scratch[{idx}] cap {cap} > {limit}"
+        );
+    }
+}

@@ -526,24 +526,41 @@ fn profile(
     id: &str,
     agent: &NavigationAgent,
 ) -> Result<NavigationQueryProfile, String> {
+    profile_and_transform(world, id, agent).map(|(p, _)| p)
+}
+fn profile_and_transform(
+    world: &EngineWorld,
+    id: &str,
+    agent: &NavigationAgent,
+) -> Result<(NavigationQueryProfile, Transform), String> {
     validate_agent(agent)?;
-    let config = world
-        .get::<CharacterController>(id)
+    let view = world
+        .entity_view(id)
         .ok_or("Navigation requires a character controller")?;
-    if world.get::<CharacterMotor>(id).is_none()
-        || world.get::<CharacterMotion>(id).is_none()
-        || world.get::<crate::CharacterRootMotion>(id).is_some()
-        || world.get::<crate::CharacterBalance>(id).is_some()
+    let config = view
+        .get::<CharacterController>()
+        .ok_or("Navigation requires a character controller")?;
+    if view.get::<CharacterMotor>().is_none()
+        || view.get::<CharacterMotion>().is_none()
+        || view.get::<crate::CharacterRootMotion>().is_some()
+        || view.get::<crate::CharacterBalance>().is_some()
         || agent.speed > config.max_speed
     {
         return Err("Navigation requires exclusive displacement authority and speed <= controller max_speed".into());
     }
-    let t = physical_transform(world, id)?;
-    Ok(NavigationQueryProfile {
-        radius: t.scale[0] * 0.5 + config.skin_width,
-        height: t.scale[1] + 2. * config.skin_width,
-        max_slope_degrees: config.max_slope_angle.to_degrees(),
-    })
+    let local = view
+        .get::<Transform>()
+        .ok_or("Navigation character has no transform")?;
+    let parent = crate::physical_parent_for_view(world, &view)?;
+    let t = crate::observed_physical_transform(world, id, local, parent)?;
+    Ok((
+        NavigationQueryProfile {
+            radius: t.scale[0] * 0.5 + config.skin_width,
+            height: t.scale[1] + 2. * config.skin_width,
+            max_slope_degrees: config.max_slope_angle.to_degrees(),
+        },
+        t,
+    ))
 }
 
 /// Submit a fresh destination, including retrying an unchanged terminal goal.

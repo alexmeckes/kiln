@@ -46,23 +46,27 @@ pub(crate) fn validate(
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    if world.query::<CharacterPlatform>().len() > 128 {
-        return Err("At most128 character platforms".into());
+    if !world.has_component_type::<CharacterPlatform>() {
+        return Ok(());
     }
-    for id in world.query::<CharacterPlatform>() {
-        if world.get::<CharacterController>(&id).is_some() {
+    let has_character = world.has_component_type::<CharacterController>();
+    let mut count = 0usize;
+    for (view, policy) in world.iter_views_with::<CharacterPlatform>() {
+        count += 1;
+        if count > 128 {
+            return Err("At most128 character platforms".into());
+        }
+        if has_character && view.get::<CharacterController>().is_some() {
             return Err("Character cannot also be a platform".into());
         }
-        let t = world
-            .get::<Transform>(&id)
+        let t = view
+            .get::<Transform>()
             .ok_or("Platform transform missing")?;
-        let t = physical_world_transform(t, physical_parent(world, &id)?)?;
+        let t = physical_world_transform(t, physical_parent_for_view(world, &view)?)?;
         validate(
-            world.get::<CharacterPlatform>(&id).unwrap(),
-            world.get::<RigidBody>(&id).ok_or("Platform body missing")?,
-            world
-                .get::<Collider>(&id)
-                .ok_or("Platform collider missing")?,
+            policy,
+            view.get::<RigidBody>().ok_or("Platform body missing")?,
+            view.get::<Collider>().ok_or("Platform collider missing")?,
             &t,
         )?;
     }
@@ -70,41 +74,49 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<CharacterPlatform>(CHARACTER_PLATFORM,json!({"requires":[RIGID_BODY,COLLIDER,"engine.transform3d@1"],"description":"Opt-in bounded translating support. Solid unrotated fixed/kinematic box, <=10m/s per axis. Character carry is swept separately and reported; no double Rapier friction carry. Optional rotating:true admits world-Y yaw_speed within +/-1rad/s and combined center/tip speed10m/s; no pitch/roll.","fields":{"rotating":"boolean, default false","yaw_speed":"world-Y rad/s, default0"}}), policy)?;
-    builder.model_registry_mut().register_scene_validator(
-        "engine.character_platforms@2",
-        |scene| {
+    builder
+        .model_registry_mut()
+        .register_context_scene_validator("engine.character_platforms@2", |context| {
+            let scene = context.scene();
             let mut diagnostics = Vec::new();
             for (id, e) in &scene.entities {
                 if !e.components.contains_key(CHARACTER_PLATFORM) {
                     continue;
                 }
                 let result = (|| {
-                    let body: RigidBody = serde_json::from_value(
-                        e.components
-                            .get(RIGID_BODY)
-                            .ok_or("Platform body missing")?
-                            .clone(),
-                    )
-                    .map_err(|e| e.to_string())?;
-                    let collider: Collider = serde_json::from_value(
-                        e.components
-                            .get(COLLIDER)
-                            .ok_or("Platform collider missing")?
-                            .clone(),
-                    )
-                    .map_err(|e| e.to_string())?;
+                    let body_value = e
+                        .components
+                        .get(RIGID_BODY)
+                        .ok_or("Platform body missing")?;
+                    let body = if let Some(live) =
+                        context.runtime_component::<RigidBody>(id, RIGID_BODY)
+                    {
+                        std::borrow::Cow::Borrowed(live)
+                    } else {
+                        std::borrow::Cow::Owned(
+                            RigidBody::deserialize(body_value).map_err(|e| e.to_string())?,
+                        )
+                    };
+                    let collider_value = e
+                        .components
+                        .get(COLLIDER)
+                        .ok_or("Platform collider missing")?;
+                    let collider =
+                        if let Some(live) = context.runtime_component::<Collider>(id, COLLIDER) {
+                            std::borrow::Cow::Borrowed(live)
+                        } else {
+                            std::borrow::Cow::Owned(
+                                Collider::deserialize(collider_value).map_err(|e| e.to_string())?,
+                            )
+                        };
                     if e.components.contains_key(CHARACTER_CONTROLLER) {
                         return Err("Character cannot be platform".into());
                     }
-                    let policy: CharacterPlatform =
-                        serde_json::from_value(e.components[CHARACTER_PLATFORM].clone())
-                            .map_err(|e| e.to_string())?;
-                    validate(
-                        &policy,
-                        &body,
-                        &collider,
-                        &geometry::scene_pose(scene, id).ok_or("Invalid platform hierarchy")?,
-                    )
+                    let policy = CharacterPlatform::deserialize(&e.components[CHARACTER_PLATFORM])
+                        .map_err(|e| e.to_string())?;
+                    let pose = geometry::scene_pose_context(context, id)
+                        .ok_or("Invalid platform hierarchy")?;
+                    validate(&policy, &body, &collider, &pose)
                 })();
                 if let Err(message) = result {
                     diagnostics.push(engine_model::Diagnostic::new(
@@ -128,7 +140,6 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 ));
             }
             diagnostics
-        },
-    )?;
+        })?;
     Ok(())
 }

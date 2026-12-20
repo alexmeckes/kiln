@@ -126,7 +126,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     for (id, settings) in desired {
         let link = &state.links[&id];
         let changed = settings.clone().unwrap_or_default()
-            != link.mass_properties.clone().unwrap_or_default();
+            != link.mass_properties.as_deref().cloned().unwrap_or_default();
         let properties = if changed {
             Some(resolve(
                 state.world.colliders[link.collider].shared_shape(),
@@ -138,13 +138,16 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         };
         updates.push((id, settings, properties));
     }
+    let mut mutated = false;
     // Publish only after every selected distribution has resolved successfully.
     for (id, settings, properties) in updates {
         let link = state.links.get_mut(&id).unwrap();
+        let boxed = settings.map(Box::new);
         if let Some(properties) = properties {
+            mutated = true;
             let collider = &mut state.world.colliders[link.collider];
-            if settings
-                .as_ref()
+            if boxed
+                .as_deref()
                 .is_none_or(|settings| *settings == BodyMassProperties3d::default())
             {
                 collider.set_mass(link.config.mass);
@@ -156,11 +159,14 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             body.recompute_mass_properties_from_colliders(&state.world.colliders);
             body.wake_up(true);
             link.validated_shape
-                .update_mass(settings.clone(), resolved_props);
+                .update_mass(boxed.clone(), resolved_props);
         } else {
-            link.validated_shape.set_mass_settings(settings.clone());
+            link.validated_shape.set_mass_settings(boxed.clone());
         }
-        link.mass_properties = settings;
+        link.mass_properties = boxed;
+    }
+    if mutated {
+        state.invalidate_character_cache();
     }
     state.clean_no_mass_properties = !state.links.values().any(|l| l.mass_properties.is_some());
     Ok(())

@@ -218,17 +218,44 @@ fn default_enabled() -> bool {
 fn is_enabled(value: &bool) -> bool {
     *value
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShapeKind {
+    Box,
+    Sphere,
+    Capsule,
+    TriMesh,
+    Heightfield,
+    ConvexHull,
+    Compound,
+}
+
+impl ShapeKind {
+    #[inline]
+    fn from_str(shape: &str) -> Option<Self> {
+        match shape {
+            "box" => Some(Self::Box),
+            "sphere" => Some(Self::Sphere),
+            "capsule" => Some(Self::Capsule),
+            "trimesh" => Some(Self::TriMesh),
+            "heightfield" => Some(Self::Heightfield),
+            "convex_hull" => Some(Self::ConvexHull),
+            "compound" => Some(Self::Compound),
+            _ => None,
+        }
+    }
+}
+
 struct VerifiedShape {
     shape: SharedShape,
     expected_mass_properties: MassProperties,
-    collider_shape: String,
+    collider_shape: ShapeKind,
     scale_bits: [u32; 3],
     has_mesh: bool,
     has_terrain: bool,
     has_convex: bool,
     has_compound: bool,
     mass_bits: u32,
-    mass_properties: Option<BodyMassProperties3d>,
+    mass_properties: Option<Box<BodyMassProperties3d>>,
 }
 
 /// Transient proof that a live Rapier `SharedShape` (by `Arc::ptr_eq`) and its
@@ -257,12 +284,15 @@ impl ShapeProof {
         has_terrain: bool,
         has_convex: bool,
         has_compound: bool,
-        mass_properties: Option<BodyMassProperties3d>,
+        mass_properties: Option<Box<BodyMassProperties3d>>,
     ) -> Self {
+        let Some(collider_shape) = ShapeKind::from_str(&collider_config.shape) else {
+            return Self(None);
+        };
         Self(Some(VerifiedShape {
             shape,
             expected_mass_properties,
-            collider_shape: collider_config.shape.clone(),
+            collider_shape,
             scale_bits: last_transform.scale.map(f32::to_bits),
             has_mesh,
             has_terrain,
@@ -275,7 +305,7 @@ impl ShapeProof {
 
     fn update_mass(
         &mut self,
-        mass_properties: Option<BodyMassProperties3d>,
+        mass_properties: Option<Box<BodyMassProperties3d>>,
         expected_mass_properties: MassProperties,
     ) {
         if let Some(proof) = &mut self.0 {
@@ -284,16 +314,17 @@ impl ShapeProof {
         }
     }
 
-    fn set_mass_settings(&mut self, mass_properties: Option<BodyMassProperties3d>) {
+    fn set_mass_settings(&mut self, mass_properties: Option<Box<BodyMassProperties3d>>) {
         if let Some(proof) = &mut self.0 {
             proof.mass_properties = mass_properties;
         }
     }
 
+    #[inline]
     fn matches_shape(&self, shape: &SharedShape, link: &BodyLink) -> bool {
         self.0.as_ref().is_some_and(|proof| {
             std::sync::Arc::ptr_eq(&proof.shape.0, &shape.0)
-                && proof.collider_shape == link.collider_config.shape
+                && ShapeKind::from_str(&link.collider_config.shape) == Some(proof.collider_shape)
                 && proof.scale_bits == link.last_transform.scale.map(f32::to_bits)
                 && proof.has_mesh == link.mesh_config.is_some()
                 && proof.has_terrain == link.terrain_config.is_some()
@@ -302,6 +333,7 @@ impl ShapeProof {
         })
     }
 
+    #[inline]
     fn verify(
         &self,
         collider: &rapier3d::prelude::Collider,
@@ -310,7 +342,7 @@ impl ShapeProof {
         let proof = self.0.as_ref()?;
         if self.matches_shape(collider.shared_shape(), link)
             && proof.mass_bits == link.config.mass.to_bits()
-            && proof.mass_properties == link.mass_properties
+            && proof.mass_properties.as_deref() == link.mass_properties.as_deref()
         {
             Some(proof.expected_mass_properties)
         } else {
@@ -328,23 +360,23 @@ struct BodyLink {
     body: RigidBodyHandle,
     collider: ColliderHandle,
     config: RigidBody,
-    motion_settings: Option<BodyMotionSettings3d>,
-    mass_properties: Option<BodyMassProperties3d>,
-    physics_material: Option<PhysicsMaterial3d>,
+    motion_settings: Option<Box<BodyMotionSettings3d>>,
+    mass_properties: Option<Box<BodyMassProperties3d>>,
+    physics_material: Option<Box<PhysicsMaterial3d>>,
     collider_config: Collider,
-    mesh_config: Option<TriMeshCollider>,
-    terrain_config: Option<engine_model::TerrainDefinition>,
-    convex_config: Option<ConvexCollider>,
-    compound_config: Option<CompoundCollider>,
-    groups_config: Option<CollisionGroups>,
+    mesh_config: Option<Box<TriMeshCollider>>,
+    terrain_config: Option<Box<engine_model::TerrainDefinition>>,
+    convex_config: Option<Box<ConvexCollider>>,
+    compound_config: Option<Box<CompoundCollider>>,
+    groups_config: Option<Box<CollisionGroups>>,
     character: bool,
     platform: bool,
-    platform_policy: Option<CharacterPlatform>,
+    platform_policy: Option<Box<CharacterPlatform>>,
     last_transform: Transform,
     last_local: Transform,
-    parent_matrix: Option<[[f32; 4]; 4]>,
+    parent_matrix: Option<Box<[[f32; 4]; 4]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    motion_receipt: Option<CharacterMotionReceipt>,
+    motion_receipt: Option<Box<CharacterMotionReceipt>>,
     // A zero-time reactivation may retain historical motion until the next step.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     motion_suspended: bool,
@@ -380,6 +412,8 @@ struct PhysicsState {
     clean_no_motion_receipts: bool,
     #[serde(skip)]
     query_cache: std::sync::OnceLock<queries::QueryIndex>,
+    #[serde(skip)]
+    character_cache: Option<character::CharacterQueryCache>,
 }
 impl Default for PhysicsState {
     fn default() -> Self {
@@ -399,6 +433,7 @@ impl Default for PhysicsState {
             all_links_enabled: true,
             clean_no_motion_receipts: true,
             query_cache: std::sync::OnceLock::new(),
+            character_cache: None,
         }
     }
 }
@@ -423,6 +458,7 @@ impl Clone for PhysicsState {
             all_links_enabled: empty,
             clean_no_motion_receipts: empty,
             query_cache: std::sync::OnceLock::new(),
+            character_cache: None,
         }
     }
 }
@@ -436,6 +472,10 @@ impl PhysicsState {
         if self.query_cache.get().is_some() {
             let _ = self.query_cache.take();
         }
+    }
+
+    pub(crate) fn invalidate_character_cache(&mut self) {
+        self.character_cache = None;
     }
 
     fn ensure_collider_index(&mut self) {
@@ -521,36 +561,28 @@ mod world_bytes {
         postcard::from_bytes(&bytes).map_err(serde::de::Error::custom)
     }
 }
+#[inline]
 fn finite_range(value: f32, min: f32, max: f32) -> bool {
     value.is_finite() && value >= min && value <= max
 }
+#[inline]
 fn validate_body(value: &RigidBody) -> Result<(), String> {
-    if !["dynamic", "fixed", "kinematic"].contains(&value.kind.as_str())
+    if !matches!(value.kind.as_str(), "dynamic" | "fixed" | "kinematic")
         || !finite_range(value.mass, 0.001, 100_000.)
         || !finite_range(value.restitution, 0., 1.)
         || !finite_range(value.friction, 0., 10.)
         || !finite_range(value.gravity_scale, -10., 10.)
-        || !value
-            .velocity
-            .iter()
-            .all(|v| finite_range(*v, -1000., 1000.))
+        || !finite_range(value.velocity[0], -1000., 1000.)
+        || !finite_range(value.velocity[1], -1000., 1000.)
+        || !finite_range(value.velocity[2], -1000., 1000.)
     {
         return Err("Rigid body requires a valid kind, positive bounded mass, finite velocity, and bounded material/gravity parameters".into());
     }
     Ok(())
 }
+#[inline]
 fn validate_collider(value: &Collider) -> Result<(), String> {
-    if [
-        "box",
-        "sphere",
-        "capsule",
-        "trimesh",
-        "heightfield",
-        "convex_hull",
-        "compound",
-    ]
-    .contains(&value.shape.as_str())
-    {
+    if ShapeKind::from_str(&value.shape).is_some() {
         Ok(())
     } else {
         Err("Collider shape must be box, sphere, capsule, trimesh, heightfield, convex_hull, or compound".into())
@@ -661,11 +693,12 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
         };
         let epoch = scratch.begin();
         let has_collision_exceptions = !value.collision_exceptions.is_empty();
+        let default_groups = CollisionGroups::default().backend();
         for (id, link) in &value.links {
             if link.motion_suspended && link.motion_receipt.is_none() {
                 return Err("Suspended character history requires a receipt".into());
             }
-            if let Some(receipt) = &link.motion_receipt {
+            if let Some(receipt) = link.motion_receipt.as_deref() {
                 character_motion::validate_receipt(receipt)?;
                 if !link.character
                     || receipt.end_translation != link.last_transform.translation
@@ -735,12 +768,12 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
                         .into(),
                 );
             }
-            motion_settings::validate_backend(body, link.motion_settings.as_ref())?;
+            motion_settings::validate_backend(body, link.motion_settings.as_deref())?;
             material::validate_backend(
                 collider,
                 link.config.friction,
                 link.config.restitution,
-                link.physics_material.as_ref(),
+                link.physics_material.as_deref(),
             )?;
             let proven_mass = link.validated_shape.verify(collider, link);
             let expected_mass = match proven_mass {
@@ -748,7 +781,7 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
                 None => mass_properties::resolve(
                     collider.shared_shape(),
                     link.config.mass,
-                    link.mass_properties.as_ref(),
+                    link.mass_properties.as_deref(),
                 )?,
             };
             if collider.mass_properties() != expected_mass
@@ -764,35 +797,37 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             }
 
             validate_body(&link.config)?;
-            validate_collider(&link.collider_config)?;
+            let shape_proven = proven_mass.is_some();
+            if !shape_proven {
+                validate_collider(&link.collider_config)?;
+            }
             if link.platform {
                 if link.character {
                     return Err("Checkpoint body cannot be character and platform".into());
                 }
                 platform::validate(
                     link.platform_policy
-                        .as_ref()
+                        .as_deref()
                         .ok_or("Missing cached platform policy")?,
                     &link.config,
                     &link.collider_config,
                     &link.last_transform,
                 )?;
                 if body.angvel().to_array()
-                    != [0., link.platform_policy.as_ref().unwrap().yaw_speed, 0.]
+                    != [0., link.platform_policy.as_deref().unwrap().yaw_speed, 0.]
                 {
                     return Err("Platform backend angular intent differs from cached policy".into());
                 }
             }
-            let shape_proven = proven_mass.is_some();
             if !shape_proven {
                 geometry::validate_shape(
                     &link.config,
                     &link.collider_config,
                     &link.last_transform,
-                    link.mesh_config.as_ref(),
-                    link.convex_config.as_ref(),
-                    link.compound_config.as_ref(),
-                    link.terrain_config.as_ref(),
+                    link.mesh_config.as_deref(),
+                    link.convex_config.as_deref(),
+                    link.compound_config.as_deref(),
+                    link.terrain_config.as_deref(),
                 )?;
             }
             if link.platform != link.platform_policy.is_some() {
@@ -804,10 +839,10 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
                 "kinematic" => RigidBodyType::KinematicPositionBased,
                 _ => RigidBodyType::Dynamic,
             };
-            let expected_groups = link.groups_config.as_ref().map_or_else(
-                || CollisionGroups::default().backend(),
-                CollisionGroups::backend,
-            );
+            let expected_groups = link
+                .groups_config
+                .as_deref()
+                .map_or(default_groups, CollisionGroups::backend);
             if body.body_type() != expected_kind
                 || collider.is_sensor() != link.collider_config.sensor
                 || collider.collision_groups() != expected_groups
@@ -970,20 +1005,29 @@ impl Plugin for PhysicsTypesPlugin {
         // built-in 3D physics scene validator (preserving the 3 core physics-helper
         // validators' existing fine-grained declarations).
         let registry = builder.model_registry_mut();
+        // `engine.physics.characters@1` borrows withheld live `CharacterController`,
+        // `RigidBody`, `Collider`, and `Transform` via `ValidationContext::runtime_component`.
         registry.declare_builtin_scene_validator_reads(
             "engine.physics.characters@1",
             &[],
-            &[(
-                &[CHARACTER_CONTROLLER],
-                &[
-                    CHARACTER_CONTROLLER,
-                    RIGID_BODY,
-                    COLLIDER,
-                    CHARACTER_FRAME,
-                    engine_model::TRANSFORM,
-                ],
-            )],
+            &[(&[CHARACTER_CONTROLLER], &[CHARACTER_FRAME])],
             Some(&[CHARACTER_CONTROLLER]),
+        )?;
+        registry.declare_builtin_scene_validator_borrow::<CharacterController>(
+            "engine.physics.characters@1",
+            CHARACTER_CONTROLLER,
+        )?;
+        registry.declare_builtin_scene_validator_borrow::<RigidBody>(
+            "engine.physics.characters@1",
+            RIGID_BODY,
+        )?;
+        registry.declare_builtin_scene_validator_borrow::<Collider>(
+            "engine.physics.characters@1",
+            COLLIDER,
+        )?;
+        registry.declare_builtin_scene_validator_borrow::<Transform>(
+            "engine.physics.characters@1",
+            engine_model::TRANSFORM,
         )?;
         registry.declare_builtin_scene_validator_reads(
             CHARACTER_FRAME,
@@ -994,11 +1038,12 @@ impl Plugin for PhysicsTypesPlugin {
         registry.declare_builtin_scene_validator_reads(
             "engine.physics.character_motion@1",
             &[],
-            &[(
-                &[CHARACTER_MOTION],
-                &[CHARACTER_MOTION, CHARACTER_CONTROLLER, CHARACTER_MOTOR],
-            )],
+            &[(&[CHARACTER_MOTION], &[CHARACTER_MOTION, CHARACTER_MOTOR])],
             Some(&[CHARACTER_MOTION]),
+        )?;
+        registry.declare_builtin_scene_validator_borrow::<CharacterController>(
+            "engine.physics.character_motion@1",
+            CHARACTER_CONTROLLER,
         )?;
         // `engine.physics.geometry@1` borrows withheld live `RigidBody`, `Collider`,
         // and `Transform` via `ValidationContext::runtime_component`.
@@ -1069,19 +1114,25 @@ impl Plugin for PhysicsTypesPlugin {
             "engine.navigation_carriers@1",
             engine_features::NAVIGATION_MESH,
         )?;
+        // `engine.character_platforms@2` borrows withheld live `RigidBody`,
+        // `Collider`, and `Transform` via `ValidationContext::runtime_component`.
         registry.declare_builtin_scene_validator_reads(
             "engine.character_platforms@2",
             &[],
-            &[(
-                &[CHARACTER_PLATFORM],
-                &[
-                    CHARACTER_PLATFORM,
-                    RIGID_BODY,
-                    COLLIDER,
-                    engine_model::TRANSFORM,
-                ],
-            )],
+            &[(&[CHARACTER_PLATFORM], &[CHARACTER_PLATFORM])],
             Some(&[CHARACTER_PLATFORM]),
+        )?;
+        registry.declare_builtin_scene_validator_borrow::<RigidBody>(
+            "engine.character_platforms@2",
+            RIGID_BODY,
+        )?;
+        registry.declare_builtin_scene_validator_borrow::<Collider>(
+            "engine.character_platforms@2",
+            COLLIDER,
+        )?;
+        registry.declare_builtin_scene_validator_borrow::<Transform>(
+            "engine.character_platforms@2",
+            engine_model::TRANSFORM,
         )?;
         registry.declare_builtin_scene_validator_reads(
             "engine.vehicle.scene@1",
@@ -1208,7 +1259,7 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
     material::validate_world(world)?;
     vehicle::validate_restored(world)?;
     vehicle::validate_world(world)?;
-    geometry::validate_world(world)?;
+    geometry::validate_world_non_body_checks(world)?;
     character::validate_world(world)?;
     platform::validate_world(world)?;
     character_motion::validate_restored(world)?;
@@ -1227,9 +1278,13 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
     let has_character = world.has_component_type::<CharacterController>();
     let has_platform = world.has_component_type::<CharacterPlatform>();
     let mut count = 0usize;
+    let (mut vertices, mut triangles, mut points) = (0usize, 0usize, 0usize);
     let mut links_iter = physics.links.iter().peekable();
     for (view, body) in world.iter_views_with::<RigidBody>() {
         count += 1;
+        if count > MAX_BODIES {
+            return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
+        }
         let id = view.id();
         let link = loop {
             match links_iter.peek() {
@@ -1249,70 +1304,102 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
             .get::<Collider>()
             .ok_or("Physics collider component missing")?;
         let parent = physical_parent_for_view(world, &view)?;
-        let pose_matches = match parent {
-            Some(_) => pose_near(
-                &physical_world_transform(transform, parent)?,
-                &link.last_transform,
-            ),
-            None => pose_near(transform, &link.last_transform),
+        let world_transform: std::borrow::Cow<'_, Transform> = if parent.is_some() {
+            std::borrow::Cow::Owned(physical_world_transform(transform, parent)?)
+        } else {
+            std::borrow::Cow::Borrowed(transform)
         };
+        let mesh = if has_trimesh {
+            view.get::<TriMeshCollider>()
+        } else {
+            None
+        };
+        let terrain = if has_terrain {
+            view.get::<Terrain>().map(|t| &t.0)
+        } else {
+            None
+        };
+        let convex = if has_convex {
+            view.get::<ConvexCollider>()
+        } else {
+            None
+        };
+        let compound = if has_compound {
+            view.get::<CompoundCollider>()
+        } else {
+            None
+        };
+        let pose_matches =
+            if parent.is_none() && same_transform_bits(transform, &link.last_transform) {
+                (glam::Quat::from_array(transform.rotation).length_squared() - 1.).abs() < 1e-4
+            } else {
+                pose_near(world_transform.as_ref(), &link.last_transform)
+            };
         if view.is_active() != link.enabled
             || view.generation() != link.generation
             || transform != &link.last_local
-            || parent != link.parent_matrix
+            || parent.as_ref() != link.parent_matrix.as_deref()
             || !pose_matches
             || (if has_motion {
                 view.get::<BodyMotionSettings3d>()
             } else {
                 None
-            }) != link.motion_settings.as_ref()
+            }) != link.motion_settings.as_deref()
             || (if has_mass {
                 view.get::<BodyMassProperties3d>()
             } else {
                 None
-            }) != link.mass_properties.as_ref()
+            }) != link.mass_properties.as_deref()
             || (if has_material {
                 view.get::<PhysicsMaterial3d>()
             } else {
                 None
-            }) != link.physics_material.as_ref()
+            }) != link.physics_material.as_deref()
             || body != &link.config
             || collider != &link.collider_config
-            || (if has_trimesh {
-                view.get::<TriMeshCollider>()
-            } else {
-                None
-            }) != link.mesh_config.as_ref()
-            || (if has_terrain {
-                view.get::<Terrain>().map(|t| &t.0)
-            } else {
-                None
-            }) != link.terrain_config.as_ref()
-            || (if has_convex {
-                view.get::<ConvexCollider>()
-            } else {
-                None
-            }) != link.convex_config.as_ref()
-            || (if has_compound {
-                view.get::<CompoundCollider>()
-            } else {
-                None
-            }) != link.compound_config.as_ref()
+            || mesh != link.mesh_config.as_deref()
+            || terrain != link.terrain_config.as_deref()
+            || convex != link.convex_config.as_deref()
+            || compound != link.compound_config.as_deref()
             || (if has_groups {
                 view.get::<CollisionGroups>()
             } else {
                 None
-            }) != link.groups_config.as_ref()
+            }) != link.groups_config.as_deref()
             || (has_character && view.get::<CharacterController>().is_some()) != link.character
             || (if has_platform {
                 view.get::<CharacterPlatform>()
             } else {
                 None
-            }) != link.platform_policy.as_ref()
+            }) != link.platform_policy.as_deref()
         {
             return Err("Physics checkpoint components disagree with backend state".into());
         }
+        // On cold restore/clone `validated_shape.0` is `None`, guaranteeing complete
+        // geometry validation. Live proven simple primitives skip redundant checks.
+        if link.validated_shape.0.is_none()
+            || mesh.is_some()
+            || terrain.is_some()
+            || convex.is_some()
+            || compound.is_some()
+        {
+            geometry::validate_shape(
+                body,
+                collider,
+                world_transform.as_ref(),
+                mesh,
+                convex,
+                compound,
+                terrain,
+            )?;
+            points += convex::point_count(convex, compound);
+            if let Some(mesh) = mesh {
+                vertices += mesh.vertices.len();
+                triangles += mesh.triangles.len();
+            }
+        }
     }
+    geometry::validate_total(vertices, triangles, points)?;
     if count != physics.links.len() {
         return Err("Physics checkpoint scene/body membership mismatch".into());
     }
@@ -1438,7 +1525,9 @@ fn observed_physical_transform(
     if let Some(previous) = world
         .resource::<PhysicsState>()
         .and_then(|state| state.links.get(id))
-        .filter(|link| &link.last_local == local && link.parent_matrix == parent)
+        .filter(|link| {
+            &link.last_local == local && link.parent_matrix.as_deref() == parent.as_ref()
+        })
     {
         Ok(previous.last_transform.clone())
     } else {
@@ -1488,7 +1577,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
     mass_properties::validate_world(world)?;
     material::validate_world(world)?;
     vehicle::validate_world(world)?;
-    geometry::validate_world(world)?;
+    geometry::validate_world_non_body_checks(world)?;
     character::validate_world(world)?;
     platform::validate_world(world)?;
     joints::validate_world(world)?;
@@ -1537,8 +1626,14 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
             .resource::<PhysicsState>()
             .ok_or("Physics plugin resource missing")?;
         let mut matched_links = 0usize;
+        let mut body_count = 0usize;
+        let (mut vertices, mut triangles, mut points) = (0usize, 0usize, 0usize);
         let mut links_iter = physics.links.iter().peekable();
         for (view, config) in world.iter_views_with::<RigidBody>() {
+            body_count += 1;
+            if body_count > MAX_BODIES {
+                return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
+            }
             let id = view.id();
             let local = view
                 .get::<Transform>()
@@ -1559,9 +1654,10 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
             if existing.is_some() {
                 matched_links += 1;
             }
-            let transform: std::borrow::Cow<'_, Transform> = if let Some(previous) =
-                existing.filter(|link| &link.last_local == local && link.parent_matrix == parent)
-            {
+            let transform: std::borrow::Cow<'_, Transform> = if let Some(previous) = existing
+                .filter(|link| {
+                    &link.last_local == local && link.parent_matrix.as_deref() == parent.as_ref()
+                }) {
                 std::borrow::Cow::Borrowed(&previous.last_transform)
             } else if parent.is_none() {
                 std::borrow::Cow::Borrowed(local)
@@ -1611,14 +1707,36 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     || link.config.mass != config.mass
                     || link.config.gravity_scale != config.gravity_scale
                     || &link.collider_config != collider
-                    || link.mesh_config.as_ref() != mesh
-                    || link.terrain_config.as_ref() != terrain
-                    || link.convex_config.as_ref() != convex
-                    || link.compound_config.as_ref() != compound
-                    || link.groups_config.as_ref() != groups
+                    || link.mesh_config.as_deref() != mesh
+                    || link.terrain_config.as_deref() != terrain
+                    || link.convex_config.as_deref() != convex
+                    || link.compound_config.as_deref() != compound
+                    || link.groups_config.as_deref() != groups
                     || link.character != character
                     || link.platform != platform
             });
+            if rebuild
+                || existing.is_none_or(|link| link.validated_shape.0.is_none())
+                || mesh.is_some()
+                || terrain.is_some()
+                || convex.is_some()
+                || compound.is_some()
+            {
+                geometry::validate_shape(
+                    config,
+                    collider,
+                    transform.as_ref(),
+                    mesh,
+                    convex,
+                    compound,
+                    terrain,
+                )?;
+                points += convex::point_count(convex, compound);
+                if let Some(mesh) = mesh {
+                    vertices += mesh.vertices.len();
+                    triangles += mesh.triangles.len();
+                }
+            }
             if rebuild {
                 rebuilds.push(RebuildBody3d {
                     id: id.to_owned(),
@@ -1642,9 +1760,9 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                 let transform_changed =
                     !same_transform_bits(transform.as_ref(), &link.last_transform);
                 let config_changed = !same_rigid_body_bits(config, &link.config);
-                let policy_changed = platform_policy != link.platform_policy.as_ref();
+                let policy_changed = platform_policy != link.platform_policy.as_deref();
                 let local_changed = !same_transform_bits(local, &link.last_local);
-                let parent_changed = parent != link.parent_matrix;
+                let parent_changed = parent.as_ref() != link.parent_matrix.as_deref();
                 let needs_shape_proof = link.validated_shape.0.is_none();
                 if transform_changed
                     || config_changed
@@ -1666,6 +1784,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                 }
             }
         }
+        geometry::validate_total(vertices, triangles, points)?;
         if matched_links != physics.links.len() {
             removed.extend(
                 physics
@@ -1700,6 +1819,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                 .resource_mut::<PhysicsState>()
                 .ok_or("Physics plugin resource missing")?;
             physics.invalidate_query_cache();
+            physics.invalidate_character_cache();
             for id in removed.drain(..) {
                 if let Some(link) = physics.links.remove(&id) {
                     physics.unindex_collider(link.collider);
@@ -1724,7 +1844,6 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                 platform_policy,
             } in rebuilds.drain(..)
             {
-                let terrain = terrain.map(|value| *value);
                 // A new incarnation must not inherit the previous entity's contact identity.
                 // Zero-time reconciliation emits no events; the next completed step observes
                 // fresh starts/enters for the replacement body.
@@ -1775,7 +1894,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     mesh.as_ref(),
                     convex.as_ref(),
                     compound.as_ref(),
-                    terrain.as_ref(),
+                    terrain.as_deref(),
                 )?;
                 let built_shape = shape.shape.clone();
                 if config.kind == "kinematic" {
@@ -1826,17 +1945,17 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                         mass_properties: None,
                         physics_material: None,
                         collider_config: collider,
-                        mesh_config: mesh,
+                        mesh_config: mesh.map(Box::new),
                         terrain_config: terrain,
-                        convex_config: convex,
-                        compound_config: compound,
-                        groups_config: groups,
+                        convex_config: convex.map(Box::new),
+                        compound_config: compound.map(Box::new),
+                        groups_config: groups.map(Box::new),
                         character,
                         platform,
-                        platform_policy,
+                        platform_policy: platform_policy.map(Box::new),
                         last_transform: transform,
                         last_local: local,
-                        parent_matrix: parent,
+                        parent_matrix: parent.map(Box::new),
                         motion_receipt: None,
                         motion_suspended: false,
                         validated_shape,
@@ -1870,7 +1989,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     .is_some_and(|c| c.velocity != link.config.velocity);
                 let policy_differs = platform_policy
                     .as_ref()
-                    .is_some_and(|p| p != &link.platform_policy);
+                    .is_some_and(|p| p.as_ref() != link.platform_policy.as_deref());
                 // Rapier's mutable indexing queues a body as modified even when no
                 // setter runs. Preserve complete solver state during a no-op edit.
                 if pose_differs || vel_differs || policy_differs {
@@ -1911,7 +2030,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     link.config = cfg;
                 }
                 if let Some(policy) = platform_policy {
-                    link.platform_policy = policy;
+                    link.platform_policy = policy.map(Box::new);
                 }
                 if let Some(t) = transform {
                     link.last_transform = t;
@@ -1922,7 +2041,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     link.last_body_pose_bits = None;
                 }
                 if let Some(p) = parent {
-                    link.parent_matrix = p;
+                    link.parent_matrix = p.map(Box::new);
                     link.last_body_pose_bits = None;
                 }
                 if link.validated_shape.0.is_none() {
@@ -1932,7 +2051,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                         && let Ok(expected_mass) = mass_properties::resolve(
                             collider_shape,
                             link.config.mass,
-                            link.mass_properties.as_ref(),
+                            link.mass_properties.as_deref(),
                         )
                         && collider.mass_properties() == expected_mass
                     {
@@ -1997,6 +2116,7 @@ fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Result<(), Stri
         .bodies
         .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
     physics.invalidate_query_cache();
+    physics.invalidate_character_cache();
     joints_backend::publish_status(world)
 }
 
@@ -2103,8 +2223,10 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
                 } else {
                     link.last_transform.translation = next_translation;
                     link.last_transform.rotation = next_rotation;
-                    let next_local =
-                        physical_local_transform(&link.last_transform, link.parent_matrix);
+                    let next_local = physical_local_transform(
+                        &link.last_transform,
+                        link.parent_matrix.as_deref().copied(),
+                    );
                     let local_changed = !same_transform_bits(&link.last_local, &next_local);
                     link.last_local = next_local;
                     local_changed
@@ -2365,6 +2487,7 @@ fn apply_activation(world: &mut EngineWorld) {
     }
     let state = world.resource_mut::<PhysicsState>().unwrap();
     state.invalidate_query_cache();
+    state.invalidate_character_cache();
     for (id, enabled) in activity.drain(..) {
         let link = state.links.get_mut(&id).unwrap();
         let changed = state.world.bodies[link.body].is_enabled() != enabled
