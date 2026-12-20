@@ -10,6 +10,12 @@ const MIN_BUCKETS: usize = 64;
 const MAX_CELL_SPAN: i64 = 256;
 const PARALLEL_BATCH_THRESHOLD: usize = 16;
 const PARALLEL_BATCH_INTO_THRESHOLD: usize = 64;
+const MAX_NEAREST_CANDIDATES_SCRATCH_CAP: usize = 4_096;
+
+thread_local! {
+    static NEAREST_CANDIDATES_SCRATCH: std::cell::RefCell<Vec<(f64, u32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
 
 #[derive(Clone, Copy, Debug)]
 struct SpatialEntry2d {
@@ -94,6 +100,12 @@ impl SpatialHash2d {
     /// Bulk-rebuild the spatial grid from `(id, x, y, radius)` tuples, reusing all
     /// allocated storage across ticks and matching `clear()` + `insert()` bit-for-bit.
     pub fn rebuild(&mut self, entries: &[(u32, f32, f32, f32)]) -> Result<(), String> {
+        let desired_buckets = (entries.len() / 2)
+            .clamp(MIN_BUCKETS, 16_384)
+            .next_power_of_two();
+        if self.buckets.len() < desired_buckets {
+            self.buckets.resize(desired_buckets, EMPTY_BUCKET);
+        }
         self.clear();
         if self.nodes.capacity() < entries.len() {
             self.nodes.reserve(entries.len() - self.nodes.len());
@@ -298,38 +310,54 @@ impl SpatialHash2d {
         let qy = f64::from(y);
         let qr = f64::from(max_radius);
         let mask = self.buckets.len() - 1;
-        let mut candidates: Vec<(f64, u32)> = Vec::new();
-        for cy in min_cy..=max_cy {
-            for cx in min_cx..=max_cx {
-                let mut node_idx = self.buckets[cell_hash(cx, cy) & mask];
-                while node_idx != EMPTY_BUCKET {
-                    let node = self.nodes[node_idx as usize];
-                    if node.cell_x == cx && node.cell_y == cy {
-                        let entry = node.entry;
-                        let dx = f64::from(entry.x) - qx;
-                        let dy = f64::from(entry.y) - qy;
-                        let dist_sq = dx * dx + dy * dy;
-                        let limit = qr + f64::from(entry.radius);
-                        if dist_sq <= limit * limit {
-                            candidates.push((dist_sq, entry.id));
+        NEAREST_CANDIDATES_SCRATCH.with(|cell| {
+            let mut slot = cell.try_borrow_mut().ok();
+            let mut local = Vec::new();
+            let candidates: &mut Vec<(f64, u32)> = match slot.as_deref_mut() {
+                Some(buf) => {
+                    buf.clear();
+                    buf
+                }
+                None => &mut local,
+            };
+            for cy in min_cy..=max_cy {
+                for cx in min_cx..=max_cx {
+                    let mut node_idx = self.buckets[cell_hash(cx, cy) & mask];
+                    while node_idx != EMPTY_BUCKET {
+                        let node = self.nodes[node_idx as usize];
+                        if node.cell_x == cx && node.cell_y == cy {
+                            let entry = node.entry;
+                            let dx = f64::from(entry.x) - qx;
+                            let dy = f64::from(entry.y) - qy;
+                            let dist_sq = dx * dx + dy * dy;
+                            let limit = qr + f64::from(entry.radius);
+                            if dist_sq <= limit * limit {
+                                candidates.push((dist_sq, entry.id));
+                            }
                         }
+                        node_idx = node.next;
                     }
-                    node_idx = node.next;
                 }
             }
-        }
-        candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        let mut prev_id = None;
-        for (_, id) in candidates {
-            if prev_id == Some(id) || out.contains(&id) {
-                continue;
+            candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let mut prev_id = None;
+            for &(_, id) in candidates.iter() {
+                if prev_id == Some(id) || out.contains(&id) {
+                    continue;
+                }
+                prev_id = Some(id);
+                out.push(id);
+                if out.len() == k {
+                    break;
+                }
             }
-            prev_id = Some(id);
-            out.push(id);
-            if out.len() == k {
-                break;
+            if let Some(buf) = slot.as_deref_mut() {
+                buf.clear();
+                if buf.capacity() > MAX_NEAREST_CANDIDATES_SCRATCH_CAP {
+                    buf.shrink_to_fit();
+                }
             }
-        }
+        });
     }
 
     /// Populate `out` with all entry IDs whose circle `(entry.x, entry.y, entry.radius)`
@@ -1129,5 +1157,36 @@ mod tests {
                 assert_eq!(par_aabb[idx].capacity(), cap);
             }
         }
+    }
+
+    #[test]
+    fn wave50_nearest_k_and_rebuild_determinism_with_pooled_scratch() {
+        let mut grid = SpatialHash2d::new(10.0).unwrap();
+        // Large initial cloud followed by smaller cloud to verify rebuild clears cleanly
+        // and pooled nearest_k scratch retains no stale entries across calls.
+        let large: Vec<(u32, f32, f32, f32)> = (0..200_u32)
+            .map(|i| (i, (i % 20) as f32 * 3.0, (i / 20) as f32 * 3.0, 0.5))
+            .collect();
+        grid.rebuild(&large).unwrap();
+        let mut out = Vec::new();
+        grid.nearest_k(0.0, 0.0, 100.0, 5, &mut out);
+        assert_eq!(out.len(), 5);
+        assert_eq!(out[0], 0);
+
+        // Smaller tie-breaking cloud.
+        let small = vec![
+            (10, 5.0, 0.0, 0.0),
+            (2, -5.0, 0.0, 0.0),
+            (7, 0.0, 5.0, 0.0),
+            (1, 0.0, -5.0, 0.0),
+        ];
+        grid.rebuild(&small).unwrap();
+        grid.nearest_k(0.0, 0.0, 10.0, 3, &mut out);
+        // Equal distance (5.0) => ascending ID tie-break: 1, 2, 7.
+        assert_eq!(out, vec![1, 2, 7]);
+        grid.nearest_k(0.0, 0.0, 10.0, 0, &mut out);
+        assert!(out.is_empty());
+        grid.nearest_k(f32::NAN, 0.0, 10.0, 2, &mut out);
+        assert!(out.is_empty());
     }
 }

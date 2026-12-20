@@ -345,14 +345,84 @@ fn frame_events(source: &SpriteAnimation, state: &SpriteAnimationState) -> Vec<S
     );
     events
 }
-fn emit_events(world: &mut EngineWorld, id: &str, events: Vec<SpriteEvent>) -> Result<(), String> {
-    for (kind, message, occurrence) in events {
+fn emit_events_slice(
+    world: &mut EngineWorld,
+    id: &str,
+    events: &mut Vec<SpriteEvent>,
+) -> Result<(), String> {
+    for (kind, message, occurrence) in events.drain(..) {
         if let Some(occurrence) = occurrence {
             behavior_animation::record(world, id, AnimationProducer::Sprite, occurrence)?;
         }
         world.emit(kind, id, None, &message);
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct SpriteAnimScratch {
+    ids: Vec<String>,
+    events: Vec<SpriteEvent>,
+}
+
+impl SpriteAnimScratch {
+    fn reset_and_cap(&mut self) {
+        self.events.clear();
+        if self.events.capacity() > 32 {
+            self.events.shrink_to_fit();
+        }
+        if self.ids.len() > MAX_ANIMATED_SPRITES {
+            self.ids.truncate(MAX_ANIMATED_SPRITES);
+        }
+        if self.ids.capacity() > MAX_ANIMATED_SPRITES {
+            self.ids.shrink_to_fit();
+        }
+        for id in &mut self.ids {
+            if id.capacity() > 64 {
+                id.clear();
+                id.shrink_to_fit();
+            }
+        }
+    }
+}
+
+thread_local! {
+    static SPRITE_ANIM_SCRATCH: std::cell::RefCell<SpriteAnimScratch> =
+        std::cell::RefCell::new(SpriteAnimScratch::default());
+}
+
+fn with_sprite_anim_scratch<R>(f: impl FnOnce(&mut SpriteAnimScratch) -> R) -> R {
+    let mut scratch = SPRITE_ANIM_SCRATCH
+        .try_with(|cell| {
+            cell.try_borrow_mut()
+                .map(|mut slot| std::mem::take(&mut *slot))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let result = f(&mut scratch);
+    scratch.reset_and_cap();
+    let _ = SPRITE_ANIM_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
+}
+
+#[cfg(test)]
+pub(crate) fn sprite_anim_scratch_caps() -> (usize, usize) {
+    SPRITE_ANIM_SCRATCH.with(|cell| {
+        let s = cell.borrow();
+        (s.ids.capacity(), s.events.capacity())
+    })
+}
+
+fn emit_events(
+    world: &mut EngineWorld,
+    id: &str,
+    mut events: Vec<SpriteEvent>,
+) -> Result<(), String> {
+    emit_events_slice(world, id, &mut events)
 }
 /// Resume the retained clock. A completed nonloop stays complete until restarted.
 pub fn sprite_play(world: &mut EngineWorld, id: &str) -> Result<(), String> {
@@ -410,14 +480,16 @@ pub fn sprite_set_clip(
         if existing.clip == clip && !restart {
             return Ok(());
         }
-        let mut state = existing.clone();
-        state.clip = clip.into();
+        let mut events = Vec::with_capacity(2);
+        push_frame_events(source, clip, 0, 0, &mut events);
+        emit_events(world, id, events)?;
+        let state = world.get_mut::<SpriteAnimationState>(id).unwrap();
+        state.clip.clear();
+        state.clip.push_str(clip);
         state.position_ticks = 0;
         state.cycles = 0;
         state.playing = true;
-        let events = frame_events(source, &state);
-        emit_events(world, id, events)?;
-        return world.insert(id, state);
+        return Ok(());
     }
     let (source, mut state) = current(world, id)?;
     if !source.clips.contains_key(clip) {
@@ -457,6 +529,23 @@ pub fn sprite_set_flips(
     flip_x: bool,
     flip_y: bool,
 ) -> Result<(), String> {
+    if let Some(view) = world.entity_view(id)
+        && let (Some(source), Some(existing)) = (
+            view.get::<SpriteAnimation>(),
+            view.get::<SpriteAnimationState>(),
+        )
+    {
+        validation::with_cached_source_hash(source, |hash| {
+            validation::validate_pair_hash(source, existing, hash)
+        })?;
+        if existing.flip_x == flip_x && existing.flip_y == flip_y {
+            return Ok(());
+        }
+        let state = world.get_mut::<SpriteAnimationState>(id).unwrap();
+        state.flip_x = flip_x;
+        state.flip_y = flip_y;
+        return Ok(());
+    }
     let (_, mut state) = current(world, id)?;
     state.flip_x = flip_x;
     state.flip_y = flip_y;
@@ -466,20 +555,31 @@ pub(crate) fn initialize(world: &mut EngineWorld, _context: &TickContext) -> Res
     if !world.has_component_type::<SpriteAnimation>() {
         return Ok(());
     }
-    let mut source_memo = validation::SourceMemo::default();
-    for id in world.query::<SpriteAnimation>() {
-        behavior_animation::ensure_stream(world, &id, AnimationProducer::Sprite)?;
-        if world.get::<SpriteAnimationState>(&id).is_none() {
-            let source = world.get::<SpriteAnimation>(&id).unwrap();
-            let state = initial_with_hash(source, source_memo.hash(source)?);
-            // Initial frame markers fire once at fresh admission. Restore never
-            // runs startup, and pure presentation never emits events.
-            let events = frame_events(source, &state);
-            emit_events(world, &id, events)?;
-            world.insert(&id, state)?;
+    with_sprite_anim_scratch(|scratch| {
+        world.query_into::<SpriteAnimation>(&mut scratch.ids);
+        let mut source_memo = validation::SourceMemo::default();
+        for idx in 0..scratch.ids.len() {
+            let id = scratch.ids[idx].as_str();
+            behavior_animation::ensure_stream(world, id, AnimationProducer::Sprite)?;
+            if world.get::<SpriteAnimationState>(id).is_none() {
+                let source = world.get::<SpriteAnimation>(id).unwrap();
+                let state = initial_with_hash(source, source_memo.hash(source)?);
+                // Initial frame markers fire once at fresh admission. Restore never
+                // runs startup, and pure presentation never emits events.
+                scratch.events.clear();
+                push_frame_events(
+                    source,
+                    &state.clip,
+                    state.position_ticks,
+                    state.cycles,
+                    &mut scratch.events,
+                );
+                emit_events_slice(world, id, &mut scratch.events)?;
+                world.insert(id, state)?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     if !world.has_component_type::<SpriteAnimation>() {
@@ -494,70 +594,80 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     if needs_init {
         initialize(world, context)?;
     }
-    let mut source_memo = validation::SourceMemo::default();
-    for id in world.query::<SpriteAnimation>() {
-        behavior_animation::begin_frame(world, &id, AnimationProducer::Sprite)?;
-        let (next_position_ticks, next_cycles, next_playing, events) = {
-            let view = world.entity_view(&id).unwrap();
-            let source = view.get::<SpriteAnimation>().unwrap();
-            let state = view.get::<SpriteAnimationState>().unwrap();
-            validation::validate_pair_hash(source, state, source_memo.hash(source)?)?;
-            if !state.playing || !view.is_active() {
-                continue;
-            }
-            let clip = &source.clips[&state.clip];
-            let previous = step_at(clip, state.position_ticks);
-            let mut next_position_ticks = state.position_ticks + 1;
-            let mut next_cycles = state.cycles;
-            let mut next_playing = state.playing;
-            let duration = clip.duration_ticks();
-            let mut events = Vec::new();
-            let mut wrapped = false;
-            if next_position_ticks == duration {
-                if clip.looped {
-                    next_position_ticks = 0;
-                    next_cycles = next_cycles
-                        .checked_add(1)
-                        .filter(|value| *value <= engine_core::MAX_TICK)
-                        .ok_or("Sprite cycle bound reached")?;
-                    wrapped = true;
-                    events.push((
-                        "sprite.loop",
-                        state.clip.clone(),
-                        Some(AnimationOccurrence {
-                            clip: state.clip.clone(),
-                            kind: AnimationOccurrenceKind::Looped,
-                            marker: None,
-                        }),
-                    ));
-                } else {
-                    next_playing = false;
-                    events.push((
-                        "sprite.finished",
-                        state.clip.clone(),
-                        Some(AnimationOccurrence {
-                            clip: state.clip.clone(),
-                            kind: AnimationOccurrenceKind::Finished,
-                            marker: None,
-                        }),
-                    ));
+    with_sprite_anim_scratch(|scratch| {
+        world.query_into::<SpriteAnimation>(&mut scratch.ids);
+        let mut source_memo = validation::SourceMemo::default();
+        for idx in 0..scratch.ids.len() {
+            let id = scratch.ids[idx].as_str();
+            behavior_animation::begin_frame(world, id, AnimationProducer::Sprite)?;
+            scratch.events.clear();
+            let (next_position_ticks, next_cycles, next_playing) = {
+                let view = world.entity_view(id).unwrap();
+                let source = view.get::<SpriteAnimation>().unwrap();
+                let state = view.get::<SpriteAnimationState>().unwrap();
+                validation::validate_pair_hash(source, state, source_memo.hash(source)?)?;
+                if !state.playing || !view.is_active() {
+                    continue;
                 }
+                let clip = &source.clips[&state.clip];
+                let previous = step_at(clip, state.position_ticks);
+                let mut next_position_ticks = state.position_ticks + 1;
+                let mut next_cycles = state.cycles;
+                let mut next_playing = state.playing;
+                let duration = clip.duration_ticks();
+                let mut wrapped = false;
+                if next_position_ticks == duration {
+                    if clip.looped {
+                        next_position_ticks = 0;
+                        next_cycles = next_cycles
+                            .checked_add(1)
+                            .filter(|value| *value <= engine_core::MAX_TICK)
+                            .ok_or("Sprite cycle bound reached")?;
+                        wrapped = true;
+                        scratch.events.push((
+                            "sprite.loop",
+                            state.clip.clone(),
+                            Some(AnimationOccurrence {
+                                clip: state.clip.clone(),
+                                kind: AnimationOccurrenceKind::Looped,
+                                marker: None,
+                            }),
+                        ));
+                    } else {
+                        next_playing = false;
+                        scratch.events.push((
+                            "sprite.finished",
+                            state.clip.clone(),
+                            Some(AnimationOccurrence {
+                                clip: state.clip.clone(),
+                                kind: AnimationOccurrenceKind::Finished,
+                                marker: None,
+                            }),
+                        ));
+                    }
+                }
+                let next_step = step_at(clip, next_position_ticks);
+                if wrapped || next_step != previous {
+                    push_frame_events_for_step(
+                        &state.clip,
+                        clip,
+                        next_step,
+                        next_cycles,
+                        &mut scratch.events,
+                    );
+                }
+                (next_position_ticks, next_cycles, next_playing)
+            };
+            if !scratch.events.is_empty() {
+                emit_events_slice(world, id, &mut scratch.events)?;
             }
-            let next_step = step_at(clip, next_position_ticks);
-            if wrapped || next_step != previous {
-                push_frame_events_for_step(&state.clip, clip, next_step, next_cycles, &mut events);
-            }
-            (next_position_ticks, next_cycles, next_playing, events)
-        };
-        if !events.is_empty() {
-            emit_events(world, &id, events)?;
+            let state = world.get_mut::<SpriteAnimationState>(id).unwrap();
+            state.position_ticks = next_position_ticks;
+            state.cycles = next_cycles;
+            state.playing = next_playing;
         }
-        let state = world.get_mut::<SpriteAnimationState>(&id).unwrap();
-        state.position_ticks = next_position_ticks;
-        state.cycles = next_cycles;
-        state.playing = next_playing;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 pub(super) fn project(world: &EngineWorld, entities: &mut [RenderEntity]) -> Result<(), String> {
     if !world.has_component_type::<SpriteAnimation>() {
@@ -670,5 +780,96 @@ mod flipbook_tests {
         // frame "b" has flip_x = true, caller passes true => XOR => false; flip_y = false ^ true => true.
         assert!(!instance.flip_x);
         assert!(instance.flip_y);
+    }
+
+    #[test]
+    fn wave50_sprite_set_flips_noop_and_scratch_stability() {
+        const ENT_A: &str = "e9510000-0000-4000-8000-000000000001";
+        const ENT_B: &str = "e9510000-0000-4000-8000-000000000002";
+
+        let anim = serde_json::to_value(sample_animation()).unwrap();
+        let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "id": "e9510000-0000-4000-8000-000000000000",
+            "label": "Wave50 Sprite Anim",
+            "entities": {
+                ENT_A: {
+                    "label": "Hero",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [0.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        "engine.sprite@1": {
+                            "texture": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "size": [1.0, 1.0],
+                            "tint": [1.0, 1.0, 1.0, 1.0]
+                        },
+                        SPRITE_ANIMATION: anim.clone()
+                    }
+                },
+                ENT_B: {
+                    "label": "Mob",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [2.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        "engine.sprite@1": {
+                            "texture": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "size": [1.0, 1.0],
+                            "tint": [1.0, 1.0, 1.0, 1.0]
+                        },
+                        SPRITE_ANIMATION: anim
+                    }
+                }
+            }
+        }))
+        .unwrap();
+
+        let run_once = || -> (String, SpriteAnimationState) {
+            let mut builder = engine_core::EngineBuilder::new();
+            builder.add_plugin(crate::FeaturesPlugin).unwrap();
+            builder
+                .add_system(
+                    engine_core::SystemDescriptor::new("wave50.flip")
+                        .writes(SPRITE_ANIMATION_STATE),
+                    |world, ctx| {
+                        // Alternate no-op and real flip updates to exercise both fast paths.
+                        let flip_x = (ctx.tick / 3) % 2 == 1;
+                        sprite_set_flips(world, ENT_A, flip_x, false)?;
+                        sprite_set_flips(world, ENT_B, false, false)?;
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            let mut engine = builder.build(scene.clone(), 1).unwrap();
+            engine
+                .advance(4, engine_core::InputState::default())
+                .unwrap();
+            let caps_warm = sprite_anim_scratch_caps();
+            engine
+                .advance(12, engine_core::InputState::default())
+                .unwrap();
+            let caps_steady = sprite_anim_scratch_caps();
+            assert_eq!(caps_steady, caps_warm);
+            let st = engine
+                .world()
+                .get::<SpriteAnimationState>(ENT_A)
+                .unwrap()
+                .clone();
+            (engine.state_hash().unwrap(), st)
+        };
+
+        let (h1, st1) = run_once();
+        let (h2, st2) = run_once();
+        assert_eq!(h1, h2);
+        assert_eq!(st1, st2);
+        assert!(st1.flip_x);
+        assert!(!st1.flip_y);
     }
 }
