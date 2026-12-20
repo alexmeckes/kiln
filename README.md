@@ -87,8 +87,8 @@ Prerequisites: [Rust via rustup](https://rustup.rs/) (toolchain and `wasm32-unkn
 ### Build Kiln
 
 ```sh
-git clone https://github.com/alexmeckes/game-engine.git
-cd game-engine
+git clone https://github.com/alexmeckes/kiln.git
+cd kiln
 cargo build -p engine_cli --locked -j2
 ```
 

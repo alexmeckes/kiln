@@ -95,7 +95,7 @@ SDK cache remain; build status is still ready and current. The
 [native follow-up](ui-native-acceptance.json) closes the accumulated UI records'
 native gate while preserving their original fixture/browser/mobile scope.
 
-These changes are on [PR #7](https://github.com/alexmeckes/game-engine/pull/7).
+These changes are on [PR #7](https://github.com/alexmeckes/kiln/pull/7).
 The trial supports improving diagnosis and integration coverage before adding
 another engine feature. Native scripted input and audio callbacks do not establish
 physical-device coverage or audible speaker output; exported apps remain unsigned.
