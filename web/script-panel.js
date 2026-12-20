@@ -400,6 +400,10 @@ export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
     ]),
   }),
   Object.freeze({
+    category: 'Camera Feel (VM v13)',
+    builtins: Object.freeze(['trigger_camera_shake(intensity)']),
+  }),
+  Object.freeze({
     category: 'State, Signals & Input',
     builtins: Object.freeze([
       'tick()',

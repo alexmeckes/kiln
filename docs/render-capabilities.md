@@ -88,6 +88,15 @@ frame time.
   `arena.wgsl` adds WebGPU + WebGL2 portable directional-wrapped Fresnel rim
   lighting (`(1 - max(dot(N, V), 0))^3`) while staying 100% bit-exact at
   `rim == 0.0`.
+- `uv_scroll` (Wave 47): optional `[f32; 2]` UV scroll velocity in UV
+  cycles/second (`-100.0..=100.0` per axis, default `[0.0, 0.0]`, omitted on
+  serialization when `[0.0, 0.0]`). When non-zero, `engine_render`
+  (`renderer_material.rs` / `renderer_view_pass.rs`) advances texture map UV
+  offsets deterministically from the presentation clock `time_seconds` using
+  `f64` modulo-`1.0` wrapping before uniform packing—requiring zero shader
+  changes and remaining 100% bit-exact when `[0.0, 0.0]` (ideal for animated
+  water, lava, energy shields, and scrolling holograms on both WebGPU and
+  WebGL2).
 - `texture_transforms`: optional named transforms for `color`, `normal`,
   `metallic_roughness`, `emissive`, and `occlusion`.
 

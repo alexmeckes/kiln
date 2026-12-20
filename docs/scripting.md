@@ -150,6 +150,7 @@ execution remain bit-for-bit identical:
 | `set_ui_text(entity_id, text)` | Wave 46 VM v12 HUD mutator: update an active target entity's `UiText` string (`<= MAX_SCRIPT_STRING_BYTES` valid UTF-8), returning `Bool`. |
 | `ray_hits_sphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, radius)` | Wave 46 VM v12 analytical 3D ray-sphere intersection via `libm::sqrt`: returns nearest non-negative hit distance along normalized direction (`-1.0` on miss, `0.0` if origin inside sphere; rejects non-finite, zero-length dir, or negative radius). |
 | `ray_hits_aabb_2d(ox, oy, dx, dy, min_x, min_y, max_x, max_y)` | Wave 46 VM v12 analytical 2D slab ray-AABB intersection: returns nearest non-negative hit distance along normalized direction (`-1.0` on miss, `0.0` if origin inside box; rejects non-finite, zero-length dir, or `min > max`). |
+| `trigger_camera_shake(intensity)` | Wave 47 VM v13 camera feel trigger: adds bounded quadratic trauma (`0.0..=1.0`, rejecting non-finite or out-of-range values) to active `engine.camera_shake2d@1` (`CameraShake2d`) and `engine.camera_shake3d@1` (`CameraShake3d`, `crates/engine_features/src/camera_shake3d.rs`) rigs, returning `Bool` whether any shake rig was triggered. |
 
 ### Fast script validation & dry-run (`kiln script-check`, MCP `engine_script_check`, & `POST /api/script-check`)
 
@@ -204,7 +205,7 @@ validate, and hot-apply `engine.script@1` components on the selected entity:
   `runLocalScriptQuickCheck` when offline, labeled `Server VM` vs
   `Local Quick-Check`), showing line/col errors, `max_tick_fuel / fuel_limit`
   utilization bar, emitted event/signal/cue counts, pass/fail badge, and a
-  built-in VM v2–v12 builtin reference cheatsheet.
+  built-in VM v2–v13 builtin reference cheatsheet.
 - Commits changes through guarded Studio document operations (`component.add`
   or field-level `component.set` with `expected` guards), preserving undo
   history and optimistic concurrency checks.
