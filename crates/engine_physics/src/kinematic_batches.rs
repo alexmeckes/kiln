@@ -160,7 +160,8 @@ fn stage(
             let mut transform = link.last_transform.clone();
             transform.translation = end.translation.to_array();
             transform.rotation = end.rotation.to_array();
-            let local = crate::physical_local_transform(&transform, link.parent_matrix);
+            let local =
+                crate::physical_local_transform(&transform, link.parent_matrix.as_deref().copied());
             if !local
                 .translation
                 .iter()

@@ -202,7 +202,7 @@ pub(super) fn shape_matches(link: &BodyLink, shape: &SharedShape) -> bool {
                 && capsule.segment.a == -Vector::Y * ((y - x) * 0.5)
                 && capsule.segment.b == Vector::Y * ((y - x) * 0.5)
         }),
-        "trimesh" => match (shape_ref.as_trimesh(), link.mesh_config.as_ref()) {
+        "trimesh" => match (shape_ref.as_trimesh(), link.mesh_config.as_deref()) {
             (Some(actual), Some(expected)) => {
                 actual.vertices().len() <= expected.vertices.len()
                     && actual.vertices().iter().all(|vertex| vertex.is_finite())
@@ -228,10 +228,10 @@ pub(super) fn shape_matches(link: &BodyLink, shape: &SharedShape) -> bool {
         "heightfield" | "convex_hull" | "compound" => build_shape(
             &link.collider_config,
             &link.last_transform,
-            link.mesh_config.as_ref(),
-            link.convex_config.as_ref(),
-            link.compound_config.as_ref(),
-            link.terrain_config.as_ref(),
+            link.mesh_config.as_deref(),
+            link.convex_config.as_deref(),
+            link.compound_config.as_deref(),
+            link.terrain_config.as_deref(),
         )
         .is_ok_and(|expected| {
             // Shapes include derived hull topology/BVH data. Rebuilding and comparing
@@ -242,90 +242,50 @@ pub(super) fn shape_matches(link: &BodyLink, shape: &SharedShape) -> bool {
     }
 }
 
-pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    let mut terrain_count = 0usize;
-    let mut terrain_samples = 0usize;
-    for (_, terrain) in world.iter::<Terrain>() {
-        terrain_count += 1;
-        terrain_samples += terrain.0.heights.len();
-    }
-    if terrain_count > engine_model::MAX_TERRAINS
-        || terrain_samples > engine_model::MAX_TERRAIN_SAMPLES
-    {
-        return Err("Terrain capacity exceeded".into());
-    }
-    let has_trimesh = world.has_component_type::<TriMeshCollider>();
-    let has_convex = world.has_component_type::<ConvexCollider>();
-    let has_compound = world.has_component_type::<CompoundCollider>();
-    let has_terrain = world.has_component_type::<Terrain>();
-    let mut body_count = 0usize;
-    let (mut vertices, mut triangles, mut points) = (0, 0, 0);
-    for (view, body) in world.iter_views_with::<RigidBody>() {
-        body_count += 1;
-        if body_count > MAX_BODIES {
-            return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
+pub(super) fn validate_world_non_body_checks(world: &EngineWorld) -> Result<(), String> {
+    if world.has_component_type::<Terrain>() {
+        let mut terrain_count = 0usize;
+        let mut terrain_samples = 0usize;
+        for (_, terrain) in world.iter::<Terrain>() {
+            terrain_count += 1;
+            terrain_samples += terrain.0.heights.len();
         }
-        let local = view
-            .get::<Transform>()
-            .ok_or("Rigid body missing transform")?;
-        let transform: std::borrow::Cow<'_, Transform> = if view.parent().is_some() {
-            std::borrow::Cow::Owned(physical_world_transform(
-                local,
-                physical_parent_for_view(world, &view)?,
-            )?)
-        } else {
-            std::borrow::Cow::Borrowed(local)
-        };
-        let collider = view
-            .get::<Collider>()
-            .ok_or("Rigid body missing collider")?;
-        let mesh = if has_trimesh {
-            view.get::<TriMeshCollider>()
-        } else {
-            None
-        };
-        let convex = if has_convex {
-            view.get::<ConvexCollider>()
-        } else {
-            None
-        };
-        let compound = if has_compound {
-            view.get::<CompoundCollider>()
-        } else {
-            None
-        };
-        let terrain = if has_terrain {
-            view.get::<Terrain>().map(|t| &t.0)
-        } else {
-            None
-        };
-        validate_shape(body, collider, &transform, mesh, convex, compound, terrain)?;
-        points += convex::point_count(convex, compound);
-        if let Some(mesh) = mesh {
-            vertices += mesh.vertices.len();
-            triangles += mesh.triangles.len();
+        if terrain_count > engine_model::MAX_TERRAINS
+            || terrain_samples > engine_model::MAX_TERRAIN_SAMPLES
+        {
+            return Err("Terrain capacity exceeded".into());
         }
     }
-    if has_trimesh
+    if world.has_component_type::<TriMeshCollider>()
         && world
             .iter_views_with::<TriMeshCollider>()
             .any(|(view, _)| view.get::<RigidBody>().is_none())
     {
         return Err("Collision mesh is missing its rigid body".into());
     }
-    if world
-        .iter_views_with::<ConvexCollider>()
-        .map(|(v, _)| v)
-        .chain(world.iter_views_with::<CompoundCollider>().map(|(v, _)| v))
-        .chain(world.iter_views_with::<CollisionGroups>().map(|(v, _)| v))
-        .any(|view| view.get::<RigidBody>().is_none())
+    if (world.has_component_type::<ConvexCollider>()
+        && world
+            .iter_views_with::<ConvexCollider>()
+            .any(|(view, _)| view.get::<RigidBody>().is_none()))
+        || (world.has_component_type::<CompoundCollider>()
+            && world
+                .iter_views_with::<CompoundCollider>()
+                .any(|(view, _)| view.get::<RigidBody>().is_none()))
+        || (world.has_component_type::<CollisionGroups>()
+            && world
+                .iter_views_with::<CollisionGroups>()
+                .any(|(view, _)| view.get::<RigidBody>().is_none()))
     {
         return Err("Collision geometry/groups require a rigid body".into());
     }
-    validate_total(vertices, triangles, points)
+    Ok(())
 }
 
-fn validate_total(vertices: usize, triangles: usize, points: usize) -> Result<(), String> {
+pub(super) fn validate_total(
+    vertices: usize,
+    triangles: usize,
+    points: usize,
+) -> Result<(), String> {
     if vertices > MAX_WORLD_VERTICES
         || triangles > MAX_WORLD_TRIANGLES
         || points > MAX_COLLISION_POINTS
@@ -374,7 +334,7 @@ pub(super) fn scene_pose(scene: &engine_model::Scene, id: &str) -> Option<Transf
     .ok()
 }
 
-fn scene_pose_context<'a>(
+pub(super) fn scene_pose_context<'a>(
     context: &'a engine_model::ValidationContext<'_>,
     id: &str,
 ) -> Option<std::borrow::Cow<'a, Transform>> {

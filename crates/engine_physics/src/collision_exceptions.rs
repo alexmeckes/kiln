@@ -55,6 +55,7 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
         )
         .flat_map(|p| [&p.a.entity_id, &p.b.entity_id])
         .collect();
+    let mut mutated = false;
     for (id, link) in &state.links {
         let hooks = if next.iter().any(|p| p.other(id).is_some()) {
             ActiveHooks::FILTER_CONTACT_PAIRS | ActiveHooks::FILTER_INTERSECTION_PAIR
@@ -62,6 +63,7 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
             ActiveHooks::empty()
         };
         if changed.contains(id) || state.world.colliders[link.collider].active_hooks() != hooks {
+            mutated = true;
             let collider = &mut state.world.colliders[link.collider];
             collider.set_active_hooks(hooks);
             let groups = collider.collision_groups();
@@ -74,6 +76,9 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
             collider.set_collision_groups(groups);
             state.world.bodies[link.body].wake_up(true);
         }
+    }
+    if mutated {
+        state.invalidate_character_cache();
     }
     state.collision_exceptions = next;
     Ok(())

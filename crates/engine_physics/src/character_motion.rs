@@ -317,7 +317,7 @@ pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> R
             end_rotation: end.rotation,
         };
         validate_receipt(&receipt)?;
-        link.motion_receipt = Some(receipt.clone());
+        link.motion_receipt = Some(Box::new(receipt.clone()));
         receipts.push((pending.id, receipt));
     }
     for (id, receipt) in receipts {
@@ -337,16 +337,19 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         .resource::<PhysicsState>()
         .ok_or("Missing physics state")?;
     let has_motion = world.has_component_type::<CharacterMotion>();
+    if !has_motion && physics.clean_no_motion_receipts {
+        return Ok(());
+    }
     for (id, link) in &physics.links {
         let component = if has_motion {
             world.get::<CharacterMotion>(id)
         } else {
             None
         };
-        if component.and_then(|motion| motion.receipt.as_ref()) != link.motion_receipt.as_ref() {
+        if component.and_then(|motion| motion.receipt.as_ref()) != link.motion_receipt.as_deref() {
             return Err("Character motion receipt differs from exact physics history".into());
         }
-        if let Some(receipt) = &link.motion_receipt
+        if let Some(receipt) = link.motion_receipt.as_deref()
             && (!link.character
                 || receipt.end_translation != link.last_transform.translation
                 || receipt.end_rotation != link.last_transform.rotation)
@@ -408,30 +411,36 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         CHARACTER_MOTION,
         engine_core::ClockFields::new(&["/request/tick", "/receipt/tick"]),
     )?;
-    builder.model_registry_mut().register_scene_validator(
-        "engine.physics.character_motion@1",
-        |scene| {
+    builder
+        .model_registry_mut()
+        .register_context_scene_validator("engine.physics.character_motion@1", |context| {
+            let scene = context.scene();
             let mut errors = Vec::new();
             for (id, entity) in &scene.entities {
-                let Some(motion) = entity.components.get(CHARACTER_MOTION).and_then(|value| {
-                    serde_json::from_value::<CharacterMotion>(value.clone()).ok()
-                }) else {
-                    continue;
-                };
-                let Some(controller) =
-                    entity
-                        .components
-                        .get(CHARACTER_CONTROLLER)
-                        .and_then(|value| {
-                            serde_json::from_value::<CharacterController>(value.clone()).ok()
-                        })
+                let Some(motion) = entity
+                    .components
+                    .get(CHARACTER_MOTION)
+                    .and_then(|value| CharacterMotion::deserialize(value).ok())
                 else {
                     continue;
+                };
+                let Some(controller_value) = entity.components.get(CHARACTER_CONTROLLER) else {
+                    continue;
+                };
+                let controller = if let Some(live) =
+                    context.runtime_component::<CharacterController>(id, CHARACTER_CONTROLLER)
+                {
+                    std::borrow::Cow::Borrowed(live)
+                } else {
+                    let Ok(decoded) = CharacterController::deserialize(controller_value) else {
+                        continue;
+                    };
+                    std::borrow::Cow::Owned(decoded)
                 };
                 let Some(motor) = entity
                     .components
                     .get(CHARACTER_MOTOR)
-                    .and_then(|value| serde_json::from_value::<CharacterMotor>(value.clone()).ok())
+                    .and_then(|value| CharacterMotor::deserialize(value).ok())
                 else {
                     continue;
                 };
@@ -454,7 +463,6 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 }
             }
             errors
-        },
-    )?;
+        })?;
     Ok(())
 }

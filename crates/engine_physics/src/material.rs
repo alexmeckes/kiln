@@ -67,16 +67,25 @@ fn matches(
         && collider.friction_combine_rule() == values.2
         && collider.restitution_combine_rule() == values.3
 }
+#[inline]
 pub(crate) fn validate_backend(
     collider: &Collider,
     friction: f32,
     restitution: f32,
     material: Option<&PhysicsMaterial3d>,
 ) -> Result<(), String> {
-    if let Some(material) = material {
-        material.validate()?;
-    }
-    if !matches(collider, resolved(friction, restitution, material)) {
+    let Some(material) = material else {
+        if collider.friction() != friction
+            || collider.restitution() != restitution
+            || collider.friction_combine_rule() != CoefficientCombineRule::Average
+            || collider.restitution_combine_rule() != CoefficientCombineRule::Average
+        {
+            return Err("Physics material disagrees with solver checkpoint".into());
+        }
+        return Ok(());
+    };
+    material.validate()?;
+    if !matches(collider, resolved(friction, restitution, Some(material))) {
         return Err("Physics material disagrees with solver checkpoint".into());
     }
     Ok(())
@@ -118,11 +127,13 @@ pub(crate) fn reconcile(
         .map(|(id, material)| (id.to_owned(), material.clone()))
         .collect();
     let state = world.resource_mut::<crate::PhysicsState>().unwrap();
+    let mut mutated = false;
     for (id, link) in &mut state.links {
         let material = desired.get(id);
         let values = resolved(link.config.friction, link.config.restitution, material);
         // Avoid even mutable backend access on no-op or fully masked legacy edits.
         if !matches(&state.world.colliders[link.collider], values) {
+            mutated = true;
             let collider = &mut state.world.colliders[link.collider];
             collider.set_friction(values.0);
             collider.set_restitution(values.1);
@@ -140,7 +151,10 @@ pub(crate) fn reconcile(
             collider.set_collision_groups(groups);
             state.world.bodies[link.body].wake_up(true);
         }
-        link.physics_material = material.cloned();
+        link.physics_material = material.cloned().map(Box::new);
+    }
+    if mutated {
+        state.invalidate_character_cache();
     }
     state.clean_no_physics_material = desired.is_empty();
     Ok(())

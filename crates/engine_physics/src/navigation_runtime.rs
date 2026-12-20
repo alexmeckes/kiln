@@ -182,7 +182,25 @@ fn mesh_bakes_into(
     }
     let agents_slice = &agent_ids[..agent_count];
     let meshes_slice = &mesh_ids[..mesh_count];
-    {
+    let needs_prune = {
+        let cache = world
+            .resource::<NavigationCache>()
+            .ok_or("Missing navigation cache")?;
+        cache
+            .meshes
+            .keys()
+            .any(|id| !meshes_slice.iter().any(|m| m == id))
+            || cache
+                .carved
+                .keys()
+                .any(|id| agents_slice.binary_search(id).is_err())
+            || cache
+                .paths
+                .keys()
+                .any(|id| agents_slice.binary_search(id).is_err())
+            || cache.routes.len() > MAX_NAVIGATION_AGENTS
+    };
+    if needs_prune {
         let cache = world
             .resource_mut::<NavigationCache>()
             .ok_or("Missing navigation cache")?;
@@ -383,8 +401,12 @@ fn follow_with_scratch(
         if agent.avoidance.is_some() {
             any_avoidance = true;
         }
-        let dimensions = profile(world, id, agent)?;
-        let foot = navigation_agent_foot(world, id)?;
+        let (dimensions, transform) = profile_and_transform(world, id, agent)?;
+        let foot = [
+            transform.translation[0],
+            transform.translation[1] - transform.scale[1] * 0.5,
+            transform.translation[2],
+        ];
         if follower_count < scratch.followers.len() {
             let slot = &mut scratch.followers[follower_count];
             slot.id.clear();
@@ -504,6 +526,7 @@ fn follow_with_scratch(
             result
         };
         let bake = derived.bake();
+        let mut route_cached_ok = false;
         let mut state = world
             .get::<NavigationAgentState>(id)
             .cloned()
@@ -513,11 +536,13 @@ fn follow_with_scratch(
             let cache = world
                 .resource::<NavigationCache>()
                 .ok_or("Navigation cache missing")?;
-            if !cache
+            if cache
                 .routes
                 .get(id)
                 .is_some_and(|canonical| canonical == route)
             {
+                route_cached_ok = true;
+            } else {
                 if route.source_hash == bake.source_hash
                     && !shared::route_matches(world, id, &derived, route)?
                 {
@@ -528,6 +553,7 @@ fn follow_with_scratch(
                     .unwrap()
                     .routes
                     .insert(id.to_owned(), route.clone());
+                route_cached_ok = true;
             }
         }
         if state
@@ -630,6 +656,7 @@ fn follow_with_scratch(
                     request,
                     context.tick,
                 )?;
+                route_cached_ok = false;
             } else if state.status == NavigationStatus::Following
                 && state.traversal.is_none()
                 && state.blocked_ticks >= agent.blocked_ticks
@@ -648,6 +675,7 @@ fn follow_with_scratch(
                         request,
                         context.tick,
                     )?;
+                    route_cached_ok = false;
                 } else {
                     state.status = NavigationStatus::Blocked;
                     state.reason="Physics made no progress; blockage retry budget exhausted. Change destination or region closures to request a new route.".into();
@@ -770,8 +798,12 @@ fn follow_with_scratch(
         }
 
         state.request.sampled_revision = state.request.revision;
-        state.obstacles = obstacle_samples.to_vec();
-        state.settings = Some(agent.clone());
+        if state.obstacles.as_slice() != obstacle_samples {
+            state.obstacles = obstacle_samples.to_vec();
+        }
+        if state.settings.as_ref() != Some(&agent) {
+            state.settings = Some(agent.clone());
+        }
         let steering = if state.traversal.is_none() && target.is_some() {
             agent.avoidance.as_ref().and_then(|settings| {
                 let owner_idx = neighbors
@@ -818,10 +850,16 @@ fn follow_with_scratch(
                 .push((id.to_owned(), state, sample, jump));
         } else {
             sample.requested = sampled_displacement(&sample)?;
-            world
-                .get_mut::<CharacterMotor>(id)
+            let motor_jump = world
+                .get::<CharacterMotor>(id)
                 .ok_or("Missing navigation motor")?
-                .jump = jump;
+                .jump;
+            if motor_jump != jump {
+                world
+                    .get_mut::<CharacterMotor>(id)
+                    .ok_or("Missing navigation motor")?
+                    .jump = jump;
+            }
             crate::submit_character_motion(
                 world,
                 id,
@@ -832,7 +870,7 @@ fn follow_with_scratch(
                 },
             )?;
             state.sample = Some(sample);
-            if let Some(route) = &state.route {
+            if !route_cached_ok && let Some(route) = &state.route {
                 let cache = world
                     .resource_mut::<NavigationCache>()
                     .ok_or("Navigation cache missing")?;
@@ -840,7 +878,11 @@ fn follow_with_scratch(
                     cache.routes.insert(id.to_owned(), route.clone());
                 }
             }
-            world.insert(id, state)?;
+            if let Some(existing) = world.get_mut::<NavigationAgentState>(id) {
+                *existing = state;
+            } else {
+                world.insert(id, state)?;
+            }
         }
     }
     if defer_steering {
@@ -863,10 +905,16 @@ fn follow_with_scratch(
         {
             let motion = slot.map_or(sample.requested, |idx| steered[idx]);
             sample.requested = apply_passage_gates(&sample, motion)?;
-            world
-                .get_mut::<CharacterMotor>(&id)
+            let motor_jump = world
+                .get::<CharacterMotor>(&id)
                 .ok_or("Missing navigation motor")?
-                .jump = jump;
+                .jump;
+            if motor_jump != jump {
+                world
+                    .get_mut::<CharacterMotor>(&id)
+                    .ok_or("Missing navigation motor")?
+                    .jump = jump;
+            }
             crate::submit_character_motion(
                 world,
                 &id,
@@ -878,14 +926,25 @@ fn follow_with_scratch(
             )?;
             state.sample = Some(sample);
             if let Some(route) = &state.route {
-                let cache = world
-                    .resource_mut::<NavigationCache>()
-                    .ok_or("Navigation cache missing")?;
-                if cache.routes.get(&id) != Some(route) {
-                    cache.routes.insert(id.clone(), route.clone());
+                let needs_insert = world
+                    .resource::<NavigationCache>()
+                    .ok_or("Navigation cache missing")?
+                    .routes
+                    .get(&id)
+                    != Some(route);
+                if needs_insert {
+                    world
+                        .resource_mut::<NavigationCache>()
+                        .ok_or("Navigation cache missing")?
+                        .routes
+                        .insert(id.clone(), route.clone());
                 }
             }
-            world.insert(&id, state)?;
+            if let Some(existing) = world.get_mut::<NavigationAgentState>(&id) {
+                *existing = state;
+            } else {
+                world.insert(&id, state)?;
+            }
         }
     }
     Ok(())
@@ -958,52 +1017,74 @@ pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result
 }
 pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     if world.has_component_type::<NavigationAgent>() {
+        let cache = world.resource::<NavigationCache>();
+        // World is immutable across this pass: verify each distinct mesh source
+        // equality once instead of repeating O(regions) equality per agent.
+        let mut verified_meshes: Vec<(&str, bool, Arc<PreparedNavigation>)> = Vec::new();
         let mut count = 0usize;
-        for (id, agent) in world.iter::<NavigationAgent>() {
+        for (view, agent) in world.iter_views_with::<NavigationAgent>() {
+            let id = view.id();
             count += 1;
             if count > MAX_NAVIGATION_AGENTS {
                 return Err("Navigation agent capacity exceeded".into());
             }
-            let current_profile = profile(world, id, agent)?;
-            let mesh = world
-                .get::<NavigationMesh>(&agent.mesh)
-                .ok_or("Navigation mesh missing on restore")?;
-            // This validator also runs after ordinary ticks. Reuse only exact
-            // source/route matches from the private derived cache; restored caches
-            // are empty, so a save always receives full geometric reconstruction.
-            let cache = world.resource::<NavigationCache>();
-            let cached_bake = cache
-                .and_then(|cache| cache.meshes.get(&agent.mesh))
-                .filter(|(source, _)| source == mesh)
-                .map(|(_, bake)| bake);
-            let prepared = if let Some(prepared) = cached_bake {
-                Arc::clone(prepared)
+            let (current_profile, agent_transform) = profile_and_transform(world, id, agent)?;
+            let (from_cache, prepared) = if let Some((_, cached_hit, prepared)) = verified_meshes
+                .iter()
+                .find(|(mesh_id, _, _)| *mesh_id == agent.mesh.as_str())
+            {
+                (*cached_hit, Arc::clone(prepared))
             } else {
-                Arc::new(PreparedNavigation::from_mesh(mesh).map_err(|e| e.to_string())?)
+                let mesh = world
+                    .get::<NavigationMesh>(&agent.mesh)
+                    .ok_or("Navigation mesh missing on restore")?;
+                // This validator also runs after ordinary ticks. Reuse only exact
+                // source/route matches from the private derived cache; restored caches
+                // are empty, so a save always receives full geometric reconstruction.
+                let cached_bake = cache
+                    .and_then(|cache| cache.meshes.get(&agent.mesh))
+                    .filter(|(source, _)| source == mesh)
+                    .map(|(_, bake)| bake);
+                let (cached_hit, prepared) = if let Some(prepared) = cached_bake {
+                    (true, Arc::clone(prepared))
+                } else {
+                    (
+                        false,
+                        Arc::new(PreparedNavigation::from_mesh(mesh).map_err(|e| e.to_string())?),
+                    )
+                };
+                verified_meshes.push((agent.mesh.as_str(), cached_hit, Arc::clone(&prepared)));
+                (cached_hit, prepared)
             };
-            let state = world
-                .get::<NavigationAgentState>(id)
+            let state = view
+                .get::<NavigationAgentState>()
                 .ok_or("Navigation state missing on restore")?;
             validate_state(state)?;
             let sampled_settings = state.settings.as_ref().unwrap_or(agent);
-            let (derived, expected_excluded, expected_links) = if let Some(cached) =
-                cache.and_then(|c| c.carved.get(id)).filter(|c| {
-                    c.matches(
-                        prepared.bake(),
-                        current_profile,
-                        &state.obstacles,
-                        sampled_settings,
-                    )
-                }) {
-                cached.result.clone()
+            let cached_carve = cache.and_then(|c| c.carved.get(id)).filter(|c| {
+                c.matches(
+                    prepared.bake(),
+                    current_profile,
+                    &state.obstacles,
+                    sampled_settings,
+                )
+            });
+            let owned_carve;
+            let (derived, expected_excluded, expected_links): (
+                &PreparedNavigation,
+                &BTreeSet<String>,
+                &BTreeSet<String>,
+            ) = if let Some(cached) = cached_carve {
+                (&cached.result.0, &cached.result.1, &cached.result.2)
             } else {
-                obstacles::effective(
+                owned_carve = obstacles::effective(
                     &prepared,
                     current_profile,
                     &state.obstacles,
                     &sampled_settings.excluded_regions,
                     &sampled_settings.excluded_links,
-                )?
+                )?;
+                (&owned_carve.0, &owned_carve.1, &owned_carve.2)
             };
             let bake = derived.bake();
             if let Some(submitted) = state.request.submitted_tick
@@ -1043,11 +1124,12 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                 .settings
                 .as_ref()
                 .ok_or("Navigation sampled settings missing")?;
-            let receipt = world
-                .get::<CharacterMotion>(id)
+            let receipt = view
+                .get::<CharacterMotion>()
                 .and_then(|m| m.receipt.as_ref())
                 .ok_or("Navigation receipt missing")?;
-            let half_height = physical_transform(world, id)?.scale[1] * 0.5;
+            let controller = view.get::<CharacterController>().unwrap();
+            let half_height = agent_transform.scale[1] * 0.5;
             let expected_start = [
                 receipt.start_translation[0],
                 receipt.start_translation[1] - half_height,
@@ -1069,11 +1151,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             let expected_blocked = if sample.traversing {
                 0
             } else if sample.target.is_some() {
-                if no_progress(
-                    sample,
-                    receipt,
-                    vertical_tolerance(world.get::<CharacterController>(id).unwrap()),
-                ) {
+                if no_progress(sample, receipt, vertical_tolerance(controller)) {
                     sample
                         .blocked_before
                         .saturating_add(1)
@@ -1157,7 +1235,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                     );
                 }
             }
-            smoothing::validate(world, id, state, &derived, settings)?;
+            smoothing::validate(world, id, state, derived, settings)?;
             let points = smoothing::points(state);
             match &state.route {
                 Some(route) => {
@@ -1167,14 +1245,13 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                     if settings.mesh != agent.mesh
                         || route.request.profile != current_profile
                         || route.source_hash != bake.source_hash
-                        || route.request.excluded_regions != expected_excluded
+                        || &route.request.excluded_regions != expected_excluded
                         || route.request.max_projection_distance != settings.projection_distance
-                        || route.request.excluded_links != expected_links
-                        || route.request.traversal
-                            != capabilities(settings, world.get::<CharacterController>(id).unwrap())
-                        || (!(cached_bake.is_some()
+                        || &route.request.excluded_links != expected_links
+                        || route.request.traversal != capabilities(settings, controller)
+                        || (!(from_cache
                             && cache.and_then(|cache| cache.routes.get(id)) == Some(route))
-                            && !shared::route_matches(world, id, &derived, route)?)
+                            && !shared::route_matches(world, id, derived, route)?)
                     {
                         return Err(
                             "Navigation checkpoint route differs from source geometry and query"
@@ -1203,9 +1280,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                                     sample.start,
                                     points[state.waypoint],
                                     settings.arrival_radius,
-                                    world.get::<CharacterController>(id).unwrap().ground_snap
-                                        + world.get::<CharacterController>(id).unwrap().skin_width
-                                        + 0.05,
+                                    controller.ground_snap + controller.skin_width + 0.05,
                                 )
                             {
                                 return Err("Navigation arrival is inconsistent".into());

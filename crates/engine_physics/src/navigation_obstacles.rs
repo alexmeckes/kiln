@@ -56,18 +56,21 @@ pub(super) fn sample(
     world: &EngineWorld,
     mesh: &str,
 ) -> Result<Vec<NavigationObstacleSample>, String> {
-    let ids = world.query::<NavigationObstacle>();
-    if ids.len() > MAX_NAVIGATION_OBSTACLES {
-        return Err("Navigation supports at most 128 dynamic obstacles".into());
+    if !world.has_component_type::<NavigationObstacle>() {
+        return Ok(Vec::new());
     }
+    let mut count = 0usize;
     let mut samples = Vec::new();
-    for id in ids {
-        let obstacle = world.get::<NavigationObstacle>(&id).unwrap();
+    for (id, obstacle) in world.iter::<NavigationObstacle>() {
+        count += 1;
+        if count > MAX_NAVIGATION_OBSTACLES {
+            return Err("Navigation supports at most 128 dynamic obstacles".into());
+        }
         validate(obstacle)?;
         if !obstacle.enabled || obstacle.mesh != mesh {
             continue;
         }
-        let matrix = world.world_matrix(&id)?;
+        let matrix = world.world_matrix(id)?;
         let extents = Vec3::from_array(obstacle.half_extents);
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
@@ -81,7 +84,7 @@ pub(super) fn sample(
             }
         }
         samples.push(NavigationObstacleSample {
-            entity: id,
+            entity: id.to_owned(),
             carve: obstacle.carve,
             min: min.to_array(),
             max: max.to_array(),

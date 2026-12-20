@@ -93,15 +93,14 @@ pub(super) fn solve(
     source: CharacterPush,
     tick: u64,
     velocity: Vector,
-    collisions: Vec<CharacterCollision>,
+    collisions: &[CharacterCollision],
 ) -> Result<CharacterPushState, String> {
     let mut hits = BTreeMap::new();
     for collision in collisions {
-        let Some((id, link)) = physics
-            .links
-            .iter()
-            .find(|(_, link)| link.collider == collision.handle)
-        else {
+        let Some(id) = physics.collider_entity(collision.handle) else {
+            continue;
+        };
+        let Some(link) = physics.links.get(id) else {
             continue;
         };
         let body = &physics.world.bodies[link.body];
@@ -114,8 +113,8 @@ pub(super) fn solve(
             .try_normalize()
             .ok_or("Invalid push contact normal")?;
         let point = collision.hit.witness1;
-        hits.entry(id.clone()).or_insert(CharacterPushHit {
-            body: id.clone(),
+        hits.entry(id.to_owned()).or_insert(CharacterPushHit {
+            body: id.to_owned(),
             point: point.to_array(),
             normal: normal.to_array(),
             body_mass: body.mass(),
@@ -151,6 +150,9 @@ pub(super) fn solve(
     Ok(state)
 }
 pub(super) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<CharacterPush>() {
+        return Ok(());
+    }
     for id in world.query::<CharacterPush>() {
         if world.get::<CharacterPushState>(&id).is_none() {
             world.insert(&id, CharacterPushState::default())?;
@@ -159,11 +161,13 @@ pub(super) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     Ok(())
 }
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<CharacterPushState>() {
-        if world.get::<CharacterPush>(&id).is_none() {
+    if !world.has_component_type::<CharacterPushState>() {
+        return Ok(());
+    }
+    for (view, state) in world.iter_views_with::<CharacterPushState>() {
+        if view.get::<CharacterPush>().is_none() {
             return Err("Orphan character push receipt".into());
         }
-        let state = world.get::<CharacterPushState>(&id).unwrap();
         valid_state(state)?;
         if state
             .sample

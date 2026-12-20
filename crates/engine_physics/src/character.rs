@@ -239,6 +239,7 @@ fn support_normal(
     position: &Pose,
     config: &CharacterController,
     up: Vector,
+    min_slope_cos: f32,
 ) -> Option<(ColliderHandle, Vector)> {
     queries
         .cast_shape(
@@ -254,8 +255,7 @@ fn support_normal(
         )
         .and_then(|(handle, hit)| {
             // Shape-cast normal1 is the obstacle's normal in world coordinates.
-            (hit.normal1.dot(up) >= angle_cos(config.max_slope_angle))
-                .then_some((handle, hit.normal1))
+            (hit.normal1.dot(up) >= min_slope_cos).then_some((handle, hit.normal1))
         })
 }
 
@@ -274,6 +274,149 @@ fn same_character_motor_bits(a: &CharacterMotor, b: &CharacterMotor) -> bool {
         && same_float_bits(a.applied_carry, b.applied_carry)
 }
 
+/// Non-serialized per-world cache for swept character queries.
+///
+/// Retains the cloned `ColliderSet`, `RigidBodySet` (with character and platform
+/// bodies switched to `Fixed`), precomputed enabled-collider AABBs in ascending
+/// UUID order, and the compact list of non-fixed links that may move between ticks.
+/// Invalidated on any structural, config, activation, material, or exception edit
+/// and dropped on `Clone`/`Deserialize` so checkpoints remain 100% pure.
+pub(crate) struct CharacterQueryCache {
+    colliders: ColliderSet,
+    bodies: RigidBodySet,
+    enabled_aabbs: Vec<(usize, Aabb)>,
+    slot_to_aabb_pos: Vec<u32>,
+    mutable_links: Vec<(RigidBodyHandle, ColliderHandle, bool)>,
+    platform_count: usize,
+}
+
+impl CharacterQueryCache {
+    fn build(physics: &PhysicsState, platforms: &[String]) -> Self {
+        let colliders = physics.world.colliders.clone();
+        let mut bodies = physics.world.bodies.clone();
+        let mut enabled_aabbs = Vec::with_capacity(physics.links.len());
+        let mut slot_to_aabb_pos = Vec::new();
+        let mut mutable_links = Vec::new();
+        for (id, link) in &physics.links {
+            let is_char_or_plat = link.character
+                || platforms
+                    .binary_search_by(|p| p.as_str().cmp(id.as_str()))
+                    .is_ok();
+            if is_char_or_plat {
+                bodies[link.body].set_body_type(RigidBodyType::Fixed, false);
+            }
+            if link.enabled {
+                let slot = link.collider.into_raw_parts().0 as usize;
+                if slot_to_aabb_pos.len() <= slot {
+                    slot_to_aabb_pos.resize(slot + 1, u32::MAX);
+                }
+                let pos = enabled_aabbs.len() as u32;
+                let aabb = colliders[link.collider].compute_aabb();
+                enabled_aabbs.push((slot, aabb));
+                slot_to_aabb_pos[slot] = pos;
+            }
+            if is_char_or_plat || link.config.kind != "fixed" {
+                mutable_links.push((link.body, link.collider, is_char_or_plat));
+            }
+        }
+        Self {
+            colliders,
+            bodies,
+            enabled_aabbs,
+            slot_to_aabb_pos,
+            mutable_links,
+            platform_count: platforms.len(),
+        }
+    }
+
+    fn sync_from(&mut self, physics: &PhysicsState) {
+        for &(body_h, coll_h, is_char_or_plat) in &self.mutable_links {
+            let live_pos = *physics.world.colliders[coll_h].position();
+            if *self.colliders[coll_h].position() != live_pos {
+                self.colliders[coll_h].set_position(live_pos);
+                let slot = coll_h.into_raw_parts().0 as usize;
+                if let Some(&pos) = self.slot_to_aabb_pos.get(slot)
+                    && pos != u32::MAX
+                {
+                    self.enabled_aabbs[pos as usize].1 = self.colliders[coll_h].compute_aabb();
+                }
+            }
+            if !is_char_or_plat {
+                let live_body = &physics.world.bodies[body_h];
+                let cached_body = &self.bodies[body_h];
+                if !live_body.is_sleeping()
+                    || live_body.body_type() != cached_body.body_type()
+                    || live_body.position() != cached_body.position()
+                    || live_body.linvel() != cached_body.linvel()
+                    || live_body.angvel() != cached_body.angvel()
+                {
+                    self.bodies[body_h] = live_body.clone();
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn update_collider_pose(&mut self, handle: ColliderHandle, pose: Pose) -> (Aabb, u32) {
+        self.colliders[handle].set_position(pose);
+        let aabb = self.colliders[handle].compute_aabb();
+        let slot = handle.into_raw_parts().0;
+        if let Some(&pos) = self.slot_to_aabb_pos.get(slot as usize)
+            && pos != u32::MAX
+        {
+            self.enabled_aabbs[pos as usize].1 = aabb;
+        }
+        (aabb, slot)
+    }
+}
+
+struct CharacterStepInput {
+    id: String,
+    config: CharacterController,
+    motor: CharacterMotor,
+    motion: Option<character_motion::CharacterMotionRequest>,
+    frame: Option<CharacterFrame>,
+    push: Option<CharacterPush>,
+}
+
+#[derive(Default)]
+struct CharacterScratch3d {
+    inputs: Vec<CharacterStepInput>,
+    platforms: Vec<String>,
+    updates: Vec<(String, CharacterMotor, bool, bool)>,
+    push_receipts: Vec<(String, CharacterPushState)>,
+    push_collisions: Vec<rapier3d::control::CharacterCollision>,
+}
+
+impl CharacterScratch3d {
+    fn clear_and_cap(&mut self) {
+        cap_vec_3d(&mut self.inputs, MAX_CHARACTERS);
+        cap_vec_3d(&mut self.platforms, MAX_CHARACTERS);
+        cap_vec_3d(&mut self.updates, MAX_CHARACTERS);
+        cap_vec_3d(&mut self.push_receipts, MAX_CHARACTERS);
+        cap_vec_3d(&mut self.push_collisions, MAX_CHARACTERS * 4);
+    }
+}
+
+std::thread_local! {
+    static CHARACTER_SCRATCH_3D: std::cell::RefCell<CharacterScratch3d> =
+        std::cell::RefCell::new(CharacterScratch3d::default());
+}
+
+#[cfg(test)]
+pub(crate) fn character_scratch_3d_capacities() -> [usize; 5] {
+    CHARACTER_SCRATCH_3D.with(|cell| {
+        let s = cell.borrow();
+        [
+            s.inputs.capacity(),
+            s.platforms.capacity(),
+            s.updates.capacity(),
+            s.push_receipts.capacity(),
+            s.push_collisions.capacity(),
+        ]
+    })
+}
+
 pub(super) fn step(
     world: &mut EngineWorld,
     context: &TickContext,
@@ -281,52 +424,71 @@ pub(super) fn step(
     if !world.has_component_type::<CharacterController>() {
         return Ok(Vec::new());
     }
+    let mut scratch = CHARACTER_SCRATCH_3D.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default()
+    });
+    let result = step_with_scratch(world, context, &mut scratch);
+    scratch.clear_and_cap();
+    CHARACTER_SCRATCH_3D.with(|cell| {
+        if let Ok(mut s) = cell.try_borrow_mut() {
+            *s = scratch;
+        }
+    });
+    result
+}
+
+fn step_with_scratch(
+    world: &mut EngineWorld,
+    context: &TickContext,
+    scratch: &mut CharacterScratch3d,
+) -> Result<Vec<character_motion::PendingMotion>, String> {
     let has_motion = world.has_component_type::<CharacterMotion>();
     let has_frame = world.has_component_type::<CharacterFrame>();
     let has_push = world.has_component_type::<CharacterPush>();
-    let mut inputs = Vec::new();
+    scratch.inputs.clear();
     for (view, config) in world.iter_views_with::<CharacterController>() {
         if !view.is_active() {
             continue;
         }
         let id = view.id();
-        inputs.push((
-            id.to_owned(),
-            config.clone(),
-            view.get::<CharacterMotor>().unwrap().clone(),
-            if has_motion {
+        scratch.inputs.push(CharacterStepInput {
+            id: id.to_owned(),
+            config: config.clone(),
+            motor: view.get::<CharacterMotor>().unwrap().clone(),
+            motion: if has_motion {
                 character_motion::request_for_step(world, id)
             } else {
                 None
             },
-            if has_frame {
+            frame: if has_frame {
                 view.get::<CharacterFrame>().cloned()
             } else {
                 None
             },
-            if has_push {
+            push: if has_push {
                 view.get::<CharacterPush>().cloned()
             } else {
                 None
             },
-        ));
+        });
     }
-    if inputs.is_empty() {
+    if scratch.inputs.is_empty() {
         return Ok(Vec::new());
     }
-    let platforms: std::collections::HashSet<String> =
-        if world.has_component_type::<CharacterPlatform>() {
-            world
-                .iter::<CharacterPlatform>()
-                .filter(|(id, _)| world.is_entity_active(id))
-                .map(|(id, _)| id.to_owned())
-                .collect()
-        } else {
-            std::collections::HashSet::new()
-        };
-    let mut updates = Vec::with_capacity(inputs.len());
+    scratch.platforms.clear();
+    if world.has_component_type::<CharacterPlatform>() {
+        for (view, _) in world.iter_views_with::<CharacterPlatform>() {
+            if view.is_active() {
+                scratch.platforms.push(view.id().to_owned());
+            }
+        }
+    }
+    let platforms = &scratch.platforms;
+    scratch.updates.clear();
+    scratch.push_receipts.clear();
     let mut motion_receipts = Vec::new();
-    let mut push_receipts = Vec::new();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
         physics.invalidate_query_cache();
@@ -340,31 +502,16 @@ pub(super) fn step(
             .world
             .bodies
             .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
-        let mut query_colliders = physics.world.colliders.clone();
-        let mut query_bodies = physics.world.bodies.clone();
-        // Other characters are swept obstacles, not moving platforms. Rapier's
-        // controller otherwise applies their previous-tick kinematic velocity
-        // as contact friction and can carry/push the next character through its
-        // own requested direction. Keep ordinary kinematic platform velocities.
-        for (id, link) in &physics.links {
-            if !link.character && !platforms.contains(id) {
-                continue;
+        let mut cache = match physics.character_cache.take() {
+            Some(mut cached) if cached.platform_count == platforms.len() => {
+                cached.sync_from(physics);
+                cached
             }
-            query_bodies[link.body].set_body_type(RigidBodyType::Fixed, false);
-        }
+            _ => CharacterQueryCache::build(physics, platforms),
+        };
         let mut query_bvh = Bvh::from_iter(
             BvhBuildStrategy::Binned,
-            physics
-                .links
-                .values()
-                .filter(|link| link.enabled)
-                .map(|link| {
-                    let collider = &query_colliders[link.collider];
-                    (
-                        link.collider.into_raw_parts().0 as usize,
-                        collider.compute_aabb(),
-                    )
-                }),
+            cache.enabled_aabbs.iter().copied(),
         );
         // Without moving platforms, both sweeps see the same geometry. Reuse
         // the ordered character updates instead of copying all colliders and
@@ -373,8 +520,9 @@ pub(super) fn step(
         let mut end_geometry = if platforms.is_empty() {
             None
         } else {
-            let mut end_colliders = query_colliders.clone();
-            for id in &platforms {
+            let mut end_colliders = cache.colliders.clone();
+            let mut end_aabbs = cache.enabled_aabbs.clone();
+            for id in platforms {
                 let link = &physics.links[id];
                 let body = &physics.world.bodies[link.body];
                 let end = if body.body_type() == RigidBodyType::KinematicPositionBased {
@@ -386,36 +534,39 @@ pub(super) fn step(
                         * *body.position()
                 };
                 end_colliders[link.collider].set_position(end);
+                let slot = link.collider.into_raw_parts().0 as usize;
+                if let Some(&pos) = cache.slot_to_aabb_pos.get(slot)
+                    && pos != u32::MAX
+                {
+                    end_aabbs[pos as usize].1 = end_colliders[link.collider].compute_aabb();
+                }
             }
-            let end_bvh = Bvh::from_iter(
-                BvhBuildStrategy::Binned,
-                physics
-                    .links
-                    .values()
-                    .filter(|link| link.enabled)
-                    .map(|link| {
-                        (
-                            link.collider.into_raw_parts().0 as usize,
-                            end_colliders[link.collider].compute_aabb(),
-                        )
-                    }),
-            );
+            let end_bvh = Bvh::from_iter(BvhBuildStrategy::Binned, end_aabbs);
             Some((end_colliders, end_bvh))
         };
-        let commanded_platforms = platforms.iter().any(|id| {
-            physics.world.bodies[physics.links[id].body].body_type()
-                == RigidBodyType::KinematicPositionBased
-        });
-        for (id, config, mut motor, motion, frame, push) in inputs {
+        let commanded_platforms = !platforms.is_empty()
+            && platforms.iter().any(|id| {
+                physics.world.bodies[physics.links[id].body].body_type()
+                    == RigidBodyType::KinematicPositionBased
+            });
+        let has_collision_exceptions = !physics.collision_exceptions.is_empty();
+        for CharacterStepInput {
+            id,
+            config,
+            mut motor,
+            motion,
+            frame,
+            push,
+        } in scratch.inputs.drain(..)
+        {
             let link = &physics.links[&id];
             let handle = link.body;
-            let shape = physics.world.colliders[link.collider]
-                .shared_shape()
-                .clone();
+            let shape = physics.world.colliders[link.collider].shape();
             let start = *physics.world.bodies[handle].position();
             let up = frame
                 .as_ref()
                 .map_or(Vector::Y, |frame| Vector::from_array(frame.up().to_array()));
+            let min_slope_cos = angle_cos(config.max_slope_angle);
             let mut controller = controller(&config, link.last_transform.scale[0], up);
             let mut excluded = motor
                 .blocked_platform
@@ -423,7 +574,7 @@ pub(super) fn step(
                 .and_then(|id| physics.links.get(id))
                 .map(|l| l.collider);
             if let Some(handle) = excluded
-                && !query_colliders[handle]
+                && !cache.colliders[handle]
                     .compute_aabb()
                     .intersects(&shape.compute_aabb(&start))
             {
@@ -434,19 +585,25 @@ pub(super) fn step(
             motor.requested_carry = [0.; 3];
             motor.applied_carry = [0.; 3];
             motor.carry_blocked = false;
-            let pair_exclusions = crate::collision_exceptions::excluded_colliders(physics, &id);
+            let pair_exclusions = if has_collision_exceptions {
+                crate::collision_exceptions::excluded_colliders(physics, &id)
+            } else {
+                BTreeSet::new()
+            };
             let pair_exclusions = &pair_exclusions;
-            let mut push_collisions = Vec::new();
+            let has_pair_exclusions = !pair_exclusions.is_empty();
+            scratch.push_collisions.clear();
             let mut push_velocity = Vector::ZERO;
             let (translation, normal, ceiling, jumped) = {
                 let not_blocked = move |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
-                    Some(h) != excluded && !pair_exclusions.contains(&h.into_raw_parts())
+                    Some(h) != excluded
+                        && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
                 };
                 let queries = QueryPipeline {
                     dispatcher: physics.world.narrow_phase.query_dispatcher(),
                     bvh: &query_bvh,
-                    bodies: &query_bodies,
-                    colliders: &query_colliders,
+                    bodies: &cache.bodies,
+                    colliders: &cache.colliders,
                     filter: QueryFilter::default()
                         .groups(physics.world.colliders[link.collider].collision_groups())
                         .exclude_rigid_body(handle)
@@ -456,13 +613,14 @@ pub(super) fn step(
                 let unpenetrated = controller.move_shape(
                     context.dt,
                     &queries,
-                    shape.as_ref(),
+                    shape,
                     &start,
                     Vector::ZERO,
                     |_| {},
                 );
                 let mut position = Pose::from_translation(unpenetrated.translation) * start;
-                let support = support_normal(&queries, shape.as_ref(), &position, &config, up);
+                let support =
+                    support_normal(&queries, shape, &position, &config, up, min_slope_cos);
                 let supported = support.is_some();
                 let jumped = motor.jump && supported && motor.vertical_velocity <= 0.;
                 if jumped {
@@ -504,7 +662,7 @@ pub(super) fn step(
                     && let Some((support_handle, _)) = support
                     && let Some(platform_id) = physics
                         .collider_entity(support_handle)
-                        .filter(|id| platforms.contains(*id))
+                        .filter(|pid| platforms.binary_search_by(|p| p.as_str().cmp(pid)).is_ok())
                     && let Some(platform_link) = physics.links.get(platform_id)
                 {
                     let platform_body = &physics.world.bodies[platform_link.body];
@@ -537,7 +695,8 @@ pub(super) fn step(
                     let not_support = move |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
                         h != support_handle
                             && Some(h) != excluded
-                            && !pair_exclusions.contains(&h.into_raw_parts())
+                            && (!has_pair_exclusions
+                                || !pair_exclusions.contains(&h.into_raw_parts()))
                     };
                     let carry_queries = QueryPipeline {
                         filter: queries.filter.predicate(&not_support),
@@ -587,7 +746,7 @@ pub(super) fn step(
                                 .move_shape(
                                     context.dt / segments as f32,
                                     &carry_queries,
-                                    shape.as_ref(),
+                                    shape,
                                     &at,
                                     remaining,
                                     |_| {},
@@ -604,7 +763,7 @@ pub(super) fn step(
                             .move_shape(
                                 context.dt,
                                 &carry_queries,
-                                shape.as_ref(),
+                                shape,
                                 &position,
                                 requested,
                                 |_| {},
@@ -640,7 +799,8 @@ pub(super) fn step(
                         let not_push = |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
                             h != pushing
                                 && Some(h) != excluded
-                                && !pair_exclusions.contains(&h.into_raw_parts())
+                                && (!has_pair_exclusions
+                                    || !pair_exclusions.contains(&h.into_raw_parts()))
                         };
                         let push_queries = QueryPipeline {
                             filter: queries.filter.predicate(&not_push),
@@ -653,7 +813,7 @@ pub(super) fn step(
                             .move_shape(
                                 context.dt,
                                 &push_queries,
-                                shape.as_ref(),
+                                shape,
                                 &position,
                                 requested,
                                 |_| {},
@@ -677,13 +837,14 @@ pub(super) fn step(
                     }
                 }
                 let not_blocked_end = |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
-                    Some(h) != excluded && !pair_exclusions.contains(&h.into_raw_parts())
+                    Some(h) != excluded
+                        && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
                 };
                 let queries = QueryPipeline {
                     bvh: end_geometry.as_ref().map_or(&query_bvh, |(_, bvh)| bvh),
                     colliders: end_geometry
                         .as_ref()
-                        .map_or(&query_colliders, |(colliders, _)| colliders),
+                        .map_or(&cache.colliders, |(colliders, _)| colliders),
                     filter: QueryFilter::default()
                         .groups(physics.world.colliders[link.collider].collision_groups())
                         .exclude_rigid_body(handle)
@@ -701,12 +862,12 @@ pub(super) fn step(
                 let moved = controller.move_shape(
                     context.dt,
                     &queries,
-                    shape.as_ref(),
+                    shape,
                     &position,
                     desired_translation,
                     |collision| {
                         if push.is_some() {
-                            push_collisions.push(collision);
+                            scratch.push_collisions.push(collision);
                         }
                         if collision.hit.normal1.dot(up) < -0.1 {
                             ceiling = true;
@@ -715,7 +876,7 @@ pub(super) fn step(
                 );
                 let end = Pose::from_translation(moved.translation) * position;
                 let normal = if motor.vertical_velocity <= 0. {
-                    support_normal(&queries, shape.as_ref(), &end, &config, up)
+                    support_normal(&queries, shape, &end, &config, up, min_slope_cos)
                 } else {
                     None
                 };
@@ -758,41 +919,37 @@ pub(super) fn step(
                     start_rotation: start.rotation.to_array(),
                 });
             }
+            let collider_handle = link.collider;
             physics.world.bodies[handle].set_next_kinematic_position(destination);
             // Stable entity-ID order gives later characters the already-resolved poses
             // of earlier characters. Two simultaneous sweeps must not cross through
             // each other by both treating the other's old position as stationary.
-            query_colliders[link.collider].set_position(destination);
-            query_bvh.insert(
-                query_colliders[link.collider].compute_aabb(),
-                link.collider.into_raw_parts().0,
-            );
+            let (next_aabb, slot) = cache.update_collider_pose(collider_handle, destination);
+            query_bvh.insert(next_aabb, slot);
             if let Some((colliders, bvh)) = &mut end_geometry {
-                colliders[link.collider].set_position(destination);
-                bvh.insert(
-                    colliders[link.collider].compute_aabb(),
-                    link.collider.into_raw_parts().0,
-                );
+                colliders[collider_handle].set_position(destination);
+                bvh.insert(colliders[collider_handle].compute_aabb(), slot);
             }
             if let Some(source) = push {
-                push_receipts.push((
+                scratch.push_receipts.push((
                     id.clone(),
                     character_push::solve(
                         physics,
                         source,
                         context.tick,
                         push_velocity,
-                        push_collisions,
+                        &scratch.push_collisions,
                     )?,
                 ));
             }
-            updates.push((id, motor, jumped, landed));
+            scratch.updates.push((id, motor, jumped, landed));
         }
+        physics.character_cache = Some(cache);
     }
-    for (id, state) in push_receipts {
+    for (id, state) in scratch.push_receipts.drain(..) {
         world.insert(&id, state)?;
     }
-    for (id, motor, jumped, landed) in updates {
+    for (id, motor, jumped, landed) in scratch.updates.drain(..) {
         validate_motor(&motor)?;
         let unchanged = world
             .get::<CharacterMotor>(&id)
@@ -820,6 +977,29 @@ pub(super) fn step(
     Ok(motion_receipts)
 }
 
+fn character_controller_runtime_eligible(config: &CharacterController) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    let CharacterController {
+        max_speed,
+        jump_speed,
+        gravity,
+        max_fall_speed,
+        max_slope_angle,
+        step_height,
+        ground_snap,
+        skin_width,
+    } = config;
+    let ok = |v: f32| v.is_finite() && f64::from(v).abs() <= SAFE;
+    ok(*max_speed)
+        && ok(*jump_speed)
+        && ok(*gravity)
+        && ok(*max_fall_speed)
+        && ok(*max_slope_angle)
+        && ok(*step_height)
+        && ok(*ground_snap)
+        && ok(*skin_width)
+}
+
 pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     const _: () = assert!(MAX_CHARACTERS == 128);
     let mut controller = engine_model::parse_static_json(
@@ -844,6 +1024,11 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         controller,
         validate_controller,
     )?;
+    builder.enable_runtime_component_validation::<CharacterController>(
+        CHARACTER_CONTROLLER,
+        character_controller_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<CharacterController>(CHARACTER_CONTROLLER)?;
     builder.register_component::<CharacterMotor>(
         CHARACTER_MOTOR,
         engine_model::parse_static_json(
@@ -869,39 +1054,56 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         ),
         validate_motor,
     )?;
-    builder.model_registry_mut().register_scene_validator(
-        "engine.physics.characters@1",
-        |scene| {
+    builder
+        .model_registry_mut()
+        .register_context_scene_validator("engine.physics.characters@1", |context| {
+            let scene = context.scene();
             let mut errors = Vec::new();
             let mut count = 0;
             for (id, entity) in &scene.entities {
-                let Some(config) = entity
-                    .components
-                    .get(CHARACTER_CONTROLLER)
-                    .and_then(|v| serde_json::from_value::<CharacterController>(v.clone()).ok())
-                else {
+                let Some(config_value) = entity.components.get(CHARACTER_CONTROLLER) else {
                     continue;
+                };
+                let config = if let Some(live) =
+                    context.runtime_component::<CharacterController>(id, CHARACTER_CONTROLLER)
+                {
+                    std::borrow::Cow::Borrowed(live)
+                } else {
+                    let Ok(decoded) = CharacterController::deserialize(config_value) else {
+                        continue;
+                    };
+                    std::borrow::Cow::Owned(decoded)
                 };
                 count += 1;
-                let Some(body) = entity
-                    .components
-                    .get(RIGID_BODY)
-                    .and_then(|v| serde_json::from_value::<RigidBody>(v.clone()).ok())
-                else {
+                let Some(body_value) = entity.components.get(RIGID_BODY) else {
                     continue;
                 };
-                let Some(collider) = entity
-                    .components
-                    .get(COLLIDER)
-                    .and_then(|v| serde_json::from_value::<Collider>(v.clone()).ok())
-                else {
+                let body =
+                    if let Some(live) = context.runtime_component::<RigidBody>(id, RIGID_BODY) {
+                        std::borrow::Cow::Borrowed(live)
+                    } else {
+                        let Ok(decoded) = RigidBody::deserialize(body_value) else {
+                            continue;
+                        };
+                        std::borrow::Cow::Owned(decoded)
+                    };
+                let Some(collider_value) = entity.components.get(COLLIDER) else {
                     continue;
                 };
+                let collider =
+                    if let Some(live) = context.runtime_component::<Collider>(id, COLLIDER) {
+                        std::borrow::Cow::Borrowed(live)
+                    } else {
+                        let Ok(decoded) = Collider::deserialize(collider_value) else {
+                            continue;
+                        };
+                        std::borrow::Cow::Owned(decoded)
+                    };
                 let frame = entity
                     .components
                     .get(CHARACTER_FRAME)
-                    .and_then(|v| serde_json::from_value::<CharacterFrame>(v.clone()).ok());
-                if let Some(pose) = geometry::scene_pose(scene, id)
+                    .and_then(|v| CharacterFrame::deserialize(v).ok());
+                if let Some(pose) = geometry::scene_pose_context(context, id)
                     && let Err(message) =
                         validate_character(&config, &body, &collider, &pose, frame.as_ref())
                 {
@@ -920,7 +1122,6 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 ));
             }
             errors
-        },
-    )?;
+        })?;
     Ok(())
 }
