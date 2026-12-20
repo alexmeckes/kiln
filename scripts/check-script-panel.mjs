@@ -171,6 +171,39 @@ for (const builtin of [
   );
 }
 
+assert.ok(
+  SCRIPT_BUILTIN_REFERENCE.some((g) => g.category === 'Visuals, HUD & Analytical Rays (VM v12)'),
+  'SCRIPT_BUILTIN_REFERENCE missing Wave 46 VM v12 category',
+);
+for (const builtin of [
+  'set_color(r, g, b)',
+  'set_emissive(r, g, b)',
+  'set_sprite_tint(r, g, b, a)',
+  'set_ui_text(entity_id, text)',
+  'ray_hits_sphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, radius)',
+  'ray_hits_aabb_2d(ox, oy, dx, dy, min_x, min_y, max_x, max_y)',
+]) {
+  assert.ok(
+    allRefBuiltins.includes(builtin),
+    `SCRIPT_BUILTIN_REFERENCE missing Wave 46 VM v12 builtin: ${builtin}`,
+  );
+}
+const raySnippet = findScriptSnippet('visual_ray_beacon');
+assert.ok(raySnippet, 'expected Wave 46 visual_ray_beacon snippet in SCRIPT_SNIPPETS');
+for (const token of [
+  'set_color',
+  'set_emissive',
+  'set_sprite_tint',
+  'set_ui_text',
+  'ray_hits_sphere',
+  'ray_hits_aabb_2d',
+]) {
+  assert.ok(
+    raySnippet.source.includes(token),
+    `visual_ray_beacon snippet missing Wave 46 builtin: ${token}`,
+  );
+}
+
 const pursuitSnippet = findScriptSnippet('label_pursuit_guard');
 assert.ok(pursuitSnippet, 'expected Wave 27 label_pursuit_guard snippet in SCRIPT_SNIPPETS');
 for (const token of [
@@ -1828,7 +1861,7 @@ console.log(
   JSON.stringify({
     ok: true,
     cases: [
-      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7/v8/v9/v10/v11 builtins cheatsheet',
+      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7/v8/v9/v10/v11/v12 builtins cheatsheet',
       'fuel budget formatting & thresholds',
       'rust script-check report summarization',
       'local quick-check diagnostics & bounds',

@@ -146,6 +146,10 @@ execution remain bit-for-bit identical:
 | `is_active([entity_id])` | Wave 35 VM v9 activation query: return `Bool` whether `self` (0 args) or `entity_id` (1 arg) is currently active (`false` if missing/inactive). |
 | `count_entities_with_component(kind)` | Wave 38 VM v10 component query: return `Int` count of live active entities holding component kind `kind`. |
 | `find_nearest_with_component(kind[, max_dist])` | Wave 38 VM v10 component query: return canonical UUID `Str` of the nearest other active entity holding `kind` within optional `max_dist` (ascending-UUID tie-break, `Null` if none). |
+| `set_color(r, g, b)` / `set_emissive(r, g, b)` / `set_sprite_tint(r, g, b, a)` | Wave 46 VM v12 visual mutators: update the current entity's `Shape`/`Material` base color (`[0.0, 1.0]`), `Material` emissive RGB (`[0.0, 10.0]`), or `Sprite` tint RGBA (`[0.0, 1.0]`), rejecting non-finite inputs and returning `Bool` whether a target component was updated. |
+| `set_ui_text(entity_id, text)` | Wave 46 VM v12 HUD mutator: update an active target entity's `UiText` string (`<= MAX_SCRIPT_STRING_BYTES` valid UTF-8), returning `Bool`. |
+| `ray_hits_sphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, radius)` | Wave 46 VM v12 analytical 3D ray-sphere intersection via `libm::sqrt`: returns nearest non-negative hit distance along normalized direction (`-1.0` on miss, `0.0` if origin inside sphere; rejects non-finite, zero-length dir, or negative radius). |
+| `ray_hits_aabb_2d(ox, oy, dx, dy, min_x, min_y, max_x, max_y)` | Wave 46 VM v12 analytical 2D slab ray-AABB intersection: returns nearest non-negative hit distance along normalized direction (`-1.0` on miss, `0.0` if origin inside box; rejects non-finite, zero-length dir, or `min > max`). |
 
 ### Fast script validation & dry-run (`kiln script-check`, MCP `engine_script_check`, & `POST /api/script-check`)
 
@@ -200,7 +204,7 @@ validate, and hot-apply `engine.script@1` components on the selected entity:
   `runLocalScriptQuickCheck` when offline, labeled `Server VM` vs
   `Local Quick-Check`), showing line/col errors, `max_tick_fuel / fuel_limit`
   utilization bar, emitted event/signal/cue counts, pass/fail badge, and a
-  built-in VM v2–v11 builtin reference cheatsheet.
+  built-in VM v2–v12 builtin reference cheatsheet.
 - Commits changes through guarded Studio document operations (`component.add`
   or field-level `component.set` with `expected` guards), preserving undo
   history and optimistic concurrency checks.
