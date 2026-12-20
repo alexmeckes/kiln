@@ -1,5 +1,5 @@
 //! A scoped lease keeps borrowed particle records within their originating view.
-use super::{empty_vec, particles};
+use super::{empty_vec, particles, sprites};
 use serde_json::{Value, json};
 use std::ops::{Deref, DerefMut};
 
@@ -9,6 +9,8 @@ const LIMIT_BYTES: usize = 2 * 1024 * 1024;
 pub(super) struct Pool {
     // Always empty between leases. 'static describes no live reference here.
     available: Vec<particles::ParticleQuad<'static>>,
+    available_xy: Vec<sprites::Quad<'static>>,
+    chunks: Vec<particles::ParticleChunk<'static>>,
     growth_views: u64,
     trims: u64,
     last_billboards: usize,
@@ -16,11 +18,24 @@ pub(super) struct Pool {
 impl Pool {
     pub fn lease<'pool, 'frame>(&'pool mut self) -> Lease<'pool, 'frame> {
         let billboards = std::mem::take(&mut self.available);
+        let xy = std::mem::take(&mut self.available_xy);
+        let chunks = std::mem::take(&mut self.chunks)
+            .into_iter()
+            .map(|c| particles::ParticleChunk {
+                xy: empty_vec::clear_as(c.xy),
+                billboards: empty_vec::clear_as(c.billboards),
+                culled: 0,
+                frustum_culled: 0,
+                hidden: 0,
+                error: None,
+            })
+            .collect();
         let initial_capacity = billboards.capacity();
         Lease {
             frame: particles::Frame {
-                xy: Vec::new(),
-                billboards,
+                xy: empty_vec::clear_as(xy),
+                billboards: empty_vec::clear_as(billboards),
+                chunks,
                 culled: 0,
                 frustum_culled: 0,
                 hidden: 0,
@@ -53,6 +68,8 @@ impl DerefMut for Lease<'_, '_> {
 impl Drop for Lease<'_, '_> {
     fn drop(&mut self) {
         let billboards = std::mem::take(&mut self.frame.billboards);
+        let xy = std::mem::take(&mut self.frame.xy);
+        let chunks = std::mem::take(&mut self.frame.chunks);
         self.pool.last_billboards = billboards.len();
         if billboards.capacity() > self.initial_capacity {
             self.pool.growth_views = self.pool.growth_views.saturating_add(1);
@@ -64,6 +81,40 @@ impl Drop for Lease<'_, '_> {
         } else {
             self.pool.available = empty_vec::clear_as(billboards);
         }
+        if xy.capacity() * std::mem::size_of::<sprites::Quad<'_>>() <= LIMIT_BYTES {
+            self.pool.available_xy = empty_vec::clear_as(xy);
+        }
+        let mut retained_chunk_bytes = 0usize;
+        self.pool.chunks = chunks
+            .into_iter()
+            .map(|mut chunk| {
+                chunk.xy.clear();
+                chunk.billboards.clear();
+                let xy_bytes = chunk.xy.capacity() * std::mem::size_of::<sprites::Quad<'_>>();
+                let bb_bytes = chunk.billboards.capacity()
+                    * std::mem::size_of::<particles::ParticleQuad<'_>>();
+                let xy_kept = if retained_chunk_bytes + xy_bytes <= LIMIT_BYTES {
+                    retained_chunk_bytes += xy_bytes;
+                    empty_vec::clear_as(chunk.xy)
+                } else {
+                    Vec::new()
+                };
+                let bb_kept = if retained_chunk_bytes + bb_bytes <= LIMIT_BYTES {
+                    retained_chunk_bytes += bb_bytes;
+                    empty_vec::clear_as(chunk.billboards)
+                } else {
+                    Vec::new()
+                };
+                particles::ParticleChunk {
+                    xy: xy_kept,
+                    billboards: bb_kept,
+                    culled: 0,
+                    frustum_culled: 0,
+                    hidden: 0,
+                    error: None,
+                }
+            })
+            .collect();
     }
 }
 

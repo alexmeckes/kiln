@@ -142,15 +142,14 @@ fn pixel_lane(sprite: &Sprite) -> [f32; 4] {
     ]
 }
 
+#[inline]
 fn sprite_model(sprite: &Sprite, world: Mat4) -> Mat4 {
-    let min = Vec3::new(
-        -sprite.anchor[0] * sprite.size[0],
-        -sprite.anchor[1] * sprite.size[1],
-        0.,
-    );
-    world
-        * Mat4::from_translation(min)
-        * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.))
+    let x_axis = world.x_axis * sprite.size[0];
+    let y_axis = world.y_axis * sprite.size[1];
+    let w_axis = world.w_axis
+        + world.x_axis * (-sprite.anchor[0] * sprite.size[0])
+        + world.y_axis * (-sprite.anchor[1] * sprite.size[1]);
+    Mat4::from_cols(x_axis, y_axis, world.z_axis, w_axis)
 }
 
 fn sprite_quad_with_model<'a>(
@@ -302,6 +301,7 @@ pub(super) struct VisibilityStatistics {
 
 /// Conservative world-space AABB of a `[0, 1] x [0, 1]` quad transformed by `instance.model`.
 /// Returns `None` if any model column has non-finite components so callers never cull it.
+#[cfg(test)]
 pub(super) fn quad_world_aabb(instance: &Instance) -> Option<(Vec3, Vec3)> {
     let origin = Vec3::new(
         instance.model[3][0],
@@ -328,6 +328,7 @@ pub(super) fn quad_world_aabb(instance: &Instance) -> Option<(Vec3, Vec3)> {
 
 /// Conservatively culls 2D sprite quads whose world-space AABB lies wholly outside `frustum`,
 /// preserving exact painter order for all visible, pixel-snapped, or non-finite quads.
+#[cfg(test)]
 pub(super) fn cull_quads_against_frustum(
     quads: &mut Vec<Quad<'_>>,
     frustum: Option<&super::gpu_bounds::FrustumPlanes>,
@@ -354,12 +355,119 @@ pub(super) struct Frame<'a> {
     pub statistics: VisibilityStatistics,
 }
 
+/// Conservative world-space inner (definitely visible) and outer (definitely culled)
+/// bounds for axis-aligned orthographic 2D views. Quads outside the thin boundary band
+/// resolve in 6 scalar comparisons; boundary quads fall back to exact `corners_visible`.
+#[derive(Clone, Copy)]
+struct OrthoClipBounds {
+    inner_min: [f32; 3],
+    inner_max: [f32; 3],
+    outer_min: [f32; 3],
+    outer_max: [f32; 3],
+}
+
+impl OrthoClipBounds {
+    fn from_matrix(v: Mat4) -> Option<Self> {
+        let is_diag = v.x_axis.y == 0.
+            && v.x_axis.z == 0.
+            && v.x_axis.w == 0.
+            && v.y_axis.x == 0.
+            && v.y_axis.z == 0.
+            && v.y_axis.w == 0.
+            && v.z_axis.x == 0.
+            && v.z_axis.y == 0.
+            && v.z_axis.w == 0.
+            && v.w_axis.w == 1.
+            && v.x_axis.x != 0.
+            && v.y_axis.y != 0.
+            && v.z_axis.z != 0.;
+        if !is_diag || !v.is_finite() {
+            return None;
+        }
+        let axis_bounds = |scale: f32,
+                           trans: f32,
+                           clip_lo: f32,
+                           clip_hi: f32|
+         -> Option<(f32, f32, f32)> {
+            let a = (f64::from(clip_lo) - f64::from(trans)) / f64::from(scale);
+            let b = (f64::from(clip_hi) - f64::from(trans)) / f64::from(scale);
+            let lo = a.min(b);
+            let hi = a.max(b);
+            let margin = ((hi - lo).abs() + lo.abs().max(hi.abs()) + 1.0) * 1e-4;
+            if !lo.is_finite() || !hi.is_finite() || !margin.is_finite() || hi - lo <= 2.0 * margin
+            {
+                return None;
+            }
+            Some((lo as f32, hi as f32, margin as f32))
+        };
+        let (x_lo, x_hi, mx) = axis_bounds(v.x_axis.x, v.w_axis.x, -1., 1.)?;
+        let (y_lo, y_hi, my) = axis_bounds(v.y_axis.y, v.w_axis.y, -1., 1.)?;
+        let (z_lo, z_hi, mz) = axis_bounds(v.z_axis.z, v.w_axis.z, 0., 1.)?;
+        let inner_min = [x_lo + mx, y_lo + my, z_lo + mz];
+        let inner_max = [x_hi - mx, y_hi - my, z_hi - mz];
+        let outer_min = [x_lo - mx, y_lo - my, z_lo - mz];
+        let outer_max = [x_hi + mx, y_hi + my, z_hi + mz];
+        if inner_min.iter().any(|x| !x.is_finite())
+            || inner_max.iter().any(|x| !x.is_finite())
+            || outer_min.iter().any(|x| !x.is_finite())
+            || outer_max.iter().any(|x| !x.is_finite())
+        {
+            return None;
+        }
+        Some(Self {
+            inner_min,
+            inner_max,
+            outer_min,
+            outer_max,
+        })
+    }
+
+    #[inline(always)]
+    fn classify_2d_aabb(
+        &self,
+        min_x: f32,
+        max_x: f32,
+        min_y: f32,
+        max_y: f32,
+        z: f32,
+    ) -> Option<bool> {
+        if !min_x.is_finite()
+            || !max_x.is_finite()
+            || !min_y.is_finite()
+            || !max_y.is_finite()
+            || !z.is_finite()
+        {
+            return None;
+        }
+        if max_x >= self.inner_min[0]
+            && min_x <= self.inner_max[0]
+            && max_y >= self.inner_min[1]
+            && min_y <= self.inner_max[1]
+            && z >= self.inner_min[2]
+            && z <= self.inner_max[2]
+        {
+            return Some(true);
+        }
+        if max_x < self.outer_min[0]
+            || min_x > self.outer_max[0]
+            || max_y < self.outer_min[1]
+            || min_y > self.outer_max[1]
+            || z < self.outer_min[2]
+            || z > self.outer_max[2]
+        {
+            return Some(false);
+        }
+        None
+    }
+}
+
 /// Precomputed view matrix + elementwise absolute value, shared across all quads
 /// in one view so `absolute(view)` is never recomputed per sprite.
 #[derive(Clone, Copy)]
 struct ViewClip {
     view: Mat4,
     abs_view: Mat4,
+    ortho: Option<OrthoClipBounds>,
 }
 
 impl ViewClip {
@@ -372,6 +480,7 @@ impl ViewClip {
                 view.z_axis.abs(),
                 view.w_axis.abs(),
             ),
+            ortho: OrthoClipBounds::from_matrix(view),
         }
     }
 
@@ -380,6 +489,15 @@ impl ViewClip {
     /// 2/3 of the matrix-vector multiplies used by the general `quad_visible` path.
     #[inline]
     fn quad_visible_axis_aligned(&self, x0: f32, y0: f32, z: f32, sx: f32, sy: f32) -> bool {
+        if let Some(ortho) = self.ortho {
+            let x1 = x0 + sx;
+            let y1 = y0 + sy;
+            if let Some(vis) =
+                ortho.classify_2d_aabb(x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1), z)
+            {
+                return vis;
+            }
+        }
         let c0 =
             self.view.x_axis * x0 + self.view.y_axis * y0 + self.view.z_axis * z + self.view.w_axis;
         let cx = self.view.x_axis * sx;
@@ -409,6 +527,15 @@ impl ViewClip {
         yx: f32,
         yy: f32,
     ) -> bool {
+        if let Some(ortho) = self.ortho {
+            let min_x = tx + xx.min(0.) + yx.min(0.);
+            let max_x = tx + xx.max(0.) + yx.max(0.);
+            let min_y = ty + xy.min(0.) + yy.min(0.);
+            let max_y = ty + xy.max(0.) + yy.max(0.);
+            if let Some(vis) = ortho.classify_2d_aabb(min_x, max_x, min_y, max_y, z) {
+                return vis;
+            }
+        }
         let c0 =
             self.view.x_axis * tx + self.view.y_axis * ty + self.view.z_axis * z + self.view.w_axis;
         let cx = self.view.x_axis * xx + self.view.y_axis * xy;
@@ -427,6 +554,23 @@ impl ViewClip {
     /// avoiding two full 4x4 matrix multiplies per sprite by transforming only `col0`, `col1`, `col3`.
     #[inline]
     fn quad_visible(&self, model: Mat4) -> bool {
+        if let Some(ortho) = self.ortho
+            && model.x_axis.z == 0.
+            && model.x_axis.w == 0.
+            && model.y_axis.z == 0.
+            && model.y_axis.w == 0.
+            && model.w_axis.w == 1.
+        {
+            let tx = model.w_axis.x;
+            let ty = model.w_axis.y;
+            let min_x = tx + model.x_axis.x.min(0.) + model.y_axis.x.min(0.);
+            let max_x = tx + model.x_axis.x.max(0.) + model.y_axis.x.max(0.);
+            let min_y = ty + model.x_axis.y.min(0.) + model.y_axis.y.min(0.);
+            let max_y = ty + model.x_axis.y.max(0.) + model.y_axis.y.max(0.);
+            if let Some(vis) = ortho.classify_2d_aabb(min_x, max_x, min_y, max_y, model.w_axis.z) {
+                return vis;
+            }
+        }
         let c0 = self.view * model.w_axis;
         let cx = self.view * model.x_axis;
         let cy = self.view * model.y_axis;
@@ -561,14 +705,14 @@ pub(super) fn extract_visible_quads(
     Ok(Frame { quads, statistics })
 }
 
-/// Pooled variant: writes visible quads directly into caller-owned scratch storage
-/// to avoid per-frame multi-MiB heap allocations at horde scale.
-pub(super) fn extract_visible_quads_into<'a>(
+/// Pooled zero-allocation parallel entity-sprite extraction reusing caller-owned chunk scratch.
+pub(super) fn extract_visible_quads_into_with_scratch<'a>(
     entities: &'a [RenderEntity],
     view_projection: Mat4,
     quads: &mut Vec<Quad<'a>>,
+    chunk_scratch: &mut Vec<Vec<Quad<'a>>>,
 ) -> Result<VisibilityStatistics, String> {
-    assemble_into(entities, Some(view_projection), quads)
+    assemble_into_with_scratch(entities, Some(view_projection), quads, chunk_scratch, true)
 }
 
 /// Append validated game-owned 2D sprite batches into an assembled 2D frame, sharing the
@@ -591,8 +735,10 @@ pub(super) fn append_batch_quads<'a>(
     )
 }
 
-const PARALLEL_BATCH_THRESHOLD: usize = 2_048;
-const PARALLEL_BATCH_MIN_CHUNK: usize = 512;
+const PARALLEL_BATCH_THRESHOLD: usize = 512;
+const PARALLEL_BATCH_MIN_CHUNK: usize = 256;
+const PARALLEL_ENTITY_SPRITE_THRESHOLD: usize = 512;
+const PARALLEL_ENTITY_SPRITE_MIN_CHUNK: usize = 128;
 
 #[allow(clippy::too_many_arguments)]
 #[inline]
@@ -849,11 +995,12 @@ type DeformedSpriteSkin = (usize, Vec<[f32; 2]>);
 fn validate_and_deform(
     entities: &[RenderEntity],
     keep_active: bool,
-) -> Result<(Vec<DeformedSpriteSkin>, usize), String> {
+) -> Result<(Vec<DeformedSpriteSkin>, usize, bool), String> {
     let mut count = 0;
     let mut vertices = 0;
     let mut primitives = 0;
     let mut active_cells = 0usize;
+    let mut has_tilemap = false;
     let mut deformed = Vec::new();
     for (entity_index, e) in entities.iter().enumerate() {
         let sprite_tris = if let Some(s) = &e.sprite_skin {
@@ -883,7 +1030,12 @@ fn validate_and_deform(
             primitives += n;
             n
         };
-        let tile_count = e.tilemap.as_ref().map_or(0, |m| m.tiles.len());
+        let tile_count = if let Some(m) = &e.tilemap {
+            has_tilemap = true;
+            m.tiles.len()
+        } else {
+            0
+        };
         primitives += tile_count;
         if primitives > engine_model::MAX_2D_QUADS {
             return Err("2D source exceeds 65,536 primitives including skin triangles".into());
@@ -894,7 +1046,7 @@ fn validate_and_deform(
                 .ok_or("2D quad count overflow")?;
         }
     }
-    Ok((deformed, active_cells))
+    Ok((deformed, active_cells, has_tilemap))
 }
 
 fn assemble_into<'a>(
@@ -902,7 +1054,18 @@ fn assemble_into<'a>(
     view_projection: Option<Mat4>,
     result: &mut Vec<Quad<'a>>,
 ) -> Result<VisibilityStatistics, String> {
-    let (deformed_vec, count) = validate_and_deform(entities, true)?;
+    let mut chunk_scratch = Vec::new();
+    assemble_into_with_scratch(entities, view_projection, result, &mut chunk_scratch, true)
+}
+
+fn assemble_into_with_scratch<'a>(
+    entities: &'a [RenderEntity],
+    view_projection: Option<Mat4>,
+    result: &mut Vec<Quad<'a>>,
+    chunk_scratch: &mut Vec<Vec<Quad<'a>>>,
+    allow_parallel: bool,
+) -> Result<VisibilityStatistics, String> {
+    let (deformed_vec, count, has_tilemap) = validate_and_deform(entities, true)?;
     let mut deformed = deformed_vec.into_iter();
     // Admission always sees the full active source, even when every cell is offscreen.
     if count > engine_model::MAX_2D_QUADS {
@@ -922,6 +1085,74 @@ fn assemble_into<'a>(
     };
     if result.capacity() < reserve_target {
         result.reserve(reserve_target - result.len());
+    }
+    let worker_count = crate::parallel::worker_count();
+    if allow_parallel
+        && !has_tilemap
+        && deformed.len() == 0
+        && count >= PARALLEL_ENTITY_SPRITE_THRESHOLD
+        && worker_count > 1
+    {
+        let num_chunks = worker_count
+            .min(entities.len() / PARALLEL_ENTITY_SPRITE_MIN_CHUNK)
+            .max(1);
+        if chunk_scratch.len() < num_chunks {
+            chunk_scratch.resize_with(num_chunks, Vec::new);
+        }
+        let total_tested = std::sync::atomic::AtomicUsize::new(0);
+        let total_culled = std::sync::atomic::AtomicUsize::new(0);
+        let base_chunk = entities.len() / num_chunks;
+        let remainder = entities.len() % num_chunks;
+        crate::parallel::for_each_chunk_mut(
+            &mut chunk_scratch[..num_chunks],
+            1,
+            |offset, slots| {
+                for (local_i, local_quads) in slots.iter_mut().enumerate() {
+                    let chunk_idx = offset + local_i;
+                    let start = chunk_idx * base_chunk + chunk_idx.min(remainder);
+                    let len = base_chunk + usize::from(chunk_idx < remainder);
+                    let end = start + len;
+                    local_quads.clear();
+                    let mut tested = 0usize;
+                    let mut culled = 0usize;
+                    for entity in &entities[start..end] {
+                        if !entity.active {
+                            continue;
+                        }
+                        let Some(sprite) = &entity.sprite else {
+                            continue;
+                        };
+                        if sprite.tint[3] <= 0. && entity.surface.is_none() {
+                            continue;
+                        }
+                        let world = super::transform::entity_matrix(entity);
+                        let model = sprite_model(sprite, world);
+                        tested += 1;
+                        if view_clip.is_none_or(|clip| clip.quad_visible(model)) {
+                            let mut quad = sprite_quad_with_model(entity, sprite, model);
+                            if let Some(view) = view_projection {
+                                place_pixel_sprite(&mut quad, sprite, world, view);
+                            }
+                            local_quads.push(quad);
+                        } else {
+                            culled += 1;
+                        }
+                    }
+                    total_tested.fetch_add(tested, std::sync::atomic::Ordering::Relaxed);
+                    total_culled.fetch_add(culled, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        );
+        statistics.tested_quads = total_tested.load(std::sync::atomic::Ordering::Relaxed);
+        statistics.culled_sprites = total_culled.load(std::sync::atomic::Ordering::Relaxed);
+        let additional: usize = chunk_scratch[..num_chunks].iter().map(Vec::len).sum();
+        result.reserve(additional);
+        for local_quads in &mut chunk_scratch[..num_chunks] {
+            result.extend_from_slice(local_quads);
+            local_quads.clear();
+        }
+        statistics.emitted_quads = result.len();
+        return Ok(statistics);
     }
     for (entity_index, entity) in entities.iter().enumerate().filter(|(_, e)| e.active) {
         if let Some(sprite) = &entity.sprite {
@@ -1711,5 +1942,220 @@ mod tests {
         assert_eq!(ptrs_first, ptrs_second);
         assert_eq!(caps_first, caps_second);
         assert_eq!(quads.len(), 4_096);
+    }
+
+    #[test]
+    fn wave49_ortho_view_clip_and_parallel_entity_sprites_match_sequential_bit_exact() {
+        let ortho = Mat4::orthographic_rh(-5.0, 5.0, -4.0, 4.0, 0.1, 100.0)
+            * Mat4::look_at_rh(
+                Vec3::new(1.5, -0.75, 10.0),
+                Vec3::new(1.5, -0.75, 0.0),
+                Vec3::Y,
+            );
+        let fast_clip = ViewClip::new(ortho);
+        assert!(fast_clip.ortho.is_some());
+        let slow_clip = ViewClip {
+            ortho: None,
+            ..fast_clip
+        };
+
+        // 1) Ortho fast-accept/fast-reject must agree 100% with exact corners_visible across
+        // interior, offscreen, boundary, negative-scale, rotated, and non-finite quads.
+        for i in 0..1_200 {
+            let x0 = ((i % 40) as f32 - 20.0) * 0.45;
+            let y0 = ((i / 40) as f32 - 15.0) * 0.45;
+            let z = match i % 7 {
+                0 => -120.0,
+                1 => 15.0,
+                _ => ((i % 11) as f32 - 5.0) * 0.25,
+            };
+            let sx = if i % 9 == 0 { -0.8 } else { 0.8 };
+            let sy = if i % 13 == 0 { -0.6 } else { 0.6 };
+            assert_eq!(
+                fast_clip.quad_visible_axis_aligned(x0, y0, z, sx, sy),
+                slow_clip.quad_visible_axis_aligned(x0, y0, z, sx, sy),
+                "axis-aligned mismatch at ({x0}, {y0}, {z}, {sx}, {sy})"
+            );
+            let angle = (i as f32) * 0.31;
+            let (s, c) = angle.sin_cos();
+            let (xx, xy, yx, yy) = (c * sx, s * sx, -s * sy, c * sy);
+            assert_eq!(
+                fast_clip.quad_visible_2d_rotated(x0, y0, z, xx, xy, yx, yy),
+                slow_clip.quad_visible_2d_rotated(x0, y0, z, xx, xy, yx, yy),
+                "rotated mismatch at ({x0}, {y0}, {z}, angle={angle})"
+            );
+            let model = Mat4::from_cols(
+                glam::Vec4::new(xx, xy, 0., 0.),
+                glam::Vec4::new(yx, yy, 0., 0.),
+                glam::Vec4::Z,
+                glam::Vec4::new(x0, y0, z, 1.),
+            );
+            assert_eq!(
+                fast_clip.quad_visible(model),
+                slow_clip.quad_visible(model),
+                "quad_visible mismatch at i={i}"
+            );
+        }
+        assert!(fast_clip.quad_visible_axis_aligned(f32::NAN, 0., 0., 1., 1.));
+        assert!(fast_clip.quad_visible_axis_aligned(f32::INFINITY, 0., 0., 1., 1.));
+
+        // 2) Parallel entity-sprite assembly (>= 512 entities) matches sequential bit-for-bit
+        // and reuses pooled chunk_scratch across steady-state frames.
+        let entities: Vec<RenderEntity> = (0..1_024usize)
+            .map(|i| {
+                let x = ((i % 32) as f32 - 16.0) * 0.7;
+                let y = ((i / 32) as f32 - 16.0) * 0.7;
+                let angle = if i.is_multiple_of(3) {
+                    0.0
+                } else {
+                    (i as f32) * 0.19
+                };
+                let (s, c) = (angle * 0.5).sin_cos();
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("e8490000-0000-4000-8000-{i:012}"),
+                    "label": format!("S{i}"),
+                    "kind": "none",
+                    "translation": [x, y, (i % 5) as f32 * 0.1],
+                    "rotation": [0.0, 0.0, s, c],
+                    "scale": [1.0, 1.0, 1.0],
+                    "color": [1.0, 1.0, 1.0],
+                    "role": "object",
+                    "active": !i.is_multiple_of(19),
+                    "sprite": {
+                        "texture": "a".repeat(64),
+                        "size": [0.6, 0.8],
+                        "anchor": [0.5, 0.5],
+                        "tint": [1.0, 0.8, 0.6, if i.is_multiple_of(23) { 0.0 } else { 1.0 }],
+                        "layer": (i % 7) as i32 - 3,
+                        "flip_x": i.is_multiple_of(4),
+                        "flip_y": i.is_multiple_of(6)
+                    }
+                }))
+                .unwrap()
+            })
+            .collect();
+
+        let mut seq_quads = Vec::new();
+        let mut seq_chunks = Vec::new();
+        let seq_stats = assemble_into_with_scratch(
+            &entities,
+            Some(ortho),
+            &mut seq_quads,
+            &mut seq_chunks,
+            false,
+        )
+        .unwrap();
+        let mut par_quads = Vec::new();
+        let mut par_chunks = Vec::new();
+        let par_stats = assemble_into_with_scratch(
+            &entities,
+            Some(ortho),
+            &mut par_quads,
+            &mut par_chunks,
+            true,
+        )
+        .unwrap();
+        assert_eq!(par_stats.source_cells, seq_stats.source_cells);
+        assert_eq!(par_stats.tested_quads, seq_stats.tested_quads);
+        assert_eq!(par_stats.culled_sprites, seq_stats.culled_sprites);
+        assert_eq!(par_stats.emitted_quads, seq_stats.emitted_quads);
+        assert!(par_stats.culled_sprites > 200 && par_stats.emitted_quads > 100);
+        assert_eq!(par_quads.len(), seq_quads.len());
+        for (a, b) in par_quads.iter().zip(&seq_quads) {
+            assert_eq!(a.entity, b.entity);
+            assert_eq!(a.layer, b.layer);
+            assert_eq!(a.depth.to_bits(), b.depth.to_bits());
+            assert_eq!(a.index, b.index);
+            assert_eq!(
+                bytemuck::bytes_of(&a.instance),
+                bytemuck::bytes_of(&b.instance)
+            );
+        }
+
+        // Steady-state reuse keeps exact same chunk_scratch pointers/capacities.
+        let ptrs_a: Vec<*const Quad<'_>> = par_chunks.iter().map(Vec::as_ptr).collect();
+        let caps_a: Vec<usize> = par_chunks.iter().map(Vec::capacity).collect();
+        let _ = assemble_into_with_scratch(
+            &entities,
+            Some(ortho),
+            &mut par_quads,
+            &mut par_chunks,
+            true,
+        )
+        .unwrap();
+        let ptrs_b: Vec<*const Quad<'_>> = par_chunks.iter().map(Vec::as_ptr).collect();
+        let caps_b: Vec<usize> = par_chunks.iter().map(Vec::capacity).collect();
+        assert_eq!(ptrs_a, ptrs_b);
+        assert_eq!(caps_a, caps_b);
+
+        // Painter sort preserves exact ordering parity.
+        let mut keys_a = Vec::new();
+        let mut keys_b = Vec::new();
+        sort_quads_with_scratch(&mut seq_quads, &mut keys_a);
+        sort_quads_with_scratch(&mut par_quads, &mut keys_b);
+        for (a, b) in par_quads.iter().zip(&seq_quads) {
+            assert_eq!(a.entity, b.entity);
+            assert_eq!(a.layer, b.layer);
+            assert_eq!(a.depth.to_bits(), b.depth.to_bits());
+        }
+
+        // 3) Mid-scale batch (768 sprites >= lowered PARALLEL_BATCH_THRESHOLD=512) matches sequential.
+        let batches = engine_model::SpriteBatches2d {
+            batches: vec![engine_model::SpriteBatch2d {
+                texture: "b".repeat(64),
+                layer: 1,
+                blend: engine_model::SpriteBlend::Alpha,
+                filter: "linear".into(),
+                instances: (0..768u32)
+                    .map(|i| engine_model::SpriteInstance2d {
+                        id: i + 1,
+                        position: [
+                            ((i % 32) as f32 - 16.0) * 0.6,
+                            ((i / 32) as f32 - 12.0) * 0.6,
+                            (i % 9) as f32 * 0.05,
+                        ],
+                        size: [0.5, 0.5],
+                        rotation: if i.is_multiple_of(2) {
+                            0.0
+                        } else {
+                            i as f32 * 0.11
+                        },
+                        ..Default::default()
+                    })
+                    .collect(),
+            }],
+        };
+        let mut b_seq = Vec::new();
+        let mut b_par = Vec::new();
+        let mut b_seq_stats = VisibilityStatistics::default();
+        let mut b_par_stats = VisibilityStatistics::default();
+        let mut b_chunks = Vec::new();
+        append_validated_batch_quads_impl(
+            &batches,
+            Some(ortho),
+            &mut b_seq,
+            &mut Vec::new(),
+            &mut b_seq_stats,
+            false,
+        )
+        .unwrap();
+        append_validated_batch_quads_impl(
+            &batches,
+            Some(ortho),
+            &mut b_par,
+            &mut b_chunks,
+            &mut b_par_stats,
+            true,
+        )
+        .unwrap();
+        assert_eq!(b_par_stats.tested_quads, b_seq_stats.tested_quads);
+        assert_eq!(b_par_stats.culled_sprites, b_seq_stats.culled_sprites);
+        assert_eq!(b_par.len(), b_seq.len());
+        for (a, b) in b_par.iter().zip(&b_seq) {
+            assert_eq!(
+                bytemuck::bytes_of(&a.instance),
+                bytemuck::bytes_of(&b.instance)
+            );
+        }
     }
 }

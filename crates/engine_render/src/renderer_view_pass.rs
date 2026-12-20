@@ -877,6 +877,14 @@ impl SceneRenderer {
         } else {
             false
         };
+        let view_camera = self.effective_camera();
+        let view_aspect = self.aspect();
+        let view_projection = view_camera.matrix(view_aspect);
+        let view_frustum = view_projection
+            .to_cols_array()
+            .iter()
+            .all(|v| v.is_finite())
+            .then(|| gpu_bounds::FrustumPlanes::new(view_projection));
         let sprite_batches = Arc::clone(&self.sprite_batches);
         let mut sprite_quads: BorrowedVecLease<'_, sprites::Quad<'static>, sprites::Quad<'_>> =
             BorrowedVecLease::new(&mut staging.containers.sprite_quads);
@@ -884,19 +892,23 @@ impl SceneRenderer {
         {
             #[cfg(feature = "allocation-tracing")]
             let _preparation = crate::allocation_probe::PreparationScope::new(0);
-            let view_projection = self.effective_camera().matrix(self.aspect());
+            let mut sprite_batch_chunks: BorrowedChunkVecLease<
+                '_,
+                sprites::Quad<'static>,
+                sprites::Quad<'_>,
+            > = BorrowedChunkVecLease::new(&mut staging.containers.sprite_batch_chunks);
             let mut statistics = if presence.sprite_or_tilemap {
-                sprites::extract_visible_quads_into(entities, view_projection, &mut sprite_quads)
-                    .map_err(error)?
+                sprites::extract_visible_quads_into_with_scratch(
+                    entities,
+                    view_projection,
+                    &mut sprite_quads,
+                    &mut sprite_batch_chunks,
+                )
+                .map_err(error)?
             } else {
                 sprites::VisibilityStatistics::default()
             };
             if !sprite_batches.batches.is_empty() {
-                let mut sprite_batch_chunks: BorrowedChunkVecLease<
-                    '_,
-                    sprites::Quad<'static>,
-                    sprites::Quad<'_>,
-                > = BorrowedChunkVecLease::new(&mut staging.containers.sprite_batch_chunks);
                 sprites::append_validated_batch_quads_with_scratch(
                     &sprite_batches,
                     Some(view_projection),
@@ -1019,10 +1031,12 @@ impl SceneRenderer {
         }
         let mut particle_frame = staging.particles.lease();
         if !particle_instances.is_empty() {
-            particles::fill_frame(
+            particles::fill_frame_with_view(
                 particle_instances,
-                &self.effective_camera(),
-                self.aspect(),
+                &view_camera,
+                view_aspect,
+                view_projection,
+                view_frustum,
                 &hidden_emitters,
                 &effect_surfaces,
                 &mut particle_frame,
@@ -1036,12 +1050,7 @@ impl SceneRenderer {
         if presence.decal {
             let receivers = decal_receivers::Receivers::collect(entities).map_err(error)?;
             self.decal_receiver_visits = receivers.visited;
-            let decal_vp = self.effective_camera().matrix(self.aspect());
-            let decal_frustum = decal_vp
-                .to_cols_array()
-                .iter()
-                .all(|v| v.is_finite())
-                .then(|| gpu_bounds::FrustumPlanes::new(decal_vp));
+            let decal_frustum = view_frustum;
             // Scratch is view-local: rejected draws cannot retain stale geometry.
             // Lazily initialize clipping buffers only when a visible decal needs them.
             let mut clip_scratch = None;
@@ -1179,20 +1188,10 @@ impl SceneRenderer {
         self.culled_particles = particle_frame.frustum_culled as u32;
         self.particle_hidden = particle_frame.hidden;
         sprite_quads.extend(particle_frame.xy.drain(..));
-        let frustum_culled_sprites = if !sprite_quads.is_empty() {
-            let vp = self.effective_camera().matrix(self.aspect());
-            let sprite_frustum = vp
-                .to_cols_array()
-                .iter()
-                .all(|v| v.is_finite())
-                .then(|| gpu_bounds::FrustumPlanes::new(vp));
-            sprites::cull_quads_against_frustum(&mut sprite_quads, sprite_frustum.as_ref())
-        } else {
-            0
-        };
+        // Every quad in `sprite_quads` was already clip-tested against `view_projection`
+        // during sprite/tilemap/batch/XY-particle extraction; skip redundant AABB rescanning.
         self.sprite_culled_quads = (self.sprite_visibility.culled_sprites as u32)
-            .saturating_add(self.sprite_visibility.culled_tile_quads as u32)
-            .saturating_add(frustum_culled_sprites);
+            .saturating_add(self.sprite_visibility.culled_tile_quads as u32);
         sprites::sort_quads_with_scratch(
             &mut sprite_quads,
             &mut staging.containers.sprite_sort_keys,
