@@ -457,6 +457,13 @@ impl Clone for PresentationScratch {
     }
 }
 
+fn cap_presentation_vec<T>(vec: &mut Vec<T>, max_cap: usize) {
+    vec.clear();
+    if vec.capacity() > max_cap {
+        vec.shrink_to_fit();
+    }
+}
+
 impl PresentationScratch {
     fn clear(&mut self) {
         self.transforms.clear();
@@ -470,6 +477,28 @@ impl PresentationScratch {
         self.dirty_full_pos.clear();
         self.moved_pos.clear();
         self.seen_moved_pos.clear();
+    }
+
+    fn clear_and_cap(&mut self, entity_count: usize) {
+        let cap = entity_count
+            .saturating_mul(2)
+            .clamp(256, engine_model::MAX_ENTITIES * 2);
+        cap_presentation_vec(&mut self.transforms, cap);
+        cap_presentation_vec(&mut self.full_patches, cap);
+        cap_presentation_vec(&mut self.gated_positions, cap);
+        cap_presentation_vec(&mut self.gated_fresh, cap);
+        cap_presentation_vec(&mut self.derived_scratch, cap);
+        cap_presentation_vec(&mut self.collapsed, cap);
+        cap_presentation_vec(&mut self.active_gate_ids, 256);
+        cap_presentation_vec(&mut self.dirty_all_pos, cap);
+        cap_presentation_vec(&mut self.dirty_full_pos, cap);
+        cap_presentation_vec(&mut self.moved_pos, cap);
+        cap_presentation_vec(&mut self.seen_moved_pos, cap);
+        if self.seen_marks.capacity() > cap {
+            self.seen_marks.clear();
+            self.seen_marks.shrink_to_fit();
+            self.seen_gen = 0;
+        }
     }
 
     #[inline]
@@ -778,12 +807,14 @@ impl OnDemandPresentation {
             };
             check_divergence(world, would_be, len)?;
         }
+        let entity_count = self.published.len();
         let rows = self.rows.as_mut().expect("Dirty-row cache present");
         match commit {
             Commit::Replace { base, published } => {
+                let next_count = published.len();
                 rows.base = base;
                 self.published = published;
-                self.scratch.clear();
+                self.scratch.clear_and_cap(next_count);
             }
             Commit::PatchScratch => {
                 for patch in self.scratch.transforms.drain(..) {
@@ -794,7 +825,7 @@ impl OnDemandPresentation {
                     rows.base[position] = base;
                     self.published[position] = published;
                 }
-                self.scratch.clear();
+                self.scratch.clear_and_cap(entity_count);
             }
         }
         if let Some(index) = changes.index {
@@ -2016,9 +2047,9 @@ impl<'w> StepChanges<'w> {
     }
 
     /// The first `Rows` modifier whose declared names changed this step (the first one on
-    /// a structural change).
+    /// a structural change). Uses `TickDirty`'s per-codec flags and touched resources with
+    /// zero heap allocation.
     fn rows_trigger(&self, world: &EngineWorld) -> Option<String> {
-        let mut changed: Option<Vec<&str>> = None;
         for (name, modifier) in &world.registry.presentation_modifiers {
             let PresentationModifierScope::Rows { reads } = &modifier.scope else {
                 continue;
@@ -2029,26 +2060,9 @@ impl<'w> StepChanges<'w> {
             if !self.structural.is_empty() {
                 return Some(name.clone());
             }
-            let changed = changed.get_or_insert_with(|| {
-                let mut names: Vec<&str> = Vec::new();
-                let mut last: Option<&str> = None;
-                for (_, _, _, component) in world.computed_dirty_entries() {
-                    if last == Some(component) {
-                        continue;
-                    }
-                    last = Some(component);
-                    if !names.contains(&component) {
-                        names.push(component);
-                    }
-                }
-                for resource in world.touched_resources() {
-                    if !names.contains(&resource) {
-                        names.push(resource);
-                    }
-                }
-                names
-            });
-            if reads.iter().any(|read| changed.contains(&read.as_str())) {
+            if reads.iter().any(|read| {
+                world.is_component_dirty_by_name(read) || world.is_resource_touched_by_name(read)
+            }) {
                 return Some(name.clone());
             }
         }

@@ -47,6 +47,8 @@ struct DirtyEntry {
     codec_idx: usize,
 }
 
+const MAX_TICK_DIRTY_SCRATCH_CAP: usize = engine_model::MAX_ENTITIES * 4;
+
 pub(crate) struct TickDirty {
     boundary: Tick,
     world_swapped: bool,
@@ -54,6 +56,7 @@ pub(crate) struct TickDirty {
     touched: Vec<TypeId>,
     cache: ArchetypeCodecCache,
     dirty_scratch: Vec<DirtyEntry>,
+    dirty_codecs: Vec<bool>,
     present_count: usize,
     computed: bool,
 }
@@ -68,6 +71,7 @@ impl TickDirty {
             touched: Vec::new(),
             cache: ArchetypeCodecCache::default(),
             dirty_scratch: Vec::new(),
+            dirty_codecs: Vec::new(),
             present_count: 0,
             computed: false,
         }
@@ -116,6 +120,10 @@ impl EngineWorld {
         dirty.structural.clear();
         dirty.touched.clear();
         dirty.dirty_scratch.clear();
+        if dirty.dirty_scratch.capacity() > MAX_TICK_DIRTY_SCRATCH_CAP {
+            dirty.dirty_scratch.shrink_to_fit();
+        }
+        dirty.dirty_codecs.fill(false);
         dirty.present_count = 0;
         dirty.computed = false;
     }
@@ -173,6 +181,9 @@ impl EngineWorld {
         }
         let dirty = &mut self.tick_dirty.dirty_scratch;
         dirty.clear();
+        let dirty_codecs = &mut self.tick_dirty.dirty_codecs;
+        dirty_codecs.clear();
+        dirty_codecs.resize(cache.codecs.len(), false);
         let mut present = 0usize;
         for (entity_pos, meta) in self.entities.values().enumerate() {
             let entity = self.ecs.entity(meta.entity);
@@ -197,6 +208,7 @@ impl EngineWorld {
                         .get_change_ticks_by_id(component)
                         .is_some_and(|ticks| ticks.is_changed(boundary, this_run));
                 if changed {
+                    dirty_codecs[codec_idx] = true;
                     dirty.push(DirtyEntry {
                         entity: meta.entity,
                         entity_pos,
@@ -207,6 +219,28 @@ impl EngineWorld {
         }
         self.tick_dirty.present_count = present;
         self.tick_dirty.computed = true;
+    }
+
+    /// O(codecs) zero-allocation check for whether a registered component name was dirtied this step.
+    pub(crate) fn is_component_dirty_by_name(&self, name: &str) -> bool {
+        debug_assert!(
+            self.tick_dirty.computed,
+            "compute_dirty_values must run before reading is_component_dirty_by_name"
+        );
+        self.tick_dirty
+            .cache
+            .codecs
+            .iter()
+            .enumerate()
+            .any(|(idx, codec)| self.tick_dirty.dirty_codecs[idx] && codec.name == name)
+    }
+
+    /// O(1) zero-allocation check for whether a registered resource name was touched this step.
+    pub(crate) fn is_resource_touched_by_name(&self, name: &str) -> bool {
+        let Some(binding) = self.registry.resources.get(name) else {
+            return false;
+        };
+        self.tick_dirty.world_swapped || self.tick_dirty.touched.contains(&binding.ty)
     }
 
     /// Borrow the already-computed step dirty `(entity, entity_pos, component TypeId, name)`

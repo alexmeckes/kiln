@@ -1177,6 +1177,22 @@ impl EngineWorld {
     pub fn ids(&self) -> Vec<String> {
         self.entities.keys().cloned().collect()
     }
+    /// Reusable-buffer variant of [`Self::ids`], preserving `out`'s outer and
+    /// inner `String` capacities across steady-state calls in ascending UUID order.
+    pub fn ids_into(&self, out: &mut Vec<String>) {
+        let mut written = 0usize;
+        for id in self.entities.keys() {
+            if written < out.len() {
+                let slot = &mut out[written];
+                slot.clear();
+                slot.push_str(id);
+            } else {
+                out.push(id.clone());
+            }
+            written += 1;
+        }
+        out.truncate(written);
+    }
     /// Read-only authored registry for runtime fragment preparation. The live
     /// registry cannot be changed after the application's schedule is built.
     pub fn model_registry(&self) -> &ComponentRegistry {
@@ -1263,6 +1279,22 @@ impl EngineWorld {
     }
     pub fn query<T: Component>(&self) -> Vec<String> {
         self.iter::<T>().map(|(id, _)| id.to_owned()).collect()
+    }
+    /// Reusable-buffer variant of [`Self::query`], preserving `out`'s outer and
+    /// inner `String` capacities across steady-state calls in ascending UUID order.
+    pub fn query_into<T: Component>(&self, out: &mut Vec<String>) {
+        let mut written = 0usize;
+        for (id, _) in self.iter::<T>() {
+            if written < out.len() {
+                let slot = &mut out[written];
+                slot.clear();
+                slot.push_str(id);
+            } else {
+                out.push(id.to_owned());
+            }
+            written += 1;
+        }
+        out.truncate(written);
     }
     pub fn contains(&self, id: &str) -> bool {
         self.entities.contains_key(id)
