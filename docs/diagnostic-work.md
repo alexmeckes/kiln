@@ -55,7 +55,7 @@ pixels and rejected-draw recovery. Repeat the runtime-rendering browser route in
 the [scripts guide](../scripts/README.md). Native weighted-overflow rejection also
 checks report preservation. These checks do not certify new platform hosts or FPS.
 
-See the [source-pinned acceptance](diagnostic-work-acceptance.json) for measured
+See the [source-pinned acceptance](evidence/diagnostic-work-acceptance.json) for measured
 results and cleanup. Retain fixture sources, JSON, images and logs; remove only
 completed proof executables after checking for active users. No new game or private
 build cache is needed.

@@ -118,8 +118,8 @@ to 16,256 (7.8%) and requested bytes from 2,515,360 to 2,130,848 (15.3%). The na
 helper checks that both remain below its paired ordinary-spawn baseline. These
 counts do not include prewarming, retained cache memory or complete game frames.
 
-[Feature acceptance](entity-pools-acceptance.json) records the original checks,
-work counts and storage cleanup. The [readability regression](entity-pools-readability-acceptance.json)
+[Feature acceptance](evidence/entity-pools-acceptance.json) records the original checks,
+work counts and storage cleanup. The [readability regression](evidence/entity-pools-readability-acceptance.json)
 records unchanged complete native/Wasm traces and allocation counts after source
 reorganization. Public APIs and saved fields are unchanged; project builds still
 apply their normal source-identity compatibility checks.

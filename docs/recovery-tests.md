@@ -130,5 +130,5 @@ release Node-Wasm compare full results and checkpoints. The helper reuses the
 shared target, requires 12 GiB free and a fresh output directory, and creates no
 game. These are CPU/runtime checks, not device rendering or performance evidence.
 
-[Acceptance evidence](recovery-tests-acceptance.json) records source/artifact hashes,
+[Acceptance evidence](evidence/recovery-tests-acceptance.json) records source/artifact hashes,
 regression and parity checks, discovery, documentation and bounded build cleanup.

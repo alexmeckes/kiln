@@ -126,7 +126,7 @@ for further investigation, not savings attributable solely to this change.
 | `restore_validation` | 327.912 | 321.888 |
 | `physics.step` | 292.743 | 289.239 |
 
-The [source-pinned acceptance record](navigation-crowds-acceptance.json) includes
+The [source-pinned acceptance record](evidence/navigation-crowds-acceptance.json) includes
 the native/Wasm proof, 45 focused regressions, 2,304 bitwise evaluator comparisons,
 Clippy, current CLI/web builds and the paired timing reports. Raw logs, traces
 and the before/after comparison are retained locally under

@@ -153,4 +153,4 @@ hardware and load. The 150 ms value passed the recorded 165-entity dev fixture;
 it is not a universal engine guarantee.
 This check uses retained builds and never copies compiler caches.
 See [recorded measurements](performance.md#headless-replay-and-sparse-capture--2026-10-19)
-and the [acceptance record](batch-capture-acceptance.json).
+and the [acceptance record](evidence/batch-capture-acceptance.json).

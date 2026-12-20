@@ -161,7 +161,7 @@ complement these observed counts.
 
 Native all-target/Wasm Clippy, formatting, current CLI/production Wasm builds and
 local documentation targets pass. The
-[source-pinned acceptance record](navigation-targets-acceptance.json) contains the
+[source-pinned acceptance record](evidence/navigation-targets-acceptance.json) contains the
 case summaries, hashes and bounded cleanup receipt. Seven completed debug
 executables were removed (about 744 MiB allocated); the CLI hash stayed unchanged
 and its help check passed. SDK dependencies, release proof, parent host fixtures,

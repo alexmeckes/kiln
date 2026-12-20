@@ -151,5 +151,5 @@ waypoints to 2/3/4; physical gate counts remained unchanged. The 512-region case
 used 496 portal tests. Narrow passages conservatively retained their original
 geometry; slope breaks and jump/drop/ride anchors remained explicit.
 
-[Source-pinned acceptance](navigation-smoothing-acceptance.json) records complete
+[Source-pinned acceptance](evidence/navigation-smoothing-acceptance.json) records complete
 benchmark samples, binary/source hashes, work bounds and the scope of each check.

@@ -118,5 +118,5 @@ native-dev and release Node-Wasm snapshots/checkpoints; it does not establish GP
 browser input, device or performance behavior. It uses the shared SDK cache and a
 fresh evidence directory, without creating a game.
 
-[Recorded acceptance](rotation-moves-acceptance.json) pins the verified sources,
+[Recorded acceptance](evidence/rotation-moves-acceptance.json) pins the verified sources,
 checks and artifact hashes; it does not certify later edits.

@@ -358,7 +358,7 @@ independent one-way runs, dropping and complete solver continuation; see the
 [mechanisms course](mechanics2d.md) for its current-build proof route.
 Terrain tests independently enumerate all 256 neighbor arrangements, all 47 legal
 blob masks, mixed semantic names, manual cells, boundaries and complete rule
-validation. The [terrain acceptance record](terrain-acceptance.json) retains
+validation. The [terrain acceptance record](evidence/terrain-acceptance.json) retains
 guarded authoring, a completed native/Wasm courier replay, checkpoint continuations
 and a muted WebGPU browser check. The course proof uses a current Engine Lab
 build and keeps its cut preview separate from the authored scene. Its input

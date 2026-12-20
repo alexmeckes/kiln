@@ -117,7 +117,7 @@ the runtime; they do not roll arbitrary prior system writes back.
 
 ## Verification and boundaries
 
-The [acceptance record](collision-locomotion-acceptance.json) binds these checks to
+The [acceptance record](evidence/collision-locomotion-acceptance.json) binds these checks to
 the tested source, published build and authored scene revisions.
 
 The [Engine Lab](../examples/engine-lab/README.md) has an animation-driven course

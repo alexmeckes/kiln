@@ -110,5 +110,5 @@ and a report to a fresh directory. It uses the shared SDK target and two Cargo j
 no new game, private cache, window, GPU or device is created. Tests also reject
 malformed saves, capacity overflow and partial publication on unsafe combined force.
 
-[Recorded acceptance](body-influences-acceptance.json) pins the tested source and
+[Recorded acceptance](evidence/body-influences-acceptance.json) pins the tested source and
 artifacts; it describes that build, not future revisions.

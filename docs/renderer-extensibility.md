@@ -235,7 +235,7 @@ and `?backend=webgl` with the supported browser tool. The suite compares real
 pixel counterfactuals, failed-shader retention and complete unchanged simulation
 states. Screenshots still require visual inspection; CPU compiler success is not
 GPU evidence, and a rendered fixture is not a performance measurement.
-The [acceptance record](renderer-extensibility-acceptance.json) identifies the
+The [acceptance record](evidence/renderer-extensibility-acceptance.json) identifies the
 verified artifacts, commands, browser observations and remaining device limits.
 
 ## Speculative world preparation

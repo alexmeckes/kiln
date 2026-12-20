@@ -83,7 +83,7 @@ schema and prior arena/physics save continuation. Native/Wasm Clippy, formatting
 architecture and documentation checks pass. Seven completed test executables
 (696 MiB) were pruned; the current CLI and reusable dependencies were retained.
 
-The [acceptance record](navigation-cache-work-acceptance.json) retains all lifecycle
+The [acceptance record](evidence/navigation-cache-work-acceptance.json) retains all lifecycle
 stages, per-process statistics, source identities and validation/storage results.
 Raw evidence is under `test-results/navigation-cache-work-20261101/`; the retained
 executables are losslessly archived as `baseline.gz` and `candidate.gz`.

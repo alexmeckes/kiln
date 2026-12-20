@@ -138,4 +138,4 @@ incarnation changes and exact saved continuation in native and Node-Wasm. Focuse
 negative tests cover geometric near misses, invalid saves and atomic capacity
 failure. The helper reuses the SDK target and requires at least 12 GiB free; it
 creates no game or private compiler cache. This is simulation evidence, not GPU,
-browser-device or performance evidence. See the [acceptance record](swept-triggers-acceptance.json).
+browser-device or performance evidence. See the [acceptance record](evidence/swept-triggers-acceptance.json).

@@ -130,5 +130,5 @@ retaining compressed traces and artifact hashes. It requires pinned tools and
 12 GiB free and reuses the repository target with two Cargo jobs. No new game,
 private target, GPU, browser-input or performance claim.
 
-[Acceptance evidence](slide-tests-acceptance.json) records the verified source,
+[Acceptance evidence](evidence/slide-tests-acceptance.json) records the verified source,
 checks, discovery and scoped storage cleanup.

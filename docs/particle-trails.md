@@ -108,5 +108,5 @@ limitations: no trail collision or lighting. [Fragment material programs](effect
 [soft intersections](soft-trails.md) use the trail's own `soft_distance`, independent
 of the particle quad.
 
-The [recorded acceptance](particle-trails-acceptance.json) pins the tested source
+The [recorded acceptance](evidence/particle-trails-acceptance.json) pins the tested source
 and local evidence. It does not certify later changes or other devices.

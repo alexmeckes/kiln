@@ -101,7 +101,7 @@ replayable reports. The small Swift test driver uses a unique temporary DerivedD
 directory; `finally` stops the app and test runner, removes that cache, and leaves
 the pre-existing Simulator running. It does not test suspension mid-contact. Wasm replay compares
 complete checkpoints and snapshots, without stripping platform differences.
-[Recorded acceptance](ios-acceptance.json) distinguishes Simulator/device build,
+[Recorded acceptance](evidence/ios-acceptance.json) distinguishes Simulator/device build,
 Android regression and physical-phone coverage. Simulator Metal success does not
 establish phone performance, thermal behavior, audible audio or every orientation.
 

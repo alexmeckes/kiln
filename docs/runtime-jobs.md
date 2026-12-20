@@ -272,7 +272,7 @@ checked capabilities. The combined `jobs_volumes` fixture uses a bounded capture
 graph search and explicit query volumes without game rules; the matching native/
 Wasm conformance route is documented in the [scripts guide](../scripts/README.md).
 
-See the [combined acceptance record](jobs-volumes-acceptance.json) for the tested
+See the [combined acceptance record](evidence/jobs-volumes-acceptance.json) for the tested
 build, operation counts and exact native/Wasm continuation scope.
 
 For one nested action lifetime shared with other subsystem work, use the explicit
@@ -291,7 +291,7 @@ Run `cargo run --release -p engine_core --example parallel_jobs --locked -j 2 --
 results and reports complete boundary timing, including worker creation and result
 validation; it is not a rendering or general frame-time benchmark.
 
-The [recorded parallel-job acceptance](parallel-jobs-acceptance.json) includes a
+The [recorded parallel-job acceptance](evidence/parallel-jobs-acceptance.json) includes a
 five-sample native release measurement across 11 boundaries: the expensive fixture
 fell from 147.97 ms serial to 119.77 ms with four workers (19% less elapsed time),
 while the small fixture rose from 0.47 ms to 1.71 ms. Validation remains serial and

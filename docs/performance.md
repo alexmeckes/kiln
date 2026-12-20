@@ -268,7 +268,7 @@ The prototype was slower in six of eight pairs; the combined median was 8.1%
 higher. Host variation is substantial (one baseline run took 18.6 s), so this is
 not a universal regression estimate. It is sufficient reason not to ship the
 prototype as a performance improvement. Its patch and both sets of measurements
-are preserved in the [acceptance record](workshop-theme-performance.json).
+are preserved in the [acceptance record](evidence/workshop-theme-performance.json).
 
 Both builds passed all 12 declared Workshop native/Wasm scenarios: exact
 snapshots, native and Wasm JSON save continuation, native saves loaded in Wasm,
@@ -743,7 +743,7 @@ This is a small allocation reduction. Median validation/layout times fell about
 FPS improvement. The benchmark exercises grid/overlay placement; native regression
 tests additionally cover empty, exact-fit and wrapped row/column placement.
 
-The [acceptance record](ui-traversal-acceptance.json) preserves source/binary
+The [acceptance record](evidence/ui-traversal-acceptance.json) preserves source/binary
 identities, every paired measurement, complete native/Wasm fixture output and
 save continuation. Reproduce with the paired build procedure below and
 `scripts/compare-ui-text-work.py` without a stage override.
@@ -777,7 +777,7 @@ validation and tick metrics must not regress. Omitting this flag retains the
 original strict improvement requirement for all three stages. Negative controls
 run with `python3 scripts/test_compare_ui_text_work.py`.
 
-The [acceptance record](ui-report-transfer-acceptance.json) retains every pair and
+The [acceptance record](evidence/ui-report-transfer-acceptance.json) retains every pair and
 source/binary identities, with complete scalar native/Wasm reports and saved
 continuation, shaped text conformance, and popup/bitmap repeated-query tests.
 
@@ -804,7 +804,7 @@ and tick time fell 5.0% (0.821000 to 0.779584 ms). Each operation regressed in a
 least one pair. This is an allocation-work improvement on a busy native dev host,
 not an established CPU, live-memory, GPU or frame-rate improvement.
 
-The [acceptance record](ui-scratch-acceptance.json) records every pair, source and
+The [acceptance record](evidence/ui-scratch-acceptance.json) records every pair, source and
 binary hashes, complete native/Wasm reports and save-continuation checks. The
 comparison uses identical fixture sources and separate allocation/timing samples;
 the dimensions-only section below documents the repeatable build procedure.
@@ -840,7 +840,7 @@ individual regressions in both. These busy-host results establish lower allocati
 work and exact output, not a general frame-time improvement. Ordinary unchanged
 spans are the fast path; CR/tab-heavy text is not promised a speedup.
 
-The [acceptance record](ui-normalization-acceptance.json) identifies the final
+The [acceptance record](evidence/ui-normalization-acceptance.json) identifies the final
 sources and executable pair, summarizes every pair and points to full retained
 samples. The isolated normalization probe is diagnostic only; it does not measure
 whole-frame or GPU performance.
@@ -883,7 +883,7 @@ Median elapsed time fell 6.1% for validation, 11.4% for layout and 2.7% for the
 tick. Validation and tick timings regressed in individual pairs; only layout
 improved in every pair. The firm result is reduced allocation work with exact
 outputs, not a general frame-time improvement. The
-[acceptance record](ui-text-dimensions-acceptance.json) retains every sample,
+[acceptance record](evidence/ui-text-dimensions-acceptance.json) retains every sample,
 source/executable hashes, complete-output comparison scope and cleanup details.
 
 Verification covers 1,620 dimensions/full-report combinations, invalid inputs,
@@ -923,7 +923,7 @@ checkpoint; direct metric tests cover four styles, ASCII, Unicode, missing glyph
 and scaled float bits. Checkpoint compatibility across changed simulation builds
 is not implied. Browser painting was not measured by this CPU-only change.
 
-See the [acceptance record](ui-font-metrics-acceptance.json) for identities, every
+See the [acceptance record](evidence/ui-font-metrics-acceptance.json) for identities, every
 paired sample and evidence scope. To repeat on retained accepted builds, use
 `scripts/compare-runtime-replay.mjs` with the arguments in the
 [scripts guide](../scripts/README.md). It reuses the complete shared save/UI replay
@@ -941,7 +941,7 @@ requested allocation bytes fall 4.11–5.28% at 8/32/64 actors; allocation calls
 3.31–4.20%. The navigation-following profile improves 15–18% and the 64-actor tick
 median improves 6.32% on this busy host. Survivor timings are mixed, including
 small regressions; this is not a general FPS claim. Every paired ordinary and
-survivor allocation comparison improves. See the [acceptance record](navigation-cache-work-acceptance.json)
+survivor allocation comparison improves. See the [acceptance record](evidence/navigation-cache-work-acceptance.json)
 for all stages and verification scope.
 
 
@@ -961,7 +961,7 @@ encoding remains unchanged. The isolated nested-object hash control requests
 Timings are mixed: the eight-actor median/p95 rise 2.14%/16.28%, while 32/64-actor
 medians improve and their p95 values rise 2.12%/1.24%. Allocation reduction and
 exact state were the gates; this is not an FPS or latency improvement claim.
-The [acceptance record](runtime-validation-work-acceptance.json) retains every
+The [acceptance record](evidence/runtime-validation-work-acceptance.json) retains every
 stage, complete native/Wasm continuation, default/insertion-order hash tests,
 source identities and bounded cleanup. World validation and navigation following
 remain the largest measured phases in this fixture.
@@ -986,7 +986,7 @@ comparisons fall from 2,046 to 1,921. Small and empty draws retain their allocat
 counts/bytes. Already ordered sprite and transparency lists allocate nothing for
 sorting; unordered sprite lists still use the standard adaptive stable sort.
 All 178 native case pixels, projected scenes, diagnostics and saved pixels match.
-The [source-pinned acceptance](sorting-work-acceptance.json) records native and
+The [source-pinned acceptance](evidence/sorting-work-acceptance.json) records native and
 real browser checks. This does not establish FPS, frame time or a universal
 comparison reduction on arbitrary unordered inputs.
 
@@ -1005,7 +1005,7 @@ are unchanged. Warm billboard expansion allocates nothing. The fixture retains
 232 KiB of empty scratch; no live scene references survive between leases.
 
 All 176 native images, environment reports, projected scenes and saved pixels
-match the baseline. See the [acceptance record](particle-scratch-work-acceptance.json)
+match the baseline. See the [acceptance record](evidence/particle-scratch-work-acceptance.json)
 for browser checks, lifetime/error tests and source identity. These are caller-thread
 Rust allocation totals, not live memory, GPU costs or FPS measurements.
 
@@ -1024,7 +1024,7 @@ keep 263 calls, with requested bytes decreasing by 480 in this build. These are
 caller-thread allocation totals, not live-memory or FPS measurements.
 
 All 176 native images, environment reports, full projected scenes and saved pixels
-match the baseline. See the [source-pinned acceptance](diagnostic-work-acceptance.json)
+match the baseline. See the [source-pinned acceptance](evidence/diagnostic-work-acceptance.json)
 for browser checks, error recovery, retention bounds and evidence scope.
 
 ## Borrowed draw-list selection — 2026-10-31
@@ -1040,7 +1040,7 @@ Across eight warm native samples, mixed draws fall from 3,962 to 1,611 calls and
 Three-view draws fall from 11,822 to 4,760 calls and 14,604,825 to 3,094,062 bytes.
 Small and empty cases also improve. These figures include remaining renderer and
 wgpu caller-thread allocations; they are neither live memory nor FPS measurements.
-See the [source-pinned acceptance](draw-selection-work-acceptance.json) for exact
+See the [source-pinned acceptance](evidence/draw-selection-work-acceptance.json) for exact
 pixels, state/save comparisons, stage breakdowns and LOD checks.
 
 ## Bounded CPU upload reuse — 2026-10-31
@@ -1056,7 +1056,7 @@ or FPS measurements. The fixture retains 239,616 bytes across its three arrays.
 All 176 native baseline images and full projected states match. WebGPU passes 176
 cases; WebGL passes 114 with 62 expected compute rejections. Previous browser
 outcomes remain unchanged; warm reuse, rejection recovery and saved pixels pass.
-See the [recorded acceptance](staging-work-acceptance.json) for build identity,
+See the [recorded acceptance](evidence/staging-work-acceptance.json) for build identity,
 tradeoffs and repeatable checks.
 
 ## Decal scratch and receiver scans — 2026-10-31
@@ -1067,7 +1067,7 @@ temporary allocations to zero. In the complete 64-decal fixture, receiver visits
 fall from 34,848 to 576 and visible-frame Rust allocation calls fall 15–18%, with
 identical native images. Hidden decals pay 13 extra bounded index allocations.
 Acceptance uses geometry, state, pixels and work counts; no timing profile or FPS
-claim is involved. See the [acceptance record](decal-work-acceptance.json).
+claim is involved. See the [acceptance record](evidence/decal-work-acceptance.json).
 
 ## Renderer material reuse and borrowed views — 2026-10-31
 
@@ -1095,7 +1095,7 @@ latency improvement. Its timing changed direction between rounds under external
 load. The initial round's static-effect slowdown prompted the unchanged-set fast
 path; both rounds are retained. Allocation/work reductions and exact pixels/state
 are acceptance gates; timings are diagnostics. See the
-[acceptance record](render-hotpaths-acceptance.json) and
+[acceptance record](evidence/render-hotpaths-acceptance.json) and
 [protocol and limits](render-hotpaths.md).
 
 
@@ -1129,7 +1129,7 @@ The balanced release repeat measured 4.8716 → 4.7689 ms per ordinary tick, whi
 an earlier comparison under other CPU load regressed. Both runs and the much
 larger isolated validator improvement are retained with their limits; no general
 FPS or parallel-scheduler claim follows. See the
-[acceptance record](composition-scaling-acceptance.json) for complete-state
+[acceptance record](evidence/composition-scaling-acceptance.json) for complete-state
 equivalence, negative controls, raw evidence locations and storage discipline.
 
 The [validation follow-up](composition-scaling.md#validation-follow-up--2026-10-26)
@@ -1137,14 +1137,14 @@ separates scene encoding from model and inclusive world validation. Removing
 JSON clones in raw physics2d/navigation validators reduced the 64-actor model
 validation median by 17.7% and complete-tick allocation traffic by 5.2%. Full-tick
 latency was mixed: median improved 1.3% while p95 worsened 1.8%. Encoding remains
-a major cost. See the [follow-up record](composition-validation-acceptance.json)
+a major cost. See the [follow-up record](evidence/composition-validation-acceptance.json)
 for unchanged-state checks and the limits of these local CPU measurements.
 
 The subsequent [serialization audit](composition-scaling.md#serialization-audit--2026-10-26)
 attributes component encoding allocations without changing the runtime. A smaller
 numeric-check experiment improved isolated encoding slightly but failed the
 complete-tick median/p95 gate and was reverted. The per-component diagnostic,
-serialization contract tests and [rejected-experiment evidence](composition-encoding-audit.json)
+serialization contract tests and [rejected-experiment evidence](evidence/composition-encoding-audit.json)
 remain; no speedup is claimed for that pass.
 
 The [live-validation follow-up](composition-scaling.md#live-validation-projection--2026-10-26)
@@ -1154,7 +1154,7 @@ median/p95 by about 4.9% and requested allocation bytes by 7.8%; inclusive world
 validation improved 21.3%. One median pair regressed, and factory/build startup
 rose about 2.7 ms. Custom callbacks and unsafe values retain complete JSON
 validation; public scenes and saves remain complete. See the
-[acceptance record](composition-live-validation-acceptance.json) for scope and limits.
+[acceptance record](evidence/composition-live-validation-acceptance.json) for scope and limits.
 
 The [invariant-check follow-up](composition-scaling.md#complete-world-invariant-checks--2026-10-26)
 measures individual registered restore callbacks and avoids an unused scene
@@ -1162,7 +1162,7 @@ allocation when tween state is empty. Four alternating pairs improved the
 64-actor tick median by 9.0%, p95 by 6.3% and requested bytes by 9.6%; the isolated
 invariant pass improved 32.7%. Custom serializer order/errors, active tween
 validation and complete public scene/save projections remain intact. The
-[acceptance record](composition-invariants-acceptance.json) retains every pair,
+[acceptance record](evidence/composition-invariants-acceptance.json) retains every pair,
 smaller-workload results and exact native/Wasm save continuation.
 
 ## First project dependency reuse — 2026-10-20
@@ -1180,7 +1180,7 @@ This is one warm-registry/OS-cache pair with uncontrolled unrelated OS load,
 not a general speedup estimate. A compatible completed donor is required; a
 first-ever build still compiles its dependencies. Both task-owned compiler caches
 were removed afterward. The [repeatable protocol](first-run-builds.md) and
-[portable acceptance](first-run-builds-acceptance.json) retain phase/artifact/byte
+[portable acceptance](evidence/first-run-builds-acceptance.json) retain phase/artifact/byte
 counts, refusal probes, a subsequent edit and save-rejection proof, real browser
 first submissions on both backends, launch limitations and cleanup receipts.
 
@@ -1325,7 +1325,7 @@ local dev-build WebGL cohorts on the M5 Pro, not general gameplay FPS or a
 release-runtime speed claim. Boundary overhead includes scheduling as well as
 encoding/transfer/decoding; restore timing did not improve.
 
-The [acceptance record](capture-transport-acceptance.json) retains all five pairs,
+The [acceptance record](evidence/capture-transport-acceptance.json) retains all five pairs,
 source/publication hashes, and separate WebGL/WebGPU functional checks. The
 [batch check](batch-capture.md#repeatable-check) now reports phase distributions
 and accepts an explicit endpoint boundary budget. Corruption controls preserve
@@ -1366,7 +1366,7 @@ supporting evidence rather than a controlled speedup estimate.
 
 These are small, CPU-light local cohorts, not a general game-speed or p95 claim.
 Batch timings exclude final report writing and teardown. More workers did not
-help the WebGPU fixture; start with one. The [acceptance record](batch-capture-acceptance.json)
+help the WebGPU fixture; start with one. The [acceptance record](evidence/batch-capture-acceptance.json)
 retains timings, publication identity and failure controls. Repeat with
 `scripts/check-capture-batch.mjs --request FILE --output NEW_DIRECTORY`; use the
 game's real scenes and screenshot density before choosing concurrency.
@@ -1412,7 +1412,7 @@ continuation and preceding-build save rejection. Fault injection additionally
 checked partial bindgen output, native-only compile failure, concurrent source
 mutation and recovery: none replaced the last good publication or left staging.
 The 64 toolchain tests, CLI all-target Clippy and formatting passed. See the
-[samples, source hashes and acceptance record](packaging-performance-acceptance.json).
+[samples, source hashes and acceptance record](evidence/packaging-performance-acceptance.json).
 
 Repeat on an existing counter fixture, with an optional retained baseline CLI:
 
@@ -1467,7 +1467,7 @@ negative controls and source restoration are excluded from the measured cohorts.
 The complete browser loop still exceeds ten seconds. Packaging was the largest
 build phase at about 5.5 s; the subsequent [packaging pass](#packaging-overlap--2026-10-19)
 overlaps bindgen with native work. The service/reload path remains a measurement
-target. [Recorded samples and checks](gameplay-edit-loop-acceptance.json)
+target. [Recorded samples and checks](evidence/gameplay-edit-loop-acceptance.json)
 retain source/publication hashes and the method's limits.
 
 Repeat against an existing **current** counter fixture:
@@ -1521,7 +1521,7 @@ uninstrumented latency result, a speedup comparison, browser/GPU performance or
 evidence that a callback may safely be skipped. All five complete final snapshots
 match the retained CLI baseline exactly. Each run also restores its tick-120
 checkpoint and reaches the identical final snapshot and checkpoint with timing
-collection disabled. The [audit record](validator-cost-audit.json) contains every
+collection disabled. The [audit record](evidence/validator-cost-audit.json) contains every
 callback, per-run ranges, source/artifact hashes and the retained temporary patch.
 
 The dependency review explains why a timing ranking alone cannot change cadence:
@@ -1541,7 +1541,7 @@ untracked typed writes and raw custom callbacks must retain full validation.
 Merely adding a typed read path while still building the complete scene was
 already rejected by the earlier measurements below.
 
-Native device closeout is separate: [the completed checks](native-verification-closeout.json)
+Native device closeout is separate: [the completed checks](evidence/native-verification-closeout.json)
 pass resource/page presentation, scripted input/UI/audio, exact Wasm continuation
 and packaged save/relaunch on macOS. An ambient-input failure exposed and fixed
 scripted-input contamination. These functional checks do not establish a native
@@ -1566,7 +1566,7 @@ do not establish a universal cost model for allocation reuse.
 
 The retained tests warm validation between required/sparse component insertion,
 mutation, removal and world replacement, and verify ordered codec failures and
-recovery after a failed projection. The [evidence record](projection-buffer-audit.json)
+recovery after a failed projection. The [evidence record](evidence/projection-buffer-audit.json)
 retains every pair and the rejected patch hash. No runtime buffer or public API
 from either prototype remains. The next investigation should measure individual
 validator costs and establish their dependencies before changing validation
@@ -1597,7 +1597,7 @@ the prototype remains.
 These are instrumented local CPU measurements with uncontrolled external
 workstation load, not browser/GPU measurements or universal performance claims.
 Builds and agent-owned benchmarks ran separately. The
-[evidence record](runtime-validation-audit.json) retains paired results, artifact
+[evidence record](evidence/runtime-validation-audit.json) retains paired results, artifact
 hashes and the rejected patch hash. Sources, exports and saves remain in ignored
 local evidence; no new game was created.
 
@@ -1636,7 +1636,7 @@ them as improvements on the tested targets.
 Complete final states matched in every Wasm comparison. The hash-lookup native
 comparison also passed complete reference, catalog, schedule and workload checks.
 Patches, executable/Wasm hashes and all paired results are retained in the
-[audit evidence](validation-projection-audit.json). The final changes add
+[audit evidence](evidence/validation-projection-audit.json). The final changes add
 regressions for mutable invalid-state rejection and checkpoint recovery, orphan
 joint diagnostics without any rig, and callback ordering independent of
 registration order. No validation rules were removed or results cached across
@@ -1721,7 +1721,7 @@ use the [release comparison](#comparing-retained-native-releases).
 
 After idle-cache cleanup and rebuilding the normal CLI, SDK `target` is 6.3 GiB,
 down from 7.7 GiB at the start. Task evidence occupies about 282 MiB; reports,
-exports and saves remain. The [evidence record](runtime-lookup-performance.json)
+exports and saves remain. The [evidence record](evidence/runtime-lookup-performance.json)
 retains individual paired measurements, artifact hashes, checks and storage
 accounting. The next measured
 opportunity remains validation/projection; any further change must retain complete
@@ -1751,7 +1751,7 @@ Three current headless Chromium runs per backend pass with zero dropped
 simulation time. These candidate-only checks establish no browser speedup.
 SDK cache reuse kept `target` at 4.6 GiB (3.9 GiB before the checks), below the
 8 GiB maintenance trigger; the offline fixture cleanup plan has no removals.
-The [evidence record](validation-direct-decode-performance.json) binds the source,
+The [evidence record](evidence/validation-direct-decode-performance.json) binds the source,
 artifacts, individual timing pairs, browser checks and storage scope. No new
 game, public API, catalog identity or checkpoint format was introduced.
 
@@ -1783,7 +1783,7 @@ browser runs per backend report zero dropped simulation time; these candidate-on
 checks do not establish a paired browser frame-rate gain. SDK cache maintenance
 removed the unused host release and accumulated dev profiles, then rebuilt only
 the CLI: final `target` is 3.9 GiB, down from 7.5 GiB at the start.
-The [evidence record](validation-decode-lookup-performance.json) retains individual
+The [evidence record](evidence/validation-decode-lookup-performance.json) retains individual
 pairs, conformance results, current browser checks and storage cleanup. No game,
 checkpoint format, catalog identity or validation rule was changed.
 
@@ -1826,9 +1826,9 @@ rejected by exact-state checks: the old package records physics checkpoint
 version 13 while current state records version 14 with activation support.
 That failure is retained without stripping identity fields or asserting a
 cross-version speedup. That run did not obtain native window acceptance; later
-[macOS functional checks](native-verification-closeout.json) pass without adding
+[macOS functional checks](evidence/native-verification-closeout.json) pass without adding
 a native timing comparison.
-The [evidence record](readme-performance-check.json) binds current artifacts,
+The [evidence record](evidence/readme-performance-check.json) binds current artifacts,
 individual samples, commands, the rejected comparison and storage scope.
 
 ## Validation allocation — 2026-10-16
@@ -1864,7 +1864,7 @@ in the evidence; no macOS frame-time improvement or passing native regression
 gate is claimed. Shell sources and the packaged native executable are unchanged.
 
 Use the controlled measurement command below to repeat the comparison.
-[The evidence record](validation-allocation-performance.json) contains all five
+[The evidence record](evidence/validation-allocation-performance.json) contains all five
 pairs, source/package/report hashes and both native attempt outcomes. Owned shell
 caches were removed in `finally` on both attempts; offline fixture inspection
 found no remaining cleanup candidates. SDK `target` is 7.3 GiB, below the 8 GiB
@@ -1919,7 +1919,7 @@ report confirms matching state and valid samples; inspect all paired timings for
 the performance decision. Both standalone web exports and desktop WebView export
 directories are accepted; a native Rust package has no Wasm to measure here.
 It compiles nothing and creates no build cache.
-[The evidence record](animation-decode-performance.json) retains all pairs,
+[The evidence record](evidence/animation-decode-performance.json) retains all pairs,
 source/package hashes and limits. The owned shell cache was removed in `finally`;
 offline inspection found no remaining cleanup candidates. SDK `target` is 7.2 GiB,
 below its 8 GiB maintenance threshold. No new game or CI run was needed.
@@ -1974,7 +1974,7 @@ native and Wasm; focused Rust tests, shell Clippy and the host suite pass.
 Run `python3 scripts/check-desktop-performance.py --output NEW_DIRECTORY`.
 [The desktop guide](desktop-exports.md#packaged-performance-on-macos) covers
 baseline comparisons, the 10% relative regression gate and automatic cache
-teardown. [The evidence record](desktop-performance.json) binds source, Wasm,
+teardown. [The evidence record](evidence/desktop-performance.json) binds source, Wasm,
 packages and reports. The owned 274 MiB shell cache was removed; idle SDK dev/test
 cleanup removed 5 GiB and rebuilding only the CLI left `target` at 5.4 GiB.
 Reports, saves, fixtures and packages remain. No new game or CI run was needed.
@@ -2011,7 +2011,7 @@ three per-run medians, in milliseconds:
 | 100 animated sprites with per-tick controls | 7.739 | 7.459 | 3.6% |
 
 Complete snapshots/checkpoints and edited results match byte-for-byte in every
-pair. [Portable evidence](validation-performance.json) retains all workload arms,
+pair. [Portable evidence](evidence/validation-performance.json) retains all workload arms,
 operation samples, phase summaries, source/executable hashes and state hashes.
 Full reports, executables and a separate exploratory CPU sample are under
 `test-results/validation-performance/`. The sampled run is excluded from the paired
@@ -2071,7 +2071,7 @@ these cohorts with the earlier sparse-transform measurements below. Remaining
 workload counts, timers and comparison procedure are unchanged. Complete snapshots,
 checkpoints and edited checkpoints match byte-for-byte in all three pairs. The
 one-entity and 100-entity arms, plus unaffected scene/checkpoint costs, remain in
-[portable evidence](presentation-performance.json), including samples, source and
+[portable evidence](evidence/presentation-performance.json), including samples, source and
 executable hashes, phase summaries and state hashes. Full reports and retained
 executables are in `test-results/presentation-performance/`.
 
@@ -2137,7 +2137,7 @@ No compiler, test suite or other benchmark ran alongside these cohorts; unrelate
 desktop work, scheduling and thermal state were uncontrolled. These are native CPU
 fixture timings, not game FPS, browser/GPU measurements or mobile guarantees.
 The first exploratory cohort is retained separately and is not mixed into the
-three-pair summary. [Portable evidence](runtime-performance.json) records all paired
+three-pair summary. [Portable evidence](evidence/runtime-performance.json) records all paired
 operation samples, phase summaries, source/executable hashes and exact-state hashes.
 Local full evidence is under `test-results/runtime-performance/`.
 
@@ -2212,7 +2212,7 @@ All paired screenshots and complete state/checkpoint hashes match exactly on
 each backend. Additional checks cover an independently sized secondary view,
 offscreen missing textures/programs, clipping boundaries, composed transforms,
 large translations, sparse/partial tile rows, source capacity and unculled picking.
-[Portable evidence](sprite-culling-performance.json) retains raw samples, binary
+[Portable evidence](evidence/sprite-culling-performance.json) retains raw samples, binary
 hashes, counters and verification scope. Full local captures are under
 `test-results/sprite-culling/`; they describe the recorded build only.
 
@@ -2271,7 +2271,7 @@ retained baseline and candidate executables. Three pairs alternate execution
 order; each workload warms 20 requests and measures 200 more. The table reports
 the median of the three per-run medians. Every complete saved reply, including
 catalog and descriptor identities, must remain byte-identical before timings are
-compared. [Portable evidence](discovery-performance.json) retains the measurements,
+compared. [Portable evidence](evidence/discovery-performance.json) retains the measurements,
 binary/source hashes, verification scope and rejected experiment.
 
 The timer surrounds `Project::discover` in a fresh temporary project without a
@@ -2340,7 +2340,7 @@ at tick 24 and matched continuation at tick 31. Sound remained muted. Separate
 material and sprite pixel suites passed 44 checks across the two backends after
 the renderer extraction, including immutable drawing and sprite save continuation.
 
-[Portable acceptance](build-identities-acceptance.json) retains exact report hashes,
+[Portable acceptance](evidence/build-identities-acceptance.json) retains exact report hashes,
 source snapshot identity, commands, build IDs, and the first failed fixture setup.
 That initial private SDK copy omitted top-level fixture assets; observation rejected
 it before compilation. The failed report remains intact; a new complete fixture
@@ -2432,7 +2432,7 @@ or lifecycle latency improvement. Peak sampled Wasm and tracked render allocatio
 were unchanged by backend. The baseline WebGL2 run retained one explained delivery
 event; the other three were transport-clean, with no unexplained delivery failures.
 
-The [portable evidence](performance-ui.json) records exact builds, workload,
+The [portable evidence](evidence/performance-ui.json) records exact builds, workload,
 harness and raw-report hashes. Reproduce component measurements with
 `node scripts/performance-ui.mjs --export BEFORE --output FRESH_BEFORE`, then
 `node scripts/performance-ui.mjs --export AFTER --output FRESH_AFTER --reference FRESH_BEFORE`.
@@ -2463,7 +2463,7 @@ following one unprofiled reference and one warmup, produced these pooled timings
 Median complete-tick time was 40% lower in this observed comparison. Validation
 previously accounted for about 94% of measured tick time. Typed animation components
 now reuse decoding within one immutable validation call; every semantic validator
-still runs. The [compact evidence](performance-native-campaign.json) records the
+still runs. The [compact evidence](evidence/performance-native-campaign.json) records the
 complete timings, identities and raw-report hashes. The source and input identities,
 assertions, clocks and exact reference comparisons passed in both cohorts.
 
@@ -2507,7 +2507,7 @@ The profiled trials observed saved-candidate restoration at 31.0 ms (WebGPU) and
 candidate construction at 78.23 ms on average plus a 48.1 ms restore; those small,
 unequal samples identify removed work rather than establishing latency percentiles.
 
-[Portable campaign evidence](performance-campaign.json) records every final verdict,
+[Portable campaign evidence](evidence/performance-campaign.json) records every final verdict,
 raw-report and protocol hashes, reproduction commands, counters, and prior failed or
 interrupted attempts. The measurement includes a bounded reader observer for pinned
 payloads. Some browser abort events occurred after exact bytes and hashes had been
@@ -2545,7 +2545,7 @@ All 12 runs advanced simulation with zero reported dropped time and made no Stud
 
 The bounded query returns `/tick` and up to 10 entity headers: 5,379 bytes for Workshop and 4,643 bytes for Tactics as complete MCP responses. Full inspection includes considerably more work and data. These are seven observations, so nearest-rank p95 equals the largest sample. Native measurements ran after compilation and capture validation finished; shared OS caches remained warm.
 
-The checked-in [baseline JSON](performance-baseline.json) records exact build/scene identities, every native sample, browser method, per-run summaries and capture image hashes. Full per-frame measurements and screenshots are generated in `test-results/performance`; CI uploads the same report format. Both final-game captures passed positive checkpoint rendering and negative wrong-state/changed-asset tests.
+The checked-in [baseline JSON](evidence/performance-baseline.json) records exact build/scene identities, every native sample, browser method, per-run summaries and capture image hashes. Full per-frame measurements and screenshots are generated in `test-results/performance`; CI uploads the same report format. Both final-game captures passed positive checkpoint rendering and negative wrong-state/changed-asset tests.
 
 ## Reproduce browser measurements
 
@@ -2588,7 +2588,7 @@ coherent publication. Every edit changed behavior, matched complete native/Wasm
 snapshots and rejected the preceding build's checkpoint. The private target and
 dependency caches were warm; no other compiler jobs ran during the timed window.
 The source/build identities and individual samples are in
-[the development baseline](build-feedback-baseline.json).
+[the development baseline](evidence/build-feedback-baseline.json).
 
 This is build-only evidence for one small workload. It excludes watcher detection,
 browser restart, download and first interaction, so the design's complete 10-second
@@ -2668,14 +2668,14 @@ equality supplement are in ignored local `test-results/characters/costs/`. The
 original diagnostic report remains retained; its mistaken description of state
 hashes as build-dependent was corrected by a separate full-field equality check.
 The standalone player and both GPU backends have separate functional acceptance
-in [character acceptance](character-acceptance.json).
+in [character acceptance](evidence/character-acceptance.json).
 
 ## Imported-character edit-to-play measurements — 2026-10-06
 
 Twenty complete edits on frozen SDK commit `4459fb3` measured **7.87s median and
 10.14s nearest-rank p95**. Eighteen of twenty endpoints were at most 10 seconds;
 the provisional p95 target therefore **did not pass**. Ten samples used Fox and
-ten used CesiumMan. The [timing evidence](character-edit-to-play.json) retains every
+ten used CesiumMan. The [timing evidence](evidence/character-edit-to-play.json) retains every
 endpoint, source/build identity, raw-report hash and statistical method.
 
 Each sample changed a real Rust movement expression, triggered the development
@@ -2714,7 +2714,7 @@ state/checkpoint observations allocated additional memory; the evidence records
 that separately. These short CPU measurements do not measure GPU completion,
 mobile performance or sustained 60 Hz readiness across devices.
 
-[Particle acceptance](particles-acceptance.json) binds the final Wasm, browser,
+[Particle acceptance](evidence/particles-acceptance.json) binds the final Wasm, browser,
 harness and raw reports, preserves earlier failed fixture runs, and records all
 32 final browser gates plus exact pre/post-optimization state comparisons.
 Reproduce with `cargo run -p engine_features --example particles_bench --release
@@ -2750,7 +2750,7 @@ workload, not browser/GPU measurements, mobile results, or a universal 60 Hz cla
 The in-progress uncached prototype is the baseline; this compares implementations
 within the milestone, not a previously published engine release.
 
-[Sprite performance evidence](sprite-animation-performance.json) records raw
+[Sprite performance evidence](evidence/sprite-animation-performance.json) records raw
 report hashes, exact state comparisons, and limits. Reproduce the current
 workload with:
 
@@ -2778,17 +2778,17 @@ transfer bytes across both mip encodings) and a 40,401-vertex grid (4,192,080 by
 They span six and three bounded turns respectively, with identical staged versus
 synchronous pixels on WebGPU and WebGL. Removing either asset changes the image;
 partial cancellation preserves prior live resources and simulation checkpoints.
-[The acceptance record](gpu-upload-acceptance.json) retains per-backend timings,
+[The acceptance record](evidence/gpu-upload-acceptance.json) retains per-backend timings,
 source hashes and the complete scope. Transfer-only timings compare the same
 prepared path drained in one turn against bounded turns; synchronous decode plus
 upload is reported separately. These single browser CPU-submission samples are
 not a native speedup, GPU-completion benchmark or throughput guarantee. The later
-[macOS closeout](native-verification-closeout.json) passes native window and
+[macOS closeout](evidence/native-verification-closeout.json) passes native window and
 save/relaunch acceptance; it does not establish a native performance improvement.
 
 ## Combined UI/VFX fixture — 2026-10-19
 
-The [UI/VFX acceptance record](ui-vfx-acceptance.json) measures a complete
+The [UI/VFX acceptance record](evidence/ui-vfx-acceptance.json) measures a complete
 engine-only effects scene on this Mac: collision/sub-emission, sequence-driven
 trails, decals, audio cue intent and 128/512 overlapping soft particles. Each
 browser backend/density retains 120 samples after 30 warmup frames.
@@ -2947,7 +2947,7 @@ bitwise matrices, complete native/Wasm state and four continuation ticks at each
 of eight JSON save points, including activation, reparenting and UUID reuse.
 
 Reproduce using the commands in [the core contract](core-primitives.md), after
-compilation finishes. [Recorded acceptance](hierarchy-spatial-acceptance.json)
+compilation finishes. [Recorded acceptance](evidence/hierarchy-spatial-acceptance.json)
 retains all ten timing trials, source/build hashes, limits and storage inventory.
 No game or private compiler cache was created; the shared SDK target grew from
 about 12.2 to 12.6 GiB and was retained for active engine development.
@@ -2982,7 +2982,7 @@ All counts and equality checks passed. This task's builds had stopped before
 sampling, but another repository was compiling. Raw timings are retained as
 uncontrolled observations, not accepted latency or whole-game/FPS improvements.
 The allocator instrumentation also contributes to timed allocation paths.
-[Acceptance evidence](typed-queries-acceptance.json) includes every trial,
+[Acceptance evidence](evidence/typed-queries-acceptance.json) includes every trial,
 pre-implementation legacy baseline, source/binary hashes, exact native/Wasm save
 continuation and storage inventory. Reproduce using [the core contract's commands](core-primitives.md#typed-rows-and-checked-structural-commands).
 
@@ -2999,7 +2999,7 @@ not an isolated speedup guarantee. It does not measure runtime frame rate.
 The fast path retains current-source and compiled-identity checks, supervised
 callbacks and original scene observations. It never selects a publication. See
 [the contract and repeatable check](native-feedback.md) and
-[recorded evidence](native-feedback-acceptance.json) for failure controls,
+[recorded evidence](evidence/native-feedback-acceptance.json) for failure controls,
 matching native/Wasm acceptance and cleanup.
 
 ## Native feedback batches — 2026-10-25
@@ -3027,7 +3027,7 @@ invalidation return no completed batch. Trusted Rust process-global state is
 shared. Full native/Wasm acceptance remains separate.
 
 See [the contract and repeatable comparison](native-feedback.md#check-a-batch-with-one-build)
-and [recorded batch evidence](native-feedback-batch-acceptance.json).
+and [recorded batch evidence](evidence/native-feedback-batch-acceptance.json).
 
 
 ## Batch-local source preparation — 2026-10-25
@@ -3066,7 +3066,7 @@ Repeat with `scripts/check-native-feedback-batch.py --mode batch`; add
 `--mixed-scene scenes/stress.scene.json` for the alternating workload. Each case
 must match its own single-case state hash and pass JSON save continuation.
 See [the source reuse contract](native-feedback.md) and
-[recorded acceptance](scene-preparation-acceptance.json) for source invalidation,
+[recorded acceptance](evidence/scene-preparation-acceptance.json) for source invalidation,
 matching native/Wasm checks and storage cleanup.
 
 ## GPU-effect per-view culling — 2026-10-31
@@ -3102,7 +3102,7 @@ continuation. The browser proof now uses live runtimes for GPU continuation:
 static editor previews intentionally do not run particle systems. It asserts actual
 particle-state advancement and exact initial/continued native/Wasm components.
 See [verification](runtime-rendering-verification.md) and
-[recorded acceptance](gpu-visibility-acceptance.json).
+[recorded acceptance](evidence/gpu-visibility-acceptance.json).
 
 ## Crowd scoring and congestion — 2026-11-01
 
@@ -3165,7 +3165,7 @@ verdict next to the functional pass. Emulator numbers are comparative, not devic
 acceptance. The report's `presentation` object records the mean dirty rows per step
 and every full pass with its reason. The table's `identities` compare the state and
 snapshot digests with the before rows, and `target_met` states which sides meet the
-target. The measured table is `docs/presentation-on-demand-acceptance.json`, with
+target. The measured table is `docs/evidence/presentation-on-demand-acceptance.json`, with
 repo-relative sources under the CONT-5 evidence folder (target: tick p95 under 1 ms on
 desktop release and on the AVD).
 

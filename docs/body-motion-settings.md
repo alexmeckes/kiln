@@ -98,5 +98,5 @@ and free axes, pause, settings changes/removal, sleep/wake, activation, preserve
 solver handles, CCD on/off crossings and static/continued JSON saves. Rust tests
 also reject invalid settings, unsupported body ownership and re-signed forged
 settings that disagree with the backend. No new game, GPU/device or performance
-claim is made. [Acceptance evidence](body-motion-settings-acceptance.json) records
+claim is made. [Acceptance evidence](evidence/body-motion-settings-acceptance.json) records
 the checked sources, binaries and storage cleanup.

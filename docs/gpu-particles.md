@@ -313,7 +313,7 @@ The [visibility fixture](runtime-rendering-verification.md) measures 32,768 part
 across eight owners and checks workgroups, camera return, unchanged buffers, saved
 continuation, detached world-space births, peak-size edge particles and independent
 secondary views. Timing includes blocking readback and is diagnostic; workgroup
-counts are hard assertions. [Recorded results](gpu-visibility-acceptance.json).
+counts are hard assertions. [Recorded results](evidence/gpu-visibility-acceptance.json).
 
 This primitive provides no per-particle picking, collisions, trails, subemitters,
 shadows, lighting, GPU readback or gameplay callbacks. Use the

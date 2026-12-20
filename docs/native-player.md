@@ -281,7 +281,7 @@ recheck before launching windows. A `native_desktop_locked` error means unlock
 the Mac, keep it unlocked and retry with a fresh evidence directory. Headless and
 package-only checks do not need this gate. An unavailable lock observation still
 leaves actual GPU/audio/window checks mandatory; passing preflight is not device
-acceptance. [The latest closeout record](native-verification-closeout.json)
+acceptance. [The latest closeout record](evidence/native-verification-closeout.json)
 records passing macOS resource, upload, page and packaged save/relaunch checks.
 
 ```sh
@@ -310,7 +310,7 @@ Observe modal/focus changes on the next sample after redraw; do not assume those
 device observations already describe a component changed by the same step.
 Focus, save/load and controller-ownership resets also require a neutral input
 boundary before a fresh press, preserving the shared release barrier. The
-[UI native follow-up](ui-native-acceptance.json) records nested-modal, drag,
+[UI native follow-up](evidence/ui-native-acceptance.json) records nested-modal, drag,
 save/relaunch and exact replay evidence using these boundaries.
 
 With `--script`, the tape exclusively supplies gameplay keyboard/pointer input;
@@ -335,11 +335,11 @@ reports for each build and OS; source-level support is not device acceptance.
 
 The page helper checks a small mixed terrain/tile fixture, worker cancellation,
 edited residency, native saves and exact browser continuation. Its `--headless`
-mode checks workers and real browser GPUs only. The [original page record](native-pages-acceptance.json)
-retains its blocked window attempt; the [completed macOS closeout](native-verification-closeout.json)
+mode checks workers and real browser GPUs only. The [original page record](evidence/native-pages-acceptance.json)
+retains its blocked window attempt; the [completed macOS closeout](evidence/native-verification-closeout.json)
 adds real native presentation, cancellation and disk-save continuation.
 
-The [recorded macOS acceptance](native-player-acceptance.json) also includes a
+The [recorded macOS acceptance](evidence/native-player-acceptance.json) also includes a
 separate check with real OS keyboard and pointer events: movement, UI activation,
 save/load, camera preservation and visible pause/resume state. This does not
 establish controller coverage or audible speaker output.

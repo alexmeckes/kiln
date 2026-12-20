@@ -16,7 +16,7 @@ S times the tick rate, so S = 60 overflows on any device that holds 60 ticks per
 to 60 per second: the hk_pixel8 AVD presents about 9.5 frames per second, about 36 ticks per
 second (S = 40 gave 1,767 frames at background and 1,779 at resume). On a phone at 60 ticks
 per second S of about 45 is the most that fits after the 1,412-frame overhead recorded in
-docs/mobile-acceptance.json, so 40 stays inside the bound everywhere. The run fails if any
+docs/evidence/mobile-acceptance.json, so 40 stays inside the bound everywhere. The run fails if any
 recorded trace is truncated.
 
 Crash markers are counted only in logcat lines written since the device clock read before

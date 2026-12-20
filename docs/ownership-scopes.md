@@ -155,7 +155,7 @@ jobs, requires 12 GiB free and pinned wasm-bindgen, and writes compressed traces
 and `report.json` to a fresh output directory. It creates no game or private
 compiler cache and makes no GPU or device-input claim.
 
-The [recorded acceptance](ownership-scopes-acceptance.json) contains 118 focused
+The [recorded acceptance](evidence/ownership-scopes-acceptance.json) contains 118 focused
 integration tests plus 11 unit tests, all eight exact native/Wasm cases, and the
 existing motion fixture's complete-state compatibility check. It also records
 native/Wasm Clippy, matching CLI/web rebuilds and bounded storage cleanup.

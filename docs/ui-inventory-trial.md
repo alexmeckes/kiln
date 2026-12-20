@@ -54,7 +54,7 @@ Eight new collection cases run alongside the original nine inventory cases and
 20 popup cases. A negative case exhausts the Hand revision and proves failed
 second-owner preparation leaves the Bag and inventory untouched. The final
 source was rebuilt and compared after a Clippy correction; the
-[acceptance record](ui-inventory-composition-acceptance.json) pins that result.
+[acceptance record](evidence/ui-inventory-composition-acceptance.json) pins that result.
 
 ## Original composition
 

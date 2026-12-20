@@ -85,5 +85,5 @@ The participant correctly left browser play unverified after binding was denied.
 Separate coordinator checks of the unchanged submitted build verified physical
 keyboard movement and collection on actual WebGPU and WebGL2. These checks do not
 turn into participant-performed evidence. The compact identities, usage counters,
-audit and results are in [agent-evaluation-pilot.json](agent-evaluation-pilot.json);
+audit and results are in [evidence/agent-evaluation-pilot.json](evidence/agent-evaluation-pilot.json);
 local raw transcripts and screenshots remain in ignored `test-results/agent-evaluation`.

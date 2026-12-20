@@ -168,7 +168,7 @@ editing, eviction, return and native disk-save continuation in a small fixture.
 It also compares six complete native/Wasm saved states and eight continuation
 ticks per state while drawing terrain and tiles on WebGPU and WebGL.
 `--headless` explicitly omits native window/device acceptance; `--skip-build` is
-for iteration only. See the [recorded scope](native-pages-acceptance.json).
+for iteration only. See the [recorded scope](evidence/native-pages-acceptance.json).
 
 ## Verification
 
@@ -214,9 +214,9 @@ Follow [build storage discipline](build-storage.md); the 8 GiB SDK maintenance
 trigger still applies. Device evidence is scoped to the recorded build and OS,
 not Windows execution, audible speakers, pixel identity or memory benchmarking.
 
-The [original acceptance record](resource-loading-acceptance.json) and
-[GPU upload follow-up](gpu-upload-acceptance.json) retain their earlier browser,
-unit and blocked native attempts. The [completed macOS closeout](native-verification-closeout.json)
+The [original acceptance record](evidence/resource-loading-acceptance.json) and
+[GPU upload follow-up](evidence/gpu-upload-acceptance.json) retain their earlier browser,
+unit and blocked native attempts. The [completed macOS closeout](evidence/native-verification-closeout.json)
 adds current native presentation, staged transfer bounds, three-scene ownership,
 cancellation, exact Wasm continuation and packaged save/relaunch. Large-asset
 partial-upload cancellation and pixel equality remain browser checks; these

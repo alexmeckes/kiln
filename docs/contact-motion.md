@@ -102,5 +102,5 @@ Negative tests cover malformed requests, forged recovery histories, replacement
 and supersession. Full native-dev and release Node-Wasm observations are compared.
 No new game, private compiler cache, GPU/device or performance claim.
 
-[Recorded acceptance](contact-motion-acceptance.json) pins source hashes, checks
+[Recorded acceptance](evidence/contact-motion-acceptance.json) pins source hashes, checks
 and artifact evidence. Older acceptance records keep their original scope.

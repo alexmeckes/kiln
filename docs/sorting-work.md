@@ -59,7 +59,7 @@ allocation traffic, no comparison increase in these six fixture cases, exact
 native pixels/state/diagnostics, and saved restoration. Ten corrupted-report
 controls check that missing work and mismatches fail.
 
-See the [source-pinned acceptance](sorting-work-acceptance.json). Allocation and
+See the [source-pinned acceptance](evidence/sorting-work-acceptance.json). Allocation and
 comparison counts do not establish FPS, frame time or total memory. Keep logs,
 fixtures, captures and saves; remove only completed proof executables after the
 usual idle/open-file checks.

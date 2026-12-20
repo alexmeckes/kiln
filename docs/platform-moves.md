@@ -118,5 +118,5 @@ replacement and coexistence with ordinary turns that subdivide the solver.
 The verifier compares complete native-dev and release Node-Wasm snapshots and
 checkpoints using the shared cache. No new game, GPU, device or performance claim.
 
-[Recorded acceptance](platform-moves-acceptance.json) pins the verified sources,
+[Recorded acceptance](evidence/platform-moves-acceptance.json) pins the verified sources,
 checks and artifacts. Earlier acceptance records retain their original scope.

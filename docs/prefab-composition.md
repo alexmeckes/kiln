@@ -184,7 +184,7 @@ Focused checks are the feature `prefab_composition` tests, CLI
 `prefab_composition`, `prefab_composition_graph` and `prefab_changes` tests, and
 `node crates/engine_features/examples/verify_prefab_composition.mjs`. The browser
 fixture and recorded evidence are described in [the script guide](../scripts/README.md)
-and [acceptance record](prefab-composition-acceptance.json).
+and [acceptance record](evidence/prefab-composition-acceptance.json).
 
 This milestone does not add a visual variant editor, automatic dependency
 repinning, atomic source-and-scene rollout, runtime prefab streaming or arbitrary
@@ -225,7 +225,7 @@ capture uses the identical request ID and payload, including hierarchy selection
 a changed scene requires reconsidering the capture rather than refreshing its
 guard blindly. The complete observed graph is validated before hierarchy traversal.
 
-See the [combined intrinsic UI acceptance record](ui-intrinsic-acceptance.json)
+See the [combined intrinsic UI acceptance record](evidence/ui-intrinsic-acceptance.json)
 for public capture/instantiate retries and native/Wasm/browser layout checks.
 
 ## Checking prefab identity costs

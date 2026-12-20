@@ -137,4 +137,4 @@ performance evidence.
 The verifier uses the existing repository cache and two Cargo jobs, requires pinned
 Rust/Wasm tools, wasm-bindgen 0.2.129 and 12 GiB free, and writes compressed traces
 and artifact hashes into a fresh directory. Node bindings are temporary. See the
-[acceptance record](rotation-sweeps-acceptance.json).
+[acceptance record](evidence/rotation-sweeps-acceptance.json).

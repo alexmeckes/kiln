@@ -184,4 +184,4 @@ and repeated full captures against a full queue. Payload/validation caches remov
 unchanged work, and stopping after the first capacity rejection reduced rejected
 attempts in the large fixture from 820 to 207. Neither optimization skips admission
 validation or changes the canonical route. See the compact
-[acceptance record](navigation2d-budgeted-acceptance.json) for checks and artifacts.
+[acceptance record](evidence/navigation2d-budgeted-acceptance.json) for checks and artifacts.

@@ -54,7 +54,7 @@ next valid draw. Cross-backend pixels need not be identical.
 
 Run the browser proof with fresh `web/pkg` using the runtime-rendering server and
 `scripts/check-runtime-rendering.mjs` described in the [scripts guide](../scripts/README.md).
-Stop the owned server/browser after the proof. Review the [acceptance record](staging-work-acceptance.json)
+Stop the owned server/browser after the proof. Review the [acceptance record](evidence/staging-work-acceptance.json)
 for the measured build. No frame-time or FPS claim follows from allocation counts;
 a busy machine is suitable for these structural checks.
 

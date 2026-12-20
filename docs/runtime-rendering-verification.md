@@ -71,25 +71,25 @@ GPUs, particle performance superiority, all host export/lifecycle behavior or
 physical collision with shader-displaced geometry. Native/Wasm complete-state
 parity is checked separately by the CPU fixtures.
 
-Recorded results: [2026-10-22 acceptance](runtime-rendering-acceptance.json).
-The [2026-10-30 presentation acceptance](presentation-surfaces-acceptance.json)
+Recorded results: [2026-10-22 acceptance](evidence/runtime-rendering-acceptance.json).
+The [2026-10-30 presentation acceptance](evidence/presentation-surfaces-acceptance.json)
 records the extended UI/live-fade fixtures, real browser input, native package
 save/relaunch, and Android/iOS Simulator lifecycle and exact Wasm replay checks.
 
-Recorded screen-effect results: [2026-10-30 acceptance](screen-effects-acceptance.json).
+Recorded screen-effect results: [2026-10-30 acceptance](evidence/screen-effects-acceptance.json).
 
-Recorded GPU atlas/curve results: [2026-10-30 acceptance](gpu-particle-style-acceptance.json).
+Recorded GPU atlas/curve results: [2026-10-30 acceptance](evidence/gpu-particle-style-acceptance.json).
 
-Recorded finite-emission results: [2026-10-31 acceptance](gpu-emission-acceptance.json).
+Recorded finite-emission results: [2026-10-31 acceptance](evidence/gpu-emission-acceptance.json).
 
-Recorded GPU depth/transparency results: [2026-10-31 acceptance](gpu-depth-acceptance.json).
+Recorded GPU depth/transparency results: [2026-10-31 acceptance](evidence/gpu-depth-acceptance.json).
 
 GPU control composition adds three native Metal/WebGPU cases: empty preview,
 animated burst with an audio cue request, and stopped output. Complete preview
 components match native/Wasm; browser continuation checks saved state and restored
 pixels without replaying cues. Unselected ambient GPU state stays frozen. WebGL
 rejects these compute cases. The audio assertion covers mixer intent and receipts,
-not speaker output. [Recorded acceptance](gpu-controls-acceptance.json).
+not speaker output. [Recorded acceptance](evidence/gpu-controls-acceptance.json).
 
 Visibility adds seven cases covering mixed/fully offscreen populations, detached
 world/local births, a secondary camera, an offscreen weighted population above the
@@ -103,7 +103,7 @@ has no latency threshold. Compare the same fixture against a pre-culling build
 for timing context, and retain failed/noisy runs. The recorded baseline used the
 same stress sources and timing loop before culling assertions were added. These
 default native development-profile measurements do not establish an FPS
-improvement. [Recorded visibility results](gpu-visibility-acceptance.json).
+improvement. [Recorded visibility results](evidence/gpu-visibility-acceptance.json).
 
 GPU continuation cases use the live runtime, while selected sequence cases keep
 the isolated sequence preview. Static `WasmSimulation.editor` instances have no
@@ -126,7 +126,7 @@ GPU readback is test-only and never enters simulation. The feature conformance
 helper additionally compares complete local/world shaped checkpoints, pending
 bursts, pause, cancellation and continuation across native/Wasm.
 
-[Shaped-emission acceptance](gpu-shapes-acceptance.json) records the shaped-emission
+[Shaped-emission acceptance](evidence/gpu-shapes-acceptance.json) records the shaped-emission
 shader revision and compatibility comparison. On Metal and WebGPU, 57 of 58 earlier captures
 are bit-identical; the initial legacy loop differs at seven pixels by at most two
 8-bit color levels. Its authored source and source pin are unchanged. This is

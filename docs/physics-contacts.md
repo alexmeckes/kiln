@@ -122,4 +122,4 @@ checkpoints. It uses the SDK's existing `target`, requires 12 GiB free, and writ
 compressed evidence to a fresh output directory. It creates no game or private
 Cargo cache. This is CPU simulation evidence, not a GPU or device acceptance test.
 
-Recorded validation and artifact hashes: [contact acceptance](physics-contacts-acceptance.json).
+Recorded validation and artifact hashes: [contact acceptance](evidence/physics-contacts-acceptance.json).

@@ -283,7 +283,7 @@ This single exercise was not blinded: the repairing agent had previously worked 
 
 ## Watched-system acceptance and small repair comparison
 
-[The acceptance record](system-watch-acceptance.json) preserves the public checks,
+[The acceptance record](evidence/system-watch-acceptance.json) preserves the public checks,
 exact state/replay boundary, optional tracing overhead and two fresh agent trials.
 One Sol participant in each condition repaired the same three authored fixture
 faults, with identical initial scene hashes and one frozen executable. Both repaired

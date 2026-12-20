@@ -73,5 +73,5 @@ continuation. Alignment and stretch are computed once per particle/view, then re
 vertices. Native shader readback checks the resulting dimensions, direction and caps.
 See [the rendering verification guide](runtime-rendering-verification.md).
 
-The [recorded acceptance](particle-billboards-acceptance.json) pins the tested
+The [recorded acceptance](evidence/particle-billboards-acceptance.json) pins the tested
 source and local evidence; it is not evidence for later revisions.

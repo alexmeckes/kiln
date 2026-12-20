@@ -234,7 +234,7 @@ restore. Compatible simulation/catalog identities remain required.
 The extended [reservation fixture](reservations.md#verification) compares twelve
 atomic cases over four native/Wasm continuation boundaries each, including mixed
 effects, contention, paused release, destruction, cancellation and acknowledged
-receipts. See [recorded acceptance](reservation-guards-acceptance.json).
+receipts. See [recorded acceptance](evidence/reservation-guards-acceptance.json).
 
 ## Boundary and failure behavior
 
@@ -312,7 +312,7 @@ build cache and compresses its traces. It does not create a game or claim browse
 GPU or device parity.
 
 The recorded acceptance results and storage accounting are in
-[atomic-commands-acceptance.json](atomic-commands-acceptance.json).
+[evidence/atomic-commands-acceptance.json](evidence/atomic-commands-acceptance.json).
 
 For typed component continuation and staging measurements:
 
@@ -327,7 +327,7 @@ Run the benchmark after compilation stops. It compares successful whole-entity
 and typed-component batches at 32 and 256 entities in alternating trials, with
 allocation and timing scope recorded in its output. CPU staging measurements do
 not establish game frame rates. The typed-component acceptance results are in
-[atomic-components-acceptance.json](atomic-components-acceptance.json).
+[evidence/atomic-components-acceptance.json](evidence/atomic-components-acceptance.json).
 
 The recorded release run edits 32 components per batch. Removing redundant
 scratch ECS construction from plain-component normalization reduced capture
@@ -359,7 +359,7 @@ node scripts/check-atomic-read-guards.mjs NEW_DIRECTORY
 The engine-only fixture compares complete original/restored native and Node/Wasm
 state, including a pending save normalized by actual JavaScript stringify/parse.
 Recorded checks and storage accounting are in
-[atomic-read-guards-acceptance.json](atomic-read-guards-acceptance.json).
+[evidence/atomic-read-guards-acceptance.json](evidence/atomic-read-guards-acceptance.json).
 
 The same verifier also runs the [timed switch and gate example](timed-gate-trial.md):
 input edges, timer refresh, queued-close cancellation, lifetime reuse and bounded

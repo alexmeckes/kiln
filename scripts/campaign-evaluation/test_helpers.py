@@ -44,7 +44,7 @@ def running(pid):
 
 class HelperTests(unittest.TestCase):
     def test_attempt_costs_include_failures_and_require_complete_evidence(self):
-        report = support.read(support.SDK / "docs/campaign-agent-results.json")
+        report = support.read(support.SDK / "docs/evidence/campaign-agent-results.json")
         first, second = report["attempts"]
         summary = summarize_attempts(report)
         self.assertEqual(summary["verified_fraction"], 0.5)
