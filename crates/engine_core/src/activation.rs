@@ -31,9 +31,28 @@ impl EngineWorld {
         self.insert(id, Activation { enabled })
     }
     pub fn query_active<T: Component>(&self) -> Vec<String> {
-        self.query::<T>()
-            .into_iter()
-            .filter(|id| self.is_entity_active(id))
+        self.iter::<T>()
+            .filter(|(id, _)| self.is_entity_active(id))
+            .map(|(id, _)| id.to_owned())
             .collect()
+    }
+    /// Reusable-buffer variant of [`Self::query_active`], preserving `out`'s outer
+    /// and inner `String` capacities across steady-state calls in ascending UUID order.
+    pub fn query_active_into<T: Component>(&self, out: &mut Vec<String>) {
+        let mut written = 0usize;
+        for (id, _) in self.iter::<T>() {
+            if !self.is_entity_active(id) {
+                continue;
+            }
+            if written < out.len() {
+                let slot = &mut out[written];
+                slot.clear();
+                slot.push_str(id);
+            } else {
+                out.push(id.to_owned());
+            }
+            written += 1;
+        }
+        out.truncate(written);
     }
 }

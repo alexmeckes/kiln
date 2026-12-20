@@ -79,10 +79,18 @@ impl LastStepRecord {
         self.this_run = this_run.get();
         self.world_swapped = world_swapped;
         self.event_count = event_count;
+        const MAX_LAST_STEP_STRUCTURAL_CAP: usize = 1_024;
+        const MAX_LAST_STEP_RESOURCES_CAP: usize = 256;
         self.structural.clear();
+        if self.structural.capacity() > MAX_LAST_STEP_STRUCTURAL_CAP {
+            self.structural.shrink_to_fit();
+        }
         self.structural
             .extend(world.structural_changes().map(str::to_owned));
         self.touched_resource_indices.clear();
+        if self.touched_resource_indices.capacity() > MAX_LAST_STEP_RESOURCES_CAP {
+            self.touched_resource_indices.shrink_to_fit();
+        }
         if !world_swapped {
             let mut touched_iter = world.touched_resources().peekable();
             for (idx, name) in world.registry.resources.keys().enumerate() {

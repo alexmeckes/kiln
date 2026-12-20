@@ -945,6 +945,12 @@ impl ReadWorld<'_> {
         Ok(self.world.query::<T>())
     }
 
+    pub fn query_into<T: Component>(&self, out: &mut Vec<String>) -> Result<(), String> {
+        self.component::<T>()?;
+        self.world.query_into::<T>(out);
+        Ok(())
+    }
+
     pub fn iter<T: Component>(&self) -> Result<impl Iterator<Item = (&str, &T)>, String> {
         self.component::<T>()?;
         Ok(self.world.iter::<T>())
@@ -966,6 +972,12 @@ impl ReadWorld<'_> {
     pub fn ids(&self) -> Result<Vec<String>, String> {
         self.permit_cap(CAP_ENTITIES, ENTITIES)?;
         Ok(self.world.ids())
+    }
+
+    pub fn ids_into(&self, out: &mut Vec<String>) -> Result<(), String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        self.world.ids_into(out);
+        Ok(())
     }
 
     pub fn parent(&self, id: &str) -> Result<Option<&str>, String> {
@@ -1192,6 +1204,12 @@ impl SystemWorld<'_> {
         Ok(self.world.query::<T>())
     }
 
+    pub fn query_into<T: Component>(&self, out: &mut Vec<String>) -> Result<(), String> {
+        self.component::<T>(false)?;
+        self.world.query_into::<T>(out);
+        Ok(())
+    }
+
     pub fn iter<T: Component>(&self) -> Result<impl Iterator<Item = (&str, &T)>, String> {
         self.component::<T>(false)?;
         Ok(self.world.iter::<T>())
@@ -1224,6 +1242,12 @@ impl SystemWorld<'_> {
     pub fn ids(&self) -> Result<Vec<String>, String> {
         self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         Ok(self.world.ids())
+    }
+
+    pub fn ids_into(&self, out: &mut Vec<String>) -> Result<(), String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
+        self.world.ids_into(out);
+        Ok(())
     }
 
     pub fn parent(&self, id: &str) -> Result<Option<&str>, String> {
