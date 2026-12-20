@@ -16,7 +16,7 @@ pub(super) struct SceneBuilder {
 }
 impl SceneBuilder {
     /// The render pipelines in one [`ScenePipelines`].
-    pub(super) const PIPELINES: u32 = 17;
+    pub(super) const PIPELINES: u32 = 18;
 
     pub(super) fn build(&self, format: wgpu::TextureFormat) -> ScenePipelines {
         let (device, shader) = (&self.device, &self.shader);
@@ -127,6 +127,13 @@ impl SceneBuilder {
                 format,
                 false,
                 false,
+            ),
+            opaque_culled: geometry_pipeline_mode(
+                device,
+                shader,
+                material_pipeline_layout,
+                format,
+                GeometryPass::OpaqueCulled,
             ),
             blend: geometry_pipeline(
                 device,
@@ -257,6 +264,41 @@ impl SceneRenderer {
         if backend == wgpu::Backend::Gl { 1 } else { 8 }
     }
 
+    /// Select device limits for adapter admission:
+    /// - Full native/WebGPU adapters (`backend != Backend::Gl` and WebGPU-compliant downlevel caps)
+    ///   receive full WebGPU baseline limits scaled to the adapter's resolution/buffer limits
+    ///   instead of being artificially throttled to WebGL2 minimums.
+    /// - WebGL2 / downlevel adapters stay on `downlevel_webgl2_defaults()`, with the bounded
+    ///   compute bump when GPU particles are supported.
+    pub fn select_device_limits(
+        backend: wgpu::Backend,
+        downlevel_webgpu_compliant: bool,
+        adapter_limits: &wgpu::Limits,
+        gpu_particles_supported: bool,
+    ) -> (wgpu::Limits, &'static str) {
+        if backend != wgpu::Backend::Gl && downlevel_webgpu_compliant {
+            let defaults = wgpu::Limits::defaults()
+                .using_resolution(adapter_limits.clone())
+                .using_alignment(adapter_limits.clone());
+            // Only pick full WebGPU limits if the adapter satisfies every field.
+            if defaults.check_limits(adapter_limits) {
+                return (defaults, "webgpu_native");
+            }
+        }
+        let mut limits =
+            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits.clone());
+        if gpu_particles_supported {
+            limits.max_storage_buffers_per_shader_stage = 1;
+            limits.max_storage_buffer_binding_size = 393216;
+            limits.max_compute_invocations_per_workgroup = 64;
+            limits.max_compute_workgroup_size_x = 64;
+            limits.max_compute_workgroup_size_y = 1;
+            limits.max_compute_workgroup_size_z = 1;
+            limits.max_compute_workgroups_per_dimension = 128;
+        }
+        (limits, "downlevel_webgl2")
+    }
+
     async fn create_for_surface(
         instance: wgpu::Instance,
         surface: Option<wgpu::Surface<'static>>,
@@ -312,9 +354,11 @@ impl SceneRenderer {
             .flags
             .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
         let adapter_limits = adapter.limits();
+        let downlevel = adapter.get_downlevel_capabilities();
+        let view_formats_supported = info.backend != wgpu::Backend::Gl
+            && downlevel.flags.contains(wgpu::DownlevelFlags::VIEW_FORMATS);
         let gpu_particles_supported = info.backend != wgpu::Backend::Gl
-            && adapter
-                .get_downlevel_capabilities()
+            && downlevel
                 .flags
                 .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
             && adapter_limits.max_storage_buffers_per_shader_stage >= 1
@@ -322,17 +366,14 @@ impl SceneRenderer {
             && adapter_limits.max_compute_invocations_per_workgroup >= 64
             && adapter_limits.max_compute_workgroup_size_x >= 64
             && adapter_limits.max_compute_workgroups_per_dimension >= 128;
-        let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits);
-        if gpu_particles_supported {
-            limits.max_storage_buffers_per_shader_stage = 1;
-            limits.max_storage_buffer_binding_size = 393216;
-            limits.max_compute_invocations_per_workgroup = 64;
-            limits.max_compute_workgroup_size_x = 64;
-            limits.max_compute_workgroup_size_y = 1;
-            limits.max_compute_workgroup_size_z = 1;
-            limits.max_compute_workgroups_per_dimension = 128;
-        }
+        let (limits, limits_profile) = Self::select_device_limits(
+            info.backend,
+            downlevel.is_webgpu_compliant(),
+            &adapter_limits,
+            gpu_particles_supported,
+        );
         let max_dimension = limits.max_texture_dimension_2d;
+        let max_storage_buffers = limits.max_storage_buffers_per_shader_stage;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Scene renderer"),
@@ -536,9 +577,17 @@ impl SceneRenderer {
         let texture_layout = texture_gpu::layout(&device);
         let soft_layout = soft_particles::layout(&device);
         let white_image = texture::from_rgba(1, 1, vec![255; 4]);
+        let (white_srgb, white_linear) = if view_formats_supported {
+            texture_gpu::upload_aliased(&device, &queue, &white_image)
+        } else {
+            (
+                texture_gpu::upload(&device, &queue, &white_image),
+                texture_gpu::upload_encoded(&device, &queue, &white_image, false),
+            )
+        };
         let white_texture = GpuTexture {
-            srgb: texture_gpu::upload(&device, &queue, &white_image),
-            linear: texture_gpu::upload_encoded(&device, &queue, &white_image, false),
+            srgb: white_srgb,
+            linear: white_linear,
             sampler: texture_gpu::create_sampler(
                 &device,
                 texture::Sampler::default(),
@@ -711,6 +760,9 @@ impl SceneRenderer {
             "power_preference":power_preference_label,
             "desired_maximum_frame_latency":config.desired_maximum_frame_latency,
             "anisotropy_clamp":anisotropy_clamp,
+            "device_limits_profile":limits_profile,
+            "max_storage_buffers_per_shader_stage":max_storage_buffers,
+            "hardware_backface_culling":true,
             "renderer":"Rust / wgpu 30.0.1", "profile":"scene renderer",
             "max_texture_dimension":max_dimension, "instancing":true, "depth_buffer":true,
             "meshes":["box","sphere","capsule","cylinder","ring","GLB static triangle primitives","GLB weighted skinned primitives"],
@@ -723,6 +775,7 @@ impl SceneRenderer {
             "textures":{
                 "formats":["PNG 8-bit","JPEG 8-bit"],
                 "color_space":"sRGB color/emissive and linear normal/metallic-roughness",
+                "view_format_aliasing":view_formats_supported,
                 "mipmaps":"role-specific linear-light color or linear data box filtering", "external_sampler":"repeat / trilinear",
                 "max_dimension":texture::MAX_DIMENSION, "max_decoded_bytes":texture::MAX_DECODED_BYTES,
                 "cache_budget_bytes":texture::MAX_TEXTURE_CACHE_BYTES
@@ -830,6 +883,7 @@ impl SceneRenderer {
             post_passes,
             render_cache,
             hdr_supported,
+            view_formats_supported,
             active_hdr: hdr_supported,
             active_accumulation: if hdr_supported {
                 post::Accumulation::Rgba16Float

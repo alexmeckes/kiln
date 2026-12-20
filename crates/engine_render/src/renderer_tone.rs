@@ -151,6 +151,7 @@ impl ToneSettings {
 
 pub(super) struct Tone {
     layout: wgpu::BindGroupLayout,
+    ssao: [wgpu::RenderPipeline; 3],
     tone: wgpu::RenderPipeline,
     fxaa: wgpu::RenderPipeline,
     bloom_hdr: Option<[wgpu::RenderPipeline; 3]>,
@@ -162,6 +163,8 @@ pub(super) struct Textures<'a> {
     pub scene: &'a wgpu::TextureView,
     pub bloom_a: &'a wgpu::TextureView,
     pub bloom_b: &'a wgpu::TextureView,
+    pub ssao_a: &'a wgpu::TextureView,
+    pub ssao_b: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub tone: &'a wgpu::TextureView,
     pub antialiased: &'a wgpu::TextureView,
@@ -177,6 +180,7 @@ struct Stage {
 pub(super) struct Bindings {
     settings: wgpu::Buffer,
     last_settings: Rc<Cell<Option<[u32; TONE_SETTINGS_WORDS]>>>,
+    ssao: [Stage; 3],
     bloom: [Stage; 3],
     tone: Stage,
     /// Tone mapping into `antialiased`, for a frame with a grade.
@@ -189,16 +193,17 @@ pub(super) struct Bindings {
 impl Tone {
     pub fn new(device: &wgpu::Device, hdr_supported: bool) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Tone source/bloom/settings/depth"),
+            label: Some("Tone source/bloom/settings/depth/ssao"),
             entries: &[
                 texture_layout(0),
                 texture_layout(1),
                 uniform_layout(2, std::mem::size_of::<ToneSettings>()),
                 texture_layout(3),
+                texture_layout(4),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Bloom, tone mapping and FXAA"),
+            label: Some("Bloom, SSAO, tone mapping and FXAA"),
             source: wgpu::ShaderSource::Wgsl(program_shader::TONE.into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -216,7 +221,13 @@ impl Tone {
                 make("bloom_vertical", format),
             ]
         };
+        let ssao = [
+            make("ssao_raw_fragment", wgpu::TextureFormat::Rgba8Unorm),
+            make("ssao_blur_horizontal", wgpu::TextureFormat::Rgba8Unorm),
+            make("ssao_blur_vertical", wgpu::TextureFormat::Rgba8Unorm),
+        ];
         Self {
+            ssao,
             tone: make("tone_fragment", DISPLAY_FORMAT),
             fxaa: make("fxaa_fragment", DISPLAY_FORMAT),
             bloom_hdr: hdr_supported.then(|| bloom(wgpu::TextureFormat::Rgba16Float)),
@@ -233,6 +244,7 @@ impl Tone {
         );
         let stage = |source: &wgpu::TextureView,
                      bloom: &wgpu::TextureView,
+                     ssao: &wgpu::TextureView,
                      output: &wgpu::TextureView| Stage {
             group: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Tone source binding"),
@@ -254,26 +266,85 @@ impl Tone {
                         binding: 3,
                         resource: wgpu::BindingResource::TextureView(textures.depth),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(ssao),
+                    },
                 ],
             }),
             output: output.clone(),
         };
         Bindings {
-            bloom: [
-                stage(textures.scene, textures.scene, textures.bloom_a),
-                stage(textures.bloom_a, textures.bloom_a, textures.bloom_b),
-                stage(textures.bloom_b, textures.bloom_b, textures.bloom_a),
+            ssao: [
+                stage(
+                    textures.scene,
+                    textures.scene,
+                    textures.ssao_b,
+                    textures.ssao_a,
+                ),
+                stage(
+                    textures.ssao_a,
+                    textures.scene,
+                    textures.ssao_a,
+                    textures.ssao_b,
+                ),
+                stage(
+                    textures.ssao_b,
+                    textures.scene,
+                    textures.ssao_b,
+                    textures.ssao_a,
+                ),
             ],
-            tone: stage(textures.scene, textures.bloom_a, textures.tone),
-            graded_tone: stage(textures.scene, textures.bloom_a, textures.antialiased),
-            lut: stage(textures.antialiased, textures.antialiased, textures.tone),
-            fxaa: stage(textures.tone, textures.tone, textures.antialiased),
+            bloom: [
+                stage(
+                    textures.scene,
+                    textures.scene,
+                    textures.ssao_a,
+                    textures.bloom_a,
+                ),
+                stage(
+                    textures.bloom_a,
+                    textures.bloom_a,
+                    textures.ssao_a,
+                    textures.bloom_b,
+                ),
+                stage(
+                    textures.bloom_b,
+                    textures.bloom_b,
+                    textures.ssao_a,
+                    textures.bloom_a,
+                ),
+            ],
+            tone: stage(
+                textures.scene,
+                textures.bloom_a,
+                textures.ssao_a,
+                textures.tone,
+            ),
+            graded_tone: stage(
+                textures.scene,
+                textures.bloom_a,
+                textures.ssao_a,
+                textures.antialiased,
+            ),
+            lut: stage(
+                textures.antialiased,
+                textures.antialiased,
+                textures.ssao_a,
+                textures.tone,
+            ),
+            fxaa: stage(
+                textures.tone,
+                textures.tone,
+                textures.ssao_a,
+                textures.antialiased,
+            ),
             settings,
             last_settings: Rc::new(Cell::new(None)),
         }
     }
 
-    /// Record bloom, tone mapping, game-feel post FX, the optional LUT grade and FXAA
+    /// Record SSAO, bloom, tone mapping, game-feel post FX, the optional LUT grade and FXAA
     /// for one target; returns the pass count.
     pub fn process(
         &self,
@@ -290,6 +361,12 @@ impl Tone {
             queue.write_buffer(&bindings.settings, 0, bytemuck::bytes_of(&settings_value));
         }
         let mut count = 1;
+        if post.ssao.enabled && post.ssao.intensity > 0. && params.ssao_camera.is_some() {
+            for (pipeline, stage) in self.ssao.iter().zip(&bindings.ssao) {
+                fullscreen_pass(encoder, pipeline, &stage.group, &stage.output, "SSAO pass");
+            }
+            count += 3;
+        }
         if post.bloom.enabled && params.hdr {
             let pipelines = self
                 .bloom_hdr

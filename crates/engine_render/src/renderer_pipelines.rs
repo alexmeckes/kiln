@@ -199,6 +199,7 @@ pub(super) fn geometry_pipeline_kind(
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum GeometryPass {
     Opaque,
+    OpaqueCulled,
     Blend,
     Shadow,
     Soft,
@@ -271,6 +272,8 @@ pub(super) fn geometry_pipeline_mode(
             module: shader,
             entry_point: Some(if shadow {
                 "_engine_fragment_shadow"
+            } else if mode == GeometryPass::OpaqueCulled {
+                "_engine_fragment_opaque"
             } else if mode == GeometryPass::Oit(oit::Phase::Accumulation) {
                 "_engine_fragment_oit"
             } else if mode == GeometryPass::Oit(oit::Phase::Revealage) {
@@ -298,7 +301,7 @@ pub(super) fn geometry_pipeline_mode(
             },
         }),
         primitive: wgpu::PrimitiveState {
-            cull_mode: None,
+            cull_mode: (mode == GeometryPass::OpaqueCulled).then_some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {

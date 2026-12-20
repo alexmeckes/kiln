@@ -10,6 +10,7 @@ pub(super) const MAX_PROGRAM_BYTES: usize = 512 * 1024;
 #[derive(Clone)]
 pub(super) struct ColorPipelines {
     pub opaque: wgpu::RenderPipeline,
+    pub opaque_culled: wgpu::RenderPipeline,
     pub blend: wgpu::RenderPipeline,
     pub sprite: wgpu::RenderPipeline,
     pub sprite_additive: wgpu::RenderPipeline,
@@ -286,6 +287,13 @@ pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Pro
     let color = |format| ColorPipelines {
         effects: super::effect_programs::color(device, &layouts, &compiled.wgsl, format),
         opaque: geometry_pipeline(device, &shader, &layout, format, false, false),
+        opaque_culled: super::geometry_pipeline_mode(
+            device,
+            &shader,
+            &layout,
+            format,
+            super::GeometryPass::OpaqueCulled,
+        ),
         blend: geometry_pipeline(device, &shader, &layout, format, false, true),
         sprite: sprites_gpu::pipeline(
             device,

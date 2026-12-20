@@ -96,10 +96,14 @@ impl SceneRenderer {
         let PreparedMesh {
             source_bytes,
             parsed,
-            linear_images,
             bounds,
         } = prepared;
-        let texture_bytes: usize = parsed.images.values().map(|image| image.bytes() * 2).sum();
+        let vram_copies = if self.view_formats_supported { 1 } else { 2 };
+        let texture_bytes: usize = parsed
+            .images
+            .values()
+            .map(|image| image.bytes() * vram_copies)
+            .sum();
         self.check_texture_budget(texture_bytes, parsed.textures.len())?;
         if parsed.images.values().any(|image| {
             image.levels[0].width > self.max_dimension
@@ -180,11 +184,11 @@ impl SceneRenderer {
             asset_id,
             metadata,
             parsed,
-            linear_images,
             bounds,
             source_bytes,
             resident_bytes,
             texture_bytes,
+            self.view_formats_supported,
         ));
         Ok(())
     }
@@ -226,13 +230,24 @@ impl SceneRenderer {
             ));
         }
         let image = &prepared.image;
-        self.check_texture_budget(image.bytes() * 2, 3)?;
+        let gpu_bytes = image.bytes() * if self.view_formats_supported { 1 } else { 2 };
+        let color_space = if self.view_formats_supported {
+            "sRGB + linear view aliasing (single texture)"
+        } else {
+            "sRGB color + linear data copies"
+        };
+        self.check_texture_budget(gpu_bytes, 3)?;
         let first = &image.levels[0];
         if first.width > self.max_dimension || first.height > self.max_dimension {
             return Err(error("Texture exceeds this adapter's maximum dimension"));
         }
-        let metadata = serde_json::json!({"asset_id":asset_id,"width":first.width,"height":first.height,"mip_levels":image.levels.len(),"gpu_bytes":image.bytes() * 2,"color_space":"sRGB color + linear data copies","has_alpha":image.has_alpha,"warnings":[]}).to_string();
-        self.pending_upload = Some(upload::PendingUpload::texture(asset_id, metadata, prepared));
+        let metadata = serde_json::json!({"asset_id":asset_id,"width":first.width,"height":first.height,"mip_levels":image.levels.len(),"gpu_bytes":gpu_bytes,"color_space":color_space,"has_alpha":image.has_alpha,"warnings":[]}).to_string();
+        self.pending_upload = Some(upload::PendingUpload::texture(
+            asset_id,
+            metadata,
+            prepared,
+            self.view_formats_supported,
+        ));
         Ok(())
     }
     /// Typed reference sets for native hosts to avoid JSON serialize/parse

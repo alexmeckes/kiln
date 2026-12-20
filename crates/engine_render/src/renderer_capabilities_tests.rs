@@ -7186,3 +7186,87 @@ fn wave48_contact_shadow_preserves_zero_and_grounds_low_surfaces_on_gpu() {
 
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn pr3_batch_cull_back_and_device_limits_selection_cover_native_and_webgl2() {
+    let mut opaque_mat = MaterialKey::new(
+        [TextureKey::White; 5],
+        material::Values::default().parameters(false),
+    );
+    opaque_mat.parameters[4] = 0; // Opaque
+    let mut mask_mat = opaque_mat.clone();
+    mask_mat.parameters[4] = 1; // Mask
+
+    let plain = Instance::with_model(Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.5, 0.0);
+    assert!(view_pass::batch_cull_back(&opaque_mat, &[plain]));
+    assert!(!view_pass::batch_cull_back(&mask_mat, &[plain]));
+
+    let mut double_sided = plain;
+    double_sided.material[3] = 1.0;
+    assert!(!view_pass::batch_cull_back(
+        &opaque_mat,
+        &[plain, double_sided]
+    ));
+
+    let mirrored = Instance::with_model(
+        Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)),
+        [1.0, 1.0, 1.0],
+        0.5,
+        0.0,
+    );
+    assert!(!view_pass::batch_cull_back(&opaque_mat, &[mirrored]));
+
+    let mut fading = plain;
+    fading.normal[0][3] = 0.5;
+    assert!(!view_pass::batch_cull_back(&opaque_mat, &[fading]));
+
+    // Native Metal/Vulkan/DX12/WebGPU adapters lift artificial WebGL2 limits.
+    let native_adapter = wgpu::Limits::defaults();
+    let (native_limits, native_profile) =
+        SceneRenderer::select_device_limits(wgpu::Backend::Metal, true, &native_adapter, true);
+    assert_eq!(native_profile, "webgpu_native");
+    assert!(native_limits.max_storage_buffers_per_shader_stage >= 8);
+    assert!(native_limits.max_texture_dimension_2d >= 8192);
+
+    // WebGL2 / GL backends stay on downlevel_webgl2_defaults.
+    let gl_adapter = wgpu::Limits::downlevel_webgl2_defaults();
+    let (gl_limits, gl_profile) =
+        SceneRenderer::select_device_limits(wgpu::Backend::Gl, false, &gl_adapter, false);
+    assert_eq!(gl_profile, "downlevel_webgl2");
+    assert_eq!(gl_limits.max_storage_buffers_per_shader_stage, 0);
+}
+
+#[test]
+fn pr3_native_renderer_uses_single_aliased_texture_vram_and_native_limits_on_gpu() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([160, 120]))
+        .expect("native offscreen renderer");
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["device_limits_profile"], "webgpu_native");
+    assert_eq!(caps["hardware_backface_culling"], true);
+    assert_eq!(caps["textures"]["view_format_aliasing"], true);
+    assert!(
+        caps["max_storage_buffers_per_shader_stage"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 8
+    );
+
+    // Encode a 64x64 solid RGBA PNG and verify native upload aliases sRGB + linear
+    // views onto a single GPU texture (1x mip chain VRAM instead of 2x dual-copy).
+    let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 200, 200, 255]));
+    let mut png_bytes = Vec::new();
+    img.write_to(
+        &mut std::io::Cursor::new(&mut png_bytes),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    let expected_mip_bytes = texture::decode(&png_bytes).unwrap().bytes() as u64;
+    let id = "b".repeat(64);
+    let report: serde_json::Value =
+        serde_json::from_str(&renderer.import_texture(&id, &png_bytes).unwrap()).unwrap();
+    assert_eq!(report["gpu_bytes"].as_u64().unwrap(), expected_mip_bytes);
+    assert_eq!(
+        report["color_space"],
+        "sRGB + linear view aliasing (single texture)"
+    );
+}

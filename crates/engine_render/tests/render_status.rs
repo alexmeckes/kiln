@@ -239,10 +239,11 @@ fn prewarm_compiles_the_srgb_scene_pipelines_once_and_weighted_transparency_is_r
     let mut renderer = native_renderer();
     assert_eq!(counters(&renderer)["pipeline_prepares"], 0);
     let compiled = renderer.prewarm().expect("prewarm");
-    // 17 scene pipelines (the outline prepass with and without normals and the three
-    // cutout pixel-sprite pipelines among them) and the three outline draws (flat,
+    // 18 scene pipelines (including the hardware-culled early-Z opaque pipeline,
+    // the outline prepass with and without normals and the three cutout
+    // pixel-sprite pipelines among them) and the three outline draws (flat,
     // strength, crease) of the sRGB accumulation.
-    assert_eq!(compiled, 20);
+    assert_eq!(compiled, 21);
     assert_eq!(counters(&renderer)["pipeline_prepares"], compiled);
     assert_eq!(renderer.prewarm().expect("second prewarm"), 0);
     assert_eq!(counters(&renderer)["pipeline_prepares"], compiled);
