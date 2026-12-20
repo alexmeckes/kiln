@@ -272,7 +272,7 @@ pub fn prepare_platformer2d(
                     max: run.max,
                     one_way: surface.one_way,
                     marked: exposed
-                        && surface.normal[1] >= config.max_slope_angle.cos()
+                        && surface.normal[1] >= libm::cosf(config.max_slope_angle)
                         && (!surface.polygon || surface.scale_x >= 2. * radius + 0.08),
                 });
             }

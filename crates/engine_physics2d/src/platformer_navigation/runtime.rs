@@ -125,7 +125,7 @@ fn validate_frame(f: &PlatformerFrame2d) -> Result<(), String> {
     for n in f.graph.nodes.values() {
         let s = &f.surfaces[&surfaces::key(&f.graph, n)];
         if (n.x * s.scale_x).abs() + f.radius > s.half_width
-            || (s.polygon && s.normal[1] < f.controller.max_slope_angle.cos())
+            || (s.polygon && s.normal[1] < libm::cosf(f.controller.max_slope_angle))
         {
             return Err(
                 "Platformer station lacks the actual capsule's horizontal clearance".into(),

@@ -1388,6 +1388,7 @@ dependencies = [
  "engine_features",
  "engine_model",
  "glam 0.30.10",
+ "libm",
  "postcard",
  "rapier2d",
  "serde",
