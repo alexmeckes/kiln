@@ -23,6 +23,7 @@ struct _engine_Camera {
     sky_ground: vec4<f32>,
     light_projection_far: mat4x4<f32>,
     shadow_cascade: vec4<f32>,
+    env_fx: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> _engine_camera: _engine_Camera;
 @group(1) @binding(0) var _engine_shadow_map: texture_depth_2d;
@@ -430,6 +431,26 @@ fn _engine_analytic_ibl_specular(reflection: vec3<f32>, roughness: f32) -> vec3<
     env += sun_rgb * (0.12 * (1.0 - roughness * 0.85) * pow(r_dot_l, sun_exp));
     return env;
 }
+fn _engine_hemisphere_ambient(n: vec3<f32>) -> vec3<f32> {
+    let up = clamp(n.y, -1.0, 1.0);
+    let ambient = _engine_camera.ambient_exposure.rgb;
+    let fog_rgb = _engine_camera.fog_color_density.rgb;
+    var zenith = max(ambient * vec3<f32>(0.78, 1.05, 1.55) + vec3<f32>(0.04, 0.10, 0.22), vec3<f32>(0.0));
+    var horizon = max(mix(ambient, fog_rgb, 0.35) * 1.05 + vec3<f32>(0.08, 0.09, 0.11), vec3<f32>(0.0));
+    var ground = max(ambient * vec3<f32>(0.72, 0.54, 0.38) + vec3<f32>(0.06, 0.035, 0.015), vec3<f32>(0.0));
+    if _engine_camera.sky_zenith.w > 0.5 {
+        zenith = _engine_camera.sky_zenith.rgb;
+        horizon = _engine_camera.sky_horizon.rgb;
+        ground = _engine_camera.sky_ground.rgb;
+    }
+    let sky_t = smoothstep(0.0, 1.0, up);
+    let ground_t = smoothstep(0.0, -1.0, up);
+    let raw_hemi = mix(mix(horizon, zenith, sky_t), ground, ground_t);
+    let luma_w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let ambient_luma = max(dot(ambient, luma_w), 0.0);
+    let hemi_luma = dot((zenith + horizon * 2.0 + ground) * 0.25, luma_w);
+    return raw_hemi * (ambient_luma / max(hemi_luma, 0.25));
+}
 fn _engine_aces(color: vec3<f32>) -> vec3<f32> {
     return clamp((color * (2.51 * color + vec3<f32>(0.03))) / (color * (2.43 * color + vec3<f32>(0.59)) + vec3<f32>(0.14)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
@@ -639,6 +660,12 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     let facing = select(front, !front, input.material.w >= 2.0);
     let double_sided = fract(input.material.w * 0.5) > 0.25;
     let n = _engine_mapped_normal(shaded_input, normal_uv, normal_texel, facing);
+    var normal_variance = 0.0;
+    if lit_pbr && _engine_camera.env_fx.y > 0.0 {
+        let dndx = dpdx(n);
+        let dndy = dpdy(n);
+        normal_variance = min(dot(dndx, dndx) + dot(dndy, dndy), 1.0);
+    }
     var occlusion = 1.0;
     if lit_pbr && _engine_surface.occlusion.x > 0.0 {
         occlusion = mix(1.0, textureSample(_engine_occlusion_texture, _engine_occlusion_sampler, _engine_mapped_uv(4u, effect.uv, input.uv1)).r, _engine_surface.occlusion.x);
@@ -668,7 +695,13 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
         let texel_row = _engine_toon_texel_row(base_uv);
         color = _engine_toon_color(input.clip.xy, intensity, glint, input.instance_metadata.x, texel_row, base);
     } else if lit_pbr {
-        let roughness = clamp(input.material.x * mr.g, 0.045, 1.0);
+        var roughness = clamp(input.material.x * mr.g, 0.045, 1.0);
+        let spec_aa = _engine_camera.env_fx.y;
+        if spec_aa > 0.0 {
+            let r2 = roughness * roughness;
+            let widened_r2 = clamp(r2 + normal_variance * spec_aa * 0.5, r2, 1.0);
+            roughness = sqrt(widened_r2);
+        }
         let metallic = clamp(input.material.y * mr.b, 0.0, 1.0);
         var sky: vec3<f32>;
         if _engine_image_lighting.lightmap.x > 0.5 {
@@ -676,7 +709,13 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
         } else if _engine_image_lighting.sh[0].w > 0.5 {
             sky = _engine_environment_diffuse(n);
         } else {
-            sky = _engine_camera.ambient_exposure.rgb * (0.55 + 0.45 * max(n.y, 0.0));
+            let legacy_sky = _engine_camera.ambient_exposure.rgb * (0.55 + 0.45 * max(n.y, 0.0));
+            let hemi_weight = _engine_camera.env_fx.x;
+            if hemi_weight > 0.0 {
+                sky = mix(legacy_sky, _engine_hemisphere_ambient(n), hemi_weight);
+            } else {
+                sky = legacy_sky;
+            }
         }
         color = sky * base * (1.0 - metallic * 0.65) * occlusion;
         if _engine_image_lighting.sh[0].w > 0.5 {
@@ -700,7 +739,11 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
             color += _engine_brdf(n, v, l, base, roughness, metallic) * _engine_camera.light_color.rgb * shadow;
         }
         let clearcoat = clamp(_engine_surface.transforms[0].rotation_set.w, 0.0, 1.0);
-        let cc_roughness = clamp(_engine_surface.transforms[1].rotation_set.w, 0.045, 1.0);
+        var cc_roughness = clamp(_engine_surface.transforms[1].rotation_set.w, 0.045, 1.0);
+        if spec_aa > 0.0 {
+            let cc_r2 = cc_roughness * cc_roughness;
+            cc_roughness = sqrt(clamp(cc_r2 + normal_variance * spec_aa * 0.5, cc_r2, 1.0));
+        }
         let sheen = clamp(_engine_surface.transforms[2].rotation_set.w, 0.0, 1.0);
         let sheen_roughness = clamp(_engine_surface.transforms[3].rotation_set.w, 0.07, 1.0);
         var cc_local = vec3<f32>(0.0);
