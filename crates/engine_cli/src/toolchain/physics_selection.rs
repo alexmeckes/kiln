@@ -238,6 +238,7 @@ mod tests {
             entry_scene: "scene.json".into(),
             game_crate: "game".into(),
             engine_path: sdk.path().into(),
+            engine_git: None,
             tests: vec![],
             build: Default::default(),
         };
@@ -327,6 +328,7 @@ mod tests {
             entry_scene: "scene.json".into(),
             game_crate: "game".into(),
             engine_path: root.into(),
+            engine_git: None,
             tests: vec![],
             build: BuildSettings {
                 physics2d: false,

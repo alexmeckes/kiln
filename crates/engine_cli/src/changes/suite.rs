@@ -108,6 +108,7 @@ mod tests {
             entry_scene: "main.scene.json".into(),
             game_crate: "game".into(),
             engine_path: "../..".into(),
+            engine_git: None,
             tests: tests.iter().map(|path| (*path).into()).collect(),
             build: Default::default(),
         };

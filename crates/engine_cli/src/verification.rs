@@ -315,6 +315,7 @@ mod tests {
             entry_scene: "main.scene.json".into(),
             game_crate: "game".into(),
             engine_path: "missing-sdk".into(),
+            engine_git: None,
             tests: tests.clone(),
             build: Default::default(),
         };

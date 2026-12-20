@@ -114,11 +114,88 @@ impl ScaffoldTemplate {
     }
 }
 
+/// SDK dependency resolution options for `kiln new`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScaffoldOptions {
+    /// Explicit local SDK path (relative or absolute).
+    pub sdk_path: Option<PathBuf>,
+    /// Portable Git repository URL for Kiln crates instead of a local SDK path.
+    pub sdk_git: Option<String>,
+}
+
+fn portable_slash_path(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    if s.is_empty() { ".".into() } else { s }
+}
+
+/// Compute a portable relative path from `from` to `to` when they share a meaningful
+/// non-root prefix (or `to` is an ancestor of `from`). Returns `None` across unrelated
+/// roots (e.g., `/tmp` vs `/Users/...` or different Windows drives).
+pub(super) fn portable_relative_path(from: &Path, to: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let from_parts: Vec<Component<'_>> = from.components().collect();
+    let to_parts: Vec<Component<'_>> = to.components().collect();
+    let mut common = 0usize;
+    while common < from_parts.len()
+        && common < to_parts.len()
+        && from_parts[common] == to_parts[common]
+    {
+        common += 1;
+    }
+    let to_is_ancestor = common == to_parts.len();
+    // Require at least one shared directory below the root (e.g. `/Users` or `C:\Users`)
+    // unless `to` is directly an ancestor of `from`.
+    let min_common = if matches!(from_parts.first(), Some(Component::Prefix(_))) {
+        3
+    } else {
+        2
+    };
+    if !to_is_ancestor && common < min_common {
+        return None;
+    }
+    let mut rel = PathBuf::new();
+    for part in &from_parts[common..] {
+        if matches!(part, Component::Normal(_)) {
+            rel.push("..");
+        }
+    }
+    for part in &to_parts[common..] {
+        rel.push(part.as_os_str());
+    }
+    if rel.as_os_str().is_empty() {
+        rel.push(".");
+    }
+    Some(rel)
+}
+
+fn validate_sdk_checkout(path: &Path) -> Result<PathBuf, CliError> {
+    let canonical = fs::canonicalize(path).map_err(|e| CliError::io(path, e))?;
+    if !canonical.join("crates/engine_core/Cargo.toml").is_file() {
+        return Err(CliError::new(
+            "invalid_sdk_path",
+            format!(
+                "SDK path '{}' does not contain crates/engine_core/Cargo.toml",
+                path.display()
+            ),
+            json!({ "sdk_path": path }),
+        ));
+    }
+    Ok(canonical)
+}
+
 pub fn scaffold(path: &Path) -> Result<Value, CliError> {
-    scaffold_with_template(path, ScaffoldTemplate::Game)
+    scaffold_with_options(path, ScaffoldTemplate::Game, ScaffoldOptions::default())
 }
 
 pub fn scaffold_with_template(path: &Path, template: ScaffoldTemplate) -> Result<Value, CliError> {
+    scaffold_with_options(path, template, ScaffoldOptions::default())
+}
+
+pub fn scaffold_with_options(
+    path: &Path,
+    template: ScaffoldTemplate,
+    options: ScaffoldOptions,
+) -> Result<Value, CliError> {
     if path.exists() {
         return Err(CliError::new(
             "path_exists",
@@ -126,16 +203,99 @@ pub fn scaffold_with_template(path: &Path, template: ScaffoldTemplate) -> Result
             json!({"path":path}),
         ));
     }
-    let exe = std::env::current_exe().ok();
-    let cwd = std::env::current_dir().ok();
-    let sdk = display_path(&resolve_sdk_root_from(
-        Path::new(env!("CARGO_MANIFEST_DIR")),
-        exe.as_deref(),
-        cwd.as_deref(),
-    )?);
+    enum SdkRef {
+        Local {
+            manifest_path: PathBuf,
+            crate_base: PathBuf,
+        },
+        Git {
+            url: String,
+        },
+    }
+
+    let sdk_git = match options.sdk_git {
+        Some(raw) => {
+            let trimmed = raw.trim().to_owned();
+            if trimmed.is_empty() {
+                return Err(CliError::new(
+                    "invalid_sdk_git",
+                    "--sdk-git must be a non-empty Git repository URL",
+                    json!({ "sdk_git": raw }),
+                ));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+
+    // Validate an explicit `--sdk-path` before creating the destination directory.
+    let explicit_sdk = match options.sdk_path {
+        Some(raw) => {
+            let resolved = if raw.is_absolute() {
+                validate_sdk_checkout(&raw)?
+            } else {
+                let cwd = std::env::current_dir().map_err(|e| CliError::io(&raw, e))?;
+                validate_sdk_checkout(&cwd.join(&raw))?
+            };
+            Some((raw, resolved))
+        }
+        None => None,
+    };
+
+    let default_sdk = if sdk_git.is_none() && explicit_sdk.is_none() {
+        let exe = std::env::current_exe().ok();
+        let cwd = std::env::current_dir().ok();
+        Some(resolve_sdk_root_from(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            exe.as_deref(),
+            cwd.as_deref(),
+        )?)
+    } else {
+        None
+    };
+
     fs::create_dir_all(path).map_err(|e| CliError::io(path, e))?;
     let root = fs::canonicalize(path).map_err(|e| CliError::io(path, e))?;
     let display_root = display_path(&root);
+
+    let sdk_ref = if let Some(url) = sdk_git {
+        SdkRef::Git { url }
+    } else if let Some((_raw, resolved)) = explicit_sdk {
+        let manifest_path =
+            portable_relative_path(&root, &resolved).unwrap_or_else(|| display_path(&resolved));
+        let crate_base = if manifest_path.is_absolute() {
+            manifest_path.clone()
+        } else {
+            Path::new("..").join(&manifest_path)
+        };
+        SdkRef::Local {
+            manifest_path,
+            crate_base,
+        }
+    } else {
+        let resolved = default_sdk.expect("default sdk resolved");
+        let manifest_path =
+            portable_relative_path(&root, &resolved).unwrap_or_else(|| display_path(&resolved));
+        let crate_base = if manifest_path.is_absolute() {
+            manifest_path.clone()
+        } else {
+            Path::new("..").join(&manifest_path)
+        };
+        SdkRef::Local {
+            manifest_path,
+            crate_base,
+        }
+    };
+
+    let (engine_path, engine_git, write_local_lock) = match &sdk_ref {
+        SdkRef::Local { manifest_path, .. } => (
+            PathBuf::from(portable_slash_path(manifest_path)),
+            None,
+            true,
+        ),
+        SdkRef::Git { url } => (PathBuf::new(), Some(url.clone()), false),
+    };
+
     let manifest = Manifest {
         format_version: 1,
         name: display_root
@@ -145,44 +305,53 @@ pub fn scaffold_with_template(path: &Path, template: ScaffoldTemplate) -> Result
             .into(),
         entry_scene: "scenes/main.scene.json".into(),
         game_crate: "game".into(),
-        engine_path: sdk.clone(),
+        engine_path,
+        engine_git,
         tests: vec!["tests/advance.scenario.json".into()],
         build: template.build_settings(),
     };
-    let sdk_crate = |name: &str| {
-        toml::to_string(&BTreeMap::from([(
-            "path",
-            sdk.join("crates").join(name).to_string_lossy().into_owned(),
-        )]))
-        .unwrap()
-        .trim()
-        .strip_prefix("path = ")
-        .unwrap()
-        .to_owned()
+    let toml_quoted = |value: String| -> String {
+        toml::to_string(&BTreeMap::from([("v", value)]))
+            .unwrap()
+            .trim()
+            .strip_prefix("v = ")
+            .unwrap()
+            .to_owned()
+    };
+    let sdk_dep = |name: &str, extra: &str| -> String {
+        let inner = match &sdk_ref {
+            SdkRef::Local { crate_base, .. } => {
+                let p = portable_slash_path(&crate_base.join("crates").join(name));
+                format!("path = {}", toml_quoted(p))
+            }
+            SdkRef::Git { url } => format!("git = {}", toml_quoted(url.clone())),
+        };
+        if extra.is_empty() {
+            format!("{name} = {{ {inner} }}")
+        } else {
+            format!("{name} = {{ {inner}, {extra} }}")
+        }
     };
     let workspace = include_str!("../../templates/workspace.toml");
     let package = |name: &str| {
         format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")
     };
     let mut game = format!(
-        "{}[dependencies]\nengine_core = {{ path = {} }}\nserde = {{ version = \"1\", features = [\"derive\"] }}\nserde_json = {{ version = \"1\", features = [\"float_roundtrip\"] }}\nbevy_ecs = {{ version = \"=0.19.1\", default-features = false, features = [\"std\"] }}\n",
+        "{}[dependencies]\n{}\nserde = {{ version = \"1\", features = [\"derive\"] }}\nserde_json = {{ version = \"1\", features = [\"float_roundtrip\"] }}\nbevy_ecs = {{ version = \"=0.19.1\", default-features = false, features = [\"std\"] }}\n",
         package("game"),
-        sdk_crate("engine_core")
+        sdk_dep("engine_core", "")
     );
     game.push_str(&format!(
-        "engine_features = {{ path = {} }}\nengine_physics = {{ path = {} }}\n",
-        sdk_crate("engine_features"),
-        sdk_crate("engine_physics"),
+        "{}\n{}\n",
+        sdk_dep("engine_features", ""),
+        sdk_dep("engine_physics", ""),
     ));
     if manifest.build.physics2d {
-        game.push_str(&format!(
-            "engine_physics2d = {{ path = {} }}\n",
-            sdk_crate("engine_physics2d"),
-        ));
+        game.push_str(&format!("{}\n", sdk_dep("engine_physics2d", "")));
     }
     game.push_str(&format!(
-        "engine_model = {{ path = {} }}\nglam = {{ version = \"=0.30.10\", features = [\"scalar-math\", \"libm\"] }}\nlibm = \"=0.2.16\"\n",
-        sdk_crate("engine_model")
+        "{}\nglam = {{ version = \"=0.30.10\", features = [\"scalar-math\", \"libm\"] }}\nlibm = \"=0.2.16\"\n",
+        sdk_dep("engine_model", "")
     ));
     let native = format!(
         r#"{}[[bin]]
@@ -204,27 +373,27 @@ required-features = ["engine-feedback-worker"]
 
 [dependencies]
 game = {{ path = "../game" }}
-engine_runtime = {{ path = {}, default-features = false }}
-engine_cli = {{ path = {}, default-features = false }}
+{}
+{}
 "#,
         package("engine_project_native"),
-        sdk_crate("engine_runtime"),
-        sdk_crate("engine_cli")
+        sdk_dep("engine_runtime", "default-features = false"),
+        sdk_dep("engine_cli", "default-features = false")
     );
     let web = format!(
-        "{}[lib]\ncrate-type = [\"cdylib\"]\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {}, default-features = false }}\nengine_web = {{ path = {}, default-features = false, features = [\"webgpu\", \"webgl\"] }}\nwasm-bindgen = \"={BINDGEN_VERSION}\"\n",
+        "{}[lib]\ncrate-type = [\"cdylib\"]\n[dependencies]\ngame = {{ path = \"../game\" }}\n{}\n{}\nwasm-bindgen = \"={BINDGEN_VERSION}\"\n",
         package("engine_project_web"),
-        sdk_crate("engine_runtime"),
-        sdk_crate("engine_web")
+        sdk_dep("engine_runtime", "default-features = false"),
+        sdk_dep(
+            "engine_web",
+            "default-features = false, features = [\"webgpu\", \"webgl\"]"
+        )
     );
     let game_lib_rs = template_game_source(template);
     let mut files = BTreeMap::from([
-        ("README.md", "# Game project\n\nRun `engine feedback --project . --request tests/advance.scenario.json` for the first gameplay assertion. Build the native/Wasm pair with `engine build --project . --profile dev` when you need Studio or cross-runtime verification.\n\nImport source art with `engine asset-import --project . --path sources/asset.png`; use `result.asset_id` in components. `engine sprites --project . --request REQUEST.json` supports guarded pixel-based setup.\n\nAfter edits finish, run `engine verify --project . --output .engine/evidence/acceptance-01` (use a fresh output directory each time). This builds, tests, checks authored/live UI, compares native/Wasm simulation and save continuation, exports, and checks WebGL/WebGPU. Requires Python 3.9+, Node 22+, the SDK npm dependencies and Chromium.\n\nFor development, add `--mode iteration` to run dev build/tests/authored UI/native-Wasm parity/save checks without release export or a browser. Reports mark skipped coverage and `full_acceptance:false`. Full mode remains the default and requires both backends for full acceptance.\n\nOptional `verification.json` selects a project browser hook and UI viewports/explicit allowances. See the SDK's `docs/game-verification.md`, `docs/sprites.md`, and `docs/agent-quickstart.md`. The default browser check proves startup; write a project hook to exercise gameplay.\n".into()),
+        ("README.md", "# Game project\n\nRun `kiln feedback --project . --request tests/advance.scenario.json` for the first gameplay assertion, or play natively with live scene hot-reload via `kiln play --project . --hot-reload`. Build the native/Wasm pair with `kiln build --project . --profile dev` when you need Kiln Studio (`kiln dev --project .`) or cross-runtime verification.\n\nEdit a single scene field safely with `kiln set --project . --entity <UUID-or-label> --component <kind> --pointer </field> --value <json>`, and run the instant 5-pillar zero-compile health gate with `kiln health --project . --compact`.\n\nImport source art with `kiln asset-import --project . --path sources/asset.png`; use `result.asset_id` in components. `kiln sprites --project . --request REQUEST.json` supports guarded pixel-based setup.\n\nAfter edits finish, run `kiln verify --project . --output .engine/evidence/acceptance-01` (use a fresh output directory each time). This builds, tests, checks authored/live UI, compares native/Wasm simulation and save continuation, exports, and checks WebGL/WebGPU. Requires Python 3.9+, Node 22+, the SDK npm dependencies and Chromium.\n\nFor development, add `--mode iteration` to run dev build/tests/authored UI/native-Wasm parity/save checks without release export or a browser. Reports mark skipped coverage and `full_acceptance:false`. Full mode remains the default and requires both backends for full acceptance.\n\nOptional `verification.json` selects a project browser hook and UI viewports/explicit allowances. See the SDK's `docs/game-verification.md`, `docs/sprites.md`, and `docs/agent-quickstart.md`. The default browser check proves startup; write a project hook to exercise gameplay.\n".into()),
         ("engine.toml", toml::to_string_pretty(&manifest).unwrap()),
         ("Cargo.toml", workspace.into()),
-        // Resolved from the SDK pins for these three workspace members. Native
-        // feedback uses --locked even on the first request.
-        ("Cargo.lock", include_str!("../../templates/game.Cargo.lock").into()),
         ("game/Cargo.toml", game),
         ("app_native/Cargo.toml", native),
         ("app_web/Cargo.toml", web),
@@ -251,6 +420,14 @@ engine_cli = {{ path = {}, default-features = false }}
         ),
         (".gitignore", "/target/\n/.engine/\n/exports/\n".into()),
     ]);
+    if write_local_lock {
+        // Resolved from the SDK pins for these three workspace members. Native
+        // feedback uses --locked even on the first request.
+        files.insert(
+            "Cargo.lock",
+            include_str!("../../templates/game.Cargo.lock").into(),
+        );
+    }
     let (scene, scenario) = template_scene_and_scenario(template);
     files.insert(
         "scenes/main.scene.json",
@@ -266,7 +443,7 @@ engine_cli = {{ path = {}, default-features = false }}
         atomic_write_new(&target, text.as_bytes())?;
     }
     Ok(
-        json!({"project":display_root,"template":template.name(),"manifest":manifest,"next":"engine feedback --project <path> --request <path>/tests/advance.scenario.json","verify":"engine verify --project <path> --output <path>/.engine/evidence/acceptance-01","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
+        json!({"project":display_root,"template":template.name(),"manifest":manifest,"next":"kiln feedback --project <path> --request <path>/tests/advance.scenario.json","verify":"kiln verify --project <path> --output <path>/.engine/evidence/acceptance-01","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
     )
 }
 
@@ -672,5 +849,90 @@ mod tests {
                 .iter()
                 .any(|v| v == "3d-action")
         );
+    }
+
+    #[test]
+    fn scaffold_uses_portable_relative_paths_sdk_git_and_kiln_readme() {
+        // 1. Portable relative path helper produces clean relative paths for sibling/nested dirs.
+        assert_eq!(
+            portable_relative_path(
+                Path::new("/Users/dev/work/my-game"),
+                Path::new("/Users/dev/work/kiln")
+            ),
+            Some(PathBuf::from("../kiln"))
+        );
+        assert_eq!(
+            portable_relative_path(
+                Path::new("/Users/dev/work/kiln/examples/demo"),
+                Path::new("/Users/dev/work/kiln")
+            ),
+            Some(PathBuf::from("../.."))
+        );
+        assert_eq!(
+            portable_relative_path(
+                Path::new("/tmp/isolated"),
+                Path::new("/Users/dev/work/kiln")
+            ),
+            None
+        );
+
+        // 2. Adjacent custom SDK checkout produces relative engine_path & Cargo paths (no absolute leak).
+        let base = tempfile::tempdir().unwrap();
+        let fake_sdk = base.path().join("kiln-sdk");
+        fs::create_dir_all(fake_sdk.join("crates/engine_core")).unwrap();
+        fs::write(
+            fake_sdk.join("crates/engine_core/Cargo.toml"),
+            "[package]\nname = \"engine_core\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let rel_project = base.path().join("my-game");
+        scaffold_with_options(
+            &rel_project,
+            ScaffoldTemplate::Action3d,
+            ScaffoldOptions {
+                sdk_path: Some(fake_sdk.clone()),
+                sdk_git: None,
+            },
+        )
+        .unwrap();
+        let engine_toml = fs::read_to_string(rel_project.join("engine.toml")).unwrap();
+        assert!(
+            engine_toml.contains("engine_path = \"../kiln-sdk\""),
+            "expected portable relative engine_path in:\n{engine_toml}"
+        );
+        let game_toml = fs::read_to_string(rel_project.join("game/Cargo.toml")).unwrap();
+        assert!(
+            game_toml.contains("path = \"../../kiln-sdk/crates/engine_core\""),
+            "expected relative crate path in:\n{game_toml}"
+        );
+        let readme = fs::read_to_string(rel_project.join("README.md")).unwrap();
+        assert!(readme.contains("kiln feedback"));
+        assert!(readme.contains("kiln set"));
+        assert!(!readme.contains("`engine "));
+
+        // 3. --sdk-git emits portable git dependencies, engine_git in engine.toml, and passes manifest + health.
+        let git_project = base.path().join("git-game");
+        let git_url = "https://github.com/alexmeckes/kiln.git";
+        scaffold_with_options(
+            &git_project,
+            ScaffoldTemplate::Game,
+            ScaffoldOptions {
+                sdk_path: None,
+                sdk_git: Some(git_url.into()),
+            },
+        )
+        .unwrap();
+        let git_manifest_text = fs::read_to_string(git_project.join("engine.toml")).unwrap();
+        assert!(git_manifest_text.contains(&format!("engine_git = \"{git_url}\"")));
+        assert!(!git_manifest_text.contains("engine_path"));
+        assert!(!git_project.join("Cargo.lock").exists());
+        let git_game_toml = fs::read_to_string(git_project.join("game/Cargo.toml")).unwrap();
+        assert!(git_game_toml.contains(&format!("git = \"{git_url}\"")));
+        assert!(!git_game_toml.contains("crates/engine_core"));
+        let (_, parsed_git_manifest) = super::manifest(&git_project).unwrap();
+        assert_eq!(parsed_git_manifest.engine_git.as_deref(), Some(git_url));
+        assert!(parsed_git_manifest.engine_path.is_dir());
+        let health = crate::health::build_project_health(&git_project, 10).unwrap();
+        assert_eq!(health["passed"], true, "{health}");
     }
 }

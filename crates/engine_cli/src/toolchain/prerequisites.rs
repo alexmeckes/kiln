@@ -219,6 +219,7 @@ mod tests {
             entry_scene: "main.scene.json".into(),
             game_crate: "game".into(),
             engine_path: dir.path().to_path_buf(),
+            engine_git: None,
             tests: vec![],
             build: Default::default(),
         };
@@ -245,6 +246,7 @@ mod tests {
             entry_scene: "main.scene.json".into(),
             game_crate: "game".into(),
             engine_path: dir.path().to_path_buf(),
+            engine_git: None,
             tests: vec![],
             build: Default::default(),
         };

@@ -37,9 +37,10 @@ pub use bridge::{
     test_rust_project, test_rust_target,
 };
 pub(crate) use bridge::{execute_bridge_bytes, test_project_request};
-#[cfg(test)]
 use scaffold::resolve_sdk_root_from;
-pub use scaffold::{ScaffoldTemplate, scaffold, scaffold_with_template};
+pub use scaffold::{
+    ScaffoldOptions, ScaffoldTemplate, scaffold, scaffold_with_options, scaffold_with_template,
+};
 use serve::BuildObservations;
 pub(crate) use serve::ReloadStatus;
 pub use serve::{
@@ -139,6 +140,10 @@ fn selected_profile(value: &Value) -> BuildProfile {
     serde_json::from_value(value["profile"].clone()).unwrap_or_default()
 }
 
+fn is_empty_path(path: &Path) -> bool {
+    path.as_os_str().is_empty()
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -146,7 +151,10 @@ pub struct Manifest {
     pub name: String,
     pub entry_scene: String,
     pub game_crate: String,
+    #[serde(default, skip_serializing_if = "is_empty_path")]
     pub engine_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_git: Option<String>,
     #[serde(default)]
     pub tests: Vec<String>,
     #[serde(default)]
@@ -312,7 +320,27 @@ pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
     for (index, test) in manifest.tests.iter().enumerate() {
         manifest_input(&root, &format!("tests[{index}]"), test)?;
     }
-    let sdk = if manifest.engine_path.is_absolute() {
+    let sdk = if manifest.engine_path.as_os_str().is_empty() {
+        if manifest
+            .engine_git
+            .as_deref()
+            .is_some_and(|url| !url.trim().is_empty())
+        {
+            let exe = std::env::current_exe().ok();
+            let cwd = std::env::current_dir().ok();
+            resolve_sdk_root_from(
+                Path::new(env!("CARGO_MANIFEST_DIR")),
+                exe.as_deref(),
+                cwd.as_deref(),
+            )?
+        } else {
+            return Err(CliError::new(
+                "invalid_manifest",
+                "engine.toml must specify either engine_path or engine_git",
+                json!({}),
+            ));
+        }
+    } else if manifest.engine_path.is_absolute() {
         manifest.engine_path.clone()
     } else {
         root.join(&manifest.engine_path)

@@ -231,6 +231,7 @@ fn vendored_http_source_participates_in_application_identity() {
         entry_scene: "scene.json".into(),
         game_crate: "game".into(),
         engine_path: sdk,
+        engine_git: None,
         tests: Vec::new(),
         build: Default::default(),
     };
@@ -262,6 +263,7 @@ fn embedded_shader_and_sample_scene_edits_invalidate_application_identity() {
         entry_scene: "scene.json".into(),
         game_crate: "game".into(),
         engine_path: sdk,
+        engine_git: None,
         tests: Vec::new(),
         build: Default::default(),
     };
@@ -301,6 +303,7 @@ fn profile_identity_tracks_optimization_and_keeps_private_target() {
         entry_scene: "scene.json".into(),
         game_crate: "game".into(),
         engine_path: sdk,
+        engine_git: None,
         tests: Vec::new(),
         build: Default::default(),
     };
@@ -823,6 +826,7 @@ fn native_only_publication_verifies_natively_and_rejects_paired_web_routes() {
         entry_scene: "main.scene.json".into(),
         game_crate: "game".into(),
         engine_path: sdk,
+        engine_git: None,
         tests: vec![],
         build: Default::default(),
     };
