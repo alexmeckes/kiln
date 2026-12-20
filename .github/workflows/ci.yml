@@ -43,6 +43,26 @@ jobs:
       - name: Record fresh runner disk budget
         run: df -h . "$RUNNER_TEMP"
       - run: npm ci
+      - name: Architecture layer policy
+        run: |
+          python3 scripts/check-architecture.py
+          python3 scripts/check-architecture.py --self-test
+      - name: Arena isolation policy
+        run: |
+          python3 scripts/check-arena-isolation.py
+          python3 scripts/check-arena-isolation.py --self-test
+      - name: Handbook and documentation links
+        run: |
+          python3 scripts/check-docs.py
+          python3 scripts/check-docs.py --self-test
+      - name: Verification script unit tests
+        run: python3 -m unittest discover -s scripts/tests -v
+      - name: Third-party license allowlist (cargo-deny)
+        run: |
+          if [[ ! -x .tools/bin/cargo-deny ]] || [[ "$(.tools/bin/cargo-deny --version)" != "cargo-deny 0.22.3" ]]; then
+            cargo install cargo-deny --version 0.22.3 --locked --root .tools --force
+          fi
+          PATH="$PWD/.tools/bin:$PATH" cargo deny check licenses
       - name: Game workflow failure paths
         run: python3 scripts/check-verify-game.py
       - name: Generated artifact cleanup guards
@@ -155,7 +175,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        game: [workshop-game, tactics-game, action-game, engine-lab]
+        game: [workshop-game, tactics-game, action-game, engine-lab, neon-swarm, sky-citadel]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -191,11 +211,14 @@ jobs:
           GAME: ${{ matrix.game }}
         run: |
           python3 - <<'PY'
-          import json, os, pathlib, subprocess
+          import json, os, pathlib, re, subprocess
           root = pathlib.Path.cwd()
           project = root / 'examples' / os.environ['GAME']
           engine = root / 'target/debug/engine'
-          scene = 'scenes/hub.scene.json' if os.environ['GAME'] == 'action-game' else 'scenes/main.scene.json'
+          manifest = (project / 'engine.toml').read_text(encoding='utf-8')
+          match = re.search(r'^entry_scene\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
+          assert match, f'Missing entry_scene in {project / "engine.toml"}'
+          scene = match.group(1)
           for args in [
               ['build', '--project', str(project), '--profile', 'dev'],
               ['test', '--project', str(project)],
@@ -209,7 +232,7 @@ jobs:
                   assert result['result']['passed'], result
           PY
       - name: Native and Wasm game conformance
-        if: matrix.game != 'engine-lab'
+        if: matrix.game == 'workshop-game' || matrix.game == 'tactics-game' || matrix.game == 'action-game'
         run: node examples/${{ matrix.game }}/tools/check_conformance.mjs
       - name: Engine Lab native and Wasm conformance
         if: matrix.game == 'engine-lab'
@@ -238,7 +261,7 @@ jobs:
         if: matrix.game == 'action-game'
         run: node scripts/check-signal-navigation.mjs --output test-results/signal-navigation
       - name: Adaptive game music, overlapping cues and saved continuation
-        if: matrix.game != 'workshop-game'
+        if: matrix.game == 'action-game' || matrix.game == 'tactics-game' || matrix.game == 'engine-lab'
         run: >-
           node scripts/check-audio-games.mjs
           --game ${{ matrix.game == 'action-game' && 'signal' || matrix.game == 'engine-lab' && 'lab' || 'tactics' }}
@@ -284,6 +307,7 @@ jobs:
       - name: Pinned debugger screenshot and rejection evidence
         run: >-
           node scripts/performance-capture-check.mjs --project examples/${{ matrix.game }}
+          --scene ${{ matrix.game == 'neon-swarm' && 'scenes/arena.scene.json' || matrix.game == 'sky-citadel' && 'scenes/citadel.scene.json' || 'scenes/main.scene.json' }}
           --output test-results/capture --backend webgl --software
       - name: Campaign debugger screenshot and rejection evidence
         if: matrix.game == 'action-game'
