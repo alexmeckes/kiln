@@ -22,6 +22,7 @@ import {
   patchShadowCascadeSettings,
   patchSkySettings,
   patchToneMapping,
+  readContactShadow,
   readFogStartDistance,
   readFogSunScatter,
   readHemisphereAmbient,
@@ -1800,11 +1801,145 @@ for (const marker of [
   assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 45 marker: ${marker}`);
 }
 
+// ---------------------------------------------------------------------------
+// Wave 48: Ground Contact Shadow Attenuation (#fxContactShadow)
+// ---------------------------------------------------------------------------
+assert.deepEqual(POST_FX_BOUNDS.contact_shadow, [0, 1]);
+assert.equal(POST_FX_DEFAULTS.contact_shadow, 0);
+
+// Reader & clamping
+assert.equal(readContactShadow({}), 0);
+assert.equal(readContactShadow({ environment: { contact_shadow: 0.65 } }), 0.65);
+assert.equal(readContactShadow({ environment: { contactShadow: 0.4 } }), 0.4);
+assert.equal(readContactShadow({ environment: { contact_shadow: 3.5 } }), 1);
+assert.equal(readContactShadow({ environment: { contact_shadow: -0.5 } }), 0);
+assert.equal(readPostFx({ environment: { contact_shadow: 0.75 } }).contact_shadow, 0.75);
+
+// Validation bounds
+assert.equal(validatePostFxValues({ contact_shadow: 0.8 }).ok, true);
+assert.equal(validatePostFxValues({ contact_shadow: -0.05 }).ok, false);
+assert.equal(validatePostFxValues({ contact_shadow: 1.25 }).ok, false);
+
+// patchEnvironmentSettings & buildPostFxPatch: omit 0 default, preserve siblings, reset cleanly
+assert.deepEqual(patchEnvironmentSettings({}, { contact_shadow: 0 }), {});
+const contactPatched = patchEnvironmentSettings(
+  { environment: { ibl_specular: 1.2, specular_aa: 0.5 } },
+  { contact_shadow: 0.7 },
+);
+assert.equal(contactPatched.environment.ibl_specular, 1.2);
+assert.equal(contactPatched.environment.specular_aa, 0.5);
+assert.equal(contactPatched.environment.contact_shadow, 0.7);
+const contactReset = patchEnvironmentSettings(contactPatched, { contact_shadow: 0 });
+assert.deepEqual(contactReset, { environment: { ibl_specular: 1.2, specular_aa: 0.5 } });
+assert.deepEqual(
+  patchEnvironmentSettings({ environment: { contact_shadow: 0.6 } }, { contact_shadow: 0 }),
+  {},
+);
+
+const contactFxPatch = buildPostFxPatch({}, { contact_shadow: 0.85 });
+assert.equal(contactFxPatch.environment.contact_shadow, 0.85);
+const contactFxReset = buildPostFxPatch(contactFxPatch, POST_FX_DEFAULTS);
+assert.equal('contact_shadow' in (contactFxReset.environment ?? {}), false);
+
+// EffectsPanel DOM sync, input, apply & reset for #fxContactShadow
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => ({
+    dataset: { effect: name },
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    addEventListener(type, fn) {
+      if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+      listeners.get(`${name}:${type}`).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+    },
+  });
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'fxContactShadow',
+    'fxContactShadowVal',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: { querySelectorAll: () => Object.values(controls) },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxContactShadow.value, '0');
+  assert.equal(controls.fxContactShadowVal.textContent, '0.00');
+
+  panel.syncPostFxFromScene(
+    {
+      entities: {
+        world: {
+          components: {
+            'engine.render_pipeline@1': {
+              environment: { contact_shadow: 0.65 },
+            },
+          },
+        },
+      },
+    },
+    'world',
+  );
+  assert.equal(controls.fxContactShadow.value, '0.65');
+  assert.equal(controls.fxContactShadowVal.textContent, '0.65');
+  assert.match(controls.fxStatus.textContent, /Contact 0\.65/);
+
+  controls.fxContactShadow.value = '0.9';
+  await controls.fxContactShadow.emit('input');
+  assert.equal(controls.fxContactShadowVal.textContent, '0.90');
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.contact_shadow, 0.9);
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxContactShadow.value, '0');
+  assert.equal(controls.fxContactShadowVal.textContent, '0.00');
+}
+
+// Verify web/index.html Wave 48 #fxContactShadow markers
+for (const marker of [
+  'id="fxContactShadow"',
+  'id="fxContactShadowVal"',
+  'data-effect="fxContactShadow"',
+]) {
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 48 marker: ${marker}`);
+}
+
 console.log(
   JSON.stringify({
     ok: true,
-    checks: 212,
+    checks: 235,
     scope:
-      'effect-preview-guards-sky-dome-clouds-stars-shadow-cascades-tone-mapping-lut-preset-hemisphere-gi-specular-aa-fog-sun-scatter-fog-start-sharpen-dither-and-bloom-knee',
+      'effect-preview-guards-sky-dome-clouds-stars-shadow-cascades-tone-mapping-lut-preset-hemisphere-gi-specular-aa-contact-shadow-fog-sun-scatter-fog-start-sharpen-dither-and-bloom-knee',
   }),
 );

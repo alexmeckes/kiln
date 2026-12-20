@@ -340,6 +340,13 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     anti-aliasing using `dpdx(n)` / `dpdy(n)` normal variance to widen GGX
     roughness on high-curvature edges and eliminate specular fireflies (WebGPU +
     WebGL2 GLSL ES 300 portable, 100% bit-exact at `0.0`).
+  - `contact_shadow` (Wave 48): `f32` in `0.0..=1.0` (default `0.0`, omitted on
+    serialization at `0.0`, packed into `_engine_Camera.env_fx.z` with zero
+    uniform struct layout changes). Applies deterministic near-ground ambient
+    contact occlusion for low-height surfaces with downward/grazing normals so
+    characters, pillars, and props feel physically grounded even when
+    directional shadows are disabled or on lightweight WebGL2 (WebGPU + WebGL2
+    GLSL ES 300 portable, 100% bit-exact no-op at `0.0`).
 - **3D soft 9-tap PCF shadow radius & 2-cascade directional shadow maps (`environment.shadow`)**:
   - `pcf_radius`: `f32` in `0.0..=4.0` (default `1.0`). Scales the 9-tap
     percentage-closer filter kernel in `arena.wgsl` cleanly while preserving
@@ -457,6 +464,7 @@ provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
 `environment.fog.start_distance` (`#fxFogStart`), `environment.ibl_specular`,
 `environment.hemisphere_ambient` (`#fxHemisphereAmbient`),
 `environment.specular_aa` (`#fxSpecularAa`),
+`environment.contact_shadow` (`#fxContactShadow`),
 procedural Sky Dome presets (`daylight`, `golden_hour`, `twilight`, `overcast`,
 `starlit_night`), sky cloud & starfield sliders (`#fxSkyCloudCoverage`,
 `#fxSkyCloudDensity`, `#fxSkyCloudSpeed`, `#fxSkyStars`),

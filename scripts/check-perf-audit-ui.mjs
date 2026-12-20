@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   PERF_PILL_CLASSES,
+  QUICK_SPAWN_PRESETS,
+  buildQuickSpawnOperation,
+  buildToggleActiveOperation,
   createPerfAuditController,
   formatByteSize,
   summarizeAssetAudit,
@@ -541,6 +544,7 @@ for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
     return det;
   };
   const wTree = makeDetails();
+  const wSpawnBar = makeMockNode('div', wDoc);
   const wBudget = makeDetails();
   const wAssets = makeDetails();
 
@@ -550,6 +554,8 @@ for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
   let budgetCalls = 0;
   let assetCalls = 0;
   const selectedIds = [];
+  const spawnedKinds = [];
+  const toggledEvents = [];
 
   const wCtrl = createPerfAuditController({
     button: wButton,
@@ -561,11 +567,19 @@ for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
     autoFixStatus: wAutoFixStatus,
     healthContainer: wHealth,
     treeDetails: wTree,
+    spawnBar: wSpawnBar,
     budgetDetails: wBudget,
     assetsDetails: wAssets,
     document: wDoc,
     onSelectEntity: (entityId) => {
       selectedIds.push(entityId);
+    },
+    onQuickSpawnEntity: async (kind) => {
+      spawnedKinds.push(kind);
+      return buildQuickSpawnOperation(kind, `spawn-${spawnedKinds.length}`);
+    },
+    onToggleEntityActive: async (entityId, nextActive) => {
+      toggledEvents.push([entityId, nextActive]);
     },
     fetchAudit: async () =>
       fixed
@@ -700,6 +714,46 @@ for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
   assert.equal(shieldBtn.classList.contains('is-selected'), true);
   assert.equal(shieldBtn.getAttribute('aria-pressed'), 'true');
 
+  // Wave 48: Inline Toggle Active button on Scene Tree rows
+  const heroToggleBtn = treeUl.children[0].children[1];
+  const shieldToggleBtn = treeUl.children[1].children[1];
+  assert.equal(heroToggleBtn.tagName, 'BUTTON');
+  assert.equal(heroToggleBtn.textContent, 'On');
+  assert.equal(heroToggleBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(heroToggleBtn.innerHtmlWrites, 0);
+  assert.equal(shieldToggleBtn.textContent, 'Off');
+  assert.equal(shieldToggleBtn.getAttribute('aria-pressed'), 'false');
+
+  await heroToggleBtn.emit('click');
+  assert.deepEqual(toggledEvents, [['e-hero', false]]);
+  assert.equal(heroToggleBtn.textContent, 'Off');
+  assert.equal(heroToggleBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(heroBtn.classList.contains('is-inactive'), true);
+  assert.equal(heroBtn.children[1].children[0].textContent, 'off');
+
+  await shieldToggleBtn.emit('click');
+  assert.deepEqual(toggledEvents, [
+    ['e-hero', false],
+    ['e-shield', true],
+  ]);
+  assert.equal(shieldToggleBtn.textContent, 'On');
+  assert.equal(shieldToggleBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(shieldBtn.classList.contains('is-inactive'), false);
+  assert.equal(shieldBtn.children[1].children[0].textContent, '●');
+
+  // Wave 48: Quick-Spawn bar renders 4 presets without innerHTML and dispatches onQuickSpawnEntity
+  assert.equal(wSpawnBar.innerHtmlWrites, 0);
+  assert.equal(wSpawnBar.children.length, 4);
+  assert.deepEqual(
+    wSpawnBar.children.map((btn) => btn.dataset.quickSpawn),
+    ['mesh_prop', 'point_light', 'sprite', 'script_beacon'],
+  );
+  const treeCallsBeforeSpawn = treeCalls;
+  await wSpawnBar.children[1].emit('click');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(spawnedKinds, ['point_light']);
+  assert.equal(treeCalls, treeCallsBeforeSpawn + 1, 'quickSpawn refreshes open scene tree');
+
   wBudget.open = true;
   await wBudget.emit('toggle');
   await new Promise((r) => setTimeout(r, 0));
@@ -717,6 +771,69 @@ for (const bad of [null, undefined, {}, { status: 'mystery' }]) {
   );
 }
 
+// 2b. Wave 48 pure guarded operation builders (buildQuickSpawnOperation & buildToggleActiveOperation)
+{
+  assert.equal(QUICK_SPAWN_PRESETS.length, 4);
+
+  const meshProp = buildQuickSpawnOperation('mesh_prop', '11111111-1111-4111-8111-111111111111');
+  assert.equal(meshProp.op, 'entity.create');
+  assert.equal(meshProp.entity_id, '11111111-1111-4111-8111-111111111111');
+  assert.equal(meshProp.entity.label, 'Mesh Prop');
+  assert.equal(meshProp.entity.parent, null);
+  assert.deepEqual(meshProp.entity.components['engine.shape@1'].kind, 'box');
+  assert.ok(meshProp.entity.components['engine.material@1']);
+  assert.ok(meshProp.entity.components['engine.transform3d@1']);
+
+  const light = buildQuickSpawnOperation('point_light', '22222222-2222-4222-8222-222222222222');
+  assert.equal(light.op, 'entity.create');
+  assert.equal(light.entity.components['engine.light@1'].kind, 'point');
+  assert.equal(light.entity.components['engine.light@1'].enabled, true);
+
+  const validSha = 'a'.repeat(64);
+  const sprite = buildQuickSpawnOperation('sprite', '33333333-3333-4333-8333-333333333333', {
+    textureId: validSha,
+  });
+  assert.equal(sprite.op, 'entity.create');
+  assert.equal(sprite.entity.components['engine.sprite@1'].texture, validSha);
+  const spriteFallback = buildQuickSpawnOperation(
+    'sprite',
+    '33333333-3333-4333-8333-333333333334',
+    {
+      textureId: 'not-a-sha',
+    },
+  );
+  assert.equal(spriteFallback.entity.components['engine.sprite@1'].texture, '0'.repeat(64));
+
+  const beacon = buildQuickSpawnOperation('script_beacon', '44444444-4444-4444-8444-444444444444');
+  assert.equal(beacon.op, 'entity.create');
+  assert.equal(beacon.entity.components['engine.script@1'].enabled, true);
+  assert.match(beacon.entity.components['engine.script@1'].source, /set_emissive/);
+
+  assert.throws(() => buildQuickSpawnOperation('invalid_kind'), /Unknown quick-spawn kind/);
+
+  const scene = {
+    entities: {
+      e1: { label: 'Alpha', components: {} },
+      e2: { label: 'Beta', components: { 'engine.activation@1': { enabled: true } } },
+    },
+  };
+  assert.deepEqual(buildToggleActiveOperation(scene, 'e1', false), {
+    op: 'component.add',
+    entity_id: 'e1',
+    component: 'engine.activation@1',
+    value: { enabled: false },
+  });
+  assert.deepEqual(buildToggleActiveOperation(scene, 'e2', false), {
+    op: 'component.set',
+    entity_id: 'e2',
+    component: 'engine.activation@1',
+    pointer: '/enabled',
+    expected: true,
+    value: false,
+  });
+  assert.equal(buildToggleActiveOperation(scene, 'missing', true), null);
+}
+
 // 3. Studio HTML, CSS & app.js integration markers
 const indexHtml = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 for (const marker of [
@@ -729,10 +846,18 @@ for (const marker of [
   'id="perf-audit-autofix-btn"',
   'id="perf-audit-autofix-status"',
   'id="perf-audit-tree"',
+  'id="perf-audit-spawn-bar"',
+  'data-quick-spawn="mesh_prop"',
+  'data-quick-spawn="point_light"',
+  'data-quick-spawn="sprite"',
+  'data-quick-spawn="script_beacon"',
   'id="perf-audit-budget"',
   'id="perf-audit-assets"',
 ]) {
-  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 29/36/43 marker: ${marker}`);
+  assert.ok(
+    indexHtml.includes(marker),
+    `web/index.html missing Wave 29/36/43/48 marker: ${marker}`,
+  );
 }
 
 const styleCss = readFileSync(new URL('../web/style.css', import.meta.url), 'utf8');
@@ -747,19 +872,24 @@ for (const marker of [
   '.perf-health-budget-alert-exceeded',
   '.perf-audit-autofix',
   '.perf-audit-detail',
+  '.perf-audit-spawn-bar',
+  '.perf-spawn-btn',
   '.perf-tree-row',
   '.perf-tree-row.is-selected',
+  '.perf-tree-toggle',
   '.perf-tree-count',
 ]) {
   assert.ok(
     styleCss.includes(marker),
-    `web/style.css missing Wave 29/36/39/43/47 marker: ${marker}`,
+    `web/style.css missing Wave 29/36/39/43/47/48 marker: ${marker}`,
   );
 }
 
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 for (const marker of [
   "from './perf-audit-ui.js'",
+  'buildQuickSpawnOperation',
+  'buildToggleActiveOperation',
   'createPerfAuditController(',
   'perfAudit.refresh()',
   'perfAudit: () => perfAudit.observation()',
@@ -767,12 +897,15 @@ for (const marker of [
   'loadHealth:',
   'autoFixButton:',
   'runPerfFix:',
+  'spawnBar:',
   'loadSceneTree:',
   'loadSceneBudget:',
   'loadAssetAudit:',
   'onSelectEntity:',
+  'onQuickSpawnEntity:',
+  'onToggleEntityActive:',
 ]) {
-  assert.ok(appJs.includes(marker), `web/app.js missing Wave 29/36/43/47 marker: ${marker}`);
+  assert.ok(appJs.includes(marker), `web/app.js missing Wave 29/36/43/47/48 marker: ${marker}`);
 }
 
 console.log(
@@ -784,7 +917,8 @@ console.log(
       'xss-safe textContent rendering without innerHTML',
       '404 and offline graceful fallback',
       'summarizeProjectHealth & XSS-safe health/assets/budget section in popover',
-      'auto-fix perf action & interactive click-to-select scene-tree/budget/asset-audit quick-inspect',
+      'auto-fix perf action & interactive click-to-select/toggle-active/quick-spawn scene-tree',
+      'buildQuickSpawnOperation & buildToggleActiveOperation guarded op builders',
       'studio html, css & app.js markers',
     ],
   }),
