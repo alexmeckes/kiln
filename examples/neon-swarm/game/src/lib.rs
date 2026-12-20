@@ -13,7 +13,10 @@ use engine_core::{
     Plugin, ReadWorld, SPRITE_BATCHES2D, SpriteBatch2d, SpriteBatches2d, SpriteBlend,
     SpriteInstance2d, SystemDescriptor, TickContext, Transform,
 };
-use engine_features::{AudioPlayOptions, FeaturesPlugin, SpatialHash2d, UI, UiElement, play_cue};
+use engine_features::{
+    AudioPlayOptions, CAMERA_SHAKE2D, CameraShake2d, FeaturesPlugin, SpatialHash2d, UI, UiElement,
+    play_cue, trigger_camera_shake2d,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -350,9 +353,11 @@ impl Plugin for NeonSwarmPlugin {
         builder.add_system(
             SystemDescriptor::new("neon_swarm.simulate")
                 .before("features.audio_mixer")
+                .before("features.camera_shake2d")
                 .before("features.ui")
                 .reads(SWARM_CONFIG)
                 .writes(SWARM_STATE)
+                .writes(CAMERA_SHAKE2D)
                 .writes(SPRITE_BATCHES2D)
                 .writes("engine.transform3d@1")
                 .writes("engine.light2d@1")
@@ -441,6 +446,9 @@ fn reset_world_state(world: &mut EngineWorld, restart_held: bool) -> Result<(), 
         restart_held,
     };
     *world.resource_mut::<SwarmState>().unwrap() = state;
+    if let Some(shake) = world.get_mut::<CameraShake2d>(DIRECTOR) {
+        shake.trauma = 0.0;
+    }
     sync_batches_and_hud(world, &config)?;
     Ok(())
 }
@@ -481,6 +489,7 @@ fn simulate(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
     let mut fired = false;
     let mut popped = false;
     let mut nova_triggered = false;
+    let mut shield_hit = false;
 
     if state.phase == SwarmPhase::Playing {
         // 1) Move player with normalized input and optional invulnerable dash burst.
@@ -649,6 +658,7 @@ fn simulate(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
             state.player_hp = hp_for_shields(state.player_shields);
             state.invuln_ticks = HIT_INVULN_TICKS;
             popped = true;
+            shield_hit = true;
 
             // Push back nearby units so the player gets clean recovery space.
             let repel_r2 = CONTACT_REPEL_RADIUS * CONTACT_REPEL_RADIUS;
@@ -678,6 +688,17 @@ fn simulate(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
 
     state.active_swarm = state.units.len() as u32;
     *world.resource_mut::<SwarmState>().unwrap() = state;
+
+    let mut shake_trauma: f32 = 0.0;
+    if nova_triggered {
+        shake_trauma = shake_trauma.max(0.55);
+    }
+    if shield_hit {
+        shake_trauma = shake_trauma.max(0.75);
+    }
+    if shake_trauma > 0.0 {
+        trigger_camera_shake2d(world, shake_trauma);
+    }
 
     // 6) Trigger authored stereo-reverb + speed-shifted SFX cues when firing/popping/nova.
     let has_audio = world
@@ -1343,6 +1364,90 @@ mod tests {
             hud.text.contains("DEFEATED"),
             "HUD must show defeat: {}",
             hud.text
+        );
+    }
+
+    #[test]
+    fn camera_shake2d_triggers_on_pulse_nova_and_hit_and_decays_with_checkpoint_parity() {
+        let builder = application().unwrap();
+        let arena = scene(&builder).unwrap();
+        let mut engine = builder.build(arena, 7).unwrap();
+
+        let initial_shake = engine.world().get::<CameraShake2d>(DIRECTOR).unwrap();
+        assert_eq!(initial_shake.trauma, 0.0);
+
+        // 1. Pulse Nova triggers 2D camera shake trauma and presentation offset.
+        engine
+            .step(actions_input(&[("move_x", 1.0), ("pulse_nova", 1.0)]))
+            .unwrap();
+        let after_nova = engine
+            .world()
+            .get::<CameraShake2d>(DIRECTOR)
+            .unwrap()
+            .clone();
+        assert!(
+            after_nova.trauma > 0.45,
+            "expected pulse_nova trauma > 0.45, got {}",
+            after_nova.trauma
+        );
+
+        // 2. Mid-shake checkpoint save/restore parity + deterministic decay to zero.
+        let cp = engine.checkpoint().unwrap();
+        let hash_before = engine.state_hash().unwrap();
+        engine.advance(10, InputState::default()).unwrap();
+        let hash_after = engine.state_hash().unwrap();
+        let after_decay = engine
+            .world()
+            .get::<CameraShake2d>(DIRECTOR)
+            .unwrap()
+            .trauma;
+        assert!(
+            after_decay < after_nova.trauma,
+            "expected trauma decay from {} to < it, got {after_decay}",
+            after_nova.trauma
+        );
+
+        engine.restore(cp).unwrap();
+        assert_eq!(engine.state_hash().unwrap(), hash_before);
+        engine.advance(10, InputState::default()).unwrap();
+        assert_eq!(engine.state_hash().unwrap(), hash_after);
+
+        // Let shake decay fully back to 0.0.
+        engine.advance(30, InputState::default()).unwrap();
+        let settled = engine
+            .world()
+            .get::<CameraShake2d>(DIRECTOR)
+            .unwrap()
+            .trauma;
+        assert_eq!(settled, 0.0);
+
+        // 3. Restart fresh and wait for shield hit to verify high-trauma 2D impact shake (>= 0.65).
+        engine.step(actions_input(&[("restart", 1.0)])).unwrap();
+        let mut hit_trauma: f32 = 0.0;
+        for _ in 0..240 {
+            let prev_shields = engine
+                .world()
+                .resource::<SwarmState>()
+                .unwrap()
+                .player_shields;
+            engine.step(InputState::default()).unwrap();
+            let now_shields = engine
+                .world()
+                .resource::<SwarmState>()
+                .unwrap()
+                .player_shields;
+            if now_shields < prev_shields {
+                hit_trauma = engine
+                    .world()
+                    .get::<CameraShake2d>(DIRECTOR)
+                    .unwrap()
+                    .trauma;
+                break;
+            }
+        }
+        assert!(
+            hit_trauma >= 0.65,
+            "expected shield hit trauma >= 0.65, got {hit_trauma}"
         );
     }
 }
