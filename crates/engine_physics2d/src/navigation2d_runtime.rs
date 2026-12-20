@@ -6,9 +6,42 @@ use engine_features::{NavigationProfile2d, NavigationRouteStatus2d, PreparedNavi
 use glam::Vec2;
 use std::{borrow::Cow, cell::RefCell, sync::Arc};
 
+const MAX_NAV2D_SCRATCH_CAP: usize = MAX_NAVIGATION_AGENTS2D;
+
+fn cap_vec_clear<T>(vec: &mut Vec<T>, max_cap: usize) {
+    vec.clear();
+    if vec.capacity() > max_cap {
+        vec.shrink_to(max_cap);
+    }
+}
+
+fn cap_vec_retain<T>(vec: &mut Vec<T>, max_cap: usize) {
+    if vec.len() > max_cap {
+        vec.truncate(max_cap);
+    }
+    if vec.capacity() > max_cap {
+        vec.shrink_to(max_cap);
+    }
+}
+
+struct DeferredCrowdEntry {
+    idx: usize,
+    state: NavigationAgentState2d,
+    next: Option<[f32; 2]>,
+    desired: [f32; 2],
+    route_changed: bool,
+    crowd_policy: Option<NavigationCrowd2d>,
+    grid_id: String,
+}
+
 struct FollowScratch {
     followers: Vec<FollowerSnapshot>,
     prepared: Vec<Arc<PreparedNavigation2d>>,
+    crowd_frame: Vec<crowd::CrowdFrameEntry>,
+    invalidate_indices: Vec<usize>,
+    active_indices: Vec<usize>,
+    deferred: Vec<DeferredCrowdEntry>,
+    eval_slots: Vec<Option<usize>>,
 }
 
 impl FollowScratch {
@@ -16,7 +49,22 @@ impl FollowScratch {
         Self {
             followers: Vec::new(),
             prepared: Vec::new(),
+            crowd_frame: Vec::new(),
+            invalidate_indices: Vec::new(),
+            active_indices: Vec::new(),
+            deferred: Vec::new(),
+            eval_slots: Vec::new(),
         }
+    }
+
+    fn clear_and_cap(&mut self) {
+        cap_vec_retain(&mut self.followers, MAX_NAV2D_SCRATCH_CAP);
+        cap_vec_clear(&mut self.prepared, MAX_NAV2D_SCRATCH_CAP);
+        cap_vec_retain(&mut self.crowd_frame, MAX_NAV2D_SCRATCH_CAP);
+        cap_vec_clear(&mut self.invalidate_indices, MAX_NAV2D_SCRATCH_CAP);
+        cap_vec_clear(&mut self.active_indices, MAX_NAV2D_SCRATCH_CAP);
+        cap_vec_clear(&mut self.deferred, MAX_NAV2D_SCRATCH_CAP);
+        cap_vec_clear(&mut self.eval_slots, MAX_NAV2D_SCRATCH_CAP);
     }
 }
 
@@ -370,7 +418,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             .unwrap_or_else(|_| FollowScratch::new())
     });
     let result = follow_with_scratch(world, context, &mut scratch);
-    scratch.prepared.clear();
+    scratch.clear_and_cap();
     FOLLOW_SCRATCH.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
             *slot = scratch;
@@ -385,18 +433,32 @@ fn follow_with_scratch(
     scratch: &mut FollowScratch,
 ) -> Result<(), String> {
     let follower_count = ownership::before_follow_into(world, &mut scratch.followers)?;
-    let followers = &scratch.followers[..follower_count];
     dynamic::sample(world, context.tick)?;
-    cache::refresh_with_followers_into(world, followers, &mut scratch.prepared)?;
-    let prepared_list = &scratch.prepared[..follower_count];
-    ownership::invalidate_changed_routes_with_followers(world, followers, prepared_list)?;
+    cache::refresh_with_followers_into(
+        world,
+        &scratch.followers[..follower_count],
+        &mut scratch.prepared,
+    )?;
+    ownership::invalidate_changed_routes_with_followers_into(
+        world,
+        &scratch.followers[..follower_count],
+        &scratch.prepared[..follower_count],
+        &mut scratch.invalidate_indices,
+    )?;
     budgeted::synchronize(world)?;
     shared::synchronize(world)?;
     shared::publish(world)?;
-    if followers.is_empty() {
+    if follower_count == 0 {
         return Ok(());
     }
-    let neighbors = crowd::capture_with_followers(world, followers)?;
+    let neighbor_count = crowd::capture_with_followers_into(
+        world,
+        &scratch.followers[..follower_count],
+        &mut scratch.crowd_frame,
+    )?;
+    let followers = &scratch.followers[..follower_count];
+    let prepared_list = &scratch.prepared[..follower_count];
+    let neighbors = &scratch.crowd_frame[..neighbor_count];
     let shared_on = shared::enabled(world);
     let budgeted_on = budgeted::enabled(world);
     if !shared_on && !budgeted_on {
@@ -629,16 +691,7 @@ fn follow_with_scratch(
         }
         let parallel_crowd = followers.len() >= crowd::PARALLEL_CROWD_THRESHOLD2D;
         if parallel_crowd {
-            struct DeferredCrowdEntry {
-                idx: usize,
-                state: NavigationAgentState2d,
-                next: Option<[f32; 2]>,
-                desired: [f32; 2],
-                route_changed: bool,
-                crowd_policy: Option<NavigationCrowd2d>,
-                grid_id: String,
-            }
-            let mut deferred = Vec::with_capacity(followers.len());
+            scratch.deferred.clear();
             for (idx, (follower, prepared)) in followers.iter().zip(prepared_list).enumerate() {
                 if !follower.active {
                     continue;
@@ -758,7 +811,7 @@ fn follow_with_scratch(
                 })();
                 match step_result {
                     Ok(pre) => {
-                        deferred.push(DeferredCrowdEntry {
+                        scratch.deferred.push(DeferredCrowdEntry {
                             idx,
                             state,
                             next: pre.next,
@@ -774,11 +827,11 @@ fn follow_with_scratch(
                     }
                 }
             }
-            let mut eval_inputs = Vec::with_capacity(deferred.len());
-            let mut eval_slots: Vec<Option<usize>> = Vec::with_capacity(deferred.len());
-            for entry in &deferred {
+            let mut eval_inputs = Vec::with_capacity(scratch.deferred.len());
+            scratch.eval_slots.clear();
+            for entry in &scratch.deferred {
                 if let Some(policy) = &entry.crowd_policy {
-                    eval_slots.push(Some(eval_inputs.len()));
+                    scratch.eval_slots.push(Some(eval_inputs.len()));
                     let follower = &followers[entry.idx];
                     eval_inputs.push(crowd::CrowdEvalInput {
                         id: follower.id.as_str(),
@@ -790,21 +843,21 @@ fn follow_with_scratch(
                         grid: &prepared_list[entry.idx],
                     });
                 } else {
-                    eval_slots.push(None);
+                    scratch.eval_slots.push(None);
                 }
             }
-            let eval_result = crowd::sample_and_resolve_batch(&eval_inputs, &neighbors);
+            let eval_result = crowd::sample_and_resolve_batch(&eval_inputs, neighbors);
             let mut eval_outputs = match eval_result {
                 Ok(out) => out.into_iter().map(Some).collect::<Vec<_>>(),
                 Err(err) => {
-                    for entry in deferred {
+                    for entry in scratch.deferred.drain(..) {
                         let id = &followers[entry.idx].id;
                         *world.get_mut::<NavigationAgentState2d>(id).unwrap() = entry.state;
                     }
                     return Err(err);
                 }
             };
-            for (slot, mut entry) in eval_slots.into_iter().zip(deferred) {
+            for (slot, mut entry) in scratch.eval_slots.drain(..).zip(scratch.deferred.drain(..)) {
                 let follower = &followers[entry.idx];
                 let prepared = &prepared_list[entry.idx];
                 let id = &follower.id;
@@ -941,14 +994,16 @@ fn follow_with_scratch(
                     }
                 }
                 let desired = velocity(follower.start, next, agent.speed);
-                let crowd = crowd::sample(
+                let reusable_crowd = state.sample.as_mut().and_then(|s| s.crowd.take());
+                let crowd = crowd::sample_into(
                     world,
                     id,
                     follower.start,
                     follower.profile,
                     desired,
                     prepared,
-                    &neighbors,
+                    neighbors,
+                    reusable_crowd,
                 )?;
                 let velocity = if let Some(sample) = &crowd {
                     crowd::resolve(
@@ -990,20 +1045,21 @@ fn follow_with_scratch(
     }
     let mut admissions_remaining = MAX_NAVIGATION_ADMISSIONS_PER_TICK2D;
     let mut extractions_remaining = shared::MAX_NAVIGATION_SHARED_EXTRACTIONS_PER_TICK2D;
-    let mut active_indices: Vec<usize> = followers
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, f)| f.active.then_some(idx))
-        .collect();
-    if let Some(cursor) = budgeted::admission_cursor(world)
-        .or_else(|| shared::admission_cursor(world))
-        .map(str::to_owned)
-    {
-        let next =
-            active_indices.partition_point(|&idx| followers[idx].id.as_str() <= cursor.as_str());
-        active_indices.rotate_left(next);
+    scratch.active_indices.clear();
+    for (idx, f) in followers.iter().enumerate() {
+        if f.active {
+            scratch.active_indices.push(idx);
+        }
     }
-    for idx in active_indices {
+    if let Some(cursor) =
+        budgeted::admission_cursor(world).or_else(|| shared::admission_cursor(world))
+    {
+        let next = scratch
+            .active_indices
+            .partition_point(|&idx| followers[idx].id.as_str() <= cursor);
+        scratch.active_indices.rotate_left(next);
+    }
+    for &idx in &scratch.active_indices {
         let follower = &followers[idx];
         let prepared = &prepared_list[idx];
         let id = &follower.id;
@@ -1139,14 +1195,16 @@ fn follow_with_scratch(
             }
         }
         let desired = velocity(follower.start, next, agent.speed);
-        let crowd = crowd::sample(
+        let reusable_crowd = state.sample.as_mut().and_then(|s| s.crowd.take());
+        let crowd = crowd::sample_into(
             world,
             id,
             follower.start,
             follower.profile,
             desired,
             prepared,
-            &neighbors,
+            neighbors,
+            reusable_crowd,
         )?;
         let velocity = if let Some(sample) = &crowd {
             crowd::resolve(
@@ -1322,10 +1380,146 @@ pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result
         }
         Ok(())
     })();
+    cap_vec_retain(&mut updates, MAX_NAV2D_SCRATCH_CAP);
     COMPLETE_SCRATCH.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
             *slot = updates;
         }
     });
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::navigation2d::test_fixture as fixture;
+    use engine_core::InputState;
+
+    #[test]
+    fn wave46_navigation2d_runtime_and_crowd_scratch_parity_and_bounded_caps() {
+        let actor_b = "b1000000-0000-4000-8000-000000000002";
+        let mut scene = fixture::scene([6.5, 4.5]);
+
+        // Add crowd policy to the primary actor and spawn a second opposing crowd follower.
+        let crowd_policy = serde_json::json!({
+            "neighbor_distance": 6.0,
+            "horizon_ticks": 30,
+            "priority": 1
+        });
+        scene
+            .entities
+            .get_mut(fixture::ACTOR)
+            .unwrap()
+            .components
+            .insert(crowd::NAVIGATION_CROWD2D.into(), crowd_policy.clone());
+
+        let mut second = scene.entities.get(fixture::ACTOR).unwrap().clone();
+        second.label = "Second Crowd Follower".into();
+        second.components.insert(
+            "engine.transform3d@1".into(),
+            serde_json::json!({
+                "translation": [6.5, 4.5, 0.0],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [0.5, 0.5, 1.0]
+            }),
+        );
+        second.components.insert(
+            NAVIGATION_AGENT2D.into(),
+            serde_json::json!({
+                "grid": fixture::GRID,
+                "destination": [1.5, 1.5],
+                "speed": 3.0,
+                "arrival_radius": 0.25,
+                "replan_interval_ticks": 8,
+                "blocked_timeout_ticks": 60,
+                "max_replans": 4,
+                "max_cost": 10000,
+                "enabled": true
+            }),
+        );
+        second.components.insert(
+            crowd::NAVIGATION_CROWD2D.into(),
+            serde_json::json!({
+                "neighbor_distance": 6.0,
+                "horizon_ticks": 30,
+                "priority": 0
+            }),
+        );
+        scene.entities.insert(actor_b.into(), second);
+
+        let mut engine = fixture::builder().unwrap().build(scene, 46).unwrap();
+
+        // Warm scratch over initial ticks, then record steady-state scratch capacities.
+        for _ in 0..8 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let cp = engine.checkpoint().unwrap();
+        let hash_at_8 = engine.state_hash().unwrap();
+
+        let caps_after_warmup = FOLLOW_SCRATCH.with(|cell| {
+            let s = cell.borrow();
+            (
+                s.followers.capacity(),
+                s.prepared.capacity(),
+                s.crowd_frame.capacity(),
+                s.invalidate_indices.capacity(),
+                s.active_indices.capacity(),
+            )
+        });
+        let complete_cap_warmup = COMPLETE_SCRATCH.with(|cell| cell.borrow().capacity());
+        assert!(caps_after_warmup.0 <= MAX_NAV2D_SCRATCH_CAP);
+        assert!(caps_after_warmup.2 <= MAX_NAV2D_SCRATCH_CAP);
+        assert!(complete_cap_warmup <= MAX_NAV2D_SCRATCH_CAP);
+
+        for _ in 0..24 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let hash_at_32 = engine.state_hash().unwrap();
+
+        // Capacities must remain stable and bounded across steady-state ticks.
+        let caps_after_steady = FOLLOW_SCRATCH.with(|cell| {
+            let s = cell.borrow();
+            (
+                s.followers.capacity(),
+                s.prepared.capacity(),
+                s.crowd_frame.capacity(),
+                s.invalidate_indices.capacity(),
+                s.active_indices.capacity(),
+            )
+        });
+        let complete_cap_steady = COMPLETE_SCRATCH.with(|cell| cell.borrow().capacity());
+        assert_eq!(caps_after_warmup, caps_after_steady);
+        assert_eq!(complete_cap_warmup, complete_cap_steady);
+
+        // Verify both crowd followers produced deterministic steering & checkpoint parity.
+        let state_a = engine
+            .world()
+            .get::<NavigationAgentState2d>(fixture::ACTOR)
+            .unwrap();
+        let state_b = engine
+            .world()
+            .get::<NavigationAgentState2d>(actor_b)
+            .unwrap();
+        assert!(
+            state_a
+                .sample
+                .as_ref()
+                .and_then(|s| s.crowd.as_ref())
+                .is_some()
+        );
+        assert!(
+            state_b
+                .sample
+                .as_ref()
+                .and_then(|s| s.crowd.as_ref())
+                .is_some()
+        );
+
+        engine.restore(cp).unwrap();
+        assert_eq!(engine.state_hash().unwrap(), hash_at_8);
+        for _ in 0..24 {
+            engine.step(InputState::default()).unwrap();
+        }
+        assert_eq!(engine.state_hash().unwrap(), hash_at_32);
+    }
 }

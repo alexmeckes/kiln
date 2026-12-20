@@ -25,7 +25,10 @@ pipeline, deterministic fixed-tick gameplay, and fuel-bounded scripting VM:
     (`pcf_radius: 2.0`).
   - Exponential height fog & aerial-perspective sun-scatter
     (`environment.fog.height_falloff: 0.22`, `base_height: -0.5`,
-    `sun_scatter: 0.65`) and analytic IBL specular (`environment.ibl_specular: 1.2`).
+    `sun_scatter: 0.65`), analytic IBL specular (`environment.ibl_specular: 1.2`),
+    sky-to-ground hemisphere ambient GI bounce (`environment.hemisphere_ambient: 0.65`),
+    and Kaplanyan/Toksvig geometric specular anti-aliasing (`environment.specular_aa: 0.75`)
+    for clean clearcoat crystal highlights without specular fireflies.
   - HDR bloom (`hdr: "auto"`), `AgX` tone mapping, Wave 43
     `"cinematic_warm"` built-in LUT color grading (`post.lut_preset`), and
     packed-depth 8-direction SSAO (`post.ssao`).

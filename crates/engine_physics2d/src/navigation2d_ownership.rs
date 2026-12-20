@@ -231,7 +231,22 @@ pub(super) fn invalidate_changed_routes_with_followers(
     followers: &[runtime::FollowerSnapshot],
     prepared_list: &[std::sync::Arc<engine_features::PreparedNavigation2d>],
 ) -> Result<(), String> {
-    let mut to_invalidate: Vec<usize> = Vec::new();
+    let mut to_invalidate = Vec::new();
+    invalidate_changed_routes_with_followers_into(
+        world,
+        followers,
+        prepared_list,
+        &mut to_invalidate,
+    )
+}
+
+pub(super) fn invalidate_changed_routes_with_followers_into(
+    world: &mut EngineWorld,
+    followers: &[runtime::FollowerSnapshot],
+    prepared_list: &[std::sync::Arc<engine_features::PreparedNavigation2d>],
+    to_invalidate: &mut Vec<usize>,
+) -> Result<(), String> {
+    to_invalidate.clear();
     for (idx, (follower, prepared)) in followers.iter().zip(prepared_list).enumerate() {
         let agent = world.get::<NavigationAgent2d>(&follower.id).unwrap();
         let state = world.get::<NavigationAgentState2d>(&follower.id).unwrap();
@@ -249,7 +264,7 @@ pub(super) fn invalidate_changed_routes_with_followers(
             to_invalidate.push(idx);
         }
     }
-    for idx in to_invalidate {
+    for &idx in to_invalidate.iter() {
         let id = &followers[idx].id;
         {
             let state = world.get_mut::<NavigationAgentState2d>(id).unwrap();

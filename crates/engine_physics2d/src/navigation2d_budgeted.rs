@@ -7,7 +7,43 @@ use engine_features::{
     NAVIGATION_ROUTE_JOB2D, NavigationRouteJob2d, PreparedNavigation2d,
     navigation_route_job2d_descriptor,
 };
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
+
+struct BudgetedSyncScratch {
+    stale: Vec<String>,
+    orphaned: Vec<String>,
+    to_cache: Vec<(u64, PlanningInputCertificate)>,
+}
+
+impl BudgetedSyncScratch {
+    fn new() -> Self {
+        Self {
+            stale: Vec::new(),
+            orphaned: Vec::new(),
+            to_cache: Vec::new(),
+        }
+    }
+
+    fn clear_and_cap(&mut self) {
+        self.stale.clear();
+        self.orphaned.clear();
+        self.to_cache.clear();
+        if self.stale.capacity() > MAX_NAVIGATION_AGENTS2D {
+            self.stale.shrink_to(MAX_NAVIGATION_AGENTS2D);
+        }
+        if self.orphaned.capacity() > MAX_NAVIGATION_AGENTS2D {
+            self.orphaned.shrink_to(MAX_NAVIGATION_AGENTS2D);
+        }
+        if self.to_cache.capacity() > MAX_NAVIGATION_AGENTS2D {
+            self.to_cache.shrink_to(MAX_NAVIGATION_AGENTS2D);
+        }
+    }
+}
+
+thread_local! {
+    static BUDGETED_SYNC_SCRATCH: RefCell<BudgetedSyncScratch> =
+        RefCell::new(BudgetedSyncScratch::new());
+}
 
 /// Shared capture/admission attempts per follow boundary, including backpressure.
 pub const MAX_NAVIGATION_ADMISSIONS_PER_TICK2D: usize = 4;
@@ -157,17 +193,41 @@ fn matches(world: &EngineWorld, id: &str, captured: &Captured) -> Result<bool, S
 }
 /// Zero-time cleanup never submits, consumes successful output or runs search.
 pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
+    if world.resource::<Planning>().is_none() {
+        return Ok(());
+    }
+    let mut scratch = BUDGETED_SYNC_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::replace(&mut *s, BudgetedSyncScratch::new()))
+            .unwrap_or_else(|_| BudgetedSyncScratch::new())
+    });
+    let result = synchronize_with_scratch(world, &mut scratch);
+    scratch.clear_and_cap();
+    BUDGETED_SYNC_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
+}
+
+fn synchronize_with_scratch(
+    world: &mut EngineWorld,
+    scratch: &mut BudgetedSyncScratch,
+) -> Result<(), String> {
+    scratch.stale.clear();
+    scratch.orphaned.clear();
+    scratch.to_cache.clear();
     let Some(planning) = world.resource::<Planning>() else {
         return Ok(());
     };
     if !planning.requests.is_empty() {
-        let mut stale = Vec::new();
         for (id, captured) in &planning.requests {
             if !matches(world, id, captured)? {
-                stale.push(id.clone());
+                scratch.stale.push(id.clone());
             }
         }
-        for id in stale {
+        for id in scratch.stale.drain(..) {
             cancel(world, &id)?;
             if let Some(mut state) = world.get::<NavigationAgentState2d>(&id).cloned()
                 && state.status == NavigationStatus2d::Pending
@@ -181,21 +241,18 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
     }
     // Entity-only persistent travel does not carry scene-local jobs. A fresh
     // destination ledger restarts planning at its next real gameplay tick.
-    let orphaned: Vec<String> = if world.has_component_type::<NavigationAgentState2d>() {
+    if world.has_component_type::<NavigationAgentState2d>() {
         let requests = &world.resource::<Planning>().unwrap().requests;
-        world
-            .iter::<NavigationAgentState2d>()
-            .filter(|&(id, state)| {
-                state.status == NavigationStatus2d::Pending
-                    && state.reason == NavigationReason2d::Planning
-                    && !requests.contains_key(id)
-            })
-            .map(|(id, _)| id.to_owned())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    for id in orphaned {
+        for (id, state) in world.iter::<NavigationAgentState2d>() {
+            if state.status == NavigationStatus2d::Pending
+                && state.reason == NavigationReason2d::Planning
+                && !requests.contains_key(id)
+            {
+                scratch.orphaned.push(id.to_owned());
+            }
+        }
+    }
+    for id in scratch.orphaned.drain(..) {
         let mut state = world.get::<NavigationAgentState2d>(&id).unwrap().clone();
         state.status = NavigationStatus2d::Idle;
         state.reason = NavigationReason2d::SourceChanged;
@@ -206,7 +263,6 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
     // queues get fresh identities even when their saved handles are unchanged.
     let planning = world.resource::<Planning>().unwrap();
     if !planning.requests.is_empty() {
-        let mut to_cache = Vec::new();
         for captured in planning.requests.values() {
             let identity = certify_input(world, captured)?;
             let ticket = captured.handle.ticket();
@@ -215,7 +271,7 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
                 .and_then(|c| c.planning_inputs.get(&ticket))
                 .is_some_and(|cert| cert.identity == identity && cert.captured == *captured);
             if !already_cached {
-                to_cache.push((
+                scratch.to_cache.push((
                     ticket,
                     PlanningInputCertificate {
                         identity,
@@ -224,9 +280,9 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
                 ));
             }
         }
-        if !to_cache.is_empty() {
+        if !scratch.to_cache.is_empty() {
             let cache = world.resource_mut::<cache::Navigation2dCache>().unwrap();
-            for (ticket, cert) in to_cache {
+            for (ticket, cert) in scratch.to_cache.drain(..) {
                 cache.planning_inputs.insert(ticket, cert);
             }
         }

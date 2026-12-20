@@ -48,16 +48,17 @@ pub(super) struct CrowdFrameEntry {
     pub grid: String,
     pub neighbor: NavigationNeighbor2d,
 }
-pub(super) fn capture_with_followers(
+pub(super) fn capture_with_followers_into(
     w: &EngineWorld,
     followers: &[runtime::FollowerSnapshot],
-) -> Result<Vec<CrowdFrameEntry>, String> {
+    frame: &mut Vec<CrowdFrameEntry>,
+) -> Result<usize, String> {
     if !w.has_component_type::<NavigationCrowd2d>()
         || w.iter::<NavigationCrowd2d>().next().is_none()
     {
-        return Ok(Vec::new());
+        return Ok(0);
     }
-    let mut frame = Vec::with_capacity(followers.len());
+    let mut count = 0usize;
     for follower in followers {
         if !follower.active {
             continue;
@@ -73,21 +74,35 @@ pub(super) fn capture_with_followers(
         let priority = w
             .get::<NavigationCrowd2d>(&follower.id)
             .map_or(0, |p| p.priority);
-        frame.push(CrowdFrameEntry {
-            grid: a.grid.clone(),
-            neighbor: NavigationNeighbor2d {
-                entity: follower.id.clone(),
-                position: follower.start,
-                velocity,
-                radius: follower.profile.radius + follower.profile.skin_width,
-                priority,
-            },
-        });
+        let radius = follower.profile.radius + follower.profile.skin_width;
+        if count < frame.len() {
+            let slot = &mut frame[count];
+            slot.grid.clear();
+            slot.grid.push_str(&a.grid);
+            slot.neighbor.entity.clear();
+            slot.neighbor.entity.push_str(&follower.id);
+            slot.neighbor.position = follower.start;
+            slot.neighbor.velocity = velocity;
+            slot.neighbor.radius = radius;
+            slot.neighbor.priority = priority;
+        } else {
+            frame.push(CrowdFrameEntry {
+                grid: a.grid.clone(),
+                neighbor: NavigationNeighbor2d {
+                    entity: follower.id.clone(),
+                    position: follower.start,
+                    velocity,
+                    radius,
+                    priority,
+                },
+            });
+        }
+        count += 1;
     }
-    if frame.len() > 64 {
+    if count > 64 {
         return Err("Crowd exceeds64 followers".into());
     }
-    Ok(frame)
+    Ok(count)
 }
 fn collision(
     start: Vec2,
@@ -185,7 +200,8 @@ pub(super) fn resolve(
     }
     Ok([0.; 2])
 }
-pub(super) fn sample(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sample_into(
     w: &EngineWorld,
     id: &str,
     start: [f32; 2],
@@ -193,6 +209,7 @@ pub(super) fn sample(
     desired: [f32; 2],
     grid: &PreparedNavigation2d,
     frame: &[CrowdFrameEntry],
+    reusable: Option<NavigationCrowdSample2d>,
 ) -> Result<Option<NavigationCrowdSample2d>, String> {
     if frame.is_empty() {
         return Ok(None);
@@ -203,23 +220,47 @@ pub(super) fn sample(
     let agent = w.get::<NavigationAgent2d>(id).unwrap();
     let start_vec = Vec2::from_array(start);
     let limit = policy.neighbor_distance;
-    let neighbors = frame
-        .iter()
-        .filter(|entry| {
-            if entry.neighbor.entity.as_str() == id || entry.grid != agent.grid {
-                return false;
+    let mut s = match reusable {
+        Some(mut prev) => {
+            if prev.owner != id {
+                prev.owner.clear();
+                prev.owner.push_str(id);
             }
-            let diff = Vec2::from_array(entry.neighbor.position) - start_vec;
-            diff.x.abs() <= limit && diff.y.abs() <= limit && diff.length() <= limit
-        })
-        .map(|entry| entry.neighbor.clone())
-        .collect();
-    let mut s = NavigationCrowdSample2d {
-        owner: id.into(),
-        policy: policy.clone(),
-        neighbors,
-        clear: [false; 9],
+            prev.policy = policy.clone();
+            prev.clear = [false; 9];
+            prev
+        }
+        None => NavigationCrowdSample2d {
+            owner: id.into(),
+            policy: policy.clone(),
+            neighbors: Vec::new(),
+            clear: [false; 9],
+        },
     };
+    let mut count = 0usize;
+    for entry in frame {
+        if entry.neighbor.entity.as_str() == id || entry.grid != agent.grid {
+            continue;
+        }
+        let diff = Vec2::from_array(entry.neighbor.position) - start_vec;
+        if diff.x.abs() <= limit && diff.y.abs() <= limit && diff.length() <= limit {
+            if count < s.neighbors.len() {
+                let slot = &mut s.neighbors[count];
+                if slot.entity != entry.neighbor.entity {
+                    slot.entity.clear();
+                    slot.entity.push_str(&entry.neighbor.entity);
+                }
+                slot.position = entry.neighbor.position;
+                slot.velocity = entry.neighbor.velocity;
+                slot.radius = entry.neighbor.radius;
+                slot.priority = entry.neighbor.priority;
+            } else {
+                s.neighbors.push(entry.neighbor.clone());
+            }
+            count += 1;
+        }
+    }
+    s.neighbors.truncate(count);
     let horizon = 1. / engine_core::TICK_HZ as f32;
     for (i, v) in candidates(start, profile.radius + profile.skin_width, desired, &s)
         .iter()
