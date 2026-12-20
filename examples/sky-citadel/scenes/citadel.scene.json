@@ -40,6 +40,7 @@
             },
             "fog_color": [0.28, 0.4, 0.58],
             "fog_density": 0.025,
+            "hemisphere_ambient": 0.65,
             "ibl_specular": 1.2,
             "light_color": [4.6, 4.2, 3.6],
             "light_direction": [-0.45, 0.82, 0.35],
@@ -66,7 +67,8 @@
               "sun_disc_intensity": 4.5,
               "sun_disc_size": 1.6,
               "zenith_color": [0.1, 0.24, 0.58]
-            }
+            },
+            "specular_aa": 0.75
           },
           "hdr": "auto",
           "post": {

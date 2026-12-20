@@ -765,6 +765,10 @@ mod tests {
         assert!((env.fog.sun_scatter - 0.65).abs() < 1e-6);
         assert!(env.sky.enabled);
         assert!((env.ibl_specular - 1.2).abs() < 1e-6);
+        assert!(env.hemisphere_ambient > 0.0);
+        assert!((env.hemisphere_ambient - 0.65).abs() < 1e-6);
+        assert!(env.specular_aa > 0.0);
+        assert!((env.specular_aa - 0.75).abs() < 1e-6);
         let shadow = env.shadow.expect("shadow settings");
         assert!((shadow.pcf_radius - 2.0).abs() < 1e-6);
         assert_eq!(shadow.cascades, 2);
