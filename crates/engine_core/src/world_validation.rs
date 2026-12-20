@@ -26,7 +26,10 @@ fn cap_val_vec<T>(vec: &mut Vec<T>, max_cap: usize) {
     }
 }
 
-fn cap_val_set<T: Eq + std::hash::Hash>(set: &mut std::collections::HashSet<T>, max_cap: usize) {
+fn cap_val_set<T: Eq + std::hash::Hash, S: std::hash::BuildHasher>(
+    set: &mut std::collections::HashSet<T, S>,
+    max_cap: usize,
+) {
     set.clear();
     if set.capacity() > max_cap {
         set.shrink_to_fit();
@@ -40,9 +43,9 @@ struct WorldValidationScratch {
     missing_req_indices: Vec<(usize, usize)>,
     codec_req_ranges: Vec<std::ops::Range<usize>>,
     codec_req_ids: Vec<(usize, Option<bevy_ecs::component::ComponentId>)>,
-    hierarchy_finished: std::collections::HashSet<Entity>,
+    hierarchy_finished: FastSet<Entity>,
     hierarchy_chain_vec: Vec<Entity>,
-    hierarchy_chain_set: std::collections::HashSet<Entity>,
+    hierarchy_chain_set: FastSet<Entity>,
 }
 
 impl WorldValidationScratch {
@@ -321,8 +324,77 @@ impl EngineWorld {
         diagnostics: &mut Vec<engine_model::Diagnostic>,
         skip: &impl Fn(&str) -> bool,
         reparent: Option<(&str, Option<&str>)>,
+        has_skip: bool,
         scratch: &mut WorldValidationScratch,
     ) {
+        scratch.hierarchy_finished.clear();
+        if reparent.is_none() && !has_skip {
+            // Fast path: walk derived `Entity -> Option<Entity>` parent cache directly
+            // with zero BTreeMap lookups or String comparisons. Resolve entity IDs lazily
+            // from `RuntimeEntityId` only if a cycle diagnostic is emitted.
+            let cache = self.hierarchy.lock().unwrap();
+            for meta in self.entities.values() {
+                let start_ent = meta.entity;
+                if scratch.hierarchy_finished.contains(&start_ent) {
+                    continue;
+                }
+                let Some(Some(_)) = cache.parents.get(&start_ent) else {
+                    scratch.hierarchy_finished.insert(start_ent);
+                    continue;
+                };
+                scratch.hierarchy_chain_vec.clear();
+                scratch.hierarchy_chain_set.clear();
+                let mut use_set = false;
+                let mut current = Some(start_ent);
+                while let Some(ent) = current {
+                    if scratch.hierarchy_finished.contains(&ent) {
+                        break;
+                    }
+                    let duplicate = if use_set {
+                        !scratch.hierarchy_chain_set.insert(ent)
+                    } else if scratch.hierarchy_chain_vec.contains(&ent) {
+                        true
+                    } else {
+                        scratch.hierarchy_chain_vec.push(ent);
+                        if scratch.hierarchy_chain_vec.len() == 16 {
+                            use_set = true;
+                            scratch
+                                .hierarchy_chain_set
+                                .extend(scratch.hierarchy_chain_vec.iter().copied());
+                        }
+                        false
+                    };
+                    if duplicate {
+                        let id = self
+                            .ecs
+                            .get::<typed_queries::RuntimeEntityId>(ent)
+                            .expect("Live entity has RuntimeEntityId")
+                            .0
+                            .as_ref();
+                        diagnostics.push(engine_model::Diagnostic::new(
+                            "hierarchy_cycle",
+                            format!(
+                                "/entities/{}/parent",
+                                engine_model::pointer_segment_escaped(id)
+                            ),
+                            "Entity parenting forms a cycle.",
+                        ));
+                        break;
+                    }
+                    current = cache.parents.get(&ent).copied().flatten();
+                }
+                if use_set {
+                    scratch
+                        .hierarchy_finished
+                        .extend(scratch.hierarchy_chain_set.drain());
+                } else {
+                    scratch
+                        .hierarchy_finished
+                        .extend(scratch.hierarchy_chain_vec.iter().copied());
+                }
+            }
+            return;
+        }
         let effective_parent_entry = |id: &str, meta: &EntityMeta| -> Option<(&str, &EntityMeta)> {
             let parent_id = if let Some((target, new_parent)) = reparent
                 && id == target
@@ -338,9 +410,11 @@ impl EngineWorld {
                 .get_key_value(parent_id)
                 .map(|(key, p_meta)| (key.as_str(), p_meta))
         };
-        scratch.hierarchy_finished.clear();
         for (start_id, start_meta) in &self.entities {
-            if skip(start_id) || effective_parent_entry(start_id, start_meta).is_none() {
+            if skip(start_id)
+                || scratch.hierarchy_finished.contains(&start_meta.entity)
+                || effective_parent_entry(start_id, start_meta).is_none()
+            {
                 continue;
             }
             scratch.hierarchy_chain_vec.clear();
@@ -405,7 +479,7 @@ impl EngineWorld {
             &RuntimeComponentBinding,
         )],
     ) -> Result<Option<()>, String> {
-        self.validate_direct_live_filtered(codecs, |_| false, None, false)
+        self.validate_direct_live_filtered_inner(codecs, |_| false, false, None, false)
     }
     pub(crate) fn validate_direct_live_filtered(
         &self,
@@ -416,6 +490,21 @@ impl EngineWorld {
             &RuntimeComponentBinding,
         )],
         skip: impl Fn(&str) -> bool + Sync,
+        reparent: Option<(&str, Option<&str>)>,
+        bail_on_error: bool,
+    ) -> Result<Option<()>, String> {
+        self.validate_direct_live_filtered_inner(codecs, skip, true, reparent, bail_on_error)
+    }
+    fn validate_direct_live_filtered_inner(
+        &self,
+        codecs: &[(
+            bevy_ecs::component::ComponentId,
+            &String,
+            &ComponentBinding,
+            &RuntimeComponentBinding,
+        )],
+        skip: impl Fn(&str) -> bool + Sync,
+        has_skip: bool,
         reparent: Option<(&str, Option<&str>)>,
         bail_on_error: bool,
     ) -> Result<Option<()>, String> {
@@ -540,7 +629,7 @@ impl EngineWorld {
                     }
 
                     let ecs = &self.ecs;
-                    let entities_map = &self.entities;
+                    let entity_index = &self.entity_index;
                     let model = &self.registry.model;
                     let scene_id = &self.scene_id;
                     let arch_ranges_ref = &scratch.arch_ranges;
@@ -594,7 +683,7 @@ impl EngineWorld {
                                     let before_parent = chunk_diags.len();
                                     engine_model::validate_id(parent, "", &mut chunk_diags);
                                     let missing_parent =
-                                        !entities_map.contains_key(parent) || skip_ref(parent);
+                                        !entity_index.contains_key(parent) || skip_ref(parent);
                                     if chunk_diags.len() > before_parent || missing_parent {
                                         ensure_entity_path(&mut path, id, meta.canonical_uuid);
                                         let parent_path = format!("{path}/parent");
@@ -881,6 +970,7 @@ impl EngineWorld {
                             &mut diagnostics,
                             &skip,
                             reparent,
+                            has_skip,
                             scratch,
                         );
                     }
@@ -937,7 +1027,7 @@ impl EngineWorld {
                     any_parent = true;
                     let before_parent = diagnostics.len();
                     engine_model::validate_id(parent, "", &mut diagnostics);
-                    let missing_parent = !self.entities.contains_key(parent) || skip(parent);
+                    let missing_parent = !self.entity_index.contains_key(parent) || skip(parent);
                     if diagnostics.len() > before_parent || missing_parent {
                         ensure_entity_path(&mut path, id, meta.canonical_uuid);
                         let parent_path = format!("{path}/parent");
@@ -1184,7 +1274,13 @@ impl EngineWorld {
                 }
             }
             if any_parent {
-                self.validate_world_hierarchy_filtered(&mut diagnostics, &skip, reparent, scratch);
+                self.validate_world_hierarchy_filtered(
+                    &mut diagnostics,
+                    &skip,
+                    reparent,
+                    has_skip,
+                    scratch,
+                );
             }
             if !diagnostics.is_empty() {
                 if bail_on_error {
@@ -1926,12 +2022,14 @@ mod wave48_core_perf_tests {
             missing_req_indices: Vec::with_capacity(MAX_VAL_MISSING_REQS_CAP + 512),
             codec_req_ranges: Vec::with_capacity(MAX_VAL_CODEC_REQ_RANGES_CAP + 128),
             codec_req_ids: Vec::with_capacity(MAX_VAL_CODEC_REQ_IDS_CAP + 128),
-            hierarchy_finished: std::collections::HashSet::with_capacity(
+            hierarchy_finished: FastSet::with_capacity_and_hasher(
                 MAX_VAL_HIERARCHY_CAP + 512,
+                FastStrBuildHasher,
             ),
             hierarchy_chain_vec: Vec::with_capacity(MAX_VAL_HIERARCHY_CAP + 512),
-            hierarchy_chain_set: std::collections::HashSet::with_capacity(
+            hierarchy_chain_set: FastSet::with_capacity_and_hasher(
                 MAX_VAL_HIERARCHY_CAP + 512,
+                FastStrBuildHasher,
             ),
         };
         scratch.reset_and_cap();
@@ -2011,5 +2109,319 @@ mod wave48_core_perf_tests {
                 "direct-live validation scratch grew at step {step}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod wave49_o1_lookup_and_inplace_presentation_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn uuid(n: u32) -> String {
+        format!("93000000-0000-4000-8000-{n:012}")
+    }
+
+    fn box_entity(x: f32, parent: Option<String>) -> EntityDef {
+        EntityDef {
+            label: format!("W49_{x:.1}"),
+            parent,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".to_owned(),
+                    json!(Transform {
+                        translation: [x, 0.0, 0.0],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    "engine.shape@1".to_owned(),
+                    json!(Shape {
+                        kind: "box".into(),
+                        color: [0.3, 0.6, 0.9],
+                    }),
+                ),
+            ]),
+        }
+    }
+
+    #[test]
+    fn wave49_entity_index_stays_in_sync_across_spawn_despawn_respawn_batch_and_restore() {
+        let mut entities = BTreeMap::new();
+        entities.insert(uuid(0), box_entity(0.0, None));
+        entities.insert(uuid(1), box_entity(1.0, Some(uuid(0))));
+        entities.insert(uuid(2), box_entity(2.0, Some(uuid(1))));
+        entities.insert(uuid(3), box_entity(3.0, None));
+        let scene = Scene {
+            schema_version: 1,
+            id: "93000000-0000-4000-8000-ffffffffffff".into(),
+            label: "Wave49IndexSync".into(),
+            entities,
+        };
+        let mut engine = EngineBuilder::new().build(scene.clone(), 49).unwrap();
+        engine.world.assert_entity_index_in_sync();
+
+        // Spawn single + verify O(1) lookup and sync.
+        engine.world.spawn(&uuid(4), box_entity(4.0, None)).unwrap();
+        engine.world.assert_entity_index_in_sync();
+        assert!(engine.world.contains(&uuid(4)));
+        assert_eq!(
+            engine.world.get::<Transform>(&uuid(4)).unwrap().translation[0],
+            4.0
+        );
+
+        // Failed duplicate spawn must leave entity_index intact.
+        assert!(engine.world.spawn(&uuid(4), box_entity(9.0, None)).is_err());
+        engine.world.assert_entity_index_in_sync();
+
+        // Despawn leaf entity, then re-spawn the exact same ID with new transform.
+        let removed_leaf = engine.world.despawn(&uuid(4)).unwrap();
+        assert_eq!(removed_leaf, vec![uuid(4)]);
+        engine.world.assert_entity_index_in_sync();
+        assert!(!engine.world.contains(&uuid(4)));
+        assert!(engine.world.get::<Transform>(&uuid(4)).is_none());
+
+        engine
+            .world
+            .spawn(&uuid(4), box_entity(14.0, Some(uuid(3))))
+            .unwrap();
+        engine.world.assert_entity_index_in_sync();
+        assert_eq!(
+            engine.world.get::<Transform>(&uuid(4)).unwrap().translation[0],
+            14.0
+        );
+        assert_eq!(engine.world.world_matrix(&uuid(4)).unwrap().w_axis.x, 17.0);
+
+        // Despawn multi-entity subtree (0 -> 1 -> 2).
+        let removed_tree = engine.world.despawn(&uuid(0)).unwrap();
+        assert_eq!(removed_tree, vec![uuid(0), uuid(1), uuid(2)]);
+        engine.world.assert_entity_index_in_sync();
+        assert!(!engine.world.contains(&uuid(0)));
+        assert!(!engine.world.contains(&uuid(1)));
+        assert!(!engine.world.contains(&uuid(2)));
+
+        // Atomic EntityBatch: simultaneous spawn + replace + despawn.
+        engine
+            .world
+            .apply_entity_batch(EntityBatch {
+                spawn: BTreeMap::from([(uuid(10), box_entity(10.0, None))]),
+                replace: BTreeMap::from([(uuid(3), box_entity(30.0, None))]),
+                despawn: BTreeSet::from([uuid(4)]),
+            })
+            .unwrap();
+        engine.world.assert_entity_index_in_sync();
+        assert!(!engine.world.contains(&uuid(4)));
+        assert_eq!(
+            engine.world.get::<Transform>(&uuid(3)).unwrap().translation[0],
+            30.0
+        );
+        assert_eq!(
+            engine
+                .world
+                .get::<Transform>(&uuid(10))
+                .unwrap()
+                .translation[0],
+            10.0
+        );
+
+        // Step, checkpoint, restore into a fresh engine, and assert exact sync + hash parity.
+        engine.step(InputState::default()).unwrap();
+        engine.world.assert_entity_index_in_sync();
+        let cp = engine.checkpoint().unwrap();
+        let expected_hash = engine.state_hash().unwrap();
+        let expected_pres = serde_json::to_vec(&engine.presentation()).unwrap();
+
+        let mut restored = EngineBuilder::new().build(scene, 49).unwrap();
+        restored.restore(cp).unwrap();
+        restored.world.assert_entity_index_in_sync();
+        assert_eq!(restored.state_hash().unwrap(), expected_hash);
+        assert_eq!(
+            serde_json::to_vec(&restored.presentation()).unwrap(),
+            expected_pres
+        );
+    }
+
+    #[test]
+    fn wave49_base_mirrors_published_and_inplace_dirty_row_reuse_parity() {
+        // 600 entities (> PARALLEL_PRESENTATION_THRESHOLD = 512 and
+        // PARALLEL_COMPONENT_VALIDATION_THRESHOLD = 512) mixing sprites and shapes.
+        let count = 600u32;
+        let tex = "b".repeat(64);
+        let mut entities = BTreeMap::new();
+        for i in 0..count {
+            let mut components = BTreeMap::from([(
+                "engine.transform3d@1".to_owned(),
+                json!(Transform {
+                    translation: [i as f32 * 0.25, 0.0, 0.0],
+                    ..Default::default()
+                }),
+            )]);
+            if i.is_multiple_of(2) {
+                components.insert(
+                    "engine.sprite@1".to_owned(),
+                    json!(Sprite {
+                        texture: tex.clone(),
+                        size: [1.0, 1.0],
+                        ..Sprite::default()
+                    }),
+                );
+            } else {
+                components.insert(
+                    "engine.shape@1".to_owned(),
+                    json!(Shape {
+                        kind: "box".into(),
+                        color: [0.2, 0.4, 0.6],
+                    }),
+                );
+            }
+            entities.insert(
+                uuid(i),
+                EntityDef {
+                    label: format!("Horde_{i}"),
+                    parent: None,
+                    components,
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "93000000-0000-4000-8000-eeeeeeeeeeee".into(),
+            label: "Wave49HordeParity".into(),
+            entities,
+        };
+
+        let make_builder = || {
+            let mut b = EngineBuilder::new();
+            b.add_system(SystemDescriptor::new("horde_tick"), |world, tick| {
+                // Move every entity every tick via O(1) get_mut.
+                for i in 0..600u32 {
+                    let id = uuid(i);
+                    if let Some(t) = world.get_mut::<Transform>(&id) {
+                        t.translation[1] = (tick.tick as f32) * 0.0625 + (i as f32) * 0.001;
+                    }
+                }
+                // On ticks 4, 8, 12 dirty a non-transform component (`Shape.color`) on 5 rows
+                // to exercise `full_patches` + `reuse_pool` + `update_presentation_row_in_place`.
+                if tick.tick.is_multiple_of(4) {
+                    for i in [1u32, 3, 5, 7, 9] {
+                        let id = uuid(i);
+                        if let Some(s) = world.get_mut::<Shape>(&id) {
+                            s.color[0] = ((tick.tick as f32) * 0.05).min(1.0);
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+            b
+        };
+
+        let mut dirty_full = make_builder().build(scene.clone(), 49).unwrap();
+        let mut dirty_periodic = make_builder().build(scene.clone(), 49).unwrap();
+        let mut per_tick = make_builder().build(scene.clone(), 49).unwrap();
+        dirty_full.set_presentation_mode(PresentationMode::DirtyRows);
+        dirty_periodic.set_presentation_mode(PresentationMode::DirtyRows);
+        dirty_periodic
+            .set_validation_policy(ValidationPolicy::Periodic { every: 5 })
+            .unwrap();
+        per_tick.set_presentation_mode(PresentationMode::PerTick);
+
+        assert!(dirty_full.presentation.base_mirrors_published());
+        assert!(dirty_periodic.presentation.base_mirrors_published());
+
+        let mut warmed_metrics = None;
+        for step in 1u32..=12 {
+            dirty_full.step(InputState::default()).unwrap();
+            dirty_periodic.step(InputState::default()).unwrap();
+            per_tick.step(InputState::default()).unwrap();
+
+            assert!(dirty_full.presentation.base_mirrors_published());
+            assert!(dirty_periodic.presentation.base_mirrors_published());
+
+            let h_full = dirty_full.state_hash().unwrap();
+            assert_eq!(h_full, dirty_periodic.state_hash().unwrap(), "step {step}");
+            assert_eq!(h_full, per_tick.state_hash().unwrap(), "step {step}");
+
+            let p_full = serde_json::to_vec(&dirty_full.presentation()).unwrap();
+            assert_eq!(
+                p_full,
+                serde_json::to_vec(&dirty_periodic.presentation()).unwrap(),
+                "periodic presentation mismatch at step {step}"
+            );
+            assert_eq!(
+                p_full,
+                serde_json::to_vec(&per_tick.presentation()).unwrap(),
+                "per_tick presentation mismatch at step {step}"
+            );
+
+            if step == 2 {
+                warmed_metrics = Some(dirty_full.presentation.scratch_metrics());
+            } else if step > 2 && !step.is_multiple_of(4) {
+                assert_eq!(
+                    Some(dirty_full.presentation.scratch_metrics()),
+                    warmed_metrics,
+                    "presentation scratch reallocated at step {step}"
+                );
+            }
+        }
+        // Full-row rebuilds recycled slots into `reuse_pool` and stayed strictly bounded.
+        assert!(dirty_full.presentation.reuse_pool_len() > 0);
+        assert!(dirty_full.presentation.reuse_pool_len() <= 600);
+
+        // Checkpoint parity across DirtyRows/Full, DirtyRows/Periodic, and PerTick.
+        assert_eq!(
+            dirty_full.checkpoint().unwrap().checksum,
+            dirty_periodic.checkpoint().unwrap().checksum
+        );
+        assert_eq!(
+            dirty_full.checkpoint().unwrap().checksum,
+            per_tick.checkpoint().unwrap().checksum
+        );
+
+        // Verify lazy materialization of `rows.base` when a gated modifier later activates.
+        let mut gated_builder = make_builder();
+        gated_builder
+            .add_scoped_presentation_modifier_when_present(
+                "w49_gated_tint",
+                PresentationModifierScope::RowLocal,
+                "engine.presentation@1",
+                |world, rows| {
+                    for row in rows {
+                        if world.get::<Presentation>(&row.id).is_some() {
+                            row.color[2] = 0.95;
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let mut gated_dirty = gated_builder.clone().build(scene.clone(), 49).unwrap();
+        let mut gated_ref = gated_builder.build(scene, 49).unwrap();
+        gated_dirty.set_presentation_mode(PresentationMode::DirtyRows);
+        gated_ref.set_presentation_mode(PresentationMode::PerTick);
+
+        // Initially no entity has `engine.presentation@1` -> base mirrors published.
+        assert!(gated_dirty.presentation.base_mirrors_published());
+        gated_dirty.step(InputState::default()).unwrap();
+        gated_ref.step(InputState::default()).unwrap();
+        assert!(gated_dirty.presentation.base_mirrors_published());
+        assert_eq!(
+            serde_json::to_vec(&gated_dirty.presentation()).unwrap(),
+            serde_json::to_vec(&gated_ref.presentation()).unwrap()
+        );
+
+        // Insert `Presentation` on entity 1: gate activates, lazily materializing `rows.base`.
+        let pres = Presentation {
+            active: true,
+            role: "hero".into(),
+        };
+        gated_dirty.world.insert(&uuid(1), pres.clone()).unwrap();
+        gated_ref.world.insert(&uuid(1), pres).unwrap();
+        gated_dirty.step(InputState::default()).unwrap();
+        gated_ref.step(InputState::default()).unwrap();
+        assert!(!gated_dirty.presentation.base_mirrors_published());
+        assert_eq!(
+            serde_json::to_vec(&gated_dirty.presentation()).unwrap(),
+            serde_json::to_vec(&gated_ref.presentation()).unwrap()
+        );
     }
 }
