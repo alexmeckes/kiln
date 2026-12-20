@@ -10,9 +10,58 @@ use engine_features::{
     ValidatedNavigationDestinationField2d, navigation_destination_field_job2d_descriptor,
 };
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     sync::{Arc, Mutex, OnceLock},
 };
+
+struct SharedSyncScratch {
+    stale_members: Vec<String>,
+    stale_routes: Vec<(String, bool)>,
+    orphaned: Vec<String>,
+    remove_fields: Vec<String>,
+    publish_keys: Vec<String>,
+}
+
+impl SharedSyncScratch {
+    fn new() -> Self {
+        Self {
+            stale_members: Vec::new(),
+            stale_routes: Vec::new(),
+            orphaned: Vec::new(),
+            remove_fields: Vec::new(),
+            publish_keys: Vec::new(),
+        }
+    }
+
+    fn clear_and_cap(&mut self) {
+        self.stale_members.clear();
+        if self.stale_members.capacity() > MAX_NAVIGATION_AGENTS2D {
+            self.stale_members.shrink_to(MAX_NAVIGATION_AGENTS2D);
+        }
+        self.stale_routes.clear();
+        if self.stale_routes.capacity() > MAX_NAVIGATION_AGENTS2D {
+            self.stale_routes.shrink_to(MAX_NAVIGATION_AGENTS2D);
+        }
+        self.orphaned.clear();
+        if self.orphaned.capacity() > MAX_NAVIGATION_AGENTS2D {
+            self.orphaned.shrink_to(MAX_NAVIGATION_AGENTS2D);
+        }
+        self.remove_fields.clear();
+        if self.remove_fields.capacity() > MAX_NAVIGATION_SHARED_FIELDS2D {
+            self.remove_fields.shrink_to(MAX_NAVIGATION_SHARED_FIELDS2D);
+        }
+        self.publish_keys.clear();
+        if self.publish_keys.capacity() > MAX_NAVIGATION_SHARED_FIELDS2D {
+            self.publish_keys.shrink_to(MAX_NAVIGATION_SHARED_FIELDS2D);
+        }
+    }
+}
+
+thread_local! {
+    static SHARED_SYNC_SCRATCH: RefCell<SharedSyncScratch> =
+        RefCell::new(SharedSyncScratch::new());
+}
 
 pub const NAVIGATION_SHARED_PLANNING2D: &str = "engine.navigation_shared_planning2d@1";
 pub const MAX_NAVIGATION_SHARED_FIELDS2D: usize = 8;
@@ -31,6 +80,8 @@ struct Field {
     input_certificate: Arc<Mutex<Option<JobInputIdentity>>>,
     #[serde(skip)]
     certificate: Arc<OnceLock<Arc<ValidatedNavigationDestinationField2d>>>,
+    #[serde(skip)]
+    verified_key: Arc<OnceLock<String>>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -151,7 +202,14 @@ fn validate(p: &Planning) -> Result<(), String> {
         return Err("Shared Navigation2D capacity or historical cursor is invalid".into());
     }
     for (key, field) in &p.fields {
-        if key != &field_key(field)? || field.handle.is_some() == field.completed.is_some() {
+        let expected = if let Some(cached) = field.verified_key.get() {
+            cached.as_str()
+        } else {
+            let computed = field_key(field)?;
+            let _ = field.verified_key.set(computed);
+            field.verified_key.get().unwrap().as_str()
+        };
+        if key != expected || field.handle.is_some() == field.completed.is_some() {
             return Err("Shared Navigation2D field identity or lifecycle is invalid".into());
         }
     }
@@ -221,52 +279,77 @@ pub(super) fn cancel(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     }
     prune(world, false)
 }
-fn matching(world: &EngineWorld, id: &str, m: &Member) -> Result<bool, String> {
+fn matching_with_memo<'a>(
+    world: &'a EngineWorld,
+    id: &str,
+    state: &NavigationAgentState2d,
+    m: &'a Member,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
+) -> Result<bool, String> {
     let Some(a) = world.get::<NavigationAgent2d>(id) else {
-        return Ok(false);
-    };
-    let Some(s) = world.get::<NavigationAgentState2d>(id) else {
         return Ok(false);
     };
     if world.entity_lifetime(id).as_ref() != Some(&m.owner)
         || !a.enabled
         || a.destination.is_none()
         || *a != m.settings
-        || s.request.revision != m.revision
-        || s.status != NavigationStatus2d::Pending
-        || s.reason != NavigationReason2d::Planning
+        || state.request.revision != m.revision
+        || state.status != NavigationStatus2d::Pending
+        || state.reason != NavigationReason2d::Planning
     {
         return Ok(false);
     }
-    let (start, profile, controller) = runtime::geometry(world, id, a)?;
-    let prepared = cache::observed_preparation(world, a, profile)?;
+    let (start, profile, controller) = runtime::geometry_ref(world, id, a)?;
+    let prepared = memo.get(world, a, profile)?;
     let Some(f) = world
         .resource::<Planning>()
         .and_then(|p| p.fields.get(&m.field))
     else {
         return Ok(false);
     };
-    Ok(start == m.start
-        && profile == m.profile
-        && controller == m.controller
-        && a.grid == f.grid_owner.entity_id
-        && valid_source(world, f)?
-        && prepared.source_hash() == f.input.source_hash()
-        && prepared.preparation_hash() == f.input.preparation_hash()
-        && a.destination == Some(f.input.goal()))
+    if start != m.start
+        || profile != m.profile
+        || *controller != m.controller
+        || a.grid != f.grid_owner.entity_id
+        || prepared.source_hash() != f.input.source_hash()
+        || prepared.preparation_hash() != f.input.preparation_hash()
+        || a.destination != Some(f.input.goal())
+    {
+        return Ok(false);
+    }
+    if world.entity_lifetime(&f.grid_owner.entity_id).as_ref() != Some(&f.grid_owner) {
+        return Ok(false);
+    }
+    if profile == *f.input.profile() && a.excluded_cells == *f.input.excluded_cells() {
+        return Ok(true);
+    }
+    valid_source_with_memo(world, f, memo)
 }
-fn prepared(world: &EngineWorld, f: &Field) -> Result<Arc<PreparedNavigation2d>, String> {
-    cache::observed_preparation(
+fn prepared_with_memo<'a>(
+    world: &'a EngineWorld,
+    f: &'a Field,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
+) -> Result<Arc<PreparedNavigation2d>, String> {
+    memo.get_parts(
         world,
-        &NavigationAgent2d {
-            grid: f.grid_owner.entity_id.clone(),
-            excluded_cells: f.input.excluded_cells().clone(),
-            ..Default::default()
-        },
+        &f.grid_owner.entity_id,
+        f.input.excluded_cells(),
         *f.input.profile(),
     )
 }
-fn valid_source(world: &EngineWorld, f: &Field) -> Result<bool, String> {
+fn prepared(world: &EngineWorld, f: &Field) -> Result<Arc<PreparedNavigation2d>, String> {
+    cache::observed_preparation_parts(
+        world,
+        &f.grid_owner.entity_id,
+        f.input.excluded_cells(),
+        *f.input.profile(),
+    )
+}
+fn valid_source_with_memo<'a>(
+    world: &'a EngineWorld,
+    f: &'a Field,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
+) -> Result<bool, String> {
     if world.entity_lifetime(&f.grid_owner.entity_id).as_ref() != Some(&f.grid_owner)
         || world
             .get::<engine_features::GridMap>(&f.grid_owner.entity_id)
@@ -277,9 +360,24 @@ fn valid_source(world: &EngineWorld, f: &Field) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    let p = prepared(world, f)?;
+    let p = prepared_with_memo(world, f, memo)?;
     Ok(p.source_hash() == f.input.source_hash()
         && p.preparation_hash() == f.input.preparation_hash())
+}
+fn certify_with_memo<'a>(
+    world: &'a EngineWorld,
+    f: &'a Field,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
+) -> Result<&'a ValidatedNavigationDestinationField2d, String> {
+    if f.certificate.get().is_none() {
+        let p = prepared_with_memo(world, f, memo)?;
+        let proof = p.certify_destination_field(
+            &f.input,
+            f.completed.as_ref().ok_or("Shared field is unfinished")?,
+        )?;
+        let _ = f.certificate.set(Arc::new(proof));
+    }
+    Ok(f.certificate.get().unwrap())
 }
 fn certify<'a>(
     world: &EngineWorld,
@@ -295,9 +393,13 @@ fn certify<'a>(
     }
     Ok(f.certificate.get().unwrap())
 }
-fn certify_input(world: &EngineWorld, f: &Field) -> Result<(), String> {
+fn certify_input_with_memo<'a>(
+    world: &'a EngineWorld,
+    f: &'a Field,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
+) -> Result<(), String> {
     let Some(h) = &f.handle else {
-        certify(world, f)?;
+        certify_with_memo(world, f, memo)?;
         return Ok(());
     };
     let identity = world
@@ -317,7 +419,7 @@ fn certify_input(world: &EngineWorld, f: &Field) -> Result<(), String> {
             || world.job_input(h)?.as_ref() != Some(&f.input)
             || !f
                 .input
-                .matches_prepared(prepared(world, f)?.as_ref(), f.input.goal())
+                .matches_prepared(prepared_with_memo(world, f, memo)?.as_ref(), f.input.goal())
         {
             return Err(
                 "Shared Navigation2D captured field differs from its source/job binding".into(),
@@ -327,18 +429,27 @@ fn certify_input(world: &EngineWorld, f: &Field) -> Result<(), String> {
     }
     Ok(())
 }
-fn prune(world: &mut EngineWorld, evict_idle: bool) -> Result<(), String> {
-    let Some(p) = world.resource::<Planning>() else {
-        return Ok(());
-    };
-    let mut remove = Vec::new();
-    for (key, f) in &p.fields {
-        let used = p.members.values().any(|m| m.field == *key);
-        if !valid_source(world, f)? || (!used && (f.handle.is_some() || evict_idle)) {
-            remove.push(key.clone());
+fn prune_into(
+    world: &mut EngineWorld,
+    evict_idle: bool,
+    remove: &mut Vec<String>,
+) -> Result<(), String> {
+    remove.clear();
+    {
+        let Some(p) = world.resource::<Planning>() else {
+            return Ok(());
+        };
+        let mut memo = cache::ObservedPreparationMemo::new();
+        for (key, f) in &p.fields {
+            let used = p.members.values().any(|m| m.field == *key);
+            if !valid_source_with_memo(world, f, &mut memo)?
+                || (!used && (f.handle.is_some() || evict_idle))
+            {
+                remove.push(key.clone());
+            }
         }
     }
-    for key in remove {
+    for key in remove.drain(..) {
         let f = world
             .resource_mut::<Planning>()
             .unwrap()
@@ -354,77 +465,110 @@ fn prune(world: &mut EngineWorld, evict_idle: bool) -> Result<(), String> {
     }
     Ok(())
 }
+fn prune(world: &mut EngineWorld, evict_idle: bool) -> Result<(), String> {
+    let mut remove = Vec::new();
+    prune_into(world, evict_idle, &mut remove)
+}
 /// Reconciliation only discards invalidated bindings. It never performs search,
 /// takes a successful receipt, advances fairness or extracts a route.
 pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
-    let Some(p) = world.resource::<Planning>() else {
+    if world.resource::<Planning>().is_none() {
         return Ok(());
-    };
-    let members = if p.members.is_empty() {
-        BTreeMap::new()
-    } else {
-        p.members.clone()
-    };
-    let routes = if p.routes.is_empty() {
-        BTreeMap::new()
-    } else {
-        p.routes.clone()
-    };
-    for (id, m) in members {
-        if !matching(world, &id, &m)? {
-            world
-                .resource_mut::<Planning>()
-                .unwrap()
-                .members
-                .remove(&id);
-        }
     }
-    for (id, binding) in routes {
-        let grid_replaced = world
-            .entity_lifetime(&binding.source.grid_owner.entity_id)
-            .as_ref()
-            != Some(&binding.source.grid_owner);
-        if world.entity_lifetime(&id).as_ref() != Some(&binding.owner)
-            || grid_replaced
-            || world
-                .get::<NavigationAgentState2d>(&id)
-                .is_none_or(|s| s.route.is_none())
-        {
-            world.resource_mut::<Planning>().unwrap().routes.remove(&id);
-            if grid_replaced
-                && let Some(mut state) = world.get::<NavigationAgentState2d>(&id).cloned()
+    let mut scratch = SHARED_SYNC_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::replace(&mut *s, SharedSyncScratch::new()))
+            .unwrap_or_else(|_| SharedSyncScratch::new())
+    });
+    let result = synchronize_with_scratch(world, &mut scratch);
+    scratch.clear_and_cap();
+    SHARED_SYNC_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
+}
+
+fn synchronize_with_scratch(
+    world: &mut EngineWorld,
+    scratch: &mut SharedSyncScratch,
+) -> Result<(), String> {
+    scratch.stale_members.clear();
+    scratch.stale_routes.clear();
+    scratch.orphaned.clear();
+    {
+        let p = world.resource::<Planning>().unwrap();
+        if !p.members.is_empty() {
+            let mut memo = cache::ObservedPreparationMemo::new();
+            for (id, m) in &p.members {
+                let matched = match world.get::<NavigationAgentState2d>(id) {
+                    Some(state) => matching_with_memo(world, id, state, m, &mut memo)?,
+                    None => false,
+                };
+                if !matched {
+                    scratch.stale_members.push(id.clone());
+                }
+            }
+        }
+        for (id, binding) in &p.routes {
+            let grid_replaced = world
+                .entity_lifetime(&binding.source.grid_owner.entity_id)
+                .as_ref()
+                != Some(&binding.source.grid_owner);
+            if world.entity_lifetime(id).as_ref() != Some(&binding.owner)
+                || grid_replaced
+                || world
+                    .get::<NavigationAgentState2d>(id)
+                    .is_none_or(|s| s.route.is_none())
             {
-                state.route = None;
-                state.waypoint = 0;
-                state.status = NavigationStatus2d::Idle;
-                state.reason = NavigationReason2d::SourceChanged;
-                world.insert(&id, state)?;
-                crate::set_top_down_velocity(world, &id, [0.; 2])?;
+                scratch.stale_routes.push((id.clone(), grid_replaced));
             }
         }
     }
-    prune(world, false)?;
-    let orphaned: Vec<String> = {
+    if !scratch.stale_members.is_empty() {
+        let p = world.resource_mut::<Planning>().unwrap();
+        for id in scratch.stale_members.drain(..) {
+            p.members.remove(&id);
+        }
+    }
+    for (id, grid_replaced) in scratch.stale_routes.drain(..) {
+        world.resource_mut::<Planning>().unwrap().routes.remove(&id);
+        if grid_replaced && let Some(mut state) = world.get::<NavigationAgentState2d>(&id).cloned()
+        {
+            state.route = None;
+            state.waypoint = 0;
+            state.status = NavigationStatus2d::Idle;
+            state.reason = NavigationReason2d::SourceChanged;
+            world.insert(&id, state)?;
+            crate::set_top_down_velocity(world, &id, [0.; 2])?;
+        }
+    }
+    prune_into(world, false, &mut scratch.remove_fields)?;
+    if world.has_component_type::<NavigationAgentState2d>() {
         let members = &world.resource::<Planning>().unwrap().members;
-        world
-            .iter::<NavigationAgentState2d>()
-            .filter(|&(id, s)| {
-                s.status == NavigationStatus2d::Pending
-                    && s.reason == NavigationReason2d::Planning
-                    && !members.contains_key(id)
-            })
-            .map(|(id, _)| id.to_owned())
-            .collect()
-    };
-    for id in orphaned {
+        for (id, s) in world.iter::<NavigationAgentState2d>() {
+            if s.status == NavigationStatus2d::Pending
+                && s.reason == NavigationReason2d::Planning
+                && !members.contains_key(id)
+            {
+                scratch.orphaned.push(id.to_owned());
+            }
+        }
+    }
+    for id in scratch.orphaned.drain(..) {
         let mut s = world.get::<NavigationAgentState2d>(&id).unwrap().clone();
         s.status = NavigationStatus2d::Idle;
         s.reason = NavigationReason2d::SourceChanged;
         s.planned_tick = None;
         world.insert(&id, s)?;
     }
-    for f in world.resource::<Planning>().unwrap().fields.values() {
-        certify_input(world, f)?;
+    let p = world.resource::<Planning>().unwrap();
+    if !p.fields.is_empty() {
+        let mut memo = cache::ObservedPreparationMemo::new();
+        for f in p.fields.values() {
+            certify_input_with_memo(world, f, &mut memo)?;
+        }
     }
     Ok(())
 }
@@ -437,46 +581,65 @@ pub(super) fn publish(world: &mut EngineWorld) -> Result<(), String> {
     if p.fields.values().all(|f| f.handle.is_none()) {
         return Ok(());
     }
-    let keys: Vec<_> = p.fields.keys().cloned().collect();
-    for key in keys {
-        let Some(h) = world.resource::<Planning>().unwrap().fields[&key]
-            .handle
-            .clone()
-        else {
-            continue;
-        };
-        let Some(receipt) = world.take_job_receipt(&h)? else {
-            continue;
-        };
-        let f = world.resource::<Planning>().unwrap().fields[&key].clone();
-        if receipt.owner != f.grid_owner || receipt.input_revision != 0 {
-            return Err("Shared field receipt identity differs".into());
-        }
-        match receipt.outcome {
-            JobOutcome::Completed { output } => {
-                // The field has no reconstruction phase: each work unit settles
-                // at most WORK cells, and its last unit finishes the frontier.
-                let work = u64::from(output.settled_cells())
-                    .div_ceil(engine_features::NAVIGATION_DESTINATION_FIELD_JOB_WORK2D as u64)
-                    .max(1);
-                let mut completed = f;
-                completed.handle = None;
-                completed.completed = Some(output);
-                completed.certificate = Arc::default();
-                certify(world, &completed)?;
-                let p = world.resource_mut::<Planning>().unwrap();
-                p.fields.insert(key, completed);
-                bump(&mut p.completed_field_jobs, 1)?;
-                bump(&mut p.field_work_units, work)?;
-            }
-            JobOutcome::Cancelled { .. } => {
-                let p = world.resource_mut::<Planning>().unwrap();
-                p.fields.remove(&key);
-                p.members.retain(|_, m| m.field != key);
+    let mut scratch = SHARED_SYNC_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::replace(&mut *s, SharedSyncScratch::new()))
+            .unwrap_or_else(|_| SharedSyncScratch::new())
+    });
+    let result = (|| -> Result<(), String> {
+        scratch.publish_keys.clear();
+        for (k, f) in &world.resource::<Planning>().unwrap().fields {
+            if f.handle.is_some() {
+                scratch.publish_keys.push(k.clone());
             }
         }
-    }
-    Ok(())
+        for key in scratch.publish_keys.drain(..) {
+            let Some(h) = world.resource::<Planning>().unwrap().fields[&key]
+                .handle
+                .clone()
+            else {
+                continue;
+            };
+            let Some(receipt) = world.take_job_receipt(&h)? else {
+                continue;
+            };
+            let f = world.resource::<Planning>().unwrap().fields[&key].clone();
+            if receipt.owner != f.grid_owner || receipt.input_revision != 0 {
+                return Err("Shared field receipt identity differs".into());
+            }
+            match receipt.outcome {
+                JobOutcome::Completed { output } => {
+                    // The field has no reconstruction phase: each work unit settles
+                    // at most WORK cells, and its last unit finishes the frontier.
+                    let work = u64::from(output.settled_cells())
+                        .div_ceil(engine_features::NAVIGATION_DESTINATION_FIELD_JOB_WORK2D as u64)
+                        .max(1);
+                    let mut completed = f;
+                    completed.handle = None;
+                    completed.completed = Some(output);
+                    completed.certificate = Arc::default();
+                    certify(world, &completed)?;
+                    let p = world.resource_mut::<Planning>().unwrap();
+                    p.fields.insert(key, completed);
+                    bump(&mut p.completed_field_jobs, 1)?;
+                    bump(&mut p.field_work_units, work)?;
+                }
+                JobOutcome::Cancelled { .. } => {
+                    let p = world.resource_mut::<Planning>().unwrap();
+                    p.fields.remove(&key);
+                    p.members.retain(|_, m| m.field != key);
+                }
+            }
+        }
+        Ok(())
+    })();
+    scratch.clear_and_cap();
+    SHARED_SYNC_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
 }
 pub(super) fn submit(
     world: &mut EngineWorld,
@@ -553,6 +716,7 @@ pub(super) fn submit(
                 completed: None,
                 input_certificate: Arc::new(Mutex::new(Some(identity))),
                 certificate: Arc::default(),
+                verified_key: Arc::new(OnceLock::from(key.clone())),
             },
         );
     }
@@ -581,24 +745,33 @@ pub(super) fn poll(
     state: &mut NavigationAgentState2d,
     extractions: &mut usize,
 ) -> Result<bool, String> {
-    let Some(m) = world
-        .resource::<Planning>()
-        .and_then(|p| p.members.get(id))
-        .cloned()
-    else {
-        return Ok(false);
+    let extraction_ready = {
+        let Some(p) = world.resource::<Planning>() else {
+            return Ok(false);
+        };
+        let Some(m) = p.members.get(id) else {
+            return Ok(false);
+        };
+        let mut memo = cache::ObservedPreparationMemo::new();
+        if !matching_with_memo(world, id, state, m, &mut memo)? {
+            return Err("Shared Navigation2D member changed after synchronization".into());
+        }
+        let f = &p.fields[&m.field];
+        if f.completed.is_none() || *extractions == 0 {
+            return Ok(true);
+        }
+        let prepared = memo.get(world, &m.settings, m.profile)?;
+        let result = certify_with_memo(world, f, &mut memo)?.route(
+            &prepared,
+            m.start,
+            m.settings.max_cost,
+        )?;
+        let source = route_source(f);
+        let certificate = Arc::clone(&f.certificate);
+        let owner = m.owner.clone();
+        (result, source, certificate, owner)
     };
-    if !matching(world, id, &m)? {
-        return Err("Shared Navigation2D member changed after synchronization".into());
-    }
-    let f = &world.resource::<Planning>().unwrap().fields[&m.field];
-    if f.completed.is_none() || *extractions == 0 {
-        return Ok(true);
-    }
-    let prepared = cache::observed_preparation(world, &m.settings, m.profile)?;
-    let result = certify(world, f)?.route(&prepared, m.start, m.settings.max_cost)?;
-    let source = route_source(f);
-    let certificate = Arc::clone(&f.certificate);
+    let (result, source, certificate, owner) = extraction_ready;
     let validated_route = Arc::new(OnceLock::from(result.clone()));
     *extractions -= 1;
     runtime::accept_route(state, result);
@@ -610,7 +783,7 @@ pub(super) fn poll(
         id.into(),
         RouteBinding {
             source,
-            owner: m.owner,
+            owner,
             certificate,
             validated_route,
         },
@@ -627,20 +800,18 @@ fn route_source(f: &Field) -> RouteSource {
         excluded_cells: f.input.excluded_cells().clone(),
     }
 }
-fn route_preparation(
-    world: &EngineWorld,
-    source: &RouteSource,
+fn route_preparation_with_memo<'a>(
+    world: &'a EngineWorld,
+    source: &'a RouteSource,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
 ) -> Result<Arc<PreparedNavigation2d>, String> {
     if world.entity_lifetime(&source.grid_owner.entity_id).as_ref() != Some(&source.grid_owner) {
         return Err("Shared route grid incarnation differs".into());
     }
-    let prepared = cache::observed_preparation(
+    let prepared = memo.get_parts(
         world,
-        &NavigationAgent2d {
-            grid: source.grid_owner.entity_id.clone(),
-            excluded_cells: source.excluded_cells.clone(),
-            ..Default::default()
-        },
+        &source.grid_owner.entity_id,
+        &source.excluded_cells,
         source.profile,
     )?;
     if prepared.source_hash() != source.source_hash
@@ -652,11 +823,15 @@ fn route_preparation(
 }
 /// Only already-served routes may rebuild a transient optimality certificate.
 /// Unserved fields always resume their exact saved job/ready output instead.
-fn restore_route_certificate(world: &EngineWorld, binding: &RouteBinding) -> Result<(), String> {
+fn restore_route_certificate_with_memo<'a>(
+    world: &'a EngineWorld,
+    binding: &'a RouteBinding,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
+) -> Result<(), String> {
     if binding.certificate.get().is_some() {
         return Ok(());
     }
-    let prepared = route_preparation(world, &binding.source)?;
+    let prepared = route_preparation_with_memo(world, &binding.source, memo)?;
     let (input, mut progress) = prepared.capture_destination_field_job(binding.source.goal)?;
     let mut completed = None;
     let max_units = engine_features::MAX_NAVIGATION_CELLS2D
@@ -677,10 +852,52 @@ fn restore_route_certificate(world: &EngineWorld, binding: &RouteBinding) -> Res
     let _ = binding.certificate.set(Arc::new(proof));
     Ok(())
 }
-pub(super) fn validate_route(
-    world: &EngineWorld,
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct RouteSourceKey<'a> {
+    grid_owner_id: &'a str,
+    grid_owner_generation: u64,
+    source_hash: &'a str,
+    preparation_hash: &'a str,
+    goal_bits: [u32; 2],
+    radius_bits: u32,
+    skin_bits: u32,
+    excluded_cells: &'a BTreeSet<GridCell>,
+}
+#[inline]
+fn norm_f32_bits(value: f32) -> u32 {
+    if value == 0. { 0 } else { value.to_bits() }
+}
+fn field_route_source_key(f: &Field) -> RouteSourceKey<'_> {
+    let goal = f.input.goal();
+    let profile = f.input.profile();
+    RouteSourceKey {
+        grid_owner_id: f.grid_owner.entity_id.as_str(),
+        grid_owner_generation: f.grid_owner.generation,
+        source_hash: f.input.source_hash(),
+        preparation_hash: f.input.preparation_hash(),
+        goal_bits: [norm_f32_bits(goal[0]), norm_f32_bits(goal[1])],
+        radius_bits: norm_f32_bits(profile.radius),
+        skin_bits: norm_f32_bits(profile.skin_width),
+        excluded_cells: f.input.excluded_cells(),
+    }
+}
+fn binding_route_source_key(source: &RouteSource) -> RouteSourceKey<'_> {
+    RouteSourceKey {
+        grid_owner_id: source.grid_owner.entity_id.as_str(),
+        grid_owner_generation: source.grid_owner.generation,
+        source_hash: source.source_hash.as_str(),
+        preparation_hash: source.preparation_hash.as_str(),
+        goal_bits: [norm_f32_bits(source.goal[0]), norm_f32_bits(source.goal[1])],
+        radius_bits: norm_f32_bits(source.profile.radius),
+        skin_bits: norm_f32_bits(source.profile.skin_width),
+        excluded_cells: &source.excluded_cells,
+    }
+}
+pub(super) fn validate_route_with_memo<'a>(
+    world: &'a EngineWorld,
     id: &str,
     route: &NavigationRouteResult2d,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
 ) -> Result<Option<bool>, String> {
     let Some(p) = world.resource::<Planning>() else {
         return Ok(None);
@@ -691,8 +908,8 @@ pub(super) fn validate_route(
     if world.entity_lifetime(id).as_ref() != Some(&binding.owner) {
         return Err("Shared route follower incarnation differs".into());
     }
-    let prepared = route_preparation(world, &binding.source)?;
-    restore_route_certificate(world, binding)?;
+    let prepared = route_preparation_with_memo(world, &binding.source, memo)?;
+    restore_route_certificate_with_memo(world, binding, memo)?;
     if binding.validated_route.get().is_none() {
         let expected = binding.certificate.get().unwrap().route(
             &prepared,
@@ -703,38 +920,46 @@ pub(super) fn validate_route(
     }
     Ok(Some(binding.validated_route.get() == Some(route)))
 }
-pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
+pub(super) fn restored_with_memo<'a>(
+    world: &'a EngineWorld,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
+) -> Result<(), String> {
     let Some(p) = world.resource::<Planning>() else {
         return Ok(());
     };
     validate(p)?;
     for f in p.fields.values() {
-        if !valid_source(world, f)? {
+        if !valid_source_with_memo(world, f, memo)? {
             return Err("Shared field grid source/incarnation changed".into());
         }
-        certify_input(world, f)?;
+        certify_input_with_memo(world, f, memo)?;
     }
     for (id, m) in &p.members {
-        if !matching(world, id, m)? {
+        let Some(state) = world.get::<NavigationAgentState2d>(id) else {
+            return Err("Shared field subscriber policy/start/incarnation changed".into());
+        };
+        if !matching_with_memo(world, id, state, m, memo)? {
             return Err("Shared field subscriber policy/start/incarnation changed".into());
         }
     }
     if p.routes.values().any(|b| b.certificate.get().is_none()) {
         let mut certificates =
-            BTreeMap::<String, Arc<ValidatedNavigationDestinationField2d>>::new();
+            BTreeMap::<RouteSourceKey<'a>, Arc<ValidatedNavigationDestinationField2d>>::new();
         // A retained ready/idle field already has its exact linear certificate.
         // Served routes borrow that proof; only evicted fields need rebuilding.
         for f in p.fields.values().filter(|f| f.completed.is_some()) {
-            let key = engine_core::canonical_hash(&route_source(f))?;
-            certificates.insert(key, Arc::clone(f.certificate.get().unwrap()));
+            certificates.insert(
+                field_route_source_key(f),
+                Arc::clone(f.certificate.get().unwrap()),
+            );
         }
         for b in p.routes.values() {
-            let key = engine_core::canonical_hash(&b.source)?;
+            let key = binding_route_source_key(&b.source);
             if b.certificate.get().is_none() {
                 if let Some(proof) = certificates.get(&key) {
                     let _ = b.certificate.set(proof.clone());
                 } else {
-                    restore_route_certificate(world, b)?;
+                    restore_route_certificate_with_memo(world, b, memo)?;
                 }
             }
             certificates
@@ -748,7 +973,7 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
             .and_then(|s| s.route.as_ref())
             .ok_or("Shared route binding is orphaned")?;
         if world.entity_lifetime(id).as_ref() != Some(&b.owner)
-            || validate_route(world, id, route)? != Some(true)
+            || validate_route_with_memo(world, id, route, memo)? != Some(true)
         {
             return Err("Shared route differs from its certified reverse field".into());
         }
@@ -764,4 +989,52 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::navigation2d::test_fixture as fixture;
+    use engine_core::{InputState, jobs::RuntimeJobsPlugin};
+
+    #[test]
+    fn wave50_shared_field_key_tamper_rejected_and_sync_scratch_bounded() {
+        let mut builder = fixture::builder().unwrap();
+        builder.add_plugin(RuntimeJobsPlugin::default()).unwrap();
+        builder.add_plugin(PhysicsNavigationShared2dPlugin).unwrap();
+        let mut engine = builder.build(fixture::scene([6.5, 4.5]), 23).unwrap();
+        for _ in 0..12 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let cp = engine.checkpoint().unwrap();
+        // Valid checkpoint restores cleanly and continues bit-exact.
+        let mut restored = engine.restored_candidate(cp.clone()).unwrap();
+        for _ in 0..4 {
+            engine.step(InputState::default()).unwrap();
+            restored.step(InputState::default()).unwrap();
+            assert_eq!(engine.state_hash().unwrap(), restored.state_hash().unwrap());
+        }
+        // Tampering a field key in the saved checkpoint must still be rejected
+        // because `verified_key` is skipped during serde and always recomputed on restore.
+        let mut tampered = cp;
+        if let Some(fields) = tampered
+            .resources
+            .get_mut(NAVIGATION_SHARED_PLANNING2D)
+            .and_then(|v| v.get_mut("fields"))
+            .and_then(|v| v.as_object_mut())
+            && let Some(first_key) = fields.keys().next().cloned()
+            && let Some(val) = fields.remove(&first_key)
+        {
+            fields.insert("0".repeat(64), val);
+            assert!(engine.restored_candidate(tampered).is_err());
+        }
+        SHARED_SYNC_SCRATCH.with(|cell| {
+            let s = cell.borrow();
+            assert!(s.stale_members.capacity() <= MAX_NAVIGATION_AGENTS2D);
+            assert!(s.stale_routes.capacity() <= MAX_NAVIGATION_AGENTS2D);
+            assert!(s.orphaned.capacity() <= MAX_NAVIGATION_AGENTS2D);
+            assert!(s.remove_fields.capacity() <= MAX_NAVIGATION_SHARED_FIELDS2D);
+            assert!(s.publish_keys.capacity() <= MAX_NAVIGATION_SHARED_FIELDS2D);
+        });
+    }
 }

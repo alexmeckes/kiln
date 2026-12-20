@@ -8,6 +8,37 @@ use super::{
 use crate::state::PhysicsState;
 use engine_core::{EngineWorld, TickContext};
 use rapier2d::prelude::*;
+use std::cell::RefCell;
+
+struct CharacterStepScratch {
+    inputs: Vec<(String, CharacterController2d, CharacterMotor2d)>,
+    updates: Vec<(String, CharacterMotor2d, bool, bool, bool)>,
+}
+
+impl CharacterStepScratch {
+    fn new() -> Self {
+        Self {
+            inputs: Vec::new(),
+            updates: Vec::new(),
+        }
+    }
+
+    fn clear_and_cap(&mut self) {
+        self.inputs.clear();
+        if self.inputs.capacity() > crate::MAX_CHARACTERS2D {
+            self.inputs.shrink_to(crate::MAX_CHARACTERS2D);
+        }
+        self.updates.clear();
+        if self.updates.capacity() > crate::MAX_CHARACTERS2D {
+            self.updates.shrink_to(crate::MAX_CHARACTERS2D);
+        }
+    }
+}
+
+thread_local! {
+    static CHARACTER_STEP_SCRATCH: RefCell<CharacterStepScratch> =
+        RefCell::new(CharacterStepScratch::new());
+}
 
 fn retained_ignore(
     physics: &PhysicsState,
@@ -412,94 +443,130 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     if !world.has_component_type::<CharacterController2d>() {
         return Ok(());
     }
-    let mut inputs = Vec::new();
-    for (id, config) in world.iter::<CharacterController2d>() {
-        if !world.is_entity_active(id) {
-            continue;
-        }
-        let motor = world.get::<CharacterMotor2d>(id).unwrap().clone();
-        inputs.push((id.to_owned(), config.clone(), motor));
-    }
-    if inputs.is_empty() {
-        return Ok(());
-    }
-    let mut updates = Vec::with_capacity(inputs.len());
-    {
-        let physics = world.resource_mut::<PhysicsState>().unwrap();
-        physics.invalidate_query_cache();
-        physics
-            .world
-            .bodies
-            .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
-        let has_moving_platforms = physics.links.values().any(|link| {
-            link.platform.is_some() && {
-                let body = &physics.world.bodies[link.body];
-                body.is_kinematic() && (body.linvel() != Vector::ZERO || body.angvel() != 0.)
+    let has_activation = world.has_activation_overrides();
+    let mut scratch = CHARACTER_STEP_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::replace(&mut *s, CharacterStepScratch::new()))
+            .unwrap_or_else(|_| CharacterStepScratch::new())
+    });
+    let result = (|| -> Result<(), String> {
+        scratch.inputs.clear();
+        scratch.updates.clear();
+        for (view, config) in world.iter_views_with::<CharacterController2d>() {
+            if has_activation && !view.is_active() {
+                continue;
             }
-        });
-        let mut before = QueryScene::new(physics, None)?;
-        let mut after = QueryScene::new(physics, Some(context.dt))?;
-        for (id, config, mut motor) in inputs {
-            let movement = move_character(
-                physics,
-                &before,
-                &after,
-                &id,
-                &config,
-                &mut motor,
-                context.dt,
-                has_moving_platforms,
-            )?;
-            let landed = !motor.grounded && movement.support.is_some();
-            motor.jump = false;
-            motor.drop_through = false;
-            motor.grounded = movement.support.is_some();
-            motor.ground_normal = movement
-                .support
-                .as_ref()
-                .map_or([0.; 2], |support| support.normal.to_array());
-            motor.support_tile = movement.support.as_ref().and_then(|support| support.tile);
-            motor.support = movement.support.map(|support| support.id);
-            motor.applied_velocity = (movement.translation / context.dt).to_array();
-            let link = &physics.links[&id];
-            let destination = Pose::from_translation(movement.translation)
-                * *physics.world.bodies[link.body].position();
-            physics.world.bodies[link.body].set_next_kinematic_position(destination);
-            // Later UUIDs see earlier resolved characters in both query frames.
-            before.move_character(link.collider, destination);
-            after.move_character(link.collider, destination);
-            updates.push((id, motor, movement.jumped, movement.dropped, landed));
+            let motor = view.get::<CharacterMotor2d>().unwrap().clone();
+            scratch
+                .inputs
+                .push((view.id().to_owned(), config.clone(), motor));
         }
-    }
-    for (id, motor, jumped, dropped, landed) in updates {
-        super::validate_motor(&motor)?;
-        let unchanged = world
-            .get::<CharacterMotor2d>(&id)
-            .is_some_and(|existing| same_character_motor_bits(existing, &motor));
-        if !unchanged {
-            *world.get_mut::<CharacterMotor2d>(&id).unwrap() = motor;
+        if scratch.inputs.is_empty() {
+            return Ok(());
         }
-        for (occurred, kind, message) in [
-            (
-                jumped,
-                "physics2d.character.jumped",
-                "Jumped from walkable support",
-            ),
-            (
-                dropped,
-                "physics2d.character.dropped",
-                "Dropped through one-way support",
-            ),
-            (
-                landed,
-                "physics2d.character.landed",
-                "Found walkable support",
-            ),
-        ] {
-            if occurred {
-                world.emit(kind, &id, None, message);
+        {
+            let physics = world.resource_mut::<PhysicsState>().unwrap();
+            physics.invalidate_query_cache();
+            physics
+                .world
+                .bodies
+                .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
+            let mut has_moving_platforms = false;
+            let mut has_advancing_platforms = false;
+            for link in physics.links.values() {
+                if link.platform.is_some() {
+                    let body = &physics.world.bodies[link.body];
+                    if body.is_kinematic() && (body.linvel() != Vector::ZERO || body.angvel() != 0.)
+                    {
+                        has_moving_platforms = true;
+                    }
+                    if link.enabled
+                        && body.predict_position_using_velocity(context.dt)
+                            != *physics.world.colliders[link.collider].position()
+                    {
+                        has_advancing_platforms = true;
+                    }
+                }
+            }
+            let mut before = QueryScene::new(physics, None)?;
+            let mut after = if has_advancing_platforms {
+                Some(QueryScene::new(physics, Some(context.dt))?)
+            } else {
+                None
+            };
+            for (id, config, mut motor) in scratch.inputs.drain(..) {
+                let movement = move_character(
+                    physics,
+                    &before,
+                    after.as_ref().unwrap_or(&before),
+                    &id,
+                    &config,
+                    &mut motor,
+                    context.dt,
+                    has_moving_platforms,
+                )?;
+                let landed = !motor.grounded && movement.support.is_some();
+                motor.jump = false;
+                motor.drop_through = false;
+                motor.grounded = movement.support.is_some();
+                motor.ground_normal = movement
+                    .support
+                    .as_ref()
+                    .map_or([0.; 2], |support| support.normal.to_array());
+                motor.support_tile = movement.support.as_ref().and_then(|support| support.tile);
+                motor.support = movement.support.map(|support| support.id);
+                motor.applied_velocity = (movement.translation / context.dt).to_array();
+                let link = &physics.links[&id];
+                let destination = Pose::from_translation(movement.translation)
+                    * *physics.world.bodies[link.body].position();
+                physics.world.bodies[link.body].set_next_kinematic_position(destination);
+                // Later UUIDs see earlier resolved characters in both query frames.
+                before.move_character(link.collider, destination);
+                if let Some(after_scene) = &mut after {
+                    after_scene.move_character(link.collider, destination);
+                }
+                scratch
+                    .updates
+                    .push((id, motor, movement.jumped, movement.dropped, landed));
             }
         }
-    }
-    Ok(())
+        for (id, motor, jumped, dropped, landed) in scratch.updates.drain(..) {
+            super::validate_motor(&motor)?;
+            let unchanged = world
+                .get::<CharacterMotor2d>(&id)
+                .is_some_and(|existing| same_character_motor_bits(existing, &motor));
+            if !unchanged {
+                *world.get_mut::<CharacterMotor2d>(&id).unwrap() = motor;
+            }
+            for (occurred, kind, message) in [
+                (
+                    jumped,
+                    "physics2d.character.jumped",
+                    "Jumped from walkable support",
+                ),
+                (
+                    dropped,
+                    "physics2d.character.dropped",
+                    "Dropped through one-way support",
+                ),
+                (
+                    landed,
+                    "physics2d.character.landed",
+                    "Found walkable support",
+                ),
+            ] {
+                if occurred {
+                    world.emit(kind, &id, None, message);
+                }
+            }
+        }
+        Ok(())
+    })();
+    scratch.clear_and_cap();
+    CHARACTER_STEP_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
 }

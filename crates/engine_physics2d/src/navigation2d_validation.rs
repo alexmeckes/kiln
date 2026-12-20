@@ -363,7 +363,8 @@ fn scene_inner(scene: &Scene, context: Option<&ValidationContext<'_>>) -> Vec<Di
 }
 
 pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
-    shared::restored(world)?;
+    let mut memo = cache::ObservedPreparationMemo::new();
+    shared::restored_with_memo(world, &mut memo)?;
     let ownership = world
         .resource::<ownership::Navigation2dOwnership>()
         .ok_or("Navigation2D ownership missing")?;
@@ -385,10 +386,10 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
             return Err("Navigation2D follower/state/ownership membership mismatch; remove through release before physics".into());
         }
         let cache = world.resource::<cache::Navigation2dCache>();
-        let mut memo = cache::ObservedPreparationMemo::new();
+        let physics = world.resource::<crate::state::PhysicsState>();
         for (view, agent) in world.iter_views_with::<NavigationAgent2d>() {
             let id = view.id();
-            let (_, profile, _) = runtime::geometry_ref(world, id, agent)?;
+            let (_, profile, _) = runtime::geometry_ref_from_view(world, &view, agent, physics)?;
             let prepared = memo.get(world, agent, profile)?;
             let current = view.get::<NavigationAgentState2d>().unwrap();
             state(current)?;
@@ -420,7 +421,7 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
                     );
                 }
                 if cache.and_then(|c| c.routes.get(id)) != Some(route)
-                    && !match shared::validate_route(world, id, route)? {
+                    && !match shared::validate_route_with_memo(world, id, route, &mut memo)? {
                         Some(valid) => valid,
                         None => {
                             prepared.route(
@@ -499,7 +500,7 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
             }
         }
     }
-    budgeted::restored(world)?;
+    budgeted::restored_with_memo(world, &mut memo)?;
     // Ensure even unused authored grids retain the same bounded source validation.
     if world.has_component_type::<NavigationGrid2d>() {
         for (view, frame) in world.iter_views_with::<NavigationGrid2d>() {

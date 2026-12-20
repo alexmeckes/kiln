@@ -166,11 +166,14 @@ pub(super) fn cancel(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn matches(world: &EngineWorld, id: &str, captured: &Captured) -> Result<bool, String> {
+fn matches_with_memo<'a>(
+    world: &'a EngineWorld,
+    id: &str,
+    state: &NavigationAgentState2d,
+    captured: &Captured,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
+) -> Result<bool, String> {
     let Some(agent) = world.get::<NavigationAgent2d>(id) else {
-        return Ok(false);
-    };
-    let Some(state) = world.get::<NavigationAgentState2d>(id) else {
         return Ok(false);
     };
     if world.entity_lifetime(id).as_ref() != Some(&captured.owner)
@@ -183,11 +186,11 @@ fn matches(world: &EngineWorld, id: &str, captured: &Captured) -> Result<bool, S
     {
         return Ok(false);
     }
-    let (start, profile, controller) = runtime::geometry(world, id, agent)?;
-    let prepared = cache::observed_preparation(world, agent, profile)?;
+    let (start, profile, controller) = runtime::geometry_ref(world, id, agent)?;
+    let prepared = memo.get(world, agent, profile)?;
     Ok(start == captured.start
         && profile == captured.profile
-        && controller == captured.controller
+        && *controller == captured.controller
         && prepared.source_hash() == captured.source_hash
         && prepared.preparation_hash() == captured.preparation_hash)
 }
@@ -222,8 +225,13 @@ fn synchronize_with_scratch(
         return Ok(());
     };
     if !planning.requests.is_empty() {
+        let mut memo = cache::ObservedPreparationMemo::new();
         for (id, captured) in &planning.requests {
-            if !matches(world, id, captured)? {
+            let matched = match world.get::<NavigationAgentState2d>(id) {
+                Some(state) => matches_with_memo(world, id, state, captured, &mut memo)?,
+                None => false,
+            };
+            if !matched {
                 scratch.stale.push(id.clone());
             }
         }
@@ -263,8 +271,9 @@ fn synchronize_with_scratch(
     // queues get fresh identities even when their saved handles are unchanged.
     let planning = world.resource::<Planning>().unwrap();
     if !planning.requests.is_empty() {
+        let mut memo = cache::ObservedPreparationMemo::new();
         for captured in planning.requests.values() {
-            let identity = certify_input(world, captured)?;
+            let identity = certify_input_with_memo(world, captured, &mut memo)?;
             let ticket = captured.handle.ticket();
             let already_cached = world
                 .resource::<cache::Navigation2dCache>()
@@ -379,19 +388,28 @@ pub(super) fn poll(
     id: &str,
     state: &mut NavigationAgentState2d,
 ) -> Result<bool, String> {
-    let Some(captured) = world
-        .resource::<Planning>()
-        .and_then(|p| p.requests.get(id))
-        .cloned()
-    else {
-        return Ok(false);
+    let handle = {
+        let Some(captured) = world
+            .resource::<Planning>()
+            .and_then(|p| p.requests.get(id))
+        else {
+            return Ok(false);
+        };
+        let mut memo = cache::ObservedPreparationMemo::new();
+        if !matches_with_memo(world, id, state, captured, &mut memo)? {
+            return Err("Navigation2D captured request changed after synchronization".into());
+        }
+        captured.handle.clone()
     };
-    if !matches(world, id, &captured)? {
-        return Err("Navigation2D captured request changed after synchronization".into());
-    }
-    let Some(receipt) = world.take_job_receipt(&captured.handle)? else {
+    let Some(receipt) = world.take_job_receipt(&handle)? else {
         return Ok(true);
     };
+    let captured = world
+        .resource_mut::<Planning>()
+        .unwrap()
+        .requests
+        .remove(id)
+        .unwrap();
     if receipt.owner != captured.owner || receipt.input_revision != captured.handle.input_revision()
     {
         return Err("Navigation2D captured job identity differs".into());
@@ -401,11 +419,6 @@ pub(super) fn poll(
         .unwrap()
         .planning_inputs
         .remove(&captured.handle.ticket());
-    world
-        .resource_mut::<Planning>()
-        .unwrap()
-        .requests
-        .remove(id);
     match receipt.outcome {
         JobOutcome::Completed { output } => {
             if output.source_hash != captured.source_hash
@@ -440,7 +453,10 @@ pub(super) fn poll(
     Ok(true)
 }
 
-pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
+pub(super) fn restored_with_memo<'a>(
+    world: &'a EngineWorld,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
+) -> Result<(), String> {
     let Some(planning) = world.resource::<Planning>() else {
         if shared::enabled(world) || !world.has_component_type::<NavigationAgentState2d>() {
             return Ok(());
@@ -454,12 +470,17 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
         return Ok(());
     };
     for (id, captured) in &planning.requests {
-        if !matches(world, id, captured)? {
+        let Some(state) = world.get::<NavigationAgentState2d>(id) else {
+            return Err(
+                "Navigation2D captured planning source/policy/start/lifetime is stale".into(),
+            );
+        };
+        if !matches_with_memo(world, id, state, captured, memo)? {
             return Err(
                 "Navigation2D captured planning source/policy/start/lifetime is stale".into(),
             );
         }
-        certify_input(world, captured)?;
+        certify_input_with_memo(world, captured, memo)?;
     }
     if world.has_component_type::<NavigationAgentState2d>() {
         for (id, state) in world.iter::<NavigationAgentState2d>() {
@@ -474,7 +495,11 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
     Ok(())
 }
 
-fn certify_input(world: &EngineWorld, captured: &Captured) -> Result<JobInputIdentity, String> {
+fn certify_input_with_memo<'a>(
+    world: &'a EngineWorld,
+    captured: &'a Captured,
+    memo: &mut cache::ObservedPreparationMemo<'a>,
+) -> Result<JobInputIdentity, String> {
     let identity = world
         .job_input_identity(&captured.handle)?
         .ok_or("Navigation2D saved planning input identity missing")?;
@@ -496,7 +521,7 @@ fn certify_input(world: &EngineWorld, captured: &Captured) -> Result<JobInputIde
         let input = world
             .job_input(&captured.handle)?
             .ok_or("Navigation2D saved planning input missing")?;
-        let prepared = cache::observed_preparation(world, &captured.settings, captured.profile)?;
+        let prepared = memo.get(world, &captured.settings, captured.profile)?;
         let (expected, _) = prepared.capture_route_job(
             captured.start,
             captured.settings.destination.unwrap(),

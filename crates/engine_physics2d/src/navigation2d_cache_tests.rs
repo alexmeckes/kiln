@@ -23,7 +23,7 @@ fn private_keys_preserve_semantic_identity_without_saved_hash_changes() {
                         .collect();
                     let old =
                         engine_core::canonical_hash(&(&agent.grid, &profile, &exclusions)).unwrap();
-                    let new = key(&agent, &profile, &exclusions).unwrap();
+                    let new = key(&agent.grid, &profile, &exclusions).unwrap();
                     if let Some(previous) = old_to_new.insert(old.clone(), new) {
                         assert_eq!(previous, new);
                     }
@@ -42,12 +42,12 @@ fn private_keys_preserve_semantic_identity_without_saved_hash_changes() {
         skin_width: 0.,
     };
     assert_eq!(
-        key(&agent, &profile, &[[0, 1], [1, 0]].into()).unwrap(),
-        key(&agent, &profile, &[[1, 0], [0, 1]].into()).unwrap()
+        key(&agent.grid, &profile, &[[0, 1], [1, 0]].into()).unwrap(),
+        key(&agent.grid, &profile, &[[1, 0], [0, 1]].into()).unwrap()
     );
     assert_ne!(
-        key(&agent, &profile, &[[0, 1]].into()).unwrap(),
-        key(&agent, &profile, &[[1, 0]].into()).unwrap()
+        key(&agent.grid, &profile, &[[0, 1]].into()).unwrap(),
+        key(&agent.grid, &profile, &[[1, 0]].into()).unwrap()
     );
 }
 
@@ -64,7 +64,7 @@ fn invalid_profiles_cannot_name_a_cached_preparation() {
                 skin_width: invalid,
             },
         ] {
-            assert!(key(&NavigationAgent2d::default(), &profile, &BTreeSet::new()).is_err());
+            assert!(key("", &profile, &BTreeSet::new()).is_err());
         }
     }
 }

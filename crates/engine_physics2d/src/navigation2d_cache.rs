@@ -48,7 +48,7 @@ fn profile_bits(profile: NavigationProfile2d) -> (u32, u32) {
     (norm(profile.radius), norm(profile.skin_width))
 }
 fn key(
-    agent: &NavigationAgent2d,
+    grid: &str,
     profile: &NavigationProfile2d,
     exclusions: &BTreeSet<engine_features::GridCell>,
 ) -> Result<PreparationKey, String> {
@@ -56,8 +56,8 @@ fn key(
     let (radius_bits, skin_bits) = profile_bits(*profile);
     let mut hash = Sha256::new();
     hash.update(b"navigation2d-cache-key-v1");
-    hash.update((agent.grid.len() as u64).to_be_bytes());
-    hash.update(agent.grid.as_bytes());
+    hash.update((grid.len() as u64).to_be_bytes());
+    hash.update(grid.as_bytes());
     hash.update(radius_bits.to_be_bytes());
     hash.update(skin_bits.to_be_bytes());
     hash.update((exclusions.len() as u64).to_be_bytes());
@@ -69,32 +69,33 @@ fn key(
 }
 fn source<'a>(
     world: &'a EngineWorld,
-    agent: &NavigationAgent2d,
+    grid: &str,
 ) -> Result<(&'a GridMap, &'a NavigationGrid2d), String> {
     Ok((
         world
-            .get::<GridMap>(&agent.grid)
+            .get::<GridMap>(grid)
             .ok_or("Navigation2D grid requires GridMap")?,
         world
-            .get::<NavigationGrid2d>(&agent.grid)
+            .get::<NavigationGrid2d>(grid)
             .ok_or("Navigation2D grid frame missing")?,
     ))
 }
 /// Read-only callers can borrow a matching cached preparation; restored worlds
 /// have empty caches and reconstruct from the complete current source instead.
-pub(super) fn observed_preparation(
+pub(super) fn observed_preparation_parts(
     world: &EngineWorld,
-    agent: &NavigationAgent2d,
+    grid: &str,
+    excluded_cells: &BTreeSet<engine_features::GridCell>,
     profile: NavigationProfile2d,
 ) -> Result<Arc<PreparedNavigation2d>, String> {
-    let (map, frame) = source(world, agent)?;
-    let exclusions = super::dynamic::exclusions_cow(world, agent);
+    let (map, frame) = source(world, grid)?;
+    let exclusions = super::dynamic::exclusions_cow_parts(world, grid, excluded_cells);
     let cached = world.resource::<Navigation2dCache>();
     if let Some(cache) = cached
-        && let Some(observed) = cache.sources.get(&agent.grid)
+        && let Some(observed) = cache.sources.get(grid)
         && observed.map == *map
         && observed.frame == *frame
-        && let Some(prepared) = cache.prepared.get(&key(agent, &profile, &exclusions)?)
+        && let Some(prepared) = cache.prepared.get(&key(grid, &profile, &exclusions)?)
         && prepared.source_hash == observed.hash
     {
         return Ok(Arc::clone(&prepared.value));
@@ -105,6 +106,14 @@ pub(super) fn observed_preparation(
         &profile,
         &exclusions,
     )?))
+}
+
+pub(super) fn observed_preparation(
+    world: &EngineWorld,
+    agent: &NavigationAgent2d,
+    profile: NavigationProfile2d,
+) -> Result<Arc<PreparedNavigation2d>, String> {
+    observed_preparation_parts(world, &agent.grid, &agent.excluded_cells, profile)
 }
 
 struct MemoEntry<'a> {
@@ -135,30 +144,40 @@ impl<'a> ObservedPreparationMemo<'a> {
             entries: Vec::new(),
         }
     }
+    pub(super) fn get_parts(
+        &mut self,
+        world: &'a EngineWorld,
+        grid: &'a str,
+        excluded_cells: &'a BTreeSet<engine_features::GridCell>,
+        profile: NavigationProfile2d,
+    ) -> Result<Arc<PreparedNavigation2d>, String> {
+        let (r_bits, s_bits) = profile_bits(profile);
+        if let Some(entry) = self.entries.iter().find(|entry| {
+            entry.grid == grid
+                && entry.radius_bits == r_bits
+                && entry.skin_bits == s_bits
+                && *entry.exclusions == *excluded_cells
+        }) {
+            return Ok(Arc::clone(&entry.prepared));
+        }
+        let prepared = observed_preparation_parts(world, grid, excluded_cells, profile)?;
+        self.entries.push(MemoEntry {
+            grid,
+            radius_bits: r_bits,
+            skin_bits: s_bits,
+            exclusions: excluded_cells,
+            prepared: Arc::clone(&prepared),
+        });
+        Ok(prepared)
+    }
+
     pub(super) fn get(
         &mut self,
         world: &'a EngineWorld,
         agent: &'a NavigationAgent2d,
         profile: NavigationProfile2d,
     ) -> Result<Arc<PreparedNavigation2d>, String> {
-        let (r_bits, s_bits) = profile_bits(profile);
-        if let Some(entry) = self.entries.iter().find(|entry| {
-            entry.grid == agent.grid.as_str()
-                && entry.radius_bits == r_bits
-                && entry.skin_bits == s_bits
-                && *entry.exclusions == agent.excluded_cells
-        }) {
-            return Ok(Arc::clone(&entry.prepared));
-        }
-        let prepared = observed_preparation(world, agent, profile)?;
-        self.entries.push(MemoEntry {
-            grid: agent.grid.as_str(),
-            radius_bits: r_bits,
-            skin_bits: s_bits,
-            exclusions: &agent.excluded_cells,
-            prepared: Arc::clone(&prepared),
-        });
-        Ok(prepared)
+        self.get_parts(world, agent.grid.as_str(), &agent.excluded_cells, profile)
     }
 }
 
@@ -206,7 +225,7 @@ pub(super) fn refresh_with_followers_into(
         }) {
             follower_key_indices[follower_idx] = pos as u8;
         } else {
-            let prep_key = key(agent, &follower.profile, &exclusions)?;
+            let prep_key = key(grid, &follower.profile, &exclusions)?;
             follower_key_indices[follower_idx] = unique_keys.len() as u8;
             unique_keys.push(UniqueKeyEntry {
                 grid,

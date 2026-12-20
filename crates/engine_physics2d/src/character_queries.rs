@@ -16,6 +16,7 @@ struct Surface {
     /// A tile identity is exposed only for character-only one-way runs.
     cell: Option<[u32; 2]>,
     handle: ColliderHandle,
+    aabb: Aabb,
     one_way: bool,
 }
 
@@ -69,18 +70,22 @@ impl QueryScene {
                             .sensor(original.is_sensor())
                             .collision_groups(original.collision_groups()),
                     );
+                    let aabb = colliders[handle].compute_aabb();
                     surfaces.push(Surface {
                         entity: id.clone(),
                         cell: part.one_way.then_some(part.first_cell),
                         handle,
+                        aabb,
                         one_way: part.one_way,
                     });
                 }
             } else {
+                let aabb = colliders[link.collider].compute_aabb();
                 surfaces.push(Surface {
                     entity: id.clone(),
                     cell: None,
                     handle: link.collider,
+                    aabb,
                     one_way: link.platform.as_ref().is_some_and(|p| p.one_way),
                 });
             }
@@ -92,21 +97,15 @@ impl QueryScene {
         let bvh = if surfaces.len() <= 2 {
             let mut bvh = Bvh::new();
             for surface in &surfaces {
-                bvh.insert(
-                    colliders[surface.handle].compute_aabb(),
-                    surface.handle.into_raw_parts().0,
-                );
+                bvh.insert(surface.aabb, surface.handle.into_raw_parts().0);
             }
             bvh
         } else {
             Bvh::from_iter(
                 BvhBuildStrategy::Binned,
-                surfaces.iter().map(|surface| {
-                    (
-                        surface.handle.into_raw_parts().0 as usize,
-                        colliders[surface.handle].compute_aabb(),
-                    )
-                }),
+                surfaces
+                    .iter()
+                    .map(|surface| (surface.handle.into_raw_parts().0 as usize, surface.aabb)),
             )
         };
         let has_one_way = surfaces.iter().any(|surface| surface.one_way);
@@ -141,10 +140,11 @@ impl QueryScene {
 
     pub fn move_character(&mut self, handle: ColliderHandle, destination: Pose) {
         self.colliders[handle].set_position(destination);
-        self.bvh.insert(
-            self.colliders[handle].compute_aabb(),
-            handle.into_raw_parts().0,
-        );
+        let aabb = self.colliders[handle].compute_aabb();
+        self.bvh.insert(aabb, handle.into_raw_parts().0);
+        if let Some(surface) = self.surfaces.iter_mut().find(|s| s.handle == handle) {
+            surface.aabb = aabb;
+        }
     }
 
     pub fn support(
@@ -159,10 +159,11 @@ impl QueryScene {
         let area = shape.compute_aabb(pose).loosened(distance);
         let mut nearest: Option<Support> = None;
         for surface in &self.surfaces {
+            if !area.intersects(&surface.aabb) {
+                continue;
+            }
             let collider = &self.colliders[surface.handle];
-            if !queries.filter.test(&self.bodies, surface.handle, collider)
-                || !area.intersects(&collider.compute_aabb())
-            {
+            if !queries.filter.test(&self.bodies, surface.handle, collider) {
                 continue;
             }
             let hit = cast_shapes(
@@ -213,7 +214,7 @@ impl QueryScene {
                 && surface.cell == Some(ignored.cell)
                 && surface.one_way
         })?;
-        let tile = self.colliders[surface.handle].compute_aabb();
+        let tile = surface.aabb;
         let character = shape.compute_aabb(pose);
         // A one-way tile supports characters only on its top plane. Once the
         // capsule clears that plane, ordinary bottom/top filtering keeps the
@@ -268,7 +269,7 @@ impl QueryScene {
                     return Some(surface.handle.into_raw_parts());
                 }
                 let bottom = *bottom.get_or_insert_with(|| shape.compute_aabb(start).mins.y);
-                let top = self.colliders[surface.handle].compute_aabb().maxs.y;
+                let top = surface.aabb.maxs.y;
                 (bottom < top - config.skin_width * 0.25).then(|| surface.handle.into_raw_parts())
             })
             .collect()

@@ -83,10 +83,18 @@ pub(crate) fn world_transform(
     Ok(result)
 }
 pub(crate) fn pose(transform: &Transform) -> Pose {
-    let q = Quat::from_array(transform.rotation).normalize();
-    // Quaternion -> unit complex uses only deterministic arithmetic, no platform atan2.
-    let rotation =
-        Rotation::from_cos_sin_unchecked(1. - 2. * q.z * q.z, 2. * q.z * q.w).normalize();
+    let r = transform.rotation;
+    let rotation = if r[0].to_bits() == 0
+        && r[1].to_bits() == 0
+        && r[2].to_bits() == 0
+        && r[3].to_bits() == 1.0f32.to_bits()
+    {
+        Rotation::IDENTITY
+    } else {
+        let q = Quat::from_array(r).normalize();
+        // Quaternion -> unit complex uses only deterministic arithmetic, no platform atan2.
+        Rotation::from_cos_sin_unchecked(1. - 2. * q.z * q.z, 2. * q.z * q.w).normalize()
+    };
     Pose::from_parts(
         Vector::new(transform.translation[0], transform.translation[1]),
         rotation,
@@ -97,8 +105,14 @@ pub(crate) fn local_from_pose(
     template: &Transform,
     parent: Option<[[f32; 4]; 4]>,
 ) -> Transform {
-    // Rapier's Rot2::angle routes through Simba/libm_force. glam also pins libm.
-    let rotation = Quat::from_rotation_z(pose.rotation.angle());
+    let rotation = if pose.rotation.re.to_bits() == 1.0f32.to_bits()
+        && pose.rotation.im.to_bits() == 0.0f32.to_bits()
+    {
+        Quat::IDENTITY
+    } else {
+        // Rapier's Rot2::angle routes through Simba/libm_force. glam also pins libm.
+        Quat::from_rotation_z(pose.rotation.angle())
+    };
     let position = Vec3::new(
         pose.translation.x,
         pose.translation.y,
@@ -314,5 +328,42 @@ pub(crate) fn collision_shape(
     match tile {
         Some(tile) => crate::tiles::shape(tile, transform),
         None => shape(config, transform),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wave50_identity_rotation_fast_paths_match_general_math_bit_exact() {
+        let template = Transform {
+            translation: [1.5, -2.25, 3.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [2.0, 2.0, 1.0],
+        };
+        let p = pose(&template);
+        let q = Quat::from_array(template.rotation).normalize();
+        let expected_rot =
+            Rotation::from_cos_sin_unchecked(1. - 2. * q.z * q.z, 2. * q.z * q.w).normalize();
+        assert_eq!(p.rotation.re.to_bits(), expected_rot.re.to_bits());
+        assert_eq!(p.rotation.im.to_bits(), expected_rot.im.to_bits());
+
+        let local = local_from_pose(&p, &template, None);
+        let expected_q = Quat::from_rotation_z(p.rotation.angle()).to_array();
+        for (actual, expected) in local.rotation.iter().zip(expected_q) {
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
+
+        // Negative zero in rotation must preserve exact general-path bit representation.
+        let neg_zero_pose = Pose::from_parts(
+            Vector::new(1.5, -2.25),
+            Rotation::from_cos_sin_unchecked(1.0, -0.0),
+        );
+        let local_neg = local_from_pose(&neg_zero_pose, &template, None);
+        let expected_neg_q = Quat::from_rotation_z(neg_zero_pose.rotation.angle()).to_array();
+        for (actual, expected) in local_neg.rotation.iter().zip(expected_neg_q) {
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
     }
 }

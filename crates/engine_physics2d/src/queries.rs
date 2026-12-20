@@ -140,9 +140,52 @@ pub fn ray_cast(world: &EngineWorld, query: &RayQuery2d) -> Result<Option<RayHit
 /// solid-origin behavior and geometry predicate with `ray_cast`, but stops at
 /// the first hit. It neither selects a nearest collider nor allocates a receipt.
 pub fn ray_intersects(world: &EngineWorld, query: &RayQuery2d) -> Result<bool, String> {
-    validate_ray_exclusions(world, query)?;
+    ray_intersects_borrowed(
+        world,
+        query.origin,
+        query.direction,
+        query.max_distance,
+        query.include_sensors,
+        query.memberships,
+        query.filter,
+        &query.excluded_entities,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ray_intersects_borrowed(
+    world: &EngineWorld,
+    origin: [f32; 2],
+    direction: [f32; 2],
+    max_distance: f32,
+    include_sensors: bool,
+    memberships: u32,
+    filter: u32,
+    excluded_entities: &[String],
+) -> Result<bool, String> {
+    let (ray, inv_dir, groups) = prepare_ray_parts(
+        origin,
+        direction,
+        max_distance,
+        memberships,
+        filter,
+        excluded_entities,
+    )?;
+    if excluded_entities.iter().any(|id| !world.contains(id)) {
+        return Err(
+            "2D ray requires bounded origin/direction/distance and at most64 existing entity exclusions"
+                .into(),
+        );
+    }
     let scene = QueryScene2d::from_world(world)?;
-    scene.ray_intersects_unchecked(query)
+    Ok(scene.ray_intersects_prepared(
+        ray,
+        inv_dir,
+        max_distance,
+        include_sensors,
+        groups,
+        excluded_entities,
+    ))
 }
 
 fn validate_ray_exclusions(world: &EngineWorld, query: &RayQuery2d) -> Result<(), String> {
@@ -162,15 +205,54 @@ fn validate_ray_exclusions(world: &EngineWorld, query: &RayQuery2d) -> Result<()
     Ok(())
 }
 
+fn prepare_ray_parts(
+    origin: [f32; 2],
+    direction: [f32; 2],
+    max_distance: f32,
+    memberships: u32,
+    filter: u32,
+    excluded_entities: &[String],
+) -> Result<(Ray, [f32; 2], InteractionGroups), String> {
+    let origin = Vector::from_array(origin);
+    let direction = Vector::from_array(direction);
+    if !origin.is_finite()
+        || origin.abs().max_element() > 100000.
+        || !direction.is_finite()
+        || !direction.length_squared().is_finite()
+        || direction.length_squared() < 1e-12
+        || !bounded(max_distance, 0., 100000.)
+        || excluded_entities.len() > MAX_QUERY_EXCLUSIONS2D
+    {
+        return Err(
+            "2D ray requires bounded origin/direction/distance and at most64 existing entity exclusions"
+                .into(),
+        );
+    }
+    let dir = direction.normalize();
+    let ray = Ray::new(origin, dir);
+    let inv_dir = [1.0 / dir.x, 1.0 / dir.y];
+    let groups = InteractionGroups::new(
+        Group::from_bits_retain(memberships),
+        Group::from_bits_retain(filter),
+        InteractionTestMode::And,
+    );
+    Ok((ray, inv_dir, groups))
+}
+
 #[inline]
-fn ray_aabb_tmin(ray: &Ray, inv_dir: [f32; 2], aabb: &Aabb, max_toi: f32) -> Option<f32> {
+fn ray_aabb_tmin_with_origin_max(
+    ray: &Ray,
+    inv_dir: [f32; 2],
+    origin_max: f32,
+    aabb: &Aabb,
+    max_toi: f32,
+) -> Option<f32> {
     let extent = aabb
         .mins
         .abs()
         .max(aabb.maxs.abs())
         .max_element()
-        .max(ray.origin.abs().max_element())
-        .max(1.0);
+        .max(origin_max);
     let pad = extent * 1e-4;
     let min_x = aabb.mins.x - pad;
     let max_x = aabb.maxs.x + pad;
@@ -214,8 +296,20 @@ fn ray_aabb_tmin(ray: &Ray, inv_dir: [f32; 2], aabb: &Aabb, max_toi: f32) -> Opt
 }
 
 #[inline]
-fn ray_may_hit_aabb(ray: &Ray, inv_dir: [f32; 2], aabb: &Aabb, max_toi: f32) -> bool {
-    ray_aabb_tmin(ray, inv_dir, aabb, max_toi).is_some()
+fn ray_aabb_tmin(ray: &Ray, inv_dir: [f32; 2], aabb: &Aabb, max_toi: f32) -> Option<f32> {
+    let origin_max = ray.origin.abs().max_element().max(1.0);
+    ray_aabb_tmin_with_origin_max(ray, inv_dir, origin_max, aabb, max_toi)
+}
+
+#[inline]
+fn ray_may_hit_aabb_with_origin_max(
+    ray: &Ray,
+    inv_dir: [f32; 2],
+    origin_max: f32,
+    aabb: &Aabb,
+    max_toi: f32,
+) -> bool {
+    ray_aabb_tmin_with_origin_max(ray, inv_dir, origin_max, aabb, max_toi).is_some()
 }
 
 fn validate_shape_exclusions(world: &EngineWorld, query: &ShapeQuery2d) -> Result<(), String> {
@@ -307,12 +401,20 @@ pub(crate) struct QueryIndex {
     colliders: Vec<IndexedCollider2d>,
     nodes: Vec<BvhNode2d>,
     order: Vec<u32>,
+    all_memberships: Group,
+    all_filters: Group,
+    solid_memberships: Group,
+    solid_filters: Group,
 }
 
 impl QueryIndex {
     pub(crate) fn build(state: &PhysicsState) -> Self {
         let mut colliders = Vec::with_capacity(state.links.len());
         let mut id_arena = String::with_capacity(state.links.len().saturating_mul(36));
+        let mut all_memberships = Group::NONE;
+        let mut all_filters = Group::NONE;
+        let mut solid_memberships = Group::NONE;
+        let mut solid_filters = Group::NONE;
         for (id, link) in &state.links {
             if !link.enabled {
                 continue;
@@ -320,13 +422,21 @@ impl QueryIndex {
             let collider = &state.world.colliders[link.collider];
             let id_start = id_arena.len() as u32;
             id_arena.push_str(id);
+            let groups = collider.collision_groups();
+            let is_sensor = collider.is_sensor();
+            all_memberships |= groups.memberships;
+            all_filters |= groups.filter;
+            if !is_sensor {
+                solid_memberships |= groups.memberships;
+                solid_filters |= groups.filter;
+            }
             colliders.push(IndexedCollider2d {
                 id_start,
                 id_len: id.len() as u32,
                 handle: link.collider,
                 aabb: collider.compute_aabb(),
-                groups: collider.collision_groups(),
-                is_sensor: collider.is_sensor(),
+                groups,
+                is_sensor,
             });
         }
         let (nodes, order) = if colliders.len() >= BVH_THRESHOLD2D {
@@ -339,6 +449,10 @@ impl QueryIndex {
             colliders,
             nodes,
             order,
+            all_memberships,
+            all_filters,
+            solid_memberships,
+            solid_filters,
         }
     }
 
@@ -450,6 +564,63 @@ impl QueryIndex {
         let start = entry.id_start as usize;
         &self.id_arena[start..start + entry.id_len as usize]
     }
+
+    #[inline]
+    fn may_match_groups(&self, include_sensors: bool, groups: InteractionGroups) -> bool {
+        let (m, f) = if include_sensors {
+            (self.all_memberships, self.all_filters)
+        } else {
+            (self.solid_memberships, self.solid_filters)
+        };
+        groups.memberships.intersects(f) && m.intersects(groups.filter)
+    }
+
+    #[inline]
+    fn resolve_exclusions(&self, excluded_entities: &[String]) -> ResolvedExclusions {
+        let mut out = ResolvedExclusions {
+            indices: [0; MAX_QUERY_EXCLUSIONS2D],
+            len: 0,
+        };
+        if excluded_entities.is_empty() || self.colliders.is_empty() {
+            return out;
+        }
+        let first_id = self.id_of(&self.colliders[0]);
+        let last_id = self.id_of(self.colliders.last().unwrap());
+        for ex in excluded_entities {
+            let ex_str = ex.as_str();
+            if ex_str < first_id || ex_str > last_id {
+                continue;
+            }
+            if let Ok(idx) = self
+                .colliders
+                .binary_search_by(|entry| self.id_of(entry).cmp(ex_str))
+            {
+                out.indices[out.len as usize] = idx as u32;
+                out.len += 1;
+            }
+        }
+        out
+    }
+}
+
+struct ResolvedExclusions {
+    indices: [u32; MAX_QUERY_EXCLUSIONS2D],
+    len: u8,
+}
+
+impl ResolvedExclusions {
+    #[inline]
+    fn contains(&self, entry_idx: u32) -> bool {
+        let len = self.len as usize;
+        let mut i = 0;
+        while i < len {
+            if self.indices[i] == entry_idx {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
 }
 
 /// Immutable, UUID-ordered flat view of enabled 2D colliders with a deterministic
@@ -479,65 +650,29 @@ impl<'a> QueryScene2d<'a> {
     }
 
     #[inline]
-    fn allows_entry(
-        &self,
-        filter: &QueryFilter2d,
+    fn allows_resolved(
+        include_sensors: bool,
         groups: InteractionGroups,
+        excluded: &ResolvedExclusions,
+        entry_idx: u32,
         entry: &IndexedCollider2d,
     ) -> bool {
-        (filter.include_sensors || !entry.is_sensor)
+        (include_sensors || !entry.is_sensor)
             && groups.test(entry.groups)
-            && (filter.excluded_entities.is_empty() || {
-                let id = self.index.id_of(entry);
-                !filter
-                    .excluded_entities
-                    .iter()
-                    .any(|excluded| excluded == id)
-            })
-    }
-
-    #[inline]
-    fn allows_ray_entry(
-        &self,
-        query: &RayQuery2d,
-        groups: InteractionGroups,
-        entry: &IndexedCollider2d,
-    ) -> bool {
-        (query.include_sensors || !entry.is_sensor)
-            && groups.test(entry.groups)
-            && (query.excluded_entities.is_empty() || {
-                let id = self.index.id_of(entry);
-                !query.excluded_entities.iter().any(|ex| ex == id)
-            })
+            && (excluded.len == 0 || !excluded.contains(entry_idx))
     }
 
     fn prepare_ray_params(
         query: &RayQuery2d,
     ) -> Result<(Ray, [f32; 2], InteractionGroups), String> {
-        let origin = Vector::from_array(query.origin);
-        let direction = Vector::from_array(query.direction);
-        if !origin.is_finite()
-            || origin.abs().max_element() > 100000.
-            || !direction.is_finite()
-            || !direction.length_squared().is_finite()
-            || direction.length_squared() < 1e-12
-            || !bounded(query.max_distance, 0., 100000.)
-            || query.excluded_entities.len() > MAX_QUERY_EXCLUSIONS2D
-        {
-            return Err(
-                "2D ray requires bounded origin/direction/distance and at most64 existing entity exclusions"
-                    .into(),
-            );
-        }
-        let dir = direction.normalize();
-        let ray = Ray::new(origin, dir);
-        let inv_dir = [1.0 / dir.x, 1.0 / dir.y];
-        let groups = InteractionGroups::new(
-            Group::from_bits_retain(query.memberships),
-            Group::from_bits_retain(query.filter),
-            InteractionTestMode::And,
-        );
-        Ok((ray, inv_dir, groups))
+        prepare_ray_parts(
+            query.origin,
+            query.direction,
+            query.max_distance,
+            query.memberships,
+            query.filter,
+            &query.excluded_entities,
+        )
     }
 
     fn prepare_shape_params(
@@ -572,9 +707,11 @@ impl<'a> QueryScene2d<'a> {
     fn ray_cast_unchecked(&self, query: &RayQuery2d) -> Result<Option<RayHit2d>, String> {
         let (ray, inv_dir, groups) = Self::prepare_ray_params(query)?;
         let entries = &self.index.colliders;
-        if entries.is_empty() {
+        if entries.is_empty() || !self.index.may_match_groups(query.include_sensors, groups) {
             return Ok(None);
         }
+        let excluded = self.index.resolve_exclusions(&query.excluded_entities);
+        let origin_max = ray.origin.abs().max_element().max(1.0);
         let mut best_toi = query.max_distance;
         let mut nearest: Option<(u32, rapier2d::parry::query::RayIntersection)> = None;
 
@@ -583,9 +720,19 @@ impl<'a> QueryScene2d<'a> {
              best_toi: &mut f32,
              nearest: &mut Option<(u32, rapier2d::parry::query::RayIntersection)>| {
                 let entry = &entries[entry_idx as usize];
-                if !self.allows_ray_entry(query, groups, entry)
-                    || !ray_may_hit_aabb(&ray, inv_dir, &entry.aabb, *best_toi)
-                {
+                if !Self::allows_resolved(
+                    query.include_sensors,
+                    groups,
+                    &excluded,
+                    entry_idx,
+                    entry,
+                ) || !ray_may_hit_aabb_with_origin_max(
+                    &ray,
+                    inv_dir,
+                    origin_max,
+                    &entry.aabb,
+                    *best_toi,
+                ) {
                     return;
                 }
                 let collider = &self.colliders[entry.handle];
@@ -606,7 +753,7 @@ impl<'a> QueryScene2d<'a> {
         if self.index.nodes.is_empty() {
             for entry_idx in 0..entries.len() as u32 {
                 test_entry(entry_idx, &mut best_toi, &mut nearest);
-                if best_toi == 0.0 {
+                if best_toi == 0.0 && nearest.is_some() {
                     break;
                 }
             }
@@ -615,7 +762,9 @@ impl<'a> QueryScene2d<'a> {
             let order = &self.index.order;
             let mut stack = [(0u32, 0.0f32); 64];
             let mut sp = 0usize;
-            if let Some(root_t) = ray_aabb_tmin(&ray, inv_dir, &nodes[0].aabb, best_toi) {
+            if let Some(root_t) =
+                ray_aabb_tmin_with_origin_max(&ray, inv_dir, origin_max, &nodes[0].aabb, best_toi)
+            {
                 stack[sp] = (0, root_t);
                 sp += 1;
             }
@@ -638,8 +787,20 @@ impl<'a> QueryScene2d<'a> {
                 } else {
                     let left = node.first;
                     let right = left + 1;
-                    let lt = ray_aabb_tmin(&ray, inv_dir, &nodes[left as usize].aabb, best_toi);
-                    let rt = ray_aabb_tmin(&ray, inv_dir, &nodes[right as usize].aabb, best_toi);
+                    let lt = ray_aabb_tmin_with_origin_max(
+                        &ray,
+                        inv_dir,
+                        origin_max,
+                        &nodes[left as usize].aabb,
+                        best_toi,
+                    );
+                    let rt = ray_aabb_tmin_with_origin_max(
+                        &ray,
+                        inv_dir,
+                        origin_max,
+                        &nodes[right as usize].aabb,
+                        best_toi,
+                    );
                     match (lt, rt) {
                         (Some(lt), Some(rt)) => {
                             if lt <= rt {
@@ -673,17 +834,31 @@ impl<'a> QueryScene2d<'a> {
         }))
     }
 
-    fn ray_intersects_unchecked(&self, query: &RayQuery2d) -> Result<bool, String> {
-        let (ray, inv_dir, groups) = Self::prepare_ray_params(query)?;
+    fn ray_intersects_prepared(
+        &self,
+        ray: Ray,
+        inv_dir: [f32; 2],
+        max_toi: f32,
+        include_sensors: bool,
+        groups: InteractionGroups,
+        excluded_entities: &[String],
+    ) -> bool {
         let entries = &self.index.colliders;
-        if entries.is_empty() {
-            return Ok(false);
+        if entries.is_empty() || !self.index.may_match_groups(include_sensors, groups) {
+            return false;
         }
-        let max_toi = query.max_distance;
+        let excluded = self.index.resolve_exclusions(excluded_entities);
+        let origin_max = ray.origin.abs().max_element().max(1.0);
         let hits_entry = |entry_idx: u32| -> bool {
             let entry = &entries[entry_idx as usize];
-            if !self.allows_ray_entry(query, groups, entry)
-                || !ray_may_hit_aabb(&ray, inv_dir, &entry.aabb, max_toi)
+            if !Self::allows_resolved(include_sensors, groups, &excluded, entry_idx, entry)
+                || !ray_may_hit_aabb_with_origin_max(
+                    &ray,
+                    inv_dir,
+                    origin_max,
+                    &entry.aabb,
+                    max_toi,
+                )
             {
                 return false;
             }
@@ -697,17 +872,19 @@ impl<'a> QueryScene2d<'a> {
         if self.index.nodes.is_empty() {
             for entry_idx in 0..entries.len() as u32 {
                 if hits_entry(entry_idx) {
-                    return Ok(true);
+                    return true;
                 }
             }
-            return Ok(false);
+            return false;
         }
 
         let nodes = &self.index.nodes;
         let order = &self.index.order;
         let mut stack = [0u32; 64];
         let mut sp = 0usize;
-        if ray_aabb_tmin(&ray, inv_dir, &nodes[0].aabb, max_toi).is_some() {
+        if ray_aabb_tmin_with_origin_max(&ray, inv_dir, origin_max, &nodes[0].aabb, max_toi)
+            .is_some()
+        {
             stack[sp] = 0;
             sp += 1;
         }
@@ -719,14 +896,26 @@ impl<'a> QueryScene2d<'a> {
                 let end = start + node.count as usize;
                 for &entry_idx in &order[start..end] {
                     if hits_entry(entry_idx) {
-                        return Ok(true);
+                        return true;
                     }
                 }
             } else {
                 let left = node.first;
                 let right = left + 1;
-                let lt = ray_aabb_tmin(&ray, inv_dir, &nodes[left as usize].aabb, max_toi);
-                let rt = ray_aabb_tmin(&ray, inv_dir, &nodes[right as usize].aabb, max_toi);
+                let lt = ray_aabb_tmin_with_origin_max(
+                    &ray,
+                    inv_dir,
+                    origin_max,
+                    &nodes[left as usize].aabb,
+                    max_toi,
+                );
+                let rt = ray_aabb_tmin_with_origin_max(
+                    &ray,
+                    inv_dir,
+                    origin_max,
+                    &nodes[right as usize].aabb,
+                    max_toi,
+                );
                 match (lt, rt) {
                     (Some(lt), Some(rt)) => {
                         if lt <= rt {
@@ -750,7 +939,48 @@ impl<'a> QueryScene2d<'a> {
                 }
             }
         }
-        Ok(false)
+        false
+    }
+
+    fn ray_intersects_unchecked(&self, query: &RayQuery2d) -> Result<bool, String> {
+        let (ray, inv_dir, groups) = Self::prepare_ray_params(query)?;
+        Ok(self.ray_intersects_prepared(
+            ray,
+            inv_dir,
+            query.max_distance,
+            query.include_sensors,
+            groups,
+            &query.excluded_entities,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ray_intersects_parts_unchecked(
+        &self,
+        origin: [f32; 2],
+        direction: [f32; 2],
+        max_distance: f32,
+        include_sensors: bool,
+        memberships: u32,
+        filter: u32,
+        excluded_entities: &[String],
+    ) -> Result<bool, String> {
+        let (ray, inv_dir, groups) = prepare_ray_parts(
+            origin,
+            direction,
+            max_distance,
+            memberships,
+            filter,
+            excluded_entities,
+        )?;
+        Ok(self.ray_intersects_prepared(
+            ray,
+            inv_dir,
+            max_distance,
+            include_sensors,
+            groups,
+            excluded_entities,
+        ))
     }
 
     fn shape_cast_unchecked(&self, query: &ShapeCastQuery2d) -> Result<Option<ShapeHit2d>, String> {
@@ -767,9 +997,17 @@ impl<'a> QueryScene2d<'a> {
         let direction = direction.normalize();
         let (shape, pose, groups) = Self::prepare_shape_params(&query.query)?;
         let entries = &self.index.colliders;
-        if entries.is_empty() {
+        if entries.is_empty()
+            || !self
+                .index
+                .may_match_groups(query.query.filter.include_sensors, groups)
+        {
             return Ok(None);
         }
+        let excluded = self
+            .index
+            .resolve_exclusions(&query.query.filter.excluded_entities);
+        let include_sensors = query.query.filter.include_sensors;
         let start_bounds = shape.compute_aabb(&pose);
         let start_bounds_padded = start_bounds.loosened(1e-4);
         let start_center = (start_bounds.mins + start_bounds.maxs) * 0.5;
@@ -798,7 +1036,7 @@ impl<'a> QueryScene2d<'a> {
                           nearest: &mut Option<BorrowedHit>|
          -> Result<(), String> {
             let entry = &entries[entry_idx as usize];
-            if !self.allows_entry(&query.query.filter, groups, entry) {
+            if !Self::allows_resolved(include_sensors, groups, &excluded, entry_idx, entry) {
                 return Ok(());
             }
             let collider_aabb = entry.aabb;
@@ -887,7 +1125,7 @@ impl<'a> QueryScene2d<'a> {
         if self.index.nodes.is_empty() {
             for entry_idx in 0..entries.len() as u32 {
                 test_entry(entry_idx, &mut best_toi, &mut swept_bounds, &mut nearest)?;
-                if best_toi == 0.0 {
+                if best_toi == 0.0 && nearest.is_some() {
                     break;
                 }
             }
@@ -985,19 +1223,27 @@ impl<'a> QueryScene2d<'a> {
         }
         let (shape, pose, groups) = Self::prepare_shape_params(&query.query)?;
         let entries = &self.index.colliders;
-        if entries.is_empty() {
+        if entries.is_empty()
+            || !self
+                .index
+                .may_match_groups(query.query.filter.include_sensors, groups)
+        {
             return Ok(OverlapResult2d {
                 truncated: false,
                 entity_ids: Vec::new(),
                 total_matches: 0,
             });
         }
+        let excluded = self
+            .index
+            .resolve_exclusions(&query.query.filter.excluded_entities);
+        let include_sensors = query.query.filter.include_sensors;
         let query_bounds = shape.compute_aabb(&pose).loosened(1e-4);
         let mut matched_indices: Vec<u32> = Vec::new();
 
         let mut test_entry = |entry_idx: u32| -> Result<(), String> {
             let entry = &entries[entry_idx as usize];
-            if !self.allows_entry(&query.query.filter, groups, entry)
+            if !Self::allows_resolved(include_sensors, groups, &excluded, entry_idx, entry)
                 || !query_bounds.intersects(&entry.aabb)
             {
                 return Ok(());
@@ -1534,6 +1780,10 @@ mod tests {
             colliders: bvh_scene.index.colliders.clone(),
             nodes: Vec::new(),
             order: Vec::new(),
+            all_memberships: bvh_scene.index.all_memberships,
+            all_filters: bvh_scene.index.all_filters,
+            solid_memberships: bvh_scene.index.solid_memberships,
+            solid_filters: bvh_scene.index.solid_filters,
         };
         let linear_scene = QueryScene2d {
             colliders: bvh_scene.colliders,
@@ -1629,5 +1879,167 @@ mod tests {
         engine.step(engine_core::InputState::default()).unwrap();
         let after_move = ray_cast(engine.world(), &tie_ray).unwrap();
         assert_eq!(after_move.unwrap().entity_id, tie_ids[1]);
+    }
+
+    #[test]
+    fn wave50_borrowed_ray_intersects_resolved_exclusions_and_zero_distance_parity() {
+        use engine_core::{EngineBuilder, Transform};
+        use engine_model::{EntityDef, Scene};
+        use serde_json::json;
+        use std::collections::BTreeMap;
+
+        let mut entities = BTreeMap::new();
+        // Non-collider entities below, inside, and above the collider UUID range.
+        let low_non_collider = "a0000000-0000-4000-8000-000000000001".to_string();
+        let mid_non_collider = "c0500000-0000-4000-8000-000000000001".to_string();
+        let high_non_collider = "f0000000-0000-4000-8000-000000000001".to_string();
+        for id in [&low_non_collider, &mid_non_collider, &high_non_collider] {
+            entities.insert(
+                id.clone(),
+                EntityDef {
+                    label: "NonCollider".into(),
+                    parent: None,
+                    components: BTreeMap::from([(
+                        "engine.transform3d@1".into(),
+                        json!(Transform::default()),
+                    )]),
+                },
+            );
+        }
+        // 4 colliders (< BVH_THRESHOLD2D) so linear path is exercised, including max_distance == 0.
+        let mut collider_ids = Vec::new();
+        for i in 0..4usize {
+            let id = format!("c1000000-0000-4000-8000-{i:012x}");
+            collider_ids.push(id.clone());
+            entities.insert(
+                id,
+                EntityDef {
+                    label: format!("Box {i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [i as f32 * 4.0, 0., 0.],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            crate::RIGID_BODY2D.into(),
+                            json!(crate::RigidBody2d {
+                                kind: crate::BodyKind2d::Fixed,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            crate::COLLIDER2D.into(),
+                            json!(crate::Collider2d {
+                                memberships: if i == 3 { 0b10 } else { 0b01 },
+                                filter: 0b11,
+                                sensor: i == 2,
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "a9000000-0000-4000-8000-000000000000".into(),
+            label: "Wave 50 query parity".into(),
+            entities,
+        };
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(crate::Physics2dPlugin).unwrap();
+        let engine = builder.build(scene, 11).unwrap();
+        let world = engine.world();
+
+        // Zero-distance ray inside collider #3 (not #0) must not break early on entry #0.
+        let zero_ray = RayQuery2d {
+            origin: [12.0, 0.0],
+            direction: [1.0, 0.0],
+            max_distance: 0.0,
+            include_sensors: false,
+            memberships: u32::MAX,
+            filter: u32::MAX,
+            excluded_entities: vec![
+                low_non_collider.clone(),
+                mid_non_collider.clone(),
+                high_non_collider.clone(),
+            ],
+        };
+        let hit = ray_cast(world, &zero_ray).unwrap().unwrap();
+        assert_eq!(hit.entity_id, collider_ids[3]);
+        assert_eq!(hit.distance, 0.0);
+        assert!(ray_intersects(world, &zero_ray).unwrap());
+        assert!(
+            ray_intersects_borrowed(
+                world,
+                zero_ray.origin,
+                zero_ray.direction,
+                zero_ray.max_distance,
+                zero_ray.include_sensors,
+                zero_ray.memberships,
+                zero_ray.filter,
+                &zero_ray.excluded_entities,
+            )
+            .unwrap()
+        );
+
+        // Zero-distance shape cast inside collider #3 (not #0) also hits collider #3.
+        let zero_cast = ShapeCastQuery2d {
+            query: ShapeQuery2d {
+                shape: ConvexShape2d::Circle { diameter: 0.1 },
+                position: [12.0, 0.0],
+                ..Default::default()
+            },
+            direction: [1.0, 0.0],
+            max_distance: 0.0,
+        };
+        let shape_hit = shape_cast(world, &zero_cast).unwrap().unwrap();
+        assert_eq!(shape_hit.entity_id, collider_ids[3]);
+        assert!(shape_hit.started_overlapping);
+
+        // Group-mask early-out when filter matches no solid collider.
+        let disjoint = RayQuery2d {
+            origin: [-2.0, 0.0],
+            direction: [1.0, 0.0],
+            max_distance: 30.0,
+            include_sensors: false,
+            memberships: 0b100,
+            filter: 0b100,
+            excluded_entities: vec![],
+        };
+        assert_eq!(ray_cast(world, &disjoint).unwrap(), None);
+        assert!(!ray_intersects(world, &disjoint).unwrap());
+
+        // Excluding collider #0 lets the ray hit collider #1 instead.
+        let excl_first = RayQuery2d {
+            origin: [-2.0, 0.0],
+            direction: [1.0, 0.0],
+            max_distance: 20.0,
+            include_sensors: false,
+            memberships: u32::MAX,
+            filter: u32::MAX,
+            excluded_entities: vec![collider_ids[0].clone(), low_non_collider.clone()],
+        };
+        assert_eq!(
+            ray_cast(world, &excl_first).unwrap().unwrap().entity_id,
+            collider_ids[1]
+        );
+        assert!(
+            ray_intersects_borrowed(
+                world,
+                excl_first.origin,
+                excl_first.direction,
+                excl_first.max_distance,
+                excl_first.include_sensors,
+                excl_first.memberships,
+                excl_first.filter,
+                &excl_first.excluded_entities,
+            )
+            .unwrap()
+        );
     }
 }
