@@ -1,6 +1,5 @@
 //! Derived hierarchy observations. No cache or counter is checkpoint authority.
 use super::*;
-use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 /// Transient, saturating work counters for this world instance. Reads can fill
@@ -14,10 +13,10 @@ pub struct HierarchyStats {
 
 #[derive(Default)]
 struct HierarchyScratch {
-    invalidate_seen: HashSet<Entity>,
+    invalidate_seen: FastSet<Entity>,
     invalidate_pending: Vec<Entity>,
     walk_chain: Vec<Entity>,
-    walk_seen: HashSet<Entity>,
+    walk_seen: FastSet<Entity>,
 }
 
 #[derive(Default)]
@@ -25,11 +24,11 @@ pub(crate) struct Hierarchy {
     children: BTreeMap<String, BTreeSet<String>>,
     /// Derived parent-entity cache for O(1) hierarchy walks without UUID lookups:
     /// `Some(None)` = root, `Some(Some(parent))` = existing parent, absent = missing parent.
-    parents: HashMap<Entity, Option<Entity>>,
+    pub(crate) parents: FastMap<Entity, Option<Entity>>,
     /// Derived entity-keyed children index for O(1), zero-UUID-lookup subtree invalidation.
-    children_by_entity: HashMap<Entity, Vec<Entity>>,
-    matrices: HashMap<Entity, Mat4>,
-    active: HashMap<Entity, bool>,
+    children_by_entity: FastMap<Entity, Vec<Entity>>,
+    matrices: FastMap<Entity, Mat4>,
+    active: FastMap<Entity, bool>,
     scratch: HierarchyScratch,
     stats: HierarchyStats,
 }
@@ -148,11 +147,11 @@ impl EngineWorld {
                     .entry(parent.clone())
                     .or_default()
                     .insert(id.clone());
-                if let Some(parent_meta) = self.entities.get(parent) {
-                    cache.parents.insert(meta.entity, Some(parent_meta.entity));
+                if let Some(&parent_entity) = self.entity_index.get(parent) {
+                    cache.parents.insert(meta.entity, Some(parent_entity));
                     cache
                         .children_by_entity
-                        .entry(parent_meta.entity)
+                        .entry(parent_entity)
                         .or_default()
                         .push(meta.entity);
                 }
@@ -182,11 +181,11 @@ impl EngineWorld {
         }
         for (id, meta) in &self.entities {
             if let Some(parent) = &meta.parent {
-                if let Some(parent_meta) = self.entities.get(parent) {
-                    cache.parents.insert(meta.entity, Some(parent_meta.entity));
+                if let Some(&parent_entity) = self.entity_index.get(parent) {
+                    cache.parents.insert(meta.entity, Some(parent_entity));
                     cache
                         .children_by_entity
-                        .entry(parent_meta.entity)
+                        .entry(parent_entity)
                         .or_default()
                         .push(meta.entity);
                 }
@@ -214,14 +213,14 @@ impl EngineWorld {
                         cache.children.remove(parent);
                     }
                 }
-                if let Some(parent_meta) = self.entities.get(parent)
-                    && let Some(kids) = cache.children_by_entity.get_mut(&parent_meta.entity)
+                if let Some(&parent_entity) = self.entity_index.get(parent)
+                    && let Some(kids) = cache.children_by_entity.get_mut(&parent_entity)
                 {
                     if let Some(pos) = kids.iter().position(|&e| e == meta.entity) {
                         kids.swap_remove(pos);
                     }
                     if kids.is_empty() {
-                        cache.children_by_entity.remove(&parent_meta.entity);
+                        cache.children_by_entity.remove(&parent_entity);
                     }
                 }
             }
@@ -243,14 +242,14 @@ impl EngineWorld {
                             cache.children.remove(parent);
                         }
                     }
-                    if let Some(parent_meta) = self.entities.get(parent)
-                        && let Some(kids) = cache.children_by_entity.get_mut(&parent_meta.entity)
+                    if let Some(&parent_entity) = self.entity_index.get(parent)
+                        && let Some(kids) = cache.children_by_entity.get_mut(&parent_entity)
                     {
                         if let Some(pos) = kids.iter().position(|&e| e == meta.entity) {
                             kids.swap_remove(pos);
                         }
                         if kids.is_empty() {
-                            cache.children_by_entity.remove(&parent_meta.entity);
+                            cache.children_by_entity.remove(&parent_entity);
                         }
                     }
                 }
@@ -271,12 +270,9 @@ impl EngineWorld {
                         .entry(parent.clone())
                         .or_default()
                         .insert(id.clone());
-                    if let Some(parent_meta) = self.entities.get(parent) {
-                        cache.parents.insert(meta.entity, Some(parent_meta.entity));
-                        let kids = cache
-                            .children_by_entity
-                            .entry(parent_meta.entity)
-                            .or_default();
+                    if let Some(&parent_entity) = self.entity_index.get(parent) {
+                        cache.parents.insert(meta.entity, Some(parent_entity));
+                        let kids = cache.children_by_entity.entry(parent_entity).or_default();
                         if !kids.contains(&meta.entity) {
                             kids.push(meta.entity);
                         }
@@ -288,11 +284,11 @@ impl EngineWorld {
                 }
                 if let Some(existing_children) = cache.children.get(id) {
                     for child_id in existing_children {
-                        if let Some(child_meta) = self.entities.get(child_id) {
-                            cache.parents.insert(child_meta.entity, Some(meta.entity));
+                        if let Some(&child_entity) = self.entity_index.get(child_id) {
+                            cache.parents.insert(child_entity, Some(meta.entity));
                             let kids = cache.children_by_entity.entry(meta.entity).or_default();
-                            if !kids.contains(&child_meta.entity) {
-                                kids.push(child_meta.entity);
+                            if !kids.contains(&child_entity) {
+                                kids.push(child_entity);
                             }
                         }
                     }
@@ -304,17 +300,17 @@ impl EngineWorld {
         }
         if cache.children.is_empty() {
             for id in &ids {
-                if let Some(meta) = self.entities.get(id) {
-                    cache.matrices.remove(&meta.entity);
-                    cache.active.remove(&meta.entity);
+                if let Some(&entity) = self.entity_index.get(id) {
+                    cache.matrices.remove(&entity);
+                    cache.active.remove(&entity);
                 }
             }
             return;
         }
         for id in cache.subtree(&ids) {
-            if let Some(meta) = self.entities.get(&id) {
-                cache.matrices.remove(&meta.entity);
-                cache.active.remove(&meta.entity);
+            if let Some(&entity) = self.entity_index.get(&id) {
+                cache.matrices.remove(&entity);
+                cache.active.remove(&entity);
             }
         }
     }
@@ -342,7 +338,7 @@ impl EngineWorld {
             || TypeId::of::<T>() == TypeId::of::<activation::Activation>()
     }
     pub(crate) fn cached_world_matrix(&self, id: &str) -> Result<Mat4, String> {
-        let entity = self.entities.get(id).ok_or("Unknown parent entity")?.entity;
+        let entity = *self.entity_index.get(id).ok_or("Unknown parent entity")?;
         self.cached_world_matrix_for(id, entity)
     }
     pub(crate) fn cached_world_matrix_for(
@@ -424,7 +420,7 @@ impl EngineWorld {
         Ok(matrix)
     }
     pub(crate) fn cached_entity_active(&self, id: &str) -> bool {
-        let Some(meta) = self.entities.get(id) else {
+        let Some(&entity) = self.entity_index.get(id) else {
             return false;
         };
         if !self
@@ -436,13 +432,13 @@ impl EngineWorld {
         }
         let mut guard = self.hierarchy.lock().unwrap();
         let cache = &mut *guard;
-        if let Some(&active) = cache.active.get(&meta.entity) {
+        if let Some(&active) = cache.active.get(&entity) {
             return active;
         }
         let mut stack_chain = [Entity::PLACEHOLDER; 16];
         let mut stack_len = 0usize;
         let mut used_heap = false;
-        let mut current = Some(meta.entity);
+        let mut current = Some(entity);
         let mut active = true;
         let mut remaining = self.entities.len() + 1;
         while let Some(node) = current {

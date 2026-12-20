@@ -92,6 +92,7 @@ impl PreparedSlot {
                     label_valid: member.label_valid,
                 },
             );
+            world.entity_index.insert(member.id.clone(), entity);
             ids.push(member.id.clone());
         }
         ids

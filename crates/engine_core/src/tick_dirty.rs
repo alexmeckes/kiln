@@ -33,11 +33,15 @@ struct CachedCodec {
 #[derive(Default)]
 struct ArchetypeCodecCache {
     valid: bool,
+    order_valid: bool,
     archetype_count: usize,
     component_count: usize,
     codecs: Vec<CachedCodec>,
     by_archetype: Vec<Vec<usize>>,
     populated: Vec<bool>,
+    /// Contiguous ascending-UUID entity handle list parallel to `EngineWorld::entities`,
+    /// eliminating per-tick BTreeMap pointer chasing in `compute_dirty_values`.
+    ordered_entities: Vec<Entity>,
 }
 
 #[derive(Clone, Copy)]
@@ -79,10 +83,12 @@ impl TickDirty {
     pub(crate) fn mark_world_swapped(&mut self) {
         self.world_swapped = true;
         self.cache.valid = false;
+        self.cache.order_valid = false;
         self.computed = false;
     }
     pub(crate) fn mark_structural(&mut self, ids: impl IntoIterator<Item = String>) {
         self.structural.extend(ids);
+        self.cache.order_valid = false;
     }
     pub(crate) fn touch_resource(&mut self, ty: TypeId) {
         if !self.touched.contains(&ty) {
@@ -179,41 +185,79 @@ impl EngineWorld {
             cache.component_count = component_count;
             cache.valid = true;
         }
+        if !cache.order_valid || cache.ordered_entities.len() != self.entities.len() {
+            cache.ordered_entities.clear();
+            if cache.ordered_entities.capacity() > engine_model::MAX_ENTITIES * 2 {
+                cache.ordered_entities.shrink_to_fit();
+            }
+            cache.ordered_entities.reserve(self.entities.len());
+            for meta in self.entities.values() {
+                cache.ordered_entities.push(meta.entity);
+            }
+            cache.order_valid = true;
+        }
         let dirty = &mut self.tick_dirty.dirty_scratch;
         dirty.clear();
         let dirty_codecs = &mut self.tick_dirty.dirty_codecs;
         dirty_codecs.clear();
         dirty_codecs.resize(cache.codecs.len(), false);
         let mut present = 0usize;
-        for (entity_pos, meta) in self.entities.values().enumerate() {
-            let entity = self.ecs.entity(meta.entity);
-            let archetype = entity.archetype();
-            let arch_idx = archetype.id().index();
-            if !cache.populated[arch_idx] {
-                let members = &mut cache.by_archetype[arch_idx];
-                members.clear();
-                for (codec_idx, codec) in cache.codecs.iter().enumerate() {
-                    if archetype.contains(codec.component_id) {
-                        members.push(codec_idx);
+        if all {
+            for (entity_pos, &ent) in cache.ordered_entities.iter().enumerate() {
+                let entity = self.ecs.entity(ent);
+                let archetype = entity.archetype();
+                let arch_idx = archetype.id().index();
+                if !cache.populated[arch_idx] {
+                    let members = &mut cache.by_archetype[arch_idx];
+                    members.clear();
+                    for (codec_idx, codec) in cache.codecs.iter().enumerate() {
+                        if archetype.contains(codec.component_id) {
+                            members.push(codec_idx);
+                        }
                     }
+                    cache.populated[arch_idx] = true;
                 }
-                cache.populated[arch_idx] = true;
-            }
-            let members = &cache.by_archetype[arch_idx];
-            present += members.len();
-            for &codec_idx in members {
-                let component = cache.codecs[codec_idx].component_id;
-                let changed = all
-                    || entity
-                        .get_change_ticks_by_id(component)
-                        .is_some_and(|ticks| ticks.is_changed(boundary, this_run));
-                if changed {
+                let members = &cache.by_archetype[arch_idx];
+                present += members.len();
+                for &codec_idx in members {
                     dirty_codecs[codec_idx] = true;
                     dirty.push(DirtyEntry {
-                        entity: meta.entity,
+                        entity: ent,
                         entity_pos,
                         codec_idx,
                     });
+                }
+            }
+        } else {
+            for (entity_pos, &ent) in cache.ordered_entities.iter().enumerate() {
+                let entity = self.ecs.entity(ent);
+                let archetype = entity.archetype();
+                let arch_idx = archetype.id().index();
+                if !cache.populated[arch_idx] {
+                    let members = &mut cache.by_archetype[arch_idx];
+                    members.clear();
+                    for (codec_idx, codec) in cache.codecs.iter().enumerate() {
+                        if archetype.contains(codec.component_id) {
+                            members.push(codec_idx);
+                        }
+                    }
+                    cache.populated[arch_idx] = true;
+                }
+                let members = &cache.by_archetype[arch_idx];
+                present += members.len();
+                for &codec_idx in members {
+                    let component = cache.codecs[codec_idx].component_id;
+                    if entity
+                        .get_change_ticks_by_id(component)
+                        .is_some_and(|ticks| ticks.is_changed(boundary, this_run))
+                    {
+                        dirty_codecs[codec_idx] = true;
+                        dirty.push(DirtyEntry {
+                            entity: ent,
+                            entity_pos,
+                            codec_idx,
+                        });
+                    }
                 }
             }
         }
@@ -417,81 +461,144 @@ impl EngineWorld {
                     Some(vec) => vec,
                     None => &stack_validators[..codec_count],
                 };
-            let mut last_valid_texture: Option<&str> = None;
-            let mut last_valid_program: Option<&str> = None;
-            for entry in &self.tick_dirty.dirty_scratch {
-                let codec = &self.tick_dirty.cache.codecs[entry.codec_idx];
-                if let Some(adapter) = &codec.runtime_eligible
-                    && live_validators[entry.codec_idx].is_some()
-                {
-                    match adapter.fast_kind {
-                        FastLiveKind::BuiltinTransform => {
-                            if let Some(t) = self.ecs.get::<Transform>(entry.entity)
-                                && is_valid_builtin_transform(t)
-                            {
-                                continue;
+            const PARALLEL_COMPONENT_VALIDATION_THRESHOLD: usize = 512;
+            const PARALLEL_COMPONENT_VALIDATION_MIN_CHUNK: usize = 64;
+            let mut fast_all_ok = false;
+            if self.tick_dirty.dirty_scratch.len() >= PARALLEL_COMPONENT_VALIDATION_THRESHOLD
+                && parallel::worker_count() > 1
+            {
+                let ecs = &self.ecs;
+                let codecs = &self.tick_dirty.cache.codecs;
+                let entries = &self.tick_dirty.dirty_scratch;
+                let all_fast_eligible = codecs.iter().enumerate().all(|(idx, codec)| {
+                    !self.tick_dirty.dirty_codecs[idx]
+                        || (live_validators[idx].is_some()
+                            && codec
+                                .runtime_eligible
+                                .as_ref()
+                                .is_some_and(|a| a.fast_kind != FastLiveKind::Generic))
+                });
+                if all_fast_eligible {
+                    let chunks: Vec<bool> = parallel::map_chunks(
+                        entries.len(),
+                        PARALLEL_COMPONENT_VALIDATION_MIN_CHUNK,
+                        |range| {
+                            let mut last_valid_texture: Option<&str> = None;
+                            let mut last_valid_program: Option<&str> = None;
+                            for entry in &entries[range] {
+                                let codec = &codecs[entry.codec_idx];
+                                let Some(adapter) = &codec.runtime_eligible else {
+                                    return false;
+                                };
+                                let ok = match adapter.fast_kind {
+                                    FastLiveKind::BuiltinTransform => ecs
+                                        .get::<Transform>(entry.entity)
+                                        .is_some_and(is_valid_builtin_transform),
+                                    FastLiveKind::BuiltinShape => ecs
+                                        .get::<Shape>(entry.entity)
+                                        .is_some_and(is_valid_builtin_shape),
+                                    FastLiveKind::BuiltinSprite => {
+                                        ecs.get::<Sprite>(entry.entity).is_some_and(|s| {
+                                            is_valid_builtin_sprite(s, &mut last_valid_texture)
+                                        })
+                                    }
+                                    FastLiveKind::BuiltinSurface => {
+                                        ecs.get::<Surface>(entry.entity).is_some_and(|s| {
+                                            is_valid_builtin_surface(s, &mut last_valid_program)
+                                        })
+                                    }
+                                    FastLiveKind::BuiltinPresentation => ecs
+                                        .get::<Presentation>(entry.entity)
+                                        .is_some_and(|p| p.role.len() <= 96),
+                                    FastLiveKind::Generic => false,
+                                };
+                                if !ok {
+                                    return false;
+                                }
                             }
-                        }
-                        FastLiveKind::BuiltinShape => {
-                            if let Some(s) = self.ecs.get::<Shape>(entry.entity)
-                                && is_valid_builtin_shape(s)
-                            {
-                                continue;
-                            }
-                        }
-                        FastLiveKind::BuiltinSprite => {
-                            if let Some(s) = self.ecs.get::<Sprite>(entry.entity)
-                                && is_valid_builtin_sprite(s, &mut last_valid_texture)
-                            {
-                                continue;
-                            }
-                        }
-                        FastLiveKind::BuiltinSurface => {
-                            if let Some(s) = self.ecs.get::<Surface>(entry.entity)
-                                && is_valid_builtin_surface(s, &mut last_valid_program)
-                            {
-                                continue;
-                            }
-                        }
-                        FastLiveKind::BuiltinPresentation => {
-                            if let Some(p) = self.ecs.get::<Presentation>(entry.entity)
-                                && p.role.len() <= 96
-                            {
-                                continue;
-                            }
-                        }
-                        FastLiveKind::Generic => {}
-                    }
+                            true
+                        },
+                    );
+                    fast_all_ok = chunks.into_iter().all(|ok| ok);
                 }
-                let errors = if let Some(adapter) = &codec.runtime_eligible
-                    && let Some(validator) = live_validators[entry.codec_idx]
-                    && let Some(value) = (codec.read)(&self.ecs, entry.entity)
-                    && (adapter.eligible)(value)
-                    && let Some(errors) = validator.validate_at(value, "")
-                {
-                    errors
-                } else if let Some(encoded) =
-                    (codec.encode_checked)(&self.ecs, entry.entity, &codec.name)?
-                {
-                    self.registry
-                        .model
-                        .validate_component(&codec.name, &encoded)
-                } else {
-                    continue;
-                };
-                if !errors.is_empty() {
-                    let id = self
-                        .ecs
-                        .get::<typed_queries::RuntimeEntityId>(entry.entity)
-                        .expect("Live entity has RuntimeEntityId")
-                        .0
-                        .as_ref();
-                    return Err(format!(
-                        "Entity {} component {}: {}",
-                        id,
-                        codec.name,
-                        serde_json::to_string(&errors).unwrap()
-                    ));
+            }
+            if !fast_all_ok {
+                let mut last_valid_texture: Option<&str> = None;
+                let mut last_valid_program: Option<&str> = None;
+                for entry in &self.tick_dirty.dirty_scratch {
+                    let codec = &self.tick_dirty.cache.codecs[entry.codec_idx];
+                    if let Some(adapter) = &codec.runtime_eligible
+                        && live_validators[entry.codec_idx].is_some()
+                    {
+                        match adapter.fast_kind {
+                            FastLiveKind::BuiltinTransform => {
+                                if let Some(t) = self.ecs.get::<Transform>(entry.entity)
+                                    && is_valid_builtin_transform(t)
+                                {
+                                    continue;
+                                }
+                            }
+                            FastLiveKind::BuiltinShape => {
+                                if let Some(s) = self.ecs.get::<Shape>(entry.entity)
+                                    && is_valid_builtin_shape(s)
+                                {
+                                    continue;
+                                }
+                            }
+                            FastLiveKind::BuiltinSprite => {
+                                if let Some(s) = self.ecs.get::<Sprite>(entry.entity)
+                                    && is_valid_builtin_sprite(s, &mut last_valid_texture)
+                                {
+                                    continue;
+                                }
+                            }
+                            FastLiveKind::BuiltinSurface => {
+                                if let Some(s) = self.ecs.get::<Surface>(entry.entity)
+                                    && is_valid_builtin_surface(s, &mut last_valid_program)
+                                {
+                                    continue;
+                                }
+                            }
+                            FastLiveKind::BuiltinPresentation => {
+                                if let Some(p) = self.ecs.get::<Presentation>(entry.entity)
+                                    && p.role.len() <= 96
+                                {
+                                    continue;
+                                }
+                            }
+                            FastLiveKind::Generic => {}
+                        }
+                    }
+                    let errors = if let Some(adapter) = &codec.runtime_eligible
+                        && let Some(validator) = live_validators[entry.codec_idx]
+                        && let Some(value) = (codec.read)(&self.ecs, entry.entity)
+                        && (adapter.eligible)(value)
+                        && let Some(errors) = validator.validate_at(value, "")
+                    {
+                        errors
+                    } else if let Some(encoded) =
+                        (codec.encode_checked)(&self.ecs, entry.entity, &codec.name)?
+                    {
+                        self.registry
+                            .model
+                            .validate_component(&codec.name, &encoded)
+                    } else {
+                        continue;
+                    };
+                    if !errors.is_empty() {
+                        let id = self
+                            .ecs
+                            .get::<typed_queries::RuntimeEntityId>(entry.entity)
+                            .expect("Live entity has RuntimeEntityId")
+                            .0
+                            .as_ref();
+                        return Err(format!(
+                            "Entity {} component {}: {}",
+                            id,
+                            codec.name,
+                            serde_json::to_string(&errors).unwrap()
+                        ));
+                    }
                 }
             }
         }

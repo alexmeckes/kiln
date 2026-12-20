@@ -257,6 +257,7 @@ impl EngineWorld {
         // A boundary tick of the old ECS world means nothing in the new one.
         self.tick_dirty.mark_world_swapped();
         let old_entities = std::mem::replace(&mut self.entities, staged.entities);
+        self.entity_index = staged.entity_index;
         self.remap_hierarchy_after_ecs_swap(&old_entities);
         self.attach_hierarchy(presentation_changed.iter().cloned());
         self.commit_relationship_deletion(relationship_deletion);

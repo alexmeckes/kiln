@@ -849,6 +849,64 @@ impl<'a> EntityView<'a> {
     }
 }
 
+/// Fast deterministic 64-bit hasher for internal O(1) point-lookup maps (`entity_index`,
+/// `presentation_entity_versions`, hierarchy caches). Never iterated for deterministic output.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FastStrBuildHasher;
+
+pub(crate) struct FastStrHasher(u64);
+
+impl std::hash::BuildHasher for FastStrBuildHasher {
+    type Hasher = FastStrHasher;
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        FastStrHasher(0)
+    }
+}
+
+impl std::hash::Hasher for FastStrHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut hash = self.0;
+        let (chunks, remainder) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            let word = u64::from_le_bytes(chunk);
+            hash = (hash.rotate_left(5) ^ word).wrapping_mul(K);
+        }
+        for &b in remainder {
+            hash = (hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+        self.0 = hash;
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(K);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(K);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(K);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+
+pub(crate) type FastMap<K, V> = std::collections::HashMap<K, V, FastStrBuildHasher>;
+pub(crate) type FastSet<K> = std::collections::HashSet<K, FastStrBuildHasher>;
+
 pub struct EngineWorld {
     pub(crate) derived_identity: Arc<()>,
     hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
@@ -857,6 +915,9 @@ pub struct EngineWorld {
     restore_projection: entity_lifecycle::RestoreProjection,
     ecs: EcsWorld,
     entities: BTreeMap<String, EntityMeta>,
+    /// O(1) point-lookup index kept strictly in sync with `entities`; never iterated for
+    /// deterministic output (ordered traversal always uses `entities`).
+    entity_index: FastMap<String, Entity>,
     resources: BTreeMap<String, Box<dyn Any + Send + Sync>>,
     registry: Arc<Registry>,
     scene_id: String,
@@ -871,7 +932,7 @@ pub struct EngineWorld {
     // Presentation-only discontinuities invalidate host interpolation history.
     presentation_epoch: u64,
     presentation_reset_epoch: u64,
-    presentation_entity_versions: BTreeMap<String, u64>,
+    presentation_entity_versions: FastMap<String, u64>,
     // Values and resources written since the previous step boundary (never state).
     tick_dirty: tick_dirty::TickDirty,
     // Cached membership of CHANGE_TRACKING in `self.resources` (invariant per world).
@@ -911,6 +972,10 @@ impl EngineWorld {
             restore_projection: Default::default(),
             ecs,
             entities: BTreeMap::new(),
+            entity_index: FastMap::with_capacity_and_hasher(
+                scene.entities.len(),
+                FastStrBuildHasher,
+            ),
             resources: registry
                 .resources
                 .iter()
@@ -927,7 +992,7 @@ impl EngineWorld {
             trace_events_dropped: 0,
             presentation_epoch: 0,
             presentation_reset_epoch: 0,
-            presentation_entity_versions: BTreeMap::new(),
+            presentation_entity_versions: FastMap::default(),
             tick_dirty,
             change_tracking_enabled,
             previous_actions: BTreeMap::new(),
@@ -981,15 +1046,17 @@ impl EngineWorld {
                 label_valid,
             },
         );
+        self.entity_index.insert(id.into(), entity);
         Ok(())
     }
-    /// Copy selected entities from `self.ecs` into `dst_ecs` / `dst_entities`
+    /// Copy selected entities from `self.ecs` into `dst_ecs` / `dst_entities` / `dst_entity_index`
     /// using an `ArchetypeId`-indexed table of `ComponentBinding::copy` hooks
     /// (zero JSON encode/decode).
     fn copy_entities_into(
         &self,
         dst_ecs: &mut EcsWorld,
         dst_entities: &mut BTreeMap<String, EntityMeta>,
+        dst_entity_index: &mut FastMap<String, Entity>,
         skip: impl Fn(&str) -> bool,
     ) {
         let mut copy_codecs = Vec::with_capacity(
@@ -1040,6 +1107,7 @@ impl EngineWorld {
                     label_valid: meta.label_valid,
                 },
             );
+            dst_entity_index.insert(id.clone(), dst_entity);
         }
     }
     /// Clone this live world directly in Rust memory without JSON round-trip.
@@ -1047,7 +1115,9 @@ impl EngineWorld {
         let mut ecs = EcsWorld::new();
         let tick_dirty = tick_dirty::TickDirty::new(&mut ecs);
         let mut entities = BTreeMap::new();
-        self.copy_entities_into(&mut ecs, &mut entities, |_| false);
+        let mut entity_index =
+            FastMap::with_capacity_and_hasher(self.entities.len(), FastStrBuildHasher);
+        self.copy_entities_into(&mut ecs, &mut entities, &mut entity_index, |_| false);
         let resources = self
             .registry
             .resources
@@ -1064,6 +1134,7 @@ impl EngineWorld {
             restore_projection: Default::default(),
             ecs,
             entities,
+            entity_index,
             resources,
             registry: self.registry.clone(),
             scene_id: self.scene_id.clone(),
@@ -1076,7 +1147,7 @@ impl EngineWorld {
             trace_events_dropped: 0,
             presentation_epoch: self.presentation_epoch.wrapping_add(1),
             presentation_reset_epoch: self.presentation_reset_epoch.wrapping_add(1),
-            presentation_entity_versions: BTreeMap::new(),
+            presentation_entity_versions: FastMap::default(),
             tick_dirty,
             change_tracking_enabled: self.change_tracking_enabled,
             previous_actions: self.previous_actions.clone(),
@@ -1101,13 +1172,20 @@ impl EngineWorld {
         let mut ecs = EcsWorld::new();
         let tick_dirty = tick_dirty::TickDirty::new(&mut ecs);
         let mut entities = BTreeMap::new();
+        let mut entity_index = FastMap::with_capacity_and_hasher(
+            self.entities
+                .len()
+                .saturating_sub(removed.len())
+                .saturating_add(spawn.len()),
+            FastStrBuildHasher,
+        );
         #[cfg(all(test, not(target_arch = "wasm32")))]
         drop(staging_setup);
         #[cfg(all(test, not(target_arch = "wasm32")))]
         let staging_decode = entity_lifecycle::staging_bench::enter(
             entity_lifecycle::staging_bench::Phase::EntityDecoding,
         );
-        self.copy_entities_into(&mut ecs, &mut entities, |id| {
+        self.copy_entities_into(&mut ecs, &mut entities, &mut entity_index, |id| {
             removed.contains(id) || replace.contains_key(id)
         });
         let mut staged = Self {
@@ -1120,6 +1198,7 @@ impl EngineWorld {
             restore_projection: Default::default(),
             ecs,
             entities,
+            entity_index,
             resources: BTreeMap::new(),
             registry: self.registry.clone(),
             scene_id: self.scene_id.clone(),
@@ -1132,7 +1211,7 @@ impl EngineWorld {
             trace_events_dropped: 0,
             presentation_epoch: 0,
             presentation_reset_epoch: 0,
-            presentation_entity_versions: BTreeMap::new(),
+            presentation_entity_versions: FastMap::default(),
             tick_dirty,
             change_tracking_enabled: self.change_tracking_enabled,
             previous_actions: BTreeMap::new(),
@@ -1296,8 +1375,20 @@ impl EngineWorld {
         }
         out.truncate(written);
     }
+    #[inline]
     pub fn contains(&self, id: &str) -> bool {
-        self.entities.contains_key(id)
+        self.entity_index.contains_key(id)
+    }
+    #[cfg(test)]
+    pub(crate) fn assert_entity_index_in_sync(&self) {
+        assert_eq!(self.entity_index.len(), self.entities.len());
+        for (id, meta) in &self.entities {
+            assert_eq!(
+                self.entity_index.get(id.as_str()).copied(),
+                Some(meta.entity),
+                "entity_index desynced for {id}"
+            );
+        }
     }
     pub fn presentation_epoch(&self) -> u64 {
         self.presentation_epoch
@@ -1321,7 +1412,7 @@ impl EngineWorld {
     ) {
         self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
         self.presentation_entity_versions
-            .retain(|id, _| self.entities.contains_key(id));
+            .retain(|id, _| self.entity_index.contains_key(id));
         for id in ids {
             if self.contains(&id) {
                 self.presentation_entity_versions
@@ -1350,13 +1441,12 @@ impl EngineWorld {
         // Dormant feature types need no UUID lookup. Bevy's membership registry
         // is authoritative across insertion, restoration and entity recycling.
         self.ecs.components().get_id(TypeId::of::<T>())?;
-        self.entities
-            .get(id)
-            .and_then(|m| self.ecs.get::<T>(m.entity))
+        let entity = *self.entity_index.get(id)?;
+        self.ecs.get::<T>(entity)
     }
     pub fn get_mut<T: Component<Mutability = Mutable>>(&mut self, id: &str) -> Option<&mut T> {
         self.ecs.components().get_id(TypeId::of::<T>())?;
-        let entity = self.entities.get(id)?.entity;
+        let entity = *self.entity_index.get(id)?;
         let need_invalidate =
             Self::is_hierarchy_component::<T>() && !self.hierarchy_cache_is_empty();
         let track = self.change_tracking_enabled();
@@ -1394,11 +1484,11 @@ impl EngineWorld {
             .components
             .get(name)
             .ok_or_else(|| format!("Unknown component {name}"))?;
-        let meta = self
-            .entities
+        let entity = *self
+            .entity_index
             .get(id)
             .ok_or_else(|| format!("Unknown entity {id}"))?;
-        (binding.encode_checked)(&self.ecs, meta.entity, name)
+        (binding.encode_checked)(&self.ecs, entity, name)
     }
 
     /// Read a batch of `(entity_id, component_name)` pairs using the exact same wire-checked
@@ -1426,12 +1516,12 @@ impl EngineWorld {
             let entity = match last_entity {
                 Some((cached_id, cached_entity)) if cached_id == id => cached_entity,
                 _ => {
-                    let meta = self
-                        .entities
+                    let entity = *self
+                        .entity_index
                         .get(id)
                         .ok_or_else(|| format!("Unknown entity {id}"))?;
-                    last_entity = Some((id, meta.entity));
-                    meta.entity
+                    last_entity = Some((id, entity));
+                    entity
                 }
             };
             results.push((binding.encode_checked)(&self.ecs, entity, name)?);
@@ -1588,7 +1678,7 @@ impl EngineWorld {
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
-        let entity = self.entities.get(id).ok_or("Unknown entity")?.entity;
+        let entity = *self.entity_index.get(id).ok_or("Unknown entity")?;
         let tracked_change = self
             .change_tracking_enabled()
             .then(|| (name.clone(), self.ecs.get::<T>(entity).is_some()));
@@ -1621,7 +1711,7 @@ impl EngineWorld {
         {
             return Err("Unregistered component Rust type".into());
         }
-        let entity = self.entities.get(id).ok_or("Unknown entity")?.entity;
+        let entity = *self.entity_index.get(id).ok_or("Unknown entity")?;
         if self.ecs.get::<T>(entity).is_none() {
             return Ok(false);
         }
@@ -1656,7 +1746,7 @@ impl EngineWorld {
         if entities.is_empty() {
             return Ok(());
         }
-        if entities.keys().any(|id| self.entities.contains_key(id)) {
+        if entities.keys().any(|id| self.entity_index.contains_key(id)) {
             return Err("Entity ID already exists".into());
         }
         let entities = if self.validate_spawn_candidate(&entities)? {
@@ -1696,6 +1786,7 @@ impl EngineWorld {
         for (id, definition) in entities {
             if let Err(error) = self.insert_entity(&id, definition) {
                 for id in inserted {
+                    self.entity_index.remove(&id);
                     if let Some(meta) = self.entities.remove(&id) {
                         self.ecs.despawn(meta.entity);
                     }
@@ -1783,7 +1874,7 @@ impl EngineWorld {
             if let Some(parent) = &def.parent {
                 any_incoming_parent = true;
                 if !engine_model::is_canonical_uuid(parent)
-                    || (!self.entities.contains_key(parent) && !incoming.contains_key(parent))
+                    || (!self.entity_index.contains_key(parent) && !incoming.contains_key(parent))
                 {
                     return Ok(false);
                 }
@@ -1870,6 +1961,7 @@ impl EngineWorld {
         self.detach_hierarchy(removed.iter().cloned());
         self.record_despawn(removed);
         for id in removed {
+            self.entity_index.remove(id);
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
         }
@@ -1948,6 +2040,7 @@ impl EngineWorld {
             self.record_entity_removed(id);
             self.detach_hierarchy_one(id);
             self.record_despawn_one(id);
+            self.entity_index.remove(id);
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
             self.commit_relationship_deletion(relationship_deletion);
@@ -1963,6 +2056,7 @@ impl EngineWorld {
         self.detach_hierarchy(removed.iter().cloned());
         self.record_despawn(&removed);
         for id in &removed {
+            self.entity_index.remove(id);
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
         }
@@ -1973,7 +2067,7 @@ impl EngineWorld {
     }
     /// Reparent while retaining the local transform. Reject dangling references and cycles.
     pub fn set_parent(&mut self, id: &str, parent: Option<&str>) -> Result<(), String> {
-        if !self.entities.contains_key(id) {
+        if !self.entity_index.contains_key(id) {
             return Err("Unknown entity".into());
         }
         let fast_valid = {
@@ -2153,6 +2247,77 @@ impl EngineWorld {
         let transform = Self::decompose_world_matrix(id, matrix)?;
         Ok((transform, matrix.to_cols_array_2d()))
     }
+    /// Root-entity fast path that avoids touching cached `RenderEntity` rows on the hot path,
+    /// resolving the entity ID string lazily from `RuntimeEntityId` only on error.
+    pub(crate) fn root_presentation_transform_entity(
+        &self,
+        entity: Entity,
+    ) -> Result<(Transform, [[f32; 4]; 4]), String> {
+        let Some(t) = self.ecs.get::<Transform>(entity) else {
+            return Ok((Transform::default(), Mat4::IDENTITY.to_cols_array_2d()));
+        };
+        if t.rotation == [0.0, 0.0, 0.0, 1.0] && t.scale == [1.0, 1.0, 1.0] {
+            let [tx, ty, tz] = t.translation;
+            if !tx.is_finite() || !ty.is_finite() || !tz.is_finite() {
+                let id = self
+                    .ecs
+                    .get::<typed_queries::RuntimeEntityId>(entity)
+                    .map(|r| r.0.as_ref())
+                    .unwrap_or("<unknown>");
+                return Err(format!("Entity {id} has a non-finite world matrix"));
+            }
+            let translation = [
+                if tx == 0.0 { 0.0 } else { tx },
+                if ty == 0.0 { 0.0 } else { ty },
+                if tz == 0.0 { 0.0 } else { tz },
+            ];
+            let world_matrix = [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [translation[0], translation[1], translation[2], 1.0],
+            ];
+            return Ok((
+                Transform {
+                    translation,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                },
+                world_matrix,
+            ));
+        }
+        let matrix = Mat4::IDENTITY
+            * Mat4::from_scale_rotation_translation(
+                Vec3::from_array(t.scale),
+                Quat::from_array(t.rotation),
+                Vec3::from_array(t.translation),
+            );
+        if !matrix.is_finite() {
+            let id = self
+                .ecs
+                .get::<typed_queries::RuntimeEntityId>(entity)
+                .map(|r| r.0.as_ref())
+                .unwrap_or("<unknown>");
+            return Err(format!("Entity {id} has a non-finite world matrix"));
+        }
+        let (s, r, tr) = matrix.to_scale_rotation_translation();
+        if !s.is_finite() || !r.is_finite() || !tr.is_finite() {
+            let id = self
+                .ecs
+                .get::<typed_queries::RuntimeEntityId>(entity)
+                .map(|r| r.0.as_ref())
+                .unwrap_or("<unknown>");
+            return Err(format!("Entity {id} has a non-finite world transform"));
+        }
+        Ok((
+            Transform {
+                translation: tr.to_array(),
+                rotation: r.to_array(),
+                scale: s.to_array(),
+            },
+            matrix.to_cols_array_2d(),
+        ))
+    }
     /// Compute only the world matrix and decomposed transform for `id`, matching
     /// `presentation_row`'s exact transform calculation without reading or cloning
     /// any non-transform component.
@@ -2179,6 +2344,133 @@ impl EngineWorld {
     #[cfg(test)]
     pub(crate) fn scene_codecs_scratch_metrics(&self) -> [(usize, usize); 2] {
         self.scene_codecs_scratch.lock().unwrap().metrics()
+    }
+    /// Update an existing `RenderEntity` slot in-place, reusing `String` and `Box<T>`
+    /// allocations across steady-state refreshes while producing bit-identical output
+    /// to [`Self::presentation_row`].
+    pub(crate) fn update_presentation_row_in_place(
+        &self,
+        id: &str,
+        meta: &EntityMeta,
+        dst: &mut RenderEntity,
+    ) -> Result<(), String> {
+        #[inline]
+        fn update_opt_box<T: Clone>(slot: &mut Option<Box<T>>, src: Option<&T>) {
+            match (slot.as_mut(), src) {
+                (Some(existing), Some(val)) => existing.as_mut().clone_from(val),
+                (None, Some(val)) => *slot = Some(Box::new(val.clone())),
+                (Some(_), None) => *slot = None,
+                (None, None) => {}
+            }
+        }
+        #[inline]
+        fn update_opt_string(slot: &mut Option<String>, src: Option<&String>) {
+            match (slot.as_mut(), src) {
+                (Some(existing), Some(val)) => existing.clone_from(val),
+                (None, Some(val)) => *slot = Some(val.clone()),
+                (Some(_), None) => *slot = None,
+                (None, None) => {}
+            }
+        }
+        let entity = self.ecs.entity(meta.entity);
+        let (transform, world_matrix) = self.presentation_transform(id, meta)?;
+        let skin = skin::presentation(self, id)?;
+        let sprite_skin = sprite_skin2d::presentation(self, id)?;
+        let shape = entity.get::<Shape>();
+        let material = entity.get::<Material>();
+        let mesh = entity.get::<Mesh>();
+
+        dst.id.clear();
+        dst.id.push_str(id);
+        dst.label.clone_from(&meta.label);
+        dst.kind.clear();
+        dst.kind.push_str(shape.map_or("none", |s| s.kind.as_str()));
+        dst.translation = transform.translation;
+        dst.rotation = transform.rotation;
+        dst.scale = transform.scale;
+        dst.color = material
+            .map(|m| m.color)
+            .or_else(|| shape.map(|s| s.color))
+            .unwrap_or([1.0; 3]);
+        if let Some(p) = entity.get::<Presentation>() {
+            dst.role.clone_from(&p.role);
+            dst.active = p.active;
+        } else {
+            dst.role.clear();
+            dst.role.push_str("object");
+            dst.active = true;
+        }
+        update_opt_string(&mut dst.mesh_id, mesh.map(|m| &m.asset));
+        update_opt_box(&mut dst.procedural_mesh, entity.get::<ProceduralMesh>());
+        update_opt_box(
+            &mut dst.instance_set,
+            entity.get::<instances::InstanceSet>().map(|v| &v.0),
+        );
+        update_opt_box(
+            &mut dst.instance_burst,
+            entity.get::<instances::InstanceBurst>().map(|v| &v.0),
+        );
+        update_opt_box(
+            &mut dst.gpu_particle_emitter,
+            entity.get::<GpuParticleEmitter>().map(|v| &v.0),
+        );
+        update_opt_box(
+            &mut dst.gpu_particle_state,
+            entity.get::<GpuParticleState>().map(|v| &v.0),
+        );
+        update_opt_box(&mut dst.terrain, entity.get::<Terrain>().map(|t| &t.0));
+        update_opt_box(&mut dst.decal, entity.get::<Decal>().map(|t| &t.0));
+        update_opt_box(
+            &mut dst.environment_lighting,
+            entity.get::<EnvironmentLighting>().map(|t| &t.0),
+        );
+        update_opt_box(
+            &mut dst.reflection_probe,
+            entity.get::<ReflectionProbe>().map(|t| &t.0),
+        );
+        update_opt_box(&mut dst.lightmap, entity.get::<Lightmap>().map(|t| &t.0));
+        update_opt_box(&mut dst.debug_draw, entity.get::<DebugDraw>().map(|t| &t.0));
+        dst.mesh_node = mesh.and_then(|m| m.node_index);
+        dst.skin = skin.map(Box::new);
+        dst.sprite_skin = sprite_skin.map(Box::new);
+        update_opt_box(&mut dst.morph_weights, entity.get::<MorphWeights>());
+        dst.roughness = material.map_or(0.65, |m| m.roughness);
+        dst.metallic = material.map_or(0., |m| m.metallic);
+        dst.material_override = material.is_some();
+        update_opt_string(
+            &mut dst.color_texture,
+            material.and_then(|m| m.color_texture.as_ref()),
+        );
+        dst.material_features = material.and_then(Material::features).map(Box::new);
+        update_opt_box(&mut dst.surface, entity.get::<Surface>().map(|s| &s.0));
+        update_opt_box(
+            &mut dst.view_texture,
+            entity.get::<ViewTexture>().map(|v| &v.0),
+        );
+        update_opt_box(
+            &mut dst.render_pipeline,
+            entity.get::<RenderPipeline>().map(|p| &p.0),
+        );
+        update_opt_box(&mut dst.light, entity.get::<Light>().map(|l| &l.0));
+        update_opt_box(&mut dst.light2d, entity.get::<Light2d>().map(|v| &v.0));
+        update_opt_box(
+            &mut dst.light2d_environment,
+            entity.get::<Light2dEnvironment>().map(|v| &v.0),
+        );
+        update_opt_box(
+            &mut dst.light2d_receiver,
+            entity.get::<Light2dReceiver>().map(|v| &v.0),
+        );
+        dst.light2d_occluder = entity.get::<Light2dOccluder>().map(|v| v.0.clone());
+        dst.lod = entity.get::<Lod>().map(|lod| lod.0.clone());
+        update_opt_box(&mut dst.mesh_lod, entity.get::<MeshLod>().map(|lod| &lod.0));
+        update_opt_box(&mut dst.pixel_snap, entity.get::<PixelSnap>().map(|v| &v.0));
+        dst.dither_fade = entity.get::<DitherFade>().map(|v| v.0);
+        dst.world_matrix = Some(world_matrix);
+        update_opt_box(&mut dst.sprite, entity.get::<Sprite>());
+        update_opt_box(&mut dst.tilemap, entity.get::<Tilemap>());
+        update_opt_box(&mut dst.camera2d, entity.get::<Camera2d>());
+        Ok(())
     }
     /// One entity's row before any modifier: a pure function of its own components, its
     /// world matrix and its skin joints' or sprite bones' world matrices. The full build and
