@@ -899,6 +899,18 @@ mod tests {
             Some(&ScriptValue::Int(state.beacon_charge))
         );
 
+        // Verify Script VM v12 `set_emissive` dynamically boosts Beacon & Sentinel glow.
+        let beacon_emissive = engine.world().get::<Material>(BEACON).unwrap().emissive;
+        assert!(
+            beacon_emissive[2] > 1.0 && beacon_emissive.iter().all(|v| v.is_finite()),
+            "expected scripted Beacon emissive glow boost, got {beacon_emissive:?}"
+        );
+        let sentinel_emissive = engine.world().get::<Material>(SENTINEL).unwrap().emissive;
+        assert!(
+            sentinel_emissive.iter().all(|v| v.is_finite() && *v > 0.0),
+            "expected scripted Sentinel emissive glow, got {sentinel_emissive:?}"
+        );
+
         // Verify Checkpoint save/restore produces bit-exact future state hash.
         let checkpoint = engine.checkpoint().unwrap();
         let hash_at_60 = engine.state_hash().unwrap();

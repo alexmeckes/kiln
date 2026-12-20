@@ -8,11 +8,55 @@ use engine_features::{
     NAVIGATION_ROUTE_JOB, NavigationRouteJob, NavigationRouteRequest,
     navigation_route_job_descriptor,
 };
+use std::cell::RefCell;
 
 pub const MAX_NAVIGATION_ADMISSIONS_PER_TICK: usize = 2;
 pub const MAX_NAVIGATION_COMPLETIONS_PER_TICK: usize = 1;
 /// Minimum dirty route rebuild batch size before computing 3D A*/funnel routes in parallel.
 pub const PARALLEL_NAV_REBUILD_THRESHOLD3D: usize = 4;
+const MAX_BUDGETED_ORDER_SCRATCH_CAP: usize = MAX_NAVIGATION_AGENTS * 4;
+
+struct BudgetedScratch3d {
+    stale: Vec<String>,
+    orphaned: Vec<String>,
+    ready_ids: Vec<String>,
+    order: Vec<usize>,
+}
+
+impl BudgetedScratch3d {
+    fn new() -> Self {
+        Self {
+            stale: Vec::new(),
+            orphaned: Vec::new(),
+            ready_ids: Vec::new(),
+            order: Vec::new(),
+        }
+    }
+
+    fn clear_and_cap(&mut self) {
+        self.stale.clear();
+        self.orphaned.clear();
+        self.ready_ids.clear();
+        self.order.clear();
+        if self.stale.capacity() > MAX_NAVIGATION_AGENTS {
+            self.stale.shrink_to(MAX_NAVIGATION_AGENTS);
+        }
+        if self.orphaned.capacity() > MAX_NAVIGATION_AGENTS {
+            self.orphaned.shrink_to(MAX_NAVIGATION_AGENTS);
+        }
+        if self.ready_ids.capacity() > MAX_NAVIGATION_AGENTS {
+            self.ready_ids.shrink_to(MAX_NAVIGATION_AGENTS);
+        }
+        if self.order.capacity() > MAX_BUDGETED_ORDER_SCRATCH_CAP {
+            self.order.shrink_to(MAX_BUDGETED_ORDER_SCRATCH_CAP);
+        }
+    }
+}
+
+thread_local! {
+    static BUDGETED_SCRATCH_3D: RefCell<BudgetedScratch3d> =
+        RefCell::new(BudgetedScratch3d::new());
+}
 const RESOURCE: &str = "engine.navigation_planning3d@1";
 const PLANNING: &str = "planning";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,33 +141,49 @@ pub(super) fn enabled(world: &EngineWorld) -> bool {
     world.resource::<Planning>().is_some()
 }
 pub(super) fn begin(world: &mut EngineWorld) -> Result<(), String> {
-    let Some(planning) = world.resource::<Planning>() else {
+    if world.resource::<Planning>().is_none() {
         return Ok(());
-    };
-    let mut ready = BTreeSet::new();
-    for (id, capture) in &planning.requests {
-        if world.is_entity_active(id)
-            && world
-                .job_observation(&capture.handle)?
-                .is_some_and(|o| matches!(o.status, JobStatus::Completed { .. }))
-        {
-            ready.insert(id.clone());
-        }
     }
-    world
-        .resource_mut::<NavigationCache>()
-        .unwrap()
-        .ready_completions = ready;
-    world.resource_mut::<Planning>().unwrap().work = NavigationPlanningWork::default();
-    Ok(())
+    let mut scratch = BUDGETED_SCRATCH_3D.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::replace(&mut *s, BudgetedScratch3d::new()))
+            .unwrap_or_else(|_| BudgetedScratch3d::new())
+    });
+    scratch.ready_ids.clear();
+    let result = (|| -> Result<(), String> {
+        let planning = world.resource::<Planning>().unwrap();
+        for (id, capture) in &planning.requests {
+            if world.is_entity_active(id)
+                && world
+                    .job_observation(&capture.handle)?
+                    .is_some_and(|o| matches!(o.status, JobStatus::Completed { .. }))
+            {
+                scratch.ready_ids.push(id.clone());
+            }
+        }
+        let cache = world.resource_mut::<NavigationCache>().unwrap();
+        cache.ready_completions.clear();
+        for id in scratch.ready_ids.drain(..) {
+            cache.ready_completions.insert(id);
+        }
+        world.resource_mut::<Planning>().unwrap().work = NavigationPlanningWork::default();
+        Ok(())
+    })();
+    scratch.clear_and_cap();
+    BUDGETED_SCRATCH_3D.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
 }
-pub(super) fn order(world: &EngineWorld, ids: &mut [String]) {
+pub(super) fn order_by_id<T>(world: &EngineWorld, items: &mut [T], id_of: impl Fn(&T) -> &str) {
     if let Some(cursor) = world
         .resource::<Planning>()
-        .and_then(|p| p.admission_cursor.as_ref())
+        .and_then(|p| p.admission_cursor.as_deref())
     {
-        let next = ids.partition_point(|id| id <= cursor);
-        ids.rotate_left(next);
+        let next = items.partition_point(|item| id_of(item) <= cursor);
+        items.rotate_left(next);
     }
 }
 pub(super) fn cancel(world: &mut EngineWorld, id: &str) -> Result<(), String> {
@@ -237,54 +297,70 @@ fn certify(world: &EngineWorld, c: &Capture) -> Result<JobInputIdentity, String>
 }
 /// Reconciliation cancels obsolete jobs but never steps, submits or publishes.
 pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
-    let Some(p) = world.resource::<Planning>() else {
+    if world.resource::<Planning>().is_none() {
         return Ok(());
-    };
-    if !p.requests.is_empty() {
-        let cache = world.resource::<NavigationCache>();
-        let mut stale = Vec::new();
-        for (id, c) in &p.requests {
-            let valid = world.entity_lifetime(id).as_ref() == Some(&c.owner)
-                && world.get::<NavigationAgent>(id) == Some(&c.settings)
-                && world.get::<CharacterController>(id) == Some(&c.controller)
-                && cache
-                    .and_then(|cache| cache.meshes.get(&c.settings.mesh))
-                    .is_some_and(|(_, p)| p.bake().source_hash == c.base_source_hash)
-                && world
-                    .get::<NavigationAgentState>(id)
-                    .is_some_and(|s| s.request.revision == c.handle.input_revision());
-            // Current source/policy edits are resolved at the next follow boundary;
-            // zero-time edits still discard a clearly replaced producer immediately.
-            if !valid {
-                stale.push(id.clone());
-            }
-        }
-        for id in stale {
-            cancel(world, &id)?;
-            if let Some(s) = world.get_mut::<NavigationAgentState>(&id)
-                && s.status == NavigationStatus::Pending
-            {
-                s.reason = "source_changed".into();
-                s.replan_count = 0;
-            }
-        }
     }
-    if world.has_component_type::<NavigationAgentState>() {
-        let requests = &world.resource::<Planning>().unwrap().requests;
-        let orphaned: Vec<String> = world
-            .iter::<NavigationAgentState>()
-            .filter(|&(id, state)| {
-                state.status == NavigationStatus::Pending
+    let mut scratch = BUDGETED_SCRATCH_3D.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::replace(&mut *s, BudgetedScratch3d::new()))
+            .unwrap_or_else(|_| BudgetedScratch3d::new())
+    });
+    scratch.stale.clear();
+    scratch.orphaned.clear();
+    let result = (|| -> Result<(), String> {
+        let p = world.resource::<Planning>().unwrap();
+        if !p.requests.is_empty() {
+            let cache = world.resource::<NavigationCache>();
+            for (id, c) in &p.requests {
+                let valid = world.entity_lifetime(id).as_ref() == Some(&c.owner)
+                    && world.get::<NavigationAgent>(id) == Some(&c.settings)
+                    && world.get::<CharacterController>(id) == Some(&c.controller)
+                    && cache
+                        .and_then(|cache| cache.meshes.get(&c.settings.mesh))
+                        .is_some_and(|(_, p)| p.bake().source_hash == c.base_source_hash)
+                    && world
+                        .get::<NavigationAgentState>(id)
+                        .is_some_and(|s| s.request.revision == c.handle.input_revision());
+                // Current source/policy edits are resolved at the next follow boundary;
+                // zero-time edits still discard a clearly replaced producer immediately.
+                if !valid {
+                    scratch.stale.push(id.clone());
+                }
+            }
+            for id in scratch.stale.drain(..) {
+                cancel(world, &id)?;
+                if let Some(s) = world.get_mut::<NavigationAgentState>(&id)
+                    && s.status == NavigationStatus::Pending
+                {
+                    s.reason = "source_changed".into();
+                    s.replan_count = 0;
+                }
+            }
+        }
+        if world.has_component_type::<NavigationAgentState>() {
+            let requests = &world.resource::<Planning>().unwrap().requests;
+            for (id, state) in world.iter::<NavigationAgentState>() {
+                if state.status == NavigationStatus::Pending
                     && matches!(state.reason.as_str(), PLANNING | "completion_budget")
                     && !requests.contains_key(id)
-            })
-            .map(|(id, _)| id.to_owned())
-            .collect();
-        for id in orphaned {
-            world.get_mut::<NavigationAgentState>(&id).unwrap().reason = "source_changed".into();
+                {
+                    scratch.orphaned.push(id.to_owned());
+                }
+            }
+            for id in scratch.orphaned.drain(..) {
+                world.get_mut::<NavigationAgentState>(&id).unwrap().reason =
+                    "source_changed".into();
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })();
+    scratch.clear_and_cap();
+    BUDGETED_SCRATCH_3D.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
 }
 /// Certify and admit at most one completion across all followers. The separate
 /// saved cursor prevents UUID order from starving an already completed request.
@@ -512,30 +588,46 @@ pub fn compute_routes_batch(
     if dirty_requests.is_empty() {
         return Ok(Vec::new());
     }
-    let mut order: Vec<usize> = (0..dirty_requests.len()).collect();
-    order.sort_by(|&a, &b| {
+    let mut scratch = BUDGETED_SCRATCH_3D.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::replace(&mut *s, BudgetedScratch3d::new()))
+            .unwrap_or_else(|_| BudgetedScratch3d::new())
+    });
+    scratch.order.clear();
+    scratch.order.extend(0..dirty_requests.len());
+    scratch.order.sort_by(|&a, &b| {
         dirty_requests[a]
             .0
             .cmp(&dirty_requests[b].0)
             .then(a.cmp(&b))
     });
 
-    if order.len() < PARALLEL_NAV_REBUILD_THRESHOLD3D {
-        return order
-            .into_iter()
-            .map(|idx| {
+    let result = if scratch.order.len() < PARALLEL_NAV_REBUILD_THRESHOLD3D {
+        scratch
+            .order
+            .iter()
+            .map(|&idx| {
                 let (id, req) = &dirty_requests[idx];
                 let route = prepared.route(req).map_err(|e| e.to_string())?;
                 Ok((id.clone(), route))
             })
-            .collect();
-    }
-    let min_chunk = (order.len() / crate::parallel::worker_count()).max(1);
-    crate::parallel::try_map_indexed(order.len(), min_chunk, |pos| {
-        let (id, req) = &dirty_requests[order[pos]];
-        let route = prepared.route(req).map_err(|e| e.to_string())?;
-        Ok((id.clone(), route))
-    })
+            .collect()
+    } else {
+        let min_chunk = (scratch.order.len() / crate::parallel::worker_count()).max(1);
+        let order = &scratch.order;
+        crate::parallel::try_map_indexed(order.len(), min_chunk, |pos| {
+            let (id, req) = &dirty_requests[order[pos]];
+            let route = prepared.route(req).map_err(|e| e.to_string())?;
+            Ok((id.clone(), route))
+        })
+    };
+    scratch.clear_and_cap();
+    BUDGETED_SCRATCH_3D.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
 }
 
 #[cfg(test)]
@@ -621,5 +713,15 @@ mod tests {
             let seq_route = prepared.route(req).unwrap();
             assert_eq!(*par_route, seq_route);
         }
+
+        // Repeated calls reuse `BudgetedScratch3d::order` with zero capacity growth & bounded cap.
+        let cap_after_first = BUDGETED_SCRATCH_3D.with(|cell| cell.borrow().order.capacity());
+        assert!(cap_after_first <= MAX_BUDGETED_ORDER_SCRATCH_CAP);
+        for _ in 0..16 {
+            let repeated = compute_routes_batch(&prepared, &sorted).unwrap();
+            assert_eq!(repeated, par);
+        }
+        let cap_after_many = BUDGETED_SCRATCH_3D.with(|cell| cell.borrow().order.capacity());
+        assert_eq!(cap_after_first, cap_after_many);
     }
 }

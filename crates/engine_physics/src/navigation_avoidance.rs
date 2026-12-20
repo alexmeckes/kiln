@@ -2,9 +2,16 @@
 //! before any agent submits motion; UUID order never becomes movement authority.
 use super::*;
 use glam::Vec2;
+use std::cell::RefCell;
 
 /// Minimum active steering agents before 3D avoidance evaluates candidates in parallel.
 pub const PARALLEL_AVOIDANCE_THRESHOLD3D: usize = 32;
+const MAX_AVOIDANCE_SCRATCH_CAP: usize = MAX_NAVIGATION_AGENTS;
+
+thread_local! {
+    static AVOIDANCE_GEOMETRY_SCRATCH: RefCell<Vec<(Vec2, Vec2, f32)>> =
+        const { RefCell::new(Vec::new()) };
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,11 +145,15 @@ pub(crate) fn steer(
     }
     let origin = Vec2::new(sample.owner.foot[0], sample.owner.foot[2]);
     // Eligibility, relative origin and capsule clearance are invariant across
-    // candidates. Prepare them once without changing UUID accumulation order.
-    // Reserve only the validated observation count (at most 127). A compact
-    // buffer avoids a maximum-size stack frame on sparse/empty workloads. This
-    // replaces the old candidate allocation; checkpoints retain the observations.
-    let mut geometry = Vec::with_capacity(sample.neighbors.len());
+    // candidates. Reuse a bounded thread-local buffer across calls (both on the
+    // main thread and parallel worker threads) to eliminate per-call allocations
+    // while keeping UUID accumulation order bit-for-bit identical.
+    let mut geometry = AVOIDANCE_GEOMETRY_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut buf| std::mem::take(&mut *buf))
+            .unwrap_or_default()
+    });
+    geometry.clear();
     for neighbor in &sample.neighbors {
         if relevant_neighbor(&sample.owner, neighbor, &sample.settings) {
             geometry.push((
@@ -175,6 +186,15 @@ pub(crate) fn steer(
             best = (penalty, candidate);
         }
     }
+    geometry.clear();
+    if geometry.capacity() > MAX_AVOIDANCE_SCRATCH_CAP {
+        geometry.shrink_to(MAX_AVOIDANCE_SCRATCH_CAP);
+    }
+    AVOIDANCE_GEOMETRY_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = geometry;
+        }
+    });
     Ok([
         best.1.x / engine_core::TICK_HZ as f32,
         0.,
@@ -458,5 +478,40 @@ mod tests {
             "{}",
             serde_json::json!({"scope":"isolated release steering, alternating paired trials; includes validation; no full-frame claim","cases":cases})
         );
+    }
+
+    #[test]
+    fn wave47_avoidance_scratch_preserves_exact_steering_and_bounded_cap() {
+        // Warm scratch with a 32-neighbor sample, then verify exact parity and zero growth.
+        let sample = stress_sample(32, 7);
+        let first = steer([0.03, 0., 0.01], &sample).unwrap();
+        let expected = reference::steer([0.03, 0., 0.01], &sample).unwrap();
+        assert_eq!(first.map(f32::to_bits), expected.map(f32::to_bits));
+
+        let cap_after_first = AVOIDANCE_GEOMETRY_SCRATCH.with(|cell| cell.borrow().capacity());
+        assert!(cap_after_first <= MAX_AVOIDANCE_SCRATCH_CAP);
+
+        for seed in 0..32 {
+            let s = stress_sample(32, seed);
+            let actual = steer([0.02, 0., -0.02], &s).unwrap();
+            let ref_out = reference::steer([0.02, 0., -0.02], &s).unwrap();
+            assert_eq!(actual.map(f32::to_bits), ref_out.map(f32::to_bits));
+        }
+
+        // Parallel batch steering must match sequential bit-for-bit.
+        let batch: Vec<_> = (0..40)
+            .map(|seed| ([0.03, 0., 0.01], stress_sample(24, seed)))
+            .collect();
+        let seq: Vec<_> = batch
+            .iter()
+            .map(|(p, s)| reference::steer(*p, s).unwrap())
+            .collect();
+        let par = steer_batch(&batch).unwrap();
+        for (a, b) in seq.iter().zip(&par) {
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+        }
+
+        let cap_final = AVOIDANCE_GEOMETRY_SCRATCH.with(|cell| cell.borrow().capacity());
+        assert!(cap_final <= MAX_AVOIDANCE_SCRATCH_CAP);
     }
 }

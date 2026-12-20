@@ -35,12 +35,14 @@ pipeline, deterministic fixed-tick gameplay, and fuel-bounded scripting VM:
 - **Two Live `engine.script@1` Entities (`ScriptPlugin`)**:
   1. **Orbiting Sentinel Crystal**: orbits the central spire using
      deterministic `libm` `sin`/`cos`/`set_pos`/`tick`/`dt`, continuously
-     orients toward the spire beacon via `look_at(0.0, 2.4, 0.0)`, and emits a
-     `"pulse"` next-tick signal every 20 ticks.
+     orients toward the spire beacon via `look_at(0.0, 2.4, 0.0)`, emits a
+     `"pulse"` next-tick signal every 20 ticks, and pulses its crystal core via
+     Script VM v12 `set_emissive(r, g, b)`.
   2. **Citadel Spire Beacon**: listens for `has_signal("pulse")` and the
      `"boost"` logical input action, persists its charge counter in
-     `engine.script_state@1` (`get_var`/`set_var`), and emits
-     `"citadel.charge"` script events.
+     `engine.script_state@1` (`get_var`/`set_var`), emits `"citadel.charge"`
+     script events, and scales its sapphire emissive glow dynamically with
+     accumulated charge via `set_emissive(r, g, b)`.
 
 ## Controls
 

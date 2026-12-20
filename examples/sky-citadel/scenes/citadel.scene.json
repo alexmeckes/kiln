@@ -237,7 +237,7 @@
           "params": {
             "boost_bonus": 2
           },
-          "source": "// Citadel Spire Beacon — accumulates charge from sentinel pulses & boost input\nlet charge = get_var(\"charge\", 0);\nlet delta = 0;\nif has_signal(\"pulse\") {\n  delta = delta + 1;\n}\nif action_pressed(\"boost\") {\n  delta = delta + get_param(\"boost_bonus\", 2);\n}\nif delta > 0 {\n  charge = charge + delta;\n  set_var(\"charge\", charge);\n  set_global(\"beacon_charge\", charge);\n  emit_event(\"citadel.charge\", charge);\n}\n"
+          "source": "// Citadel Spire Beacon — accumulates charge from sentinel pulses & boost input and drives live emissive glow\nlet charge = get_var(\"charge\", 0);\nlet delta = 0;\nif has_signal(\"pulse\") {\n  delta = delta + 1;\n}\nif action_pressed(\"boost\") {\n  delta = delta + get_param(\"boost_bonus\", 2);\n}\nif delta > 0 {\n  charge = charge + delta;\n  set_var(\"charge\", charge);\n  set_global(\"beacon_charge\", charge);\n  emit_event(\"citadel.charge\", charge);\n}\nlet t = tick();\nlet wave = 0.5 + 0.5 * sin(t * 0.14);\nlet surge = min(charge * 0.12, 1.4);\nlet flare = 0.0;\nif delta > 0 {\n  flare = 0.65;\n}\nset_emissive(0.12 + surge * 0.25 + flare * 0.35, 0.42 + wave * 0.28 + surge * 0.35 + flare * 0.4, 0.88 + wave * 0.32 + surge * 0.45 + flare * 0.5);\n"
         },
         "engine.shape@1": {
           "color": [0.82, 0.88, 0.96],
@@ -272,7 +272,7 @@
             "orbit_speed": 1.25,
             "pulse_interval": 20
           },
-          "source": "// Orbiting Sentinel Crystal — deterministic libm orbit, look_at facing & periodic pulse\nlet t = tick();\nlet speed = get_param(\"orbit_speed\", 1.25);\nlet radius = get_param(\"orbit_radius\", 4.2);\nlet base_y = get_param(\"base_y\", 2.8);\nlet angle = get_var(\"angle\", 0.0) + speed * dt();\nset_var(\"angle\", angle);\nlet x = cos(angle) * radius;\nlet y = base_y + sin(angle * 2.0) * 0.35;\nlet z = sin(angle) * radius;\nset_pos(x, y, z);\nlook_at(0.0, 2.4, 0.0);\nlet interval = get_param(\"pulse_interval\", 20);\nif t > 0 && t % interval == 0 {\n  emit_signal(\"pulse\");\n  emit_event(\"sentinel.pulse\", t);\n}\n"
+          "source": "// Orbiting Sentinel Crystal — deterministic libm orbit, look_at facing, periodic pulse & live emissive flare\nlet t = tick();\nlet speed = get_param(\"orbit_speed\", 1.25);\nlet radius = get_param(\"orbit_radius\", 4.2);\nlet base_y = get_param(\"base_y\", 2.8);\nlet angle = get_var(\"angle\", 0.0) + speed * dt();\nset_var(\"angle\", angle);\nlet x = cos(angle) * radius;\nlet y = base_y + sin(angle * 2.0) * 0.35;\nlet z = sin(angle) * radius;\nset_pos(x, y, z);\nlook_at(0.0, 2.4, 0.0);\nlet interval = get_param(\"pulse_interval\", 20);\nlet glow = 0.65 + 0.35 * sin(angle * 3.0);\nif t > 0 && t % interval == 0 {\n  emit_signal(\"pulse\");\n  emit_event(\"sentinel.pulse\", t);\n  set_emissive(1.25, 1.85, 2.2);\n} else {\n  set_emissive(0.18 * glow, 0.78 * glow, 1.05 * glow);\n}\n"
         },
         "engine.shape@1": {
           "color": [0.35, 0.95, 1.0],

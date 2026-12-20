@@ -3,6 +3,84 @@ use super::*;
 use engine_core::{TICK_HZ, TickContext};
 use engine_features::{NavigationRouteRequest, NavigationRouteStatus};
 use glam::Vec2;
+use std::cell::RefCell;
+
+const MAX_NAV3D_SCRATCH_CAP: usize = MAX_NAVIGATION_AGENTS;
+
+fn cap_vec_clear<T>(vec: &mut Vec<T>, max_cap: usize) {
+    vec.clear();
+    if vec.capacity() > max_cap {
+        vec.shrink_to(max_cap);
+    }
+}
+
+fn cap_vec_retain<T>(vec: &mut Vec<T>, max_cap: usize) {
+    if vec.len() > max_cap {
+        vec.truncate(max_cap);
+    }
+    if vec.capacity() > max_cap {
+        vec.shrink_to(max_cap);
+    }
+}
+
+fn push_reused_str(vec: &mut Vec<String>, count: &mut usize, value: &str) {
+    if *count < vec.len() {
+        let slot = &mut vec[*count];
+        slot.clear();
+        slot.push_str(value);
+    } else {
+        vec.push(value.to_owned());
+    }
+    *count += 1;
+}
+
+struct FollowerEntry3d {
+    id: String,
+    profile: NavigationQueryProfile,
+    foot: [f32; 3],
+}
+
+struct Follow3dScratch {
+    agent_ids: Vec<String>,
+    mesh_ids: Vec<String>,
+    bakes: Vec<(String, Arc<PreparedNavigation>)>,
+    followers: Vec<FollowerEntry3d>,
+    neighbors: Vec<NavigationNeighbor>,
+    mesh_obstacles: Vec<(String, Vec<NavigationObstacleSample>)>,
+    deferred_samples: Vec<(String, NavigationAgentState, NavigationSample, bool)>,
+    steering_slots: Vec<Option<usize>>,
+}
+
+impl Follow3dScratch {
+    fn new() -> Self {
+        Self {
+            agent_ids: Vec::new(),
+            mesh_ids: Vec::new(),
+            bakes: Vec::new(),
+            followers: Vec::new(),
+            neighbors: Vec::new(),
+            mesh_obstacles: Vec::new(),
+            deferred_samples: Vec::new(),
+            steering_slots: Vec::new(),
+        }
+    }
+
+    fn clear_and_cap(&mut self) {
+        cap_vec_retain(&mut self.agent_ids, MAX_NAV3D_SCRATCH_CAP);
+        cap_vec_retain(&mut self.mesh_ids, MAX_NAV3D_SCRATCH_CAP);
+        cap_vec_clear(&mut self.bakes, MAX_NAV3D_SCRATCH_CAP);
+        cap_vec_retain(&mut self.followers, MAX_NAV3D_SCRATCH_CAP);
+        cap_vec_retain(&mut self.neighbors, MAX_NAV3D_SCRATCH_CAP);
+        cap_vec_clear(&mut self.mesh_obstacles, MAX_NAV3D_SCRATCH_CAP);
+        cap_vec_clear(&mut self.deferred_samples, MAX_NAV3D_SCRATCH_CAP);
+        cap_vec_clear(&mut self.steering_slots, MAX_NAV3D_SCRATCH_CAP);
+    }
+}
+
+thread_local! {
+    static FOLLOW3D_SCRATCH: RefCell<Follow3dScratch> = RefCell::new(Follow3dScratch::new());
+    static COMPLETE3D_SCRATCH: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
 
 pub(super) fn displacement(start: [f32; 3], target: Option<[f32; 3]>, speed: f32) -> [f32; 3] {
     let Some(target) = target else { return [0.; 3] };
@@ -79,45 +157,84 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn at_point(foot: [f32; 3], target: [f32; 3], radius: f32, vertical: f32) -> bool {
     distance(foot, target) <= radius && (foot[1] - target[1]).abs() <= vertical
 }
-fn mesh_bakes(
+fn mesh_bakes_into(
     world: &mut EngineWorld,
-) -> Result<BTreeMap<String, Arc<PreparedNavigation>>, String> {
-    let ids = world.query::<NavigationAgent>();
-    if ids.len() > MAX_NAVIGATION_AGENTS {
+    bakes: &mut Vec<(String, Arc<PreparedNavigation>)>,
+    mesh_ids: &mut Vec<String>,
+    agent_ids: &mut Vec<String>,
+) -> Result<(), String> {
+    bakes.clear();
+    let mut agent_count = 0usize;
+    let mut mesh_count = 0usize;
+    for (id, agent) in world.iter::<NavigationAgent>() {
+        push_reused_str(agent_ids, &mut agent_count, id);
+        if !mesh_ids[..mesh_count]
+            .iter()
+            .any(|m| m.as_str() == agent.mesh.as_str())
+        {
+            push_reused_str(mesh_ids, &mut mesh_count, &agent.mesh);
+        }
+    }
+    if agent_count > MAX_NAVIGATION_AGENTS {
         return Err(format!(
             "At most {MAX_NAVIGATION_AGENTS} navigation agents are supported"
         ));
     }
-    let mut meshes = BTreeMap::new();
-    for id in &ids {
-        let mesh_id = &world.get::<NavigationAgent>(id).unwrap().mesh;
-        meshes
-            .entry(mesh_id.clone())
-            .or_insert_with(|| world.get::<NavigationMesh>(mesh_id).cloned());
-    }
-    let cache = world
-        .resource_mut::<NavigationCache>()
-        .ok_or("Missing navigation cache")?;
-    cache.meshes.retain(|id, _| meshes.contains_key(id));
-    cache.carved.retain(|id, _| ids.contains(id));
-    cache.paths.retain(|id, _| ids.contains(id));
-    if cache.routes.len() > MAX_NAVIGATION_AGENTS {
-        cache.routes.clear();
-    }
-    let mut result = BTreeMap::new();
-    for (id, mesh) in meshes {
-        let mesh = mesh.ok_or("Navigation mesh reference is missing")?;
-        if !cache
+    let agents_slice = &agent_ids[..agent_count];
+    let meshes_slice = &mesh_ids[..mesh_count];
+    {
+        let cache = world
+            .resource_mut::<NavigationCache>()
+            .ok_or("Missing navigation cache")?;
+        cache
             .meshes
-            .get(&id)
-            .is_some_and(|(source, _)| source == &mesh)
-        {
-            let bake = Arc::new(PreparedNavigation::from_mesh(&mesh).map_err(|e| e.to_string())?);
-            cache.meshes.insert(id.clone(), (mesh, bake));
+            .retain(|id, _| meshes_slice.iter().any(|m| m == id));
+        cache
+            .carved
+            .retain(|id, _| agents_slice.binary_search(id).is_ok());
+        cache
+            .paths
+            .retain(|id, _| agents_slice.binary_search(id).is_ok());
+        if cache.routes.len() > MAX_NAVIGATION_AGENTS {
+            cache.routes.clear();
         }
-        result.insert(id.clone(), cache.meshes[&id].1.clone());
     }
-    Ok(result)
+    for mesh_id in meshes_slice {
+        let cached_bake = {
+            let mesh = world
+                .get::<NavigationMesh>(mesh_id)
+                .ok_or("Navigation mesh reference is missing")?;
+            world
+                .resource::<NavigationCache>()
+                .and_then(|cache| cache.meshes.get(mesh_id))
+                .filter(|(source, _)| source == mesh)
+                .map(|(_, bake)| Arc::clone(bake))
+        };
+        let bake = if let Some(bake) = cached_bake {
+            bake
+        } else {
+            let mesh = world
+                .get::<NavigationMesh>(mesh_id)
+                .ok_or("Navigation mesh reference is missing")?
+                .clone();
+            let bake = Arc::new(PreparedNavigation::from_mesh(&mesh).map_err(|e| e.to_string())?);
+            world
+                .resource_mut::<NavigationCache>()
+                .ok_or("Missing navigation cache")?
+                .meshes
+                .insert(mesh_id.clone(), (mesh, Arc::clone(&bake)));
+            bake
+        };
+        bakes.push((mesh_id.clone(), bake));
+    }
+    Ok(())
+}
+
+fn mesh_bakes(world: &mut EngineWorld) -> Result<(), String> {
+    let mut bakes = Vec::new();
+    let mut mesh_ids = Vec::new();
+    let mut agent_ids = Vec::new();
+    mesh_bakes_into(world, &mut bakes, &mut mesh_ids, &mut agent_ids)
 }
 pub(super) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     if !world.has_component_type::<NavigationAgent>()
@@ -222,7 +339,33 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
     {
         return Ok(());
     }
-    let bakes = mesh_bakes(world)?;
+    let mut scratch = FOLLOW3D_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::replace(&mut *s, Follow3dScratch::new()))
+            .unwrap_or_else(|_| Follow3dScratch::new())
+    });
+    let result = follow_with_scratch(world, context, has_agents, &mut scratch);
+    scratch.clear_and_cap();
+    FOLLOW3D_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
+}
+
+fn follow_with_scratch(
+    world: &mut EngineWorld,
+    context: &TickContext,
+    has_agents: bool,
+    scratch: &mut Follow3dScratch,
+) -> Result<(), String> {
+    mesh_bakes_into(
+        world,
+        &mut scratch.bakes,
+        &mut scratch.mesh_ids,
+        &mut scratch.agent_ids,
+    )?;
     budgeted::synchronize(world)?;
     shared::synchronize(world)?;
     budgeted::begin(world)?;
@@ -231,27 +374,40 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
     if !has_agents {
         return Ok(());
     }
-    let mut followers = world.query_active::<NavigationAgent>();
-    if followers.is_empty() {
-        return Ok(());
-    }
-    let mut admissions = budgeted::MAX_NAVIGATION_ADMISSIONS_PER_TICK;
-    let mut agent_profiles: std::collections::HashMap<String, (NavigationQueryProfile, [f32; 3])> =
-        std::collections::HashMap::with_capacity(followers.len());
-    let any_avoidance = followers.iter().any(|id| {
-        world
-            .get::<NavigationAgent>(id)
-            .is_some_and(|a| a.avoidance.is_some())
-    });
-    let mut neighbors = BTreeMap::new();
-    for id in &followers {
-        let agent = world.get::<NavigationAgent>(id).unwrap();
+    let mut follower_count = 0usize;
+    let mut any_avoidance = false;
+    for (id, agent) in world.iter::<NavigationAgent>() {
+        if !world.is_entity_active(id) {
+            continue;
+        }
+        if agent.avoidance.is_some() {
+            any_avoidance = true;
+        }
         let dimensions = profile(world, id, agent)?;
         let foot = navigation_agent_foot(world, id)?;
-        agent_profiles.insert(id.clone(), (dimensions, foot));
-        if any_avoidance {
+        if follower_count < scratch.followers.len() {
+            let slot = &mut scratch.followers[follower_count];
+            slot.id.clear();
+            slot.id.push_str(id);
+            slot.profile = dimensions;
+            slot.foot = foot;
+        } else {
+            scratch.followers.push(FollowerEntry3d {
+                id: id.to_owned(),
+                profile: dimensions,
+                foot,
+            });
+        }
+        follower_count += 1;
+    }
+    if follower_count == 0 {
+        return Ok(());
+    }
+    let mut neighbor_count = 0usize;
+    if any_avoidance {
+        for entry in &scratch.followers[..follower_count] {
             let velocity = world
-                .get::<CharacterMotion>(id)
+                .get::<CharacterMotion>(&entry.id)
                 .and_then(|v| v.receipt.as_ref())
                 .map_or([0.; 2], |r| {
                     [
@@ -259,46 +415,65 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                         r.applied_displacement[2] * TICK_HZ as f32,
                     ]
                 });
-            neighbors.insert(
-                id.clone(),
-                NavigationNeighbor {
-                    entity: id.clone(),
-                    foot,
-                    radius: dimensions.radius,
-                    height: dimensions.height,
+            if neighbor_count < scratch.neighbors.len() {
+                let slot = &mut scratch.neighbors[neighbor_count];
+                slot.entity.clear();
+                slot.entity.push_str(&entry.id);
+                slot.foot = entry.foot;
+                slot.radius = entry.profile.radius;
+                slot.height = entry.profile.height;
+                slot.velocity = velocity;
+            } else {
+                scratch.neighbors.push(NavigationNeighbor {
+                    entity: entry.id.clone(),
+                    foot: entry.foot,
+                    radius: entry.profile.radius,
+                    height: entry.profile.height,
                     velocity,
-                },
-            );
+                });
+            }
+            neighbor_count += 1;
         }
     }
-    budgeted::order(world, &mut followers);
-    shared::order(world, &mut followers);
+    let neighbors = &scratch.neighbors[..neighbor_count];
+    budgeted::order_by_id(world, &mut scratch.followers[..follower_count], |e| {
+        e.id.as_str()
+    });
+    shared::order_by_id(world, &mut scratch.followers[..follower_count], |e| {
+        e.id.as_str()
+    });
+    let mut admissions = budgeted::MAX_NAVIGATION_ADMISSIONS_PER_TICK;
     let defer_steering =
-        any_avoidance && followers.len() >= avoidance::PARALLEL_AVOIDANCE_THRESHOLD3D;
-    let mut deferred_samples: Vec<(String, NavigationAgentState, NavigationSample, bool)> =
-        if defer_steering {
-            Vec::with_capacity(followers.len())
-        } else {
-            Vec::new()
+        any_avoidance && follower_count >= avoidance::PARALLEL_AVOIDANCE_THRESHOLD3D;
+    scratch.deferred_samples.clear();
+    scratch.mesh_obstacles.clear();
+    for follower_idx in 0..follower_count {
+        let (id, profile, foot) = {
+            let entry = &scratch.followers[follower_idx];
+            (entry.id.as_str(), entry.profile, entry.foot)
         };
-    let mut mesh_obstacles: std::collections::HashMap<String, Vec<NavigationObstacleSample>> =
-        std::collections::HashMap::new();
-    for id in followers {
-        let agent = world.get::<NavigationAgent>(&id).unwrap().clone();
-        let (profile, foot) = agent_profiles[&id];
-        let source = &bakes[&agent.mesh];
-        let obstacle_samples = if let Some(cached) = mesh_obstacles.get(&agent.mesh) {
-            cached.as_slice()
+        let agent = world.get::<NavigationAgent>(id).unwrap().clone();
+        let source = &scratch
+            .bakes
+            .iter()
+            .find(|(m, _)| m == &agent.mesh)
+            .expect("cached navigation mesh bake")
+            .1;
+        let obs_pos = if let Some(pos) = scratch
+            .mesh_obstacles
+            .iter()
+            .position(|(m, _)| m == &agent.mesh)
+        {
+            pos
         } else {
             let sampled = obstacles::sample(world, &agent.mesh)?;
-            mesh_obstacles
-                .entry(agent.mesh.clone())
-                .or_insert(sampled)
-                .as_slice()
+            scratch.mesh_obstacles.push((agent.mesh.clone(), sampled));
+            scratch.mesh_obstacles.len() - 1
         };
+        let obstacle_samples = scratch.mesh_obstacles[obs_pos].1.as_slice();
         let result = world
             .resource::<NavigationCache>()
-            .and_then(|c| c.carved.get(&id))
+            .and_then(|c| c.carved.get(id))
             .filter(|c| c.matches(source.bake(), profile, obstacle_samples, &agent))
             .map(|c| c.result.clone());
         let (derived, excluded, excluded_links) = if let Some(result) = result {
@@ -316,7 +491,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 .unwrap()
                 .carved
                 .insert(
-                    id.clone(),
+                    id.to_owned(),
                     NavigationCarveCache {
                         source_hash: source.bake().source_hash.clone(),
                         profile,
@@ -330,7 +505,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         };
         let bake = derived.bake();
         let mut state = world
-            .get::<NavigationAgentState>(&id)
+            .get::<NavigationAgentState>(id)
             .cloned()
             .unwrap_or_default();
         validate_state(&state)?;
@@ -340,11 +515,11 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 .ok_or("Navigation cache missing")?;
             if !cache
                 .routes
-                .get(&id)
+                .get(id)
                 .is_some_and(|canonical| canonical == route)
             {
                 if route.source_hash == bake.source_hash
-                    && !shared::route_matches(world, &id, &derived, route)?
+                    && !shared::route_matches(world, id, &derived, route)?
                 {
                     return Err("Live navigation route differs from its source query".into());
                 }
@@ -352,7 +527,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     .resource_mut::<NavigationCache>()
                     .unwrap()
                     .routes
-                    .insert(id.clone(), route.clone());
+                    .insert(id.to_owned(), route.clone());
             }
         }
         if state
@@ -366,8 +541,8 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         let mut carrier_sample = None;
         let mut jump = false;
         if !agent.enabled || agent.destination.is_none() {
-            budgeted::cancel(world, &id)?;
-            shared::release(world, &id)?;
+            budgeted::cancel(world, id)?;
+            shared::release(world, id)?;
             state = NavigationAgentState {
                 admitted_tick: state.admitted_tick,
                 request: state.request.clone(),
@@ -394,7 +569,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                         || r.request.max_projection_distance != agent.projection_distance
                         || r.request.excluded_links != excluded_links
                         || r.request.traversal
-                            != capabilities(&agent, world.get::<CharacterController>(&id).unwrap())
+                            != capabilities(&agent, world.get::<CharacterController>(id).unwrap())
                 })
                 || state.settings.as_ref().is_none_or(|previous| {
                     previous.smoothing != agent.smoothing
@@ -417,7 +592,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                             foot,
                             *goal,
                             agent.arrival_radius,
-                            vertical_tolerance(world.get::<CharacterController>(&id).unwrap()),
+                            vertical_tolerance(world.get::<CharacterController>(id).unwrap()),
                         )
                     });
             let goal_changed = state
@@ -428,7 +603,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 context.tick.saturating_sub(state.planned_tick) >= u64::from(agent.replan_interval);
             let make_request = || -> Result<NavigationRouteRequest, String> {
                 Ok(NavigationRouteRequest {
-                    traversal: capabilities(&agent, world.get::<CharacterController>(&id).unwrap()),
+                    traversal: capabilities(&agent, world.get::<CharacterController>(id).unwrap()),
                     excluded_links: excluded_links.clone(),
                     start: foot,
                     goal: agent
@@ -447,7 +622,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 let request = make_request()?;
                 plan(
                     world,
-                    &id,
+                    id,
                     &agent,
                     &mut admissions,
                     &mut state,
@@ -465,7 +640,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     let request = make_request()?;
                     plan(
                         world,
-                        &id,
+                        id,
                         &agent,
                         &mut admissions,
                         &mut state,
@@ -478,15 +653,15 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     state.reason="Physics made no progress; blockage retry budget exhausted. Change destination or region closures to request a new route.".into();
                 }
             }
-            smoothing::refresh(world, &id, &mut state, &derived, &agent)?;
+            smoothing::refresh(world, id, &mut state, &derived, &agent)?;
             if state.status == NavigationStatus::Following {
                 let route = state.route.as_ref().ok_or("Following without route")?;
                 let points = state
                     .path
                     .as_ref()
                     .map_or(route.waypoints.as_slice(), |p| p.waypoints.as_slice());
-                let config = world.get::<CharacterController>(&id).unwrap();
-                let motor = world.get::<CharacterMotor>(&id).unwrap();
+                let config = world.get::<CharacterController>(id).unwrap();
+                let motor = world.get::<CharacterMotor>(id).unwrap();
                 let vertical = vertical_tolerance(config);
                 if let Some(traversal) = &mut state.traversal
                     && traversal.carrier_phase.is_none()
@@ -552,7 +727,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     {
                         let sampled = carriers::sample(
                             world,
-                            &id,
+                            id,
                             &agent.mesh,
                             &traversal.link,
                             &bake.links[&traversal.link],
@@ -599,15 +774,19 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         state.settings = Some(agent.clone());
         let steering = if state.traversal.is_none() && target.is_some() {
             agent.avoidance.as_ref().and_then(|settings| {
+                let owner_idx = neighbors
+                    .binary_search_by(|n| n.entity.as_str().cmp(id))
+                    .ok()?;
+                let owner = &neighbors[owner_idx];
                 state.route.as_ref().map(|route| NavigationSteeringSample {
-                    owner: neighbors[&id].clone(),
+                    owner: owner.clone(),
                     settings: settings.clone(),
                     corridor: bake.regions[&route.regions[state.waypoint - 1]].clone(),
                     neighbors: neighbors
-                        .values()
+                        .iter()
                         .filter(|n| {
-                            n.entity != id
-                                && avoidance::relevant_neighbor(&neighbors[&id], n, settings)
+                            n.entity.as_str() != id
+                                && avoidance::relevant_neighbor(owner, n, settings)
                         })
                         .cloned()
                         .collect(),
@@ -617,11 +796,11 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             None
         };
         let route_passage_gates =
-            passages::route_sample(world, &id, &agent, &state, profile.radius, context.tick)?;
+            passages::route_sample(world, id, &agent, &state, profile.radius, context.tick)?;
         let mut sample = NavigationSample {
-            target_request: targets::sample_request(world, &id),
+            target_request: targets::sample_request(world, id),
             route_passage_gates,
-            passage_gate: passages::sampled_gate(world, &id, context.tick),
+            passage_gate: passages::sampled_gate(world, id, context.tick),
             carrier: carrier_sample,
             steering,
             jump,
@@ -634,16 +813,18 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             requested: displacement(foot, target, agent.speed),
         };
         if defer_steering {
-            deferred_samples.push((id, state, sample, jump));
+            scratch
+                .deferred_samples
+                .push((id.to_owned(), state, sample, jump));
         } else {
             sample.requested = sampled_displacement(&sample)?;
             world
-                .get_mut::<CharacterMotor>(&id)
+                .get_mut::<CharacterMotor>(id)
                 .ok_or("Missing navigation motor")?
                 .jump = jump;
             crate::submit_character_motion(
                 world,
-                &id,
+                id,
                 crate::CharacterMotionRequest {
                     tick: context.tick,
                     displacement: sample.requested,
@@ -655,28 +836,30 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 let cache = world
                     .resource_mut::<NavigationCache>()
                     .ok_or("Navigation cache missing")?;
-                if cache.routes.get(&id) != Some(route) {
-                    cache.routes.insert(id.clone(), route.clone());
+                if cache.routes.get(id) != Some(route) {
+                    cache.routes.insert(id.to_owned(), route.clone());
                 }
             }
-            world.insert(&id, state)?;
+            world.insert(id, state)?;
         }
     }
     if defer_steering {
         let mut steering_reqs: Vec<([f32; 3], &NavigationSteeringSample)> =
-            Vec::with_capacity(deferred_samples.len());
-        let mut steering_slots: Vec<Option<usize>> = Vec::with_capacity(deferred_samples.len());
-        for (_, _, sample, _) in &deferred_samples {
+            Vec::with_capacity(scratch.deferred_samples.len());
+        scratch.steering_slots.clear();
+        for (_, _, sample, _) in &scratch.deferred_samples {
             if let Some(steering) = &sample.steering {
-                steering_slots.push(Some(steering_reqs.len()));
+                scratch.steering_slots.push(Some(steering_reqs.len()));
                 steering_reqs.push((sample.requested, steering));
             } else {
-                steering_slots.push(None);
+                scratch.steering_slots.push(None);
             }
         }
         let steered = avoidance::steer_batch_refs(&steering_reqs)?;
-        for (slot, (id, mut state, mut sample, jump)) in
-            steering_slots.into_iter().zip(deferred_samples)
+        for (slot, (id, mut state, mut sample, jump)) in scratch
+            .steering_slots
+            .drain(..)
+            .zip(scratch.deferred_samples.drain(..))
         {
             let motion = slot.map_or(sample.requested, |idx| steered[idx]);
             sample.requested = apply_passage_gates(&sample, motion)?;
@@ -711,47 +894,67 @@ pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result
     if !world.has_component_type::<NavigationAgent>() {
         return Ok(());
     }
-    for id in world.query_active::<NavigationAgent>() {
-        let receipt = world
-            .get::<CharacterMotion>(&id)
-            .and_then(|m| m.receipt.as_ref())
-            .ok_or("Navigation physics receipt missing")?
-            .clone();
-        let vertical = vertical_tolerance(
-            world
-                .get::<CharacterController>(&id)
-                .ok_or("Navigation controller missing")?,
-        );
-        let state = world
-            .get_mut::<NavigationAgentState>(&id)
-            .ok_or("Navigation state missing")?;
-        let sample = state.sample.as_ref().ok_or("Navigation sample missing")?;
-        if receipt.tick != context.tick
-            || sample.tick != context.tick
-            || receipt.requested_displacement != sample.requested
-            || receipt.delta_yaw != 0.
-        {
-            return Err("Navigation intent differs from the consumed physics request".into());
+    let mut active_ids = COMPLETE3D_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut buf| std::mem::take(&mut *buf))
+            .unwrap_or_default()
+    });
+    let mut active_count = 0usize;
+    for (id, _) in world.iter::<NavigationAgent>() {
+        if world.is_entity_active(id) {
+            push_reused_str(&mut active_ids, &mut active_count, id);
         }
-        let limit = state
-            .settings
-            .as_ref()
-            .ok_or("Navigation sampled settings missing")?
-            .blocked_ticks;
-        state.blocked_ticks = if sample.traversing {
-            0
-        } else if sample.target.is_some() {
-            if no_progress(sample, &receipt, vertical) {
-                sample.blocked_before.saturating_add(1).min(limit)
-            } else {
-                0
-            }
-        } else {
-            sample.blocked_before
-        };
-        state.last_motion = Some(receipt);
     }
-    Ok(())
+    let result = (|| -> Result<(), String> {
+        for id in &active_ids[..active_count] {
+            let receipt = world
+                .get::<CharacterMotion>(id)
+                .and_then(|m| m.receipt.as_ref())
+                .ok_or("Navigation physics receipt missing")?
+                .clone();
+            let vertical = vertical_tolerance(
+                world
+                    .get::<CharacterController>(id)
+                    .ok_or("Navigation controller missing")?,
+            );
+            let state = world
+                .get_mut::<NavigationAgentState>(id)
+                .ok_or("Navigation state missing")?;
+            let sample = state.sample.as_ref().ok_or("Navigation sample missing")?;
+            if receipt.tick != context.tick
+                || sample.tick != context.tick
+                || receipt.requested_displacement != sample.requested
+                || receipt.delta_yaw != 0.
+            {
+                return Err("Navigation intent differs from the consumed physics request".into());
+            }
+            let limit = state
+                .settings
+                .as_ref()
+                .ok_or("Navigation sampled settings missing")?
+                .blocked_ticks;
+            state.blocked_ticks = if sample.traversing {
+                0
+            } else if sample.target.is_some() {
+                if no_progress(sample, &receipt, vertical) {
+                    sample.blocked_before.saturating_add(1).min(limit)
+                } else {
+                    0
+                }
+            } else {
+                sample.blocked_before
+            };
+            state.last_motion = Some(receipt);
+        }
+        Ok(())
+    })();
+    cap_vec_retain(&mut active_ids, MAX_NAV3D_SCRATCH_CAP);
+    COMPLETE3D_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = active_ids;
+        }
+    });
+    result
 }
 pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     if world.has_component_type::<NavigationAgent>() {
@@ -1058,4 +1261,204 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     budgeted::validate(world)?;
     shared::validate(world)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::{EngineBuilder, InputState};
+    use engine_features::FeaturesPlugin;
+
+    #[test]
+    fn wave47_navigation3d_runtime_and_avoidance_scratch_parity_and_bounded_caps() {
+        let floor = "91000000-0000-4000-8000-000000000001";
+        let mesh = "91000000-0000-4000-8000-000000000002";
+        let region = "91000000-0000-4000-8000-000000000003";
+        let agent_a = "91000000-0000-4000-8000-000000000004";
+        let agent_b = "91000000-0000-4000-8000-000000000005";
+
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.add_plugin(crate::PhysicsPlugin).unwrap();
+        builder.add_plugin(PhysicsNavigationPlugin).unwrap();
+
+        let static_body = serde_json::to_value(crate::RigidBody {
+            kind: "fixed".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let kinematic_body = serde_json::to_value(crate::RigidBody {
+            kind: "kinematic".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let box_collider = serde_json::to_value(crate::Collider {
+            shape: "box".into(),
+            sensor: false,
+        })
+        .unwrap();
+        let capsule_collider = serde_json::to_value(crate::Collider {
+            shape: "capsule".into(),
+            sensor: false,
+        })
+        .unwrap();
+        let controller = serde_json::to_value(CharacterController::default()).unwrap();
+        let motor = serde_json::to_value(CharacterMotor::default()).unwrap();
+        let motion = serde_json::to_value(CharacterMotion::default()).unwrap();
+
+        let scene_json = serde_json::json!({
+            "schema_version": 1,
+            "id": "91000000-0000-4000-8000-000000000000",
+            "label": "Wave47 Nav3D Scratch Scene",
+            "entities": {
+                floor: {
+                    "label": "Floor",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation":[0.0, -0.5, 0.0], "rotation":[0.0, 0.0, 0.0, 1.0], "scale":[20.0, 1.0, 20.0]},
+                        "engine.rigid_body@1": static_body,
+                        "engine.collider@1": box_collider
+                    }
+                },
+                mesh: {
+                    "label": "NavMesh",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation":[0.0, 0.0, 0.0], "rotation":[0.0, 0.0, 0.0, 1.0], "scale":[1.0, 1.0, 1.0]},
+                        "engine.navigation_mesh@1": {
+                            "regions": {
+                                region: {
+                                    "vertices": [[-8.0, 0.0, -8.0], [-8.0, 0.0, 8.0], [8.0, 0.0, 8.0], [8.0, 0.0, -8.0]],
+                                    "clearance": {"radius": 0.5, "height": 2.0}
+                                }
+                            },
+                            "portals": {},
+                            "links": {}
+                        }
+                    }
+                },
+                agent_a: {
+                    "label": "Agent A",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation":[-4.0, 0.9, 0.0], "rotation":[0.0, 0.0, 0.0, 1.0], "scale":[0.8, 1.8, 0.8]},
+                        "engine.rigid_body@1": kinematic_body,
+                        "engine.collider@1": capsule_collider,
+                        "engine.character_controller@1": controller,
+                        "engine.character_motor@1": motor,
+                        "engine.character_motion@1": motion,
+                        "engine.navigation_agent@1": {
+                            "mesh": mesh,
+                            "destination": [4.0, 0.0, 0.0],
+                            "speed": 3.5,
+                            "arrival_radius": 0.3,
+                            "projection_distance": 1.5,
+                            "replan_interval": 10,
+                            "blocked_ticks": 60,
+                            "max_replans": 4,
+                            "enabled": true,
+                            "avoidance": {"neighbor_distance": 6.0, "horizon_seconds": 1.2, "margin": 0.15}
+                        }
+                    }
+                },
+                agent_b: {
+                    "label": "Agent B",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation":[4.0, 0.9, 0.0], "rotation":[0.0, 0.0, 0.0, 1.0], "scale":[0.8, 1.8, 0.8]},
+                        "engine.rigid_body@1": kinematic_body,
+                        "engine.collider@1": capsule_collider,
+                        "engine.character_controller@1": controller,
+                        "engine.character_motor@1": motor,
+                        "engine.character_motion@1": motion,
+                        "engine.navigation_agent@1": {
+                            "mesh": mesh,
+                            "destination": [-4.0, 0.0, 0.0],
+                            "speed": 3.5,
+                            "arrival_radius": 0.3,
+                            "projection_distance": 1.5,
+                            "replan_interval": 10,
+                            "blocked_ticks": 60,
+                            "max_replans": 4,
+                            "enabled": true,
+                            "avoidance": {"neighbor_distance": 6.0, "horizon_seconds": 1.2, "margin": 0.15}
+                        }
+                    }
+                }
+            }
+        });
+        let scene = engine_model::Scene::from_json_with_registry(
+            &scene_json.to_string(),
+            builder.model_registry(),
+        )
+        .unwrap();
+        let mut engine = builder.build(scene, 47).unwrap();
+
+        for _ in 0..8 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let cp = engine.checkpoint().unwrap();
+        let hash_at_8 = engine.state_hash().unwrap();
+
+        let caps_warmup = FOLLOW3D_SCRATCH.with(|cell| {
+            let s = cell.borrow();
+            (
+                s.agent_ids.capacity(),
+                s.mesh_ids.capacity(),
+                s.bakes.capacity(),
+                s.followers.capacity(),
+                s.neighbors.capacity(),
+                s.mesh_obstacles.capacity(),
+            )
+        });
+        let complete_cap_warmup = COMPLETE3D_SCRATCH.with(|cell| cell.borrow().capacity());
+        assert!(caps_warmup.3 <= MAX_NAV3D_SCRATCH_CAP);
+        assert!(caps_warmup.4 <= MAX_NAV3D_SCRATCH_CAP);
+        assert!(complete_cap_warmup <= MAX_NAV3D_SCRATCH_CAP);
+
+        for _ in 0..24 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let hash_at_32 = engine.state_hash().unwrap();
+
+        let caps_steady = FOLLOW3D_SCRATCH.with(|cell| {
+            let s = cell.borrow();
+            (
+                s.agent_ids.capacity(),
+                s.mesh_ids.capacity(),
+                s.bakes.capacity(),
+                s.followers.capacity(),
+                s.neighbors.capacity(),
+                s.mesh_obstacles.capacity(),
+            )
+        });
+        let complete_cap_steady = COMPLETE3D_SCRATCH.with(|cell| cell.borrow().capacity());
+        assert_eq!(caps_warmup, caps_steady);
+        assert_eq!(complete_cap_warmup, complete_cap_steady);
+
+        // Both opposing agents must have sampled active 3D avoidance steering.
+        let state_a = engine.world().get::<NavigationAgentState>(agent_a).unwrap();
+        let state_b = engine.world().get::<NavigationAgentState>(agent_b).unwrap();
+        assert!(
+            state_a
+                .sample
+                .as_ref()
+                .and_then(|s| s.steering.as_ref())
+                .is_some()
+        );
+        assert!(
+            state_b
+                .sample
+                .as_ref()
+                .and_then(|s| s.steering.as_ref())
+                .is_some()
+        );
+
+        engine.restore(cp).unwrap();
+        assert_eq!(engine.state_hash().unwrap(), hash_at_8);
+        for _ in 0..24 {
+            engine.step(InputState::default()).unwrap();
+        }
+        assert_eq!(engine.state_hash().unwrap(), hash_at_32);
+    }
 }
