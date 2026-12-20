@@ -20,6 +20,7 @@ export const POST_FX_BOUNDS = Object.freeze({
   ibl_specular: Object.freeze([0, 4.0]),
   hemisphere_ambient: Object.freeze([0, 1.0]),
   specular_aa: Object.freeze([0, 1.0]),
+  contact_shadow: Object.freeze([0, 1.0]),
   pcf_radius: Object.freeze([0, 4.0]),
 });
 
@@ -46,6 +47,7 @@ export const POST_FX_DEFAULTS = Object.freeze({
   ibl_specular: 0,
   hemisphere_ambient: 0,
   specular_aa: 0,
+  contact_shadow: 0,
   pcf_radius: 1.0,
 });
 
@@ -314,6 +316,7 @@ export function validatePostFxValues(input = {}) {
     hemisphere_ambient:
       input.hemisphere_ambient ?? input.hemisphereAmbient ?? POST_FX_DEFAULTS.hemisphere_ambient,
     specular_aa: input.specular_aa ?? input.specularAa ?? POST_FX_DEFAULTS.specular_aa,
+    contact_shadow: input.contact_shadow ?? input.contactShadow ?? POST_FX_DEFAULTS.contact_shadow,
     pcf_radius: input.pcf_radius ?? POST_FX_DEFAULTS.pcf_radius,
   };
 
@@ -359,6 +362,7 @@ export function validatePostFxValues(input = {}) {
     errors,
   );
   checkRange('specular_aa', normalized.specular_aa, POST_FX_BOUNDS.specular_aa, errors);
+  checkRange('contact_shadow', normalized.contact_shadow, POST_FX_BOUNDS.contact_shadow, errors);
   checkRange('pcf_radius', normalized.pcf_radius, POST_FX_BOUNDS.pcf_radius, errors);
 
   return {
@@ -420,6 +424,9 @@ export function extractPostFxValues(pipelineComponent) {
   }
   if (env.specular_aa !== undefined) {
     result.specular_aa = Number(env.specular_aa);
+  }
+  if (env.contact_shadow !== undefined) {
+    result.contact_shadow = Number(env.contact_shadow);
   }
   return result;
 }
@@ -488,14 +495,25 @@ export function readSpecularAa(pipelineComponent) {
   );
 }
 
+export function readContactShadow(pipelineComponent) {
+  const env = pipelineComponent?.environment ?? {};
+  return clampRange(
+    env.contact_shadow ?? env.contactShadow ?? POST_FX_DEFAULTS.contact_shadow,
+    POST_FX_BOUNDS.contact_shadow,
+    POST_FX_DEFAULTS.contact_shadow,
+  );
+}
+
 export function patchEnvironmentSettings(existingPipeline = {}, envPatch = {}) {
   const next = cloneJson(
     existingPipeline && typeof existingPipeline === 'object' ? existingPipeline : {},
   );
   const currentHemi = readHemisphereAmbient(next);
   const currentSpecAa = readSpecularAa(next);
+  const currentContact = readContactShadow(next);
   const rawHemi = envPatch.hemisphere_ambient ?? envPatch.hemisphereAmbient;
   const rawSpecAa = envPatch.specular_aa ?? envPatch.specularAa;
+  const rawContact = envPatch.contact_shadow ?? envPatch.contactShadow;
   const hemi =
     rawHemi !== undefined
       ? clampRange(rawHemi, POST_FX_BOUNDS.hemisphere_ambient, currentHemi)
@@ -504,8 +522,12 @@ export function patchEnvironmentSettings(existingPipeline = {}, envPatch = {}) {
     rawSpecAa !== undefined
       ? clampRange(rawSpecAa, POST_FX_BOUNDS.specular_aa, currentSpecAa)
       : currentSpecAa;
+  const contact =
+    rawContact !== undefined
+      ? clampRange(rawContact, POST_FX_BOUNDS.contact_shadow, currentContact)
+      : currentContact;
 
-  if (hemi === 0 && specAa === 0 && !next.environment) {
+  if (hemi === 0 && specAa === 0 && contact === 0 && !next.environment) {
     return next;
   }
 
@@ -519,6 +541,11 @@ export function patchEnvironmentSettings(existingPipeline = {}, envPatch = {}) {
     delete environment.specular_aa;
   } else {
     environment.specular_aa = specAa;
+  }
+  if (contact === 0) {
+    delete environment.contact_shadow;
+  } else {
+    environment.contact_shadow = contact;
   }
 
   if (Object.keys(environment).length === 0) {
@@ -538,6 +565,7 @@ export function readPostFx(pipelineComponent) {
     bloomKnee: readPostBloomKnee(pipelineComponent),
     hemisphere_ambient: readHemisphereAmbient(pipelineComponent),
     specular_aa: readSpecularAa(pipelineComponent),
+    contact_shadow: readContactShadow(pipelineComponent),
     fog: {
       ...extracted.fog,
       sun_scatter: readFogSunScatter(pipelineComponent),
@@ -999,6 +1027,7 @@ export function buildPostFxPatch(existingPipeline = {}, values = {}) {
     normalized.ibl_specular !== 0 ||
     normalized.hemisphere_ambient !== 0 ||
     normalized.specular_aa !== 0 ||
+    normalized.contact_shadow !== 0 ||
     normalized.pcf_radius !== POST_FX_DEFAULTS.pcf_radius ||
     Boolean(next.environment);
 
@@ -1043,6 +1072,11 @@ export function buildPostFxPatch(existingPipeline = {}, values = {}) {
       delete environment.specular_aa;
     } else {
       environment.specular_aa = normalized.specular_aa;
+    }
+    if (normalized.contact_shadow === 0) {
+      delete environment.contact_shadow;
+    } else {
+      environment.contact_shadow = normalized.contact_shadow;
     }
     if (normalized.pcf_radius === POST_FX_DEFAULTS.pcf_radius) {
       if (environment.shadow && 'pcf_radius' in environment.shadow) {
@@ -1250,6 +1284,7 @@ export class EffectsPanel {
       'fxIblSpecular',
       'fxHemisphereAmbient',
       'fxSpecularAa',
+      'fxContactShadow',
     ];
     if (this.controls.fxToneMapping) {
       this.controls.fxToneMapping.innerHTML = '';
@@ -1593,6 +1628,12 @@ export class EffectsPanel {
     if (this.controls.fxSpecularAaVal) {
       this.controls.fxSpecularAaVal.textContent = normalized.specular_aa.toFixed(2);
     }
+    if (this.controls.fxContactShadow) {
+      this.controls.fxContactShadow.value = String(normalized.contact_shadow);
+    }
+    if (this.controls.fxContactShadowVal) {
+      this.controls.fxContactShadowVal.textContent = normalized.contact_shadow.toFixed(2);
+    }
     this.updatePostFxReadout();
   }
 
@@ -1630,6 +1671,9 @@ export class EffectsPanel {
         this.controls.fxHemisphereAmbient?.value ?? POST_FX_DEFAULTS.hemisphere_ambient,
       ),
       specular_aa: Number(this.controls.fxSpecularAa?.value ?? POST_FX_DEFAULTS.specular_aa),
+      contact_shadow: Number(
+        this.controls.fxContactShadow?.value ?? POST_FX_DEFAULTS.contact_shadow,
+      ),
       pcf_radius: POST_FX_DEFAULTS.pcf_radius,
     };
   }
@@ -1659,9 +1703,12 @@ export class EffectsPanel {
     if (this.controls.fxSpecularAaVal && Number.isFinite(normalized.specular_aa)) {
       this.controls.fxSpecularAaVal.textContent = normalized.specular_aa.toFixed(2);
     }
+    if (this.controls.fxContactShadowVal && Number.isFinite(normalized.contact_shadow)) {
+      this.controls.fxContactShadowVal.textContent = normalized.contact_shadow.toFixed(2);
+    }
     if (this.controls.fxStatus) {
       this.controls.fxStatus.textContent = validation.ok
-        ? `${tonePrefix}${lutPrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · Sharpen ${normalized.sharpen.toFixed(2)} · Bloom Knee ${normalized.bloomKnee.toFixed(2)} · Dither ${normalized.dither ? 'on' : 'off'} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · Fog Start ${normalized.fog.start_distance.toFixed(0)} · IBL ${normalized.ibl_specular.toFixed(2)} · Hemi GI ${normalized.hemisphere_ambient.toFixed(2)} · Spec AA ${normalized.specular_aa.toFixed(2)}`
+        ? `${tonePrefix}${lutPrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · Sharpen ${normalized.sharpen.toFixed(2)} · Bloom Knee ${normalized.bloomKnee.toFixed(2)} · Dither ${normalized.dither ? 'on' : 'off'} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · Fog Start ${normalized.fog.start_distance.toFixed(0)} · IBL ${normalized.ibl_specular.toFixed(2)} · Hemi GI ${normalized.hemisphere_ambient.toFixed(2)} · Spec AA ${normalized.specular_aa.toFixed(2)} · Contact ${normalized.contact_shadow.toFixed(2)}`
         : validation.errors[0];
     }
     if (this.controls.fxApply) {

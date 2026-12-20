@@ -376,6 +376,200 @@ export function summarizeAssetAudit(report) {
   return { ok: true, missingCount, orphanCount, totalBytes, lines, summaryText };
 }
 
+export const QUICK_SPAWN_PRESETS = Object.freeze([
+  Object.freeze({
+    kind: 'mesh_prop',
+    buttonLabel: '+ Prop',
+    entityLabel: 'Mesh Prop',
+    title: 'Quick-spawn 3D box prop via guarded entity.create',
+  }),
+  Object.freeze({
+    kind: 'point_light',
+    buttonLabel: '+ Light',
+    entityLabel: 'Point Light',
+    title: 'Quick-spawn 3D point light via guarded entity.create',
+  }),
+  Object.freeze({
+    kind: 'sprite',
+    buttonLabel: '+ Sprite',
+    entityLabel: 'Sprite',
+    title: 'Quick-spawn 2D sprite entity via guarded entity.create',
+  }),
+  Object.freeze({
+    kind: 'script_beacon',
+    buttonLabel: '+ Beacon',
+    entityLabel: 'Script Beacon',
+    title: 'Quick-spawn live scripted beacon via guarded entity.create',
+  }),
+]);
+
+const DEFAULT_SPRITE_TEXTURE_ID = '0'.repeat(64);
+const SHA256_RE = /^[0-9a-f]{64}$/;
+
+function generateQuickSpawnId() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return '00000000-0000-4000-8000-000000000001';
+}
+
+function normalizeVec3(value, fallback) {
+  if (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((n) => typeof n === 'number' && Number.isFinite(n))
+  ) {
+    return [value[0], value[1], value[2]];
+  }
+  return [...fallback];
+}
+
+/**
+ * Pure schema-compliant builder for guarded `entity.create` quick-spawn presets.
+ * Supports `'mesh_prop'`, `'point_light'`, `'sprite'`, and `'script_beacon'`.
+ */
+export function buildQuickSpawnOperation(kind, id = null, options = {}) {
+  const normalizedKind = String(kind ?? '').trim();
+  const preset = QUICK_SPAWN_PRESETS.find((entry) => entry.kind === normalizedKind);
+  if (!preset) {
+    throw new Error(
+      `Unknown quick-spawn kind "${normalizedKind}". Expected one of: ${QUICK_SPAWN_PRESETS.map((p) => p.kind).join(', ')}.`,
+    );
+  }
+  const entityId =
+    typeof id === 'string' && id.trim().length > 0 ? id.trim() : generateQuickSpawnId();
+  const label =
+    typeof options.label === 'string' && options.label.trim().length > 0
+      ? options.label.trim()
+      : preset.entityLabel;
+  const parent =
+    typeof options.parent === 'string' && options.parent.trim().length > 0
+      ? options.parent.trim()
+      : null;
+
+  let components;
+  if (normalizedKind === 'mesh_prop') {
+    const translation = normalizeVec3(options.position, [0, 1, 0]);
+    components = {
+      'engine.transform3d@1': {
+        translation,
+        rotation: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+      },
+      'engine.shape@1': {
+        kind: 'box',
+        color: [0.68, 0.74, 0.84],
+      },
+      'engine.material@1': {
+        color: [0.68, 0.74, 0.84],
+        metallic: 0.1,
+        roughness: 0.55,
+      },
+    };
+  } else if (normalizedKind === 'point_light') {
+    const translation = normalizeVec3(options.position, [0, 3, 0]);
+    components = {
+      'engine.transform3d@1': {
+        translation,
+        rotation: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+      },
+      'engine.light@1': {
+        kind: 'point',
+        color: [1.0, 0.88, 0.72],
+        intensity: 5.0,
+        range: 12.0,
+        enabled: true,
+        cast_shadows: false,
+      },
+    };
+  } else if (normalizedKind === 'sprite') {
+    const translation = normalizeVec3(options.position, [0, 0, 0]);
+    const rawTexture = typeof options.textureId === 'string' ? options.textureId.trim() : '';
+    const texture = SHA256_RE.test(rawTexture) ? rawTexture : DEFAULT_SPRITE_TEXTURE_ID;
+    components = {
+      'engine.transform3d@1': {
+        translation,
+        rotation: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+      },
+      'engine.sprite@1': {
+        texture,
+        size: [1.0, 1.0],
+        anchor: [0.5, 0.5],
+        uv_rect: [0, 0, 1, 1],
+        flip_x: false,
+        flip_y: false,
+        tint: [1.0, 1.0, 1.0, 1.0],
+        layer: 0,
+        filter: 'nearest',
+      },
+    };
+  } else {
+    const translation = normalizeVec3(options.position, [0, 1.5, 0]);
+    components = {
+      'engine.transform3d@1': {
+        translation,
+        rotation: [0, 0, 0, 1],
+        scale: [0.9, 0.9, 0.9],
+      },
+      'engine.shape@1': {
+        kind: 'sphere',
+        color: [0.35, 0.88, 1.0],
+      },
+      'engine.material@1': {
+        color: [0.35, 0.88, 1.0],
+        emissive: [0.15, 0.65, 1.0],
+        metallic: 0.4,
+        roughness: 0.25,
+      },
+      'engine.script@1': {
+        enabled: true,
+        fuel_limit: 1024,
+        params: {},
+        source:
+          '// Quick-Spawn Beacon\nlet t = tick();\nlet glow = 0.5 + 0.5 * sin(t * 0.12);\nset_emissive(0.15, 0.55 + glow * 0.4, 0.95 + glow * 0.5);\n',
+      },
+    };
+  }
+
+  return {
+    op: 'entity.create',
+    entity_id: entityId,
+    entity: {
+      label,
+      parent,
+      components,
+    },
+  };
+}
+
+/**
+ * Pure guarded operation builder for toggling `engine.activation@1` on an entity.
+ */
+export function buildToggleActiveOperation(scene, entityId, nextActive) {
+  const entity = scene?.entities?.[entityId];
+  if (!entity || typeof entity !== 'object') return null;
+  const enabled = Boolean(nextActive);
+  const existing = entity.components?.['engine.activation@1'];
+  if (existing && typeof existing === 'object') {
+    return {
+      op: 'component.set',
+      entity_id: String(entityId),
+      component: 'engine.activation@1',
+      pointer: '/enabled',
+      expected: existing.enabled !== false,
+      value: enabled,
+    };
+  }
+  return {
+    op: 'component.add',
+    entity_id: String(entityId),
+    component: 'engine.activation@1',
+    value: { enabled },
+  };
+}
+
 /**
  * Mounts the Studio top-bar performance readiness pill and popover.
  * Never throws on 404/offline fetches; always renders safely via textContent.
@@ -390,6 +584,7 @@ export function createPerfAuditController({
   autoFixStatus = null,
   healthContainer = null,
   treeDetails = null,
+  spawnBar = null,
   budgetDetails = null,
   assetsDetails = null,
   fetchAudit = fetchPerfAudit,
@@ -400,6 +595,8 @@ export function createPerfAuditController({
   loadAssetAudit = null,
   onSelectEntity = null,
   getSelectedEntityId = null,
+  onQuickSpawnEntity = null,
+  onToggleEntityActive = null,
   document: docOverride = null,
 } = {}) {
   let open = false;
@@ -420,6 +617,7 @@ export function createPerfAuditController({
 
   const resolveDoc = () =>
     docOverride ??
+    spawnBar?.ownerDocument ??
     healthContainer?.ownerDocument ??
     treeDetails?.ownerDocument ??
     budgetDetails?.ownerDocument ??
@@ -692,6 +890,42 @@ export function createPerfAuditController({
           });
           treeRowButtons.push(btn);
           li.append(btn);
+          const toggleBtn = makeNode(
+            doc,
+            'button',
+            `mono perf-tree-toggle ${item.active ? 'is-active' : 'is-inactive'}`,
+            item.active ? 'On' : 'Off',
+          );
+          toggleBtn.type = 'button';
+          toggleBtn.classList?.toggle?.('is-active', item.active);
+          toggleBtn.classList?.toggle?.('is-inactive', !item.active);
+          if (toggleBtn.dataset) {
+            toggleBtn.dataset.toggleEntityId = item.id;
+          }
+          toggleBtn.setAttribute?.('aria-pressed', String(item.active));
+          toggleBtn.setAttribute?.(
+            'aria-label',
+            `${item.active ? 'Disable' : 'Enable'} ${item.label}`,
+          );
+          toggleBtn.addEventListener?.('click', async () => {
+            const nextActive = !item.active;
+            if (typeof onToggleEntityActive === 'function') {
+              await onToggleEntityActive(item.id, nextActive, item);
+            }
+            item.active = nextActive;
+            btn.classList?.toggle?.('is-inactive', !nextActive);
+            stateSpan.className = `perf-tree-status ${nextActive ? 'perf-tree-status-active' : 'perf-tree-status-inactive'}`;
+            stateSpan.textContent = nextActive ? '●' : 'off';
+            toggleBtn.textContent = nextActive ? 'On' : 'Off';
+            toggleBtn.classList?.toggle?.('is-active', nextActive);
+            toggleBtn.classList?.toggle?.('is-inactive', !nextActive);
+            toggleBtn.setAttribute?.('aria-pressed', String(nextActive));
+            toggleBtn.setAttribute?.(
+              'aria-label',
+              `${nextActive ? 'Disable' : 'Enable'} ${item.label}`,
+            );
+          });
+          li.append(toggleBtn);
           ul.append(li);
         }
         nodes.push(ul);
@@ -818,6 +1052,54 @@ export function createPerfAuditController({
     if (assetsDetails.open) void loadDetail('assets');
   });
 
+  const quickSpawn = async (kind) => {
+    if (typeof onQuickSpawnEntity !== 'function') return null;
+    const result = await onQuickSpawnEntity(kind);
+    if (treeDetails?.open && typeof loadSceneTree === 'function') {
+      await loadDetail('tree');
+    }
+    return result;
+  };
+
+  const bindSpawnBar = () => {
+    if (!spawnBar) return;
+    const existingButtons =
+      typeof spawnBar.querySelectorAll === 'function'
+        ? [...spawnBar.querySelectorAll('[data-quick-spawn]')]
+        : Array.isArray(spawnBar.children)
+          ? spawnBar.children.filter((child) => Boolean(child?.dataset?.quickSpawn))
+          : [];
+    if (existingButtons.length > 0) {
+      for (const spawnBtn of existingButtons) {
+        const kind = spawnBtn.dataset?.quickSpawn || spawnBtn.getAttribute?.('data-quick-spawn');
+        if (!kind) continue;
+        spawnBtn.addEventListener?.('click', () => {
+          void quickSpawn(kind);
+        });
+      }
+      return;
+    }
+    const doc = resolveDoc();
+    if (!doc?.createElement) return;
+    const buttons = [];
+    for (const preset of QUICK_SPAWN_PRESETS) {
+      const spawnBtn = makeNode(doc, 'button', 'mono perf-spawn-btn', preset.buttonLabel);
+      spawnBtn.type = 'button';
+      if (spawnBtn.dataset) {
+        spawnBtn.dataset.quickSpawn = preset.kind;
+      }
+      spawnBtn.setAttribute?.('data-quick-spawn', preset.kind);
+      spawnBtn.setAttribute?.('title', preset.title);
+      spawnBtn.setAttribute?.('aria-label', preset.title);
+      spawnBtn.addEventListener?.('click', () => {
+        void quickSpawn(preset.kind);
+      });
+      buttons.push(spawnBtn);
+    }
+    replaceContainerChildren(spawnBar, buttons);
+  };
+
+  bindSpawnBar();
   setOpen(false);
   render(null, null);
   if (healthContainer && typeof loadHealth === 'function') {
@@ -827,6 +1109,7 @@ export function createPerfAuditController({
   return {
     refresh,
     autoFix,
+    quickSpawn,
     loadDetail,
     setSelectedEntity,
     toggle,

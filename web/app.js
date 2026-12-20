@@ -29,7 +29,11 @@ import {
   sceneTree as apiSceneTree,
   scriptCheckAllScenes as apiScriptCheckAllScenes,
 } from './project-api.js';
-import { createPerfAuditController } from './perf-audit-ui.js';
+import {
+  buildQuickSpawnOperation,
+  buildToggleActiveOperation,
+  createPerfAuditController,
+} from './perf-audit-ui.js';
 import { createEntitySearchController } from './entity-search-ui.js';
 import { SpritesPanel } from './sprites-panel.js';
 import { AudioPanel } from './audio-panel.js';
@@ -566,6 +570,7 @@ const perfAudit = createPerfAuditController({
   autoFixStatus: $('perf-audit-autofix-status'),
   healthContainer: $('perf-audit-health'),
   treeDetails: $('perf-audit-tree'),
+  spawnBar: $('perf-audit-spawn-bar'),
   budgetDetails: $('perf-audit-budget'),
   assetsDetails: $('perf-audit-assets'),
   loadHealth: () => apiProjectHealth(),
@@ -578,6 +583,33 @@ const perfAudit = createPerfAuditController({
     if (state.scene?.entities?.[entityId]) {
       select(entityId);
       frameSelection();
+    }
+  },
+  onQuickSpawnEntity: async (kind) => {
+    try {
+      ensureEditable();
+      const firstTexture =
+        [...state.assets.entries()].find(([, asset]) => asset?.kind === 'texture')?.[0] ?? null;
+      const op = buildQuickSpawnOperation(kind, crypto.randomUUID(), { textureId: firstTexture });
+      await commit([op], `Quick-spawn ${kind}`);
+      select(op.entity_id);
+      frameSelection();
+      return op;
+    } catch (error) {
+      fail(error);
+      return null;
+    }
+  },
+  onToggleEntityActive: async (entityId, nextActive) => {
+    try {
+      ensureEditable();
+      const op = buildToggleActiveOperation(state.scene, entityId, nextActive);
+      if (!op) return null;
+      await commit([op], `${nextActive ? 'Enable' : 'Disable'} entity`);
+      return op;
+    } catch (error) {
+      fail(error);
+      return null;
     }
   },
 });

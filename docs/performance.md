@@ -4259,3 +4259,29 @@ budgets:
     active selection highlighting (`is-selected`, `aria-pressed`), and
     click-to-select + camera framing wired to `select(entityId); frameSelection();`
     strictly via `createElement` + `textContent` (zero `innerHTML`).
+- **Wave 48 `engine_core` query/presentation scratch tuning, ground contact shadow attenuation, showcase camera shake & Studio guarded quick-spawn**:
+  - **Zero-alloc `engine_core` query, snapshot & presentation hot-path tuning (`crates/engine_core/src/`)**:
+    reuses bounded scratch buffers and zero-alloc query/dirty-row helpers across
+    steady-state per-tick world queries, validation, and presentation sync so
+    flat and hierarchical scenes avoid per-tick temporary `Vec`/`Set` churn
+    while preserving 100% bit-exact `state_hash()` and native == `wasm32`
+    checkpoint parity.
+  - **Zero-layout-change ground contact shadow attenuation (`environment.contact_shadow`)**:
+    packs `contact_shadow` (`0.0..=1.0`, default `0.0`, omitted when zero) into
+    the already-reserved `_engine_Camera.env_fx.z` lane in `engine_render`
+    (zero extra VRAM, WebGPU + WebGL2 GLSL ES 300 portable, 100% bit-exact
+    no-op at `0.0`), paired with Browser Studio's `#fxContactShadow` slider
+    (`web/effects-panel.js`).
+  - **Showcase camera shake feel (`examples/sky-citadel/`, `examples/neon-swarm/`)**:
+    wires deterministic `engine.camera_shake3d@1` (`trigger_camera_shake3d` +
+    Script VM v13 `trigger_camera_shake`) into Sky Citadel's dash, crystal
+    attunement, victory, and hazard hit beats, and `engine.camera_shake2d@1`
+    (`trigger_camera_shake2d`) into Neon Swarm's `pulse_nova` and shield-hit
+    beats with bit-exact checkpoint parity and `0`-error / `0`-advisory
+    `kiln health`.
+  - **Studio guarded Quick-Spawn & Toggle Active (`web/perf-audit-ui.js`, `web/app.js`, `web/index.html`, `web/style.css`)**:
+    adds pure schema-compliant `buildQuickSpawnOperation` (`mesh_prop`,
+    `point_light`, `sprite`, `script_beacon`) + `buildToggleActiveOperation`
+    (`engine.activation@1`), surfacing `#perf-audit-spawn-bar` and inline row
+    Toggle Active buttons routed through Studio's guarded `engine.apply`
+    revision pipeline (`createElement` + `textContent`, zero `innerHTML`).

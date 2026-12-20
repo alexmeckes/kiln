@@ -102,6 +102,45 @@
             <div id="perf-audit-health" class="perf-audit-health" hidden></div>
             <details id="perf-audit-tree" class="perf-audit-detail">
               <summary>Scene Tree</summary>
+              <div
+                id="perf-audit-spawn-bar"
+                class="perf-audit-spawn-bar"
+                role="group"
+                aria-label="Quick-spawn entity"
+              >
+                <button
+                  type="button"
+                  class="mono perf-spawn-btn"
+                  data-quick-spawn="mesh_prop"
+                  title="Quick-spawn 3D box prop via guarded entity.create"
+                >
+                  + Prop
+                </button>
+                <button
+                  type="button"
+                  class="mono perf-spawn-btn"
+                  data-quick-spawn="point_light"
+                  title="Quick-spawn 3D point light via guarded entity.create"
+                >
+                  + Light
+                </button>
+                <button
+                  type="button"
+                  class="mono perf-spawn-btn"
+                  data-quick-spawn="sprite"
+                  title="Quick-spawn 2D sprite entity via guarded entity.create"
+                >
+                  + Sprite
+                </button>
+                <button
+                  type="button"
+                  class="mono perf-spawn-btn"
+                  data-quick-spawn="script_beacon"
+                  title="Quick-spawn live scripted beacon via guarded entity.create"
+                >
+                  + Beacon
+                </button>
+              </div>
               <div class="perf-audit-detail-body mono">Expand to inspect scene hierarchy.</div>
             </details>
             <details id="perf-audit-budget" class="perf-audit-detail">
@@ -678,6 +717,18 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
                     ><input
                       id="fxSpecularAa"
                       data-effect="fxSpecularAa"
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.05"
+                      value="0"
+                  /></label>
+                  <label
+                    >Contact Shd
+                    <span id="fxContactShadowVal" data-effect="fxContactShadowVal">0.00</span
+                    ><input
+                      id="fxContactShadow"
+                      data-effect="fxContactShadow"
                       type="range"
                       min="0"
                       max="1"
