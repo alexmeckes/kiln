@@ -155,13 +155,111 @@ impl LastStepRecord {
     }
 }
 
-type ParallelWaveOutcome = Option<(Result<(), String>, system_access::ParallelOutput)>;
+const MAX_WAVE_SLOTS_CAP: usize = 256;
+
+pub(crate) struct PrecomputedTickWave {
+    pub(crate) parallel_indices: Vec<usize>,
+    pub(crate) serial_indices: Vec<usize>,
+}
+
+pub(crate) struct TickWaveSchedule {
+    pub(crate) waves: Vec<PrecomputedTickWave>,
+    pub(crate) wave_of: Vec<usize>,
+    pub(crate) has_parallel_wave: bool,
+}
+
+impl TickWaveSchedule {
+    pub(crate) fn from_registered(systems: &[RegisteredSystem]) -> Self {
+        let raw_waves = system_access::StagePlan::from_registered(systems).parallel_waves();
+        let mut wave_of = vec![0usize; systems.len()];
+        let mut waves = Vec::with_capacity(raw_waves.len());
+        let mut has_parallel_wave = false;
+        for (wave_idx, wave) in raw_waves.into_iter().enumerate() {
+            let mut parallel_indices = Vec::new();
+            let mut serial_indices = Vec::new();
+            for sys_idx in wave.system_indices {
+                wave_of[sys_idx] = wave_idx;
+                if systems[sys_idx].is_parallel() {
+                    parallel_indices.push(sys_idx);
+                } else {
+                    serial_indices.push(sys_idx);
+                }
+            }
+            if parallel_indices.len() >= 2 {
+                has_parallel_wave = true;
+            }
+            waves.push(PrecomputedTickWave {
+                parallel_indices,
+                serial_indices,
+            });
+        }
+        Self {
+            waves,
+            wave_of,
+            has_parallel_wave,
+        }
+    }
+}
+
+struct ParallelDispatchSlot {
+    system_idx: usize,
+    override_context: Option<TickContext>,
+    result: Result<(), String>,
+    output: system_access::ParallelOutput,
+}
+
+#[derive(Default)]
+pub(crate) struct ParallelWaveScratch {
+    outputs: Vec<system_access::ParallelOutput>,
+    pending_results: Vec<Option<Result<(), String>>>,
+    serial_done: Vec<bool>,
+    wave_slots: Vec<ParallelDispatchSlot>,
+}
+
+impl ParallelWaveScratch {
+    fn ensure_outputs(&mut self, system_count: usize) {
+        if self.outputs.len() < system_count {
+            self.outputs
+                .resize_with(system_count, system_access::ParallelOutput::default);
+        }
+    }
+
+    fn prepare_untraced_tick(&mut self, system_count: usize) {
+        self.ensure_outputs(system_count);
+        for output in &mut self.outputs[..system_count] {
+            output.clear_and_cap();
+        }
+        self.pending_results.clear();
+        self.pending_results.resize_with(system_count, || None);
+        self.serial_done.clear();
+        self.serial_done.resize(system_count, false);
+        self.wave_slots.clear();
+        if self.wave_slots.capacity() > MAX_WAVE_SLOTS_CAP {
+            self.wave_slots.shrink_to_fit();
+        }
+    }
+
+    fn clear_pending_and_slots(&mut self) {
+        for slot in self.wave_slots.drain(..) {
+            if let Some(target) = self.outputs.get_mut(slot.system_idx) {
+                *target = slot.output;
+            }
+        }
+        if self.wave_slots.capacity() > MAX_WAVE_SLOTS_CAP {
+            self.wave_slots.shrink_to_fit();
+        }
+        for output in &mut self.outputs {
+            output.clear_and_cap();
+        }
+        self.pending_results.fill(None);
+    }
+}
 
 pub struct Engine {
     pub(crate) world: EngineWorld,
     pub(crate) registry: Arc<Registry>,
     pub(crate) systems: Vec<RegisteredSystem>,
-    pub(crate) tick_waves: Vec<system_access::ParallelWave>,
+    pub(crate) tick_schedule: Arc<TickWaveSchedule>,
     pub(crate) reconcile: Vec<RegisteredSystem>,
     pub(crate) restore_validators: Vec<WorldValidator>,
     pub(crate) restore_validator_names: Arc<BTreeMap<usize, &'static str>>,
@@ -178,6 +276,7 @@ pub struct Engine {
     pub(crate) last_step: LastStepRecord,
     pub(crate) parallel_systems: bool,
     pub(crate) last_wave_stats: system_access::ParallelWaveStats,
+    pub(crate) wave_scratch: ParallelWaveScratch,
 }
 impl Engine {
     pub fn world(&self) -> &EngineWorld {
@@ -267,6 +366,18 @@ impl Engine {
     pub fn parallel_wave_stats(&self) -> system_access::ParallelWaveStats {
         self.last_wave_stats
     }
+    #[cfg(test)]
+    pub(crate) fn parallel_wave_scratch_caps(&self) -> (usize, usize, Vec<(usize, usize, usize)>) {
+        (
+            self.wave_scratch.wave_slots.capacity(),
+            self.wave_scratch.outputs.capacity(),
+            self.wave_scratch
+                .outputs
+                .iter()
+                .map(system_access::ParallelOutput::capacities)
+                .collect(),
+        )
+    }
     /// Serializable summary of this engine's tick stage schedule (waves, max width, conflicts).
     pub fn tick_stage_summary(&self) -> system_access::StagePlanSummary {
         system_access::StagePlan::from_registered(&self.systems).summary()
@@ -350,7 +461,7 @@ impl Engine {
             world: candidate_world,
             registry: self.registry.clone(),
             systems: self.systems.clone(),
-            tick_waves: self.tick_waves.clone(),
+            tick_schedule: self.tick_schedule.clone(),
             reconcile: self.reconcile.clone(),
             restore_validators: self.restore_validators.clone(),
             restore_validator_names: self.restore_validator_names.clone(),
@@ -366,6 +477,7 @@ impl Engine {
             last_step: LastStepRecord::default(),
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
+            wave_scratch: ParallelWaveScratch::default(),
         })
     }
 
@@ -580,16 +692,10 @@ impl Engine {
             && profiler.is_none()
             && watch.is_none()
             && parallel::worker_count() > 1
-            && self.tick_waves.iter().any(|wave| {
-                wave.system_indices
-                    .iter()
-                    .filter(|&&idx| self.systems[idx].is_parallel())
-                    .count()
-                    >= 2
-            });
+            && self.tick_schedule.has_parallel_wave;
 
         if !can_parallel_waves {
-            wave_stats.waves_executed = self.tick_waves.len();
+            wave_stats.waves_executed = self.tick_schedule.waves.len();
             for system_idx in 0..self.systems.len() {
                 self.execute_tick_system_serial(
                     system_idx,
@@ -603,103 +709,39 @@ impl Engine {
                 )?;
             }
         } else if trace.is_none() {
+            let schedule = Arc::clone(&self.tick_schedule);
             let system_count = self.systems.len();
-            let mut pending_finalizers: Vec<ParallelWaveOutcome> =
-                (0..system_count).map(|_| None).collect();
-            let mut serial_done = vec![false; system_count];
+            self.wave_scratch.prepare_untraced_tick(system_count);
             let mut next_commit_idx = 0usize;
 
-            for wave_idx in 0..self.tick_waves.len() {
+            for wave in &schedule.waves {
                 wave_stats.waves_executed += 1;
-                let (parallel_indices, serial_indices): (Vec<usize>, Vec<usize>) = self.tick_waves
-                    [wave_idx]
-                    .system_indices
-                    .iter()
-                    .copied()
-                    .partition(|&idx| self.systems[idx].is_parallel());
-
-                if parallel_indices.len() >= 2 {
-                    let computed = self.compute_parallel_system_batch(
-                        &parallel_indices,
+                if wave.parallel_indices.len() >= 2 {
+                    self.compute_parallel_system_batch(
+                        &wave.parallel_indices,
                         gameplay_admitted,
                         &domain_before,
                         &gameplay_context,
+                        next_commit_idx,
                         &mut wave_stats,
                     )?;
-                    for (system_idx, outcome) in computed {
-                        match outcome {
-                            None => {
-                                pending_finalizers[system_idx] =
-                                    Some((Ok(()), system_access::ParallelOutput::default()));
-                            }
-                            Some((Ok(()), mut output)) => {
-                                if system_idx > next_commit_idx {
-                                    if let Err(err) = output.apply_writes(&mut self.world) {
-                                        pending_finalizers[system_idx] = Some((
-                                            Err(err),
-                                            system_access::ParallelOutput::default(),
-                                        ));
-                                    } else {
-                                        pending_finalizers[system_idx] = Some((Ok(()), output));
-                                    }
-                                } else {
-                                    pending_finalizers[system_idx] = Some((Ok(()), output));
-                                }
-                            }
-                            Some((Err(err), _)) => {
-                                pending_finalizers[system_idx] =
-                                    Some((Err(err), system_access::ParallelOutput::default()));
-                            }
-                        }
-                    }
                 } else {
-                    for system_idx in parallel_indices {
-                        let outcome = self.compute_parallel_system_single(
+                    for &system_idx in &wave.parallel_indices {
+                        self.compute_parallel_system_single(
                             system_idx,
                             gameplay_admitted,
                             &domain_before,
                             &gameplay_context,
+                            next_commit_idx,
                         )?;
-                        match outcome {
-                            None => {
-                                pending_finalizers[system_idx] =
-                                    Some((Ok(()), system_access::ParallelOutput::default()));
-                            }
-                            Some((Ok(()), mut output)) => {
-                                if system_idx > next_commit_idx {
-                                    if let Err(err) = output.apply_writes(&mut self.world) {
-                                        pending_finalizers[system_idx] = Some((
-                                            Err(err),
-                                            system_access::ParallelOutput::default(),
-                                        ));
-                                    } else {
-                                        pending_finalizers[system_idx] = Some((Ok(()), output));
-                                    }
-                                } else {
-                                    pending_finalizers[system_idx] = Some((Ok(()), output));
-                                }
-                            }
-                            Some((Err(err), _)) => {
-                                pending_finalizers[system_idx] =
-                                    Some((Err(err), system_access::ParallelOutput::default()));
-                            }
-                        }
                     }
                 }
 
-                self.drain_parallel_finalizers(
-                    &mut pending_finalizers,
-                    &serial_done,
-                    &mut next_commit_idx,
-                )?;
+                self.drain_parallel_finalizers(&mut next_commit_idx)?;
 
-                for system_idx in serial_indices {
-                    self.drain_parallel_finalizers(
-                        &mut pending_finalizers,
-                        &serial_done,
-                        &mut next_commit_idx,
-                    )?;
-                    self.execute_tick_system_serial(
+                for &system_idx in &wave.serial_indices {
+                    self.drain_parallel_finalizers(&mut next_commit_idx)?;
+                    if let Err(err) = self.execute_tick_system_serial(
                         system_idx,
                         gameplay_admitted,
                         &domain_before,
@@ -708,45 +750,34 @@ impl Engine {
                         &mut profiler,
                         None,
                         &mut watch_budget,
-                    )?;
-                    serial_done[system_idx] = true;
-                    self.drain_parallel_finalizers(
-                        &mut pending_finalizers,
-                        &serial_done,
-                        &mut next_commit_idx,
-                    )?;
+                    ) {
+                        self.wave_scratch.clear_pending_and_slots();
+                        return Err(err);
+                    }
+                    self.wave_scratch.serial_done[system_idx] = true;
+                    self.drain_parallel_finalizers(&mut next_commit_idx)?;
                 }
             }
-            self.drain_parallel_finalizers(
-                &mut pending_finalizers,
-                &serial_done,
-                &mut next_commit_idx,
-            )?;
+            self.drain_parallel_finalizers(&mut next_commit_idx)?;
         } else {
             // Traced execution preserves exact 0..N registration trace ordering while still
             // dispatching contiguous same-wave runs of `>= 2` parallel systems concurrently.
-            let mut wave_of = vec![0usize; self.systems.len()];
-            for (wave_idx, wave) in self.tick_waves.iter().enumerate() {
-                for &sys_idx in &wave.system_indices {
-                    wave_of[sys_idx] = wave_idx;
-                }
-            }
+            let schedule = Arc::clone(&self.tick_schedule);
             let mut idx = 0usize;
             while idx < self.systems.len() {
                 wave_stats.waves_executed += 1;
                 if self.systems[idx].is_parallel() {
                     let start = idx;
-                    let start_wave = wave_of[start];
+                    let start_wave = schedule.wave_of[start];
                     while idx < self.systems.len()
                         && self.systems[idx].is_parallel()
-                        && wave_of[idx] == start_wave
+                        && schedule.wave_of[idx] == start_wave
                     {
                         idx += 1;
                     }
-                    let run_indices: Vec<usize> = (start..idx).collect();
-                    if run_indices.len() >= 2 {
+                    if idx - start >= 2 {
                         self.execute_parallel_system_batch(
-                            &run_indices,
+                            start..idx,
                             gameplay_admitted,
                             &domain_before,
                             &gameplay_context,
@@ -902,8 +933,19 @@ impl Engine {
         let before = watch
             .filter(|_| sampling)
             .map(|config| system_watch::sample(&self.world, config));
+        let is_parallel = self.systems[system_idx].is_parallel();
+        if is_parallel {
+            self.wave_scratch.ensure_outputs(self.systems.len());
+        }
+        let system = &self.systems[system_idx];
+        let world = &mut self.world;
+        let wave_scratch = &mut self.wave_scratch;
         let result = profiling::observe_system(profiler, &system.descriptor.name, || {
-            system.invoke(&mut self.world, &context)
+            if is_parallel {
+                system.invoke_with_output(world, &context, &mut wave_scratch.outputs[system_idx])
+            } else {
+                system.invoke(world, &context)
+            }
         });
         if let Some(trace) = trace {
             let watched = before.map(|before| {
@@ -932,26 +974,51 @@ impl Engine {
         Ok(())
     }
 
-    fn drain_parallel_finalizers(
+    fn finalize_parallel_outcome(
         &mut self,
-        pending_finalizers: &mut [ParallelWaveOutcome],
-        serial_done: &[bool],
-        next_commit_idx: &mut usize,
-    ) -> Result<(), String> {
+        system_idx: usize,
+        run_result: Result<(), String>,
+        next_commit_idx: usize,
+    ) {
+        match run_result {
+            Ok(()) => {
+                if system_idx > next_commit_idx {
+                    if let Err(err) =
+                        self.wave_scratch.outputs[system_idx].apply_writes(&mut self.world)
+                    {
+                        self.wave_scratch.outputs[system_idx].clear_and_cap();
+                        self.wave_scratch.pending_results[system_idx] = Some(Err(err));
+                    } else {
+                        self.wave_scratch.pending_results[system_idx] = Some(Ok(()));
+                    }
+                } else {
+                    self.wave_scratch.pending_results[system_idx] = Some(Ok(()));
+                }
+            }
+            Err(err) => {
+                self.wave_scratch.outputs[system_idx].clear_and_cap();
+                self.wave_scratch.pending_results[system_idx] = Some(Err(err));
+            }
+        }
+    }
+
+    fn drain_parallel_finalizers(&mut self, next_commit_idx: &mut usize) -> Result<(), String> {
         while *next_commit_idx < self.systems.len() {
             let idx = *next_commit_idx;
-            if serial_done[idx] {
+            if self.wave_scratch.serial_done[idx] {
                 *next_commit_idx += 1;
                 continue;
             }
-            let Some((run_result, output)) = pending_finalizers[idx].take() else {
+            let Some(run_result) = self.wave_scratch.pending_results[idx].take() else {
                 break;
             };
             let final_result = match run_result {
-                Ok(()) => output.apply_all(&mut self.world),
+                Ok(()) => self.wave_scratch.outputs[idx].apply_all_in_place(&mut self.world),
                 Err(error) => Err(error),
             };
+            self.wave_scratch.outputs[idx].clear_and_cap();
             if let Err(error) = final_result {
+                self.wave_scratch.clear_pending_and_slots();
                 self.fault = Some(format!("{}: {error}", self.systems[idx].descriptor.name));
                 return Err(self.fault.clone().unwrap());
             }
@@ -966,14 +1033,17 @@ impl Engine {
         gameplay_admitted: bool,
         domain_before: &BTreeMap<String, u64>,
         gameplay_context: &TickContext,
-    ) -> Result<ParallelWaveOutcome, String> {
+        next_commit_idx: usize,
+    ) -> Result<(), String> {
         let system = &self.systems[system_idx];
-        if system.descriptor.input_context.is_some()
+        if (system.descriptor.input_context.is_some()
             || system.descriptor.processing.is_some()
-            || system.descriptor.owner.is_some()
+            || system.descriptor.owner.is_some())
+            && let Err(error) = processing::validate_system(&self.world, &system.descriptor)
         {
-            processing::validate_system(&self.world, &system.descriptor)
-                .inspect_err(|error| self.fault = Some(error.clone()))?;
+            self.wave_scratch.clear_pending_and_slots();
+            self.fault = Some(error.clone());
+            return Err(error);
         }
         let Some(context) = processing::sample(
             &system.descriptor,
@@ -982,9 +1052,17 @@ impl Engine {
             domain_before,
             gameplay_context,
         ) else {
-            return Ok(None);
+            self.wave_scratch.outputs[system_idx].clear_and_cap();
+            self.wave_scratch.pending_results[system_idx] = Some(Ok(()));
+            return Ok(());
         };
-        Ok(Some(system.invoke_parallel(&self.world, context.as_ref())))
+        let run_result = self.systems[system_idx].invoke_parallel_into(
+            &self.world,
+            context.as_ref(),
+            &mut self.wave_scratch.outputs[system_idx],
+        );
+        self.finalize_parallel_outcome(system_idx, run_result, next_commit_idx);
+        Ok(())
     }
 
     fn compute_parallel_system_batch(
@@ -993,80 +1071,112 @@ impl Engine {
         gameplay_admitted: bool,
         domain_before: &BTreeMap<String, u64>,
         gameplay_context: &TickContext,
+        next_commit_idx: usize,
         wave_stats: &mut system_access::ParallelWaveStats,
-    ) -> Result<Vec<(usize, ParallelWaveOutcome)>, String> {
-        let mut results: Vec<(usize, ParallelWaveOutcome)> =
-            indices.iter().map(|&idx| (idx, None)).collect();
-        let mut active: Vec<(usize, usize, std::borrow::Cow<'_, TickContext>)> =
-            Vec::with_capacity(indices.len());
-        for (slot_pos, &system_idx) in indices.iter().enumerate() {
+    ) -> Result<(), String> {
+        self.wave_scratch.wave_slots.clear();
+        for &system_idx in indices {
             let system = &self.systems[system_idx];
-            if system.descriptor.input_context.is_some()
+            if (system.descriptor.input_context.is_some()
                 || system.descriptor.processing.is_some()
-                || system.descriptor.owner.is_some()
+                || system.descriptor.owner.is_some())
+                && let Err(error) = processing::validate_system(&self.world, &system.descriptor)
             {
-                processing::validate_system(&self.world, &system.descriptor)
-                    .inspect_err(|error| self.fault = Some(error.clone()))?;
+                self.wave_scratch.clear_pending_and_slots();
+                self.fault = Some(error.clone());
+                return Err(error);
             }
-            if let Some(context) = processing::sample(
+            match processing::sample(
                 &system.descriptor,
                 &self.world,
                 gameplay_admitted,
                 domain_before,
                 gameplay_context,
             ) {
-                active.push((slot_pos, system_idx, context));
+                Some(context) => {
+                    let override_context = match context {
+                        std::borrow::Cow::Borrowed(_) => None,
+                        std::borrow::Cow::Owned(ctx) => Some(ctx),
+                    };
+                    let output = std::mem::take(&mut self.wave_scratch.outputs[system_idx]);
+                    self.wave_scratch.wave_slots.push(ParallelDispatchSlot {
+                        system_idx,
+                        override_context,
+                        result: Ok(()),
+                        output,
+                    });
+                }
+                None => {
+                    self.wave_scratch.outputs[system_idx].clear_and_cap();
+                    self.wave_scratch.pending_results[system_idx] = Some(Ok(()));
+                }
             }
         }
-        if active.is_empty() {
-            return Ok(results);
+        if self.wave_scratch.wave_slots.is_empty() {
+            return Ok(());
         }
-        if active.len() < 2 {
-            let (slot_pos, system_idx, context) = active.pop().unwrap();
-            let outcome = self.systems[system_idx].invoke_parallel(&self.world, context.as_ref());
-            results[slot_pos].1 = Some(outcome);
-            return Ok(results);
+        if self.wave_scratch.wave_slots.len() < 2 {
+            let mut slot = self.wave_scratch.wave_slots.pop().unwrap();
+            let ctx = slot.override_context.as_ref().unwrap_or(gameplay_context);
+            let run_result = self.systems[slot.system_idx].invoke_parallel_into(
+                &self.world,
+                ctx,
+                &mut slot.output,
+            );
+            self.wave_scratch.outputs[slot.system_idx] = slot.output;
+            self.finalize_parallel_outcome(slot.system_idx, run_result, next_commit_idx);
+            return Ok(());
         }
 
         wave_stats.parallel_waves_run += 1;
-        wave_stats.systems_run_in_parallel += active.len();
+        wave_stats.systems_run_in_parallel += self.wave_scratch.wave_slots.len();
 
         let world_ref = &self.world;
         let systems_ref = &self.systems;
-        let mut outputs: Vec<Option<(Result<(), String>, system_access::ParallelOutput)>> =
-            (0..active.len()).map(|_| None).collect();
-        parallel::for_each_chunk_mut(&mut outputs, 1, |offset, slot_chunk| {
-            for (local_idx, slot) in slot_chunk.iter_mut().enumerate() {
-                let (_, system_idx, ref context) = active[offset + local_idx];
-                *slot = Some(systems_ref[system_idx].invoke_parallel(world_ref, context.as_ref()));
+        parallel::for_each_chunk_mut(&mut self.wave_scratch.wave_slots, 1, |_, slot_chunk| {
+            for slot in slot_chunk.iter_mut() {
+                let ctx = slot.override_context.as_ref().unwrap_or(gameplay_context);
+                slot.result = systems_ref[slot.system_idx].invoke_parallel_into(
+                    world_ref,
+                    ctx,
+                    &mut slot.output,
+                );
             }
         });
 
-        for ((slot_pos, _, _), output) in active.into_iter().zip(outputs) {
-            results[slot_pos].1 = Some(output.expect("every parallel system slot executed"));
+        let count = self.wave_scratch.wave_slots.len();
+        for i in 0..count {
+            let system_idx = self.wave_scratch.wave_slots[i].system_idx;
+            let run_result = std::mem::replace(&mut self.wave_scratch.wave_slots[i].result, Ok(()));
+            self.wave_scratch.outputs[system_idx] =
+                std::mem::take(&mut self.wave_scratch.wave_slots[i].output);
+            self.finalize_parallel_outcome(system_idx, run_result, next_commit_idx);
         }
-        Ok(results)
+        self.wave_scratch.wave_slots.clear();
+        Ok(())
     }
 
     fn execute_parallel_system_batch(
         &mut self,
-        indices: &[usize],
+        range: std::ops::Range<usize>,
         gameplay_admitted: bool,
         domain_before: &BTreeMap<String, u64>,
         gameplay_context: &TickContext,
         trace: &mut Option<&mut Vec<SystemTrace>>,
         wave_stats: &mut system_access::ParallelWaveStats,
     ) -> Result<(), String> {
-        let mut active: Vec<(usize, std::borrow::Cow<'_, TickContext>)> =
-            Vec::with_capacity(indices.len());
-        for &system_idx in indices {
+        self.wave_scratch.ensure_outputs(self.systems.len());
+        self.wave_scratch.wave_slots.clear();
+        for system_idx in range {
             let system = &self.systems[system_idx];
-            if system.descriptor.input_context.is_some()
+            if (system.descriptor.input_context.is_some()
                 || system.descriptor.processing.is_some()
-                || system.descriptor.owner.is_some()
+                || system.descriptor.owner.is_some())
+                && let Err(error) = processing::validate_system(&self.world, &system.descriptor)
             {
-                processing::validate_system(&self.world, &system.descriptor)
-                    .inspect_err(|error| self.fault = Some(error.clone()))?;
+                self.wave_scratch.clear_pending_and_slots();
+                self.fault = Some(error.clone());
+                return Err(error);
             }
             if let Some(context) = processing::sample(
                 &system.descriptor,
@@ -1075,24 +1185,41 @@ impl Engine {
                 domain_before,
                 gameplay_context,
             ) {
-                active.push((system_idx, context));
+                let override_context = match context {
+                    std::borrow::Cow::Borrowed(_) => None,
+                    std::borrow::Cow::Owned(ctx) => Some(ctx),
+                };
+                let output = std::mem::take(&mut self.wave_scratch.outputs[system_idx]);
+                self.wave_scratch.wave_slots.push(ParallelDispatchSlot {
+                    system_idx,
+                    override_context,
+                    result: Ok(()),
+                    output,
+                });
             }
         }
-        if active.is_empty() {
+        if self.wave_scratch.wave_slots.is_empty() {
             return Ok(());
         }
-        if active.len() < 2 {
-            let (system_idx, context) = active.pop().unwrap();
-            let system = &self.systems[system_idx];
+        if self.wave_scratch.wave_slots.len() < 2 {
+            let mut slot = self.wave_scratch.wave_slots.pop().unwrap();
+            let ctx = slot.override_context.as_ref().unwrap_or(gameplay_context);
             if trace.is_some() {
                 self.world.trace_events = Some(Vec::new());
                 self.world.trace_events_dropped = 0;
             }
-            let result = system.invoke(&mut self.world, context.as_ref());
+            let result = self.systems[slot.system_idx].invoke_with_output(
+                &mut self.world,
+                ctx,
+                &mut slot.output,
+            );
+            let tick = ctx.tick;
+            self.wave_scratch.outputs[slot.system_idx] = slot.output;
+            let system = &self.systems[slot.system_idx];
             if let Some(trace) = trace {
                 trace.push(SystemTrace {
                     system: system.descriptor.name.clone(),
-                    tick: context.tick,
+                    tick,
                     events: self.world.trace_events.take().unwrap_or_default(),
                     events_dropped: self.world.trace_events_dropped,
                     declared_reads: system.descriptor.reads.clone(),
@@ -1109,34 +1236,51 @@ impl Engine {
         }
 
         wave_stats.parallel_waves_run += 1;
-        wave_stats.systems_run_in_parallel += active.len();
+        wave_stats.systems_run_in_parallel += self.wave_scratch.wave_slots.len();
 
         let world_ref = &self.world;
         let systems_ref = &self.systems;
-        let mut outputs: Vec<Option<(Result<(), String>, system_access::ParallelOutput)>> =
-            (0..active.len()).map(|_| None).collect();
-        parallel::for_each_chunk_mut(&mut outputs, 1, |offset, slot_chunk| {
-            for (local_idx, slot) in slot_chunk.iter_mut().enumerate() {
-                let (system_idx, ref context) = active[offset + local_idx];
-                *slot = Some(systems_ref[system_idx].invoke_parallel(world_ref, context.as_ref()));
+        parallel::for_each_chunk_mut(&mut self.wave_scratch.wave_slots, 1, |_, slot_chunk| {
+            for slot in slot_chunk.iter_mut() {
+                let ctx = slot.override_context.as_ref().unwrap_or(gameplay_context);
+                slot.result = systems_ref[slot.system_idx].invoke_parallel_into(
+                    world_ref,
+                    ctx,
+                    &mut slot.output,
+                );
             }
         });
 
-        for ((system_idx, context), output) in active.into_iter().zip(outputs) {
-            let (run_result, buffer) = output.expect("every parallel system slot executed");
-            let system = &self.systems[system_idx];
+        let count = self.wave_scratch.wave_slots.len();
+        let mut first_fault: Option<String> = None;
+        for i in 0..count {
+            let system_idx = self.wave_scratch.wave_slots[i].system_idx;
+            let tick = self.wave_scratch.wave_slots[i]
+                .override_context
+                .as_ref()
+                .unwrap_or(gameplay_context)
+                .tick;
+            let run_result = std::mem::replace(&mut self.wave_scratch.wave_slots[i].result, Ok(()));
+            self.wave_scratch.outputs[system_idx] =
+                std::mem::take(&mut self.wave_scratch.wave_slots[i].output);
+            if first_fault.is_some() {
+                self.wave_scratch.outputs[system_idx].clear_and_cap();
+                continue;
+            }
             if trace.is_some() {
                 self.world.trace_events = Some(Vec::new());
                 self.world.trace_events_dropped = 0;
             }
             let final_result = match run_result {
-                Ok(()) => buffer.apply_all(&mut self.world),
+                Ok(()) => self.wave_scratch.outputs[system_idx].apply_all_in_place(&mut self.world),
                 Err(error) => Err(error),
             };
+            self.wave_scratch.outputs[system_idx].clear_and_cap();
+            let system = &self.systems[system_idx];
             if let Some(trace) = trace {
                 trace.push(SystemTrace {
                     system: system.descriptor.name.clone(),
-                    tick: context.tick,
+                    tick,
                     events: self.world.trace_events.take().unwrap_or_default(),
                     events_dropped: self.world.trace_events_dropped,
                     declared_reads: system.descriptor.reads.clone(),
@@ -1146,9 +1290,14 @@ impl Engine {
                 });
             }
             if let Err(error) = final_result {
-                self.fault = Some(format!("{}: {error}", system.descriptor.name));
-                return Err(self.fault.clone().unwrap());
+                let msg = format!("{}: {error}", system.descriptor.name);
+                self.fault = Some(msg.clone());
+                first_fault = Some(msg);
             }
+        }
+        self.wave_scratch.wave_slots.clear();
+        if let Some(error) = first_fault {
+            return Err(error);
         }
         Ok(())
     }
@@ -1309,7 +1458,7 @@ impl Engine {
             world: candidate,
             registry: self.registry.clone(),
             systems: self.systems.clone(),
-            tick_waves: self.tick_waves.clone(),
+            tick_schedule: self.tick_schedule.clone(),
             reconcile: self.reconcile.clone(),
             restore_validators: self.restore_validators.clone(),
             restore_validator_names: self.restore_validator_names.clone(),
@@ -1325,6 +1474,7 @@ impl Engine {
             last_step: LastStepRecord::default(),
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
+            wave_scratch: ParallelWaveScratch::default(),
         })
     }
     /// The authoritative digest from `snapshot()`, without projecting render entities.
