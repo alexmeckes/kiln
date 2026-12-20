@@ -19,7 +19,10 @@ use engine_core::{
     Component, EngineBuilder, EngineWorld, Material, Plugin, SystemDescriptor, TickContext,
     Transform,
 };
-use engine_features::{FeaturesPlugin, SCRIPT_STATE, ScriptPlugin, ScriptState, UI, UiElement};
+use engine_features::{
+    CAMERA_SHAKE3D, CameraShake3d, FeaturesPlugin, SCRIPT_STATE, ScriptPlugin, ScriptState, UI,
+    UiElement, trigger_camera_shake3d,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -256,9 +259,11 @@ impl Plugin for SkyCitadelPlugin {
         builder.add_system(
             SystemDescriptor::new("sky_citadel.gameplay")
                 .after("features.script_vm")
+                .before("features.camera_shake3d")
                 .reads(CITADEL_CONFIG)
                 .reads(SCRIPT_STATE)
                 .writes(CITADEL_STATE)
+                .writes(CAMERA_SHAKE3D)
                 .writes("engine.transform3d@1")
                 .writes("engine.material@1"),
             step_gameplay,
@@ -347,6 +352,11 @@ fn reset_run(state: &mut CitadelState, world: &mut EngineWorld) {
         material.color = PLAYER_BASE_COLOR;
         material.emissive = PLAYER_BASE_EMISSIVE;
     }
+    if let Some(shake) = world.get_mut::<CameraShake3d>(DIRECTOR) {
+        shake.trauma = 0.0;
+        shake.last_offset = [0.0, 0.0, 0.0];
+        shake.last_roll = 0.0;
+    }
     for (index, crystal_id) in CRYSTALS.iter().enumerate() {
         if let Some(transform) = world.get_mut::<Transform>(crystal_id) {
             transform.translation = CRYSTAL_POSITIONS[index];
@@ -383,6 +393,7 @@ fn step_gameplay(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), Strin
     }
     state.restart_held = restart_pressed;
 
+    let mut shake_trauma: f32 = 0.0;
     if state.phase == CitadelPhase::Playing {
         state.dash_ticks = state.dash_ticks.saturating_sub(1);
         state.dash_cooldown_ticks = state.dash_cooldown_ticks.saturating_sub(1);
@@ -417,6 +428,7 @@ fn step_gameplay(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), Strin
         if dash_pressed && state.dash_cooldown_ticks == 0 && state.dash_ticks == 0 {
             state.dash_ticks = DASH_DURATION_TICKS;
             state.dash_cooldown_ticks = DASH_COOLDOWN_TICKS;
+            shake_trauma = shake_trauma.max(0.25);
         }
 
         let (vx, vz) = if state.dash_ticks > 0 {
@@ -442,6 +454,7 @@ fn step_gameplay(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), Strin
         } else {
             ATTUNE_AUTO_RADIUS
         };
+        let mut newly_attuned = false;
         for (index, crystal_pos) in CRYSTAL_POSITIONS.iter().enumerate() {
             if state.crystal_attuned[index] {
                 continue;
@@ -455,6 +468,7 @@ fn step_gameplay(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), Strin
                 state.attuned_crystals = state.attuned_crystals.saturating_add(1);
                 let bonus = if interact_pressed { 150 } else { 100 };
                 state.score = state.score.saturating_add(bonus);
+                newly_attuned = true;
             }
         }
 
@@ -463,7 +477,13 @@ fn step_gameplay(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), Strin
             state.score = state
                 .score
                 .saturating_add(200 + i64::from(state.player_health) * 50);
+            if newly_attuned {
+                shake_trauma = shake_trauma.max(0.85);
+            }
         } else {
+            if newly_attuned {
+                shake_trauma = shake_trauma.max(0.55);
+            }
             // Check patrolling Sentinel Drone hazard contact / pulse shockwave.
             let dx = state.player_pos[0] - sentinel_pos[0];
             let dz = state.player_pos[2] - sentinel_pos[2];
@@ -477,6 +497,7 @@ fn step_gameplay(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), Strin
                 state.player_health = state.player_health.saturating_sub(1);
                 state.hazard_hits = state.hazard_hits.saturating_add(1);
                 state.invuln_ticks = INVULN_DURATION_TICKS;
+                shake_trauma = shake_trauma.max(0.75);
 
                 let (kx, kz) = if sentinel_dist > 1e-4 {
                     (dx / sentinel_dist, dz / sentinel_dist)
@@ -495,6 +516,9 @@ fn step_gameplay(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), Strin
                 }
             }
         }
+    }
+    if shake_trauma > 0.0 {
+        trigger_camera_shake3d(world, shake_trauma);
     }
 
     // Update Player 3D Transform + Material feedback.
@@ -776,6 +800,7 @@ mod tests {
         assert!((shadow.cascade_blend - 0.1).abs() < 1e-6);
 
         assert!(director.components.contains_key("engine.follow_camera@1"));
+        assert!(director.components.contains_key(CAMERA_SHAKE3D));
         assert!(parsed.entities.contains_key(PLAYER));
         for crystal_id in CRYSTALS {
             assert!(
@@ -1150,5 +1175,104 @@ mod tests {
                 "{name}: checkpoint continuation hash mismatch"
             );
         }
+    }
+
+    #[test]
+    fn citadel_camera_shake3d_triggers_on_dash_attune_hit_and_decays_with_checkpoint_parity() {
+        let builder = application().unwrap();
+        let parsed = scene(&builder).unwrap();
+        let mut engine = builder.build(parsed, 22).unwrap();
+
+        let initial_shake = engine.world().get::<CameraShake3d>(DIRECTOR).unwrap();
+        assert_eq!(initial_shake.trauma, 0.0);
+
+        // 1. Dash burst triggers 3D camera shake trauma and non-zero presentation offset.
+        engine
+            .step(actions_input(&[("move_z", -1.0), ("dash", 1.0)]))
+            .unwrap();
+        let after_dash = engine
+            .world()
+            .get::<CameraShake3d>(DIRECTOR)
+            .unwrap()
+            .clone();
+        assert!(
+            after_dash.trauma > 0.15,
+            "expected dash trauma > 0.15, got {}",
+            after_dash.trauma
+        );
+
+        // 2. Steer to West Crystal Spire to trigger attunement shake (>= 0.55 before 1-tick decay).
+        let mut peak_attune_trauma: f32 = 0.0;
+        for _ in 0..100 {
+            let state = engine.world().resource::<CitadelState>().unwrap().clone();
+            if state.attuned_crystals >= 1 {
+                break;
+            }
+            let input = steer_towards(state.player_pos, CRYSTAL_POSITIONS[0], false, true);
+            engine.step(input).unwrap();
+            let trauma = engine
+                .world()
+                .get::<CameraShake3d>(DIRECTOR)
+                .unwrap()
+                .trauma;
+            peak_attune_trauma = peak_attune_trauma.max(trauma);
+        }
+        assert!(
+            peak_attune_trauma >= 0.45,
+            "expected attunement trauma spike >= 0.45, got {peak_attune_trauma}"
+        );
+
+        // 3. Mid-shake checkpoint save/restore parity + deterministic decay.
+        let cp = engine.checkpoint().unwrap();
+        let hash_before = engine.state_hash().unwrap();
+        let trauma_before = engine
+            .world()
+            .get::<CameraShake3d>(DIRECTOR)
+            .unwrap()
+            .trauma;
+        engine.advance(12, InputState::default()).unwrap();
+        let hash_after = engine.state_hash().unwrap();
+        let trauma_after = engine
+            .world()
+            .get::<CameraShake3d>(DIRECTOR)
+            .unwrap()
+            .trauma;
+        assert!(
+            trauma_after < trauma_before,
+            "expected trauma to decay from {trauma_before}, got {trauma_after}"
+        );
+
+        engine.restore(cp).unwrap();
+        assert_eq!(engine.state_hash().unwrap(), hash_before);
+        engine.advance(12, InputState::default()).unwrap();
+        assert_eq!(engine.state_hash().unwrap(), hash_after);
+
+        // 4. Sentinel hazard hit triggers high-trauma impact shake (>= 0.65).
+        let mut hit_trauma: f32 = 0.0;
+        for _ in 0..200 {
+            let state = engine.world().resource::<CitadelState>().unwrap().clone();
+            if state.hazard_hits >= 1 {
+                break;
+            }
+            let input = steer_towards(state.player_pos, state.sentinel_pos, false, false);
+            engine.step(input).unwrap();
+            if engine
+                .world()
+                .resource::<CitadelState>()
+                .unwrap()
+                .hazard_hits
+                >= 1
+            {
+                hit_trauma = engine
+                    .world()
+                    .get::<CameraShake3d>(DIRECTOR)
+                    .unwrap()
+                    .trauma;
+            }
+        }
+        assert!(
+            hit_trauma >= 0.65,
+            "expected Sentinel hit trauma >= 0.65, got {hit_trauma}"
+        );
     }
 }

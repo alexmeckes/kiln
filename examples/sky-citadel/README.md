@@ -6,8 +6,9 @@ pipeline, deterministic fixed-tick gameplay, and fuel-bounded scripting VM:
 - **Playable 3D Courtyard (`scenes/citadel.scene.json`)**: elevated floating
   stone platform, four perimeter stone pillars, a glossy central metallic spire
   beacon (`metallic: 0.9`, `roughness: 0.15`), a controllable **Sky Runner**
-  player entity with third-person `engine.follow_camera@1`, and three glowing
-  clearcoat **Citadel Crystal Spires**.
+  player entity with third-person `engine.follow_camera@1` + deterministic
+  `engine.camera_shake3d@1` impact feedback (dash, crystal attunement, beacon
+  surge, and sentinel impact), and three glowing clearcoat **Citadel Crystal Spires**.
 - **Objective & Gameplay Loop (`game/src/lib.rs`)**:
   - Navigate the courtyard and attune all **3 Crystal Spires** (`0/3 -> 3/3`) to
     restore the Citadel and achieve **Victory**.

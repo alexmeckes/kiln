@@ -2,6 +2,15 @@
   "entities": {
     "40000000-0000-4000-8000-000000000001": {
       "components": {
+        "engine.camera_shake3d@1": {
+          "active": true,
+          "decay": 2.2,
+          "frequency": 22.0,
+          "max_angle": 0.03,
+          "max_offset": [0.35, 0.25, 0.2],
+          "seed": 7,
+          "trauma": 0.0
+        },
         "engine.follow_camera@1": {
           "distance": 14.5,
           "enabled": true,
@@ -237,7 +246,7 @@
           "params": {
             "boost_bonus": 2
           },
-          "source": "// Citadel Spire Beacon — accumulates charge from sentinel pulses & boost input and drives live emissive glow\nlet charge = get_var(\"charge\", 0);\nlet delta = 0;\nif has_signal(\"pulse\") {\n  delta = delta + 1;\n}\nif action_pressed(\"boost\") {\n  delta = delta + get_param(\"boost_bonus\", 2);\n}\nif delta > 0 {\n  charge = charge + delta;\n  set_var(\"charge\", charge);\n  set_global(\"beacon_charge\", charge);\n  emit_event(\"citadel.charge\", charge);\n}\nlet t = tick();\nlet wave = 0.5 + 0.5 * sin(t * 0.14);\nlet surge = min(charge * 0.12, 1.4);\nlet flare = 0.0;\nif delta > 0 {\n  flare = 0.65;\n}\nset_emissive(0.12 + surge * 0.25 + flare * 0.35, 0.42 + wave * 0.28 + surge * 0.35 + flare * 0.4, 0.88 + wave * 0.32 + surge * 0.45 + flare * 0.5);\n"
+          "source": "// Citadel Spire Beacon — accumulates charge from sentinel pulses & boost input and drives live emissive glow\nlet charge = get_var(\"charge\", 0);\nlet delta = 0;\nif has_signal(\"pulse\") {\n  delta = delta + 1;\n}\nif action_pressed(\"boost\") {\n  delta = delta + get_param(\"boost_bonus\", 2);\n}\nif delta > 0 {\n  charge = charge + delta;\n  set_var(\"charge\", charge);\n  set_global(\"beacon_charge\", charge);\n  emit_event(\"citadel.charge\", charge);\n  trigger_camera_shake(0.18);\n}\nlet t = tick();\nlet wave = 0.5 + 0.5 * sin(t * 0.14);\nlet surge = min(charge * 0.12, 1.4);\nlet flare = 0.0;\nif delta > 0 {\n  flare = 0.65;\n}\nset_emissive(0.12 + surge * 0.25 + flare * 0.35, 0.42 + wave * 0.28 + surge * 0.35 + flare * 0.4, 0.88 + wave * 0.32 + surge * 0.45 + flare * 0.5);\n"
         },
         "engine.shape@1": {
           "color": [0.82, 0.88, 0.96],

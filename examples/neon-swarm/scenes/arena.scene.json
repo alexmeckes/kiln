@@ -7,6 +7,14 @@
           "minimum_width": 34.0,
           "viewport_insets": [48, 12, 12, 12]
         },
+        "engine.camera_shake2d@1": {
+          "active": true,
+          "decay": 2.5,
+          "frequency": 28.0,
+          "max_offset": [0.35, 0.35],
+          "seed": 11,
+          "trauma": 0.0
+        },
         "engine.input_map@1": {
           "bindings": [
             { "action": "move_x", "code": "KeyA", "kind": "keyboard", "value": -1 },
