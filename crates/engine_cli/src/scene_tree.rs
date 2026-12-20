@@ -608,7 +608,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(citadel["scene"], "scenes/citadel.scene.json");
-        assert_eq!(citadel["entity_count"], 9);
+        assert_eq!(citadel["entity_count"], 14);
         assert_eq!(citadel["cycles_detected"], 0);
         assert_eq!(citadel["dangling_parents"], 0);
         assert!(citadel["summary"]["scripts"].as_u64().unwrap() >= 1);

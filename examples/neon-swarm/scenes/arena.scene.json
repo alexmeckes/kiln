@@ -9,15 +9,16 @@
         },
         "engine.input_map@1": {
           "bindings": [
-            { "action": "move_left", "code": "KeyA", "kind": "keyboard", "value": 1 },
-            { "action": "move_left", "code": "ArrowLeft", "kind": "keyboard", "value": 1 },
-            { "action": "move_right", "code": "KeyD", "kind": "keyboard", "value": 1 },
-            { "action": "move_right", "code": "ArrowRight", "kind": "keyboard", "value": 1 },
-            { "action": "move_up", "code": "KeyW", "kind": "keyboard", "value": 1 },
-            { "action": "move_up", "code": "ArrowUp", "kind": "keyboard", "value": 1 },
-            { "action": "move_down", "code": "KeyS", "kind": "keyboard", "value": 1 },
-            { "action": "move_down", "code": "ArrowDown", "kind": "keyboard", "value": 1 },
-            { "action": "dash", "code": "Space", "kind": "keyboard", "value": 1 },
+            { "action": "move_x", "code": "KeyA", "kind": "keyboard", "value": -1 },
+            { "action": "move_x", "code": "ArrowLeft", "kind": "keyboard", "value": -1 },
+            { "action": "move_x", "code": "KeyD", "kind": "keyboard", "value": 1 },
+            { "action": "move_x", "code": "ArrowRight", "kind": "keyboard", "value": 1 },
+            { "action": "move_y", "code": "KeyS", "kind": "keyboard", "value": -1 },
+            { "action": "move_y", "code": "ArrowDown", "kind": "keyboard", "value": -1 },
+            { "action": "move_y", "code": "KeyW", "kind": "keyboard", "value": 1 },
+            { "action": "move_y", "code": "ArrowUp", "kind": "keyboard", "value": 1 },
+            { "action": "pulse_nova", "code": "Space", "kind": "keyboard", "value": 1 },
+            { "action": "dash", "code": "ShiftLeft", "kind": "keyboard", "value": 1 },
             { "action": "restart", "code": "KeyR", "kind": "keyboard", "value": 1 }
           ]
         },
@@ -79,7 +80,7 @@
           "cues": {
             "pulse_fire": {
               "bus": "sfx",
-              "concurrency": 4,
+              "concurrency": 3,
               "dsp": {
                 "reverb": {
                   "damping": 0.45,
@@ -99,9 +100,31 @@
                 }
               ]
             },
+            "pulse_nova": {
+              "bus": "sfx",
+              "concurrency": 2,
+              "dsp": {
+                "reverb": {
+                  "damping": 0.25,
+                  "decay_seconds": 1.25,
+                  "pre_delay_seconds": 0.025,
+                  "seed": 37,
+                  "wet": 0.55
+                }
+              },
+              "gain": [0.85, 1.0],
+              "pitch": [0.85, 0.95],
+              "speed": 0.55,
+              "variants": [
+                {
+                  "asset": "f62c63a2a30616ab83746cd3459c8715be118b5573abfd38c7ce78d22c14dfba",
+                  "duration_ticks": 60
+                }
+              ]
+            },
             "swarm_pop": {
               "bus": "sfx",
-              "concurrency": 4,
+              "concurrency": 3,
               "dsp": {
                 "reverb": {
                   "damping": 0.35,
@@ -141,8 +164,8 @@
           "color": [0.65, 0.96, 1.0, 1.0],
           "font_size": 15,
           "kind": "text",
-          "rect": [12, 12, 460, 32],
-          "text": "NEON SWARM // WAVE 1 // SWARM 2048 // SCORE 0",
+          "rect": [12, 12, 660, 32],
+          "text": "NEON SWARM [PLAYING] // WAVE 1/4 // SHIELDS 3/3 // NOVA READY // KILLS 0 // SCORE 0",
           "visible": true,
           "z_index": 10
         }
@@ -172,6 +195,23 @@
       },
       "label": "Player Spotlight",
       "parent": "30000000-0000-4000-8000-000000000002"
+    },
+    "30000000-0000-4000-8000-000000000006": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [0.05, 0.08, 0.14, 0.76],
+          "color": [0.74, 0.88, 0.98, 1.0],
+          "font_size": 13,
+          "kind": "text",
+          "rect": [12, 50, 660, 26],
+          "text": "WASD/ARROWS MOVE // SPACE PULSE NOVA // SHIFT DASH // R RESTART // REACH WAVE 4 TO WIN",
+          "visible": true,
+          "z_index": 10
+        }
+      },
+      "label": "HUD Controls Hint",
+      "parent": null
     }
   },
   "id": "30000000-0000-4000-8000-000000000000",

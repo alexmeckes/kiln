@@ -263,6 +263,10 @@ pub struct ExportOptions {
     pub width: Option<u32>,
     #[arg(long)]
     pub height: Option<u32>,
+    /// Desktop only: write `steam_appid.txt` into the exported package root for Steamworks builds.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_appid: Option<u32>,
 }
 
 pub fn targets() -> Value {
@@ -306,7 +310,8 @@ pub fn options_schema() -> Value {
                 "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
                 "backend":{"type":"string","enum":["auto","webgl","webgpu","native"],"default":"webgl"},
                 "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
-                "height":{"type":"integer","minimum":240,"maximum":8192,"default":720}
+                "height":{"type":"integer","minimum":240,"maximum":8192,"default":720},
+                "steam_appid":{"type":"integer","minimum":1,"description":"Desktop only: write steam_appid.txt for Steamworks packaging."}
             }})
         })
         .clone()
@@ -347,6 +352,25 @@ impl Project {
                 "--shell ship requires --target web",
                 json!({"target":options.target}),
             ));
+        }
+        if let Some(app_id) = options.steam_appid {
+            if !matches!(
+                options.target,
+                ExportTarget::Windows | ExportTarget::Macos | ExportTarget::Linux
+            ) {
+                return Err(CliError::new(
+                    "invalid_export_options",
+                    "--steam-appid requires a desktop export target (windows, macos, or linux)",
+                    json!({"target":options.target,"steam_appid":app_id}),
+                ));
+            }
+            if let Err(message) = engine_platform_host::steam::validate_steam_appid(app_id) {
+                return Err(CliError::new(
+                    "invalid_steam_appid",
+                    message,
+                    json!({"steam_appid":app_id}),
+                ));
+            }
         }
         options.target.validate_host()?;
         if options.target != ExportTarget::Ios && options.ios_platform.is_some() {
@@ -449,11 +473,12 @@ impl Project {
             };
             return android::package(self, relative, web, output, config, &sdk, &request);
         }
-        package_desktop(
+        package_desktop_with_steam(
             self,
             output,
             options.target,
             config,
+            options.steam_appid,
             |project, player| project.export_web_payload(relative, web, player),
             |project| {
                 if options.backend == DesktopBackend::Native {
@@ -661,10 +686,39 @@ pub(crate) fn package_desktop(
     project: &Project,
     output: &Path,
     target: ExportTarget,
-    mut config: engine_desktop::DesktopConfig,
+    config: engine_desktop::DesktopConfig,
     stage_payload: impl FnOnce(&Project, &Path) -> Result<Value, CliError>,
     build_shell: impl FnOnce(&Project) -> Result<Value, CliError>,
 ) -> Result<Value, CliError> {
+    package_desktop_with_steam(
+        project,
+        output,
+        target,
+        config,
+        None,
+        stage_payload,
+        build_shell,
+    )
+}
+
+pub(crate) fn package_desktop_with_steam(
+    project: &Project,
+    output: &Path,
+    target: ExportTarget,
+    mut config: engine_desktop::DesktopConfig,
+    steam_appid: Option<u32>,
+    stage_payload: impl FnOnce(&Project, &Path) -> Result<Value, CliError>,
+    build_shell: impl FnOnce(&Project) -> Result<Value, CliError>,
+) -> Result<Value, CliError> {
+    if let Some(app_id) = steam_appid
+        && let Err(message) = engine_platform_host::steam::validate_steam_appid(app_id)
+    {
+        return Err(CliError::new(
+            "invalid_steam_appid",
+            message,
+            json!({"steam_appid": app_id}),
+        ));
+    }
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -787,6 +841,17 @@ pub(crate) fn package_desktop(
                 ));
             }
         }
+        if let Some(app_id) = steam_appid {
+            engine_platform_host::steam::write_steam_appid_file(&staging, app_id).map_err(
+                |message| {
+                    CliError::new(
+                        "steam_appid_write_failed",
+                        message,
+                        json!({"steam_appid": app_id}),
+                    )
+                },
+            )?;
+        }
         let payloads = package_index(&staging, Some((&executable, executable_limit)))?;
         // The package records stable build evidence, not this machine's private
         // Cargo cache location. The delivered executable has its own relative
@@ -794,7 +859,7 @@ pub(crate) fn package_desktop(
         if let Some(provenance) = shell.as_object_mut() {
             provenance.remove("executable");
         }
-        let manifest = json!({
+        let mut manifest = json!({
             "format_version":1,"engine_version":env!("CARGO_PKG_VERSION"),"package_kind":"desktop_player",
             "target":target,"target_arch":shell["target_arch"],"target_triple":shell["target_triple"],"app_name":app_name,
             "app_id":config.app_id,"app_version":config.app_version,"backend":config.backend,
@@ -811,14 +876,27 @@ pub(crate) fn package_desktop(
             "storage":{"scope":"per_user_app_id","app_id":config.app_id,"survives_relaunch":true},
             "build_scope":if config.backend == engine_desktop::RendererBackend::Native {"native Rust application factory and shared wgpu renderer for host OS and architecture"} else {"native shell for the host OS and architecture; unchanged Wasm simulation"}
         });
+        if let Some(app_id) = steam_appid
+            && let Some(obj) = manifest.as_object_mut()
+        {
+            obj.insert("steam_appid".into(), json!(app_id));
+        }
         atomic_write_new(
             &staging.join("export-manifest.json"),
             &serde_json::to_vec_pretty(&manifest).map_err(crate::serialization_error)?,
         )?;
         publish_desktop(&staging, output)?;
-        Ok(
-            json!({"output":fs::canonicalize(output).map_err(|error| CliError::io(output,error))?,"manifest":manifest,"launch_path":fs::canonicalize(output.join(&launch_path)).map_err(|error| CliError::io(output,error))?}),
-        )
+        let mut result = json!({
+            "output": fs::canonicalize(output).map_err(|error| CliError::io(output, error))?,
+            "manifest": manifest,
+            "launch_path": fs::canonicalize(output.join(&launch_path)).map_err(|error| CliError::io(output, error))?,
+        });
+        if let Some(app_id) = steam_appid
+            && let Some(obj) = result.as_object_mut()
+        {
+            obj.insert("steam_appid".into(), json!(app_id));
+        }
+        Ok(result)
     })();
     if attempt.is_err() {
         let _ = fs::remove_dir_all(&staging);
@@ -1904,5 +1982,134 @@ mod tests {
             assert_eq!(err.code, "export_target_unavailable");
             assert_eq!(err.details["required_host_os"], "linux");
         }
+    }
+
+    #[test]
+    fn steam_desktop_export_validates_appid_rejects_non_desktop_and_passes_verify_package() {
+        let (_directory, project, web) = fixture();
+
+        // 1. Reject --steam-appid on non-desktop targets upfront before host/build checks.
+        for (target, backend) in [
+            (ExportTarget::Web, DesktopBackend::Webgl),
+            (ExportTarget::Android, DesktopBackend::Native),
+            (ExportTarget::Ios, DesktopBackend::Native),
+        ] {
+            let output = project
+                .root()
+                .join(format!("exports/non-desktop-{}", target.name()));
+            let err = project
+                .export_with_options(
+                    "scene.json",
+                    &web,
+                    &output,
+                    ExportOptions {
+                        target,
+                        backend,
+                        app_id: Some("com.example.steam".into()),
+                        steam_appid: Some(480),
+                        ..ExportOptions::default()
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(err.code, "invalid_export_options");
+            assert!(!output.exists());
+        }
+
+        // 2. Reject --steam-appid 0 upfront with invalid_steam_appid.
+        let zero_out = project.root().join("exports/steam-zero");
+        let zero_err = project
+            .export_with_options(
+                "scene.json",
+                &web,
+                &zero_out,
+                ExportOptions {
+                    target: ExportTarget::Windows,
+                    app_id: Some("com.example.steam".into()),
+                    steam_appid: Some(0),
+                    ..ExportOptions::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(zero_err.code, "invalid_steam_appid");
+        assert!(!zero_out.exists());
+
+        // 3. Desktop package with steam_appid writes steam_appid.txt, records manifest metadata,
+        //    and passes `kiln verify-package --require-steam --steam-appid 480` end-to-end!
+        let output = project.root().join("exports/steam-windows");
+        let shell_dir = tempfile::tempdir().unwrap();
+        let fake_exe = shell_dir.path().join("engine-game.exe");
+        let exe_bytes = b"MZ-steam-test-shell-binary";
+        fs::write(&fake_exe, exe_bytes).unwrap();
+        let exe_sha = digest(exe_bytes);
+
+        let config = desktop_config(&project, &options(ExportTarget::Windows)).unwrap();
+        let exported = package_desktop_with_steam(
+            &project,
+            &output,
+            ExportTarget::Windows,
+            config,
+            Some(480),
+            |project, player| project.export_web_payload("scene.json", &web, player),
+            |_| {
+                Ok(json!({
+                    "executable": fake_exe,
+                    "sha256": exe_sha,
+                    "profile": "release",
+                    "target_arch": std::env::consts::ARCH,
+                    "target_triple": "x86_64-pc-windows-msvc"
+                }))
+            },
+        )
+        .unwrap();
+
+        assert_eq!(exported["steam_appid"], 480);
+        assert_eq!(exported["manifest"]["steam_appid"], 480);
+        let appid_file = output.join(engine_platform_host::steam::STEAM_APPID_FILENAME);
+        assert_eq!(fs::read_to_string(&appid_file).unwrap(), "480\n");
+        assert!(
+            exported["manifest"]["payloads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["path"] == "steam_appid.txt")
+        );
+
+        let verified = crate::verify_package::verify_with_options(
+            &output,
+            None,
+            None,
+            crate::verify_package::SteamVerifyOptions {
+                require_steam: true,
+                expected_app_id: Some(480),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            verified["passed"], true,
+            "expected Steam package verification to pass: {verified}"
+        );
+        let steam_check = verified["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "desktop.steam_appid")
+            .expect("desktop.steam_appid check");
+        assert_eq!(steam_check["passed"], true);
+
+        // 4. Wrong expected AppID fails desktop.steam_appid; non-Steam verify still flags dev marker.
+        let wrong_id = crate::verify_package::verify_with_options(
+            &output,
+            None,
+            None,
+            crate::verify_package::SteamVerifyOptions {
+                require_steam: true,
+                expected_app_id: Some(999),
+            },
+        )
+        .unwrap();
+        assert_eq!(wrong_id["passed"], false);
+
+        let non_steam = crate::verify_package::verify(&output, None).unwrap();
+        assert_eq!(non_steam["passed"], false);
     }
 }

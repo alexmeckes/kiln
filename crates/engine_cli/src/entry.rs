@@ -864,6 +864,45 @@ mod tests {
         ));
 
         let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "export",
+            "--scene",
+            "scenes/main.scene.json",
+            "--output",
+            "dist",
+            "--target",
+            "windows",
+            "--backend",
+            "native",
+            "--app-id",
+            "com.example.steam",
+            "--steam-appid",
+            "480",
+        ])
+        .unwrap();
+        let Command::Export { options, .. } = parsed.command else {
+            panic!("expected export");
+        };
+        assert_eq!(options.steam_appid, Some(480));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "doctor",
+            "--project",
+            ".",
+            "--fix",
+            "--dry-run",
+            "--perf-only",
+        ])
+        .unwrap();
+        let Command::Doctor { options, .. } = parsed.command else {
+            panic!("expected doctor");
+        };
+        assert!(options.fix);
+        assert!(options.dry_run);
+        assert!(options.perf_only);
+
+        let parsed = EntryCli::try_parse_from([
             "engine",
             "discover",
             "--project",
