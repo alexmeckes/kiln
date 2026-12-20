@@ -1278,9 +1278,9 @@ impl SceneRenderer {
         if !sprite_quads.is_empty() {
             // Keep CPU staging within PER_BUFFER_LIMIT so 16k-65k sprite frames upload in
             // bounded chunks without triggering a 10+ MiB trim/reallocation every frame.
-            let max_chunk =
-                (staging::PER_BUFFER_LIMIT / std::mem::size_of::<sprites::Instance>()).max(1);
+            let max_chunk = staging::max_elements::<sprites::Instance>();
             if sprite_quads.len() <= max_chunk {
+                staging::reserve_bounded(&mut staging.uploads.sprites, sprite_quads.len());
                 staging
                     .uploads
                     .sprites
@@ -1292,6 +1292,7 @@ impl SceneRenderer {
                 );
             } else {
                 let stride = std::mem::size_of::<sprites::Instance>() as u64;
+                staging::reserve_bounded(&mut staging.uploads.sprites, max_chunk);
                 for (chunk_idx, chunk) in sprite_quads.chunks(max_chunk).enumerate() {
                     staging.uploads.sprites.clear();
                     staging
@@ -1698,11 +1699,12 @@ impl SceneRenderer {
             }
         }
         let instances = &mut staging.uploads.meshes;
+        staging::reserve_bounded(instances, group_lists.total_len());
         let batches = &mut staging.containers.batches;
         let group_order = &mut staging.containers.group_order;
         group_order.extend(0..group_keys.len());
+        let programs = self.programs.borrow();
         if group_order.len() > 1 {
-            let programs = self.programs.borrow();
             group_order.sort_unstable_by(|&a, &b| {
                 let (ga, ma, sa) = &group_keys[a];
                 let (gb, mb, sb) = &group_keys[b];
@@ -1711,20 +1713,15 @@ impl SceneRenderer {
                     .then_with(|| sa.cmp(sb))
             });
         }
+        batches.reserve(group_order.len());
         for &slot in group_order.iter() {
             let (geometry, material, skin) = group_keys[slot];
             let start = instances.len() as u32;
             group_lists.extend_into(slot, instances);
             let end = instances.len() as u32;
-            let has_vertex_program = material.program.is_some_and(|id| {
-                self.programs
-                    .borrow()
-                    .programs
-                    .by_id(id)
-                    .source
-                    .vertex
-                    .is_some()
-            });
+            let has_vertex_program = material
+                .program
+                .is_some_and(|id| programs.programs.by_id(id).source.vertex.is_some());
             let world_bounds = if skin.is_some()
                 || matches!(geometry, Geometry::Morphed(..))
                 || has_vertex_program
@@ -1753,6 +1750,7 @@ impl SceneRenderer {
                 end,
             });
         }
+        drop(programs);
         let static_count = if presence.instance_set || !self.instance_sets.is_empty() {
             self.append_instance_sets(entities, &environment, batches)?
         } else {
@@ -1851,7 +1849,7 @@ impl SceneRenderer {
             TransparentDraw<'_>,
         > = BorrowedVecLease::new(&mut staging.containers.transparent_draws);
         let billboard_instances = &mut staging.uploads.billboards;
-        billboard_instances.reserve(particle_frame.billboards.len());
+        staging::reserve_bounded(billboard_instances, particle_frame.billboards.len());
         for entry in transparent_order.drain(..) {
             match entry.item {
                 particles::TransparentItem::Trail(index) => {

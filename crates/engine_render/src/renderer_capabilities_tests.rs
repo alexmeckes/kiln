@@ -6548,3 +6548,320 @@ fn wave45_hemisphere_ambient_and_specular_aa_preserve_defaults_and_render_on_gpu
 
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave46_bilateral_ssao_denoise_preserves_silhouettes_smooths_creases_and_staging_avoids_spurious_trims_on_gpu()
+ {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 1.0, 0.0],
+                "yaw": 0.45,
+                "pitch": 0.35,
+                "distance": 6.0,
+                "ortho_height": 6.0,
+                "fov_y": 0.85,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let make_box = |id: &str, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "box",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": scale,
+            "color": color,
+            "roughness": 0.85,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+    let make_pipe = |ssao: Option<serde_json::Value>| -> RenderEntity {
+        let mut post = serde_json::json!({
+            "exposure": 1.0,
+            "tone_mapping": "aces"
+        });
+        if let Some(ssao_val) = ssao {
+            post["ssao"] = ssao_val;
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8460000-0000-4000-8000-000000000001",
+            "label": "BilateralSsaoPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": {
+                    "ambient": [0.7, 0.7, 0.7],
+                    "light_color": [1.5, 1.5, 1.5],
+                    "fog_density": 0.0,
+                    "shadows": false
+                },
+                "post": post
+            }
+        }))
+        .unwrap()
+    };
+    let render = |renderer: &mut SceneRenderer, entities: &[RenderEntity]| -> CapturedFrame {
+        pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+        renderer.draw_entities(entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    // Part 1 & 2: Concave room corner proves bit-exact disabled parity, strong crease darkening,
+    // and smooth low-noise flat floor under joint depth+normal bilateral filtering.
+    let floor = make_box(
+        "e8460000-0000-4000-8000-000000000010",
+        [0.0, -0.5, 0.0],
+        [10.0, 1.0, 10.0],
+        [0.85, 0.85, 0.85],
+    );
+    let back_wall = make_box(
+        "e8460000-0000-4000-8000-000000000011",
+        [0.0, 2.0, -1.5],
+        [10.0, 5.0, 1.0],
+        [0.85, 0.85, 0.85],
+    );
+    let side_wall = make_box(
+        "e8460000-0000-4000-8000-000000000012",
+        [-1.5, 2.0, 0.0],
+        [1.0, 5.0, 10.0],
+        [0.85, 0.85, 0.85],
+    );
+
+    let f_omitted = render(
+        &mut renderer,
+        &[
+            make_pipe(None),
+            floor.clone(),
+            back_wall.clone(),
+            side_wall.clone(),
+        ],
+    );
+    let f_disabled = render(
+        &mut renderer,
+        &[
+            make_pipe(Some(serde_json::json!({
+                "enabled": false,
+                "radius": 1.4,
+                "bias": 0.025,
+                "intensity": 1.8
+            }))),
+            floor.clone(),
+            back_wall.clone(),
+            side_wall.clone(),
+        ],
+    );
+    let f_zero_intensity = render(
+        &mut renderer,
+        &[
+            make_pipe(Some(serde_json::json!({
+                "enabled": true,
+                "radius": 1.4,
+                "bias": 0.025,
+                "intensity": 0.0
+            }))),
+            floor.clone(),
+            back_wall.clone(),
+            side_wall.clone(),
+        ],
+    );
+    assert_eq!(
+        sha(&f_omitted),
+        sha(&f_disabled),
+        "post.ssao.enabled=false must be 100% bit-exact with omitted SSAO"
+    );
+    assert_eq!(
+        sha(&f_omitted),
+        sha(&f_zero_intensity),
+        "post.ssao.intensity=0.0 must be 100% bit-exact with omitted SSAO"
+    );
+
+    let f_ssao = render(
+        &mut renderer,
+        &[
+            make_pipe(Some(serde_json::json!({
+                "enabled": true,
+                "radius": 1.4,
+                "bias": 0.025,
+                "intensity": 1.8
+            }))),
+            floor,
+            back_wall,
+            side_wall,
+        ],
+    );
+    let mut max_crease_drop = 0i32;
+    for y in 42..96 {
+        for x in 20..88 {
+            let idx = (y * 128 + x) * 4;
+            max_crease_drop =
+                max_crease_drop.max(i32::from(f_omitted.rgba[idx]) - i32::from(f_ssao.rgba[idx]));
+        }
+    }
+    assert!(
+        max_crease_drop >= 24,
+        "bilateral SSAO must retain strong concave corner darkening (max_crease_drop={max_crease_drop})"
+    );
+    // Measure adjacent horizontal pixel roughness on the open flat floor (bottom-right quadrant).
+    let mut flat_neighbor_diff_sum = 0u64;
+    let mut flat_neighbor_pairs = 0u64;
+    for y in 108..120 {
+        for x in 100..118 {
+            let a = (y * 128 + x) * 4;
+            let b = (y * 128 + x + 1) * 4;
+            flat_neighbor_diff_sum += u64::from(f_ssao.rgba[a].abs_diff(f_ssao.rgba[b]));
+            flat_neighbor_pairs += 1;
+        }
+    }
+    let avg_flat_diff = flat_neighbor_diff_sum as f64 / flat_neighbor_pairs as f64;
+    assert!(
+        avg_flat_diff <= 1.5,
+        "bilateral SSAO must remain smooth on open flat surfaces (avg_flat_diff={avg_flat_diff:.2})"
+    );
+
+    // Part 3: Sharp depth discontinuity (foreground slab in front of a far dark background wall)
+    // must NOT bleed dark AO halos onto the foreground silhouette edge.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 4.0,
+                "ortho_height": 6.0,
+                "fov_y": 0.85,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let fg_slab = make_box(
+        "e8460000-0000-4000-8000-000000000020",
+        [0.0, 0.0, 1.5],
+        [1.2, 1.2, 0.2],
+        [0.9, 0.2, 0.2],
+    );
+    let bg_wall = make_box(
+        "e8460000-0000-4000-8000-000000000021",
+        [0.0, 0.0, -5.0],
+        [16.0, 16.0, 0.4],
+        [0.2, 0.2, 0.85],
+    );
+    let f_edge_off = render(
+        &mut renderer,
+        &[make_pipe(None), fg_slab.clone(), bg_wall.clone()],
+    );
+    let f_edge_on = render(
+        &mut renderer,
+        &[
+            make_pipe(Some(serde_json::json!({
+                "enabled": true,
+                "radius": 1.6,
+                "bias": 0.025,
+                "intensity": 1.8
+            }))),
+            fg_slab,
+            bg_wall,
+        ],
+    );
+    // Scan the midline row (y=64) to locate the red foreground slab's right silhouette pixel.
+    let mut fg_right_x = None;
+    for x in (64..120).rev() {
+        let idx = (64 * 128 + x) * 4;
+        if f_edge_off.rgba[idx] > 140 && f_edge_off.rgba[idx] > f_edge_off.rgba[idx + 2] + 60 {
+            fg_right_x = Some(x);
+            break;
+        }
+    }
+    let edge_x = fg_right_x.expect("foreground red slab must be visible on midline");
+    let edge_idx = (64 * 128 + edge_x) * 4;
+    let edge_drop =
+        (i32::from(f_edge_off.rgba[edge_idx]) - i32::from(f_edge_on.rgba[edge_idx])).abs();
+    assert!(
+        edge_drop <= 2,
+        "bilateral SSAO must not bleed dark AO halos onto foreground silhouette edge (x={edge_x}, off={}, on={})",
+        f_edge_off.rgba[edge_idx],
+        f_edge_on.rgba[edge_idx]
+    );
+
+    // Part 4: Staging bounded reservation prevents spurious trim-to-zero when sprites grow from
+    // 60% -> 91% of PER_BUFFER_LIMIT (8,000 -> 12,000 sprites).
+    let white_png = CapturedFrame {
+        width: 2,
+        height: 2,
+        rgba: vec![255; 16],
+    }
+    .png_bytes()
+    .expect("white png");
+    let white_tex = format!("{:x}", Sha256::digest(&white_png));
+    renderer
+        .import_texture(&white_tex, &white_png)
+        .expect("import white texture");
+    let make_sprites = |count: u32| {
+        std::sync::Arc::new(engine_model::SpriteBatches2d {
+            batches: vec![engine_model::SpriteBatch2d {
+                texture: white_tex.clone(),
+                filter: "nearest".into(),
+                layer: 0,
+                blend: engine_model::SpriteBlend::Alpha,
+                instances: (0..count)
+                    .map(|i| engine_model::SpriteInstance2d {
+                        id: i + 1,
+                        position: [
+                            ((i % 100) as f32) * 0.02 - 1.0,
+                            ((i / 100) as f32) * 0.01 - 0.6,
+                            0.0,
+                        ],
+                        size: [0.02, 0.02],
+                        ..Default::default()
+                    })
+                    .collect(),
+            }],
+        })
+    };
+    renderer
+        .set_sprite_batches_shared(make_sprites(8_000))
+        .expect("stage 8k");
+    renderer
+        .draw_entities_with_trails(&[], &[], &[])
+        .expect("draw 8k");
+    renderer
+        .set_sprite_batches_shared(make_sprites(12_000))
+        .expect("stage 12k");
+    renderer
+        .draw_entities_with_trails(&[], &[], &[])
+        .expect("draw 12k");
+    let caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("capabilities json");
+    assert_eq!(
+        caps["cpu_staging"]["trims"],
+        serde_json::json!([0, 0, 0]),
+        "8k -> 12k sprite ramp within PER_BUFFER_LIMIT must not overshoot and trim cpu_staging"
+    );
+
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
