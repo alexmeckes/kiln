@@ -40,6 +40,34 @@ impl Default for Values {
 }
 impl Values {
     pub fn authored(value: &RenderMaterialFeatures) -> Self {
+        Self::authored_at(value, 0.0)
+    }
+    pub fn authored_at(value: &RenderMaterialFeatures, time_seconds: f32) -> Self {
+        let mut transforms = value.texture_transforms.maps();
+        if value.uv_scroll != [0.0, 0.0] {
+            let t = f64::from(time_seconds);
+            if t.is_finite() {
+                let wrap = |rate: f32| -> f32 {
+                    if rate == 0.0 {
+                        return 0.0;
+                    }
+                    let wrapped = (f64::from(rate) * t).rem_euclid(1.0) as f32;
+                    if wrapped >= 1.0 { 0.0 } else { wrapped }
+                };
+                let du = wrap(value.uv_scroll[0]);
+                let dv = wrap(value.uv_scroll[1]);
+                if du != 0.0 || dv != 0.0 {
+                    for map in &mut transforms {
+                        if du != 0.0 {
+                            map.offset[0] += du;
+                        }
+                        if dv != 0.0 {
+                            map.offset[1] += dv;
+                        }
+                    }
+                }
+            }
+        }
         Self {
             opacity: value.opacity,
             emissive: value.emissive,
@@ -58,7 +86,7 @@ impl Values {
             sheen_roughness: value.sheen_roughness,
             rim: value.rim,
             shading: value.shading,
-            transforms: value.texture_transforms.maps(),
+            transforms,
         }
     }
     #[cfg(feature = "gltf-3d")]

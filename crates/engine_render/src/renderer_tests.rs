@@ -2828,3 +2828,47 @@ fn wave46_tone_wgsl_bilateral_ssao_translates_to_wgsl_and_webgl2_glsl_es_300() {
     );
     validate_shader(program_shader::TONE);
 }
+
+#[test]
+fn wave47_material_uv_scroll_wraps_deterministically_and_preserves_zero_bit_exact() {
+    let base = engine_core::RenderMaterialFeatures::default();
+    let default_params = material::Values::default().parameters(false);
+    assert_eq!(
+        material::Values::authored_at(&base, 0.0).parameters(false),
+        default_params
+    );
+    assert_eq!(
+        material::Values::authored_at(&base, 123.45).parameters(false),
+        default_params,
+        "zero uv_scroll must be bit-exact across arbitrary presentation times"
+    );
+
+    let mut scrolling = engine_core::RenderMaterialFeatures {
+        uv_scroll: [0.5, -0.25],
+        ..Default::default()
+    };
+    scrolling.texture_transforms.color.offset = [0.125, 0.25];
+
+    let at_zero = material::Values::authored_at(&scrolling, 0.0).parameters(false);
+    let at_half = material::Values::authored_at(&scrolling, 0.5).parameters(false);
+    let at_full_cycle = material::Values::authored_at(&scrolling, 4.0).parameters(false);
+    assert_eq!(
+        at_full_cycle, at_zero,
+        "exact integer UV scroll cycle must wrap bit-for-bit back to time=0"
+    );
+    assert_ne!(at_half, at_zero);
+
+    // Slot 0 (color) starts at offset [0.125, 0.25]; at t=0.5, du=+0.25, dv=(-0.125).rem_euclid(1)=+0.875.
+    assert_eq!(f32::from_bits(at_half[12]), 0.125 + 0.25);
+    assert_eq!(f32::from_bits(at_half[13]), 0.25 + 0.875);
+    // All remaining 4 map slots (normal, MR, emissive, occlusion) advance by the same (du, dv).
+    for slot in 1..5 {
+        let start = 12 + slot * 8;
+        assert_eq!(f32::from_bits(at_half[start]), 0.25);
+        assert_eq!(f32::from_bits(at_half[start + 1]), 0.875);
+    }
+
+    // Long-session f64 wrap avoids f32 drift after 100,000 seconds.
+    let at_long = material::Values::authored_at(&scrolling, 100_000.0).parameters(false);
+    assert_eq!(at_long, at_zero);
+}
