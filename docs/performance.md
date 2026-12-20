@@ -4285,3 +4285,26 @@ budgets:
     (`engine.activation@1`), surfacing `#perf-audit-spawn-bar` and inline row
     Toggle Active buttons routed through Studio's guarded `engine.apply`
     revision pipeline (`createElement` + `textContent`, zero `innerHTML`).
+- **Wave 49 `engine_numeric` BigNum deep performance pass (`crates/engine_numeric/src/{transcend.rs, arith.rs}`)**:
+  - **IEEE-754 `u128` `exp10_unit_f64` (`crates/engine_numeric/src/transcend.rs`)**:
+    replaces `BigNum::from_f64(libm::exp10(y - whole))` (which previously
+    formatted via `core::fmt` `{v:e}` and re-parsed ASCII digits) with direct
+    bit extraction and exact `u128` multiply-shift half-even rounding (plus an
+    exact `frac == 0.0` fast path), cutting release `pow_f64` from `365.6 ns`
+    (Wave 48 smoke; `612.8 ns` local baseline) down to **`45.4–48.7 ns`**
+    (`~7.8×–13.0×` faster, `9.6×` headroom under the `450 ns` budget) while
+    preserving `from_f64` shortest-decimal semantics and bit-exact native ==
+    `wasm32` parity.
+  - **Zero-`__floattidf` Euclidean `div_sig_exact` (`crates/engine_numeric/src/arith.rs`)**:
+    specializes `checked_div` to 18-digit scale (`10^17`/`10^18`) with a single
+    `f64` reciprocal, signed `i64 <-> f64` refinement (`(diff >> 16) as i64`),
+    and exact Euclidean invariant correction (`0 <= r < d`, `2 * r` vs `d`
+    half-even rounding), cutting release `checked_div` from `46.2 ns` down to
+    **`10.0–11.8 ns`** (`~4.5×` faster) with 100% bit-exact parity across all
+    3,000+ oracle vectors and 200,000 randomized `u128` checks.
+  - **`u64`-aligned `checked_add`, `div_pow10_le18`, & inlined `mul_nonzero` (`crates/engine_numeric/src/arith.rs`)**:
+    eliminates 128-bit scaling/division from `checked_add` (`16.8 ns` →
+    **`12.2 ns`**) via `div_pow10_u64` + direct `d == 18` / `d >= 19` paths,
+    and replaces 128-bit remainder calculation in `div_pow10_le18` with low-64
+    wrapping arithmetic + inlined `mul_nonzero` in `checked_powi` (`112.1 ns` →
+    **`31.4–35.9 ns`**, `3.3×` faster; `checked_mul` `9.5 ns` → **`6.2–7.3 ns`**).
