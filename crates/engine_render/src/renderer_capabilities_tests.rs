@@ -7194,7 +7194,7 @@ fn pr3_batch_cull_back_and_device_limits_selection_cover_native_and_webgl2() {
         material::Values::default().parameters(false),
     );
     opaque_mat.parameters[4] = 0; // Opaque
-    let mut mask_mat = opaque_mat.clone();
+    let mut mask_mat = opaque_mat;
     mask_mat.parameters[4] = 1; // Mask
 
     let plain = Instance::with_model(Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.5, 0.0);

@@ -1,0 +1,410 @@
+//! Renderer capability reporting JSON and preview draw entrypoints.
+use super::*;
+
+impl SceneRenderer {
+    pub fn capabilities_json(&self) -> String {
+        const _: () = assert!(engine_model::MAX_DEBUG_SEGMENTS == 4096);
+        const _: () = assert!(engine_model::DEBUG_CIRCLE_SEGMENTS == 32);
+        const _: () = assert!(skin::MAX_SKIN_BINDINGS == 512);
+        const _: () = assert!(skin::MAX_DEFORMED_VERTICES == 2_000_000);
+        const _: () = assert!(local_shadows::MAX_FACES == 12);
+        const _: () = assert!(engine_core::procedural_geometry::MAX_PROCEDURAL_MESHES == 128);
+        const _: () = assert!(engine_core::procedural_geometry::MAX_PROCEDURAL_VERTICES == 65_536);
+        const _: () = assert!(engine_core::procedural_geometry::MAX_PROCEDURAL_INDICES == 196_608);
+        const _: () =
+            assert!(engine_core::procedural_geometry::MAX_PROCEDURAL_SCENE_VERTICES == 262_144);
+        const _: () =
+            assert!(engine_core::procedural_geometry::MAX_PROCEDURAL_SCENE_INDICES == 786_432);
+        const _: () = assert!(engine_model::MAX_TERRAINS == 16);
+        const _: () = assert!(engine_model::MAX_TERRAIN_SAMPLES == 65_536);
+        const _: () = assert!(lighting::MAX_LIGHTS == 16);
+        const _: () = assert!(engine_features::MAX_WORLD_PARTICLES == 8192);
+        const _: () = assert!(trails::MAX_EMITTERS == 32);
+        const _: () = assert!(trails::MAX_POINTS_PER_EMITTER == 128);
+        const _: () = assert!(trails::MAX_POINTS == 4096);
+        const _: () = assert!(trails::MAX_VERTICES == 24_384);
+        const _: () = assert!(engine_model::MAX_LIGHTS2D == 32);
+        const _: () = assert!(engine_model::MAX_OCCLUDERS2D == 32);
+        const _: () = assert!(engine_model::MAX_OCCLUDER_EDGES2D == 128);
+        const _: () = assert!(outline::MAX_OWNERS == 512);
+        const _: () = assert!(engine_model::MAX_2D_QUADS == 65_536);
+        const _: () = assert!(
+            engine_model::MAX_2D_QUADS + engine_features::MAX_WORLD_PARTICLES as usize == 73_728
+        );
+        const _: () = assert!(post::MAX_TARGET_BYTES == 268_435_456);
+        const _: () = assert!(program_gpu::MAX_PROGRAMS == 32);
+        const _: () = assert!(program_gpu::MAX_PROGRAM_BYTES == 524_288);
+        #[cfg(not(target_arch = "wasm32"))]
+        const _: () = assert!(MAX_CAPTURE_SIDE == 2048 && MAX_CAPTURE_PIXELS == 4_194_304);
+
+        const CAPABILITIES_STATIC_JSON: &str = r#"{
+            "debug_draw":{"component":"engine.debug_draw@1","max_segments":4096,"circle_segments":32,"lifetime":"explicit replacement/clear/destruction","picking":false,"depth_test":true},
+            "skinning":{"gpu":true,"influences":4,"joints_per_skin":64,"passes":["color","shadow"],"palette":"immutable per-draw uniform buffer","normal_transform":"inverse-transpose of blended skin linear transform, then mesh inverse-transpose","minimum_absolute_blend_determinant":1e-12,"max_palette_bindings":512,"max_deformed_vertices":2000000,"last_draws":0,"last_vertices":0,"picking":"CPU deformed triangles","bounds":"CPU deformed vertices"},
+            "morphs":{"max_targets":32,"last_vertices":0,"last_uploads":0,"last_upload_bytes":0,"max_deformed_vertices":2000000,"order":"mesh-local morph before skinning","passes":["color","directional_shadow","local_shadow","bounds","picking"],"upload":"immutable per-actor CPU-deformed vertices"},
+            "local_shadows":{"supported":true,"max_faces":12,"active_faces":0,"point_faces":6,"spot_faces":1,"rect_faces":4,"rect_samples":4,"atlas_size":0,"face_size":0,"filter":"four-tap comparison PCF; clamped per-face","caster_alpha":"opaque and mask only"},
+            "environment_lighting":{"draws":null,"max_probes":8,"diffuse":"nine image-derived SH coefficients","reflection":"16 GGX importance samples with mip filtering","probes":"static sphere selected at owner origin by priority/distance/UUID","lightmaps":"explicit sRGB irradiance replaces diffuse ambient"},
+            "effects_expansion":{"decal_input_triangles":0,"receiver_lookup_entity_visits":0,"decal_output_triangles":0,"mesh_particle_triangles":0,"soft_depth":"opaque prepass, view-space metres","decals":"explicit receiver clipping, read-only"},
+            "gpu_particles":{"supported":false,"compute":true,"max_emitters":32,"max_particles":65536,"instance_stride":48,"max_output_bytes":3145728,"draws":null,"soft_distance_max":100,"transparency":"legacy owner/slot alpha or shared weighted accumulation; additive after resolve","weighted_triangle_limit":4096,"fallback":"none; WebGL2 explicitly unsupported"},
+            "procedural_geometry":{"max_meshes":128,"max_vertices_per_mesh":65536,"max_indices_per_mesh":196608,"max_scene_vertices":262144,"max_scene_indices":786432,"cached_content_count":0,"cached_vertices":0,"cached_indices":0,"cached_gpu_buffer_bytes":0,"bounds":"current component vertices; composed world matrices","picking":"current indexed triangles before or after GPU drawing","cache":"transient content-addressed geometry shared across color and shadow passes"},
+            "terrain":{"max_owners":16,"max_samples":65536,"cache_sources":0,"draws":null,"materials":"four weighted PBR layers with optional local XZ/triplanar color textures","lod":"edge-preserving distance tiers and opt-in continuous geometric transitions; holes retain full detail"},
+            "mesh_lod":{"draws":null,"transition":"complementary 4x4 screen dithering","picking":"dominant resident representation","streaming":"immutable static GLBs; base mesh remains resident"},
+            "mesh_batches":{"instances":0,"draw_batches":0,"lod_culled_entities":0,"sharing":"opaque/masked geometry + material + skin palette; transforms and colors instanced","transparent":"stable depth-sorted primitive draws","picking":"stable entity UUID, same selected LOD"},
+            "materials":{"shading":["pbr","unlit","toon"],"unlit":"linear base-color factors and decoded color textures plus emission, followed by fog and shared post; ignores 3D lighting","maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb","occlusion_linear_r"],"uv_sets":[0,1],"uv_transforms":"per-map offset + rotation * (UV * scale)","alpha":["opaque","mask","blend"],"transparent_order":"sorted center depth by default; opt-in weighted OIT with additive effects after resolve","normal_basis":"authored tangent or world/UV derivatives","active_bindings":0,"max_bindings":2048,"active_punctual_lights":0,"max_punctual_lights":16},
+            "render_work":{"material_binding_creations":0,"material_buffer_creations":0,"material_binding_reuses":0,"material_uniform_upload_bytes":0,"copied_view_entities":0,"scope":"cumulative renderer-local work; excludes driver allocations and simulation"},
+            "particles":{"active_count":0,"culled_count":0,"hidden_count":0,"billboard_batch_count":0,"maximum_particles":8192,"billboard_instance_capacity":0,"billboard_instance_buffer_bytes":0,"shared_xy_instance_capacity":0,"shared_xy_instance_buffer_bytes":0,"clock":"fixed simulation tick; drawing, culling and asset loading never advance it","material":"unlit linear RGBA; optional emitter surface fragment program and sRGB atlas; fixed linear clamp, mip zero","blend":"straight alpha or source-alpha additive with destination alpha preserved","xy_order":"shared sprite layer, world Z, emitter UUID, particle serial","billboard_order":"shared blended-mesh camera depth far-to-near, entity UUID, primitive/particle serial","depth":"billboards test opaque depth and never write depth; XY shares 2D overlay composition","limits":"default center sorting or opt-in weighted OIT for intersecting transparency; no particle shadows or picking"},
+            "trails":{"strip_count":0,"point_count":0,"visible_strips":0,"hidden_strips":0,"culled_segments":0,"degenerate_segments":0,"split_joins":0,"vertex_count":0,"draw_count":0,"vertex_capacity":0,"vertex_buffer_bytes":0,"maximum_emitters":32,"maximum_points_per_emitter":128,"maximum_points":4096,"maximum_vertices":24384,"soft_distance_max":100,"soft_depth":"billboard-only; shared opaque depth","maximum_particle_emitters":64,"maximum_histories_per_particle_emitter":256,"maximum_points_per_particle_history":64,"geometry":"shared-edge clamped miter, at most twice local half-width; short corners narrow; butt caps","clock":"immutable completed fixed-tick projection; extrusion never samples history","material":"unlit linear RGBA, whole sRGB texture, linear clamp mip zero; alpha or additive","xy_order":"shared sprite layer, world Z, emitter UUID, primitive kind, point serial","billboard_order":"shared mesh/particle depth far-to-near, UUID, primitive kind, point serial","limits":"view-degenerate segments split; intersecting transparency uses center sorting or opt-in weighted OIT; no lights, shadows or picking"},
+            "lighting2d":{"maximum_lights":32,"maximum_occluders":32,"maximum_edges":128,"active_lights":0,"active_occluders":0,"active_edges":0,"shadow_algorithm":"hard XY segment visibility or fixed8-tap source-disc visibility","normal_maps":"linear tangent-space atlas; +Y points against increasing V; explicit height","soft_shadow_taps":8,"receiver_contract":"opted-in sprites and tilemaps; linear base color lit, emission unlit","uniform_bytes":0},
+            "outlines":{"supported":true,"maximum_owners":512,"active_owners":0,"pass_count":0,"width_internal_pixels":[1,4],"shape":"outward square/Chebyshev dilation; cross/square kernel under pixel.outlines","strength":"outline.strength draws DstColor x strength on linear light instead of the flat color","crease":"outline.crease adds linear light on convex interior edges of one owner (1 - dot(n_p, n_q) > pixel.outlines.normal_threshold); pixel mode with pixel.outlines.enabled only","identity":"exact sorted entity owner and 16-bit instance index; no hashes","source":"opaque/mask 3D geometry; blend styles dormant","instances":"entity, instance and none; burst indices aligned across mesh parts","order":"after opaque before transparency, sprites and post","fog":"outline color is linear unlit; no additional fog","prepass":"RGBA8 packed24 depth plus RGBA8 exact32 identity, plus RGBA8 octahedral normal (RG) when crease lines are active; MRT","outline_prepass":"mrt","extra_target_bytes_per_pixel":0,"style_uniform_bytes_per_view":0,"pipeline_preparation":"eager renderer/program admission; no optional targets/style buffers/passes without eligible source","batching":"outlined automatic batches split by owner; explicit instance tables retain buffers across style edits"},
+            "toon_shading":{"supported":true,"bands":[2,8],"palette":"sRGB atlas, integer mip-zero fetch; alpha ignored","row":"clamp(base row + row offset + instance palette row, 0, atlas height - 1)","inline":"linear RGB; row selection ignored","lighting":"Lambert luminance directional + bounded local lights with shadows; ambient hemisphere; no image/specular/lightmap contribution","max_fragment_textures":14,"row_variation":"instance lane; no material batch split or static table upload","parts":"GLB material name -> base row for meshes with an authored material","texture_modes":["none","multiply","row_index"],"row_index":"base-color red byte, integer mip-zero fetch from the undecoded view; replaces row and parts","glint":"Blinn light_scale*lum(sun)*max(N.H,0)^shininess*shadow at or above threshold replaces the ramp colour","dither":"boundary slides by (bayer-0.5)*dither times the band width below (down) or above (up; the top boundary uses below), internal 4x4 Bayer grid; at most one band from the plain step","row_clamped":0,"row_clamped_scope":"last view; one per toon-shaded draw or mesh part whose authored row + offset lies past the atlas; dormant PBR/unlit toon settings, instance-lane and texel rows are not counted"},
+            "sprites":{"quad_count":0,"batch_count":0,"maximum_quads":73728,"maximum_sprite_tile_quads":65536,"maximum_particle_quads":8192,"blend":"straight alpha in linear scene accumulation before shared post","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"sprite rectangle, deformed skin triangles or occupied tile; no alpha mask","compositing":"2D layer after 3D transparent content, before bloom/tone/FXAA","visibility":null,"visibility_scope":"last view; sprite/tile cells only; skipped tile cells include empty slots; picking and asset residency are unculled","instance_upload_bytes":0,"instance_buffer_bytes":0},
+            "render_targets":{"target_allocations":0,"pipeline_prepares":0,"allocation_bytes":0},
+            "material_programs":{"accepted_count":0,"accepted_source_bytes":0,"pending_count":0,"pending_source_bytes":0,"max_programs":32,"max_source_bytes":524288,"parameters":16,"textures":4,"stages":["mesh","shadow","sprite","tilemap","post"],"post_effects":{"max_passes":4,"domain":"post","input":"preceding linear color and original normalized opaque depth; background1","order":"after scene, before bloom/tone/FXAA/UI","targets_per_view":2,"time":"fixed-tick presentation seconds","history":false},"vertex_deformation":{"supported":true,"static_meshes":true,"skinning":false,"morphs":false,"bounds":"enforced_local_radius","picking":"undeformed_geometry"},"immutable_source_sha256":true},
+            "camera_snapping":{"field":"engine.render_pipeline@1.resolution.snap_camera","default":false,"projections":["orthographic","2d"],"perspective":"unsupported_projection; unchanged","scope":"primary camera only; camera_json retains unsnapped source; viewport_mapping.camera_snap reports effective offset and step","objects":"unsnapped","compensation":"optional resolution.subpixel_compensation with overscan1..4; fractional internal crop; precision_limit source-camera fallback"},
+            "camera_modes":["perspective","orthographic","2d"]
+        }"#;
+        const CAPABILITIES_RENDER_PIPELINE_JSON: &str = r#"{
+            "resolution":null,"resolved_resolution":null,"transparency":null,
+            "weighted_transparency_supported":false,"weighted_triangle_limit":4096,"weighted_radiance_limit":64,
+            "hdr_requested":null,"hdr_selected":"rgba8unorm","hdr_supported":false,"hdr_active":false,"fallback":null,
+            "active_target_bytes":0,"retained_target_bytes":0,"pending_target_bytes":0,
+            "max_active_target_bytes":268435456,"max_resident_target_bytes":536870912,"max_secondary_views":4,
+            "views":null,"post":null,"bloom_active":false,
+            "post_pass_count":0,"composition_pass_count":0,"scene_pass_count":0,"total_pass_count":0,
+            "scene_passes":["directional_shadow","local_shadow_atlas","linear_scene_3d_and_2d","editor_overlay"],
+            "presentation_time_seconds":0,
+            "picking":"primary view geometry; fragment effects do not change picking",
+            "view_sampling":"read-only same entities and presentation time; each view submission precedes the next camera upload"
+        }"#;
+
+        let mut value = self.capabilities.clone();
+        if let Some(base) =
+            engine_model::parse_static_json(CAPABILITIES_STATIC_JSON).as_object_mut()
+        {
+            value
+                .as_object_mut()
+                .expect("capabilities object")
+                .append(base);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut offscreen = engine_model::parse_static_json(
+                r#"{"headless":false,"max_side":2048,"max_pixels":4194304,"format":"top-left packed RGBA8 sRGB","shared_native_ui":true,"gpu_wait_seconds":10,"surface_required":false}"#,
+            );
+            offscreen["headless"] = self.surface.is_none().into();
+            value["offscreen_capture"] = offscreen;
+        }
+
+        value["skinning"]["last_draws"] = self.skin_draws.into();
+        value["skinning"]["last_vertices"] = self.skin_vertices.into();
+        value["morphs"]["last_vertices"] = self.morph_vertices.into();
+        value["morphs"]["last_uploads"] = self.morph_uploads.into();
+        value["morphs"]["last_upload_bytes"] =
+            (self.morph_vertices * std::mem::size_of::<Vertex>()).into();
+        value["cached_meshes"] = self.assets.len().into();
+        value["cached_textures"] = self.textures.len().into();
+        value["texture_resident_bytes"] = (self
+            .textures
+            .values()
+            .map(|asset| asset.bytes)
+            .sum::<usize>()
+            + self
+                .assets
+                .values()
+                .map(|asset| asset.texture_bytes)
+                .sum::<usize>())
+        .into();
+        value["mesh_resident_bytes"] = self
+            .assets
+            .values()
+            .map(|a| a.resident_bytes)
+            .sum::<usize>()
+            .into();
+        value["desired_maximum_frame_latency"] = self.config.desired_maximum_frame_latency.into();
+        value["anisotropy_clamp"] = self.anisotropy_clamp.into();
+        value["culling"] = serde_json::json!({
+            "main_culled_draws": self.main_culled_draws,
+            "main_culled_instances": self.main_culled_instances,
+            "shadow_culled_draws": self.shadow_culled_draws,
+            "shadow_culled_instances": self.shadow_culled_instances,
+            "local_shadow_culled_draws": self.local_shadow_culled_draws,
+            "local_shadow_culled_instances": self.local_shadow_culled_instances,
+            "sprite_culled_quads": self.sprite_culled_quads,
+            "decal_culled_draws": self.culled_decals,
+            "trail_culled_strips": self.culled_trails,
+            "particle_culled_instances": self.culled_particles,
+            "opaque_front_to_back": true,
+            "opaque_sorted_draws": self.opaque_front_to_back_draws,
+        });
+        value["shadow_enabled"] = self.shadows.into();
+        value["shadow_culled_draws"] = self.shadow_culled_draws.into();
+        value["shadows"] = {
+            let mut receipt = self.shadow_receipt();
+            receipt["shadow_culled_draws"] = self.shadow_culled_draws.into();
+            receipt["shadow_culled_instances"] = self.shadow_culled_instances.into();
+            receipt["local_shadow_culled_draws"] = self.local_shadow_culled_draws.into();
+            receipt["local_shadow_culled_instances"] = self.local_shadow_culled_instances.into();
+            receipt
+        };
+        value["stability"] = {
+            let mut receipt = self.snap_receipt.json();
+            receipt["dither_fade_skipped"] = self.dither_skipped.into();
+            receipt
+        };
+        value["pixel_sprites"] = self.pixel_sprite_receipt.json();
+        value["local_shadows"]["active_faces"] = self.local_shadow_faces.into();
+        value["local_shadows"]["atlas_size"] = self.shadow_size.into();
+        value["local_shadows"]["face_size"] =
+            (self.shadow_size / local_shadows::ATLAS_COLUMNS).into();
+        value["environment_lighting"]["draws"] =
+            serde_json::to_value(&self.environment_receipts).expect("environment receipts");
+        value["effects_expansion"]["decal_input_triangles"] = self.effects_receipts[0].into();
+        value["effects_expansion"]["receiver_lookup_entity_visits"] =
+            self.decal_receiver_visits.into();
+        value["effects_expansion"]["decal_output_triangles"] = self.effects_receipts[1].into();
+        value["effects_expansion"]["mesh_particle_triangles"] = self.effects_receipts[2].into();
+        value["gpu_particles"]["supported"] = self.gpu_particles_supported.into();
+        value["gpu_particles"]["draws"] =
+            serde_json::to_value(&self.gpu_particle_receipts).expect("gpu particle receipts");
+        value["gpu_particles"]["resources"] = self.gpu_particle_resource_receipts();
+        value["procedural_geometry"]["cached_content_count"] = self.procedural_meshes.len().into();
+        value["procedural_geometry"]["cached_vertices"] = self
+            .procedural_meshes
+            .values()
+            .map(|mesh| mesh.cpu_vertices.len())
+            .sum::<usize>()
+            .into();
+        value["procedural_geometry"]["cached_indices"] = self
+            .procedural_meshes
+            .values()
+            .map(|mesh| mesh.triangles.len())
+            .sum::<usize>()
+            .into();
+        value["procedural_geometry"]["cached_gpu_buffer_bytes"] = self
+            .procedural_meshes
+            .values()
+            .map(|mesh| {
+                mesh.cpu_vertices.len() * std::mem::size_of::<Vertex>()
+                    + mesh.triangles.len() * std::mem::size_of::<u32>()
+            })
+            .sum::<usize>()
+            .into();
+        value["terrain"]["cache_sources"] = self.terrain_meshes.len().into();
+        value["terrain"]["draws"] =
+            serde_json::to_value(&self.terrain_receipts).expect("terrain receipts");
+        value["mesh_lod"]["draws"] =
+            serde_json::to_value(&self.mesh_lod_receipts).expect("mesh lod receipts");
+        value["instance_set_uploads"] = self.instance_set_uploads.into();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            value["ui_overlay_filter"] = (if self.ui_overlay.nearest() {
+                "nearest"
+            } else {
+                "linear"
+            })
+            .into();
+        }
+        value["instance_sets"] =
+            serde_json::to_value(&self.instance_set_receipts).expect("instance set receipts");
+        value["instance_bursts"] =
+            serde_json::to_value(&self.burst_receipts).expect("burst receipts");
+        value["mesh_batches"]["instances"] = self.mesh_instance_count.into();
+        value["mesh_batches"]["draw_batches"] = self.mesh_batch_count.into();
+        value["mesh_batches"]["lod_culled_entities"] = self.lod_culled.into();
+        value["materials"]["active_bindings"] = self.materials.len().into();
+        value["materials"]["active_punctual_lights"] = self.light_count.into();
+        value["cpu_staging"] = self.cpu_staging.receipt();
+        value["cpu_particle_scratch"] = self.particle_scratch.receipt();
+        value["render_work"]["material_binding_creations"] = self.material_binding_creations.into();
+        value["render_work"]["material_buffer_creations"] =
+            self.material_binding_creations.saturating_mul(4).into();
+        value["render_work"]["material_binding_reuses"] = self.material_binding_reuses.into();
+        value["render_work"]["material_uniform_upload_bytes"] =
+            self.material_uniform_upload_bytes.into();
+        value["render_work"]["copied_view_entities"] = self.copied_view_entities.into();
+        value["particles"]["active_count"] = self.particle_count.into();
+        value["particles"]["culled_count"] = self.particle_culled.into();
+        value["particles"]["hidden_count"] = self.particle_hidden.into();
+        value["particles"]["billboard_batch_count"] = self.particle_batch_count.into();
+        value["particles"]["billboard_instance_capacity"] = self.particle_capacity.into();
+        value["particles"]["billboard_instance_buffer_bytes"] =
+            (self.particle_capacity * std::mem::size_of::<sprites::Instance>()).into();
+        value["particles"]["shared_xy_instance_capacity"] = self.sprite_capacity.into();
+        value["particles"]["shared_xy_instance_buffer_bytes"] =
+            (self.sprite_capacity * std::mem::size_of::<sprites::Instance>()).into();
+        value["trails"]["strip_count"] = self.trail_statistics.strips.into();
+        value["trails"]["point_count"] = self.trail_statistics.points.into();
+        value["trails"]["visible_strips"] = self.trail_statistics.visible_strips.into();
+        value["trails"]["culled_strips"] = self.trail_statistics.culled_strips.into();
+        value["trails"]["hidden_strips"] = self.trail_statistics.hidden_strips.into();
+        value["trails"]["culled_segments"] = self.trail_statistics.culled_segments.into();
+        value["trails"]["degenerate_segments"] = self.trail_statistics.degenerate_segments.into();
+        value["trails"]["split_joins"] = self.trail_statistics.split_joins.into();
+        value["trails"]["vertex_count"] = self.trail_vertex_count.into();
+        value["trails"]["draw_count"] = self.trail_batch_count.into();
+        value["trails"]["vertex_capacity"] = self.trail_capacity.into();
+        value["trails"]["vertex_buffer_bytes"] =
+            (self.trail_capacity * std::mem::size_of::<trails::Vertex>()).into();
+        value["lighting2d"]["active_lights"] = self.lighting2d_counts[0].into();
+        value["lighting2d"]["active_occluders"] = self.lighting2d_counts[1].into();
+        value["lighting2d"]["active_edges"] = self.lighting2d_counts[2].into();
+        value["lighting2d"]["uniform_bytes"] = std::mem::size_of::<lighting2d::Uniforms>().into();
+        let outline_normals = {
+            let cache = self.render_cache.borrow();
+            cache
+                .prepared
+                .iter()
+                .find(|entry| entry.key == cache.active_key)
+                .is_some_and(|active| active.key.outline_normals)
+        };
+        value["outlines"]["active_owners"] = self.outline_frame.count().into();
+        value["outlines"]["pass_count"] = self.outline_pass_count.into();
+        value["outlines"]["extra_target_bytes_per_pixel"] = (outline::ID_BYTES_PER_PIXEL
+            + if outline_normals {
+                outline::NORMAL_BYTES_PER_PIXEL
+            } else {
+                0
+            })
+        .into();
+        value["outlines"]["style_uniform_bytes_per_view"] = outline::STYLE_BYTES.into();
+        value["toon_shading"]["row_clamped"] = self.toon_row_clamped.get().into();
+        value["sprites"]["quad_count"] = self.sprite_count.into();
+        value["sprites"]["batch_count"] = self.sprite_batch_count.into();
+        value["sprites"]["visibility"] =
+            serde_json::to_value(self.sprite_visibility).expect("sprite visibility");
+        value["sprites"]["instance_upload_bytes"] =
+            (self.sprite_count as usize * std::mem::size_of::<sprites::Instance>()).into();
+        value["sprites"]["instance_buffer_bytes"] =
+            (self.sprite_capacity * std::mem::size_of::<sprites::Instance>()).into();
+        let cache = self.render_cache.borrow();
+        if let Some(active) = cache
+            .prepared
+            .iter()
+            .find(|entry| entry.key == cache.active_key)
+        {
+            let live = &cache.active_config;
+            let hdr_fallback = matches!(live.hdr, engine_model::HdrMode::Auto) && !active.key.hdr;
+            let resolved = post::resolved(live, active.key.surface);
+            // Without pixel mode: direct single-pass encode when the primary view fills the
+            // surface with no secondary views; otherwise blend into the composition target
+            // and encode it. Pixel mode: pixel views, compose pass, then `rect` views.
+            let composition_passes = if live.pixel.is_some() {
+                1 + usize::from(live.views.iter().any(|view| view.pixel_rect.is_some()))
+                    + usize::from(live.views.iter().any(|view| view.rect.is_some()))
+            } else if live.views.is_empty()
+                && resolved.viewport == [0, 0, active.key.surface[0], active.key.surface[1]]
+            {
+                1
+            } else {
+                2
+            };
+            let scene_passes = (active.views.len() + 1) * 4;
+            let mut pipeline = engine_model::parse_static_json(CAPABILITIES_RENDER_PIPELINE_JSON);
+            pipeline["resolution"] = serde_json::to_value(&live.resolution).expect("resolution");
+            pipeline["resolved_resolution"] =
+                serde_json::to_value(resolved).expect("resolved resolution");
+            pipeline["transparency"] =
+                serde_json::to_value(live.transparency).expect("transparency");
+            pipeline["weighted_transparency_supported"] = self.hdr_supported.into();
+            pipeline["hdr_requested"] = serde_json::to_value(live.hdr).expect("hdr mode");
+            pipeline["hdr_selected"] = (if active.key.hdr {
+                "rgba16float"
+            } else {
+                "rgba8unorm"
+            })
+            .into();
+            pipeline["hdr_supported"] = self.hdr_supported.into();
+            pipeline["hdr_active"] = active.key.hdr.into();
+            pipeline["fallback"] = if hdr_fallback {
+                "RGBA16Float render/blend unavailable; linear LDR clamps scene radiance before tone mapping, bloom disabled".into()
+            } else {
+                serde_json::Value::Null
+            };
+            pipeline["active_target_bytes"] = active.bytes.into();
+            pipeline["retained_target_bytes"] = cache
+                .prepared
+                .iter()
+                .map(|entry| entry.bytes)
+                .sum::<u64>()
+                .into();
+            pipeline["pending_target_bytes"] = cache.pending_bytes.into();
+            pipeline["views"] = serde_json::to_value(&self.view_receipts).expect("view receipts");
+            pipeline["post"] = serde_json::to_value(&live.post).expect("post settings");
+            pipeline["bloom_active"] = (live.post.bloom.enabled && active.key.hdr).into();
+            pipeline["post_pass_count"] = self.post_pass_count.into();
+            pipeline["composition_pass_count"] = composition_passes.into();
+            pipeline["scene_pass_count"] = scene_passes.into();
+            pipeline["total_pass_count"] = (self.post_pass_count
+                + self.outline_pass_count
+                + scene_passes
+                + composition_passes)
+                .into();
+            pipeline["presentation_time_seconds"] = self.presentation_time.into();
+            value["render_pipeline"] = pipeline;
+            value["scene_color_bytes"] = (u64::from(active.key.target[0])
+                * u64::from(active.key.target[1])
+                * if active.key.hdr { 8 } else { 4 })
+            .into();
+            value["tone"] = lut::receipt(
+                &live.post,
+                live.environment
+                    .as_ref()
+                    .map_or(self.exposure, |environment| environment.exposure as f32),
+                active.key.accumulation,
+            );
+            value["pixel"] = pixel::receipt(
+                [self.config.width, self.config.height],
+                live.pixel.as_ref(),
+                self.pixel_ortho,
+                active.bytes,
+                &self.pixel_snap().1,
+                active.key.outline_targets,
+                active.key.outline_normals,
+            );
+        }
+        // Counters since the renderer was created: a frame that only edits live
+        // configuration must leave all three unchanged.
+        value["render_targets"]["target_allocations"] = cache.allocations.into();
+        value["render_targets"]["pipeline_prepares"] = self.pipeline_prepares.into();
+        value["render_targets"]["allocation_bytes"] =
+            (cache.allocation_bytes + self.shadow_alloc.total_bytes()).into();
+        let programs = self.programs.borrow();
+        value["material_programs"]["accepted_count"] = programs.programs.len().into();
+        value["material_programs"]["accepted_source_bytes"] = programs
+            .programs
+            .values()
+            .map(|program| program.bytes)
+            .sum::<usize>()
+            .into();
+        value["material_programs"]["pending_count"] = programs.tickets.len().into();
+        value["material_programs"]["pending_source_bytes"] = programs
+            .tickets
+            .values()
+            .map(|pending| pending.bytes)
+            .sum::<usize>()
+            .into();
+        value.to_string()
+    }
+    /// Draw a detached, bounded authoring preview through the game quad path.
+    /// A dedicated renderer/canvas keeps its camera and GPU cache independent.
+    /// This method has no simulation reference and cannot advance effect clocks.
+    /// Detached projection only: this method has no simulation or source authority.
+    pub fn draw_trails_preview_json(&mut self, json: &str) -> Result<(), RenderError> {
+        if json.len() > 2_000_000 {
+            return Err(error("Trail preview JSON exceeds 2 MB"));
+        }
+        let strips: Vec<engine_features::TrailRenderStrip> =
+            serde_json::from_str(json).map_err(error)?;
+        self.draw_entities_with_trails(&[], &[], &strips)
+    }
+    pub fn draw_particles_preview_json(&mut self, json: &str) -> Result<(), RenderError> {
+        if json.len() > 2 * 1024 * 1024 {
+            return Err(error("Particle preview exceeds 2 MiB"));
+        }
+        let particles: Vec<engine_features::ParticleRenderInstance> =
+            serde_json::from_str(json).map_err(error)?;
+        if particles.len() > 2048 {
+            return Err(error("Particle preview supports at most 2048 particles"));
+        }
+        self.draw_entities(&[], &particles)
+    }
+}

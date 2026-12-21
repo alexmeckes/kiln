@@ -1,0 +1,582 @@
+//! Per-frame multi-view scene drawing, composition, and frame presentation.
+use super::*;
+
+impl SceneRenderer {
+    pub fn draw_entities(
+        &mut self,
+        entities: &[RenderEntity],
+        particles: &[engine_features::ParticleRenderInstance],
+    ) -> Result<(), RenderError> {
+        self.draw_entities_with_trails(entities, particles, &[])
+    }
+    pub fn draw_entities_with_trails(
+        &mut self,
+        entities: &[RenderEntity],
+        particles: &[engine_features::ParticleRenderInstance],
+        trails: &[engine_features::TrailRenderStrip],
+    ) -> Result<(), RenderError> {
+        // A lost device draws nothing; the host replaces the renderer.
+        if let Some(message) = self.lost_message() {
+            return Err(error(message));
+        }
+        let presence = EntityPresence::scan(entities);
+        let mut surface_cache = std::mem::take(&mut self.surface_cache);
+        surface_cache.clear();
+        if let Err(err) =
+            self.validate_environment_cached(entities, presence, Some(&mut surface_cache))
+        {
+            surface_cache.clear();
+            self.surface_cache = surface_cache;
+            return Err(err);
+        }
+        self.surface_cache = surface_cache;
+        let result = self.draw_entities_with_trails_inner(entities, particles, trails, presence);
+        self.surface_cache.clear();
+        result
+    }
+    fn draw_entities_with_trails_inner(
+        &mut self,
+        entities: &[RenderEntity],
+        particles: &[engine_features::ParticleRenderInstance],
+        trails: &[engine_features::TrailRenderStrip],
+        presence: EntityPresence,
+    ) -> Result<(), RenderError> {
+        if (!particles.is_empty() || !trails.is_empty()) && presence.surface {
+            let has_mesh_particles = particles.iter().any(|p| p.mesh.is_some());
+            let has_vertex_program = {
+                let programs = self.programs.borrow();
+                entities.iter().any(|e| {
+                    e.surface.as_ref().is_some_and(|surface| {
+                        programs
+                            .programs
+                            .get(&surface.program)
+                            .is_some_and(|p| p.source.vertex.is_some())
+                    })
+                })
+            };
+            if has_mesh_particles || has_vertex_program {
+                let effect_owners: FastSet<&str> = particles
+                    .iter()
+                    .map(|p| p.emitter.as_str())
+                    .chain(trails.iter().map(|t| t.emitter.as_str()))
+                    .collect();
+                let mesh_owners: FastSet<&str> = if has_mesh_particles {
+                    particles
+                        .iter()
+                        .filter(|p| p.mesh.is_some())
+                        .map(|p| p.emitter.as_str())
+                        .collect()
+                } else {
+                    FastSet::default()
+                };
+                let programs = self.programs.borrow();
+                for entity in entities
+                    .iter()
+                    .filter(|e| effect_owners.contains(e.id.as_str()))
+                {
+                    if let Some(surface) = &entity.surface
+                        && (programs
+                            .programs
+                            .get(&surface.program)
+                            .is_some_and(|p| p.source.vertex.is_some())
+                            || mesh_owners.contains(entity.id.as_str()))
+                    {
+                        return Err(error(
+                            "Effect surface programs require CPU quads/trails and fragment-only programs",
+                        ));
+                    }
+                }
+            }
+        }
+        if presence.mesh_lod {
+            for e in entities {
+                if let Some(lod) = &e.mesh_lod {
+                    lod.validate().map_err(error)?;
+                }
+            }
+        }
+        let frame_debug = if presence.debug_draw {
+            debug::extract(entities).map_err(error)?
+        } else {
+            debug::Frame::default()
+        };
+        if presence.gpu_particles || presence.gpu_particle_state {
+            self.prepare_gpu_particles(entities)?;
+        } else if self.gpu_particles_population != "{}" {
+            self.gpu_particles_population.clear();
+            self.gpu_particles_population.push_str("{}");
+        }
+        if presence.procedural_mesh || !self.procedural_meshes.is_empty() {
+            self.prepare_procedural(entities)?;
+        }
+        let prepared_terrain_keys = if presence.terrain || !self.terrain_meshes.is_empty() {
+            self.prepare_terrain(entities)?
+        } else {
+            BTreeSet::new()
+        };
+        let config = self.selected_render_config_with_presence(entities, presence)?;
+        let hdr = post::hdr_enabled(&config, self.hdr_supported).map_err(error)?;
+        let shadow_map_size = self.directional_shadow_size(
+            config
+                .environment
+                .as_ref()
+                .and_then(|environment| environment.shadow.as_ref()),
+        );
+        let accumulation = if hdr {
+            post::Accumulation::Rgba16Float
+        } else if config.pixel.is_some()
+            && config.post.tone_mapping == engine_model::ToneMapping::None
+        {
+            post::Accumulation::Rgba8UnormSrgb
+        } else {
+            post::Accumulation::Rgba8Unorm
+        };
+        if accumulation == post::Accumulation::Rgba8UnormSrgb && !config.post.effects.is_empty() {
+            return Err(error(
+                "Custom post effects are not available with an rgba8unorm_srgb scene; use hdr auto or tone_mapping aces",
+            ));
+        }
+        if accumulation == post::Accumulation::Rgba8UnormSrgb
+            && config.transparency == engine_model::TransparencyMode::Weighted
+        {
+            return Err(error(
+                "Weighted transparency is not available with an rgba8unorm_srgb scene (pixel mode, hdr off, tone_mapping none); use sorted transparency or hdr auto",
+            ));
+        }
+        let scanned_outlines = if presence.outline {
+            Some(outline::ScannedSources::scan(entities).map_err(error)?)
+        } else {
+            None
+        };
+        let pixel_outlines = config.pixel.as_ref().is_some_and(|p| p.outlines.enabled);
+        let outlines = scanned_outlines
+            .as_ref()
+            .map_or_else(outline::Requirements::default, |scanned| {
+                scanned.requirements(pixel_outlines)
+            });
+        let surface_size = [self.config.width, self.config.height];
+        let prepared = self
+            .render_cache
+            .borrow()
+            .prepared
+            .iter()
+            .find(|value| {
+                value.key.matches(
+                    &config,
+                    surface_size,
+                    hdr,
+                    shadow_map_size,
+                    outlines.targets,
+                    outlines.normals,
+                )
+            })
+            .cloned()
+            .ok_or_else(|| {
+                error("Render configuration is not prepared; await prepare_scene_render_pipeline before candidate admission")
+            })?;
+        if let Some(scanned) = &scanned_outlines {
+            self.outline_frame.apply_sources(scanned);
+        } else {
+            self.outline_frame.clear();
+        }
+        self.outline_pass_count = 0;
+        if presence.surface || presence.gpu_particles {
+            self.validate_accumulation(entities, accumulation)?;
+        }
+        // Resolved before any draw state changes, so a missing strip fails cleanly.
+        self.grade = match &config.post.lut {
+            Some(lut) => {
+                let strips = lut::strips(&self.textures, lut).map_err(error)?;
+                Some(self.post_passes.tone.lut.grade(&self.device, lut, strips))
+            }
+            None => self.post_passes.tone.lut.preset_grade(
+                &self.device,
+                &self.queue,
+                config.post.lut_preset,
+            ),
+        };
+        // All consumers are absent from producer views. No target is ever read
+        // while attached for writing, and no previous-frame state enters saves.
+        // Avoid cloning the entire entity slice when view-texture consumers only
+        // hold mesh/primitive presentation; filter them inline in draw_view_staged.
+        let has_view_textures = !prepared.views.is_empty() && presence.view_texture;
+        // Bind groups retain TextureViews. Drop prior view bindings before replacing
+        // targets, including same-name views resized or prepared for another scene.
+        if has_view_textures || !self.view_textures.is_empty() {
+            self.materials.retain(|key| {
+                !key.textures
+                    .iter()
+                    .any(|t| matches!(t, TextureKey::View(_)))
+            });
+            self.view_textures.clear();
+        }
+        if has_view_textures {
+            for (view, target) in config.views.iter().zip(&prepared.views) {
+                let output = target.output(config.post.fxaa).clone();
+                self.view_textures.push((
+                    view.id.clone(),
+                    GpuTexture {
+                        srgb: output.clone(),
+                        linear: output,
+                        sampler: self.view_texture_sampler.clone(),
+                    },
+                ));
+            }
+        }
+        let needs_filtered_clone = has_view_textures
+            && entities.iter().any(|e| {
+                e.view_texture.is_some()
+                    && (e.light.is_some()
+                        || e.light2d.is_some()
+                        || e.decal.is_some()
+                        || e.debug_draw.is_some()
+                        || e.environment_lighting.is_some()
+                        || e.reflection_probe.is_some()
+                        || e.gpu_particle_emitter.is_some()
+                        || e.instance_set.is_some()
+                        || e.instance_burst.is_some()
+                        || e.surface.is_some()
+                        || e.sprite.is_some()
+                        || e.tilemap.is_some()
+                        || e.sprite_skin.is_some()
+                        || (presence.decal
+                            && entities.iter().any(|other| {
+                                other
+                                    .decal
+                                    .as_ref()
+                                    .is_some_and(|decal| decal.receiver == e.id)
+                            })))
+            });
+        let (source_entities, exclude_view_textures) = if !needs_filtered_clone {
+            (std::borrow::Cow::Borrowed(entities), has_view_textures)
+        } else {
+            (
+                std::borrow::Cow::Owned(
+                    entities
+                        .iter()
+                        .filter(|e| e.view_texture.is_none())
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                ),
+                false,
+            )
+        };
+        // Authored settings belong to this draw only. Restore host defaults even
+        // when a view fails, so later scenes cannot inherit a removed owner.
+        let host_environment = (
+            self.light_direction,
+            self.light_color,
+            self.ambient,
+            self.fog_color,
+            self.clear_color,
+            self.exposure,
+            self.fog_density,
+            self.fog_height_falloff,
+            self.fog_base_height,
+            self.fog_sun_scatter,
+            self.fog_start_distance,
+            self.ibl_specular,
+            self.hemisphere_ambient,
+            self.specular_aa,
+            self.contact_shadow,
+            self.sky_settings,
+            self.shadows,
+        );
+        if let Some(environment) = &config.environment {
+            self.light_direction =
+                Vec3::from_array(environment.light_direction.map(|value| value as f32)).normalize();
+            self.light_color = Vec3::from_array(environment.light_color.map(|value| value as f32));
+            self.ambient = Vec3::from_array(environment.ambient.map(|value| value as f32));
+            self.fog_color = Vec3::from_array(environment.fog_color.map(|value| value as f32));
+            self.clear_color = environment.clear_color.map(|value| value as f32);
+            self.exposure = environment.exposure as f32;
+            self.fog_density = environment.fog_density as f32;
+            self.fog_height_falloff = environment.fog.height_falloff;
+            self.fog_base_height = environment.fog.base_height;
+            self.fog_sun_scatter = environment.fog.sun_scatter;
+            self.fog_start_distance = environment.fog.start_distance;
+            self.ibl_specular = environment.ibl_specular;
+            self.hemisphere_ambient = environment.hemisphere_ambient;
+            self.specular_aa = environment.specular_aa;
+            self.contact_shadow = environment.contact_shadow;
+            self.sky_settings = environment.sky;
+            self.shadows = environment.shadows;
+            self.shadow_settings = environment.shadow;
+        }
+        self.active_view_size = prepared.primary.size;
+        self.update_camera();
+        {
+            let mut cache = self.render_cache.borrow_mut();
+            if cache.presentation_config != *config {
+                cache.presentation_config = config.as_ref().clone();
+            }
+        }
+        self.drawing_views = true;
+        let primary_camera = self.camera;
+        let primary_perspective = primary_camera.perspective;
+        let primary_flags = (self.grid, self.gizmos);
+        self.active_hdr = prepared.key.hdr;
+        self.active_accumulation = prepared.key.accumulation;
+        self.post_pass_count = 0;
+        let mut view_receipt_count = 0usize;
+        let result: Result<(), RenderError> = (|| {
+            // draw_view submits before the next view writes shared camera,
+            // light and instance buffers. Encoding all views and submitting
+            // only once would let earlier views observe the final camera.
+            self.snapping_primary = false;
+            for (view, target) in config.views.iter().zip(&prepared.views) {
+                self.camera = Camera::from_view_camera(&view.camera).map_err(error)?;
+                self.active_view_size = target.size;
+                self.grid = false;
+                self.gizmos = false;
+                self.update_camera();
+                let before = self.post_pass_count;
+                let view_debug = matches!(source_entities, std::borrow::Cow::Borrowed(_))
+                    .then_some(&frame_debug);
+                self.draw_view(
+                    &source_entities,
+                    particles,
+                    trails,
+                    target,
+                    &config.post,
+                    exclude_view_textures,
+                    view_debug,
+                    presence,
+                )?;
+                if let Some(slot) = self.view_receipts.get_mut(view_receipt_count) {
+                    if slot.id != view.id {
+                        slot.id.clear();
+                        slot.id.push_str(&view.id);
+                    }
+                    slot.size = view.size;
+                    slot.instances = self.mesh_instance_count;
+                    slot.mesh_batches = self.mesh_batch_count;
+                    slot.lod_culled = self.lod_culled;
+                    slot.sprite_visibility = self.sprite_visibility;
+                    slot.gpu_particles.clear();
+                    slot.gpu_particles
+                        .extend(self.gpu_particle_receipts.iter().cloned());
+                    slot.sprite_batches = self.sprite_batch_count;
+                    slot.post_passes = self.post_pass_count - before;
+                } else {
+                    self.view_receipts.push(ViewReceipt {
+                        id: view.id.clone(),
+                        size: view.size,
+                        instances: self.mesh_instance_count,
+                        mesh_batches: self.mesh_batch_count,
+                        lod_culled: self.lod_culled,
+                        sprite_visibility: self.sprite_visibility,
+                        gpu_particles: self.gpu_particle_receipts.clone(),
+                        sprite_batches: self.sprite_batch_count,
+                        post_passes: self.post_pass_count - before,
+                    });
+                }
+                view_receipt_count += 1;
+            }
+            self.view_receipts.truncate(view_receipt_count);
+            self.snapping_primary = true;
+            self.camera = primary_camera;
+            self.grid = primary_flags.0;
+            self.gizmos = primary_flags.1;
+            self.active_view_size = prepared.primary.size;
+            if let Some(pixel) = &config.pixel
+                && !self.camera.perspective
+            {
+                // The projection spans the overscanned target in internal pixels of
+                // `pixel_world_size`; the visible image is its centre.
+                self.camera.ortho_height =
+                    (prepared.primary.size[1] as f64 * pixel.pixel_world_size) as f32;
+            }
+            self.update_camera();
+            // Only the primary target carries overscan; the dither pattern is anchored
+            // to the visible internal image, and every other target is its own image.
+            if let Some(grade) = &mut self.grade {
+                grade.overscan = config.pixel.as_ref().map_or_else(
+                    || config.resolution.as_ref().map_or(0, |r| r.overscan),
+                    |pixel| pixel.overscan,
+                );
+            }
+            // Pixel snap applies to the orthographic primary view only; the other
+            // views draw the simulation's positions.
+            let snap_view = self.snap_view(config.pixel.as_ref());
+            let (primary_entities, snap) = if presence.pixel_snap {
+                stability::snap_entities(entities, snap_view.as_ref())
+            } else {
+                (
+                    std::borrow::Cow::Borrowed(entities),
+                    stability::SnapReceipt::default(),
+                )
+            };
+            self.snap_receipt = snap;
+            let (primary_entities, sprites) = if presence.pixel_sprite {
+                self.with_pixel_sprites(
+                    primary_entities,
+                    snap_view.as_ref(),
+                    config.pixel.as_ref().map_or(0., |p| p.pixel_world_size),
+                )
+            } else {
+                (primary_entities, pixel_sprites::Receipt::default())
+            };
+            self.pixel_sprite_receipt = sprites;
+            let primary_debug = (matches!(primary_entities, std::borrow::Cow::Borrowed(_))
+                || (frame_debug.depth.is_empty() && frame_debug.overlay.is_empty()))
+            .then_some(&frame_debug);
+            self.draw_view(
+                &primary_entities,
+                particles,
+                trails,
+                &prepared.primary,
+                &config.post,
+                false,
+                primary_debug,
+                presence,
+            )?;
+            Ok(())
+        })();
+        (
+            self.light_direction,
+            self.light_color,
+            self.ambient,
+            self.fog_color,
+            self.clear_color,
+            self.exposure,
+            self.fog_density,
+            self.fog_height_falloff,
+            self.fog_base_height,
+            self.fog_sun_scatter,
+            self.fog_start_distance,
+            self.ibl_specular,
+            self.hemisphere_ambient,
+            self.specular_aa,
+            self.contact_shadow,
+            self.sky_settings,
+            self.shadows,
+        ) = host_environment;
+        self.shadow_settings = None;
+        self.drawing_views = false;
+        self.snapping_primary = true;
+        self.camera = primary_camera;
+        self.grid = primary_flags.0;
+        self.gizmos = primary_flags.1;
+        self.active_view_size = prepared.primary.size;
+        self.update_camera();
+        // Do not let per-draw material groups pin outputs after the target cache
+        // retires a failed/superseded candidate. GPU submissions retain their own
+        // references; the cache alone owns persistent target allocations.
+        if !self.view_textures.is_empty() {
+            self.materials.retain(|key| {
+                !key.textures
+                    .iter()
+                    .any(|t| matches!(t, TextureKey::View(_)))
+            });
+            self.view_textures.clear();
+        }
+        self.grade = None;
+        result?;
+        let frame = if let Some(surface) = &self.surface {
+            Some(match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    surface.configure(&self.device, &self.config);
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    return Err(self.surface_lost());
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    return Err(error("GPU surface validation failed"));
+                }
+            })
+        } else {
+            None
+        };
+        let view = if let Some(frame) = &frame {
+            frame.texture.create_view(&Default::default())
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.offscreen_output
+                    .as_ref()
+                    .ok_or_else(|| error("Missing offscreen output"))?
+                    .clone()
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                return Err(error("Browser renderer requires a surface"));
+            }
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Compose named views"),
+            });
+        let surface = [self.config.width, self.config.height];
+        if let Some(pixel) = &config.pixel {
+            let linear_view = frame
+                .as_ref()
+                .and_then(|frame| self.post_passes.compose.linear_view(&frame.texture));
+            self.post_passes.compose.draw_pixel(
+                &self.queue,
+                &mut encoder,
+                &prepared.compose,
+                &config,
+                &compose::PixelDraw {
+                    settings: pixel,
+                    fit: &pixel::fit(surface, pixel),
+                    primary: &prepared.primary.tone,
+                    over: linear_view.as_ref().unwrap_or(&view),
+                    compensation: self.primary_compensation(),
+                },
+                &view,
+                surface,
+            );
+        } else {
+            self.post_passes.compose.draw(
+                &self.queue,
+                &mut encoder,
+                &prepared.compose,
+                &config,
+                &view,
+                surface,
+                self.primary_compensation(),
+            );
+        }
+        self.ui_views
+            .draw(self, &mut encoder, &view, &prepared, &config)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.ui_overlay.draw(&mut encoder, &view);
+        self.queue.submit([encoder.finish()]);
+        if let Some(frame) = frame {
+            self.queue.present(frame);
+        }
+        self.pixel_ortho = !primary_perspective;
+        {
+            let mut cache = self.render_cache.borrow_mut();
+            if cache.active_key != prepared.key {
+                cache.active_key = prepared.key.clone();
+            }
+            if cache.active_config != *config {
+                cache.active_config = config.into_owned();
+            }
+        }
+        self.finish_gpu_particles();
+        if presence.terrain {
+            self.terrain_active = prepared_terrain_keys;
+            self.terrain_meshes
+                .retain(|key, _| self.terrain_active.contains(key));
+        } else if !self.terrain_active.is_empty() || !self.terrain_meshes.is_empty() {
+            self.terrain_active.clear();
+            self.terrain_meshes.clear();
+        }
+        self.frame_count = self.frame_count.wrapping_add(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.offscreen_ready = self.offscreen_output.is_some();
+        }
+        Ok(())
+    }
+}

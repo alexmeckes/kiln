@@ -1,0 +1,778 @@
+//! Internal draw, batch, geometry, material-key, and per-view scratch container types.
+use super::*;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Vertex {
+    pub(super) position: [f32; 3],
+    pub(super) normal: [f32; 3],
+    pub(super) uv: [f32; 2],
+    pub(super) joints: [u16; 4],
+    pub(super) weights: [f32; 4],
+    pub(super) tangent: [f32; 4],
+    pub(super) uv1: [f32; 2],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Instance {
+    pub(super) model: [[f32; 4]; 4],
+    pub(super) normal: [[f32; 4]; 3],
+    pub(super) color: [f32; 4],
+    pub(super) material: [f32; 4],
+}
+impl Instance {
+    pub(super) fn with_model(model: Mat4, color: [f32; 3], roughness: f32, metallic: f32) -> Self {
+        let (normal, negative_det) = if model.x_axis.w == 0.
+            && model.y_axis.w == 0.
+            && model.z_axis.w == 0.
+            && model.w_axis.w == 1.
+        {
+            // Fast affine 3x3 cofactor inverse-transpose: avoids a full 4x4 inverse and
+            // a redundant second determinant computation on every 3D instance.
+            let x = model.x_axis.truncate();
+            let y = model.y_axis.truncate();
+            let z = model.z_axis.truncate();
+            let c0 = y.cross(z);
+            let c1 = z.cross(x);
+            let c2 = x.cross(y);
+            let det = x.dot(c0);
+            let inv_det = 1. / det;
+            let n0 = c0 * inv_det;
+            let n1 = c1 * inv_det;
+            let n2 = c2 * inv_det;
+            (
+                [
+                    [n0.x, n0.y, n0.z, 0.],
+                    [n1.x, n1.y, n1.z, 0.],
+                    [n2.x, n2.y, n2.z, 0.],
+                ],
+                det < 0.,
+            )
+        } else {
+            let mut n = model.inverse().transpose().to_cols_array_2d();
+            n[0][3] = 0.; // Reserved presentation-only LOD dither lane.
+            n[1][3] = 0.; // Explicit instance shadow bypass.
+            n[2][3] = 0.; // Reserved palette row.
+            ([n[0], n[1], n[2]], model.determinant() < 0.)
+        };
+        Self {
+            model: model.to_cols_array_2d(),
+            normal,
+            color: [color[0], color[1], color[2], 1.0],
+            material: [roughness, metallic, 0., if negative_det { 2. } else { 0. }],
+        }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Uniforms {
+    pub(super) view_projection: [[f32; 4]; 4],
+    pub(super) light_projection: [[f32; 4]; 4],
+    pub(super) eye: [f32; 4],
+    pub(super) light_direction: [f32; 4],
+    pub(super) light_color: [f32; 4],
+    pub(super) ambient_exposure: [f32; 4],
+    pub(super) fog_color_density: [f32; 4],
+    pub(super) settings: [f32; 4],
+    pub(super) lights_info: [f32; 4],
+    pub(super) lights: [lighting::LightUniform; lighting::MAX_LIGHTS],
+    pub(super) local_projections: [[[f32; 4]; 4]; local_shadows::MAX_FACES],
+    pub(super) sky_zenith: [f32; 4],
+    pub(super) sky_horizon: [f32; 4],
+    pub(super) sky_ground: [f32; 4],
+    pub(super) light_projection_far: [[f32; 4]; 4],
+    /// `(cascades, cascade_blend, atlas_texel_u, atlas_texel_v)`
+    pub(super) shadow_cascade: [f32; 4],
+    /// `(hemisphere_ambient, specular_aa, contact_shadow, 0.0)`
+    pub(super) env_fx: [f32; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct LineVertex {
+    pub(super) position: [f32; 3],
+    pub(super) color: [f32; 3],
+}
+pub(super) struct Mesh {
+    pub(super) vertices: wgpu::Buffer,
+    pub(super) indices: wgpu::Buffer,
+    pub(super) count: u32,
+    pub(super) cpu_vertices: Vec<Vertex>,
+    pub(super) morph_targets: Vec<engine_assets::MorphTarget>,
+    pub(super) morph_weights: Vec<f32>,
+    pub(super) node: Option<usize>,
+    pub(super) source_world: Mat4,
+    pub(super) local_bounds: (Vec3, Vec3),
+    pub(super) triangles: Vec<u32>,
+    pub(super) color: [f32; 3],
+    pub(super) roughness: f32,
+    pub(super) metallic: f32,
+    pub(super) color_texture: Option<usize>,
+    pub(super) normal_texture: Option<usize>,
+    pub(super) metallic_roughness_texture: Option<usize>,
+    pub(super) emissive_texture: Option<usize>,
+    pub(super) occlusion_texture: Option<usize>,
+    pub(super) features: material::Values,
+    /// glTF material name, the key of a toon material's `parts` mapping.
+    pub(super) material_name: Option<String>,
+    pub(super) has_uv: bool,
+    pub(super) has_uv1: bool,
+}
+pub(super) struct Asset {
+    pub(super) nodes: Vec<engine_assets::AssetNode>,
+    pub(super) skins: Vec<engine_assets::AssetSkin>,
+    pub(super) parts: Vec<Mesh>,
+    pub(super) min: Vec3,
+    pub(super) max: Vec3,
+    pub(super) bytes: usize,
+    pub(super) resident_bytes: usize,
+    pub(super) textures: BTreeMap<usize, GpuTexture>,
+    pub(super) texture_bytes: usize,
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Geometry {
+    Cube,
+    Sphere,
+    Curved(CurvedKind),
+    Asset(MeshId, usize),
+    Morphed(MeshId, usize, u32),
+    Terrain(TerrainId, usize),
+    Procedural(ProceduralId),
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum TextureKey {
+    White,
+    External(TextureId),
+    Embedded(MeshId, usize),
+    View(ViewTextureId),
+}
+pub(super) struct GpuTexture {
+    pub(super) srgb: wgpu::TextureView,
+    pub(super) linear: wgpu::TextureView,
+    pub(super) sampler: wgpu::Sampler,
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct MaterialKey {
+    pub(super) textures: [TextureKey; 5],
+    pub(super) parameters: [u32; 52],
+    pub(super) program: Option<ProgramId>,
+    pub(super) program_parameters: [u32; 64],
+    pub(super) program_textures: [TextureKey; 4],
+    pub(super) program_data: [bool; 4],
+    pub(super) environment_texture: TextureKey,
+    pub(super) lightmap_texture: TextureKey,
+    pub(super) environment_parameters: [u32; 52],
+    pub(super) toon_parameters: [u32; toon::PARAMETER_COUNT],
+    pub(super) toon_palette: TextureKey,
+}
+impl std::hash::Hash for MaterialKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.textures.hash(state);
+        state.write(bytemuck::cast_slice(&self.parameters));
+        self.program.hash(state);
+        if self.program.is_some() || self.program_parameters[32] != 0 {
+            state.write(bytemuck::cast_slice(&self.program_parameters));
+        }
+        self.program_textures.hash(state);
+        self.program_data.hash(state);
+        self.environment_texture.hash(state);
+        self.lightmap_texture.hash(state);
+        if self.environment_texture != TextureKey::White
+            || self.lightmap_texture != TextureKey::White
+        {
+            state.write(bytemuck::cast_slice(&self.environment_parameters));
+        }
+        self.toon_palette.hash(state);
+        if self.parameters[toon::SHADING_LANE] == 2f32.to_bits()
+            || self.toon_palette != TextureKey::White
+        {
+            state.write(bytemuck::cast_slice(&self.toon_parameters));
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) struct ResolvedProgram {
+    pub(super) id: ProgramId,
+    pub(super) parameters: [u32; 64],
+    pub(super) textures: [TextureKey; 4],
+    pub(super) data: [bool; 4],
+}
+impl MaterialKey {
+    pub(super) fn new(textures: [TextureKey; 5], parameters: [u32; 52]) -> Self {
+        Self {
+            textures,
+            parameters,
+            program: None,
+            program_parameters: [0; 64],
+            program_textures: [TextureKey::White; 4],
+            program_data: [false; 4],
+            environment_texture: TextureKey::White,
+            lightmap_texture: TextureKey::White,
+            environment_parameters: [0; 52],
+            toon_parameters: [0; toon::PARAMETER_COUNT],
+            toon_palette: TextureKey::White,
+        }
+    }
+}
+pub(super) struct TextureAsset {
+    pub(super) size: [u32; 2],
+    pub(super) maps: GpuTexture,
+    pub(super) environment: environment::ImageLighting,
+    pub(super) sprite_nearest: wgpu::BindGroup,
+    pub(super) sprite_linear: wgpu::BindGroup,
+    pub(super) bytes: usize,
+}
+pub(super) struct SkinBinding {
+    pub(super) buffer: wgpu::Buffer,
+    pub(super) group: wgpu::BindGroup,
+}
+#[derive(serde::Serialize)]
+pub(super) struct ViewReceipt {
+    pub(super) id: String,
+    pub(super) size: [u32; 2],
+    pub(super) instances: usize,
+    pub(super) mesh_batches: usize,
+    pub(super) lod_culled: usize,
+    pub(super) sprite_visibility: sprites::VisibilityStatistics,
+    pub(super) gpu_particles: Vec<serde_json::Value>,
+    pub(super) sprite_batches: u32,
+    pub(super) post_passes: usize,
+}
+pub(super) struct Batch {
+    pub(super) static_instances: Option<wgpu::Buffer>,
+    pub(super) casts_shadow: bool,
+    /// Conservative world AABB `(min, max)` for main-camera and shadow frustum culling.
+    /// `None` for skinned, morphed, or vertex-deformed batches (never culled).
+    pub(super) world_bounds: Option<(Vec3, Vec3)>,
+    pub(super) skin: Option<usize>,
+    pub(super) material: MaterialKey,
+    pub(super) material_slot: usize,
+    pub(super) blended: bool,
+    /// True when the entire batch is single-sided, non-cutout, positive-determinant,
+    /// and non-LOD-fading so it can use hardware backface culling + early-Z (`opaque_culled`).
+    pub(super) cull_back: bool,
+    pub(super) geometry: Geometry,
+    pub(super) start: u32,
+    pub(super) end: u32,
+}
+
+pub(super) enum TransparentDraw<'a> {
+    Mesh(usize),
+    Particles(sprites::QuadBatch<'a>),
+    Trail(trails::Batch<'a>),
+}
+
+impl TransparentDraw<'_> {
+    pub(super) fn additive(&self) -> bool {
+        match self {
+            Self::Mesh(_) => false,
+            Self::Particles(batch) => batch.additive,
+            Self::Trail(batch) => batch.additive,
+        }
+    }
+}
+
+pub(super) struct ScenePipelines {
+    pub(super) soft_depth: wgpu::RenderPipeline,
+    pub(super) outline_depth: wgpu::RenderPipeline,
+    /// The outline prepass with the extra normal target (crease lines).
+    pub(super) outline_normals: wgpu::RenderPipeline,
+    pub(super) opaque: wgpu::RenderPipeline,
+    pub(super) opaque_culled: wgpu::RenderPipeline,
+    pub(super) blend: wgpu::RenderPipeline,
+    pub(super) grid: wgpu::RenderPipeline,
+    pub(super) particles: wgpu::RenderPipeline,
+    pub(super) additive_particles: wgpu::RenderPipeline,
+    pub(super) sprites: wgpu::RenderPipeline,
+    pub(super) additive_sprites: wgpu::RenderPipeline,
+    /// `alpha: cutout` pixel sprites: the lit pass and the two outline prepass shapes.
+    pub(super) sprites_cutout: wgpu::RenderPipeline,
+    pub(super) sprites_cutout_outline: wgpu::RenderPipeline,
+    pub(super) sprites_cutout_outline_normals: wgpu::RenderPipeline,
+    pub(super) trails: wgpu::RenderPipeline,
+    pub(super) additive_trails: wgpu::RenderPipeline,
+    pub(super) trails_xy: wgpu::RenderPipeline,
+    pub(super) additive_trails_xy: wgpu::RenderPipeline,
+}
+
+pub(super) type GroupKey = (Geometry, MaterialKey, Option<usize>);
+pub(super) type TransparentPending<'a> = (
+    f32,
+    (
+        Geometry,
+        MaterialKey,
+        Option<usize>,
+        Instance,
+        &'a str,
+        usize,
+    ),
+);
+
+pub(super) fn fill_quad_batches<'a>(
+    quads: &[sprites::Quad<'a>],
+    offset: u32,
+    out: &mut Vec<sprites::QuadBatch<'a>>,
+) {
+    for (index, quad) in quads.iter().enumerate() {
+        let pos = offset + index as u32;
+        if let Some(last) = out.last_mut()
+            && last.texture == quad.texture
+            && last.linear == quad.linear
+            && last.additive == quad.additive
+            && last.surface == quad.surface
+            && last.normal_texture == quad.normal_texture
+            && last.emissive_texture == quad.emissive_texture
+            && last.receiver_material == quad.receiver_material
+        {
+            last.end = pos + 1;
+            continue;
+        }
+        out.push(sprites::QuadBatch {
+            texture: quad.texture,
+            surface: quad.surface,
+            normal_texture: quad.normal_texture,
+            emissive_texture: quad.emissive_texture,
+            receiver_material: quad.receiver_material,
+            linear: quad.linear,
+            additive: quad.additive,
+            start: pos,
+            end: pos + 1,
+        });
+    }
+}
+
+pub(super) fn fill_xy_draws<'a>(
+    quads: &[sprites::Quad<'a>],
+    chunks: &[trails::Chunk<'a>],
+    out: &mut Vec<trails::XyDraw<'a>>,
+) {
+    trails::fill_xy_draws_merged(quads, chunks, out);
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct MeshLodReceipt {
+    pub(super) entity: String,
+    pub(super) asset: Option<String>,
+    pub(super) fade: f32,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct TerrainReceipt {
+    pub(super) entity: String,
+    pub(super) source: String,
+    pub(super) tier: usize,
+    pub(super) blend: f32,
+    pub(super) triangles: u32,
+}
+
+/// Single-pass presence summary over a frame's entity slice so absent 3D/2D
+/// subsystems skip redundant full-scene scans without altering validation semantics.
+#[derive(Clone, Copy, Default)]
+pub(super) struct EntityPresence {
+    pub(super) mesh_lod: bool,
+    pub(super) debug_draw: bool,
+    pub(super) gpu_particles: bool,
+    pub(super) gpu_particle_state: bool,
+    pub(super) procedural_mesh: bool,
+    pub(super) terrain: bool,
+    pub(super) render_pipeline: bool,
+    pub(super) view_texture: bool,
+    pub(super) decal: bool,
+    pub(super) instance_set: bool,
+    pub(super) instance_burst: bool,
+    pub(super) light: bool,
+    pub(super) light2d: bool,
+    pub(super) sprite_or_tilemap: bool,
+    pub(super) environment: bool,
+    pub(super) surface: bool,
+    pub(super) outline: bool,
+    pub(super) toon: bool,
+    pub(super) pixel_snap: bool,
+    pub(super) pixel_sprite: bool,
+}
+impl EntityPresence {
+    pub(super) fn scan(entities: &[RenderEntity]) -> Self {
+        let mut p = Self::default();
+        for e in entities {
+            p.mesh_lod |= e.mesh_lod.is_some();
+            p.debug_draw |= e.debug_draw.is_some();
+            p.gpu_particles |= e.gpu_particle_emitter.is_some();
+            p.gpu_particle_state |= e.gpu_particle_state.is_some();
+            p.procedural_mesh |= e.procedural_mesh.is_some();
+            p.terrain |= e.terrain.is_some();
+            p.render_pipeline |= e.render_pipeline.is_some();
+            p.view_texture |= e.view_texture.is_some();
+            p.decal |= e.decal.is_some();
+            p.instance_set |= e.instance_set.is_some();
+            p.instance_burst |= e.instance_burst.is_some();
+            p.light |= e.light.is_some();
+            p.light2d |= e.light2d.is_some()
+                || e.light2d_environment.is_some()
+                || e.light2d_occluder.is_some()
+                || e.light2d_receiver.is_some();
+            p.sprite_or_tilemap |=
+                e.sprite.is_some() || e.tilemap.is_some() || e.sprite_skin.is_some();
+            p.environment |= e.environment_lighting.is_some()
+                || e.reflection_probe.is_some()
+                || e.lightmap.is_some();
+            p.surface |= e.surface.is_some();
+            if let Some(features) = &e.material_features {
+                p.outline |= features.outline.is_some();
+                p.toon |= features.toon.is_some()
+                    || features.shading == engine_model::MaterialShading::Toon;
+            }
+            p.pixel_snap |= e.pixel_snap.is_some();
+            if !p.pixel_sprite
+                && e.active
+                && e.sprite_skin.is_none()
+                && e.sprite
+                    .as_deref()
+                    .is_some_and(engine_core::Sprite::is_pixel_sprite)
+            {
+                p.pixel_sprite = true;
+            }
+        }
+        p
+    }
+}
+
+/// Deduplicates redundant pipeline, bind-group, and buffer binds within one render pass.
+#[derive(Default)]
+pub(super) struct BatchPassState {
+    pub(super) program: Option<Option<ProgramId>>,
+    pub(super) cull_back: Option<bool>,
+    pub(super) material_slot: Option<usize>,
+    pub(super) skin: Option<Option<usize>>,
+    pub(super) dynamic_instances_bound: bool,
+    pub(super) geometry: Option<Geometry>,
+}
+
+pub(super) type SpriteMaterialCacheKey = (
+    Option<usize>,
+    Option<TextureId>,
+    Option<TextureId>,
+    sprites::SpriteReceiverMaterial,
+);
+
+#[derive(Clone, Copy)]
+pub(super) struct GroupSpan {
+    pub(super) head: u32,
+    pub(super) tail: u32,
+    pub(super) len: u32,
+}
+
+impl GroupSpan {
+    const EMPTY: Self = Self {
+        head: u32::MAX,
+        tail: u32::MAX,
+        len: 0,
+    };
+}
+
+/// Flat zero-alloc-in-steady-state scratch pool for grouping opaque 3D mesh instances by batch key.
+/// Replaces per-group `Vec<Instance>` heap allocations with three contiguous reusable buffers
+/// bounded by `staging::PER_BUFFER_LIMIT`, eliminating both cold per-group allocations and any
+/// fixed group-count truncation cliff on scenes with >256 distinct material/mesh groups.
+#[derive(Default)]
+pub(super) struct GroupListPool {
+    pub(super) instances: Vec<Instance>,
+    pub(super) next: Vec<u32>,
+    pub(super) spans: Vec<GroupSpan>,
+}
+
+impl GroupListPool {
+    pub(super) fn total_len(&self) -> usize {
+        self.instances.len()
+    }
+
+    pub(super) fn push(&mut self, slot: usize, instance: Instance) {
+        if slot >= self.spans.len() {
+            self.spans.resize(slot + 1, GroupSpan::EMPTY);
+        }
+        let idx = self.instances.len() as u32;
+        self.instances.push(instance);
+        self.next.push(u32::MAX);
+        let span = &mut self.spans[slot];
+        if span.len == 0 {
+            span.head = idx;
+            span.tail = idx;
+            span.len = 1;
+        } else {
+            self.next[span.tail as usize] = idx;
+            span.tail = idx;
+            span.len += 1;
+        }
+    }
+
+    pub(super) fn extend_into(&self, slot: usize, out: &mut Vec<Instance>) {
+        let Some(&span) = self.spans.get(slot) else {
+            return;
+        };
+        if span.len == 0 {
+            return;
+        }
+        if span.tail - span.head + 1 == span.len {
+            out.extend_from_slice(&self.instances[span.head as usize..=span.tail as usize]);
+        } else {
+            out.reserve(span.len as usize);
+            let mut cur = span.head;
+            while cur != u32::MAX {
+                out.push(self.instances[cur as usize]);
+                cur = self.next[cur as usize];
+            }
+        }
+    }
+
+    pub(super) fn recycle(&mut self, limit_bytes: usize) {
+        self.instances.clear();
+        if self.instances.capacity() * std::mem::size_of::<Instance>() > limit_bytes {
+            self.instances = Vec::new();
+        }
+        self.next.clear();
+        if self.next.capacity() * std::mem::size_of::<u32>() > limit_bytes {
+            self.next = Vec::new();
+        }
+        self.spans.clear();
+        if self.spans.capacity() * std::mem::size_of::<GroupSpan>() > limit_bytes {
+            self.spans = Vec::new();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ViewContainers {
+    pub(super) group_map: FastMap<GroupKey, usize>,
+    pub(super) group_keys: Vec<GroupKey>,
+    pub(super) group_lists: GroupListPool,
+    pub(super) group_order: Vec<usize>,
+    pub(super) opaque_order: Vec<usize>,
+    pub(super) batches: Vec<Batch>,
+    pub(super) sprite_materials: Vec<MaterialKey>,
+    pub(super) sprite_material_used: Vec<bool>,
+    pub(super) sprite_material_slots: Vec<usize>,
+    pub(super) sprite_material_cache: FastMap<SpriteMaterialCacheKey, usize>,
+    pub(super) xy_materials: Vec<usize>,
+    pub(super) cutout_materials: Vec<usize>,
+    pub(super) transparent_materials: Vec<Option<usize>>,
+    pub(super) material_keys: FastSet<MaterialKey>,
+    pub(super) post_materials: Vec<MaterialKey>,
+    pub(super) post_material_slots: Vec<usize>,
+    pub(super) lines: Vec<LineVertex>,
+    pub(super) gpu_visible: Vec<&'static str>,
+    pub(super) hidden_emitters: Vec<&'static str>,
+    pub(super) effect_surfaces: Vec<(&'static str, &'static engine_model::SurfaceDefinition)>,
+    pub(super) xy_draws: Vec<trails::XyDraw<'static>>,
+    pub(super) cutout_batches: Vec<sprites::QuadBatch<'static>>,
+    pub(super) sprite_quads: Vec<sprites::Quad<'static>>,
+    pub(super) sprite_batch_chunks: Vec<Vec<sprites::Quad<'static>>>,
+    pub(super) sprite_sort_keys: Vec<sprites::QuadSortKey>,
+    pub(super) transparent_sort_order: Vec<u32>,
+    pub(super) transparent: Vec<TransparentPending<'static>>,
+    pub(super) transparent_order: Vec<particles::TransparentEntry<'static>>,
+    pub(super) transparent_draws: Vec<TransparentDraw<'static>>,
+    pub(super) mesh_particles: Vec<RenderEntity>,
+    pub(super) instance_world_bounds: Vec<(Vec3, Vec3)>,
+    pub(super) decal_source: Vec<[Vec3; 3]>,
+    pub(super) lighting2d_scratch: Option<Box<lighting2d::Uniforms>>,
+    pub(super) trail_scratch: trails::Scratch,
+    pub(super) trail_chunks: Vec<trails::Chunk<'static>>,
+}
+
+impl ViewContainers {
+    pub(super) fn recycle(&mut self) {
+        self.group_map.clear();
+        self.group_keys.clear();
+        self.group_lists.recycle(staging::PER_BUFFER_LIMIT);
+        self.group_order.clear();
+        self.opaque_order.clear();
+        if self.opaque_order.capacity() * std::mem::size_of::<usize>() > staging::PER_BUFFER_LIMIT {
+            self.opaque_order = Vec::new();
+        }
+        self.batches.clear();
+        self.sprite_materials.clear();
+        self.sprite_material_used.clear();
+        self.sprite_material_slots.clear();
+        self.sprite_material_cache.clear();
+        self.xy_materials.clear();
+        self.cutout_materials.clear();
+        self.transparent_materials.clear();
+        self.material_keys.clear();
+        self.post_materials.clear();
+        self.post_material_slots.clear();
+        self.lines.clear();
+        self.sprite_sort_keys.clear();
+        self.transparent_sort_order.clear();
+        self.mesh_particles.clear();
+        if self.mesh_particles.capacity() * std::mem::size_of::<RenderEntity>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.mesh_particles = Vec::new();
+        }
+        self.decal_source.clear();
+        if self.decal_source.capacity() * std::mem::size_of::<[Vec3; 3]>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.decal_source = Vec::new();
+        }
+        self.instance_world_bounds.clear();
+        if self.instance_world_bounds.capacity() * std::mem::size_of::<(Vec3, Vec3)>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.instance_world_bounds = Vec::new();
+        }
+        // Bound oversized retained capacities to the same per-lane limit as CPU staging.
+        if self.batches.capacity() * std::mem::size_of::<Batch>() > staging::PER_BUFFER_LIMIT {
+            self.batches = Vec::new();
+        }
+        if self.group_keys.capacity()
+            * std::mem::size_of::<(Geometry, MaterialKey, Option<usize>)>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.group_keys = Vec::new();
+            self.group_map = FastMap::default();
+        }
+        if self.material_keys.capacity() * std::mem::size_of::<MaterialKey>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.material_keys = FastSet::default();
+        }
+        if self.lines.capacity() * std::mem::size_of::<LineVertex>() > staging::PER_BUFFER_LIMIT {
+            self.lines = Vec::new();
+        }
+        if self.gpu_visible.capacity() * std::mem::size_of::<&str>() > staging::PER_BUFFER_LIMIT {
+            self.gpu_visible = Vec::new();
+        }
+        if self.hidden_emitters.capacity() * std::mem::size_of::<&str>() > staging::PER_BUFFER_LIMIT
+        {
+            self.hidden_emitters = Vec::new();
+        }
+        if self.effect_surfaces.capacity()
+            * std::mem::size_of::<(&str, &engine_model::SurfaceDefinition)>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.effect_surfaces = Vec::new();
+        }
+        if self.transparent_order.capacity()
+            * std::mem::size_of::<particles::TransparentEntry<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.transparent_order = Vec::new();
+        }
+        // Retain sprite_quads and per-worker batch chunks up to 2x MAX_2D_QUADS so
+        // 16k-65k sprite + particle frames never drop and reallocate every frame.
+        if self.sprite_quads.capacity() > engine_model::MAX_2D_QUADS * 2 {
+            self.sprite_quads = Vec::new();
+        }
+        let mut retained_chunk_quads = 0usize;
+        for chunk in &mut self.sprite_batch_chunks {
+            chunk.clear();
+            let cap = chunk.capacity();
+            if retained_chunk_quads + cap > engine_model::MAX_2D_QUADS * 2 {
+                *chunk = Vec::new();
+            } else {
+                retained_chunk_quads += cap;
+            }
+        }
+        if self.sprite_sort_keys.capacity() * std::mem::size_of::<sprites::QuadSortKey>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.sprite_sort_keys = Vec::new();
+        }
+        if self.transparent_sort_order.capacity() * std::mem::size_of::<u32>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.transparent_sort_order = Vec::new();
+        }
+        if self.transparent_draws.capacity() * std::mem::size_of::<TransparentDraw<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.transparent_draws = Vec::new();
+        }
+        if self.xy_draws.capacity() * std::mem::size_of::<trails::XyDraw<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.xy_draws = Vec::new();
+        }
+        if self.cutout_batches.capacity() * std::mem::size_of::<sprites::QuadBatch<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.cutout_batches = Vec::new();
+        }
+        if self.transparent.capacity() * std::mem::size_of::<TransparentPending<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.transparent = Vec::new();
+        }
+        self.trail_scratch.recycle(staging::PER_BUFFER_LIMIT);
+        if self.trail_chunks.capacity() * std::mem::size_of::<trails::Chunk<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.trail_chunks = Vec::new();
+        }
+    }
+}
+
+pub(super) struct BorrowedVecLease<'pool, T: 'static, U> {
+    pub(super) pool: &'pool mut Vec<T>,
+    pub(super) active: Vec<U>,
+}
+impl<'pool, T: 'static, U> BorrowedVecLease<'pool, T, U> {
+    pub(super) fn new(pool: &'pool mut Vec<T>) -> Self {
+        let taken = std::mem::take(pool);
+        Self {
+            pool,
+            active: empty_vec::clear_as(taken),
+        }
+    }
+}
+impl<T: 'static, U> std::ops::Deref for BorrowedVecLease<'_, T, U> {
+    type Target = Vec<U>;
+    fn deref(&self) -> &Self::Target {
+        &self.active
+    }
+}
+impl<T: 'static, U> std::ops::DerefMut for BorrowedVecLease<'_, T, U> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.active
+    }
+}
+impl<T: 'static, U> Drop for BorrowedVecLease<'_, T, U> {
+    fn drop(&mut self) {
+        let active = std::mem::take(&mut self.active);
+        *self.pool = empty_vec::clear_as(active);
+    }
+}
+
+pub(super) struct BorrowedChunkVecLease<'pool, T: 'static, U> {
+    pub(super) pool: &'pool mut Vec<Vec<T>>,
+    pub(super) active: Vec<Vec<U>>,
+}
+impl<'pool, T: 'static, U> BorrowedChunkVecLease<'pool, T, U> {
+    pub(super) fn new(pool: &'pool mut Vec<Vec<T>>) -> Self {
+        let taken = std::mem::take(pool);
+        let active = taken.into_iter().map(empty_vec::clear_as).collect();
+        Self { pool, active }
+    }
+}
+impl<T: 'static, U> std::ops::Deref for BorrowedChunkVecLease<'_, T, U> {
+    type Target = Vec<Vec<U>>;
+    fn deref(&self) -> &Self::Target {
+        &self.active
+    }
+}
+impl<T: 'static, U> std::ops::DerefMut for BorrowedChunkVecLease<'_, T, U> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.active
+    }
+}
+impl<T: 'static, U> Drop for BorrowedChunkVecLease<'_, T, U> {
+    fn drop(&mut self) {
+        let active = std::mem::take(&mut self.active);
+        *self.pool = active.into_iter().map(empty_vec::clear_as).collect();
+    }
+}
+
+pub(super) struct ViewScratch {
+    pub(super) uploads: staging::Buffers<Instance, sprites::Instance>,
+    pub(super) particles: particle_scratch::Pool,
+    pub(super) containers: ViewContainers,
+}
