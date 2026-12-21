@@ -85,8 +85,12 @@ printf '%s\n' '{"operation":"list","kind":"component","search":"sprite"}' | \
 
 All `--request` commands accept a JSON file path, `-` for stdin, or inline JSON
 via `--request-json`. For MCP clients, `kiln mcp --project "$PROJECT" --web web`
-serves compact tool schemas (`<30 KiB`, preserving the full `kiln_discover` schema)
-by default; pass `--full-schemas` to opt into full uncompacted schemas on `tools/list`.
+serves the 15-tool Core MCP surface (`<10 KiB`, preserving the full `kiln_discover`
+schema) by default; pass `--all-tools` to list all 67+ compact tools (`<30 KiB`)
+or `--full-schemas` for full uncompacted schemas on `tools/list`. Every `kiln_*`
+and legacy `engine_*` tool remains directly callable via `tools/call`, and invalid
+calls report all missing/unknown/invalid fields together with a copy-paste-ready
+`working_example`.
 
 Use the returned name and `catalog_revision` in an `operation:"get"` or batched
 `operation:"get_many"` (1–16 items) request, and pass `"include_metadata":false`

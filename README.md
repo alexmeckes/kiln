@@ -64,9 +64,9 @@ Kiln turns game development into a structured, verifiable loop where coding agen
 | Agent Pain Point | How Kiln Solves It |
 | --- | --- |
 | **Tool & schema drift** | CLI (`kiln`), MCP (`kiln mcp`), HTTP (`kiln serve`), and Kiln Studio share one Rust `Project` service and live schema registry—queryable without compiling via `kiln schema` / MCP `kiln_component_schema`. |
-| **Context-window bloat** | Compact, zero-compile views (`kiln context`, `kiln scene-tree`, `kiln find`, `kiln budget`, `kiln asset-audit`, `kiln scene-diff --compact`) and default-compact MCP tool schemas (`<30 KiB`) return only the slice needed. |
+| **Context-window bloat** | Compact, zero-compile views (`kiln context`, `kiln scene-tree`, `kiln find`, `kiln budget`, `kiln asset-audit`, `kiln scene-diff --compact`) and a default 15-tool Core MCP surface (`<10 KiB`; `--all-tools` for all 67+ tools) return only the slice needed. |
 | **Fragile edits & merge conflicts** | Every entity has a stable UUID; use `kiln set` / MCP `kiln_set` for one-step guarded field edits, or preflight batches via `kiln apply --dry-run` / atomic `kiln transact` with optimistic-concurrency guards, idempotent retry IDs, and gated [change plans](docs/changes.md). |
-| **Cryptic validation errors** | Unknown UUIDs, component typos, and invalid fields return structured `suggestions` recovery hints automatically. |
+| **Cryptic validation errors** | Single-pass validation reports all missing required fields, unknown field typos (`did_you_mean`), and type/range errors together with a copy-paste-ready `working_example` in one roundtrip. |
 | **Slow GUI-only feedback** | Run a 5-pillar zero-compile `kiln health` gate (scene schemas, all-scenes scripts, assets, budgets & perf), auto-fix profiles with `kiln perf-fix`, simulate gameplay headlessly (`kiln feedback`), and diff screenshots with `kiln image-diff`. |
 | **Flaky non-deterministic tests** | Bit-exact fixed-tick simulation and exact `state_hash()` checkpoint replay guarantee identical results across native and Wasm. |
 
@@ -106,7 +106,7 @@ New to Kiln? You only need Rust (`rustup`) and a platform C/C++ linker to scaffo
 4. **Tweak your live scene without touching raw JSON** (in another terminal, then press **F6** in the game window to reload atomically):
    ```sh
    target/debug/kiln find --project ../my-game --compact
-   target/debug/kiln set --project ../my-game --entity "Player" --component engine.transform3d@1 --pointer /translation/1 --value 2.0 --compact
+   target/debug/kiln set --project ../my-game --entity "Signal Beacon" --component engine.transform3d@1 --pointer /translation/1 --value 2.0 --compact
    ```
 5. **Check health & run your first deterministic gameplay test:**
    ```sh
@@ -159,7 +159,7 @@ target/debug/kiln dev --project ../my-game --port 4180
 
 ### Connect an AI agent via MCP or CLI
 
-Launch Kiln's stdio MCP server with absolute paths (compact tool schemas `<30 KiB` and canonical `kiln_*` tool names are active by default; pass `--full-schemas` to opt into full schemas; legacy `engine_*` tool aliases remain supported):
+Launch Kiln's stdio MCP server with absolute paths (the 15-tool Core MCP surface `<10 KiB` and canonical `kiln_*` tool names are active by default; pass `--all-tools` to list all 67+ compact tools or `--full-schemas` for full schemas; every `kiln_*` and legacy `engine_*` tool remains directly callable):
 
 ```sh
 /absolute/kiln/target/debug/kiln mcp \
@@ -173,7 +173,7 @@ Or drive the exact same workflow from the CLI:
 target/debug/kiln context --project examples/sky-citadel --compact
 target/debug/kiln --compact project --project . --summary
 target/debug/kiln inspect examples/physics.scene.json --summary
-target/debug/kiln set --project ../my-game --entity "Player" --component engine.transform3d@1 --pointer /translation/0 --value 2.0 --dry-run --compact
+target/debug/kiln set --project ../my-game --entity "Signal Beacon" --component engine.transform3d@1 --pointer /translation/0 --value 2.0 --dry-run --compact
 target/debug/kiln scenario --project . --request examples/physics.scenario.json
 target/debug/kiln scene-diff --from examples/physics.scene.json --to modified.scene.json --compact
 target/debug/kiln script-check --scene examples/sky-citadel/scenes/citadel.scene.json --dry-run-ticks 60 --compact
