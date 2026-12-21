@@ -99,7 +99,7 @@ The collision trial uses a deterministic plane query adapter to isolate complete
 motion sampling; it is not a new physics-solver certification. Renderer tests
 cover separate identity namespaces and shared point limits.
 
-The [existing rendering fixture](../history/runtime-rendering-verification.md) adds curved
+The existing rendering fixture adds curved
 and straight paths, disabled/broken trails, detached/cut/expired tails, local/world
 frames, XY and perspective views. It compares full native/Wasm scene state and
 exact same-runtime saved redraws on Metal, WebGPU and WebGL. No new game or
@@ -108,5 +108,5 @@ limitations: no trail collision or lighting. [Fragment material programs](effect
 [soft intersections](soft-trails.md) use the trail's own `soft_distance`, independent
 of the particle quad.
 
-The [recorded acceptance](../evidence/particle-trails-acceptance.json) pins the tested source
+The recorded acceptance pins the tested source
 and local evidence. It does not certify later changes or other devices.

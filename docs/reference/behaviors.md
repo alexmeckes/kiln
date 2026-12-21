@@ -496,7 +496,7 @@ cargo test -p engine_features --locked -j2 --test it -- behavior_regions::
 node scripts/check-behavior-composition.mjs test-results/NEW-REGION-PROOF
 ```
 
-See [source-pinned acceptance](../evidence/behavior-regions-acceptance.json). This is simulation
+See source-pinned acceptance. This is simulation
 proof, not GPU or device-input acceptance.
 
 ## Behavior trees

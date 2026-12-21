@@ -191,7 +191,7 @@ It measures one three-viewport batch against three single-item batches, restores
 original fixture bytes and cleans its private cache in `finally`. The final
 iteration also verifies the existing gameplay scenarios and save continuations.
 
-The [October 25 acceptance record](../evidence/native-ui-layout-acceptance.json) covers all
+The October 25 acceptance record covers all
 nine authored layout/input comparisons and all 11 existing gameplay/save cases.
 Three alternating-order warm samples measured a median 2.13 seconds for one
 three-viewport batch versus 6.37 seconds for three single-item batches. These are
@@ -253,7 +253,7 @@ also passed to the nested iteration verifier, avoiding an unexpected shorter
 build deadline. A timeout remains a failed, unverified stage; inspect retained
 logs and rerun into a fresh output directory with an appropriate explicit limit.
 
-The [October 25 acceptance record](../evidence/native-authoring-acceptance.json) covers all
+The October 25 acceptance record covers all
 11 Workshop scenarios, exact native/Wasm and save comparisons, stale guards,
 context-bound retries and unchanged browser selection during native authoring.
 Warm discovery/inspection took about 3.6–5.1 seconds and exact retries under

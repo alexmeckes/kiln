@@ -171,7 +171,7 @@ suite. Source edits are restored and the disposable project cache is cleaned in
 `finally`; use `--keep-build-cache` only for an immediate investigation. Shared
 host timings are observations, not an isolated performance guarantee.
 
-The [recorded check](../evidence/native-feedback-capture-acceptance.json) produced real Metal
+The recorded check produced real Metal
 PNGs and passed all 11 native/Wasm scenarios and save continuations. Three warm
 source edits measured a 4.9-second median through image delivery; unchanged-code
 capture commands measured 3.6 seconds. The initial cold capture took 389 seconds,

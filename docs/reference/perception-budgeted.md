@@ -173,7 +173,7 @@ matched the pre-change binary and initial baseline at all 112 boundaries.
 These are CPU milliseconds from a shared development host. Each table entry is
 the median of three trial summaries; peak means the median of those trials' worst
 ticks, not a guaranteed bound. Raw trial values, source hashes, detection results
-and verification receipts are in [the acceptance record](../evidence/perception-budgeted-acceptance.json).
+and verification receipts are in the acceptance record.
 
 | Fixture | Mode | Median tick | p95 tick | Peak tick | Sight-phase median |
 | --- | --- | ---: | ---: | ---: | ---: |

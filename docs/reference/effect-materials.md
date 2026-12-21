@@ -64,7 +64,7 @@ surface program, not per particle. Parameter-only changes reuse compatible retir
 material bindings and upload changed uniform blocks; they do not rebuild programs,
 grow geometry buffers solely because the parameters changed, or allocate new render
 targets. New texture resources and changing visible working sets can still allocate.
-See [render submission work](../history/render-hotpaths.md) for reuse, invalidation and measured
+See render submission work for reuse, invalidation and measured
 scope; this is not a zero-allocation renderer.
 
 Use [complete-scene effects preview](effects-preview.md) for these effects. Detached
@@ -81,12 +81,12 @@ cargo test -p engine_cli --test it --locked -j2 -- material::
 cargo test -p engine_render --features native --lib --locked -j2
 ```
 
-The [shared rendering fixture](../history/runtime-rendering-verification.md) covers quads,
+The shared rendering fixture covers quads,
 standalone trails and attached trails with parameter changes, texture-driven masks,
 zero-alpha recovery, soft intersections, XY/additive/weighted paths and saved shader
 time. Complete initial/continued scenes compare between native and Wasm; each
 backend checks its own restored pixels. Failed parameter/vertex candidates preserve
 pixels, and continuation checks retain geometry-buffer capacities and render targets.
 
-[Recorded acceptance](../evidence/effect-materials-acceptance.json) pins the checked sources,
+Recorded acceptance pins the checked sources,
 build artifacts and local evidence; it does not certify later revisions or untested devices.

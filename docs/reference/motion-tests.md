@@ -120,5 +120,5 @@ results and state. These are CPU/runtime checks, not browser rendering or
 performance evidence. Both reuse the shared cache and require fresh output paths
 and 12 GiB free.
 
-[Acceptance evidence](../evidence/motion-tests-acceptance.json) records the checked sources,
+Acceptance evidence records the checked sources,
 matching artifacts, regression results and bounded storage cleanup.

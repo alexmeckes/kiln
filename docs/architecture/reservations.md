@@ -149,5 +149,5 @@ saves and denied checked access. This is simulation evidence, not physical movem
 GPU or device-input evidence. The helper reuses the SDK cache with two Cargo jobs,
 requires 12 GiB free and the evidence budget, pins wasm-bindgen, retains compressed
 traces, and creates no game or private Cargo target. See the
-[initial reservation acceptance](../evidence/reservations-acceptance.json) and
-[atomic guard acceptance](../evidence/reservation-guards-acceptance.json).
+initial reservation acceptance and
+atomic guard acceptance.

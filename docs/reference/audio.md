@@ -260,7 +260,7 @@ This uses the existing SDK fixture and caches, exercises a loop and pause/save/l
 with real CPAL callbacks, relaunches from disk and compares complete native/Wasm
 state. It also rejects a corrupt dormant segment. It requires an unlocked desktop
 and audio output device; callback samples do not prove audible speaker output.
-[Recorded acceptance](../evidence/native-audio-stream-acceptance.json) pins the tested source
+Recorded acceptance pins the tested source
 and native/Wasm artifacts, including synchronized layers sharing segment PCM.
 
 Automatic beat detection and sample-accurate simulation/device lock remain outside this contract. Bounded pitch, occlusion and DSP are described below.
@@ -323,7 +323,7 @@ and exact native/Wasm state continuation using the existing fixture. The second
 checks moving acoustic boxes and 2D/3D physics occlusion with saved continuation.
 An unlocked macOS desktop and output device are required for the device check.
 Timing is a host-specific observation, not an audio latency guarantee. See the
-[acceptance record](../evidence/native-audio-dsp-acceptance.json) for measured scope and limits.
+acceptance record for measured scope and limits.
 
 ## Examples and verification
 
@@ -353,7 +353,7 @@ and checkpoints on every tick of each 60-tick save continuation.
 Real browser checks complement deterministic tests; mocks alone cannot
 establish audio output.
 
-The [acceptance record](../evidence/audio-acceptance.json) pins build identities, raw evidence
+The acceptance record pins build identities, raw evidence
 hashes, retained failures, review fixes and platform limits for this milestone.
 
 ## Pitch, occlusion and bounded DSP

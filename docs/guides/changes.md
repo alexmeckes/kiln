@@ -327,10 +327,10 @@ New retained source overlays encode exact UTF-8 document strings instead of JSON
 byte arrays; legacy arrays remain readable. This reduces artifact expansion
 without changing source bytes, hashes or the 128 MiB artifact ceiling.
 
-The [suite acceptance record](../evidence/change-suites-acceptance.json) preserves the full
+The suite acceptance record preserves the full
 declared suites from both reference games, deliberately failing/stale test
 controls, exact publication and undo, matching captures, and the separate final
-diagnostic-bound checks. The earlier [change-plan acceptance](../evidence/change-plans-acceptance.json)
+diagnostic-bound checks. The earlier change-plan acceptance
 remains a distinct fixed-case proof.
 
 Final authoritative snapshots and checkpoints are retained when a worker returns.
@@ -380,7 +380,7 @@ are never hidden by rounding.
 
 ## Verification
 
-The [recorded acceptance](../evidence/change-plans-acceptance.json) covers private Signal Run
+The recorded acceptance covers private Signal Run
 and Lumen Tactics fixtures: 76 public CLI calls, 12 passing baseline/candidate
 scenario runs, rejected failed/stale publications, exact tested scene bytes,
 retries and grouped undo. Ten matching Wasm/browser captures cover both preview
@@ -429,7 +429,7 @@ tests count trusted callback invocations through cancellation and coordinator
 death; they verify that resumption executes only untouched sides and that a
 worker exits when its coordinator's parent-watch pipe closes.
 
-The [background-job acceptance record](../evidence/change-jobs-acceptance.json) retains the
+The background-job acceptance record retains the
 complete Tactics proof: 12 passing case-side runs, 2,408 ticks, 14 status snapshots,
 stale-control rejection, exact publication/retries and grouped undo. It separates
 the earlier 322-test CLI run from the final focused checks after host capability

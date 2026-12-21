@@ -69,4 +69,4 @@ solver bytes and geometric query witnesses. The compiled course proof compares
 complete native/Wasm snapshots and restored continuation with an active projectile.
 The authored scenario tests thin hits, held input edges and joint observations.
 Those checks do not establish browser rendering; real browser observations are
-recorded separately in the [acceptance record](../evidence/mechanics2d-acceptance.json).
+recorded separately in the acceptance record.

@@ -91,7 +91,7 @@ Deferred receipts can outlive a released scope but still consume their own bound
 ledger until taken. Retain any useful history in a separately bounded application
 summary rather than retaining adapter records indefinitely.
 
-The [timed switch and gate example](../history/timed-gate-trial.md) composes input edges,
+The timed switch and gate example composes input edges,
 scoped timers and guarded deferred edits with this retirement path. It exercises
 repeated refresh and completion beyond the adapter capacities without increasing
 those capacities.
@@ -155,7 +155,7 @@ jobs, requires 12 GiB free and pinned wasm-bindgen, and writes compressed traces
 and `report.json` to a fresh output directory. It creates no game or private
 compiler cache and makes no GPU or device-input claim.
 
-The [recorded acceptance](../evidence/ownership-scopes-acceptance.json) contains 118 focused
+The recorded acceptance contains 118 focused
 integration tests plus 11 unit tests, all eight exact native/Wasm cases, and the
 existing motion fixture's complete-state compatibility check. It also records
 native/Wasm Clippy, matching CLI/web rebuilds and bounded storage cleanup.

@@ -1,6 +1,6 @@
 # Native profiling through project operations
 
-`engine profile` measures monotonic elapsed time around native work for an existing scene or session scenario. It executes the normal application factory and schedule. Spans include preemption and any blocking performed by trusted callbacks; they are not process CPU accounting. It does not measure browser rendering, GPU execution, browser asset admission or perceived responsiveness. Use the browser measurement procedure in [performance.md](../history/performance.md) for those questions.
+`engine profile` measures monotonic elapsed time around native work for an existing scene or session scenario. It executes the normal application factory and schedule. Spans include preemption and any blocking performed by trusted callbacks; they are not process CPU accounting. It does not measure browser rendering, GPU execution, browser asset admission or perceived responsiveness. Use the browser measurement procedure in [performance.md](../reference/benchmarks.md) for those questions.
 
 The same operation is available through `Project::profile`, MCP `engine_profile`, and HTTP `POST /api/profile`. `engine schema` publishes `profile_schema`; capabilities publish `profile_limits`. All transports use the same request validation and report contract.
 

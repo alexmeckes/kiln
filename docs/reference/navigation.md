@@ -30,7 +30,7 @@ contracts; use [world-XY routing](navigation2d.md) or
 
 Install only the chosen opt-in layers in the selected game factory. Registering a
 component type does not execute its system. Use [discovery](../guides/discovery.md) to check
-that factory, then the [code map](../history/code-map.md#3d-movement-characters-and-animation)
+that factory, then the [code map](../../ARCHITECTURE.md)
 for implementation owners and focused checks.
 
 ### Observe the request you issued
@@ -519,7 +519,7 @@ search in every pair. These are local observations, not portable timing budgets.
 At 512 regions, requested allocation bytes fell from 1,959,711 to 232,523.
 Requested bytes are allocator traffic, not retained heap or RSS. Baking/index
 construction, physics, rendering, serialization and multiple actors are outside
-these measurements. The [acceptance record](../evidence/navigation-scaling-acceptance.json)
+these measurements. The acceptance record
 pins the sources, binaries, checks and measurement scope.
 
 ### Crowd capacity and measurement

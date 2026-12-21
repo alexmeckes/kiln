@@ -130,7 +130,7 @@ supported. Terrain uses its currently selected render LOD. Parenting the project
 to the receiver makes the mark follow it; an unparented projector stays in world
 space. Texture dependencies remain present while the decal is hidden.
 
-Read [decal scratch and lookup](../history/decal-work.md) for the allocation-free clipping
+Read decal scratch and lookup for the allocation-free clipping
 scratch, shared receiver lookup and exact work-count regression checks.
 
 ## Verification

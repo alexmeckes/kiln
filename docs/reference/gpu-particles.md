@@ -309,11 +309,11 @@ owner, including `culled`, `reason` (`visible`, `outside_view`, or `empty`) and 
 The top-level list describes the last (normally primary) view; secondary lists
 are retained in `render_pipeline.views[].gpu_particles`.
 
-The [visibility fixture](../history/runtime-rendering-verification.md) measures 32,768 particles
+The visibility fixture measures 32,768 particles
 across eight owners and checks workgroups, camera return, unchanged buffers, saved
 continuation, detached world-space births, peak-size edge particles and independent
 secondary views. Timing includes blocking readback and is diagnostic; workgroup
-counts are hard assertions. [Recorded results](../evidence/gpu-visibility-acceptance.json).
+counts are hard assertions. Recorded results.
 
 This primitive provides no per-particle picking, collisions, trails, subemitters,
 shadows, lighting, GPU readback or gameplay callbacks. Use the

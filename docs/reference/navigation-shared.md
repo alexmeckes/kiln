@@ -168,5 +168,5 @@ destinations; it is not an automatic replacement for individual searches.
 All eleven native/Wasm cases matched complete snapshots and solver checkpoints
 across 45 boundaries each, including continuation from five saved boundaries.
 The focused tests reject forged source provenance and orphaned saved routes.
-See the [source-pinned acceptance record](../evidence/navigation-shared-acceptance.json) for
+See the source-pinned acceptance record for
 raw timing observations, bounds, source identities and verification scope.

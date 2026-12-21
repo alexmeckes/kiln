@@ -160,7 +160,7 @@ exact saved continuation and physical input mappings. Native/Wasm conformance
 does not establish browser rendering or whether the course is enjoyable; browser
 play evidence is recorded separately.
 
-The [acceptance record](../evidence/platforms2d-acceptance.json) distinguishes the shared Rust
+The acceptance record distinguishes the shared Rust
 physics proof, final compiled course replay and real browser observation. It records
 review fixes and retained failures for sparse handles and obstructed carriers.
 

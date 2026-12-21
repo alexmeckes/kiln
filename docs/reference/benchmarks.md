@@ -2,7 +2,7 @@
 
 Kiln is engineered in safe, dependency-disciplined Rust (`#![forbid(unsafe_code)]` across all simulation, render, asset, and runtime crates, with `unsafe` quarantined to the single audited `engine_parallel` pool and OS/FFI shims, and zero external threadpool or networking crates) around **data-oriented layouts**, **zero-alloc scratch reuse**, and **deterministic multithreading** that compiles identically to native CPUs and `wasm32`.
 
-For full methodology, wave-by-wave engineering logs, and hardware traces, see [`docs/history/performance.md`](../history/performance.md) and [`docs/history/composition-scaling.md`](../history/composition-scaling.md).
+For full methodology, wave-by-wave engineering logs, and hardware traces, see [`docs/history/performance.md`](benchmarks.md) and `docs/history/composition-scaling.md`.
 
 ---
 

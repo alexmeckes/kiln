@@ -138,7 +138,7 @@ simulation; the driver checks that the complete checkpoint stays unchanged.
 Real browser/native device acceptance is separate from these CPU tests, and any
 unavailable host must remain an explicit evidence limit.
 
-The [feature acceptance record](../evidence/ui-popup-acceptance.json) pins the original feature
-sources and evidence. The [readability follow-up](../evidence/ui-readability-acceptance.json)
+The feature acceptance record pins the original feature
+sources and evidence. The readability follow-up
 records the subsequent refactor and behavior-equivalence checks. Neither CPU
 equality nor browser/mobile execution closes the pending macOS window acceptance.

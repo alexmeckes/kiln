@@ -39,7 +39,7 @@ def exact_brief(kind, project, private_roots):
     project = Path(project).resolve()
     if project == SDK or project.is_relative_to(SDK):
         raise ValueError("Participant project must be outside the SDK")
-    text = (SDK / "docs/history/agent-campaign-evaluation.md").read_text()
+    text = Path(__file__).with_name("protocol.md").read_text()
     if kind == "add_mission":
         task = text.split("### Create Canal Loop — 60 minutes\n", 1)[1].split("### Repair cross-scene", 1)[0].strip()
         minutes = 60
@@ -49,7 +49,7 @@ def exact_brief(kind, project, private_roots):
     else:
         raise ValueError("Unknown prespecified task")
     prohibited = [
-        SDK / "scripts/campaign-evaluation", SDK / "docs/history/agent-campaign-evaluation.md",
+        SDK / "scripts/campaign-evaluation", Path(__file__).with_name("protocol.md"),
         SDK / "test-results", *[Path(path).resolve() for path in private_roots],
     ]
     if any(project == path or project.is_relative_to(path) for path in prohibited):

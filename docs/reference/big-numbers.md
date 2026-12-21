@@ -2,7 +2,7 @@
 
 Status: **implemented** (designed 2026-10-26). `crates/engine_numeric` came from
 PS-N1; the integration (`engine_core::numeric`, the UI tokens, scenario
-assertions and discovery) from PS-N2. [Implementation status](../history/implementation-status.md)
+assertions and discovery) from PS-N2. Implementation status
 stays authoritative. Companion design: [platform services](../architecture/platform-services.md).
 
 The representation, arithmetic rules and canonical text below are **frozen as of

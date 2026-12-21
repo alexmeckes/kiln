@@ -18,7 +18,7 @@ its `outline` is folded into `engine.material@1.outline` (register amendment bel
 [compensated orthographic scrolling](../reference/render-resolution.md#compensated-scrolling-and-overscan),
 and [unlit materials with ACES bypass](../reference/unlit-materials.md) are implemented as
 smaller primitives; they do not implement that complete block or palette-exact LDR.
-[Implementation status](../history/implementation-status.md) stays authoritative. Companion designs: [mobile hosts](mobile-hosts.md) (UI raster,
+Implementation status stays authoritative. Companion designs: [mobile hosts](mobile-hosts.md) (UI raster,
 pacing, quality tiers) and [device lab](device-lab.md) (measurement and budgets).
 A change to a frozen schema, bound or state class needs a new review and sign-off.
 

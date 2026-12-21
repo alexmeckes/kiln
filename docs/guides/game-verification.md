@@ -153,7 +153,7 @@ Only complete scenario paths that still resolve to their declared project file
 qualify. Check the exit status and `result.passed`, then run `engine verify` for
 the target to check the full suite.
 
-For a measured example, see the [Workshop gameplay repair trial](../history/agent-repair-evaluation.md#workshop-gameplay-repair).
+For a measured example, see the Workshop gameplay repair trial.
 
 Progress identifies each stage, elapsed seconds and its retained stderr log.
 While a command runs, the coordinator emits a heartbeat every 15 seconds. Build
@@ -803,7 +803,7 @@ bundles and Wasm saves to `.json.gz` and records byte counts in
 `case-NNN-native.json`, even when the process stopped partway through writing.
 Omit the flag for plain JSON throughout.
 
-To [compare releases on the same suite](../history/performance.md#compare-retained-releases),
+To [compare releases on the same suite](../reference/benchmarks.md),
 retain each publication along with this output. The case rows pin the SHA-256
 of each native reply and world bundle before compression. Keep `suite.json`,
 `build.json` and the case files together.

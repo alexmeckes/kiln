@@ -463,9 +463,9 @@ rejection, failed builds, per-case errors, concurrent edits, deadlines and paren
 cancellation. It restores source bytes and runs storage cleanup in `finally`.
 Use `--keep-build-cache` only for an immediate follow-up. Shared-host measurements
 are not isolated performance guarantees. Native/Wasm verification remains the
-acceptance gate. See the [recorded comparison and failure checks](../evidence/native-feedback-batch-acceptance.json)
+acceptance gate. See the recorded comparison and failure checks
 for measured timings, build identities and cleanup. The follow-up
-[source-preparation acceptance](../evidence/scene-preparation-acceptance.json) records batch-local
+source-preparation acceptance records batch-local
 reuse, mixed-scene results, deletion checks and native/Wasm save parity.
 
 ## Faster long replays: periodic validation
@@ -591,7 +591,7 @@ observations, not isolated performance guarantees. All owned child groups are
 reaped and `finish_proof` runs in `finally`. Retain the cache only with explicit
 `--keep-build-cache` for an immediate follow-up, and clean it afterward.
 
-The [acceptance record](../evidence/native-feedback-acceptance.json) records the existing
+The acceptance record records the existing
 fixture and source hashes. On the recorded shared Mac, three changed-code
 samples using the same SDK measured a 5.406-second median through ordinary
 paired `scenario` and 3.262 seconds through `feedback` (39.7% lower observed wall

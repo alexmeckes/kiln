@@ -122,5 +122,5 @@ extent boundaries, rotated AABB false positives, affine boxes, XY/XYZ separation
 large finite coordinates, masks/activation, explicit overflow, invalid admission,
 transactional cache retries, sparse work, UUID reuse, restore and lost history.
 
-See the [combined acceptance record](../evidence/jobs-volumes-acceptance.json) for the tested
+See the combined acceptance record for the tested
 build, operation counts and exact native/Wasm continuation scope.

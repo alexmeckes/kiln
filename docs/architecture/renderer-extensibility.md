@@ -59,7 +59,7 @@ secondary views, so there is no feedback cycle.
 Picking defaults to the primary camera. Named-view queries and UI viewport picking are explicit; see [view textures](../reference/render-textures.md).
 
 With the optional `pixel` block ([pixel presentation](pixel-presentation.md); status in
-[implementation status](../history/implementation-status.md)) a view carries exactly one of
+implementation status) a view carries exactly one of
 `rect` and `pixel_rect: [x, y, w, h]`. `pixel_rect` (integer internal pixels, `w` and
 `h` equal to the view's `size`, inside `min_internal`) blends the view into the
 internal image before the integer upscale; `rect` views draw over the composed
@@ -235,7 +235,7 @@ and `?backend=webgl` with the supported browser tool. The suite compares real
 pixel counterfactuals, failed-shader retention and complete unchanged simulation
 states. Screenshots still require visual inspection; CPU compiler success is not
 GPU evidence, and a rendered fixture is not a performance measurement.
-The [acceptance record](../evidence/renderer-extensibility-acceptance.json) identifies the
+The acceptance record identifies the
 verified artifacts, commands, browser observations and remaining device limits.
 
 ## Speculative world preparation

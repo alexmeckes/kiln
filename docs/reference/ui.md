@@ -149,7 +149,7 @@ auto height at a definite width. Overlay intrinsic measurement uses natural
 child sizes; anchoring and alignment apply afterward and may produce overflow.
 Existing geometry/overflow reports remain the source of truth.
 
-The [intrinsic UI acceptance record](../evidence/ui-intrinsic-acceptance.json) covers public
+The intrinsic UI acceptance record covers public
 subtree capture/instantiation, native/Wasm layout, locale save restoration and
 WebGPU/WebGL browser geometry. Repeat with the commands in the
 [scripts guide](../../scripts/README.md).
@@ -320,7 +320,7 @@ Repeat exact single/batch comparisons and deliberately broken UI checks with
 On the Workshop scene, sharing the revision reduced the median for a 16-viewport
 worker call from 94.3 to 87.7 ms across eight warm pairs. The guarded three-viewport
 authoring command took about 0.68 s in both versions. See the original
-[batch acceptance](../evidence/ui-layout-batch-acceptance.json) for the batching comparison.
+batch acceptance for the batching comparison.
 
 After a Rust edit, [native authoring](../guides/native-authoring.md#check-authored-ui-before-wasm)
 exposes this same batch solver without compiling Wasm or selecting a publication.
