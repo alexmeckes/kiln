@@ -444,6 +444,24 @@ pub(crate) struct AtomicPayload {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reservation_guards: Vec<crate::reservations::ReservationId>,
 }
+impl AtomicPayload {
+    pub(crate) fn causal_component_writes(&self) -> (Vec<(String, String)>, Vec<(String, String)>) {
+        let mut inserted = Vec::new();
+        let mut removed = Vec::new();
+        for write in &self.components {
+            let pair = (
+                write.target_entity().to_owned(),
+                write.component_name().to_owned(),
+            );
+            if write.is_removal() {
+                removed.push(pair);
+            } else {
+                inserted.push(pair);
+            }
+        }
+        (inserted, removed)
+    }
+}
 fn source_ids(batch: &EntityBatch, removed: &BTreeSet<String>) -> BTreeSet<String> {
     batch
         .replace

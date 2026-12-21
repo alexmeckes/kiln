@@ -57,6 +57,12 @@ pub mod body_influences;
 pub mod body_mass_properties;
 pub mod body_motion_settings;
 mod canonical_hash;
+pub mod causal_trace;
+pub use causal_trace::{
+    CausalBoundaryRecord, CausalComponentRef, CausalDeferredCommand, CausalInputFrame,
+    CausalMessageActivity, CausalScriptExecution, CausalScriptMutation, CausalStateChange,
+    CausalTickTrace, PointerDiff,
+};
 pub mod change_tracking;
 pub mod collision_exceptions;
 pub mod contact_observations;
@@ -933,6 +939,7 @@ pub struct EngineWorld {
     // Debug observations are ephemeral and never participate in checkpoints or gameplay.
     trace_events: Option<Vec<GameEvent>>,
     trace_events_dropped: usize,
+    pub(crate) causal_recorder: Option<causal_trace::ActiveCausalRecorder>,
     // Presentation-only discontinuities invalidate host interpolation history.
     presentation_epoch: u64,
     presentation_reset_epoch: u64,
@@ -994,6 +1001,7 @@ impl EngineWorld {
             events_emitted: 0,
             trace_events: None,
             trace_events_dropped: 0,
+            causal_recorder: None,
             presentation_epoch: 0,
             presentation_reset_epoch: 0,
             presentation_entity_versions: FastMap::default(),
@@ -1149,6 +1157,7 @@ impl EngineWorld {
             events_emitted: self.events_emitted,
             trace_events: None,
             trace_events_dropped: 0,
+            causal_recorder: None,
             presentation_epoch: self.presentation_epoch.wrapping_add(1),
             presentation_reset_epoch: self.presentation_reset_epoch.wrapping_add(1),
             presentation_entity_versions: FastMap::default(),
@@ -1213,6 +1222,7 @@ impl EngineWorld {
             events_emitted: 0,
             trace_events: None,
             trace_events_dropped: 0,
+            causal_recorder: None,
             presentation_epoch: 0,
             presentation_reset_epoch: 0,
             presentation_entity_versions: FastMap::default(),
@@ -1437,6 +1447,26 @@ impl EngineWorld {
     }
     pub fn label(&self, id: &str) -> Option<&str> {
         self.entities.get(id).map(|m| m.label.as_str())
+    }
+    /// Returns the number of currently live entities in this world.
+    #[inline]
+    pub fn entity_count(&self) -> usize {
+        self.entities.len()
+    }
+    /// Returns `true` only while an opt-in [`Engine::step_causal`] pass is recording.
+    #[inline]
+    pub fn is_causal_recording(&self) -> bool {
+        self.causal_recorder.is_some()
+    }
+    /// Record a per-entity script execution when opt-in causal recording is active.
+    pub fn record_script_execution(&mut self, execution: CausalScriptExecution) {
+        if let Some(rec) = &mut self.causal_recorder {
+            rec.script_executions.push(execution);
+        }
+    }
+    /// Read a targeted RFC 6901 snapshot pointer directly from live world state.
+    pub fn read_snapshot_pointer(&self, pointer: &str) -> Result<Option<Value>, String> {
+        causal_trace::read_snapshot_pointer(self, pointer)
     }
     pub fn parent(&self, id: &str) -> Option<&str> {
         self.entities.get(id).and_then(|m| m.parent.as_deref())

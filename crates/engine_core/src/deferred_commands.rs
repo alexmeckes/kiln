@@ -346,6 +346,30 @@ impl EngineWorld {
         if let Some(payload) = &mut atomic {
             crate::atomic_commands::capture_sources(self, payload, &batch, &removed)?;
         }
+        let causal_entry = self.causal_recorder.is_some().then(|| {
+            let (ins_raw, rem_raw) = atomic
+                .as_ref()
+                .map(|p| p.causal_component_writes())
+                .unwrap_or_default();
+            let make_ref =
+                |(entity_id, component): (String, String)| causal_trace::CausalComponentRef {
+                    entity_label: self.label(&entity_id).map(str::to_owned),
+                    entity_id,
+                    component,
+                };
+            causal_trace::CausalDeferredCommand {
+                command_id: id.0,
+                owner_entity: owner.entity_id.clone(),
+                owner_label: self.label(&owner.entity_id).map(str::to_owned),
+                owner_generation: owner.generation,
+                outcome: "enqueued".into(),
+                spawned: batch.spawn.keys().cloned().collect(),
+                replaced: batch.replace.keys().cloned().collect(),
+                despawned: removed.iter().cloned().collect(),
+                inserted_components: ins_raw.into_iter().map(make_ref).collect(),
+                removed_components: rem_raw.into_iter().map(make_ref).collect(),
+            }
+        });
         let mut candidate = queue.clone();
         candidate.serial = id.0;
         candidate.pending.insert(
@@ -361,6 +385,9 @@ impl EngineWorld {
         );
         validate_queue(&candidate)?;
         *self.resource_mut::<DeferredCommands>().unwrap() = candidate;
+        if let (Some(rec), Some(entry)) = (&mut self.causal_recorder, causal_entry) {
+            rec.deferred_commands_enqueued.push(entry);
+        }
         Ok(id)
     }
 
@@ -434,6 +461,31 @@ pub(crate) fn flush(world: &mut EngineWorld) -> Result<(), String> {
             .pending
             .remove(&id)
             .unwrap();
+        let mut causal_entry = world.causal_recorder.is_some().then(|| {
+            let (ins_raw, rem_raw) = command
+                .atomic
+                .as_ref()
+                .map(|p| p.causal_component_writes())
+                .unwrap_or_default();
+            let make_ref =
+                |(entity_id, component): (String, String)| causal_trace::CausalComponentRef {
+                    entity_label: world.label(&entity_id).map(str::to_owned),
+                    entity_id,
+                    component,
+                };
+            causal_trace::CausalDeferredCommand {
+                command_id: id.0,
+                owner_entity: command.owner.entity_id.clone(),
+                owner_label: world.label(&command.owner.entity_id).map(str::to_owned),
+                owner_generation: command.owner.generation,
+                outcome: String::new(),
+                spawned: command.batch.spawn.keys().cloned().collect(),
+                replaced: command.batch.replace.keys().cloned().collect(),
+                despawned: command.removed.iter().cloned().collect(),
+                inserted_components: ins_raw.into_iter().map(make_ref).collect(),
+                removed_components: rem_raw.into_iter().map(make_ref).collect(),
+            }
+        });
         let outcome =
             if world.entity_lifetime(&command.owner.entity_id).as_ref() != Some(&command.owner) {
                 DeferredOutcome::Cancelled {
@@ -475,6 +527,14 @@ pub(crate) fn flush(world: &mut EngineWorld) -> Result<(), String> {
                     }
                 }
             };
+        if let (Some(rec), Some(mut entry)) = (&mut world.causal_recorder, causal_entry.take()) {
+            entry.outcome = match &outcome {
+                DeferredOutcome::Applied => "applied".into(),
+                DeferredOutcome::Cancelled { .. } => "cancelled".into(),
+                DeferredOutcome::Rejected { .. } => "rejected".into(),
+            };
+            rec.deferred_commands_applied.push(entry);
+        }
         world
             .resource_mut::<DeferredCommands>()
             .unwrap()

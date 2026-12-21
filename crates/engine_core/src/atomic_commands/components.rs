@@ -77,6 +77,17 @@ pub(super) struct ComponentWrite {
     expected: ComponentValue,
     replacement: ComponentValue,
 }
+impl ComponentWrite {
+    pub(super) fn target_entity(&self) -> &str {
+        &self.target.entity_id
+    }
+    pub(super) fn component_name(&self) -> &str {
+        &self.component
+    }
+    pub(super) fn is_removal(&self) -> bool {
+        matches!(self.replacement, ComponentValue::Absent {})
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ComponentGuard {

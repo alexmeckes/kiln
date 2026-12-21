@@ -369,6 +369,15 @@ impl EngineWorld {
         }
         let (candidate, sequences) = prepare_publication(c, values)?;
         *self.resource_mut::<Channel<T>>().unwrap() = candidate;
+        if let Some(rec) = &mut self.causal_recorder {
+            rec.messages_emitted
+                .push(causal_trace::CausalMessageActivity {
+                    channel: T::NAME.to_owned(),
+                    kind: "published".into(),
+                    count: sequences.len(),
+                    sequences: sequences.clone(),
+                });
+        }
         Ok(sequences)
     }
     pub fn read_messages<T: Message>(
@@ -410,6 +419,7 @@ impl EngineWorld {
         through: u64,
     ) -> Result<(), String> {
         let available = self.read_messages::<T>(id, MAX_MESSAGES)?;
+        let recording = self.causal_recorder.is_some();
         let c = self.resource_mut::<Channel<T>>().unwrap();
         let s = c.subscriptions.get_mut(&id).unwrap();
         if through <= s.cursor {
@@ -418,8 +428,28 @@ impl EngineWorld {
         if !available.iter().any(|m| m.sequence == through) {
             return Err("Cannot acknowledge an undelivered message".into());
         }
+        let acked_seqs: Vec<u64> = if recording {
+            available
+                .iter()
+                .filter(|m| m.sequence <= through)
+                .map(|m| m.sequence)
+                .collect()
+        } else {
+            Vec::new()
+        };
         s.cursor = through;
         prune(c);
+        if let Some(rec) = &mut self.causal_recorder
+            && !acked_seqs.is_empty()
+        {
+            rec.messages_consumed
+                .push(causal_trace::CausalMessageActivity {
+                    channel: T::NAME.to_owned(),
+                    kind: "acknowledged".into(),
+                    count: acked_seqs.len(),
+                    sequences: acked_seqs,
+                });
+        }
         Ok(())
     }
     pub fn pause_subscription<T: Message>(

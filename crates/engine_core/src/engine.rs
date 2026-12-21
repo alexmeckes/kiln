@@ -558,13 +558,13 @@ impl Engine {
         }
     }
     pub fn step(&mut self, input: InputState) -> Result<(), String> {
-        self.step_inner(input, None, None, None)
+        self.step_inner(input, None, None, None, None)
     }
     /// Run the same simulation schedule while collecting bounded event provenance.
     /// Observation does not change state hashes. On failure the trace includes the failing system.
     pub fn step_traced(&mut self, input: InputState) -> (Result<(), String>, Vec<SystemTrace>) {
         let mut trace = Vec::new();
-        let result = self.step_inner(input, Some(&mut trace), None, None);
+        let result = self.step_inner(input, Some(&mut trace), None, None, None);
         (result, trace)
     }
     /// Observe selected registered values immediately around actual callbacks.
@@ -579,8 +579,37 @@ impl Engine {
             return (Err(error), Vec::new());
         }
         let mut trace = Vec::new();
-        let result = self.step_inner(input, Some(&mut trace), None, Some(config));
+        let result = self.step_inner(input, Some(&mut trace), None, Some(config), None);
         (result, trace)
+    }
+    /// Opt-in single-tick causal provenance recording for a target RFC 6901 snapshot pointer.
+    /// Runs the exact same schedule serially and never alters `state_hash()` or checkpoints.
+    pub fn step_causal(
+        &mut self,
+        input: InputState,
+        target_pointer: &str,
+    ) -> (Result<(), String>, CausalTickTrace) {
+        if let Err(error) = causal_trace::parse_pointer_segments(target_pointer) {
+            let empty = CausalTickTrace {
+                tick_before: self.world.tick,
+                tick_after: self.world.tick,
+                target_pointer: target_pointer.to_owned(),
+                before: None,
+                after: None,
+                changed: false,
+                input_frame: CausalInputFrame::default(),
+                boundaries: Vec::new(),
+            };
+            return (Err(error), empty);
+        }
+        let mut collector = causal_trace::CausalStepCollector::begin(self, target_pointer, &input);
+        let result = self.step_inner(input, None, None, None, Some(&mut collector));
+        let trace = collector.finish(self);
+        (result, trace)
+    }
+    /// Read a targeted RFC 6901 snapshot pointer directly without encoding the entire snapshot.
+    pub fn read_snapshot_pointer(&self, pointer: &str) -> Result<Option<Value>, String> {
+        causal_trace::read_engine_snapshot_pointer(self, pointer)
     }
     /// Measure the identical schedule with a host-supplied monotonic clock.
     /// The report includes attempted work on failure and is never checkpointed.
@@ -600,7 +629,7 @@ impl Engine {
         options: ProfileOptions,
     ) -> (Result<(), String>, TickProfile) {
         let mut profiler = profiling::TickProfiler::new(self.tick(), now_ms, options);
-        let result = self.step_inner(input, None, Some(&mut profiler), None);
+        let result = self.step_inner(input, None, Some(&mut profiler), None, None);
         let report = profiler.finish(self.tick(), &result);
         (result, report)
     }
@@ -610,6 +639,7 @@ impl Engine {
         mut trace: Option<&mut Vec<SystemTrace>>,
         mut profiler: Option<&mut profiling::TickProfiler<'_>>,
         watch: Option<&SystemWatchConfig>,
+        mut causal: Option<&mut causal_trace::CausalStepCollector>,
     ) -> Result<(), String> {
         let mut watch_budget = watch.map(system_watch::TraceBudget::new);
         profiling::observe_phase(&mut profiler, "input_admission", || {
@@ -644,16 +674,31 @@ impl Engine {
                 .iter()
                 .any(|message| channels.contains(&message.channel.as_str()))
         };
+        if let Some(c) = &mut causal {
+            c.prepare_boundary(&mut self.world);
+        }
         let gameplay_admitted = self
             .admit_player_input(&mut input)
             .inspect_err(|error| self.fault = Some(error.clone()))?;
-        host_channels::partition_and_dispatch(
+        if let Some(c) = &mut causal {
+            c.set_gameplay_admitted(gameplay_admitted);
+            c.record_kernel_boundary(&mut self.world, "kernel.input_admission", None);
+            c.prepare_boundary(&mut self.world);
+        }
+        let host_res = host_channels::partition_and_dispatch(
             &mut self.world,
             &self.registry.host_channels,
             &mut input,
             gameplay_admitted,
-        )
-        .inspect_err(|error| self.fault = Some(error.clone()))?;
+        );
+        if let Some(c) = &mut causal {
+            c.record_kernel_boundary(
+                &mut self.world,
+                "kernel.host_channels",
+                host_res.as_ref().err().cloned(),
+            );
+        }
+        host_res.inspect_err(|error| self.fault = Some(error.clone()))?;
         scopes::expire(&mut self.world);
         value_modifiers::expire(&mut self.world);
         let domain_before = time::clock_samples(&self.world);
@@ -663,10 +708,20 @@ impl Engine {
                 .resource::<deferred_commands::DeferredCommands>()
                 .is_some()
         {
-            profiling::observe_phase(&mut profiler, "deferred_commands", || {
+            if let Some(c) = &mut causal {
+                c.prepare_boundary(&mut self.world);
+            }
+            let flush_res = profiling::observe_phase(&mut profiler, "deferred_commands", || {
                 deferred_commands::flush(&mut self.world)
-            })
-            .inspect_err(|error| self.fault = Some(error.clone()))?;
+            });
+            if let Some(c) = &mut causal {
+                c.record_kernel_boundary(
+                    &mut self.world,
+                    "kernel.deferred_commands",
+                    flush_res.as_ref().err().cloned(),
+                );
+            }
+            flush_res.inspect_err(|error| self.fault = Some(error.clone()))?;
         }
         // Deferred destruction must close action lifetimes before any job,
         // subscription or independent timer can publish at this boundary.
@@ -674,22 +729,69 @@ impl Engine {
         value_modifiers::expire(&mut self.world);
         reservations::advance(&mut self.world);
         if gameplay_admitted && jobs::execution_enabled(&self.registry) {
-            profiling::observe_phase(&mut profiler, "runtime_jobs", || {
+            if let Some(c) = &mut causal {
+                c.prepare_boundary(&mut self.world);
+            }
+            let jobs_res = profiling::observe_phase(&mut profiler, "runtime_jobs", || {
                 jobs::advance(&mut self.world)
-            })
-            .inspect_err(|error| self.fault = Some(error.clone()))?;
+            });
+            if let Some(c) = &mut causal {
+                c.record_kernel_boundary(
+                    &mut self.world,
+                    "kernel.runtime_jobs",
+                    jobs_res.as_ref().err().cloned(),
+                );
+            }
+            jobs_res.inspect_err(|error| self.fault = Some(error.clone()))?;
+        }
+        if let Some(c) = &mut causal {
+            c.prepare_boundary(&mut self.world);
         }
         for boundary in &self.registry.message_boundaries {
-            boundary(&mut self.world).inspect_err(|error| self.fault = Some(error.clone()))?;
+            let res = boundary(&mut self.world);
+            if let Err(error) = res {
+                if let Some(c) = &mut causal {
+                    c.record_kernel_boundary(
+                        &mut self.world,
+                        "kernel.message_boundaries",
+                        Some(error.clone()),
+                    );
+                }
+                self.fault = Some(error.clone());
+                return Err(error);
+            }
+        }
+        if let Some(c) = &mut causal {
+            c.record_kernel_boundary(&mut self.world, "kernel.message_boundaries", None);
         }
         if self.world.resource::<time::TimeState>().is_some() {
-            profiling::observe_phase(&mut profiler, "time_domains", || {
+            if let Some(c) = &mut causal {
+                c.prepare_boundary(&mut self.world);
+            }
+            let time_res = profiling::observe_phase(&mut profiler, "time_domains", || {
                 time::advance(&mut self.world, !gameplay_admitted)
-            })
-            .inspect_err(|error| self.fault = Some(error.clone()))?;
+            });
+            if let Some(c) = &mut causal {
+                c.record_kernel_boundary(
+                    &mut self.world,
+                    "kernel.time_domains",
+                    time_res.as_ref().err().cloned(),
+                );
+            }
+            time_res.inspect_err(|error| self.fault = Some(error.clone()))?;
         }
-        input_contexts::advance(&mut self.world, &mut input, gameplay_admitted)
-            .inspect_err(|error| self.fault = Some(error.clone()))?;
+        if let Some(c) = &mut causal {
+            c.prepare_boundary(&mut self.world);
+        }
+        let ctx_res = input_contexts::advance(&mut self.world, &mut input, gameplay_admitted);
+        if let Some(c) = &mut causal {
+            c.record_kernel_boundary(
+                &mut self.world,
+                "kernel.input_contexts",
+                ctx_res.as_ref().err().cloned(),
+            );
+        }
+        ctx_res.inspect_err(|error| self.fault = Some(error.clone()))?;
         let gameplay_context = TickContext {
             tick: self.world.tick(),
             dt: 1. / TICK_HZ as f32,
@@ -699,6 +801,7 @@ impl Engine {
         let can_parallel_waves = self.parallel_systems
             && profiler.is_none()
             && watch.is_none()
+            && causal.is_none()
             && parallel::worker_count() > 1
             && self.tick_schedule.has_parallel_wave;
 
@@ -714,6 +817,7 @@ impl Engine {
                     &mut profiler,
                     watch,
                     &mut watch_budget,
+                    &mut causal,
                 )?;
             }
         } else if trace.is_none() {
@@ -758,6 +862,7 @@ impl Engine {
                         &mut profiler,
                         None,
                         &mut watch_budget,
+                        &mut None,
                     ) {
                         self.wave_scratch.clear_pending_and_slots();
                         return Err(err);
@@ -802,6 +907,7 @@ impl Engine {
                             &mut profiler,
                             None,
                             &mut watch_budget,
+                            &mut None,
                         )?;
                     }
                 } else {
@@ -814,6 +920,7 @@ impl Engine {
                         &mut profiler,
                         None,
                         &mut watch_budget,
+                        &mut None,
                     )?;
                     idx += 1;
                 }
@@ -915,6 +1022,7 @@ impl Engine {
         profiler: &mut Option<&mut profiling::TickProfiler<'_>>,
         watch: Option<&SystemWatchConfig>,
         watch_budget: &mut Option<system_watch::TraceBudget>,
+        causal: &mut Option<&mut causal_trace::CausalStepCollector>,
     ) -> Result<(), String> {
         let system = &self.systems[system_idx];
         if system.descriptor.input_context.is_some()
@@ -934,7 +1042,9 @@ impl Engine {
             return Ok(());
         };
         let sampling = watch_budget.as_ref().is_none_or(|budget| budget.sampling());
-        if trace.is_some() && sampling {
+        if let Some(c) = causal.as_deref_mut() {
+            c.prepare_boundary(&mut self.world);
+        } else if trace.is_some() && sampling {
             self.world.trace_events = Some(Vec::new());
             self.world.trace_events_dropped = 0;
         }
@@ -955,6 +1065,15 @@ impl Engine {
                 system.invoke(world, &context)
             }
         });
+        if let Some(c) = causal.as_deref_mut() {
+            let events = self.world.trace_events.take().unwrap_or_default();
+            c.record_system_boundary(
+                &mut self.world,
+                &self.systems[system_idx].descriptor,
+                events,
+                result.as_ref().err().cloned(),
+            );
+        }
         if let Some(trace) = trace {
             let watched = before.map(|before| {
                 system_watch::differences(before, system_watch::sample(&self.world, watch.unwrap()))

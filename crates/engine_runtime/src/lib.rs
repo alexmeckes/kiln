@@ -545,6 +545,9 @@ impl Simulation {
     pub fn engine_mut(&mut self) -> &mut Engine {
         &mut self.engine
     }
+    pub fn into_engine(self) -> Engine {
+        self.engine
+    }
     pub fn catalog(&self) -> serde_json::Value {
         self.engine.catalog()
     }
