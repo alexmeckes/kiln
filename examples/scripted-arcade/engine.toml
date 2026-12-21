@@ -1,0 +1,12 @@
+format_version = 1
+name = "Prism Dash"
+runtime = "scripted"
+entry_scene = "scenes/main.scene.json"
+tests = [
+  "tests/playthrough.scenario.json",
+  "tests/hazard_loss.scenario.json",
+]
+
+[build]
+physics2d = false
+physics3d = false

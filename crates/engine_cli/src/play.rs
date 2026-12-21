@@ -148,6 +148,7 @@ fn selection(options: &PlayOptions) -> Result<(PathBuf, String, PathBuf), CliErr
     project.scene_path(&scene)?;
     let sdk = manifest
         .as_ref()
+        .filter(|m| !m.engine_path.as_os_str().is_empty())
         .map(|m| m.engine_path.clone())
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
     let web = options.web.clone().unwrap_or_else(|| sdk.join("web"));
@@ -206,7 +207,10 @@ fn prepare(
     web: &Path,
     profile: toolchain::BuildProfile,
 ) -> Result<Payloads, CliError> {
-    if profile == toolchain::BuildProfile::Dev {
+    if profile == toolchain::BuildProfile::Dev
+        && toolchain::has_manifest(root)
+        && !crate::scripted_runtime::is_scripted_project(root)
+    {
         return toolchain::web_play::prepare(root, scene);
     }
     from_temporary_export(|output| Project::open(root)?.export(scene, web, output))

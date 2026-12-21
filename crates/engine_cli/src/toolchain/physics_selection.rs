@@ -234,6 +234,7 @@ mod tests {
         std::fs::write(&path, "[features]\nphysics2d=[]\n").unwrap();
         let mut manifest = Manifest {
             format_version: 1,
+            runtime: Default::default(),
             name: "test".into(),
             entry_scene: "scene.json".into(),
             game_crate: "game".into(),
@@ -324,6 +325,7 @@ mod tests {
         };
         let manifest = Manifest {
             format_version: 1,
+            runtime: Default::default(),
             name: "physics-selection regression".into(),
             entry_scene: "scene.json".into(),
             game_crate: "game".into(),

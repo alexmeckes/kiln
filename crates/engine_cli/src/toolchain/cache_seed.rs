@@ -546,6 +546,7 @@ mod tests {
     fn manifest(root: &Path) -> Manifest {
         Manifest {
             format_version: 1,
+            runtime: Default::default(),
             name: "fixture".into(),
             entry_scene: "scene.json".into(),
             game_crate: "game".into(),

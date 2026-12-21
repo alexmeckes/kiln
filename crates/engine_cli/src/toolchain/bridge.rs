@@ -85,7 +85,7 @@ pub(super) fn dispatch_operation(
     if let Some(result) = native_authoring::local_dispatch(root, operation) {
         return result;
     }
-    if !has_manifest(root) {
+    if !has_manifest(root) || crate::scripted_runtime::is_scripted_project(root) {
         return None;
     }
     // Inside a parent-verified `project-operation-worker`, the parent server has
@@ -482,6 +482,9 @@ fn test_project_scope(
     options: TestOptions,
 ) -> Result<Value, CliError> {
     let (root, manifest) = manifest(root)?;
+    if manifest.runtime == ManifestRuntime::Scripted {
+        return crate::scripted_runtime::run_test_suite(&root, options);
+    }
     let native_host = physics_selection::supports_physics2d(&manifest.engine_path, "engine_cli")?;
     if let RustTestScope::IntegrationTarget(target) = scope {
         test_suite::check_rust_target(&root, target, native_host)?;

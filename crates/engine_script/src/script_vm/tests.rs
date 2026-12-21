@@ -2929,3 +2929,204 @@ fn wave42_lazy_labels_mid_tick_despawn_and_empty_tick_fast_path() {
         Some(&ScriptValue::Int(77))
     );
 }
+
+#[test]
+fn scripted_gameplay_primitives_inputs_rng_spawn_visibility_and_checkpoint_parity() {
+    use engine_core::Presentation;
+
+    const PLAYER: &str = "f1000000-0000-4000-8000-000000000001";
+    const TARGET: &str = "f1000000-0000-4000-8000-000000000002";
+
+    let source = r#"
+        if tick() == 0 {
+            game_set("score", 0);
+            game_set("press_edges", 0);
+            game_set("down_ticks", 0);
+            game_set("spawned_id", "");
+        }
+        if input_down("dash") {
+            game_add("down_ticks", 1);
+        }
+        if input_pressed("dash") {
+            game_add("press_edges", 1);
+        }
+        let ax = input_axis("move_left", "move_right");
+        move_by(ax * 2.0, 0.0);
+        let px = get_pos_x();
+        let py = get_pos_y();
+        let pz = get_pos_z();
+        game_set("px", px);
+        game_set("py", py);
+        game_set("pz", pz);
+        game_set("dist_target", distance_to("f1000000-0000-4000-8000-000000000002"));
+        game_set("dist_point", distance_to(0.0, 0.0, 0.0));
+        let r0 = rand_f32();
+        let r1 = rand_range(10.0, 20.0);
+        game_set("last_r0", r0);
+        game_set("last_r1", r1);
+        game_set("legacy_r0", rand_f32(7));
+        game_set("legacy_r1", rand_range(7, 1.0, 5.0));
+        if tick() == 1 {
+            let id = spawn_primitive("sphere", 1.5, 2.5, -0.5, "SpawnedGem", 1.0, 0.8, 0.2, 0.5, 0.5, 0.5);
+            game_set("spawned_id", id);
+            game_set("found_spawn", find_entity_by_label("SpawnedGem") == id);
+            game_set("spawn_x", get_pos_x(id));
+            set_visible("f1000000-0000-4000-8000-000000000002", false);
+            set_active("f1000000-0000-4000-8000-000000000002", false);
+            game_add("score", 50);
+            game_add("score", 2.5);
+            game_set("label_text", "S=" + str(game_get("score", 0)));
+        }
+        if tick() == 4 {
+            let id = game_get("spawned_id", "");
+            let removed = despawn_entity(id);
+            let removed_again = despawn_entity(id);
+            game_set("removed_once", removed);
+            game_set("removed_twice", removed_again);
+        }
+    "#;
+
+    let make_engine = |seed: u64| {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(ScriptPlugin).unwrap();
+        builder
+            .register_action("dash", "Dash action", 0.0, 1.0)
+            .unwrap();
+        builder
+            .register_action("move_left", "Move left", 0.0, 1.0)
+            .unwrap();
+        builder
+            .register_action("move_right", "Move right", 0.0, 1.0)
+            .unwrap();
+        let scene: Scene = serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "f1000000-0000-4000-8000-000000000000",
+            "label": "Scripted Gameplay Primitives",
+            "entities": {
+                PLAYER: {
+                    "label": "Player",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [0.0, 1.0, 2.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        "engine.presentation@1": { "active": true, "role": "player" },
+                        SCRIPT: { "enabled": true, "source": source }
+                    }
+                },
+                TARGET: {
+                    "label": "Target",
+                    "parent": null,
+                    "components": {
+                        engine_model::TRANSFORM: {
+                            "translation": [3.0, 1.0, 2.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        "engine.presentation@1": { "active": true, "role": "collectible" }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        builder.build(scene, seed).unwrap()
+    };
+
+    let inputs = [
+        InputState {
+            actions: BTreeMap::from([("move_right".into(), 1.0), ("dash".into(), 1.0)]),
+            messages: vec![],
+        },
+        // Still held: input_down true, input_pressed false (rising edge only).
+        InputState {
+            actions: BTreeMap::from([("dash".into(), 1.0)]),
+            messages: vec![],
+        },
+        // Released.
+        InputState::default(),
+        // Pressed again: second rising edge.
+        InputState {
+            actions: BTreeMap::from([("dash".into(), 1.0), ("move_left".into(), 0.5)]),
+            messages: vec![],
+        },
+        InputState::default(),
+        InputState::default(),
+    ];
+
+    let mut primary = make_engine(99);
+    let mut mirror = make_engine(99);
+    let mut other_seed = make_engine(100);
+
+    for frame in &inputs[..3] {
+        primary.step(frame.clone()).unwrap();
+        mirror.step(frame.clone()).unwrap();
+        other_seed.step(frame.clone()).unwrap();
+    }
+
+    // Mid-run checkpoint/restore must match uninterrupted primary bit-for-bit across RNG + spawns.
+    let cp = primary.checkpoint().unwrap();
+    let mut restored = primary.restored_candidate(cp).unwrap();
+
+    // Verify tick 1 spawn + visibility + active + RNG assertions before despawn.
+    let mid_state = primary.world().resource::<ScriptState>().unwrap();
+    assert!(
+        mid_state.last_errors.is_empty(),
+        "{:?}",
+        mid_state.last_errors
+    );
+    let spawned_id = mid_state.globals["spawned_id"].as_str().unwrap().to_owned();
+    assert!(engine_model::is_canonical_uuid(&spawned_id));
+    assert!(primary.world().contains(&spawned_id));
+    assert_eq!(mid_state.globals["found_spawn"], ScriptValue::Bool(true));
+    assert_eq!(mid_state.globals["spawn_x"], ScriptValue::Float(1.5));
+    assert!(!primary.world().get::<Presentation>(TARGET).unwrap().active);
+    assert!(!primary.world().is_entity_active(TARGET));
+    assert_eq!(mid_state.globals["score"], ScriptValue::Float(52.5));
+    assert_eq!(
+        mid_state.globals["label_text"],
+        ScriptValue::Str("S=52.5".into())
+    );
+    assert_ne!(
+        mid_state.globals["last_r0"],
+        other_seed
+            .world()
+            .resource::<ScriptState>()
+            .unwrap()
+            .globals["last_r0"]
+    );
+
+    for frame in &inputs[3..] {
+        primary.step(frame.clone()).unwrap();
+        mirror.step(frame.clone()).unwrap();
+        restored.step(frame.clone()).unwrap();
+    }
+
+    assert_eq!(
+        primary.checkpoint().unwrap().checksum,
+        mirror.checkpoint().unwrap().checksum
+    );
+    assert_eq!(
+        primary.checkpoint().unwrap().checksum,
+        restored.checkpoint().unwrap().checksum
+    );
+
+    let final_state = restored.world().resource::<ScriptState>().unwrap();
+    assert!(final_state.last_errors.is_empty());
+    assert_eq!(final_state.globals["down_ticks"], ScriptValue::Int(3));
+    assert_eq!(final_state.globals["press_edges"], ScriptValue::Int(2));
+    assert_eq!(final_state.globals["px"], ScriptValue::Float(1.0));
+    assert_eq!(final_state.globals["py"], ScriptValue::Float(1.0));
+    assert_eq!(final_state.globals["pz"], ScriptValue::Float(2.0));
+    assert_eq!(final_state.globals["removed_once"], ScriptValue::Bool(true));
+    assert_eq!(
+        final_state.globals["removed_twice"],
+        ScriptValue::Bool(false)
+    );
+    assert!(!restored.world().contains(&spawned_id));
+    let r0 = final_state.globals["last_r0"].as_f64().unwrap();
+    let r1 = final_state.globals["last_r1"].as_f64().unwrap();
+    assert!((0.0..1.0).contains(&r0));
+    assert!((10.0..=20.0).contains(&r1));
+}

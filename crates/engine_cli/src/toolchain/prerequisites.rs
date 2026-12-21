@@ -215,6 +215,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manifest = Manifest {
             format_version: 1,
+            runtime: Default::default(),
             name: "fixture".into(),
             entry_scene: "main.scene.json".into(),
             game_crate: "game".into(),
@@ -242,6 +243,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manifest = Manifest {
             format_version: 1,
+            runtime: Default::default(),
             name: "fixture".into(),
             entry_scene: "main.scene.json".into(),
             game_crate: "game".into(),

@@ -108,6 +108,7 @@ pub fn build_project_context_with_options(
     Ok(json!({
         "project": {
             "has_manifest": manifest.has_manifest,
+            "runtime": manifest.runtime,
             "name": manifest.name,
             "entry_scene": manifest.entry_scene,
             "scenes": scenes,
@@ -134,6 +135,7 @@ pub fn build_project_context_with_options(
 
 struct ManifestSummary {
     has_manifest: bool,
+    runtime: &'static str,
     name: String,
     entry_scene: Option<String>,
     game_crate: Option<String>,
@@ -155,6 +157,7 @@ fn read_project_manifest(root: &Path) -> ManifestSummary {
     let Ok(bytes) = read_bounded(&manifest_path, MAX_MANIFEST_BYTES) else {
         return ManifestSummary {
             has_manifest: false,
+            runtime: "rust",
             name: fallback_name,
             entry_scene: None,
             game_crate: None,
@@ -167,6 +170,7 @@ fn read_project_manifest(root: &Path) -> ManifestSummary {
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return ManifestSummary {
             has_manifest: false,
+            runtime: "rust",
             name: fallback_name,
             entry_scene: None,
             game_crate: None,
@@ -179,6 +183,7 @@ fn read_project_manifest(root: &Path) -> ManifestSummary {
     let Ok(doc) = toml::from_str::<toml::Value>(text) else {
         return ManifestSummary {
             has_manifest: false,
+            runtime: "rust",
             name: fallback_name,
             entry_scene: None,
             game_crate: None,
@@ -188,6 +193,8 @@ fn read_project_manifest(root: &Path) -> ManifestSummary {
             physics3d: true,
         };
     };
+
+    let runtime = crate::scripted_runtime::manifest_runtime_from_toml(&doc).as_str();
 
     let name = doc
         .get("name")
@@ -233,6 +240,7 @@ fn read_project_manifest(root: &Path) -> ManifestSummary {
 
     ManifestSummary {
         has_manifest: true,
+        runtime,
         name,
         entry_scene,
         game_crate,

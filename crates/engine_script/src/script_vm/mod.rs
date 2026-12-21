@@ -32,6 +32,7 @@ pub const SCRIPT: &str = "engine.script@1";
 pub const SCRIPT_STATE: &str = "engine.script_state@1";
 
 pub const MAX_SCRIPT_ENTITIES: usize = 256;
+pub const MAX_SCRIPT_SPAWN_ENTITIES: usize = 512;
 pub const MAX_SCRIPT_SOURCE_BYTES: usize = 16_384;
 pub const MIN_SCRIPT_FUEL: u32 = 64;
 pub const DEFAULT_SCRIPT_FUEL: u32 = 4_096;
@@ -61,6 +62,10 @@ fn default_true() -> bool {
 
 fn default_fuel_limit() -> u32 {
     DEFAULT_SCRIPT_FUEL
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 #[inline]
@@ -312,4 +317,8 @@ pub struct ScriptState {
     pub last_cues: Vec<ScriptCueRequest>,
     #[serde(default)]
     pub last_errors: Vec<ScriptErrorReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rng: Option<engine_core::random::RandomStream>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub spawn_seq: u64,
 }

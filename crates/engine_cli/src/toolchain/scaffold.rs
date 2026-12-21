@@ -298,6 +298,7 @@ pub fn scaffold_with_options(
 
     let manifest = Manifest {
         format_version: 1,
+        runtime: Default::default(),
         name: display_root
             .file_name()
             .unwrap_or_default()

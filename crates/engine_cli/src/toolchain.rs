@@ -144,12 +144,36 @@ fn is_empty_path(path: &Path) -> bool {
     path.as_os_str().is_empty()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManifestRuntime {
+    #[default]
+    Rust,
+    Scripted,
+}
+
+impl ManifestRuntime {
+    pub fn is_rust(&self) -> bool {
+        *self == Self::Rust
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Scripted => "scripted",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub format_version: u32,
     pub name: String,
+    #[serde(default, skip_serializing_if = "ManifestRuntime::is_rust")]
+    pub runtime: ManifestRuntime,
     pub entry_scene: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub game_crate: String,
     #[serde(default, skip_serializing_if = "is_empty_path")]
     pub engine_path: PathBuf,
@@ -309,6 +333,29 @@ pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
     }
     manifest.build.validate()?;
     manifest_input(&root, "entry_scene", &manifest.entry_scene)?;
+    if manifest.runtime == ManifestRuntime::Scripted {
+        for (index, test) in manifest.tests.iter().enumerate() {
+            manifest_input(&root, &format!("tests[{index}]"), test)?;
+        }
+        let sdk = if manifest.engine_path.as_os_str().is_empty() {
+            let exe = std::env::current_exe().ok();
+            let cwd = std::env::current_dir().ok();
+            resolve_sdk_root_from(
+                Path::new(env!("CARGO_MANIFEST_DIR")),
+                exe.as_deref(),
+                cwd.as_deref(),
+            )
+            .ok()
+        } else if manifest.engine_path.is_absolute() {
+            fs::canonicalize(&manifest.engine_path).ok()
+        } else {
+            fs::canonicalize(root.join(&manifest.engine_path)).ok()
+        };
+        if let Some(resolved) = sdk {
+            manifest.engine_path = resolved;
+        }
+        return Ok((root, manifest));
+    }
     manifest_input(&root, "game_crate", &manifest.game_crate)?;
     if manifest.game_crate != "game" {
         return Err(CliError::new(

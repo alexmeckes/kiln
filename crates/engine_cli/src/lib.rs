@@ -51,6 +51,7 @@ pub mod scene_diff;
 pub mod scene_tree;
 pub mod schema;
 pub mod script_check;
+pub mod scripted_runtime;
 pub mod sequence;
 pub mod service;
 pub mod set;
@@ -436,11 +437,13 @@ pub enum Command {
         #[command(flatten)]
         options: export::ExportOptions,
     },
-    /// Create a scene-only sample or an independent Rust game project (`game`, `3d-action`, `2d-horde`, `2d-tactics`, `scene`).
+    /// Create a scene-only sample, zero-compile scripted project (`--scripted`), or Rust game project (`game`, `3d-action`, `2d-horde`, `2d-tactics`, `scene`).
     New {
         path: PathBuf,
         #[arg(long, default_value = "game")]
         template: String,
+        #[command(flatten)]
+        scripted_args: scripted_runtime::ScriptedNewArgs,
         /// Explicit local Kiln SDK path (relative or absolute) written into the scaffolded workspace.
         #[arg(long, conflicts_with = "sdk_git")]
         sdk_path: Option<PathBuf>,
@@ -1537,9 +1540,13 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::New {
             path,
             template,
+            scripted_args,
             sdk_path,
             sdk_git,
         } => {
+            if scripted_args.scripted {
+                return scripted_runtime::scaffold_scripted(&path, scripted_args.dim_3d);
+            }
             if template.trim() != "scene" {
                 let parsed = toolchain::ScaffoldTemplate::parse(&template)?;
                 return toolchain::scaffold_with_options(

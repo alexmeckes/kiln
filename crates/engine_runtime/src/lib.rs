@@ -142,6 +142,7 @@ fn builtin_type_builder() -> Result<EngineBuilder, String> {
     engine_physics2d::Physics2dTypesPlugin.build(&mut builder)?;
     gameplay_behavior_registry()?.install(&mut builder)?;
     engine_features::FeaturesTypesPlugin.build(&mut builder)?;
+    engine_features::ScriptTypesPlugin.build(&mut builder)?;
     #[cfg(feature = "physics3d")]
     engine_physics::PhysicsRagdollTypesPlugin.build(&mut builder)?;
     #[cfg(feature = "physics3d")]
@@ -464,6 +465,35 @@ impl Simulation {
                 .contains_key(engine_physics2d::PLATFORMER_AGENT2D)
         }) {
             engine_physics2d::PhysicsPlatformerNavigation2dPlugin.build(&mut builder)?;
+        }
+        // Data-driven scripted scenes without a custom Rust application register actions
+        // declared in `engine.input_map@1` in deterministic sorted order so scripts and
+        // interactive hosts can consume authored inputs with zero Rust code.
+        if scene
+            .entities
+            .values()
+            .any(|entity| entity.components.contains_key(engine_features::SCRIPT))
+        {
+            engine_features::ScriptPlugin.build(&mut builder)?;
+            let existing: std::collections::BTreeSet<String> =
+                builder.action_names().map(str::to_owned).collect();
+            let mut declared = std::collections::BTreeSet::new();
+            for entity in scene.entities.values() {
+                if let Some(value) = entity.components.get(engine_features::INPUT_MAP)
+                    && let Ok(map) =
+                        serde_json::from_value::<engine_features::InputMap>(value.clone())
+                {
+                    for binding in map.bindings {
+                        let action = binding.action();
+                        if !existing.contains(action) {
+                            declared.insert(action.to_owned());
+                        }
+                    }
+                }
+            }
+            for action in declared {
+                builder.register_action(&action, "Scripted scene input action", -1.0, 1.0)?;
+            }
         }
         Ok(builder)
     }

@@ -96,6 +96,7 @@ impl Fixture {
     fn manifest(&self) -> Manifest {
         Manifest {
             format_version: 1,
+            runtime: Default::default(),
             name: "fixture".into(),
             entry_scene: "scene.json".into(),
             game_crate: "game".into(),
@@ -279,6 +280,7 @@ fn one_source_observation_derives_profiles_but_next_observation_reads_edits() {
     let fixture = Fixture::new();
     let manifest = Manifest {
         format_version: 1,
+        runtime: Default::default(),
         name: "fixture".into(),
         entry_scene: "scene.json".into(),
         game_crate: "game".into(),
@@ -1087,6 +1089,7 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
         &fixture.root,
         &Manifest {
             format_version: 1,
+            runtime: Default::default(),
             name: "repository-boundary".into(),
             entry_scene: "scene.json".into(),
             game_crate: "game".into(),

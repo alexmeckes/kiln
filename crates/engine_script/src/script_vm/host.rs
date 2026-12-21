@@ -8,22 +8,24 @@ use super::{
     MAX_SCRIPT_ENTITIES, MAX_SCRIPT_ENTITIES_WITH_VARS, MAX_SCRIPT_ENTITY_VARS, MAX_SCRIPT_ERRORS,
     MAX_SCRIPT_EVENTS, MAX_SCRIPT_FUEL, MAX_SCRIPT_GLOBALS, MAX_SCRIPT_NAME_BYTES,
     MAX_SCRIPT_PARAMS, MAX_SCRIPT_POSITION_ABS, MAX_SCRIPT_SCALE, MAX_SCRIPT_SIGNALS,
-    MAX_SCRIPT_SOURCE_BYTES, MAX_SCRIPT_STRING_BYTES, MIN_SCRIPT_FUEL, MIN_SCRIPT_SCALE, SCRIPT,
-    SCRIPT_STATE, ScriptComponent, ScriptCueRequest, ScriptDryRunReport, ScriptErrorReceipt,
-    ScriptEvent, ScriptState, ScriptValue, canonical_f64, is_valid_script_name,
+    MAX_SCRIPT_SOURCE_BYTES, MAX_SCRIPT_SPAWN_ENTITIES, MAX_SCRIPT_STRING_BYTES, MIN_SCRIPT_FUEL,
+    MIN_SCRIPT_SCALE, SCRIPT, SCRIPT_STATE, ScriptComponent, ScriptCueRequest, ScriptDryRunReport,
+    ScriptErrorReceipt, ScriptEvent, ScriptState, ScriptValue, canonical_f64, is_valid_script_name,
     is_valid_script_string, validate_script_value,
 };
 use engine_audio::audio_mixer::{AudioMixer, AudioPlayOptions};
 use engine_core::{
-    EngineBuilder, EngineWorld, InputState, Material, Plugin, Shape, Sprite, SystemDescriptor,
-    TickContext, Transform,
+    EngineBuilder, EngineWorld, InputState, Material, Plugin, Presentation, Shape, Sprite,
+    SystemDescriptor, TickContext, Transform,
     activation::{ACTIVATION, ActivationPlugin},
+    random::RandomStream,
 };
 use engine_model::{EntityDef, Scene};
 use engine_ui::ui::{UiElement, UiState};
 use engine_ui::ui_text::{UiText, UiTextSpan};
 use serde_json::json;
-use std::cell::OnceCell;
+use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -575,10 +577,37 @@ struct WorldScriptHost<'a> {
     entity_id: &'a str,
     params: &'a BTreeMap<String, ScriptValue>,
     active_signals: &'a [String],
-    label_index: &'a OnceCell<BTreeMap<String, Vec<String>>>,
+    label_index: &'a RefCell<Option<BTreeMap<String, Vec<String>>>>,
     state: &'a mut ScriptState,
     has_activation: bool,
     despawn_requested: bool,
+}
+
+fn deterministic_spawn_uuid(seed: u64, seq: u64) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"kiln-script-spawn-v1");
+    hasher.update(seed.to_le_bytes());
+    hasher.update(seq.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    // Set RFC 4122 v4 version and variant bits so `is_canonical_uuid` always passes.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(bytes).to_string()
+}
+
+fn normalize_primitive_kind(kind: &str) -> Result<&'static str, String> {
+    match kind {
+        "box" | "cube" => Ok("box"),
+        "sphere" => Ok("sphere"),
+        "capsule" => Ok("capsule"),
+        "cylinder" => Ok("cylinder"),
+        "ring" => Ok("ring"),
+        other => Err(format!(
+            "Unsupported primitive kind '{other}'; expected box, sphere, capsule, cylinder, or ring"
+        )),
+    }
 }
 
 impl WorldScriptHost<'_> {
@@ -789,7 +818,8 @@ impl ScriptHost for WorldScriptHost<'_> {
         // Lazily build a label -> ascending-UUID index once per tick only when a script
         // calls `find_entity_by_label`, preserving deterministic lowest-UUID tie-breaking
         // and skipping entities despawned mid-tick.
-        let index = self.label_index.get_or_init(|| {
+        let mut cell = self.label_index.borrow_mut();
+        let index = cell.get_or_insert_with(|| {
             let mut by_label: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for id in self.world.ids() {
                 if let Some(lbl) = self.world.label(&id)
@@ -1169,6 +1199,20 @@ impl ScriptHost for WorldScriptHost<'_> {
         ))
     }
 
+    fn input_pressed(&self, name: &str) -> bool {
+        self.world.action_pressed(&self.tick.input, name)
+    }
+
+    fn next_rand_f32(&mut self) -> f64 {
+        const SCRIPT_RNG_DOMAIN: u64 = 0x5343_5249_5054_524E;
+        let seed = self.world.seed() ^ SCRIPT_RNG_DOMAIN;
+        let stream = self
+            .state
+            .rng
+            .get_or_insert_with(|| RandomStream::seeded(seed));
+        canonical_f64(f64::from(stream.unit_f32()))
+    }
+
     fn emit_signal(&mut self, name: &str) -> Result<(), String> {
         if !is_valid_script_name(name) {
             return Err(format!("Invalid signal name '{name}'"));
@@ -1377,6 +1421,174 @@ impl ScriptHost for WorldScriptHost<'_> {
         self.world.set_entity_active(self.entity_id, active)
     }
 
+    fn set_entity_active(&mut self, entity_id: &str, active: bool) -> Result<bool, String> {
+        if entity_id.is_empty() || !self.world.contains(entity_id) {
+            return Ok(false);
+        }
+        self.world.set_entity_active(entity_id, active)?;
+        Ok(true)
+    }
+
+    fn set_visible(&mut self, entity_id: &str, visible: bool) -> Result<bool, String> {
+        if entity_id.is_empty() || !self.world.contains(entity_id) {
+            return Ok(false);
+        }
+        if let Some(pres) = self.world.get_mut::<Presentation>(entity_id) {
+            pres.active = visible;
+        } else {
+            self.world.insert(
+                entity_id,
+                Presentation {
+                    active: visible,
+                    role: "object".into(),
+                },
+            )?;
+        }
+        if self.world.has_component_type::<UiElement>()
+            && let Some(mut element) = self.world.get::<UiElement>(entity_id).cloned()
+        {
+            element.visible = visible;
+            self.world.insert(entity_id, element)?;
+            if self.world.has_component_type::<UiState>()
+                && let Some(mut state) = self.world.get::<UiState>(entity_id).cloned()
+            {
+                state.visible = visible;
+                self.world.insert(entity_id, state)?;
+            }
+        }
+        Ok(true)
+    }
+
+    fn spawn_primitive(
+        &mut self,
+        kind: &str,
+        pos: [f64; 3],
+        label: Option<&str>,
+        color: Option<[f64; 3]>,
+        scale: Option<[f64; 3]>,
+    ) -> Result<String, String> {
+        let shape_kind = normalize_primitive_kind(kind)?;
+        if !pos
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= MAX_SCRIPT_POSITION_ABS)
+        {
+            return Err(format!(
+                "spawn_primitive coordinates must be finite within +/-{MAX_SCRIPT_POSITION_ABS}"
+            ));
+        }
+        let rgb = match color {
+            Some(c) => {
+                if !c.iter().all(|v| v.is_finite()) {
+                    return Err("spawn_primitive color components must be finite".into());
+                }
+                [
+                    canonical_f32(c[0].clamp(0.0, 1.0) as f32),
+                    canonical_f32(c[1].clamp(0.0, 1.0) as f32),
+                    canonical_f32(c[2].clamp(0.0, 1.0) as f32),
+                ]
+            }
+            None => [0.85, 0.85, 0.9],
+        };
+        let sc = match scale {
+            Some(s) => {
+                if !s
+                    .iter()
+                    .all(|v| v.is_finite() && (MIN_SCRIPT_SCALE..=MAX_SCRIPT_SCALE).contains(v))
+                {
+                    return Err(format!(
+                        "spawn_primitive scale must be finite within {MIN_SCRIPT_SCALE}..={MAX_SCRIPT_SCALE}"
+                    ));
+                }
+                [
+                    canonical_f32(s[0] as f32),
+                    canonical_f32(s[1] as f32),
+                    canonical_f32(s[2] as f32),
+                ]
+            }
+            None => [1.0, 1.0, 1.0],
+        };
+        let label_str = match label {
+            Some(raw) => {
+                if raw.len() > engine_model::MAX_LABEL_CHARS || raw.chars().any(char::is_control) {
+                    return Err(format!(
+                        "spawn_primitive label must be <= {} printable bytes",
+                        engine_model::MAX_LABEL_CHARS
+                    ));
+                }
+                raw.to_owned()
+            }
+            None => format!("spawned_{shape_kind}"),
+        };
+        if self.world.ids().len() >= engine_model::MAX_ENTITIES
+            || self.world.iter::<Transform>().count() >= MAX_SCRIPT_SPAWN_ENTITIES
+        {
+            return Err(format!(
+                "spawn_primitive entity limit ({MAX_SCRIPT_SPAWN_ENTITIES}) exceeded"
+            ));
+        }
+        let seed = self.world.seed();
+        let mut uuid = String::new();
+        for _ in 0..8 {
+            let seq = self.state.spawn_seq;
+            self.state.spawn_seq = seq.wrapping_add(1);
+            let candidate = deterministic_spawn_uuid(seed, seq);
+            if !self.world.contains(&candidate) {
+                uuid = candidate;
+                break;
+            }
+        }
+        if uuid.is_empty() {
+            return Err("spawn_primitive failed to allocate a unique deterministic UUID".into());
+        }
+        let transform = Transform {
+            translation: [
+                canonical_f32(pos[0] as f32),
+                canonical_f32(pos[1] as f32),
+                canonical_f32(pos[2] as f32),
+            ],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: sc,
+        };
+        let shape = Shape {
+            kind: shape_kind.to_owned(),
+            color: rgb,
+        };
+        let pres = Presentation {
+            active: true,
+            role: "object".into(),
+        };
+        let entity = EntityDef {
+            label: label_str,
+            parent: None,
+            components: BTreeMap::from([
+                (engine_model::TRANSFORM.into(), json!(transform)),
+                (engine_model::SHAPE.into(), json!(shape)),
+                ("engine.presentation@1".into(), json!(pres)),
+            ]),
+        };
+        self.world.spawn(&uuid, entity)?;
+        // Invalidate lazy label index so same-tick `find_entity_by_label` sees this spawn.
+        self.label_index.borrow_mut().take();
+        Ok(uuid)
+    }
+
+    fn despawn_entity(&mut self, entity_id: &str) -> Result<bool, String> {
+        if entity_id.is_empty() {
+            return Ok(false);
+        }
+        if entity_id == self.entity_id {
+            self.despawn_requested = true;
+            return Ok(true);
+        }
+        if !self.world.contains(entity_id) {
+            return Ok(false);
+        }
+        self.world.despawn(entity_id)?;
+        self.state.entity_vars.remove(entity_id);
+        self.label_index.borrow_mut().take();
+        Ok(true)
+    }
+
     fn despawn_self(&mut self) {
         self.despawn_requested = true;
     }
@@ -1552,7 +1764,7 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
 
             static EMPTY_PARAMS: OnceLock<BTreeMap<String, ScriptValue>> = OnceLock::new();
             let empty_params = EMPTY_PARAMS.get_or_init(BTreeMap::new);
-            let label_index: OnceCell<BTreeMap<String, Vec<String>>> = OnceCell::new();
+            let label_index: RefCell<Option<BTreeMap<String, Vec<String>>>> = RefCell::new(None);
 
             let prev_fuel_len = state.last_fuel_used.len();
             let mut updated_existing_fuel = 0usize;

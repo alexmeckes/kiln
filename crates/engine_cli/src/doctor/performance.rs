@@ -55,12 +55,45 @@ pub(crate) fn audit_with_cargo_text(
         None => read_toml_bounded(&root.join("Cargo.toml")),
     };
     let engine_toml = read_toml_bounded(&root.join("engine.toml"));
+    let is_scripted = matches!(
+        &engine_toml,
+        ManifestRead::Parsed(doc)
+            if doc.get("runtime").and_then(toml::Value::as_str) == Some("scripted")
+    );
 
-    let mut checks = vec![
-        check_desktop_release_profile(&cargo_toml),
-        check_wasm_release_profile(&cargo_toml),
-        check_physics_solver_stripping(&engine_toml),
-    ];
+    let mut checks = if is_scripted {
+        vec![
+            PerformanceCheck {
+                id: "desktop_release_profile",
+                status: "ok",
+                file: "engine.toml",
+                summary: "Scripted zero-compile runtime uses the prebuilt Kiln host; no Rust Cargo.toml release profile is required.".into(),
+                recommendation: None,
+                details: json!({
+                    "runtime": "scripted",
+                    "zero_compile": true,
+                }),
+            },
+            PerformanceCheck {
+                id: "wasm_release_profile",
+                status: "ok",
+                file: "engine.toml",
+                summary: "Scripted zero-compile runtime uses the prebuilt Kiln web player; no Wasm Rust profile is required.".into(),
+                recommendation: None,
+                details: json!({
+                    "runtime": "scripted",
+                    "zero_compile": true,
+                }),
+            },
+            check_physics_solver_stripping(&engine_toml),
+        ]
+    } else {
+        vec![
+            check_desktop_release_profile(&cargo_toml),
+            check_wasm_release_profile(&cargo_toml),
+            check_physics_solver_stripping(&engine_toml),
+        ]
+    };
     if let Some(script_check) = check_scene_script_budget(root, &engine_toml) {
         checks.push(script_check);
     }

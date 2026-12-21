@@ -1,0 +1,496 @@
+{
+  "schema_version": 1,
+  "id": "60000000-0000-4000-8000-000000000000",
+  "label": "Prism Dash Arena",
+  "entities": {
+    "60000000-0000-4000-8000-000000000001": {
+      "label": "Arena Director",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, 0.0, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [1.0, 1.0, 1.0]
+        },
+        "engine.follow_camera@1": {
+          "target": "60000000-0000-4000-8000-000000000010",
+          "distance": 15.0,
+          "pitch": 0.72,
+          "yaw": 0.0,
+          "offset": [0.0, 0.6, 0.0],
+          "follow_factor": 0.18,
+          "enabled": true
+        },
+        "engine.camera_shake3d@1": {
+          "active": true,
+          "decay": 2.4,
+          "frequency": 24.0,
+          "max_angle": 0.025,
+          "max_offset": [0.3, 0.22, 0.18],
+          "seed": 17,
+          "trauma": 0.0
+        },
+        "engine.input_map@1": {
+          "bindings": [
+            { "action": "move_left", "code": "KeyA", "kind": "keyboard", "value": 1 },
+            { "action": "move_left", "code": "ArrowLeft", "kind": "keyboard", "value": 1 },
+            { "action": "move_right", "code": "KeyD", "kind": "keyboard", "value": 1 },
+            { "action": "move_right", "code": "ArrowRight", "kind": "keyboard", "value": 1 },
+            { "action": "move_up", "code": "KeyW", "kind": "keyboard", "value": 1 },
+            { "action": "move_up", "code": "ArrowUp", "kind": "keyboard", "value": 1 },
+            { "action": "move_down", "code": "KeyS", "kind": "keyboard", "value": 1 },
+            { "action": "move_down", "code": "ArrowDown", "kind": "keyboard", "value": 1 },
+            { "action": "dash", "code": "Space", "kind": "keyboard", "value": 1 },
+            { "action": "dash", "code": "ShiftLeft", "kind": "keyboard", "value": 1 }
+          ]
+        },
+        "engine.render_pipeline@1": {
+          "environment": {
+            "ambient": [0.18, 0.22, 0.34],
+            "clear_color": [0.06, 0.09, 0.16],
+            "exposure": 1.1,
+            "fog": {
+              "base_height": -0.5,
+              "height_falloff": 0.25,
+              "sun_scatter": 0.55
+            },
+            "fog_color": [0.16, 0.24, 0.42],
+            "fog_density": 0.018,
+            "hemisphere_ambient": 0.55,
+            "ibl_specular": 1.15,
+            "light_color": [4.2, 3.9, 3.6],
+            "light_direction": [-0.42, 0.84, 0.34],
+            "shadow": {
+              "bounds": { "center": [0.0, 1.0, 0.0], "radius": 14.0 },
+              "cascade_blend": 0.1,
+              "cascade_split": 0.35,
+              "cascades": 2,
+              "map_size": 1024,
+              "pcf_radius": 2.0,
+              "snap": true
+            },
+            "shadows": true,
+            "sky": {
+              "cloud_coverage": 0.3,
+              "cloud_density": 0.7,
+              "cloud_speed": 0.1,
+              "enabled": true,
+              "ground_color": [0.08, 0.1, 0.16],
+              "horizon_color": [0.22, 0.38, 0.62],
+              "sun_disc_intensity": 3.8,
+              "sun_disc_size": 1.4,
+              "zenith_color": [0.06, 0.12, 0.3]
+            },
+            "specular_aa": 0.75
+          },
+          "hdr": "auto",
+          "post": {
+            "bloom": {
+              "enabled": true,
+              "knee": 0.35,
+              "radius": 3.0,
+              "strength": 0.4,
+              "threshold": 1.0
+            },
+            "contrast": 1.05,
+            "dither": true,
+            "exposure": 1.05,
+            "fxaa": true,
+            "lut_preset": "cinematic_warm",
+            "saturation": 1.08,
+            "sharpen": 0.18,
+            "ssao": {
+              "bias": 0.025,
+              "enabled": true,
+              "intensity": 1.1,
+              "radius": 0.65
+            },
+            "tint": [1.0, 1.0, 1.0],
+            "tone_mapping": "agx",
+            "vignette": 0.2
+          },
+          "transparency": "sorted",
+          "views": []
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000002": {
+      "label": "Arena Floor",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, -0.35, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [14.0, 0.5, 14.0]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [0.11, 0.14, 0.22]
+        },
+        "engine.material@1": {
+          "color": [0.11, 0.14, 0.22],
+          "emissive": [0.01, 0.02, 0.04],
+          "metallic": 0.2,
+          "roughness": 0.75
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000003": {
+      "label": "North Rail",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, 0.15, -6.9],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [14.0, 0.35, 0.3]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [0.16, 0.62, 0.9]
+        },
+        "engine.material@1": {
+          "color": [0.16, 0.62, 0.9],
+          "emissive": [0.2, 0.7, 1.2],
+          "metallic": 0.3,
+          "roughness": 0.35
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000004": {
+      "label": "South Rail",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, 0.15, 6.9],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [14.0, 0.35, 0.3]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [0.16, 0.62, 0.9]
+        },
+        "engine.material@1": {
+          "color": [0.16, 0.62, 0.9],
+          "emissive": [0.2, 0.7, 1.2],
+          "metallic": 0.3,
+          "roughness": 0.35
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000010": {
+      "label": "Runner",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, 0.5, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.8, 0.9, 0.8]
+        },
+        "engine.shape@1": {
+          "kind": "capsule",
+          "color": [0.2, 0.92, 1.0]
+        },
+        "engine.material@1": {
+          "color": [0.2, 0.92, 1.0],
+          "emissive": [0.25, 0.95, 1.4],
+          "metallic": 0.25,
+          "roughness": 0.3
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "player"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 4096,
+          "params": {
+            "speed": 6.5,
+            "dash_mult": 2.8,
+            "arena_bound": 6.2
+          },
+          "source": "if tick() == 0 {\n  game_set(\"score\", 0);\n  game_set(\"hp\", 3);\n  game_set(\"prisms_collected\", 0);\n  game_set(\"prisms_target\", 5);\n  game_set(\"dash_count\", 0);\n  game_set(\"sparks_spawned\", 0);\n  game_set(\"status\", \"playing\");\n  set_var(\"dash_ticks\", 0);\n  set_var(\"invuln_ticks\", 0);\n}\ngame_set(\"tick\", tick());\nlet status = game_get(\"status\", \"playing\");\nif status == \"playing\" {\n  let dash_ticks = get_var_or(\"dash_ticks\", 0);\n  let invuln_ticks = get_var_or(\"invuln_ticks\", 0);\n  if input_pressed(\"dash\") && cooldown_ready(\"dash\", 24) {\n    dash_ticks = 6;\n    game_add(\"dash_count\", 1);\n    trigger_camera_shake(0.22);\n    emit_event(\"dash\", tick());\n  }\n  let speed = get_param(\"speed\", 6.5);\n  let mult = 1.0;\n  if dash_ticks > 0 {\n    mult = get_param(\"dash_mult\", 2.8);\n    dash_ticks = dash_ticks - 1;\n    set_emissive(0.8, 2.2, 2.6);\n  } else if invuln_ticks > 0 {\n    set_emissive(2.2, 0.3, 0.35);\n  } else {\n    set_emissive(0.25, 0.95, 1.4);\n  }\n  if invuln_ticks > 0 {\n    invuln_ticks = invuln_ticks - 1;\n  }\n  set_var(\"dash_ticks\", dash_ticks);\n  set_var(\"invuln_ticks\", invuln_ticks);\n  let mx = input_axis(\"move_left\", \"move_right\");\n  let mz = input_axis(\"move_up\", \"move_down\");\n  let len_sq = mx * mx + mz * mz;\n  if len_sq > 1.0 {\n    let inv = 1.0 / sqrt(len_sq);\n    mx = mx * inv;\n    mz = mz * inv;\n  }\n  move_by(mx * speed * mult * dt(), 0.0, mz * speed * mult * dt());\n  let bound = get_param(\"arena_bound\", 6.2);\n  let px = clamp(get_pos_x(), -bound, bound);\n  let pz = clamp(get_pos_z(), -bound, bound);\n  set_pos(px, 0.5, pz);\n  let prism = find_nearest_entity(\"Prism_\", 1.05);\n  if prism != null && is_active(prism) {\n    let ppos = get_entity_pos(prism);\n    set_visible(prism, false);\n    set_active(prism, false);\n    let total = game_add(\"prisms_collected\", 1);\n    game_add(\"score\", 100);\n    let sx = ppos.x + rand_range(-0.35, 0.35);\n    let sz = ppos.z + rand_range(-0.35, 0.35);\n    spawn_primitive(\"sphere\", sx, 1.05, sz, \"Spark\", 1.0, 0.9, 0.25, 0.24, 0.24, 0.24);\n    game_add(\"sparks_spawned\", 1);\n    emit_event(\"prism_collected\", total);\n    if total >= game_get(\"prisms_target\", 5) {\n      game_add(\"score\", 500);\n      game_set(\"status\", \"won\");\n      emit_event(\"game_won\", game_get(\"score\", 0));\n    }\n  }\n  if dash_ticks == 0 && invuln_ticks == 0 && game_get(\"status\", \"playing\") == \"playing\" {\n    let hazard = find_nearest_entity(\"Sentinel_\", 0.95);\n    if hazard != null && is_active(hazard) {\n      let hp = game_add(\"hp\", -1);\n      set_var(\"invuln_ticks\", 20);\n      trigger_camera_shake(0.55);\n      emit_event(\"player_hit\", hp);\n      if hp <= 0 {\n        game_set(\"status\", \"lost\");\n        set_visible(false);\n        emit_event(\"game_lost\", game_get(\"score\", 0));\n      }\n    }\n  }\n}\nlet hud = find_entity_by_label(\"HUD_Status\");\nif hud != null {\n  let line = \"PRISM DASH | SCORE: \" + str(game_get(\"score\", 0)) + \" | PRISMS: \" + str(game_get(\"prisms_collected\", 0)) + \"/5 | HP: \" + str(game_get(\"hp\", 3)) + \" | \" + str(game_get(\"status\", \"playing\"));\n  set_ui_text(hud, line);\n}\n"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000021": {
+      "label": "Prism_1",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [3.0, 0.55, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.55, 0.55, 0.55]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [1.0, 0.85, 0.2]
+        },
+        "engine.material@1": {
+          "color": [1.0, 0.85, 0.2],
+          "emissive": [1.4, 1.1, 0.25],
+          "metallic": 0.4,
+          "roughness": 0.2
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "phase": 0.0 },
+          "source": "let t = tick() * dt() * 3.0 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.55 + sin(t) * 0.14, get_pos_z());\nset_rotation(t);\n"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000022": {
+      "label": "Prism_2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [3.0, 0.55, -3.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.55, 0.55, 0.55]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [1.0, 0.85, 0.2]
+        },
+        "engine.material@1": {
+          "color": [1.0, 0.85, 0.2],
+          "emissive": [1.4, 1.1, 0.25],
+          "metallic": 0.4,
+          "roughness": 0.2
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "phase": 1.2 },
+          "source": "let t = tick() * dt() * 3.0 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.55 + sin(t) * 0.14, get_pos_z());\nset_rotation(t);\n"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000023": {
+      "label": "Prism_3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [-3.0, 0.55, -3.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.55, 0.55, 0.55]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [1.0, 0.85, 0.2]
+        },
+        "engine.material@1": {
+          "color": [1.0, 0.85, 0.2],
+          "emissive": [1.4, 1.1, 0.25],
+          "metallic": 0.4,
+          "roughness": 0.2
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "phase": 2.4 },
+          "source": "let t = tick() * dt() * 3.0 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.55 + sin(t) * 0.14, get_pos_z());\nset_rotation(t);\n"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000024": {
+      "label": "Prism_4",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [-3.0, 0.55, 3.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.55, 0.55, 0.55]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [1.0, 0.85, 0.2]
+        },
+        "engine.material@1": {
+          "color": [1.0, 0.85, 0.2],
+          "emissive": [1.4, 1.1, 0.25],
+          "metallic": 0.4,
+          "roughness": 0.2
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "phase": 3.6 },
+          "source": "let t = tick() * dt() * 3.0 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.55 + sin(t) * 0.14, get_pos_z());\nset_rotation(t);\n"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000025": {
+      "label": "Prism_5",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [3.0, 0.55, 3.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.55, 0.55, 0.55]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [1.0, 0.85, 0.2]
+        },
+        "engine.material@1": {
+          "color": [1.0, 0.85, 0.2],
+          "emissive": [1.4, 1.1, 0.25],
+          "metallic": 0.4,
+          "roughness": 0.2
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "phase": 4.8 },
+          "source": "let t = tick() * dt() * 3.0 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.55 + sin(t) * 0.14, get_pos_z());\nset_rotation(t);\n"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000031": {
+      "label": "Sentinel_1",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [4.5, 0.55, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.75, 0.75, 0.75]
+        },
+        "engine.shape@1": {
+          "kind": "cylinder",
+          "color": [0.98, 0.2, 0.32]
+        },
+        "engine.material@1": {
+          "color": [0.98, 0.2, 0.32],
+          "emissive": [1.8, 0.22, 0.38],
+          "metallic": 0.35,
+          "roughness": 0.25
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "hazard"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "radius": 4.5, "angular_speed": 1.3 },
+          "source": "let a = tick() * dt() * get_param(\"angular_speed\", 1.3);\nlet r = get_param(\"radius\", 4.5);\nset_pos(cos(a) * r, 0.55, sin(a) * r);\nset_rotation(-a);\n"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000032": {
+      "label": "Sentinel_2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, 0.55, -1.6],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.75, 0.75, 0.75]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [1.0, 0.28, 0.22]
+        },
+        "engine.material@1": {
+          "color": [1.0, 0.28, 0.22],
+          "emissive": [1.7, 0.35, 0.2],
+          "metallic": 0.3,
+          "roughness": 0.28
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "hazard"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "span": 5.0, "speed": 1.7, "z_lane": -1.6 },
+          "source": "let t = tick() * dt() * get_param(\"speed\", 1.7);\nset_pos(sin(t) * get_param(\"span\", 5.0), 0.55, get_param(\"z_lane\", -1.6));\nset_rotation(t * 2.0);\n"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000033": {
+      "label": "Sentinel_3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [-1.6, 0.55, 2.2],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.75, 0.75, 0.75]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [0.95, 0.22, 0.52]
+        },
+        "engine.material@1": {
+          "color": [0.95, 0.22, 0.52],
+          "emissive": [1.6, 0.25, 0.75],
+          "metallic": 0.3,
+          "roughness": 0.28
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "hazard"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "span": 4.8, "speed": 1.5, "x_lane": -1.6 },
+          "source": "let t = tick() * dt() * get_param(\"speed\", 1.5);\nset_pos(get_param(\"x_lane\", -1.6), 0.55, cos(t) * get_param(\"span\", 4.8));\nset_rotation(-t * 2.0);\n"
+        }
+      }
+    },
+    "60000000-0000-4000-8000-000000000040": {
+      "label": "HUD_Status",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "text",
+          "text": "PRISM DASH | SCORE: 0 | PRISMS: 0/5 | HP: 3 | playing",
+          "rect": [16.0, 16.0, 560.0, 34.0],
+          "anchor": "top_left",
+          "color": [0.96, 0.99, 1.0, 1.0],
+          "background": [0.05, 0.08, 0.15, 0.78],
+          "font_size": 18.0,
+          "visible": true,
+          "z_index": 20,
+          "action": null,
+          "binding": null,
+          "fit_viewport": true
+        }
+      }
+    }
+  }
+}

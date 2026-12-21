@@ -327,40 +327,41 @@ pub(super) fn run(
         "{}",
         json!({"event":"play_preparing","target":"native","project":root,"scene":scene,"build_profile":profile,"app_id":app_id,"preview":"preserved"})
     );
-    let (package, worker) = if toolchain::has_manifest(root) {
-        // The window runs the native factory: build its worker and player for
-        // this profile and nothing else (no Wasm, no release publication).
-        let sdk = toolchain::manifest(root)?.1.engine_path;
-        let (build, selection) = native_play::native_play_build(root, profile)?;
-        let expected = build.expected();
-        let package = export::package_desktop(
-            &project,
-            &output,
-            target,
-            config,
-            |_, player| {
-                // The build guard keeps the worker artifact in place until it has staged.
-                let _selection = selection;
-                native_play::stage_content(root, &build, scene, player)
-            },
-            |project| {
-                toolchain::build_native_player(project.root(), &sdk, profile, Some(&expected))
-            },
-        )?;
-        let worker = json!({"cargo_output":build.cargo_output,"timings_ms":build.timings_ms});
-        (package, worker)
-    } else {
-        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let package = export::package_desktop(
-            &project,
-            &output,
-            target,
-            config,
-            |project, player| project.export_web_payload(scene, web, player),
-            |project| toolchain::build_native_player(project.root(), &sdk, profile, None),
-        )?;
-        (package, Value::Null)
-    };
+    let (package, worker) =
+        if toolchain::has_manifest(root) && !crate::scripted_runtime::is_scripted_project(root) {
+            // The window runs the native factory: build its worker and player for
+            // this profile and nothing else (no Wasm, no release publication).
+            let sdk = toolchain::manifest(root)?.1.engine_path;
+            let (build, selection) = native_play::native_play_build(root, profile)?;
+            let expected = build.expected();
+            let package = export::package_desktop(
+                &project,
+                &output,
+                target,
+                config,
+                |_, player| {
+                    // The build guard keeps the worker artifact in place until it has staged.
+                    let _selection = selection;
+                    native_play::stage_content(root, &build, scene, player)
+                },
+                |project| {
+                    toolchain::build_native_player(project.root(), &sdk, profile, Some(&expected))
+                },
+            )?;
+            let worker = json!({"cargo_output":build.cargo_output,"timings_ms":build.timings_ms});
+            (package, worker)
+        } else {
+            let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let package = export::package_desktop(
+                &project,
+                &output,
+                target,
+                config,
+                |project, player| project.export_web_payload(scene, web, player),
+                |project| toolchain::build_native_player(project.root(), &sdk, profile, None),
+            )?;
+            (package, Value::Null)
+        };
     // Compiler accounting for both native builds: `compiled_artifacts` is zero
     // when an unchanged relaunch reused the caches.
     let build = json!({"profile":profile,"worker":worker,"player_cargo_output":package["manifest"]["shell_build"]["cargo_output"]});
