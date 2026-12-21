@@ -1,4 +1,4 @@
-//! World-anchored UI projections (H9, MH-05): where `UiWorldAnchor` targets sit on the screen.
+//! World-anchored UI projections (H9): where `UiWorldAnchor` targets sit on the screen.
 use super::core::UiViewport;
 use crate::{Result, native_capture::world_ui_projections};
 use engine_core::Engine;

@@ -139,7 +139,7 @@ pub enum PackageKind {
     Archive,
     Ipa,
     Aab,
-    /// The rendered Gradle project of an Android template, stopped before Gradle (MH-04b).
+    /// The rendered Gradle project of an Android template, stopped before Gradle.
     Project,
 }
 
@@ -190,8 +190,8 @@ impl Orientation {
     }
 }
 
-/// The mobile restore policy (`--restore`, MH-07): the source of `DesktopConfig.restore`;
-/// `release.toml` `[channels] restore` fills it and a disagreeing flag is refused (REL-5).
+/// The mobile restore policy (`--restore`): the source of `DesktopConfig.restore`;
+/// `release.toml` `[channels] restore` fills it and a disagreeing flag is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum RestoreOption {
@@ -227,7 +227,7 @@ pub struct ExportOptions {
     #[serde(skip_serializing_if = "ReleaseChannel::is_lab")]
     pub channel: ReleaseChannel,
     /// Store build number of a template package (iOS `CFBundleVersion`, Android
-    /// `versionCode`), 1 to 2,100,000,000; planned by `engine-release plan` (REL-3).
+    /// `versionCode`), 1 to 2,100,000,000; planned by `engine-release plan`.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_number: Option<u64>,

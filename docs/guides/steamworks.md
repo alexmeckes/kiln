@@ -33,7 +33,7 @@ for desktop export layout and controls.
 | `SteamBackend` | Engine-thread, non-blocking trait implemented by a game's Steamworks wrapper (or `MockSteamBackend`). |
 | `SteamCloudBridge` | Validates save slot names (rejects `..`, `/`, `\`, NUL, empty, and `> 64` bytes) and mirrors bounded desktop save slots onto `SteamBackend` within `cloud_quota_bytes`. |
 | `SteamPlatformProvider<B>` | Implements `engine_platform_host::host::PlatformProvider` over any `B: SteamBackend`. Polls `run_callbacks`, tracks `overlay_active`, `online`, and `pending_lobby_joins`, unlocks achievements idempotently through the logical map, updates rich presence, mirrors bounded cloud saves, and degrades gracefully offline or when Steam is uninitialized. |
-| `SteamAppManifest` / `write_steam_appid_file` / `validate_steam_appid` / `SteamworksRuntimePlan` | Wave 43 Steamworks shipping helpers validating positive non-zero Steam AppIDs, writing clean `steam_appid.txt` manifests, and describing the native desktop wrapper hookup for games opting into `steamworks-rs`. |
+| `SteamAppManifest` / `write_steam_appid_file` / `validate_steam_appid` / `SteamworksRuntimePlan` | Steamworks shipping helpers validating positive non-zero Steam AppIDs, writing clean `steam_appid.txt` manifests, and describing the native desktop wrapper hookup for games opting into `steamworks-rs`. |
 | `MockSteamBackend` | Deterministic in-memory `SteamBackend` for unit/integration tests and CI verification without `steam_api64`. |
 
 ### `SteamBackend` contract
@@ -123,7 +123,7 @@ alongside Valve's Steamworks Partner checklist:
   and [UI visuals](../reference/ui-visuals.md)) for Steam Deck Verified/Playable readiness.
 - **Save slots & Steam Cloud**: Configure Steam Cloud Auto-Cloud or
   `SteamCloudBridge` slot mirroring, and verify restore after relaunch.
-- **End-to-end Steam desktop export & verification (`--steam-appid`, Wave 45)**:
+- **End-to-end Steam desktop export & verification (`--steam-appid`)**:
   Export a native desktop package targeting Steam and verify `steam_appid.txt`
   in one repeatable pipeline:
   ```sh

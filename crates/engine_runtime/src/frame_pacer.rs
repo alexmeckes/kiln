@@ -1,4 +1,4 @@
-//! The frame pacer (PX-16): a pure state machine that decides which vsyncs render and
+//! The frame pacer: a pure state machine that decides which vsyncs render and
 //! how many ticks a rendered frame may admit. It owns no clock (callers pass `t`, in
 //! seconds), does no I/O and never changes the tick rate, so a tick-indexed input tape
 //! gives the same checkpoints with pacing on or off. See "Frame pacer" in
@@ -6,7 +6,7 @@
 //!
 //! # Host hooks
 //!
-//! | Event | Android (MH-04a shell; MH-08 wires the Rust side) | iOS (interface only; shell in January) | Pacer call |
+//! | Event | Android (native shell & Rust bridge) | iOS (display link interface) | Pacer call |
 //! | --- | --- | --- | --- |
 //! | vsync | `Choreographer.FrameCallback` posts every vsync at the panel rate; `frameTimeNanos / 1e9` | `CADisplayLink`, `targetTimestamp`, callbacks at about the requested range | `vsync(t)`, then `tick_cap(t)` for H7 |
 //! | rate request (C4/H17) | `onFrameRate` → `Surface.setFrameRate(preferred, DEFAULT)` on API 30+, re-applied on `surfaceCreated`; all zero stops posting | `preferredFrameRateRange = CAFrameRateRange(r, r, r)`; all zero pauses the link | `preferred_rate(t)` (0 or 15..=60), sent as `(r, r, r)` |
@@ -17,7 +17,7 @@
 //! | accumulator hit the cap | H7 | H7 | `overloaded()` |
 //!
 //! Both host models tick at 60 per second:
-//! - **Every-callback** (Android, MH-08): each callback admits its own elapsed time and
+//! - **Every-callback** (Android): each callback admits its own elapsed time and
 //!   `vsync` decides only whether to draw.
 //! - **Rendered-only** (an iOS display link at the requested range, or the browser's
 //!   `requestAnimationFrame`): only a rendered callback admits time, the time since the
@@ -51,7 +51,7 @@ pub enum PacerState {
     Suspended,
 }
 
-/// The device thermal state; MH-08 maps `EH_THERMAL_*` 0..3 onto it.
+/// The device thermal state; MobileCore maps `EH_THERMAL_*` 0..3 onto it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Thermal {
     #[default]
@@ -140,7 +140,7 @@ impl FramePacer {
         self.suspended = suspended;
     }
 
-    /// The quality profile's frame cap (PX-17), clamped to `15..=60`.
+    /// The quality profile's frame cap, clamped to `15..=60`.
     pub fn set_frame_cap(&mut self, fps: u32) {
         self.cap = fps.clamp(MIN_AWAKE_FPS, MAX_FPS);
     }

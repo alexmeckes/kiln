@@ -1,4 +1,4 @@
-//! Lab telemetry hooks for the winit mobile host (SPK-2; `docs/device-lab.md`, spikes.md §3).
+//! Lab telemetry hooks for the winit mobile host (`docs/device-lab.md`, spikes.md §3).
 //!
 //! `Lab` is the one object `mobile.rs` calls. Without a request (`Lab::inactive()`) every hook is a
 //! branch on one `Option` and the host behaves exactly as before. With an `engine.lab-request@1`
@@ -62,9 +62,9 @@ static OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_POSTED: Mutex<Vec<(Instant, OverlayEvent)>> = Mutex::new(Vec::new());
 const MAX_POSTED: usize = 1_024;
 
-/// Record an overlay event (shown, reward callback, dismissed) from any thread: REL-1's activity
-/// through JNI and REL-2's view controller through `@_cdecl` call this with the time of the OS
-/// callback. A no-op without a lab request (EI-032).
+/// Record an overlay event (shown, reward callback, dismissed) from any thread: the activity
+/// through JNI and the view controller through `@_cdecl` call this with the time of the OS
+/// callback. A no-op without a lab request.
 #[allow(dead_code)]
 pub(crate) fn post_overlay(event: OverlayEvent) {
     if !OVERLAY_ACTIVE.load(Ordering::Relaxed) {
@@ -177,7 +177,7 @@ impl Lab {
         }
     }
 
-    /// BETA-E5: the kinds the request asks to fail on purpose (empty without one).
+    /// The kinds the request asks to fail on purpose (empty without one).
     pub fn presentation_fault_kinds(&self) -> Vec<String> {
         self.state
             .as_deref()
@@ -274,7 +274,7 @@ impl Lab {
 
     /// H15: end of a callback. `accumulator` is the loop's accumulator after its ticks. A
     /// `presented` frame writes a record; a callback the pacer skipped writes none and is no
-    /// interval, but its time and ticks count (EN-34). `gpu` returns the renderer's capabilities
+    /// interval, but its time and ticks count. `gpu` returns the renderer's capabilities
     /// JSON; it is called once, on a presented frame, for the adapter name. A run can end on
     /// either kind.
     pub fn frame_end(&mut self, accumulator: f64, presented: bool, gpu: impl FnOnce() -> String) {
@@ -394,7 +394,7 @@ impl Lab {
         pixels.map(|side| ((side as f64 * scale).round() as u32).max(1))
     }
 
-    /// From REL-1 / REL-2's overlay proxy; a no-op without a request.
+    /// Receives a lab event from the overlay proxy; a no-op without an active lab request.
     #[allow(dead_code)]
     pub fn overlay(&mut self, event: OverlayEvent) {
         if let Some(state) = self.recording_mut() {
@@ -562,7 +562,7 @@ impl State {
         self.core.add_lifecycle(t, event, tick);
     }
 
-    /// `PlayerRuntime::step` with a clock: `step_profiled` runs the same body (EI-058).
+    /// `PlayerRuntime::step` with a clock: `step_profiled` runs the same body.
     fn step(&mut self, runtime: &mut PlayerRuntime, input: InputState) -> Result<()> {
         let reflects_input = input.actions.values().any(|value| *value != 0.);
         let start = self.now_ns();
@@ -890,7 +890,7 @@ mod device {
     }
 
     /// Process start (`/proc/self/stat` field 22) against `CLOCK_BOOTTIME`. SELinux denies app
-    /// processes `/proc/uptime` (`proc_uptime`), which reads the same clock (EI-141).
+    /// processes `/proc/uptime` (`proc_uptime`), which reads the same clock.
     pub fn process_age_ms() -> Option<f64> {
         let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
         let mut now = libc::timespec {

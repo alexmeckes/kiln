@@ -1,4 +1,4 @@
-//! Touch routing (U1-U2, MH-05): `NativeUi` gets every touch first; the first touch it leaves
+//! Touch routing (U1-U2): `NativeUi` gets every touch first; the first touch it leaves
 //! alone becomes the world pointer, with the same button-0, `pointer_world` and `pointer_ray`
 //! observations as the desktop cursor (`window.rs` `refresh_pointer_world`).
 use super::core::{Devices, UiViewport};

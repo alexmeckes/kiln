@@ -1,8 +1,8 @@
-//! Scene-lifecycle iOS host, the second thin adapter over `mobile::core::Host` (EI-117). A Swift
+//! Scene-lifecycle iOS host, the second thin adapter over `mobile::core::Host`. A Swift
 //! `UIWindowSceneDelegate` shell owns UIKit, the view's `CAMetalLayer`, the display link and
 //! touches and calls the `engine_scene_*` C functions of `engine_ios_scene`, which land here. It
 //! exists because the winit host does not launch on the iOS 27 SDK (UIScene is required);
-//! MH-03a (the iOS host template) replaces it with the Engine Embedding ABI and deletes it.
+//! The native iOS shell template supersedes this with the Engine Embedding ABI.
 //!
 //! No loop, save, report or render logic lives here: UIScene notifications become OS states
 //! (`will_resign_active` is INACTIVE, `did_enter_background` is BACKGROUND, `did_become_active` is

@@ -1,4 +1,4 @@
-//! Input tapes and the headless scenario of the device lab (SPK-3; spikes.md sections 3.4 and 3.5).
+//! Input tapes and the headless scenario of the device lab (spikes.md sections 3.4 and 3.5).
 //!
 //! Host-testable like `lab_core`: `native/mobile/lab.rs` and `lab_profile.rs` hold the device glue.
 //!

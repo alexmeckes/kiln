@@ -12,8 +12,8 @@ const LOW_BINS: usize = 40_000;
 /// Exact order statistics over integer µs values: 1 µs bins below 40 ms, a sparse map above. Every
 /// reported statistic comes from the quantized values, so `min <= median <= p95 <= max` always
 /// holds. Percentiles are nearest-rank, the CLI's definition (`engine profile`), and the median
-/// of an even count is the mean of the two middle values; SPK-3 swaps in the shared
-/// `engine_runtime` code for the headless runner.
+/// of an even count is the mean of the two middle values; the headless runner uses the
+/// shared `engine_runtime` stats code.
 #[derive(Clone, Debug, Default)]
 pub struct Distribution {
     count: u64,
@@ -159,7 +159,7 @@ pub mod flag {
     /// A lifecycle event happened since the previous frame record.
     pub const LIFECYCLE: u16 = 1 << 1;
     /// The tick accumulator was clamped at the frame's tick cap and time was discarded, by this
-    /// frame or by a callback the pacer skipped since the previous record (EN-34).
+    /// frame or by a callback the pacer skipped since the previous record.
     pub const OVERLOAD_DISCARD: u16 = 1 << 2;
     /// `gpu_us` is valid. Never set in the spike.
     pub const GPU_TIMESTAMP: u16 = 1 << 3;

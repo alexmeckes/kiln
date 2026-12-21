@@ -1,4 +1,4 @@
-//! The phone-side `engine profile` (SPK-3; spikes.md section 3.5): a `headless_profile` request
+//! The phone-side `engine profile` (spikes.md section 3.5): a `headless_profile` request
 //! names a scenario file, and `Lab::run_headless` runs it here instead of opening the event loop.
 //!
 //! The scenario and its tape are pushed files checked by sha256 (`lab_core::verify_input_file`).

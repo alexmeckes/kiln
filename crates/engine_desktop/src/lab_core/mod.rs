@@ -1,4 +1,4 @@
-//! Host-testable core of the lab telemetry and on-device frame profiler (SPK-2).
+//! Host-testable core of the lab telemetry and on-device frame profiler.
 //!
 //! `native/mobile/lab.rs` holds the device glue (request intake, lab directory, memory, thermal,
 //! the `Lab` hook object); everything that can run on any host lives here so `cargo test -p
@@ -8,7 +8,7 @@
 //! writer. Timing never enters simulation state: nothing here touches an `Engine`, and the caller
 //! passes every timestamp in (nanoseconds since the run started), so tests drive a fake clock.
 //!
-//! Report definitions (spikes.md §3.3, EN-34): frame intervals are start-to-start times of
+//! Report definitions (spikes.md §3.3): frame intervals are start-to-start times of
 //! consecutive **presented** frames. A callback the pacer or the host skips writes no record and
 //! is no interval. The first `WARMUP_S` seconds after `interactive` are excluded from `frames.*`;
 //! `phases_ms` cover every tick and frame of the run; `ticks.expected` is `round(60 * active_s)`

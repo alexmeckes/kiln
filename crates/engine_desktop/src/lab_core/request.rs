@@ -28,7 +28,7 @@ impl LabMode {
     }
 }
 
-/// The request's `pacing` (EN-34). `auto` is the app's own pacing; `active` holds the frame pacer
+/// The request's `pacing`. `auto` is the app's own pacing; `active` holds the frame pacer
 /// Active while the run records (`play` and `soak` only), through the same H17 activity hint a
 /// game's `engine.presentation_activity@1` `active` hint uses.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -100,10 +100,10 @@ pub struct LabRequest {
     #[serde(default, skip_serializing_if = "is_full_validation")]
     pub validation: ValidationPolicy,
     /// D1, lab builds only: kinds of package resource whose first loaded instance the mobile host
-    /// fails on purpose (`presentation_faults`, BETA-E5). Only `play` and `soak` take it.
+    /// fails on purpose (`presentation_faults`). Only `play` and `soak` take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation_faults: Option<Vec<String>>,
-    /// EN-34: `active` holds the pacer Active while the run records. Absent is `auto`, and an
+    /// `active` holds the pacer Active while the run records. Absent is `auto`, and an
     /// `auto` request serializes without the key.
     #[serde(default, skip_serializing_if = "is_auto_pacing")]
     pub pacing: LabPacing,

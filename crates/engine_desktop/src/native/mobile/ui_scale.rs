@@ -1,4 +1,4 @@
-//! Device-scale UI rasterization and upload (H10, H11; MH-06). Layout stays in points; the raster
+//! Device-scale UI rasterization and upload (H10, H11). Layout stays in points; the raster
 //! is painted at the device scale divided by the setting's divisor (or, for an `engine.ui_grid@1`
 //! scene, at the grid's own pixels), and the GPU draws it back ×divisor from the safe-area origin.
 //! A frame whose content key is unchanged does no work; a changed one uploads only the 64×64

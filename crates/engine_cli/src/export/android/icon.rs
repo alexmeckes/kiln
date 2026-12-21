@@ -287,7 +287,7 @@ mod tests {
         }
     }
 
-    /// REL-5: `[art].android_adaptive` may leave the monochrome layer out; the XML then has no
+    /// `[art].android_adaptive` may leave the monochrome layer out; the XML then has no
     /// `<monochrome>` line and no monochrome PNG is written.
     #[test]
     fn adaptive_icon_without_monochrome_writes_no_monochrome() {

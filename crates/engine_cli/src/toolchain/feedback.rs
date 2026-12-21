@@ -280,7 +280,7 @@ struct WorkerRequest {
     #[serde(default)]
     compact_passing: bool,
     captures: Vec<FeedbackCapture>,
-    /// Absent from a coordinator without EN-32; the worker then runs Full.
+    /// Absent from a coordinator without this field; the worker then runs Full.
     #[serde(default)]
     validation: ValidationPolicy,
     /// Advisory progress file updated by the worker so `debug_timeout` reports

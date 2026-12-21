@@ -1,6 +1,6 @@
 //! Ads and purchases semantics.
 //!
-//! PS-2a dispatches to exactly these functions. Bodies are total and never panic; what
+//! Admission dispatches to exactly these functions. Bodies are total and never panic; what
 //! they store keeps both validators passing for any decodable message. The entitlement
 //! table lives in [`entitlements`].
 //!

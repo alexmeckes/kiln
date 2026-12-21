@@ -1,4 +1,4 @@
-//! Dirty-row presentation (CONT-5, PX-18 decision section 3; `docs/engine-contracts.md`
+//! Dirty-row presentation (`docs/engine-contracts.md`
 //! "Presentation"). Presentation stays a step product: each step recomputes only the rows
 //! whose output can have changed since the previous step, and every other row is the row
 //! computed earlier, which is bit-identical because a row is a pure function of inputs that
@@ -33,7 +33,7 @@ pub enum PresentationMode {
     /// Recompute only rows whose inputs changed this step (the default).
     #[default]
     DirtyRows,
-    /// Rebuild every row at every step (the pre-CONT-5 path; a reference and kill switch).
+    /// Rebuild every row at every step (the legacy path; a reference and kill switch).
     PerTick,
 }
 

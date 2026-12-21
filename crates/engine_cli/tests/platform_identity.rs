@@ -114,7 +114,7 @@ fn driver_only_edit_keeps_simulation_identity() {
     assert_ne!(simulation["wasm"], driver["wasm"]);
 }
 
-/// EI-153: bindings are read at export time, never compiled. A `platform.toml` edit changes the
+/// Bindings are read at export time, never compiled. A `platform.toml` edit changes the
 /// package (`source_hash`, `presentation`) but not the simulation, authoring, native or Wasm
 /// identities, so exact checkpoints and the built application stay valid.
 #[test]

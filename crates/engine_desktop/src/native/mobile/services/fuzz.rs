@@ -1,4 +1,4 @@
-//! `bridge_decode` (MH-09a): hostile inbound port messages through `enqueue` and `pump`. Runs for
+//! `bridge_decode`: hostile inbound port messages through `enqueue` and `pump`. Runs for
 //! `ENGINE_FUZZ_SECS` (default 5) with a seeded xorshift mutator over one valid event of every
 //! `port::EVENT_KINDS` entry. `cargo test ... -- native::mobile::services::fuzz --ignored`.
 use super::port_provider::{MAX_QUEUE_BYTES, MAX_QUEUE_MESSAGES, lock};

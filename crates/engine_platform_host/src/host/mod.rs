@@ -277,7 +277,7 @@ pub struct PlatformHost {
 
     outbox: Vec<Queued>,
     pending_floor: Option<u64>,
-    /// EI-425 floors `before_step` offered to a step's lane across a seq the journal no longer
+    /// Gap floors `before_step` offered to a step's lane across a seq the journal no longer
     /// holds, in this process; diagnostics only (a frame killed before persist or inject, or a
     /// failed step, counts a floor the world never admitted; the next process offers it again).
     gap_floors: u64,
@@ -442,7 +442,7 @@ impl PlatformHost {
     pub fn host_log(&self) -> &[String] {
         &self.log
     }
-    /// EI-425 gap floors offered in this process (diagnostics; see the field).
+    /// Gap floors offered in this process (diagnostics; see the field).
     pub fn gap_floors(&self) -> u64 {
         self.gap_floors
     }
@@ -968,7 +968,7 @@ impl PlatformHost {
         self.update_hint(view);
     }
 
-    /// Poll and journal with no step (EI-054): a reward that arrives while no step runs
+    /// Poll and journal with no step: a reward that arrives while no step runs
     /// is journaled and offered through `take_journal_write`, and nothing is appended to
     /// any input. Hosts call it in every lifecycle state, between sessions too.
     pub fn pump(&mut self, w: &EngineWorld, host_ms: u64) -> Result<(), HostError> {

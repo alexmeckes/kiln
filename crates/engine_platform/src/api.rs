@@ -107,7 +107,7 @@ fn state_of(world: &EngineWorld) -> Option<&PlatformState> {
 /// is dropped when that entity is destroyed, and abandoned (`owner_left_scene`) when the
 /// world is left. For `share.image` the owner entity is the camera or UI root to capture,
 /// so the foundation refuses a `share.image` without one (`InvalidParameters`): the frozen
-/// `services::check_request` stub never sees the owner, and PS-2b needs no edit here.
+/// `services::check_request` never sees the owner.
 ///
 /// Checks, in order: parameter shape, the `share.image` owner and manifest keys
 /// (`InvalidParameters`, `UnknownKey`), the per-service stub check, concurrency, then the 32-record bound.

@@ -2,7 +2,7 @@
 //! store product ids, ad unit ids, URLs and policy (D8).
 //!
 //! Bindings participate in `source_hash`, never in `identities.simulation`. The model is
-//! plain serde data with `deny_unknown_fields`: PS-6 parses `platform.toml` with the `toml`
+//! plain serde data with `deny_unknown_fields`: `engine_cli` parses `platform.toml` with the `toml`
 //! crate the CLI already has, and export ships the same model as JSON. This crate takes no
 //! `toml` dependency.
 //!

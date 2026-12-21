@@ -158,7 +158,7 @@ fn newest_values<'a, T: serde::Serialize + 'a>(
     Ok(Value::Array(rows))
 }
 
-/// The platform tables of one engine (PS-5's `world_tables`, whole): requests, ledger,
+/// The platform tables of one engine (`world_tables`, whole): requests, ledger,
 /// entitlements, inbox, desired config, clock, consent and the effect tail, each list cut to
 /// its newest 256 rows.
 fn view(engine: &Engine) -> Result<Value, CliError> {

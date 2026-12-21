@@ -745,7 +745,7 @@ fn count_documents(docs_dir: &Path) -> Result<usize> {
     Ok(count)
 }
 
-/// The mobile host's state file (`saves/mobile-host.json`, MH-07): never a slot record.
+/// The mobile host's state file (`saves/mobile-host.json`): never a slot record.
 pub(crate) const MOBILE_HOST_STATE: &str = "mobile-host.json";
 
 #[cfg(test)]

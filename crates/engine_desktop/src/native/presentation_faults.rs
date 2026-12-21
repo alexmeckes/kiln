@@ -1,4 +1,4 @@
-//! F5 (`docs/mobile-hosts.md`, BETA-E5): presentation faults degrade instead of quarantining.
+//! F5 (`docs/mobile-hosts.md`): presentation faults degrade instead of quarantining.
 //!
 //! A package resource that passed prepare admission and then cannot be had (absent from the index
 //! at runtime, unreadable or changed after prepare, failing decode, or refused by the device) is

@@ -12,12 +12,12 @@
 //!   (`durable_view(world_at_capture)`; for a rotated copy, the view decoded from the
 //!   copied bytes), in one call per job. An exact save never calls it. A progress commit
 //!   also drops an older exact slot: a host that kept one could restore a world older than
-//!   the journal's compaction floor (logged as an engine issue by PS-4b;
+//!   the journal's compaction floor (logged as an engine issue;
 //!   `docs/platform-services.md` J5(c) holds a progress slot at the exact slot's mark). A
 //!   write that completed but whose commit the process never reported stays restorable
 //!   (cw04), and the launch reports every held slot through `restorable_slots`, each view
 //!   decoded from the slot's own envelope (`durable_view_of_progress`), so the journal
-//!   retains every grant above its mark for a later rollback to that slot (EI-438).
+//!   retains every grant above its mark for a later rollback to that slot.
 //! * A relaunch builds a new driver from the persisted journal and restores the engine from
 //!   the exact slot when the installed build matches and the checkpoint admits, otherwise
 //!   from the newest restorable progress slot, otherwise from a fresh world.
@@ -25,11 +25,11 @@
 //!   held, and [`LifeEvent::ContinueOlder`] later restores the newest slot from before it.
 //!   Between them the fresh world's attach redelivers an unfinished transaction above its
 //!   head floor, so the journal has a seq hole under a retained grant of the older slot:
-//!   the state EI-425's gap floor exists for (EI-797).
+//!   the state the gap floor exists for.
 //! * The mock store keeps unfinished transactions across kills and redelivers them at the
 //!   next attach (and on [`LifeEvent::Redeliver`]) until finished. An ask-to-buy purchase
 //!   (`BuyOutcome::Pending`) is held as an approval, which also survives kills, and becomes
-//!   a transaction only at the first poll at or after its approval tick (EI-441).
+//!   a transaction only at the first poll at or after its approval tick.
 //!
 //! **What it checks** (`LifeReport.violations`): no reward `(instance, seq)` and no
 //! transaction is granted twice in one timeline (I5); every request the driver resolves is
@@ -93,7 +93,7 @@ pub enum LifeEvent {
     /// A progress and an exact write of one capture land in one job; the process dies before
     /// `committed`, so the launch takes the exact path (J5(c), cw18).
     PairSaveKilledBeforeCommit,
-    /// A save job in MH-07's shape: the capture goes into the newest slot, the old bytes are
+    /// A save job in mobile save-ring shape: the capture goes into the newest slot, the old bytes are
     /// copied into a second slot, and both are reported in one `committed` call.
     RotatePairSave,
     /// An exact checkpoint, written at once. It never calls `committed`.
@@ -123,7 +123,7 @@ pub enum LifeEvent {
     /// and restorable (J5(a): every parseable slot is listed): kill, relaunch with a fresh
     /// world. Every held slot stays on disk and in the launch set; the exact slot is dropped
     /// as on any non-exact restore. The generation at this moment is remembered for
-    /// `ContinueOlder` (EI-797).
+    /// `ContinueOlder`.
     StartNew,
     /// The player continues the game they had before the last `StartNew`: kill, relaunch
     /// from the newest held slot whose generation is at or below the remembered one (exact
@@ -161,7 +161,7 @@ pub struct LifeReport {
     pub ticks: u64,
     pub restores: Vec<Restore>,
     /// Arm counters of the J5 oracles: launches whose set listed a slot the persisted
-    /// journal's `slots` map lacked (the EI-435 case).
+    /// journal's `slots` map lacked.
     pub j5_added: u32,
     /// Launches whose set listed a slot below the mark the persisted map held (stale-high).
     pub j5_lowered: u32,
@@ -169,11 +169,11 @@ pub struct LifeReport {
     pub j5_rotate: u32,
     /// Calls where the running world's mark was below every held slot's mark.
     pub j5_world_below: u32,
-    /// `StartNew` launches (EI-797).
+    /// `StartNew` launches.
     pub start_new: u32,
     /// Launches that restored a slot from before the last `StartNew` (`ContinueOlder`).
     pub continue_older: u32,
-    /// EI-425 gap floors the driver offered, summed over every process of the case
+    /// Gap floors the driver offered, summed over every process of the case
     /// (`PlatformHost::gap_floors`).
     pub gap_floors: u32,
 }
@@ -280,7 +280,7 @@ pub struct DeviceLife {
     trace: Option<Vec<Carried>>,
     started: bool,
     adopted_cloud: bool,
-    /// The generation when the last `StartNew` happened (EI-797).
+    /// The generation when the last `StartNew` happened.
     start_new_generation: Option<u64>,
 }
 
@@ -1299,7 +1299,7 @@ impl DeviceLife {
     /// Stop the faults and let the game and the driver finish: drain the inbox, save so the
     /// driver can finish what was granted, and wait until nothing is left to do. Then run the
     /// final checks. The `drain` press is the stand-in game's: it is pressed only on frames
-    /// where the running engine registers that action (EI-844).
+    /// where the running engine registers that action.
     pub fn settle(&mut self) -> Result<(), MockError> {
         self.ensure_running()?;
         let mut settled = false;
@@ -1564,7 +1564,7 @@ impl Dice {
 /// A seeded fault schedule from the engine's `RandomStream` and nothing else: the game's
 /// presses (asks, purchases, drains), saves, kills at every journal window, rollbacks, app
 /// updates, redeliveries, time away, out-of-order callbacks, step faults, retired slots and
-/// the odd reinstall, over `ticks` host ticks, plus the start-new arm of EI-797 in about one
+/// the odd reinstall, over `ticks` host ticks, plus the start-new/continue-older arm in about one
 /// seed in five. Events are sorted by tick; ties keep the order they were drawn in, and the
 /// arm's events come after the base events of the same tick.
 pub fn seeded_schedule(seed: u64, ticks: u64) -> Vec<(u64, LifeEvent)> {
@@ -1654,7 +1654,7 @@ pub fn seeded_schedule(seed: u64, ticks: u64) -> Vec<(u64, LifeEvent)> {
     out
 }
 
-/// EI-797: in about one seed in five, build the state EI-425 needs. An older slot is saved, a
+/// In about one seed in five, build the mid-journal gap-floor state. An older slot is saved, a
 /// rewarded show and a purchase follow it, the player starts a new game (fresh world, the
 /// slot still held; the fresh launch's attach redelivers the unfinished purchase above the
 /// floor and leaves a hole), and later continues the older game, whose mark is below the hole

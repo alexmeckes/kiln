@@ -110,8 +110,8 @@ pub fn stamp(state: &PlatformState, tick: u64) -> Option<WallStamp> {
 }
 
 /// The time the simulation last ran: the sample extrapolated to `tick`, or the durable
-/// baseline before the first sample of a session. PS-3 captures this into the durable
-/// section.
+/// baseline before the first sample of a session. Durable progress capture persists this
+/// into the platform section.
 pub fn last_seen(state: &PlatformState, tick: u64) -> Option<WallStamp> {
     stamp(state, tick).or(state.facts.clock.baseline)
 }

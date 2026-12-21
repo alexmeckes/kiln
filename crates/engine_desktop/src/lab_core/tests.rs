@@ -450,7 +450,7 @@ fn tick_accounting_expected_ticks_and_discards() {
     assert_eq!(last.phase_us[slot::SYSTEMS], 1000);
 }
 
-/// EI-535: a callback the host skips (inactive, obscured) calls `frame_begin` and never
+/// A callback the host skips (inactive, obscured) calls `frame_begin` and never
 /// `frame_end`; the next record's interval still runs from the previous record's start.
 #[test]
 fn skipped_callback_keeps_intervals_start_to_start() {
@@ -507,7 +507,7 @@ fn inactive_spell_is_not_a_counted_interval() {
     assert_eq!((b.frames_counted(), b.stalls, b.over_2x), (2, 0, 0));
 }
 
-/// EI-836: a callback the pacer skips (MH-08's every-callback model runs H15 on it) is no
+/// A callback the pacer skips (the every-callback model runs H15 on it) is no
 /// frame. Here every second 60 Hz callback is skipped, as at Idle 30 on a 60 Hz panel: the
 /// records and intervals are the presented frames', while time, ticks and a discard made by a
 /// skipped callback still count.
@@ -570,7 +570,7 @@ fn ei836_a_paced_skip_is_not_a_frame() {
     assert!(flagged[21]);
 }
 
-/// EI-836 part 3: H7 clamps at the pacer's tick cap (5 ticks at 20 fps), so the lab tests for
+/// H7 clamps at the pacer's tick cap (5 ticks at 20 fps), so the lab tests for
 /// a discard against the cap the frame reported, and 4 ticks without one.
 #[test]
 fn ei836_discards_use_the_frames_tick_cap() {

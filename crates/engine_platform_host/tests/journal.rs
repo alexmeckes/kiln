@@ -893,7 +893,7 @@ fn j12_live_ops_read_before_sdk() {
 }
 
 /// A journal that persisted `engine_min_build = u64::MAX` (before the remote-config bound)
-/// still lets a re-attach deliver `host.ready` and the journaled grant (EI-414).
+/// still lets a re-attach deliver `host.ready` and the journaled grant.
 #[test]
 fn j12_unsafe_persisted_live_ops_never_block_a_reattach() {
     let mut first = Rig::attached(Platform::Ios);

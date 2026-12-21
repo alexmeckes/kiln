@@ -1,6 +1,6 @@
 # Pixel presentation for 3D scenes (design)
 
-Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Design drafted 2026-10-26, frozen 2026-10-26. Explicit instance sets and analytic
+Status: **frozen v1 contract**. Explicit instance sets and analytic
 bursts are implemented; see [their executable contract](../reference/instance-rendering.md).
 The `render_pipeline.pixel` block, the toon schema and the outline passes below are implemented
 on `engine.material@1` and `render_pipeline.pixel.outlines` (see below).
@@ -263,7 +263,7 @@ Bounds:
 - `depth`: `quad` (default) or `pivot`, which gives every fragment the clip-space depth of the entity's pivot (its world translation), so a sprite is wholly in front of or behind a prop instead of clipping partially into it. Without a tilt a camera-plane quad already has one depth; `pivot` matters for a tilted quad.
 - `alpha`: `blend` (default, the sorted transparent path) or `cutout` (threshold 0.5), plus `outline_ids` (bool, default true) so a cutout sprite can opt out of the outline id buffer.
 
-Cutout sprites draw in the opaque pass with depth write, after the meshes, and join PX-9's id prepass as one more opaque batch. A cutout sprite is an outline owner when its entity also carries `engine.material@1.outline` and `outline_ids` is true: its alpha silhouette gets the one-pixel outline of that style, and the alpha holes outline like edges. The prepass shades only the atlas sample: it ignores an authored surface program's alpha, and the soft-particle depth pass omits cutout sprites (it includes them only through the outline prepass).
+Cutout sprites draw in the opaque pass with depth write, after the meshes, and join the outline id prepass as one more opaque batch. A cutout sprite is an outline owner when its entity also carries `engine.material@1.outline` and `outline_ids` is true: its alpha silhouette gets the one-pixel outline of that style, and the alpha holes outline like edges. The prepass shades only the atlas sample: it ignores an authored surface program's alpha, and the soft-particle depth pass omits cutout sprites (it includes them only through the outline prepass).
 
 In orthographic pixel mode the quad's min corner (`pivot − anchor · size`, on the view plane) snaps to the internal grid with `snap_delta` and the whole quad moves with it. Snapping the corner, not the pivot, keeps odd frames (15×23) on whole texels, so a 16×24 frame covers exactly 16×24 internal pixels at any residual and its texels sit on pixel centres rather than ties. Pixel sprites apply to the primary view only (named views and the editor draw the authored rectangle). Fixed-tick sprite clips, rectangle picking and the `engine sprites` preparation operation (extended with `pixel_scale`, which leaves `size` as authored) keep their contracts ([sprites](../reference/sprites.md)); picking and `entity_bounds_json` use the drawn (resized, camera-plane, snapped) rectangle. `camera_plane` cannot be a 2D light receiver. `capabilities_json()["pixel_sprites"]` reports `sprites`, `camera_plane`, `cutout`, `pivot`, `pixel_scale` (`active` or `inactive`) and `snapped`.
 

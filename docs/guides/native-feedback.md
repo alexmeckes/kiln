@@ -495,8 +495,7 @@ Limits, stated exactly:
   is not reported as the run's fault: the checkpoint (or pause candidate) validates fully
   and returns an error before the closing check runs. A batch case then gets outcome
   `error` instead of `failed`, and a single request returns a top-level error with no
-  scenario result, snapshot or assertion evidence. Nothing passes falsely; tracked as
-  EI-857.
+  scenario result, snapshot or assertion evidence. Nothing passes falsely.
 
 It applies to scene scenarios only: world sessions and platform scenarios are refused
 with `feedback_validation` before any build. An `every` outside 1..=600 is rejected

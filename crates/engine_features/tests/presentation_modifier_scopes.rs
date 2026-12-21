@@ -1,4 +1,4 @@
-//! CONT-5: the engine's scoped presentation modifiers publish the same bytes as the legacy
+//! The engine's scoped presentation modifiers publish the same bytes as the legacy
 //! full pass (`PresentationMode::PerTick`, which runs every modifier over every row at every
 //! step). Sprite and tile animation are `RowLocal`, chunked animation is `Rows`.
 #[allow(dead_code)]

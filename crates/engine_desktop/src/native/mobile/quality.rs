@@ -1,4 +1,4 @@
-//! Quality profile and thermal governor (H12, PX-17). Stub: no profile changes.
+//! Quality profile and thermal governor (H12). Stub: no profile changes.
 use engine_render::SceneRenderer;
 
 /// What H12 measured for the frame that just ended.

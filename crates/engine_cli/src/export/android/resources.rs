@@ -1,5 +1,5 @@
 //! `[art].splash` and `[android].backup` of `release.toml` as resources of the rendered project
-//! (REL-5). The icon is `icon.rs`.
+//! . The icon is `icon.rs`.
 use super::{super::release_manifest, icon};
 use crate::{CliError, store::atomic_write_new};
 use serde_json::json;

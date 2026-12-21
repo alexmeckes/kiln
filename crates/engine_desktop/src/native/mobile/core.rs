@@ -119,7 +119,7 @@ pub(crate) struct Config {
     pub runtime: &'static str,
     pub platform: u32,
     pub device_class: u32,
-    /// `EhConfigFlags`: `EH_FLAG_DEV_DIAGNOSTICS` gates the development report (D1, EI-011).
+    /// `EhConfigFlags`: `EH_FLAG_DEV_DIAGNOSTICS` gates the development report (D1).
     pub flags: u32,
     pub build: u64,
     pub data_dir: PathBuf,
@@ -175,7 +175,7 @@ impl Config {
 pub(crate) enum SurfaceSource {
     /// A raw platform handle that the shell keeps alive until detach (A8).
     Raw { kind: u32, handle: usize },
-    /// `EH_SURFACE_HEADLESS`: the offscreen renderer (EI-056 caps it at 2,048 px per side).
+    /// `EH_SURFACE_HEADLESS`: the offscreen renderer (capped at 2,048 px per side).
     Headless,
     /// A window the adapter owns (winit).
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
@@ -187,7 +187,7 @@ pub(crate) enum SurfaceSource {
 pub(crate) struct UiViewport {
     pub surface_px: [u32; 2],
     pub scale: f64,
-    /// Read by MH-05 (world anchors) and MH-06 (device-scale raster).
+    /// Read by world-anchored UI and device-scale UI rasterization.
     #[allow(dead_code)]
     pub safe_px: [f32; 4],
     pub origin_pt: [u32; 2],
@@ -325,7 +325,7 @@ fn validation_policy(dev: bool) -> Result<ValidationPolicy> {
     }
 }
 
-/// EI-791, same gate as `validation_policy`: with development diagnostics on,
+/// Same gate as `validation_policy`: with development diagnostics on,
 /// `ENGINE_PLATFORM_ENTROPY` (32 hex digits) fixes the platform driver's entropy.
 fn platform_entropy(dev: bool) -> Result<Option<[u8; 16]>> {
     entropy_override(
@@ -597,7 +597,7 @@ pub(crate) struct Host {
     last_render_at: Option<Instant>,
     environment: EhEnvironment,
     probe: Option<Vec<&'static str>>,
-    /// F3, EI-801: the quarantine came from a panic, so `poll` no longer pumps the services.
+    /// F3: the quarantine came from a panic, so `poll` no longer pumps the services.
     panicked: bool,
 }
 
@@ -715,7 +715,7 @@ impl Host {
         self.devices.is_some() || self.parked.is_some()
     }
     /// Whether the latest `frame` presented: the winit dev route has no display link, so it
-    /// bounds the callbacks that did not (MH-08 R1).
+    /// bounds callbacks that did not present.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub fn frame_presented(&self) -> bool {
         self.ui_changed.is_some()
@@ -1374,7 +1374,7 @@ impl Host {
         }
     }
 
-    /// F4. The stub saves report `recovery_unsupported` until MH-07.
+    /// F4. Handles recovery actions for faulted or unrecoverable saves.
     pub fn recover(&mut self, action: u32, dir: Option<&Path>) -> CoreResult<()> {
         if action == EH_RECOVERY_START_NEW {
             return self.start_new().map(|_| ());
@@ -2004,7 +2004,7 @@ fn check_platform_surface(platform: u32, source: &SurfaceSource) -> CoreResult<(
     }
 }
 
-/// A8's bounds, plus EI-056 for the offscreen surface.
+/// Enforces A8 surface bounds, plus the 2,048 px offscreen surface cap.
 fn check_surface(source: &SurfaceSource, size_px: [u32; 2], scale: f64) -> CoreResult<()> {
     if size_px.iter().any(|v| !(1..=16_384).contains(v)) {
         return arg("surface size must be 1..=16384 pixels per side");

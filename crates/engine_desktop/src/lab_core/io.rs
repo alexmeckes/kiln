@@ -139,7 +139,7 @@ pub fn parse_pss_kb(smaps_rollup: &str) -> Option<u64> {
 }
 /// Process age in ms from `/proc/self/stat` (field 22, start time in clock ticks since boot)
 /// against `since_boot_s`, the `CLOCK_BOOTTIME` reading now (the clock `/proc/uptime` shows: app
-/// processes may not read `/proc/uptime`, EI-141). The command name (field 2) may contain spaces
+/// processes may not read `/proc/uptime`). The command name (field 2) may contain spaces
 /// and parentheses.
 pub fn process_age_ms(stat: &str, since_boot_s: f64, ticks_per_second: u64) -> Option<f64> {
     let after_command = &stat[stat.rfind(')')? + 1..];
@@ -174,7 +174,7 @@ pub fn ios_thermal_name(state: i64) -> Option<&'static str> {
 /// one after `slot` (the slot just sampled) that is at least half a second after `now_s`, the
 /// seconds since the start once that sample is taken. A sampler frozen with a backgrounded app
 /// wakes past every slot it missed; it takes one sample on waking and resumes on the next whole
-/// second, instead of one sample per missed second (EI-215). Samples are therefore at least
+/// second, instead of one sample per missed second. Samples are therefore at least
 /// 0.5 s apart, so `series.t_s` strictly increases at the report's 1 ms precision.
 pub fn next_sample_slot(slot: u64, now_s: f64) -> u64 {
     (slot + 1).max((now_s + 0.5).floor() as u64 + 1)

@@ -1,4 +1,4 @@
-//! `share.image` capture (H14, MH-15 with PX-21). Stub: nothing is pending.
+//! `share.image` capture (H14). Stub: nothing is pending.
 use super::services::Services;
 use engine_render::SceneRenderer;
 

@@ -60,14 +60,14 @@ fn is_back_press(
 }
 
 /// About one display interval: how long the dev route waits after a callback that presented
-/// nothing (MH-08 R1).
+/// nothing.
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 const UNPRESENTED_WAIT: Duration = Duration::from_micros(16_667);
 
 /// When the dev route asks winit for its next callback. winit Android polls with a zero timeout
 /// while a redraw is pending, so `WaitUntil` alone never bounds the loop; only the swapchain's
 /// Fifo present does. A callback that presented is followed at once (Fifo keeps the Active
-/// cadence at the display's), and so is one that returned at a resource readiness wait (EN-35):
+/// cadence at the display's), and so is one that returned at a resource readiness wait:
 /// loading advances one bounded step per callback, so a hold there would stretch the load by
 /// about 1/60 s a step. Any other callback (a pacing Skip, INACTIVE after its frame, a callback
 /// with nothing to do) holds the next request about 1/60 s, or the loop would re-run H1-H17
@@ -412,7 +412,7 @@ mod tests {
         assert!(!is_back_press(&Key::Character("b".into()), Pressed, false));
     }
 
-    /// MH-08 R1: winit's loop re-asked at once after every callback. A Skip frame presents
+    /// Guard against busy-spinning: winit's loop re-asked at once after every callback. A Skip frame presents
     /// nothing, so nothing throttled the loop; over one simulated second of 1 ms callbacks that
     /// never present, the cadence must allow about 60, not about 1000.
     #[test]
@@ -453,8 +453,8 @@ mod tests {
         assert_eq!(cadence.next(at), Redraw::Now);
     }
 
-    /// EN-35 (EI-868): a callback that returned at a resource readiness wait is the load itself,
-    /// so it is followed at once, as before MH-08; the same callbacks without the flag keep R1's
+    /// A callback that returned at a resource readiness wait is the load itself,
+    /// so it is followed at once, as in earlier exports; the same callbacks without the flag keep R1's
     /// bound.
     #[test]
     fn ei868_loading_callbacks_follow_at_once() {

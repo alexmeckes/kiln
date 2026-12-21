@@ -440,7 +440,7 @@ mod tests {
         }
     }
 
-    /// EI-439: each away jump is in range, but their sum is not; nor is a price above the
+    /// Each away jump is in range, but their sum is not; nor is a price above the
     /// port's integer range.
     #[test]
     fn a_policy_whose_clock_or_prices_leave_the_port_range_is_refused() {

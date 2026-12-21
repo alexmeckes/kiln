@@ -56,12 +56,12 @@
 //!   When the exact value lies exactly halfway between the two neighbours of
 //!   the shortest length, `{:e}` takes the upper one (Python's `repr` takes the
 //!   even one): `f64::from_bits(0x42ec0e0bdf4d8014)` is `246773234428928.625` and
-//!   gives `2.4677323442892863e14` (EI-030; the oracle models this rule).
+//!   gives `2.4677323442892863e14` (the oracle models this rule).
 //! * **`parse_lenient`**: at most 64 characters matching
 //!   `^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$`; more than 18 significant digits
 //!   round half-even (19 digits plus a sticky flag); exponents saturate; a
 //!   nonzero value above the range is `Overflow`, below it flushes to `ZERO`.
-//! * **Accuracy bounds (EI-029).** `log10`, `ln`, `exp10` and `root` stay within
+//! * **Accuracy bounds.** `log10`, `ln`, `exp10` and `root` stay within
 //!   the design's relative `1e-15 · max(1, |log10 result|)` (`root`'s worst
 //!   measured case is 0.57 of it). [`BigNum::pow_f64`] is held to `K = 1.5` times
 //!   that, `1.5e-15 · max(1, |log10 result|)`. With `y = p · log10 x`, its

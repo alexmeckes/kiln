@@ -1,4 +1,4 @@
-//! The wall clock as recorded facts (answers HK-00 A-3): extrapolation, elapsed rules,
+//! The wall clock as recorded facts: extrapolation, elapsed rules,
 //! time away, trust and the local day.
 mod support;
 use engine_platform::api;
@@ -276,7 +276,7 @@ fn a_sample_at_the_integer_limit_never_extrapolates_past_it() {
     }
 }
 
-/// EI-352: `local_day` neither panics nor wraps for any caller input.
+/// `local_day` neither panics nor wraps for any caller input.
 #[test]
 fn local_day_holds_at_the_edges_of_the_domain() {
     assert_eq!(api::local_day(u64::MAX, 840), 213_503_982_335);

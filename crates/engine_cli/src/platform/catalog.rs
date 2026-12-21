@@ -19,7 +19,7 @@ const SERVICES: [&str; 8] = [
     "remote_config",
     "cloud",
 ];
-/// The fake unit of the `internal` and `store` slots (MH-09a's convention): a live unit is the
+/// The fake unit of the `internal` and `store` slots (test-unit convention): a live unit is the
 /// developer's to supply, and this one serves nothing.
 const FAKE_UNIT: &str = "ca-app-pub-0000000000000000/0000000000";
 const REPLACE: &str = "REPLACE_ME";

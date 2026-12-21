@@ -1,5 +1,5 @@
 //! The 17 crash and replay windows of the contract, from the simulation's side with
-//! hand-built lanes (PS-4b writes the same names against the real driver and `DeviceLife`).
+//! hand-built lanes (`engine_platform_host` runs the same cases against the real driver and `DeviceLife`).
 //!
 //! The fixture game pays coins for what it takes from the inbox (`grants::credit`), so
 //! "granted once" reads as a total in the game's own progress, which a durable save

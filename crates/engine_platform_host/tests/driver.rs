@@ -309,7 +309,7 @@ fn remote_config_big_values_canonicalized() {
 
 /// A remote-config number outside the JS-safe range, or a live-ops build above 2^53 - 1,
 /// is dropped with a host log line: the snapshot still travels and never blocks the lane
-/// (EI-414).
+/// .
 #[test]
 fn unsafe_remote_config_numbers_never_block_the_lane() {
     let values = |entries: [(&str, serde_json::Value); 2]| {

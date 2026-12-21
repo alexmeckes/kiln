@@ -1,4 +1,4 @@
-//! PS-6a: the doctor's `platform` stage and the Android export's bindings refusals. An
+//! The doctor's `platform` stage and the Android export's bindings refusals. An
 //! in-process application registers `engine.platform_manifest@1` as raw JSON; no game, compiler
 //! or device is needed. Android and iOS assertions look at the `platform` stage only, because the
 //! prerequisites stage reports a missing SDK of the machine the test runs on.

@@ -1,4 +1,4 @@
-//! REL-5: the `lab` feature changes what a mobile build writes, never what it simulates. The
+//! The `lab` feature changes what a mobile build writes, never what it simulates. The
 //! same run (a `play` lab request, a held touch, background and resume) must end on the same
 //! checkpoint hash with and without `--features lab`, and only the lab build leaves files in the
 //! lab directory. The ABI symbols come from `mobile_device_loss` (one `#[no_mangle]` set per

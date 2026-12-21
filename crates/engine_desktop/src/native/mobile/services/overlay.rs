@@ -45,7 +45,7 @@ impl Overlay {
             self.open = None;
         }
     }
-    /// EI-821: the driver resolves a show without a provider event (the 120 s watchdog), so
+    /// The driver resolves a show without a provider event (the 120 s watchdog), so
     /// shows whose request is no longer pending in the world are dropped.
     pub fn prune(&mut self, world: &EngineWorld) {
         let pending = |id: u64| {

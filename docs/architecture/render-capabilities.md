@@ -27,7 +27,7 @@ surfaces cast; masks use the same selected/transformed color UV and cutoff as th
 color pass. Per-tile `set_scissor_rect` isolation in the 12-face local shadow
 atlas pass (`crates/engine_render/src/renderer_view_pass.rs`) prevents cross-tile
 bleeding across adjacent atlas cells, and four comparison taps are clamped within
-each atlas face. In Wave 27, each active local shadow atlas face also applies
+each atlas face. Each active local shadow atlas face also applies
 conservative per-face perspective frustum culling via
 `FrustumPlanes::new(face_projection)` (skipping off-frustum static batches while
 leaving skinned, morphed, and vertex-deformed casters unculled) and reports
@@ -36,7 +36,7 @@ leaving skinned, morphed, and vertex-deformed casters unculled) and reports
 cast. Skinning and morph sampling are shared between color and shadow draws.
 Global environment `shadows: false` disables both directional and local shadows.
 
-Wave 24 adds optional per-light shadow bias tuning on `engine.light@1`
+Optional per-light shadow bias tuning on `engine.light@1`
 (`LightDefinition` in `crates/engine_model/src/material.rs`, both omitted on
 serialization at their defaults so existing scenes remain bit-exact):
 
@@ -62,7 +62,7 @@ frame time.
 - `occlusion_texture`: optional PNG/JPEG content ID. Linear red is ambient
   occlusion; it attenuates ambient light only.
 - `occlusion_strength`: `[0,1]`, default `1`; zero disables the map's effect.
-- `clearcoat` & `clearcoat_roughness` (Wave 35): optional `f32` fields in
+- `clearcoat` & `clearcoat_roughness`: optional `f32` fields in
   `0.0..=1.0` (`0.0` default, omitted on serialization when `0.0`) packed into
   the two unused padding lanes `transforms[0].rotation_set.w` (`values[19]`) and
   `transforms[1].rotation_set.w` (`values[27]`) of `_engine_MaterialParameters`
@@ -72,7 +72,7 @@ frame time.
   clearcoat GGX lobe (`F0 = 0.04`) across directional, local, and analytic
   sky/IBL lighting (WebGPU + WebGL2 GLSL ES 300 portable), staying 100%
   bit-exact at `clearcoat == 0.0`.
-- `sheen` & `sheen_roughness` (Wave 36): optional `f32` fields in `0.0..=1.0`
+- `sheen` & `sheen_roughness`: optional `f32` fields in `0.0..=1.0`
   (`0.0` default, omitted on serialization when `0.0`) packed into the two
   unused padding lanes `transforms[2].rotation_set.w` (`values[35]`) and
   `transforms[3].rotation_set.w` (`values[43]`) of `_engine_MaterialParameters`
@@ -81,14 +81,14 @@ frame time.
   evaluates a WebGPU + WebGL2 portable Charlie/velvet grazing fabric sheen lobe
   across directional, local, and ambient/sky lighting while staying 100%
   bit-exact at `sheen == 0.0`.
-- `rim` (Wave 37): optional `f32` in `0.0..=4.0` (`0.0` default, omitted on
+- `rim`: optional `f32` in `0.0..=4.0` (`0.0` default, omitted on
   serialization when `0.0`) packed into the final unused padding lane
   `transforms[4].rotation_set.w` (`values[51]`) of `_engine_MaterialParameters`
   (zero extra uniform bytes, separate material batch keys). When `rim > 0.0`,
   `arena.wgsl` adds WebGPU + WebGL2 portable directional-wrapped Fresnel rim
   lighting (`(1 - max(dot(N, V), 0))^3`) while staying 100% bit-exact at
   `rim == 0.0`.
-- `uv_scroll` (Wave 47): optional `[f32; 2]` UV scroll velocity in UV
+- `uv_scroll`: optional `[f32; 2]` UV scroll velocity in UV
   cycles/second (`-100.0..=100.0` per axis, default `[0.0, 0.0]`, omitted on
   serialization when `[0.0, 0.0]`). When non-zero, `engine_render`
   (`renderer_material.rs` / `renderer_view_pass.rs`) advances texture map UV
@@ -262,16 +262,16 @@ four optional `#[serde(default)]` game-feel effects (each validated within
 - `film_grain`: deterministic UV + time hash grain (zero RNG state; bit-exact
   across runs and native/Wasm).
 - `crt_scanlines`: retro horizontal scanline modulation.
-- `sharpen` (Wave 32): single-pass 5-tap Contrast-Adaptive Sharpening (CAS-lite)
+- `sharpen`: single-pass 5-tap Contrast-Adaptive Sharpening (CAS-lite)
   packed into `ToneSettings.ssao_eye.w` (zero extra uniform bytes, WebGPU +
   WebGL2 GLSL ES 300 portable, clamped texel bounds, ringing-free adaptive local
   min/max contrast boost; gated on `sharpen > 0.0` so `0.0` stays 100% bit-exact).
-- `dither` (Wave 33): optional boolean (`false` default, omitted on
+- `dither`: optional boolean (`false` default, omitted on
   serialization when `false`) enabling Jorge Jimenez Interleaved Gradient Noise
   (IGN) triangular-PDF 8-bit sRGB debanding packed into
   `ToneSettings.ssao_forward.w` (zero extra uniform bytes, WebGPU + WebGL2 GLSL
   ES 300 portable, bit-exact passthrough when `false`).
-- `bloom.knee` (Wave 34): optional `f32` in `0.0..=1.0` on `BloomSettings`
+- `bloom.knee`: optional `f32` in `0.0..=1.0` on `BloomSettings`
   (`0.0` default, omitted on serialization when `0.0`) enabling hue-preserving
   quadratic soft-knee HDR bloom extraction packed into `ToneSettings.tint.w`
   (zero extra uniform bytes, WebGPU + WebGL2 GLSL ES 300 portable, 100%
@@ -288,8 +288,8 @@ with legacy hard shadows. See [2D lighting](../reference/lighting2d.md).
 
 ## 3D depth-buffer SSAO, height fog, analytic IBL specular & soft PCF shadows
 
-Wave 21 extends `engine.render_pipeline@1` (`crates/engine_model/src/render_pipeline.rs`)
-with four backwards-compatible 3D atmosphere and depth-shading controls. Every
+`engine.render_pipeline@1` (`crates/engine_model/src/render_pipeline.rs`) provides
+four backwards-compatible 3D atmosphere and depth-shading controls. Every
 new block defaults to a zero-overhead pass-through and is omitted on
 serialization at its default so existing scenes retain 100% bit-exact pixel
 parity across WebGPU and WebGL2 GLSL ES 300:
@@ -299,7 +299,7 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   (`enabled: false`, `radius: 0.5` in `0.05..=4.0`, `bias: 0.025` in
   `0.0..=0.5`, `intensity: 1.0` in `0.0..=2.0`). Samples the primary opaque
   depth buffer with a deterministic 8-direction golden-angle depth-horizon
-  kernel to darken concave 3D creases and corners, upgraded in Wave 46 with a
+  kernel to darken concave 3D creases and corners, paired with a
   WebGPU + WebGL2 portable depth-aware bilateral cross-filter in `tone.wgsl`
   (IGN rotation + neighbor depth-similarity weights) that smooths creases while
   preventing dark AO halos from bleeding across sharp depth silhouettes, and
@@ -308,7 +308,7 @@ parity across WebGPU and WebGL2 GLSL ES 300:
 - **Height-based exponential fog, foreground fog start distance & aerial-perspective sun scatter (`environment.fog`)**:
   `FogSettings { height_falloff: f32, base_height: f32, sun_scatter: f32, start_distance: f32 }`
   (`height_falloff: 0.0` in `0.0..=2.0`, `base_height: 0.0` in
-  `-10000.0..=10000.0`, Wave 30 `sun_scatter: 0.0` in `0.0..=2.0`, Wave 41
+  `-10000.0..=10000.0`, `sun_scatter: 0.0` in `0.0..=2.0`,
   `start_distance: 0.0` in `0.0..=10000.0`, each omitted on serialization at
   its default; preserves existing `environment.fog_color` and
   `environment.fog_density`). When `start_distance > 0.0` (packed into a spare
@@ -324,7 +324,7 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   so distant geometry toward the sun warms atmospherically while geometry away
   from the sun retains the base fog color (`sun_scatter == 0.0` stays 100%
   bit-exact across WebGPU and WebGL2 GLSL ES 300).
-- **Analytic sky/ground hemisphere IBL specular (`environment.ibl_specular`), hemisphere ambient GI bounce (`environment.hemisphere_ambient`, Wave 45) & geometric specular AA (`environment.specular_aa`, Wave 45)**:
+- **Analytic sky/ground hemisphere IBL specular (`environment.ibl_specular`), hemisphere ambient GI bounce (`environment.hemisphere_ambient`) & geometric specular AA (`environment.specular_aa`)**:
   - `ibl_specular`: `f32` in `0.0..=4.0` (default `0.0`). Evaluates procedural
     zenith / horizon / ground-bounce reflection along `reflect(-V, N)` weighted
     by roughness, metallicity, and Schlick Fresnel `F0` without requiring an
@@ -340,7 +340,7 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     anti-aliasing using `dpdx(n)` / `dpdy(n)` normal variance to widen GGX
     roughness on high-curvature edges and eliminate specular fireflies (WebGPU +
     WebGL2 GLSL ES 300 portable, 100% bit-exact at `0.0`).
-  - `contact_shadow` (Wave 48): `f32` in `0.0..=1.0` (default `0.0`, omitted on
+  - `contact_shadow`: `f32` in `0.0..=1.0` (default `0.0`, omitted on
     serialization at `0.0`, packed into `_engine_Camera.env_fx.z` with zero
     uniform struct layout changes). Applies deterministic near-ground ambient
     contact occlusion for low-height surfaces with downward/grazing normals so
@@ -351,7 +351,7 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   - `pcf_radius`: `f32` in `0.0..=4.0` (default `1.0`). Scales the 9-tap
     percentage-closer filter kernel in `arena.wgsl` cleanly while preserving
     legacy sharpness at `1.0`.
-  - Wave 23 adds backwards-compatible 2-cascade directional shadow map controls
+  - Backwards-compatible 2-cascade directional shadow map controls
     on `ShadowSettings` (each omitted when default):
     - `cascades: u32` (`1..=2`, default `1`; `1` preserves zero extra shadow
       passes and exact legacy output).
@@ -362,7 +362,7 @@ parity across WebGPU and WebGL2 GLSL ES 300:
       margin blending near and far cascade shadow factors near the split
       boundary).
     Both WebGPU and WebGL2 GLSL ES 300 remain portable via `naga` validation.
-  - **Directional shadow cascade frustum culling (Wave 26)**: during each
+  - **Directional shadow cascade frustum culling**: during each
     `Directional shadow depth` cascade pass, `engine_render` conservatively
     culls shadow-casting 3D mesh/shape batches whose world AABB lies strictly
     outside the active cascade's `FrustumPlanes::new(light_projection)` (never
@@ -370,7 +370,7 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     keeping visible shadows 100% pixel-identical while skipping off-frustum
     draws and reporting `shadow_culled_draws` in `frame_stats` /
     `capabilities_json()`.
-  - **Main-camera 3D frustum culling & 8× anisotropic 3D filtering (Wave 28)**:
+  - **Main-camera 3D frustum culling & 8× anisotropic 3D filtering**:
     `engine_render` generalizes conservative `world_bounds` across all static
     3D batches (leaving skinned, morphed, and vertex-deformed batches unculled)
     and culls off-frustum batches and multi-instance runs against
@@ -378,20 +378,20 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     soft-depth prepass, and transparent pass. `capabilities_json()["culling"]`
     reports `{ main_culled_draws, main_culled_instances, shadow_culled_draws,
     shadow_culled_instances, local_shadow_culled_draws,
-    local_shadow_culled_instances }` (plus Wave 36 2D sprite/tilemap viewport
+    local_shadow_culled_instances }` (plus 2D sprite/tilemap viewport
     frustum culling `sprite_culled_quads`, testing each quad's world-space AABB
     against `FrustumPlanes` before GPU instance upload without altering visible
-    painter order or picking, and Wave 38 3D decal & trail viewport frustum
+    painter order or picking, 3D decal & trail viewport frustum
     culling `decal_culled_draws` / `trail_culled_strips` completing frustum
     culling coverage across every render primitive class while keeping visible
-    decals/trails bit-exact, plus Wave 41 conservative particle frustum culling
+    decals/trails bit-exact, and conservative particle frustum culling
     `particle_culled_instances` skipping off-screen billboard/mesh particle
     staging without culling stretched or non-finite instances) alongside existing `shadows` fields. Linear
     mipmapped 3D material samplers enable `anisotropy_clamp: 8` on non-`Gl`
     backends (keeping `1` on WebGL2 `Backend::Gl` and on all `Nearest`,
     pixel-art, UI, LUT, and shadow samplers for bit-exactness), reported as
     `capabilities_json()["anisotropy_clamp"]`.
-  - **Front-to-back 3D opaque Early-Z draw ordering (Wave 29)**: for non-`flat_2d`
+  - **Front-to-back 3D opaque Early-Z draw ordering**: for non-`flat_2d`
     3D views, `order_opaque_batches_front_to_back` in
     `crates/engine_render/src/renderer_view_pass.rs` deterministically sorts
     opaque batches with `world_bounds` closest to the camera first so hardware
@@ -399,7 +399,7 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     order, alpha-blended/transparent passes, and shadow passes untouched.
     `capabilities_json()["culling"]` reports `"opaque_front_to_back": true` and
     `"opaque_sorted_draws"`.
-  - **Smooth 10% directional shadow box edge fade & zero-alloc `group_lists` scratch pool (Wave 31)**:
+  - **Smooth 10% directional shadow box edge fade & zero-alloc `group_lists` scratch pool**:
     `arena.wgsl` smoothly fades directional shadow occlusion toward `1.0` across
     the outermost 10% border of the active directional shadow box (`edge = max(abs(ndc.x), abs(ndc.y))`
     in `0.9..=1.0`, or far cascade border in 2-cascade mode) so distant ground
@@ -407,9 +407,9 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     `edge <= 0.9` bit-exact. `renderer_view_pass.rs` recycles dynamic batch
     `group_lists` buffers inside `ViewContainers` (bounded by
     `staging::PER_BUFFER_LIMIT`) so steady-state frames incur zero `group_lists`
-    heap allocations; Wave 37 similarly recycles transparent 3D back-to-front
-    sort scratch vectors on `SceneRenderer` with bit-exact draw order.
-- **Cinema AgX & Reinhard tone mapping (`post.tone_mapping`, Wave 26) & built-in procedural color-grading LUT presets (`post.lut_preset`, Wave 43)**:
+    heap allocations; transparent 3D back-to-front sort scratch vectors on
+    `SceneRenderer` are recycled the same way with bit-exact draw order.
+- **Cinema AgX & Reinhard tone mapping (`post.tone_mapping`) & built-in procedural color-grading LUT presets (`post.lut_preset`)**:
   `ToneMapping` (`crates/engine_model/src/render_lut.rs`) supports four
   `snake_case` modes — `aces` (default, omitted on serialization), `agx`
   (canonical inset 3×3 matrix, log2 normalization `[-12.47393, 4.026069]`,
@@ -417,14 +417,14 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   highlights `> 4.0` without hue skew), `reinhard` (`c / (1 + c)` monotonic
   compression), and `none` (bypass for palette-exact pixel mode). All four run
   portably in `tone.wgsl` across WebGPU and WebGL2 GLSL ES 300 while keeping
-  `aces` and `none` bit-exact. Wave 43 adds opt-in `post.lut_preset`
+  `aces` and `none` bit-exact. Opt-in `post.lut_preset`
   (`LutPreset`: `none` default omitted on serialization, `cinematic_warm`,
   `cool_noir`, `vibrant_arcade`, `golden_hour`, `crisp_daylight`; mutually
   exclusive with explicit `post.lut`), synthesizing deterministic 16³ (256×16
   RGBA8) sRGB color-grading strips lazily cached once per preset on
   `lut::Pipeline` and fed directly into the existing GPU LUT pass (reported in
   `capabilities_json()["tone"]["lut_preset"]` with `palette_exact == false`).
-- **Procedural 3D sky dome, clouds & starfield (`environment.sky`)**: Wave 22 adds opt-in
+- **Procedural 3D sky dome, clouds & starfield (`environment.sky`)**: Opt-in
   `SkySettings { enabled: bool, zenith_color: [f32; 3], horizon_color: [f32; 3], ground_color: [f32; 3], sun_disc_size: f32, sun_disc_intensity: f32, cloud_coverage: f32, cloud_density: f32, cloud_speed: f32, star_intensity: f32 }`
   on `EnvironmentSettings` (default `enabled: false`, omitted when default;
   linear RGB colors in `[0.0, 1.0]`, `sun_disc_size` in `0.0..=15.0` degrees,
@@ -437,16 +437,16 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   `arena.wgsl` synchronizes its analytic hemisphere reflection colors directly
   with the authored `zenith_color`, `horizon_color`, and `ground_color` so
   glossy metallic 3D surfaces reflect the active sky dome alongside
-  `height_falloff` fog. In Wave 31, when `environment.fog.sun_scatter > 0.0`,
+  `height_falloff` fog. When `environment.fog.sun_scatter > 0.0`,
   `sky.wgsl` also renders a WebGL2-safe (`s^8`) Mie-like atmospheric solar halo
   around the sun disc matching `arena.wgsl`'s directional fog in-scattering
-  while staying bit-exact at `sun_scatter == 0.0`. In Wave 39, optional
+  while staying bit-exact at `sun_scatter == 0.0`. Optional
   procedural 3D sky clouds (`cloud_coverage` in `0.0..=1.0`, default `0.0`;
   `cloud_density` in `0.0..=2.0`, default `0.75`; `cloud_speed` in `0.0..=2.0`,
   default `0.0`; each omitted on serialization at its default) evaluate a
   3-octave WebGPU + WebGL2 portable value-noise FBM layer across the upper
   hemisphere (`up > 0.015`) with horizon fade and sun-facing silver lining,
-  staying 100% bit-exact at `cloud_coverage == 0.0`. In Wave 40, optional
+  staying 100% bit-exact at `cloud_coverage == 0.0`. Optional
   procedural night stars (`star_intensity` in `0.0..=4.0`, default `0.0`,
   omitted on serialization at `0.0`, packed into `SkyUniforms.clouds.w` at zero
   extra uniform bytes) render deterministic, WebGPU + WebGL2 portable
