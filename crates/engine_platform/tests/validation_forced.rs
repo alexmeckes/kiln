@@ -1,4 +1,4 @@
-//! PX-18b: under a periodic validation policy every step that makes something dispatchable
+//! Under a periodic validation policy every step that makes something dispatchable
 //! (a request, an effect, a desired-state change) runs complete-world validation before it
 //! returns, through the `engine.platform@1` validation watermark (J8).
 mod support;

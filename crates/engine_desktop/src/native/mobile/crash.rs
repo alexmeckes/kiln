@@ -1,4 +1,4 @@
-//! Crash reporting hooks (REL-9a): a panic hook and `<data_dir>/crash/last-fault.json`
+//! Crash reporting hooks: a panic hook and `<data_dir>/crash/last-fault.json`
 //! (`engine.last-fault@1`), the newest fault only. A crash module reports the file at the next
 //! session start. The D2 breadcrumb ring in `diagnostics.rs` is the breadcrumb store.
 use serde_json::{Value, json};

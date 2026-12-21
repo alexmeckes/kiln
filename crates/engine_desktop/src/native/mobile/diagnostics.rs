@@ -1,5 +1,5 @@
 //! Diagnostics (D1-D5): the development report `mobile-report.json` with today's keys and cadence,
-//! the release breadcrumb ring (D2, REL-9 fills it) and the lab hooks of `lab.rs` (D3-D5).
+//! the release breadcrumb ring (D2) and the lab hooks of `lab.rs` (D3-D5).
 use super::lab::Lab;
 use crate::Result;
 use engine_core::InputState;
@@ -47,7 +47,7 @@ pub(crate) struct ReportView<'a> {
     /// F5: `presentation_faults`, `presentation_faults_dropped` and, with a lab injection,
     /// `presentation_fault_injection`.
     pub presentation: Value,
-    /// MH-08: `FramePacer::report()`.
+    /// `FramePacer::report`.
     pub pacing: Value,
 }
 

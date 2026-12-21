@@ -1,4 +1,4 @@
-//! PS-6b: `engine platform` over the library, HTTP and MCP. An in-process application installs
+//! `engine platform` over the library, HTTP and MCP. An in-process application installs
 //! `engine_platform` with one rewarded placement, one consumable, one analytics event and one
 //! notification channel, plus a `ProgressContract` over a coin counter. `watch_ad` shows the
 //! rewarded ad on its rising edge and `buy` buys the consumable; the game takes the inbox every

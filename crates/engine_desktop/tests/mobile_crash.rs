@@ -1,4 +1,4 @@
-//! REL-9a: every fault leaves `<data_dir>/crash/last-fault.json` (`engine.last-fault@1`). Driven
+//! Every fault leaves `<data_dir>/crash/last-fault.json` (`engine.last-fault@1`). Driven
 //! through the real exported `engine_host_*` functions on the macOS embed configuration. The ABI
 //! symbols, the lock and the fixture come from `mobile_device_loss` (one `#[no_mangle]` set per
 //! binary); the harness below is this file's own. Each test holds `serial()` for its whole body:

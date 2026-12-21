@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(missing.code, "release_invalid");
     }
 
-    /// The proof fixtures of REL-4 step 3 parse, validate and carry the pinned identity.
+    /// The proof fixtures of the release manifest parse, validate and carry the pinned identity.
     #[test]
     fn the_proof_fixtures_are_valid() {
         let dir = fixture_dir();
@@ -703,7 +703,7 @@ mod tests {
         )
     }
 
-    /// REL-5: the channel entries, backup directories and the identity mappings are refused
+    /// The channel entries, backup directories and the identity mappings are refused
     /// before any process starts.
     #[test]
     fn release_toml_channels_backup_and_identity_are_checked() {

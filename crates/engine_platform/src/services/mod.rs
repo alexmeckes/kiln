@@ -1,6 +1,6 @@
-//! Per-service semantics for the non-monetization services (PS-2b).
+//! Per-service semantics for the non-monetization services.
 //!
-//! The foundation (PS-2a) dispatches to exactly these functions. Everything a function
+//! The foundation dispatches to exactly these functions. Everything a function
 //! stores keeps [`crate::state::PlatformState::validate`] and
 //! [`crate::state::validate_world`] passing for any decodable message.
 //!

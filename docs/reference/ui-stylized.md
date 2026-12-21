@@ -665,23 +665,22 @@ resamples it.
 Selected cells use the template's `selected` rule when it declares one, otherwise
 today's mapping to `pressed`.
 
-## Contract changes
+## Contract summary
 
-All of these change the registered catalog and need the developer's approval
-before merge (PLAN §9 step 5).
+Registered catalog additions and amendments for stylized pixel UI:
 
-| Change                                                                                                                                                                              | Class | Part | Package |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ---- | ------- |
-| `engine.ui_style@1`: `selected`, `attention`                                                                                                                                        | A     | A    | EN-3    |
-| `UiStyleRule`: `selected`, `attention`, `released`, `release_ms`; `UiPaint`: `face_image`, `face_offset`, `face_inset`; new theme/style texture references                          | A, S  | A    | EN-3    |
-| New `engine.ui_motion@1` and target `ui.offset`; motion applies to geometry and hits                                                                                                | A     | A    | EN-3    |
-| Layout report: `visual.released`, `release_ms`, face fields, `face_chain`, `paint_clip`                                                                                             | E     | A    | EN-3    |
-| `SequenceEasing`: `back_in`, `back_out`, `back_in_out`, `spring`; `interpolate_eased`; `engine.runtime_tween_contract@1` text                                                       | A     | B    | EN-3    |
-| `UiPaint`: `text_outline`, `text_shadow`                                                                                                                                            | A     | C    | EN-3    |
-| New `engine.ui_bitmap_font@1`; `engine.ui_text@1.bitmap`; `UiTextReport.bitmap`; `engine ui-bitmap-font`                                                                            | A, S  | D    | EN-4    |
-| New `engine.ui_grid@1`; `UiLayoutRequest.device`; report `grid`; grid validation and snapping; diagnostic threshold in points; `verification.json` grid cases                       | A, D  | E    | EN-4    |
-| Collection `source` = structure hash; `update_ui_collection_presentation`; `max_selected: 0`; `presentation.buttons` and per-item buttons; activation message; `UiCollectionEvents` | A     | F    | EN-5    |
-| Amendment to `mobile-hosts.md` "layout stays in logical points" (grid scenes)                                                                                                       | —     | E    | EN-4    |
+| Change                                                                                                                                                                              | Class | Part |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ---- |
+| `engine.ui_style@1`: `selected`, `attention`                                                                                                                                        | A     | A    |
+| `UiStyleRule`: `selected`, `attention`, `released`, `release_ms`; `UiPaint`: `face_image`, `face_offset`, `face_inset`; new theme/style texture references                          | A, S  | A    |
+| New `engine.ui_motion@1` and target `ui.offset`; motion applies to geometry and hits                                                                                                | A     | A    |
+| Layout report: `visual.released`, `release_ms`, face fields, `face_chain`, `paint_clip`                                                                                             | E     | A    |
+| `SequenceEasing`: `back_in`, `back_out`, `back_in_out`, `spring`; `interpolate_eased`; `engine.runtime_tween_contract@1` text                                                       | A     | B    |
+| `UiPaint`: `text_outline`, `text_shadow`                                                                                                                                            | A     | C    |
+| New `engine.ui_bitmap_font@1`; `engine.ui_text@1.bitmap`; `UiTextReport.bitmap`; `engine ui-bitmap-font`                                                                            | A, S  | D    |
+| New `engine.ui_grid@1`; `UiLayoutRequest.device`; report `grid`; grid validation and snapping; diagnostic threshold in points; `verification.json` grid cases                       | A, D  | E    |
+| Collection `source` = structure hash; `update_ui_collection_presentation`; `max_selected: 0`; `presentation.buttons` and per-item buttons; activation message; `UiCollectionEvents` | A     | F    |
+| Amendment to `mobile-hosts.md` "layout stays in logical points" (grid scenes)                                                                                                       | —     | E    |
 
 ## Verification
 
@@ -710,20 +709,11 @@ before merge (PLAN §9 step 5).
   blocks uniform at integer scale, grid touch mapping), native-feature Clippy and
   `scripts/check-native-player.py`; the mobile route for the grid wiring.
 
-## Packages and order
+## Module layout
 
-| Package | Parts   | Shared files, in merge order                                                                                            |
-| ------- | ------- | ----------------------------------------------------------------------------------------------------------------------- |
-| EN-3    | A, B, C | `ui_visual.rs`, `ui_layout.rs`, `native_ui.rs`, `web/game-host-ui.js`, `web/game-host-ui-images.js`: EN-3 → EN-4 → EN-5 |
-| EN-4    | D, E    | after EN-3 on the files above; `ui_collection_presentation.rs` and `web/game-host-widgets.js`: EN-4 → EN-5              |
-| EN-5    | F       | last on every shared file                                                                                               |
-
-`native_ui.rs` is also owned by the mobile UI raster package (MH-06). Each EN
-package keeps its `native_ui.rs` edits to call sites and puts its logic in its own
-module, so whichever of MH-06 and an EN package merges second rebases mechanically.
-MH-06 never waits for an EN package. The grid's mobile wiring (`d` from the grid,
-UI-viewport raster, ×`d` nearest draw) is done by MH-06 if EN-4 has merged when
-MH-06 starts its host work, otherwise by EN-4 after rebasing on MH-06.
+`native_ui/` is shared with the mobile UI raster path. Stylized UI extensions
+keep their logic in dedicated helper modules so grid scaling (`d` from the grid,
+UI-viewport raster, ×`d` nearest draw) composes cleanly with mobile host wiring.
 
 ## Not in this design
 

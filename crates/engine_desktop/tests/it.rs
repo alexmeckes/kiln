@@ -1,4 +1,4 @@
-//! Every integration-test file of this crate that shares one binary (EN-17): one module per
+//! Every integration-test file of this crate that shares one binary: one module per
 //! file, so the workspace links one executable per crate instead of one per file. Each file keeps
 //! its own copy of the support modules it declares. `mobile_abi` stays a separate [[test]] in
 //! Cargo.toml.

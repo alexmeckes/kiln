@@ -71,7 +71,7 @@ fn drag_kinds(input: &InputState) -> Vec<&str> {
         .collect()
 }
 
-/// MH-09a: a drag in flight and more pending widget edits than the 23-message cap admits
+/// A drag in flight and more pending widget edits than the 23-message cap admits
 /// beside a host channel; the capped frame, the capture reset and a full platform batch
 /// (8 messages, 16 KiB) fill the 32-message lane exactly and step.
 #[test]

@@ -335,7 +335,7 @@ pub struct Receipts {
 }
 
 /// The session resource `engine.platform@1`. It survives world travel; durable parts are
-/// captured by PS-3's section, everything else is transient.
+/// captured by the section, everything else is transient.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlatformState {
@@ -925,7 +925,7 @@ fn declared_one(key: &str, declared: &[String]) -> bool {
 ///   (entitlements, inbox, ledger and both remote-config snapshots) is not checked here:
 ///   a build that drops a product, a config key or an experiment must still load its
 ///   players' saves; their entries stay inert (the section `seed` has no manifest,
-///   EI-365; config reads look up declared keys only, EI-369).
+///   and config reads look up declared keys only).
 pub fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let state = world
         .resource::<PlatformState>()

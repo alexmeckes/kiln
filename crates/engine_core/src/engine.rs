@@ -353,7 +353,7 @@ impl Engine {
     }
     /// Choose how steps maintain `presentation_ref`. Host configuration, never catalog
     /// identity or state, inherited by every engine built from this one. `DirtyRows` (the
-    /// default) and `PerTick` publish identical bytes; `PerTick` is the pre-CONT-5 full
+    /// default) and `PerTick` publish identical bytes; `PerTick` is the legacy full
     /// rebuild, kept as a reference and kill switch.
     pub fn set_presentation_mode(&mut self, mode: PresentationMode) {
         self.presentation.set_mode(mode);

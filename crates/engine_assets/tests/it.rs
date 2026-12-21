@@ -1,4 +1,4 @@
-//! Every integration-test file of this crate, built as one test binary (EN-17): one
+//! Every integration-test file of this crate, built as one test binary: one
 //! module per file, so the workspace links one executable per crate instead of one per
 //! file. Each file keeps its own copy of the support modules it declares, as it did as
 //! its own crate. Files that must stay separate binaries are the other [[test]]s in Cargo.toml.

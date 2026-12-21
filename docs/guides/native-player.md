@@ -241,17 +241,16 @@ and checkpoint parity with Wasm:
   via `set_ui_overlay_region` rather than copying and scanning the full RGBA
   framebuffer (while continuously updating a zero-alloc 120-frame stack-sorted
   P50/P95/P99 & 1% low FPS ring buffer surfaced both on the F3 HUD and in
-  native `--report` JSON under `frame_time_stats`). Wave 34 further optimizes
-  UI dirty-rect detection (`crates/engine_desktop/src/native/ui_upload.rs`) with
-  a single-pass row-skipping, bound-pruning (and parallel large-surface) scan
-  and eliminates per-frame F3 HUD `String`/`Vec` allocations via reusable
-  `PreparedPerfHud::prepare_into` scratch buffers (`window_hud.rs`). Wave 37
-  wires `engine_features::ParticleExtractionScratch` and `extract_trails_into`
-  end-to-end into `Player` (`window.rs`) for zero-alloc steady-state particle
-  and trail extraction, and surfaces Wave 36's 2D `culled_sprites` telemetry on
-  the zero-alloc F3 HUD and native `--report`. The native audio mixer hoists
-  per-voice resampling invariants outside inner stereo chunk loops while
-  preserving bit-exact PCM output.
+  native `--report` JSON under `frame_time_stats`). UI dirty-rect detection
+  (`crates/engine_desktop/src/native/ui_upload.rs`) uses a single-pass
+  row-skipping, bound-pruning (and parallel large-surface) scan, while reusable
+  `PreparedPerfHud::prepare_into` scratch buffers (`window_hud.rs`) eliminate
+  per-frame F3 HUD `String`/`Vec` allocations. `Player` (`window/`) wires
+  `engine_features::ParticleExtractionScratch` and `extract_trails_into` for
+  zero-alloc steady-state particle and trail extraction, and surfaces 2D
+  `culled_sprites` telemetry on the F3 HUD and native `--report`. The native
+  audio mixer hoists per-voice resampling invariants outside inner stereo chunk
+  loops while preserving bit-exact PCM output.
 - **Multi-core desktop startup asset decoding**: native desktop (non-degraded)
   raises concurrent background decoding to `pool().worker_count().clamp(2, 8)`
   (retaining `2` on mobile/degrade), parses audio headers and material program

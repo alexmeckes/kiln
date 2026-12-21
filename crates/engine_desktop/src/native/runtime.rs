@@ -207,7 +207,7 @@ impl PlayerRuntime {
         self.step_with(input, None).0
     }
     /// `step` with a host-supplied monotonic clock (milliseconds): the same body, plus the tick's
-    /// phase profile. Reads the clock and nothing else, so checkpoints are identical (EI-058).
+    /// phase profile. Reads the clock and nothing else, so checkpoints are identical.
     pub fn step_profiled(
         &mut self,
         input: InputState,

@@ -1,4 +1,4 @@
-//! The Android JNI layer (MH-04a, `docs/mobile-hosts.md` J1-J6).
+//! The Android JNI layer (`docs/mobile-hosts.md` J1-J6).
 //!
 //! `engine_host_exports!` ends with `__engine_host_jni!`, which emits `JNI_OnLoad` in the wrapper
 //! crate. `JNI_OnLoad` registers the natives of `engine.host.EngineNative` with `RegisterNatives`

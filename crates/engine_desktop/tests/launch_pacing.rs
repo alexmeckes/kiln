@@ -1,4 +1,4 @@
-//! EN-35 (EI-868): the first frame after launch and resume under MH-08's frame pacer, driven
+//! The first frame after launch and resume under the frame pacer, driven
 //! through the real exported `engine_host_*` functions on the macOS embed configuration
 //! (`EH_PLATFORM_DESKTOP`, `EH_SURFACE_HEADLESS`):
 //!

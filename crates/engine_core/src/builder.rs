@@ -863,7 +863,7 @@ impl EngineBuilder {
     /// This is `add_scoped_presentation_modifier` with
     /// `PresentationModifierScope::World { when_present: None }`: the modifier may read
     /// anything, so every step that runs it re-derives every published row from its
-    /// cached base row (CONT-5 dirty rows). Declare a narrower scope where the code allows.
+    /// cached base row. Declare a narrower scope where the code allows.
     pub fn add_presentation_modifier(
         &mut self,
         name: &str,

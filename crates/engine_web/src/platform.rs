@@ -1,10 +1,10 @@
 //! The web platform host slice: the shared `PlatformHost` driver in Wasm with a minimal
-//! browser provider (WEB-6).
+//! browser provider.
 //!
 //! JavaScript reads the clocks and the page lifecycle, persists bytes and moves effects to
 //! the network. Everything else lives here, in Rust: the driver's exactly-once rules, the
 //! journal, the consent mapping and the encoding of the first-party consent sheet's answer
-//! (EI-031).
+//! .
 //!
 //! The slice provider serves two services. `analytics` is `first_party`: the driver forwards
 //! an `analytics.event` effect only while its `analytics` facet is `allowed`, and this module
@@ -695,7 +695,7 @@ impl Core {
         self.host.neutral_step_due(host_ms)
     }
 
-    /// Settles a dispatched `persistence.flush` request (PS-8): `Some(tick)` reports
+    /// Settles a dispatched `persistence.flush` request: `Some(tick)` reports
     /// `committed{tick}`; `None` reports `failed{busy}` or `failed{io}`. A late result for a
     /// previous session's flush is ignored cleanly.
     pub(crate) fn persistence_flush_result(
@@ -730,7 +730,7 @@ impl Core {
         Ok(())
     }
 
-    /// EI-438 / J5(a) (PS-8): report the complete set of restorable progress slots on disk
+    /// J5(a): report the complete set of restorable progress slots on disk
     /// (`[{"slot": 0, "json": "..."}]`). Envelopes that do not decode or carry no
     /// `engine.platform@1` durable view are omitted, per the platform contract.
     pub(crate) fn restorable_slots(&mut self, slots_json: &str) -> Result<(), String> {
@@ -742,7 +742,7 @@ impl Core {
             .map_err(|e| e.to_string())
     }
 
-    /// EI-438 / J3, J5(c) (PS-8): report progress slot writes that completed with strict
+    /// J3, J5(c): report progress slot writes that completed with strict
     /// durability (`[{"slot": 0, "json": "..."}]`). Never called for the exact resume slot.
     pub(crate) fn committed(&mut self, writes_json: &str) -> Result<(), String> {
         let views = decode_slot_views(writes_json)?;
@@ -754,7 +754,7 @@ impl Core {
         self.host.committed(&borrowed).map_err(|e| e.to_string())
     }
 
-    /// EI-438 / J5 (PS-8): report that a progress ring slot was removed or moved out of the
+    /// J5: report that a progress ring slot was removed or moved out of the
     /// live ring (quarantine, foreign, archive). Call only after the IndexedDB transaction
     /// completed.
     pub(crate) fn slot_retired(&mut self, slot: u8) {
@@ -921,7 +921,7 @@ fn effect_log(world: &EngineWorld) -> Result<String, String> {
 
 // ----------------------------------------------------------------- wasm_bindgen
 
-/// The browser slice of the shared driver (WEB-6). See `web/ship/platform-slice.js`.
+/// The browser slice of the shared driver. See `web/ship/platform-slice.js`.
 #[wasm_bindgen]
 pub struct WasmPlatformHost {
     core: Core,

@@ -1,4 +1,4 @@
-//! PS-10: the exactly-once audit's MobileCore rows (`docs/audits/ps-10-exactly-once.md`), driven
+//! The exactly-once audit's MobileCore rows (`docs/audits/ps-10-exactly-once.md`), driven
 //! through the real `engine_host_*` functions on the macOS embed configuration. Grants reach the
 //! world without a provider, through the journal: launch 1 runs on a journal holding one entry
 //! for a fixed instance, so J9 creates the world's mark for it; reward entries are then appended
@@ -53,7 +53,7 @@ const INSTANCE: Uuid = Uuid::from_u128(0x5010_0000_0000_4000_8000_0000_0000_0001
 #[derive(Default)]
 struct Shell {
     faults: Mutex<Vec<(String, u32)>>,
-    /// MH-09a: every `service_request` (service, message), as the modules receive them.
+    /// Every `service_request` (service, message), as the modules receive them.
     requests: Mutex<Vec<(String, Value)>>,
 }
 unsafe fn shell<'a>(user: *mut c_void) -> &'a Shell {
@@ -757,7 +757,7 @@ fn m5_run(policy: &str, frames_n: usize, dt: f64) -> (BTreeMap<u64, String>, u64
 /// none), and the steps carrying the session and its facts force a complete validation under
 /// both policies. Cross-run checkpoint hashes cannot be compared here: MobileCore draws its
 /// session entropy from `Uuid::new_v4()`, so the session id in the world differs per process
-/// (EI-791); `m5_saves_and_policy_never_change_tick_hashes` compares them with a fixed session.
+/// ; `m5_saves_and_policy_never_change_tick_hashes` compares them with a fixed session.
 #[test]
 fn m5_autosave_follows_active_time_and_fact_steps_force_full() {
     let _serial = serial();
@@ -903,7 +903,7 @@ fn lane_fact_bursts_through_mobilecore_before_step() {
 const EH_FAULTED: u32 = 3;
 const AD_UNIT: &str = "ca-app-pub-3940256099942544/5224354917";
 
-/// Sets an MH-09a factory switch of `mobile_device_loss` until dropped; tests hold `serial()`.
+/// Sets a mobile factory switch of `mobile_device_loss` until dropped; tests hold `serial`.
 struct Switch(&'static std::sync::atomic::AtomicBool);
 impl Switch {
     fn on(flag: &'static std::sync::atomic::AtomicBool) -> Self {

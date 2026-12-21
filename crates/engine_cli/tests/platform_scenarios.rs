@@ -1,4 +1,4 @@
-//! PS-5: the scenario `platform` section. An in-process application installs
+//! The scenario `platform` section. An in-process application installs
 //! `engine_platform` with one rewarded placement, one consumable product, two analytics
 //! events and a `ProgressContract` over a coin counter; every tick the game takes the
 //! inbox and credits coins. `watch_ad` (on its rising edge) shows the rewarded ad, `buy`
@@ -7,7 +7,7 @@
 //! The Wasm half of I1 is the `engine verify` step on `examples/platform-fixture/`
 //! (`tests/platform-session.scenario.json`): consent, clock, lifecycle and analytics traffic
 //! on a resolved tape. Grant parity in Wasm (rewarded and purchase) is not proven here or
-//! there; it moves to PS-9's conformance fixture.
+//! there; it moves to the conformance fixture.
 use engine_cli::{project::Project, scenario::ScenarioRequest};
 use engine_core::progress::{ProgressContract, ProgressResources};
 use engine_core::{EngineBuilder, EngineWorld, InputState, SystemDescriptor};
@@ -244,7 +244,7 @@ fn platform_messages(request: &ScenarioRequest) -> usize {
 }
 
 /// I1, native half (the Wasm half is the fixture's `platform-session` scenario under
-/// `engine verify`; Wasm grant parity moves to PS-9). A rewarded show, a purchase and an
+/// `engine verify`). A rewarded show, a purchase and an
 /// 8-hour away jump: the scenario passes with no `platform_mock_divergence`, the tape carries
 /// every message `prepare` injected, running the tape alone gives the independent
 /// `mock::drive` oracle's final state, and the tape re-admits and replays identically.

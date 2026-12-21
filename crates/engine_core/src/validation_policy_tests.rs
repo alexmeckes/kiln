@@ -1,5 +1,5 @@
-//! PX-18b kernel tests: the release validation policy, its forced points and `tick_dirty`.
-//! A unit-test module (EN-17: `engine_core` has no `tests/it.rs`), run with `--lib`.
+//! Kernel tests: the release validation policy, its forced points and `tick_dirty`.
+//! A unit-test module (`engine_core` has no `tests/it.rs`), run with `--lib`.
 use super::*;
 use crate::progress::{ProgressContract, ProgressResources};
 use crate::typed_queries::{TypedQuery, Write};

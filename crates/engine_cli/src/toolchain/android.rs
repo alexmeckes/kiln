@@ -33,7 +33,7 @@ fn error(message: impl Into<String>) -> CliError {
 /// and `JNI_OnLoad` (and, while the winit host exists, the `android_main` of the development APK).
 const WRAPPER_SOURCE: &str = "engine_desktop::engine_host_exports!(Some(game::application));\n";
 
-/// The `engine_desktop` features of an Android library (REL-5, D1, D3): the development package
+/// The `engine_desktop` features of an Android library: the development package
 /// and a lab-channel template package carry the `lab` feature; every other channel compiles the
 /// lab and the D1 report out. `--package project` follows its `--channel`: the one library serves
 /// both rendered variants.

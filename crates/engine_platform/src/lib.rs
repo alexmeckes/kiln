@@ -13,12 +13,12 @@
 //! `engine.platform@1` handled by [`admission::handle`]; the extensions
 //! `engine.platform_services_contract@1` ([`contract::PlatformContract`]) and
 //! `engine.platform_manifest@1` ([`manifest::PlatformManifest`]); the world validator
-//! [`state::validate_world`]; the validation watermark `engine.platform@1` (PX-18b); and
-//! [`durable::register`] (PS-3).
+//! [`state::validate_world`]; the validation watermark `engine.platform@1`; and
+//! [`durable::register`].
 //!
 //! # Brief decisions
 //!
-//! The PS-2a brief fixes these points; the gate confirms or reverses them.
+//! Key platform state invariants:
 //!
 //! * **Context bundle.** `admission::handle` and every `api` call take the two platform
 //!   resources out of the world (`std::mem::take`, no copy of heap data) for the call, so
@@ -35,7 +35,7 @@
 //!   availability, plan channels, user properties) only; durable data (entitlements,
 //!   inbox, ledger and both remote-config snapshots) is not, so a build that drops a
 //!   product, config key or experiment still loads saves (its entries stay inert: `seed`
-//!   has no manifest, EI-365, and config reads look up declared keys only, EI-369).
+//!   has no manifest, and config reads look up declared keys only).
 //! * **`synced_boundary`.** `PlatformOwners.synced_boundary` is the boundary at which step 1
 //!   last ran against the companion; admission sets it to `PlatformState.boundary` at
 //!   every boundary. A companion whose value differs is unsynced: it was created by world
@@ -61,7 +61,7 @@
 //!   value to serialize back to exactly the received JSON, so only objects with absent
 //!   optionals decode; anything else is `malformed`.
 //! * **Receipts and effects.** `Receipts.emitted` and `EffectLog.appended` are state fields
-//!   PS-2b uses for the `engine_platform_receipt` rate limit (one per code, 16 per
+//!   used for the `engine_platform_receipt` rate limit (one per code, 16 per
 //!   session) and the 32-effects-per-boundary budget; `appended` resets at step 1.
 //! * **Clock.** `WallStamp` and `WallNow` serialize with stable field names. `now` and
 //!   `stamp` extrapolate the latest sample by `(tick - at_tick) * 1000 / 60` in integer

@@ -1,5 +1,5 @@
 //! `engine.presentation_activity@1`: a game's opt-in hint to the host frame pacer
-//! (PX-16). Simulation state read by the host, never written by it (class A in the
+//! . Simulation state read by the host, never written by it (class A in the
 //! pixel presentation register). `FeaturesPlugin` does not register it, so catalogs,
 //! checkpoints and hashes of games that do not opt in stay unchanged.
 use engine_core::{EngineBuilder, EngineWorld};

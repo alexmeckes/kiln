@@ -828,8 +828,8 @@ identity; changing ports does not migrate them.
 
 ## Presentation
 
-Presentation is a step product maintained by dirty rows (CONT-5,
-`crates/engine_core/src/on_demand_presentation.rs`): each step recomputes only the
+Presentation is a step product maintained by dirty rows
+(`crates/engine_core/src/on_demand_presentation.rs`): each step recomputes only the
 rows whose inputs changed since the previous step (their entity's components, a
 spawn, despawn, reparent or recycle, an own or ancestor `Transform`, a matrix-dirty
 skin joint or sprite bone, a referenced parent, joint or bone that went bad, a

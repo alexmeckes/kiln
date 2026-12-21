@@ -10,7 +10,7 @@ pub mod fixture;
 
 engine_desktop::engine_host_exports!(Some(application));
 
-/// MH-07: set under `serial()` before writing content and preparing, the factory also registers
+/// Set under `serial` before writing content and preparing, the factory also registers
 /// a two-version `ProgressContract` and the platform plugin (as `services_tests.rs` does), so the
 /// save jobs write progress slots and the commit barrier sees durable views. Off, it is the shared
 /// fixture unchanged.
@@ -110,13 +110,13 @@ pub fn application() -> Result<engine_core::EngineBuilder, String> {
     }
     Ok(builder)
 }
-/// MH-09a: while set (under `serial()`), the factory adds a system that requests
+/// While set (under `serial`), the factory adds a system that requests
 /// `ads.show {rewarded, PLACEMENT}` while `confirm` (the Native button) is pressed.
 pub static ADS_SHOW: AtomicBool = AtomicBool::new(false);
-/// MH-09a: while set (under `serial()`), the factory adds a system whose step fails while
+/// While set (under `serial`), the factory adds a system whose step fails while
 /// `modal_open` (the Open modal button) is pressed.
 pub static FAIL_STEP: AtomicBool = AtomicBool::new(false);
-/// PS-10: with `PROGRESS_CONTRACT`, the manifest also declares one rewarded placement, so a
+/// With `PROGRESS_CONTRACT`, the manifest also declares one rewarded placement, so a
 /// journaled `ads.reward` for it is a real grant. Off, the manifest is unchanged.
 pub static REWARD_PLACEMENT: AtomicBool = AtomicBool::new(false);
 pub const PLACEMENT: &str = "audit_reward";

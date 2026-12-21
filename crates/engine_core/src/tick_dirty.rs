@@ -1,4 +1,4 @@
-//! The per-step dirty set (PX-18b, `docs/validation-policy.md` "Dirty set"; CONT-5 reuses it).
+//! The per-step dirty set (reused by both periodic validation and dirty-row presentation).
 //!
 //! Component values: bevy_ecs change ticks. Every mutable path in this crate goes through
 //! `Mut<T>` (`EngineWorld::get_mut`, typed `Write<T>` queries) or a bevy insert (insert,

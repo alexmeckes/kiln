@@ -1,4 +1,4 @@
-//! CONT-5 kernel tests: dirty-row presentation against the full per-tick build.
+//! Kernel tests: dirty-row presentation against the full per-tick build.
 //! A unit-test module (`engine_core` has no `tests/it.rs`), run with `--lib`. Every step of
 //! a `DirtyRows` engine here also runs the debug divergence check under `debug_assertions`.
 use super::*;

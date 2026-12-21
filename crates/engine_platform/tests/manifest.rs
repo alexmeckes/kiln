@@ -4,7 +4,7 @@ use engine_platform::manifest::*;
 use engine_platform::wire::{AdFormat, ConfigSource, Envelope, RemoteConfigSnapshot};
 use support::lanes::{Shape, fixture_manifest, shaped_manifest};
 
-/// A manifest shaped like HK-00 section 10.1, with generic names.
+/// A representative game platform manifest with generic names.
 fn hk_shape() -> Shape {
     Shape {
         products: 30,
@@ -79,7 +79,7 @@ fn worst_case_facts_fit_envelope() {
     assert!(error.contains("remote_config.snapshot"), "{error}");
 }
 
-/// EI-327: an experiment's worst variant is the one with the longest JSON encoding, not the
+/// An experiment's worst variant is the one with the longest JSON encoding, not the
 /// most bytes. 47 quotes encode to 96 bytes; 48 letters encode to 50.
 #[test]
 fn worst_case_snapshot_counts_escaped_variants() {
@@ -340,7 +340,7 @@ fn name_patterns_and_counts() {
     assert!(registers(manifest).is_ok());
 }
 
-/// EI-328: `Int` bounds are range-checked without `i64::abs`, so `i64::MIN` is refused
+/// `Int` bounds are range-checked without `i64::abs`, so `i64::MIN` is refused
 /// instead of panicking (debug) or wrapping into acceptance (release).
 #[test]
 fn config_int_bounds_refuse_i64_min() {

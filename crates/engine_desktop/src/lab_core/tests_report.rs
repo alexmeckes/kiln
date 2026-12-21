@@ -5,7 +5,7 @@ use engine_runtime::Simulation;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
-/// EN-34's request field. Names no new item, so it compiles on main, where it fails: main
+/// The request field. Names no new item, so it compiles on main, where it fails: main
 /// refuses the unknown `pacing` field.
 #[test]
 fn ei836_request_pacing_field() {

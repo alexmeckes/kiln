@@ -1,4 +1,4 @@
-//! The read-only state view the host driver (PS-4a) uses. The driver reads only through
+//! The read-only state view the host driver uses. The driver reads only through
 //! this type.
 use crate::manifest::PlatformManifest;
 use crate::state::{Desired, EffectEntry, HostSession, PlatformState, RequestRecord};

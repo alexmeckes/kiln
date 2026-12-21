@@ -388,7 +388,7 @@ fn unlit48_linear_target_control(ctx: &mut Ctx) -> Result<Vec<Assertion>, String
 }
 
 /// An identity strip changes nothing, and neither does a snap strip on its own palette:
-/// the unlit scene, PX-6a's 1080×1920 fit scene and the non-pixel composition path (also
+/// the unlit scene, the 1080×1920 fit scene and the non-pixel composition path (also
 /// with FXAA) render the same bytes with and without the grade.
 fn identity_lut(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
     let palette = fixture_palette();

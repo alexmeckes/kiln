@@ -414,7 +414,7 @@ fn linear(byte: u8) -> f32 {
     }
 }
 
-/// Palette-exact pixel scene (EI-284): `Rgba8UnormSrgb` accumulation with `hdr: off` and
+/// Palette-exact pixel scene: `Rgba8UnormSrgb` accumulation with `hdr: off` and
 /// `tone_mapping: none`. The outline pipeline must target that format, and its pixels must be
 /// the sRGB byte triple of the style colour; `hdr: auto` accumulates in float and must agree.
 #[test]

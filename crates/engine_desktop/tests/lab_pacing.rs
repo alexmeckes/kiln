@@ -1,4 +1,4 @@
-//! EN-34 (EI-836): the lab's frame semantics under MH-08's frame pacer, through the three
+//! The lab's frame semantics under the frame pacer, through the three
 //! `native/mobile/core.rs` lines that wire them, driven through the real exported `engine_host_*`
 //! functions on the macOS embed configuration (`EH_PLATFORM_DESKTOP`, `EH_SURFACE_HEADLESS`):
 //!

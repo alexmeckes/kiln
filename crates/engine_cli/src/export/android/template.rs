@@ -31,7 +31,7 @@ pub(super) struct Versions {
     pub build_tools: String,
     pub ndk: String,
     pub jdk: String,
-    /// Kotlin shell pins (MH-04a, I-MH2).
+    /// Kotlin shell pins.
     pub kotlin: String,
     pub activity: String,
     pub core: String,
@@ -50,8 +50,8 @@ pub(super) struct Params {
     /// Android `versionCode`.
     pub build: u64,
     pub channel: ReleaseChannel,
-    /// `portrait` or `landscape` locks the activity (the engine keeps no default,
-    /// EI-012); unset renders neither the attribute nor the large-screen property.
+    /// `portrait` or `landscape` locks the activity (the engine keeps no default);
+    /// unset renders neither the attribute nor the large-screen property.
     pub orientation: Option<String>,
     /// The export adds an `ic_launcher` adaptive icon to `res`.
     pub icon: bool,
@@ -71,7 +71,7 @@ pub(super) struct Params {
     pub splash_image: bool,
 }
 
-/// What the module merger adds to the template (REL-4). Every part renders inside a
+/// What the module merger adds to the template. Every part renders inside a
 /// `{{#if ...}}` block, so an empty fragment renders the template byte for byte.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Fragment {
@@ -783,7 +783,7 @@ mod tests {
     /// `res/values/styles.xml` as main rendered it before `[art]`.
     const PLAIN_STYLES: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <!-- The window theme after the splash. -->\n    <style name=\"Theme.Engine\" parent=\"android:Theme.Material.NoActionBar\">\n        <item name=\"android:windowActionModeOverlay\">true</item>\n    </style>\n    <!-- The starting theme: the splash is held until the engine presents its first frame (C3). -->\n    <style name=\"Theme.Engine.Starting\" parent=\"Theme.SplashScreen\">\n        <item name=\"windowSplashScreenBackground\">@android:color/black</item>\n        <item name=\"postSplashScreenTheme\">@style/Theme.Engine</item>\n    </style>\n</resources>\n";
 
-    /// REL-5: panel and store are copies of internal under their own names; `--no-debuggable`
+    /// Panel and store are copies of internal under their own names; `--no-debuggable`
     /// flips one line of lab; the splash and backup parameters change only their own files.
     #[test]
     fn release_channels_debuggable_splash_and_backup_render() {

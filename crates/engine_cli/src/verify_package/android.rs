@@ -14,7 +14,7 @@ use std::{
     process::Command,
 };
 
-/// `scripts/check-16kb.py` (MH-04b): the static 16 KB rule, run through `python3` on the package's
+/// `scripts/check-16kb.py`: the static 16 KB rule, run through `python3` on the package's
 /// libraries, so the verifier and the script cannot disagree.
 const CHECK_16KB: &str = include_str!("../../../../scripts/check-16kb.py");
 /// The compiled value of `android:appCategory="game"`: `ApplicationInfo.CATEGORY_GAME` is 0.
@@ -235,7 +235,7 @@ struct Expected<'a> {
     version_name: &'a str,
     min_sdk: String,
     target_sdk: String,
-    /// The package is `android:debuggable`. Read from the manifest's `debuggable` key (REL-5);
+    /// The package is `android:debuggable`. Read from the manifest's `debuggable` key;
     /// without it, a lab package is debuggable.
     debuggable: bool,
     /// The lab channel: development diagnostics (`engine.dev_diagnostics`) are on.
@@ -1008,7 +1008,7 @@ pub(super) fn verify(
 // ---- production checks (REL-5) ----
 
 /// `toolchain.features` contains `lab` exactly when the channel is lab. A manifest with neither
-/// `debuggable` nor `toolchain.features` was exported before REL-5 and passes `not_applicable`.
+/// `debuggable` nor `toolchain.features` was exported in earlier exports and passes `not_applicable`.
 fn lab_feature_outcome(manifest: &Value, lab: bool) -> Result<String, String> {
     let Some(features) = manifest["toolchain"]["features"].as_array() else {
         return if manifest.get("debuggable").is_some() {
@@ -1410,7 +1410,7 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
         );
     }
 
-    /// EI-658: the bundle manifest applies the same name-based rule as the APK badging.
+    /// The bundle manifest applies the same name-based rule as the APK badging.
     #[test]
     fn bundle_manifest_permissions_are_checked_by_name() {
         let with = |permissions: &str| {

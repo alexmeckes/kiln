@@ -1,5 +1,5 @@
 //! The 19 crash and replay windows of `docs/platform-services.md`, each a fixed
-//! `DeviceLife` schedule around the real driver (PS-3 writes the same rows with hand-built
+//! `DeviceLife` schedule around the real driver (`engine_platform` runs the same rows with hand-built
 //! lanes on the simulation side).
 //!
 //! Timeline of the default device (`policy()`, rewarded ads at 5 ticks of latency): a

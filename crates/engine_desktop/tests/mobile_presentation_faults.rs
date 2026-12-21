@@ -1,4 +1,4 @@
-//! F5 (`docs/mobile-hosts.md`, BETA-E5): a mesh, texture or audio clip that passed prepare and then
+//! F5 (`docs/mobile-hosts.md`): a mesh, texture or audio clip that passed prepare and then
 //! cannot be had degrades instead of quarantining. Driven through the real exported
 //! `engine_host_*` functions on the macOS embed configuration (`EH_PLATFORM_DESKTOP`,
 //! `EH_SURFACE_HEADLESS`). The ABI symbols, the lock and the fixture come from

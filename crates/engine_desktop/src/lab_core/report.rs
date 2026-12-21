@@ -51,7 +51,7 @@ impl Lifecycle {
         }
     }
 }
-/// Events from `lab.overlay_proxy` (REL-1, REL-2), one show at a time.
+/// Events from `lab.overlay_proxy`, one show at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayEvent {
     Shown,
@@ -408,7 +408,7 @@ impl ReportBuilder {
             overlay.frames_after_dismiss = overlay.frames_after_dismiss.saturating_add(1);
         }
     }
-    /// End of a callback whose draw the pacer skipped (EN-34). Its time, ticks and any discard
+    /// End of a callback whose draw the pacer skipped. Its time, ticks and any discard
     /// count like a presented frame's, but it writes no record and is no interval: the next
     /// record's interval still runs from the previous presented frame's start. A discard it made
     /// sets `OVERLOAD_DISCARD` on the next record.
