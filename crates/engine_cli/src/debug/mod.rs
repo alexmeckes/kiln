@@ -130,6 +130,7 @@ fn worker_request(session: &Session) -> WorkerRequest {
         system_watch: None,
         replay_hashes: None,
         baseline_hash: None,
+        explain: None,
     }
 }
 pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliError> {
@@ -481,6 +482,57 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
                 "passed": output.failure.is_none() && output.replay.as_ref().is_some_and(|r|r["matched"]==true)
             })
         }
+        DebugRequest::Explain {
+            tick,
+            pointer,
+            lookback,
+            depth,
+            timeout_ms,
+            ..
+        } => {
+            crate::why::validate_explain_params(pointer, *lookback, *depth)?;
+            if !(100..=10000).contains(timeout_ms) {
+                return Err(error(
+                    "invalid_timeout",
+                    "Timeout must be 100–10000 milliseconds",
+                ));
+            }
+            let target_tick = tick.unwrap_or_else(|| session.tick());
+            if target_tick > session.tick() {
+                return Err(error(
+                    "debug_limit",
+                    format!(
+                        "Explain tick {target_tick} exceeds current session tick {}",
+                        session.tick()
+                    ),
+                ));
+            }
+            let mut work = worker_request(&session);
+            work.checkpoint = None;
+            work.session_save = None;
+            work.ticks = 0;
+            work.actions = session.actions.clone();
+            work.explain = Some(crate::why::ExplainWorkerRequest {
+                tick: target_tick,
+                pointer: pointer.clone(),
+                lookback: *lookback,
+                depth: *depth,
+            });
+            let output = process::invoke(
+                &session.executable,
+                &session.executable_hash,
+                &work,
+                *timeout_ms,
+            )?;
+            let mut report = output.explain.ok_or_else(|| {
+                error(
+                    "debug_worker_protocol",
+                    "Worker omitted causal explanation payload",
+                )
+            })?;
+            report["identity"] = session.identity();
+            report
+        }
         DebugRequest::Bundle { .. } => write_bundle(project, &session)?,
         DebugRequest::Stop { .. } => {
             session.status = "stopped".into();
@@ -572,6 +624,7 @@ fn start(
         system_watch: None,
         replay_hashes: None,
         baseline_hash: None,
+        explain: None,
     };
     let mut initial = process::invoke(&executable, &executable_hash, &request, timeout_ms)?;
     if mode == DebugMode::Session {

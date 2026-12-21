@@ -496,6 +496,7 @@ mod tests {
             system_watch: None,
             replay_hashes: None,
             baseline_hash: None,
+            explain: None,
         };
         let started = Instant::now();
         let result = invoke(&executable, &digest(bytes), &request, 100);
@@ -526,6 +527,7 @@ mod tests {
             system_watch: None,
             replay_hashes: None,
             baseline_hash: None,
+            explain: None,
         };
         assert_eq!(
             invoke(&executable, "wrong", &request, 100)

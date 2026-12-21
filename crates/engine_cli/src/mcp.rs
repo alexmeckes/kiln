@@ -1042,6 +1042,11 @@ impl McpAdapter {
                 let request = crate::playtest::parse_mcp_request(args)?;
                 crate::playtest::run_project_playtest(&self.project, request)
             }
+            "kiln_why" => {
+                let request: crate::why::WhyRequest =
+                    serde_json::from_value(args).map_err(crate::serialization_error)?;
+                self.project.why(request)
+            }
             "kiln_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1256,9 +1261,6 @@ fn slim_property_map(
         }
         if let Some(enum_values) = value.get("enum") {
             prop.insert("enum".into(), enum_values.clone());
-        }
-        if let Some(default) = value.get("default") {
-            prop.insert("default".into(), default.clone());
         }
         slim.insert(key.clone(), Value::Object(prop));
     }
@@ -1620,6 +1622,22 @@ fn build_tool_definitions() -> Vec<Value> {
             "Run N parallel deterministic bot playtests to measure pacing, reachability, entropy, and skill spread.",
             crate::playtest::mcp_properties(),
             vec![],
+            true,
+        ),
+        (
+            "kiln_why",
+            "Retroactively explain why a snapshot JSON pointer holds its value at tick T (writer, triggers, causal chain).",
+            json!({
+                "scene": {"type": "string"},
+                "scenario": {"type": "string"},
+                "tick": {"type": "integer", "minimum": 0, "maximum": 10000},
+                "pointer": {"type": "string"},
+                "seed": {"type": "integer", "minimum": 0},
+                "lookback": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 120},
+                "depth": {"type": "integer", "minimum": 1, "maximum": 8, "default": 2},
+                "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 30000, "default": 5000}
+            }),
+            vec!["pointer"],
             true,
         ),
         (

@@ -70,3 +70,7 @@ path = "tests/platform_identity.rs"
 [[test]]
 name = "project_service"
 path = "tests/project_service.rs"
+
+[[test]]
+name = "causal_why"
+path = "tests/causal_why.rs"

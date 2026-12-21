@@ -64,6 +64,7 @@ pub mod ui;
 pub mod validate_scenes;
 pub mod verification;
 pub mod verify_package;
+pub mod why;
 pub mod world;
 
 use clap::{Parser, Subcommand};
@@ -781,6 +782,8 @@ pub enum Command {
     Set(Box<set::SetArgs>),
     /// Run N parallel deterministic bot playtests to measure fun, pacing, reachability, and skill spread.
     Playtest(Box<playtest::PlaytestArgs>),
+    /// Retroactively explain why a snapshot JSON pointer holds its value at tick `T`.
+    Why(Box<why::WhyArgs>),
     /// Apply a guarded project.apply request to exactly one scene file.
     Apply {
         scene: PathBuf,
@@ -1722,6 +1725,16 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             let project = project::Project::open(&args.project)?;
             playtest::run_project_playtest(&project, request)
         }
+        Command::Why(args) => project::Project::open(&args.project)?.why(why::WhyRequest {
+            scene: args.scene,
+            scenario: args.scenario,
+            tick: args.tick,
+            pointer: args.pointer,
+            seed: args.seed,
+            lookback: args.lookback,
+            depth: args.depth,
+            timeout_ms: args.timeout_ms,
+        }),
         Command::Apply {
             scene,
             project,
