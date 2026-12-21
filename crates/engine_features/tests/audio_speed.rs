@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/audio_expansion.rs"]
 mod base;
 use engine_features::*;

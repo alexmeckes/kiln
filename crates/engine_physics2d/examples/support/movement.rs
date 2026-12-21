@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use super::fixture;
 use engine_core::{EngineBuilder, InputState, SystemDescriptor};
 use engine_model::Scene;

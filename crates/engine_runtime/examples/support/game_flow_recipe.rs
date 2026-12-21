@@ -1,5 +1,5 @@
 //! Same character/two-switch fixture, with explicit objective and run policy.
-#[allow(dead_code)]
+#![allow(dead_code)]
 #[path = "interaction_recipe.rs"]
 pub mod interaction;
 use engine_core::{Engine, EngineBuilder, Transform};

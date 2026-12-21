@@ -1,8 +1,6 @@
 //! Page candidates retain additive-layer identity and closed generated lifetime.
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod layers;
-#[allow(dead_code)]
 #[path = "../../engine_physics/examples/support/terrain_stream.rs"]
 mod terrain;
 use engine_core::InputState;

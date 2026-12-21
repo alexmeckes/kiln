@@ -96,7 +96,6 @@ pub fn write_hot_reload_hud_line(out: &mut String, stats: &HotReloadStats) {
 }
 
 /// Format compact hot-reload telemetry for the host F3 diagnostics HUD.
-#[allow(dead_code)]
 pub fn format_hot_reload_hud_line(stats: &HotReloadStats) -> String {
     let mut out = String::with_capacity(32);
     write_hot_reload_hud_line(&mut out, stats);

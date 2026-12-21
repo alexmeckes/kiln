@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use engine_core::{Engine, EngineBuilder, InputState, Terrain, Transform};
 use engine_features::terrain::stream::*;
 use engine_features::{FeaturesPlugin, chunk_page_plan, prepare_chunk_pages};

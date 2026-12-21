@@ -44,7 +44,6 @@ mod ownership;
 mod runtime;
 #[cfg(test)]
 #[path = "../examples/support/navigation2d.rs"]
-#[allow(dead_code)]
 mod test_fixture;
 #[path = "navigation2d_validation.rs"]
 mod validation;

@@ -1,9 +1,7 @@
 //! Generated identities derive from admitted owners, and parent lifetime removes
 //! streamed geometry when its source layer leaves the composed world.
-#[allow(dead_code)]
 #[path = "../../engine_physics2d/examples/support/chunked_tiles.rs"]
 mod fixture;
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod layers;
 use engine_core::InputState;

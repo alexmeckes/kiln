@@ -1,6 +1,6 @@
 //! No game or devices: capsule crowds with frozen steering and physical walls.
+#![allow(dead_code)]
 #[path = "navigation_demo.rs"]
-#[allow(dead_code)]
 mod base;
 use engine_core::{Engine, InputState, Transform};
 use engine_features::{

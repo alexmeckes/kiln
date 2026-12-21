@@ -1,5 +1,4 @@
 //! Small physical producer-budget/freshness proof shared by XY/XYZ and Wasm.
-#[allow(dead_code)]
 #[path = "perception.rs"]
 mod ordinary;
 

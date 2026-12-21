@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/particles.rs"]
 mod fixture;
 use engine_core::{EngineBuilder, InputState, Transform};

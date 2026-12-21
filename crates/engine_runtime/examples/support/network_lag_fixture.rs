@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "network_fixture.rs"]
 mod base;
 pub use base::{ALICE_ENTITY, BOB_ENTITY, ticket};

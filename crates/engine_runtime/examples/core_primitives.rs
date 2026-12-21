@@ -1,5 +1,4 @@
 #[path = "../../engine_core/examples/support/core_primitives.rs"]
-#[allow(dead_code)]
 mod fixture;
 use engine_core::{EngineBuilder, InputState, Transform};
 use serde_json::{Value, json};

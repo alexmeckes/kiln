@@ -155,7 +155,6 @@ fn full_rotation_blends_shortest_vectors_and_pause_freezes_consumed_pose() {
     assert_eq!(expected, engine.snapshot().unwrap());
 }
 
-#[allow(dead_code)]
 #[path = "../examples/support/controller_conformance.rs"]
 mod controller;
 #[test]

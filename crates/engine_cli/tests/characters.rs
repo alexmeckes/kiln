@@ -179,7 +179,6 @@ fn missing_clip_and_malformed_glb_have_structured_diagnostics() {
     );
 }
 
-#[allow(dead_code)]
 #[path = "../../engine_assets/tests/support/mod.rs"]
 mod morph_fixture;
 #[test]

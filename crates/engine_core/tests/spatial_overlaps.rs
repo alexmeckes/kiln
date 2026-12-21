@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/spatial_overlaps.rs"]
 mod fixture;
 use engine_core::{

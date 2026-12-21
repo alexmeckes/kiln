@@ -46,7 +46,6 @@ mod tests {
         let view = UiViewport {
             surface_px: [1170, 2532],
             scale: 3.,
-            safe_px: [0.; 4],
             origin_pt: [0, 47],
             size_pt: [390, 763],
         };

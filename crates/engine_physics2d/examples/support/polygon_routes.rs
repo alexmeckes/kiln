@@ -3,7 +3,6 @@ use engine_model::{Scene, TileCollisionShape};
 use engine_physics2d::*;
 use serde_json::{Value, json};
 #[path = "platformer_navigation.rs"]
-#[allow(dead_code)]
 pub mod base;
 use base::*;
 pub fn scene() -> Scene {

@@ -1,8 +1,6 @@
 //! Shared authored traversal fixture, not a game plugin.
-#[allow(dead_code)]
 #[path = "../../../engine_physics/examples/support/terrain_stream.rs"]
 mod terrain;
-#[allow(dead_code)]
 #[path = "../../../engine_features/examples/support/paged_tiles.rs"]
 mod tiles;
 use serde_json::json;

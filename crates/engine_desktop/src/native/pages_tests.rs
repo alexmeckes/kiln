@@ -1,6 +1,5 @@
 use super::*;
 use crate::native::PlayerRuntime;
-#[allow(dead_code)]
 #[path = "../../examples/support/native_pages.rs"]
 mod fixture;
 use engine_core::{InputState, Terrain};

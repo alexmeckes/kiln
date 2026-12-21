@@ -4,7 +4,6 @@
 //! `EH_SURFACE_HEADLESS`). Rendering needs a Metal device and an audio output, like every
 //! native-player check.
 #![allow(clippy::missing_safety_doc)]
-#[allow(dead_code)]
 #[path = "../../engine_runtime/examples/support/native_player.rs"]
 pub mod fixture;
 

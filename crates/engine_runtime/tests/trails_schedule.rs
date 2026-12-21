@@ -1,6 +1,5 @@
 //! Trails observe the completed physical and solved animation frames in every
 //! plugin order; rendering never fills in a newer, unsampled head.
-#[allow(dead_code)]
 #[path = "../../engine_features/examples/support/ik_demo.rs"]
 mod ik;
 

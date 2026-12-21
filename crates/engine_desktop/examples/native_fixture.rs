@@ -1,5 +1,4 @@
 #[path = "../../engine_runtime/examples/support/native_player.rs"]
-#[allow(dead_code)]
 mod fixture;
 fn main() {
     engine_desktop::native::main_entry(Some(fixture::application));

@@ -1,4 +1,5 @@
 //! Engine-only navigation scenarios, shared unchanged by native and Wasm.
+#![allow(dead_code)]
 use engine_core::{Engine, EngineBuilder, InputState, Transform};
 use engine_features::{
     BEHAVIOR, BehaviorRegistry, FeaturesPlugin, GRID_MAP, GridMap, NAVIGATION_GRID2D,

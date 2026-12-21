@@ -1,5 +1,4 @@
 #[path = "../examples/support/navigation_passage_fixture.rs"]
-#[allow(dead_code)]
 mod fixture;
 #[test]
 fn fifo_passage_drains_both_directions_with_exact_saves() {

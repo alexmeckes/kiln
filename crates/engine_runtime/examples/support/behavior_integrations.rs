@@ -1,15 +1,11 @@
 //! Engine-only proof of the default runtime's authored behavior integrations.
 //! No gameplay plugin, generated art, renderer or browser device is required.
-#[allow(dead_code)]
 #[path = "../../../engine_features/examples/support/behavior_animation.rs"]
 mod animation;
-#[allow(dead_code)]
 #[path = "../../../engine_physics2d/examples/support/behavior_interaction.rs"]
 mod interactions2d;
-#[allow(dead_code)]
 #[path = "../../../engine_physics/examples/support/behavior_interaction.rs"]
 mod interactions3d;
-#[allow(dead_code)]
 #[path = "../../../engine_physics/examples/support/navigation_demo.rs"]
 mod navigation;
 

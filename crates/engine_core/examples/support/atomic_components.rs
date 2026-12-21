@@ -1,4 +1,5 @@
 //! Complete-state proof for component-specific optimistic atomic patches.
+#![allow(dead_code)]
 use engine_core::{
     Component, Engine, EngineBuilder, EngineWorld, EntityBatch, InputState, SystemDescriptor,
     TickContext, Transform,

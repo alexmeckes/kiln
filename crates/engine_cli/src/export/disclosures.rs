@@ -11,7 +11,7 @@ const FORMAT: &str = "engine.declared-disclosures@1";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // The store-facing fields are read by REL-6 and REL-10.
+#[allow(dead_code)] // Schema-validated via #[serde(deny_unknown_fields)].
 pub(crate) struct Declared {
     pub format: String,
     pub date: String,

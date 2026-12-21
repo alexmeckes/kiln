@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "ik_demo.rs"]
 pub mod fixture;
 use engine_core::{EngineBuilder, SystemDescriptor, Transform};

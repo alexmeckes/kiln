@@ -288,7 +288,7 @@ pub(crate) fn pack_and_sync_region(
     }
 }
 
-#[cfg(feature = "native")]
+#[cfg(all(test, feature = "native"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UploadDecision {
     Skip,
@@ -339,6 +339,7 @@ impl DesktopUiUpload {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn decide(&self, size: [u32; 2], rgba: &[u8]) -> UploadDecision {
         if !self.valid || self.previous_size != size || self.previous.len() != rgba.len() {
             return UploadDecision::Full;
@@ -355,6 +356,7 @@ impl DesktopUiUpload {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn decide_keyed(
         &self,
         size: [u32; 2],
@@ -486,56 +488,6 @@ impl DesktopUiUpload {
                 if outcome.is_ok() {
                     self.last_paint_key = Some(base_paint_key);
                     self.last_hud_rect = hud_rect;
-                } else {
-                    self.invalidate();
-                }
-                outcome
-            }
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn upload_keyed(
-        &mut self,
-        renderer: &mut SceneRenderer,
-        size: [u32; 2],
-        rgba: &[u8],
-        paint_key: Option<[u8; 32]>,
-    ) -> Result<()> {
-        if let Some(key) = paint_key {
-            let mut empty = Vec::new();
-            return self.upload_with_hud(renderer, size, rgba, key, None, &mut empty, |_, _| {});
-        }
-        let decision = self.decide_keyed(size, rgba, None);
-        match decision {
-            UploadDecision::Skip => {
-                renderer.mark_ui_overlay_skipped();
-                Ok(())
-            }
-            UploadDecision::Full => {
-                let outcome = renderer.set_ui_overlay(size[0], size[1], rgba);
-                if outcome.is_ok() {
-                    self.previous.clear();
-                    self.previous.extend_from_slice(rgba);
-                    self.previous_size = size;
-                    self.last_paint_key = None;
-                    self.last_hud_rect = None;
-                    self.valid = true;
-                } else {
-                    self.invalidate();
-                }
-                outcome
-            }
-            UploadDecision::Region(rect) => {
-                pack_and_sync_region(&mut self.previous, rgba, size, rect, &mut self.region);
-                let outcome = renderer.set_ui_overlay_region(
-                    [rect[0], rect[1]],
-                    [rect[2], rect[3]],
-                    &self.region,
-                );
-                if outcome.is_ok() {
-                    self.last_paint_key = None;
-                    self.last_hud_rect = None;
                 } else {
                     self.invalidate();
                 }

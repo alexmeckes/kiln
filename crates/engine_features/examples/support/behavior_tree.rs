@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, InputState, SystemDescriptor};
 use engine_features::*;
 use serde_json::{Value, json};

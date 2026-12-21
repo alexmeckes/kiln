@@ -542,7 +542,6 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
 #[path = "../examples/support/mechanisms.rs"]
 mod mechanisms;
 

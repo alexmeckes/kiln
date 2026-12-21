@@ -1,8 +1,6 @@
 //! Dormant sources install one stable bridge; namespacing remaps binding tables.
-#[allow(dead_code)]
 #[path = "../../engine_physics2d/examples/support/platformer_navigation.rs"]
 mod fixture;
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod layers;
 use engine_core::InputState;

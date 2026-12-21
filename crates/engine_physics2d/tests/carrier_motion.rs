@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/carrier_motion.rs"]
 mod fixture;
 #[test]

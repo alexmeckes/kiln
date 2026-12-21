@@ -54,10 +54,6 @@ impl Pacing {
     pub fn policy(&self) -> [f32; 3] {
         [self.pacer.preferred_rate(self.last_vsync_t.unwrap_or(0.)) as f32; 3]
     }
-    /// H12: the rate in Hz (never 0 on a rendered frame).
-    pub fn preferred_rate(&self, t: f64) -> u32 {
-        self.pacer.preferred_rate(t)
-    }
     /// The first touch requests the Active rate at once (C4).
     pub fn touch(&mut self, t: f64) {
         self.pacer.touch(t);

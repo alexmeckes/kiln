@@ -1,5 +1,4 @@
 #[path = "support/perception.rs"]
-#[allow(dead_code)]
 mod fixture;
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn run_perception() -> String {

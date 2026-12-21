@@ -1,6 +1,5 @@
 //! The lifecycle state machine of `docs/mobile-hosts.md` (L1-L7): OS state, effective state and the
 //! ordered steps a transition runs. Pure: no devices, no clock, no I/O. `core.rs` executes the steps.
-#![allow(dead_code)] // `Obscured` and the overlay input are reachable only after MH-09 (L2).
 
 /// L1: what the shell reports. OBSCURED is never reported; it is derived from provider overlays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

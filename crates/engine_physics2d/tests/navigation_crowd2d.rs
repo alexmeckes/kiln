@@ -1,7 +1,5 @@
-#[allow(dead_code)]
 #[path = "../examples/support/navigation_crowd2d.rs"]
 mod fixture;
-#[allow(dead_code)]
 #[path = "../examples/support/navigation2d.rs"]
 mod navigation_base;
 #[test]

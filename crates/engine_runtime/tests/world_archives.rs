@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod fixture;
 use engine_core::{InputState, SystemDescriptor, Transform};
@@ -8,16 +7,12 @@ use fixture::*;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static STARTS: AtomicUsize = AtomicUsize::new(0);
-#[allow(dead_code)]
 #[path = "../../engine_physics/examples/support/navigation_demo.rs"]
 mod navigation;
-#[allow(dead_code)]
 #[path = "../../engine_physics2d/examples/support/navigation2d.rs"]
 mod navigation2d;
-#[allow(dead_code)]
 #[path = "../../engine_physics/examples/support/root_motion_character.rs"]
 mod root_motion;
-#[allow(dead_code)]
 #[path = "../../engine_physics2d/examples/support/top_down.rs"]
 mod top_down;
 

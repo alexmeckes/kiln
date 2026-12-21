@@ -1,4 +1,5 @@
 //! Engine-only workload shared by native tests and the exact Wasm proof.
+#![allow(dead_code)]
 use engine_core::{Engine, EngineBuilder, InputState, SystemDescriptor, Transform};
 use engine_model::{EntityDef, Scene};
 use engine_physics2d::*;

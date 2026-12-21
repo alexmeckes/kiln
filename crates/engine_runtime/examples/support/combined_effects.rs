@@ -2,7 +2,6 @@ use engine_core::{InputState, Transform};
 use engine_model::{EntityDef, Scene};
 use serde_json::{Value, json};
 #[path = "../../../engine_physics/examples/support/particle_collisions.rs"]
-#[allow(dead_code)]
 mod collision;
 pub fn id(n: u32) -> String {
     format!("d5000000-0000-4000-8000-{n:012}")

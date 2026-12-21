@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../../engine_runtime/examples/support/network_world_fixture.rs"]
 mod world_fixture;
 use private_fixture::base as fixture;

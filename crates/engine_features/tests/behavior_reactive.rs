@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/behavior_reactive.rs"]
 mod fixture;
 use engine_core::InputState;

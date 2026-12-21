@@ -57,26 +57,6 @@ pub(crate) enum LabEvent<'a> {
     Fault(&'a str),
 }
 
-/// Overlay events posted from outside the winit handler, drained by `frame_begin`.
-static OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
-static OVERLAY_POSTED: Mutex<Vec<(Instant, OverlayEvent)>> = Mutex::new(Vec::new());
-const MAX_POSTED: usize = 1_024;
-
-/// Record an overlay event (shown, reward callback, dismissed) from any thread: the activity
-/// through JNI and the view controller through `@_cdecl` call this with the time of the OS
-/// callback. A no-op without a lab request.
-#[allow(dead_code)]
-pub(crate) fn post_overlay(event: OverlayEvent) {
-    if !OVERLAY_ACTIVE.load(Ordering::Relaxed) {
-        return;
-    }
-    if let Ok(mut posted) = OVERLAY_POSTED.lock()
-        && posted.len() < MAX_POSTED
-    {
-        posted.push((Instant::now(), event));
-    }
-}
-
 /// The lab request and directory for the winit adapter: the Android intent extra `engine.lab` and
 /// the app's external files directory, or the iOS `ENGINE_LAB` variable and `Documents/engine-lab`.
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -206,7 +186,6 @@ impl Lab {
             return;
         };
         let t = state.ns(now);
-        state.drain_overlay();
         state.core.frame_begin(t, elapsed, accumulator);
         if let Some((kind, at)) = state.fault
             && t >= at
@@ -395,7 +374,6 @@ impl Lab {
     }
 
     /// Receives a lab event from the overlay proxy; a no-op without an active lab request.
-    #[allow(dead_code)]
     pub fn overlay(&mut self, event: OverlayEvent) {
         if let Some(state) = self.recording_mut() {
             let t = state.now_ns();
@@ -476,7 +454,6 @@ impl State {
         }
         let mut core = ReportBuilder::new(&request, info);
         core.add_lifecycle(0, Lifecycle::Launched, 0);
-        OVERLAY_ACTIVE.store(true, Ordering::Relaxed);
         let mut state = Self {
             t0,
             writer: Writer::spawn(dir.clone()),
@@ -540,16 +517,6 @@ impl State {
         }
     }
 
-    fn drain_overlay(&mut self) {
-        let posted = OVERLAY_POSTED
-            .lock()
-            .map(|mut queue| std::mem::take(&mut *queue))
-            .unwrap_or_default();
-        for (at, event) in posted {
-            let t = self.ns(at);
-            self.core.add_overlay(t, event);
-        }
-    }
     fn ns(&self, at: Instant) -> u64 {
         at.saturating_duration_since(self.t0).as_nanos() as u64
     }
@@ -639,8 +606,6 @@ impl State {
     /// `deferred` holds the report back until the full-state report is on disk (a run that
     /// ended normally); a failing run writes it now, because the process is about to end.
     fn finish(&mut self, deferred: bool) {
-        OVERLAY_ACTIVE.store(false, Ordering::Relaxed);
-        self.drain_overlay();
         self.sampler.stop();
         self.writer.close();
         self.collect(true);
@@ -1075,7 +1040,6 @@ mod device {
     /// `struct proc_bsdinfo` of <sys/proc_info.h> (136 bytes). libc declares it, `proc_pidinfo` and
     /// `PROC_PIDTBSDINFO` for macOS only, so iOS declares what it calls.
     #[repr(C)]
-    #[allow(dead_code)]
     struct ProcBsdInfo {
         flags: u32,
         status: u32,

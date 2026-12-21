@@ -27,11 +27,6 @@ struct HygieneScan {
     truncated: bool,
 }
 
-#[allow(dead_code)]
-pub(crate) fn verify(package: &Path, manifest: &Value) -> Vec<Check> {
-    verify_with_steam(package, manifest, SteamVerifyOptions::default())
-}
-
 pub(crate) fn verify_with_steam(
     package: &Path,
     manifest: &Value,

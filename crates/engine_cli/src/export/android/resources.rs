@@ -127,9 +127,12 @@ mod tests {
         if std::env::var_os("ENGINE_UPDATE_GOLDEN").is_some() {
             fs::write(&path, actual).unwrap();
         }
-        let expected = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let expected = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .replace("\r\n", "\n");
         assert_eq!(
-            actual, expected,
+            actual.replace("\r\n", "\n"),
+            expected,
             "{name} differs from its golden (ENGINE_UPDATE_GOLDEN=1 rewrites it)"
         );
     }

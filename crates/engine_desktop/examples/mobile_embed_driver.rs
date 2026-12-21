@@ -30,7 +30,6 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-#[allow(dead_code)]
 #[path = "../../../examples/platform-fixture-mobile/game/src/lib.rs"]
 mod platform_mobile;
 

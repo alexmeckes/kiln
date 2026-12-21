@@ -1,9 +1,7 @@
 //! Persistent actors retain simulation clocks and sampled pose data across world
 //! travel; composed worlds use one continuous clock rather than rebasing fields.
-#[allow(dead_code)]
 #[path = "../../engine_features/examples/support/ik_demo.rs"]
 mod ik;
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod layers;
 use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};

@@ -1,4 +1,5 @@
 //! A device-free routing fixture, shared by tests and native/Wasm evidence.
+#![allow(dead_code)]
 use engine_core::{
     Engine, EngineBuilder, EngineWorld, InputState, SystemDescriptor, input_contexts::*,
 };

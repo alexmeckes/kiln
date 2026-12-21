@@ -1,5 +1,4 @@
 // Shared independent fixture exports additional tape helpers used by conformance.
-#[allow(dead_code)]
 #[path = "../examples/support/controller_conformance.rs"]
 mod fixture;
 use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};

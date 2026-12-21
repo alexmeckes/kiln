@@ -1,4 +1,5 @@
 //! Engine-only swept interval, historical baseline and pending delivery proof.
+#![allow(dead_code)]
 use engine_core::{
     Engine, EngineBuilder, EngineWorld, InputState, SystemDescriptor, Transform,
     messages::{Message, SubscriptionId},

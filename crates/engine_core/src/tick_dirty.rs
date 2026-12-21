@@ -112,6 +112,7 @@ pub struct ComponentCheck {
 }
 
 /// One registered component value of the dirty set (read-only fallback for tests).
+#[cfg(test)]
 struct DirtyValue<'w> {
     id: &'w str,
     name: &'w str,
@@ -328,7 +329,7 @@ impl EngineWorld {
     }
 
     /// Read-only scan for test helpers that inspect `&EngineWorld` directly.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn dirty_values_readonly(&self) -> Vec<DirtyValue<'_>> {
         let all = self.tick_dirty.world_swapped;
         let boundary = self.tick_dirty.boundary;
@@ -371,7 +372,7 @@ impl EngineWorld {
 
     /// (entity id, component name) for every changed registered value since the previous
     /// step boundary; every value after a world swap.
-    #[cfg_attr(not(test), allow(dead_code))] // CONT-5's dirty rows read the set.
+    #[cfg(test)]
     pub(crate) fn changed_components(&self) -> impl Iterator<Item = (&str, &str)> {
         self.dirty_values_readonly()
             .into_iter()
@@ -380,7 +381,7 @@ impl EngineWorld {
 
     /// Entities with a changed registered value or a structural mark since the previous
     /// boundary that still exist, in id order; every entity after a world swap.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn changed_entities(&self) -> impl Iterator<Item = &str> {
         let mut ids: BTreeSet<&str> = self.changed_components().map(|(id, _)| id).collect();
         if self.tick_dirty.world_swapped {
@@ -397,7 +398,6 @@ impl EngineWorld {
     }
 
     /// Ids marked by a structural change since the previous boundary, including despawned ids.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn structural_changes(&self) -> impl Iterator<Item = &str> {
         self.tick_dirty.structural.iter().map(String::as_str)
     }
@@ -413,7 +413,6 @@ impl EngineWorld {
             .map(|(name, _)| name.as_str())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn world_swapped(&self) -> bool {
         self.tick_dirty.world_swapped
     }

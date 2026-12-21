@@ -1,5 +1,5 @@
 //! Small geometry fixture; reuse the existing command fixture's factory and saves.
-#[allow(dead_code)]
+#![allow(dead_code)]
 #[path = "kinematic_commands.rs"]
 mod commands;
 pub use commands::{PUSHER, advance, builder, submit};

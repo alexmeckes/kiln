@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/fixture.rs"]
 mod fixture;
 #[path = "../examples/support/movement.rs"]

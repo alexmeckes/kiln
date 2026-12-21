@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/network_world_fixture.rs"]
 mod fixture;
 use engine_runtime::network::*;

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use engine_core::{Engine, EngineBuilder, InputState, Transform};
 use engine_features::{
     FeaturesPlugin,

@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/vehicle_expansion.rs"]
 mod fixture;
 use engine_physics::*;

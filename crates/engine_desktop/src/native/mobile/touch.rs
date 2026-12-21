@@ -162,7 +162,6 @@ mod tests {
         UiViewport {
             surface_px,
             scale: 2.,
-            safe_px: [0.; 4],
             origin_pt: [0, 47],
             size_pt: [390, 797],
         }

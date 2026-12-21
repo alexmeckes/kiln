@@ -1,4 +1,4 @@
-#[allow(dead_code)]
+#![allow(dead_code)]
 #[path = "network_view_fixture.rs"]
 pub mod view_fixture;
 use engine_core::{EngineBuilder, SystemDescriptor};

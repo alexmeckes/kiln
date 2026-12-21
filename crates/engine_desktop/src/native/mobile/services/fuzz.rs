@@ -234,7 +234,6 @@ fn bridge_decode() {
         build: 7,
         app_version: "1.0.0".into(),
         os_version: "fuzz".into(),
-        device_model: "fuzz".into(),
         locale: "en-US".into(),
         modules_json: r#"{"modules":[{"id":"all","version":"1","services":["ads","purchases","consent","analytics","remote_config","notifications","tracking"]}]}"#.into(),
         platform_json: None,
