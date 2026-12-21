@@ -423,6 +423,7 @@ fn new_refuses_to_overwrite_an_existing_project() {
         command: Command::New {
             path: path.clone(),
             template: "scene".into(),
+            scripted_args: Default::default(),
             sdk_path: None,
             sdk_git: None,
         },
@@ -434,6 +435,7 @@ fn new_refuses_to_overwrite_an_existing_project() {
             command: Command::New {
                 path: path.clone(),
                 template: "scene".into(),
+                scripted_args: Default::default(),
                 sdk_path: None,
                 sdk_git: None,
             }

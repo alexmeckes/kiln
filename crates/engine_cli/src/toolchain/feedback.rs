@@ -351,6 +351,16 @@ fn run_cases(
     validation: ValidationPolicy,
 ) -> Result<Value, CliError> {
     require_manifest(project)?;
+    if crate::scripted_runtime::is_scripted_project(project.root()) {
+        return crate::scripted_runtime::run_feedback(
+            project,
+            cases,
+            batch,
+            compact_passing,
+            captures,
+            validation,
+        );
+    }
     if let Some(session) = super::operation_session::active_session() {
         return session.run_feedback(
             project,
@@ -621,7 +631,7 @@ fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
     rows
 }
 
-pub(super) fn compact_passing_cases(cases: &Value) -> Value {
+pub(crate) fn compact_passing_cases(cases: &Value) -> Value {
     let Some(items) = cases.as_array() else {
         return cases.clone();
     };

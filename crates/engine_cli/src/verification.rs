@@ -311,6 +311,7 @@ mod tests {
             .collect::<Vec<_>>();
         let manifest = toolchain::Manifest {
             format_version: 1,
+            runtime: Default::default(),
             name: "Complete suite".into(),
             entry_scene: "main.scene.json".into(),
             game_crate: "game".into(),

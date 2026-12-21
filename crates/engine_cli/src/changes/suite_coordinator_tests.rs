@@ -25,6 +25,7 @@ fn fixture(ticks: &[u32]) -> (tempfile::TempDir, Project) {
         .collect();
     let manifest = crate::toolchain::Manifest {
         format_version: 1,
+        runtime: Default::default(),
         name: "Suite coordinator".into(),
         entry_scene: SCENE.into(),
         game_crate: "game".into(),

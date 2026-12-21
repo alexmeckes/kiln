@@ -104,6 +104,7 @@ mod tests {
     fn write_manifest(root: &Path, tests: &[&str]) {
         let manifest = Manifest {
             format_version: 1,
+            runtime: Default::default(),
             name: "Suite fixture".into(),
             entry_scene: "main.scene.json".into(),
             game_crate: "game".into(),

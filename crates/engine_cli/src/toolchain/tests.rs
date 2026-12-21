@@ -227,6 +227,7 @@ fn vendored_http_source_participates_in_application_identity() {
     fs::write(&source, "upstream allocation").unwrap();
     let manifest = Manifest {
         format_version: 1,
+        runtime: Default::default(),
         name: "vendor-fingerprint".into(),
         entry_scene: "scene.json".into(),
         game_crate: "game".into(),
@@ -259,6 +260,7 @@ fn embedded_shader_and_sample_scene_edits_invalidate_application_identity() {
     fs::write(root.join("scene.json"), r#"{"name":"Authored"}"#).unwrap();
     let manifest = Manifest {
         format_version: 1,
+        runtime: Default::default(),
         name: "test".into(),
         entry_scene: "scene.json".into(),
         game_crate: "game".into(),
@@ -299,6 +301,7 @@ fn profile_identity_tracks_optimization_and_keeps_private_target() {
     fs::write(root.join("game.rs"), "fn main() {}").unwrap();
     let manifest = Manifest {
         format_version: 1,
+        runtime: Default::default(),
         name: "test".into(),
         entry_scene: "scene.json".into(),
         game_crate: "game".into(),
@@ -822,6 +825,7 @@ fn native_only_publication_verifies_natively_and_rejects_paired_web_routes() {
     fs::create_dir_all(sdk.join("web")).unwrap();
     let manifest = Manifest {
         format_version: 1,
+        runtime: Default::default(),
         name: "fixture".into(),
         entry_scene: "main.scene.json".into(),
         game_crate: "game".into(),

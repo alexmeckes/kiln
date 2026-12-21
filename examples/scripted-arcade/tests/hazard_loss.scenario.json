@@ -1,0 +1,21 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 120,
+  "seed": 7,
+  "checkpoint_at": 60,
+  "actions": [
+    { "actions": { "move_up": 1.0 }, "hold": 15 }
+  ],
+  "assertions": [
+    {
+      "op": "lt",
+      "path": "/resources/engine.script_state@1/globals/hp",
+      "value": 3
+    },
+    {
+      "op": "eq",
+      "path": "/resources/engine.script_state@1/last_errors",
+      "value": []
+    }
+  ]
+}
