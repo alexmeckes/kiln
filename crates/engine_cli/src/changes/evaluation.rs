@@ -389,6 +389,7 @@ fn worker_request(documents: &Documents, case: &EvaluationCase) -> Result<Worker
         system_watch: None,
         replay_hashes: None,
         baseline_hash: None,
+        explain: None,
     })
 }
 

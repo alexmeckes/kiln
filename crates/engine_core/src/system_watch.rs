@@ -224,7 +224,7 @@ fn missing(reason: &str) -> SystemWatchObservation {
         reason: reason.into(),
     }
 }
-fn equal_value(left: &Value, right: &Value) -> bool {
+pub(crate) fn equal_value(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Number(a), Value::Number(b)) => {
             if a.is_f64() || b.is_f64() {

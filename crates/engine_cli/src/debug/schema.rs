@@ -158,6 +158,33 @@ pub fn request_schema() -> Value {
         json!({"session_id":id,"timeout_ms":timeout}),
         &["session_id"],
     );
+    add(
+        "explain",
+        json!({
+            "session_id": id,
+            "tick": uint,
+            "pointer": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "RFC 6901 snapshot JSON pointer (e.g. /resources/... or /scene/entities/<uuid>/components/...)"
+            },
+            "lookback": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000,
+                "default": 120
+            },
+            "depth": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8,
+                "default": 2
+            },
+            "timeout_ms": timeout
+        }),
+        &["session_id", "pointer"],
+    );
     add("stop", json!({"control":control}), &["control"]);
     json!({
         "oneOf": variants,

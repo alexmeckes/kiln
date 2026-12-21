@@ -340,6 +340,25 @@ fn fit_system_watch_tick(observation: &mut Value) -> Result<(), CliError> {
 }
 
 pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
+    if let Some(explain_req) = request.explain.clone() {
+        let report = crate::why::explain_worker(&request, &explain_req)?;
+        let runtime = Runtime::open(&request)?;
+        let (checkpoint, session_save, snapshot) = runtime.capture()?;
+        return Ok(WorkerResult {
+            pinned_world: None,
+            system_watch_catalog: Some(runtime.system_watch_catalog()),
+            application_identity: runtime.application_identity(),
+            checkpoint,
+            session_save,
+            snapshot,
+            trace: Vec::new(),
+            hashes: Vec::new(),
+            advanced: 0,
+            failure: None,
+            replay: None,
+            explain: Some(report),
+        });
+    }
     if request.ticks as usize > MAX_TICKS || request.actions.len() > request.ticks as usize {
         return Err(super::error(
             "debug_limit",
@@ -442,6 +461,7 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
                 advanced,
                 failure,
                 replay,
+                explain: None,
             });
         }
         let mut prev_watch = runtime
@@ -564,6 +584,7 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
             advanced,
             failure,
             replay,
+            explain: None,
         });
     }
 
@@ -587,6 +608,7 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
             advanced,
             failure,
             replay,
+            explain: None,
         });
     }
     for index in 0..request.ticks as usize {
@@ -678,6 +700,7 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
         advanced,
         failure,
         replay,
+        explain: None,
     })
 }
 
@@ -923,6 +946,7 @@ mod watch_budget_tests {
             system_watch: None,
             replay_hashes: None,
             baseline_hash: None,
+            explain: None,
         };
         let result = run(request).unwrap();
         assert_eq!(result.advanced, 6);
@@ -957,6 +981,7 @@ mod watch_budget_tests {
             system_watch: None,
             replay_hashes: Some(result.hashes.clone()),
             baseline_hash: None,
+            explain: None,
         };
         let replay = run(replay_req).unwrap();
         assert_eq!(replay.replay.as_ref().unwrap()["matched"], true);

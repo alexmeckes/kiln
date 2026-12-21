@@ -117,6 +117,18 @@ pub enum DebugRequest {
         #[serde(default = "timeout_default")]
         timeout_ms: u64,
     },
+    Explain {
+        session_id: String,
+        #[serde(default)]
+        tick: Option<u64>,
+        pointer: String,
+        #[serde(default = "crate::why::default_lookback")]
+        lookback: usize,
+        #[serde(default = "crate::why::default_depth")]
+        depth: usize,
+        #[serde(default = "timeout_default")]
+        timeout_ms: u64,
+    },
     Bundle {
         session_id: String,
     },
@@ -134,6 +146,7 @@ impl DebugRequest {
             | Self::Read { session_id, .. }
             | Self::Trace { session_id, .. }
             | Self::Replay { session_id, .. }
+            | Self::Explain { session_id, .. }
             | Self::Bundle { session_id } => Some(session_id),
             Self::Step { control, .. }
             | Self::Checkpoint { control, .. }
@@ -484,6 +497,8 @@ pub struct WorkerRequest {
     pub system_watch: Option<engine_core::SystemWatchConfig>,
     pub replay_hashes: Option<Vec<String>>,
     pub baseline_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explain: Option<crate::why::ExplainWorkerRequest>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SystemWatchCatalog {
@@ -526,6 +541,8 @@ pub struct WorkerResult {
     pub advanced: usize,
     pub failure: Option<Value>,
     pub replay: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explain: Option<Value>,
 }
 
 /// Failure details belong in artifacts. A mutation receipt must remain small

@@ -1588,6 +1588,9 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                 };
                 let params = owned_params.as_ref().unwrap_or(empty_params);
                 scratch.ran_flags[idx] = true;
+                let causal_snapshot = world.is_causal_recording().then(|| {
+                    super::causal::ScriptEntitySnapshot::capture(world, &state, entity_id)
+                });
 
                 let mut host = WorldScriptHost {
                     world,
@@ -1609,9 +1612,10 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                 );
                 let despawn_requested = host.despawn_requested;
 
-                let fuel_used = match eval_result {
-                    Ok(outcome) => outcome.fuel_used,
+                let (fuel_used, script_error) = match eval_result {
+                    Ok(outcome) => (outcome.fuel_used, None),
                     Err((err, fuel_used)) => {
+                        let msg = sanitize_error_message(&err.to_string());
                         if state.last_errors.len() == MAX_SCRIPT_ERRORS {
                             state.last_errors.remove(0);
                         }
@@ -1619,9 +1623,9 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                             tick: tick.tick,
                             entity_id: entity_id.to_owned(),
                             code: err.code.to_owned(),
-                            message: sanitize_error_message(&err.to_string()),
+                            message: msg.clone(),
                         });
-                        fuel_used
+                        (fuel_used, Some(msg))
                     }
                 };
                 if let Some(slot) = state.last_fuel_used.get_mut(entity_id) {
@@ -1634,6 +1638,18 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                 if despawn_requested && world.contains(entity_id) {
                     world.despawn(entity_id)?;
                     state.entity_vars.remove(entity_id);
+                }
+
+                if let Some(snapshot) = causal_snapshot {
+                    let record = snapshot.finish(
+                        world,
+                        &state,
+                        entity_id,
+                        fuel_used,
+                        script_error,
+                        despawn_requested,
+                    );
+                    world.record_script_execution(record);
                 }
             }
 

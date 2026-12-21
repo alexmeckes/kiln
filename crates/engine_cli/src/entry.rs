@@ -203,6 +203,10 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                 )
                 || matches!(
                     &parsed.command,
+                    Command::Why(args) if args.compact
+                )
+                || matches!(
+                    &parsed.command,
                     Command::SceneDiff { compact: true, .. }
                         | Command::ImageDiff { compact: true, .. }
                         | Command::ScriptCheck { compact: true, .. }
