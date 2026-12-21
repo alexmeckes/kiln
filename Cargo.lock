@@ -1189,6 +1189,7 @@ name = "engine_assets"
 version = "0.1.0"
 dependencies = [
  "claxon",
+ "engine_parallel",
  "glam 0.30.10",
  "gltf",
  "image",
@@ -1342,6 +1343,7 @@ dependencies = [
 name = "engine_model"
 version = "0.1.0"
 dependencies = [
+ "engine_parallel",
  "glam 0.30.10",
  "libm",
  "serde",
@@ -1359,6 +1361,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "engine_parallel"
+version = "0.1.0"
 
 [[package]]
 name = "engine_physics"
@@ -1388,6 +1394,7 @@ dependencies = [
  "engine_features",
  "engine_model",
  "glam 0.30.10",
+ "libm",
  "postcard",
  "rapier2d",
  "serde",

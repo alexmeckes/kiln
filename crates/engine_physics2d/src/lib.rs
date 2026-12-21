@@ -1,5 +1,6 @@
 //! Dedicated XY rigid-body physics. Authoring uses ordinary sprite-compatible
 //! transforms; complete pinned Rapier2D solver state lives in a registered resource.
+#![forbid(unsafe_code)]
 #[cfg(test)]
 extern crate self as engine_physics2d;
 mod audio;

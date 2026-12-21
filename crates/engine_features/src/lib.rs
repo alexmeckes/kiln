@@ -1,6 +1,7 @@
 //! Reusable deterministic animation, UI, audio transport, input mapping and prefabs.
 //! Browser device APIs remain in the host; checkpointed intent lives in the kernel.
 //! Domain modules implement mechanisms; `composition/` installs the default bundle.
+#![forbid(unsafe_code)]
 pub mod animation;
 pub mod animation_blend;
 pub mod animation_controller;

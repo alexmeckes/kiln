@@ -4,6 +4,7 @@
 //! names are display labels, never identity. Matrices use column-major storage.
 //! Skinning uses `inverse(mesh_world) * joint_world * inverse_bind` in that order.
 //! No root normalization or coordinate-system conversion is performed.
+#![forbid(unsafe_code)]
 #[cfg(feature = "gltf-3d")]
 mod animation;
 pub mod audio;

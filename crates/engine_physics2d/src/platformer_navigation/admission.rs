@@ -88,7 +88,8 @@ pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                 for n in graph.nodes.values() {
                     let support = &surfaces[&surfaces::key(&graph, n)];
                     if n.x.abs() * support.scale_x + radius > support.scale_x * 0.5
-                        || (support.polygon && support.normal[1] < controller.max_slope_angle.cos())
+                        || (support.polygon
+                            && support.normal[1] < libm::cosf(controller.max_slope_angle))
                     {
                         return Err("Platformer node lacks composed capsule clearance".into());
                     }

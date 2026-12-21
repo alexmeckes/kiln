@@ -1,15 +1,25 @@
 {
   "version": 1,
   "crates": {
-    "engine_assets": {
+    "engine_parallel": {
       "role": "foundation",
       "normal": [],
       "build": [],
       "dev": []
     },
+    "engine_assets": {
+      "role": "foundation",
+      "normal": [
+        "engine_parallel"
+      ],
+      "build": [],
+      "dev": []
+    },
     "engine_model": {
       "role": "foundation",
-      "normal": [],
+      "normal": [
+        "engine_parallel"
+      ],
       "build": [],
       "dev": []
     },

@@ -2,6 +2,7 @@
 //!
 //! The component catalog describes the engine's supported authoring subset. It is
 //! deliberately not advertised as a full JSON Schema implementation.
+#![forbid(unsafe_code)]
 
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};

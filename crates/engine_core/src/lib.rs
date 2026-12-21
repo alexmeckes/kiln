@@ -1,4 +1,7 @@
 //! Generic fixed-tick engine kernel. Game behavior enters exclusively through plugins.
+// Production kernel code is strictly safe Rust; native unit-test-only staging_bench uses
+// a GlobalAlloc counting allocator under `#[cfg(all(test, not(target_arch = "wasm32")))]`.
+#![cfg_attr(not(test), forbid(unsafe_code))]
 pub use bevy_ecs::prelude::Component;
 use bevy_ecs::{
     component::Mutable,

@@ -2,6 +2,7 @@
 //!
 //! This first slice uses an explicit kinematic XZ collision model. Rendering,
 //! clocks, filesystems, and browser APIs are deliberately absent from this crate.
+#![forbid(unsafe_code)]
 
 pub mod composition;
 

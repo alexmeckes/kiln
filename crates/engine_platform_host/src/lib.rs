@@ -1,4 +1,5 @@
 //! `engine_platform_host`: the host side of the platform services layer.
+#![forbid(unsafe_code)]
 //!
 //! The frozen contract is `docs/platform-services.md` (version 1). This crate is the one
 //! Rust implementation of the exactly-once host rules that every host runs (D1): mobile

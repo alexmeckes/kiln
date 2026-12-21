@@ -1,4 +1,5 @@
 //! `engine_platform`: the simulation side of the platform services layer.
+#![forbid(unsafe_code)]
 //!
 //! The frozen contract is `docs/platform-services.md` (version 1). This crate is the only
 //! platform crate a game factory links: the version-1 wire, the manifest, the platform

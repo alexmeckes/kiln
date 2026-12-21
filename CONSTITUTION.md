@@ -30,12 +30,12 @@ Traditional game engines trap project state inside opaque GUI editors, mix rende
 
 ### Article III — Performance as a First-Class Invariant
 - **Zero-alloc steady-state hot paths**: Simulation ticks, presentation extraction, canonical hashing, culling, trail/particle/sprite assembly, Script VM evaluation, UI rasterization, and real-time audio callbacks reuse scratch storage and avoid per-tick/per-frame heap churn.
-- **Unified zero-dependency multithreading**: Data-parallel work uses the shared persistent scoped worker pool (`engine_model::parallel`) and live parallel ECS waves (`StagePlan`), degrading automatically and bit-identically on `wasm32`.
+- **Unified zero-dependency multithreading**: Data-parallel work uses the single shared persistent scoped worker pool (`engine_parallel`, re-exported via `engine_model::parallel` and `engine_assets::parallel`) and live parallel ECS waves (`StagePlan`), degrading automatically and bit-identically on `wasm32`.
 - **Lean, modular builds**: Game projects compile only what they use (`physics2d = false` / `physics3d = false`, feature-gated decoders like `compressed-audio`, `gltf-3d`, `shader-compiler`, `text-shaping`), defaulting native exports to `opt-level = 3`, thin LTO, and stripped symbols.
 - **Measured, gated speed**: Performance work must be backed by deterministic benchmarks and protected by automated release gates ([`scripts/check-perf-smoke.py`](scripts/check-perf-smoke.py)). Never trade away hot-path speed silently.
 
 ### Article IV — Safety, Architecture & Dependency Discipline
-- **Zero `unsafe` in engine hot paths**: Safety and clarity are non-negotiable. Reach for data-oriented safe Rust, slice chunking, and stack scratch buffers before ever considering `unsafe`.
+- **Enforced `unsafe` boundaries**: Safety and clarity are non-negotiable. All simulation, model, asset, physics, rendering, runtime, and platform-logic crates compile with `#![forbid(unsafe_code)]` (or `#![cfg_attr(not(test), forbid(unsafe_code))]` where native test-only allocation instrumentation exists). Production `unsafe` is strictly quarantined to the single audited zero-dependency worker pool (`engine_parallel`) and OS/C-ABI/JNI host boundaries (`engine_desktop`, `engine_ios_scene`, `engine_cli`, Android FFI shim), enforced offline by [`scripts/check-unsafe-policy.py`](scripts/check-unsafe-policy.py). Reach for data-oriented safe Rust, slice chunking, and stack scratch buffers before ever considering `unsafe`.
 - **Strict, reviewable crate boundaries**: Dependencies flow cleanly through the layers defined in [architecture.md](docs/architecture.md) and enforced offline by [`scripts/check-architecture.py`](scripts/check-architecture.py). Never widen the allowlist merely to silence a check.
 - **Zero dependency sprawl**: Keep `Cargo.lock` tight and deliberate. Do not add external crates or `build.rs` scripts casually when clean, small, zero-dependency Rust solves the problem better and keeps compile times and Wasm sizes lean.
 - **Reproducible hygiene**: LF-only line endings (`0` CRLF), `--locked` builds, zero Clippy warnings (`-D warnings`), and clean formatting across Rust, Python, and Studio JS/CSS.
@@ -78,7 +78,7 @@ Before building a new feature, subsystem, or optimization—human or agent—run
 
 1. **Purpose**: Does this concretely advance **game-making capability**, **runtime/desktop/web performance**, or the **agent + human edit-to-verify loop**?
 2. **Layering**: Is it placed in the **lowest reusable crate** ([`docs/architecture.md`](docs/architecture.md)) with zero game-policy leakage?
-3. **Invariants**: Does it preserve **bit-exact native == `wasm32` determinism**, **zero added `unsafe`**, **zero unnecessary external crates**, and **clean `web/ship/` isolation**?
+3. **Invariants**: Does it preserve **bit-exact native == `wasm32` determinism** ([`scripts/check-determinism-math.py`](scripts/check-determinism-math.py)), **strict `#![forbid(unsafe_code)]` boundaries** ([`scripts/check-unsafe-policy.py`](scripts/check-unsafe-policy.py)), **zero unnecessary external crates**, and **clean `web/ship/` isolation**?
 4. **Agent & Human Parity**: If it introduces an authored component, setting, or diagnostic, is it **schema-backed**, **zero-compile inspectable/validated** via `kiln` CLI/MCP, and surfaced cleanly in Studio where appropriate?
 5. **Performance Budget**: Does it keep steady-state hot paths **zero-alloc / scratch-reusing** and pass `scripts/check-perf-smoke.py` without regression?
 6. **Proof**: What exact test, GPU/audio check, parity test, or benchmark proves it works—and did we actually run it?

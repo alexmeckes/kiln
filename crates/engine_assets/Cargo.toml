@@ -13,6 +13,7 @@ shader-compiler = ["dep:naga"]
 gltf-3d = ["dep:gltf"]
 
 [dependencies]
+engine_parallel.workspace = true
 ttf-parser = "=0.25.1"
 serde.workspace = true
 serde_json.workspace = true

@@ -1,5 +1,6 @@
 //! Browser bindings use the same simulation as the native runner.
 //! Rendering is deliberately separate so Node can run the simulation without a DOM/GPU.
+#![forbid(unsafe_code)]
 use engine_legacy::sample_scene;
 use engine_runtime::session::{
     PreparedScene, SessionPhase, SessionSave, WorldBundle, WorldSession,
