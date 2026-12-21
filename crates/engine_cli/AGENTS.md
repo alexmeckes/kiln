@@ -1,6 +1,6 @@
 # Agent and project interfaces
 
-Read the root instructions and `docs/code-map.md` before changing these interfaces.
+Read the root instructions and `docs/history/code-map.md` before changing these interfaces.
 
 `Project` in `project.rs` is the shared operation layer. `lib.rs`, `mcp.rs` and `service.rs` translate transports; they should not implement different authoring rules. `store.rs` owns single-scene transactions, `transaction/` owns guarded scene groups and the cooperating project lock, `content.rs` owns prefab source decisions, `scenario.rs` owns assertion evidence, and `toolchain.rs` owns trusted application builds and selection.
 
@@ -22,7 +22,7 @@ are immutable; publication uses the exact tested writes, original project observ
 and complete guards through `transaction/`. Reuse one request ID only for the same
 payload. Release authored locks before supervised baseline/candidate simulation.
 Compact evidence must report truncation explicitly; browser bundles are opt-in and
-native scenario success is not GPU or play-quality evidence. See `docs/changes.md`.
+native scenario success is not GPU or play-quality evidence. See `docs/guides/changes.md`.
 `changes/prefab.rs` derives complete prefab rollouts under the original query
 observation. Preserve explicit overrides and reject the entire proposal on any
 instance conflict. Store resolved scene writes in the ordinary candidate;

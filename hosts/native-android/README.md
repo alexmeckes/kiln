@@ -1,9 +1,9 @@
 # Android host template (`native-android@0`)
 
 A pinned Gradle project that `engine export --target android --package aab` renders per game
-(see [mobile exports](../../docs/mobile-exports.md#gradle-route-aab) and the
-[release pipeline](../../docs/release-pipeline.md#android-packaging)). The shell is Kotlin: an
-`EngineActivity` that drives MobileCore through the [Engine Embedding ABI](../../docs/mobile-hosts.md)
+(see [mobile exports](../../docs/guides/mobile-exports.md#gradle-route-aab) and the
+[release pipeline](../../docs/architecture/release-pipeline.md#android-packaging)). The shell is Kotlin: an
+`EngineActivity` that drives MobileCore through the [Engine Embedding ABI](../../docs/architecture/mobile-hosts.md)
 over the JNI layer of `crates/engine_desktop/src/native/mobile/jni.rs`. Files ending in `.tmpl` have
 `{{name}}` placeholders replaced and `{{#if name}}` blocks kept or dropped; everything else is
 copied as is. `README.md` and `versions.toml` are not copied into the project.

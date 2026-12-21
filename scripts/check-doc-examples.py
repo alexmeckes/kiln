@@ -2,14 +2,14 @@
 """Executable documentation test runner for Kiln CLI examples.
 
 Extracts fenced shell examples (`sh`, `bash`, `shell`) from `README.md` and
-`docs/agent-quickstart.md`, classifies runnable offline `kiln` commands
+`docs/guides/agent-quickstart.md`, classifies runnable offline `kiln` commands
 (skipping interactive players, servers, network/build-heavy commands), runs
 them against isolated temporary sandboxes using the real `kiln` binary, and
 verifies exit code 0 + valid JSON `{"ok": true, ...}` output.
 
 Zero external dependencies (Python 3 stdlib only). Supports:
   --kiln <PATH>     Path to built `kiln` binary (auto-detected if omitted)
-  --docs <FILE>...  Markdown files to check (default: README.md docs/agent-quickstart.md)
+  --docs <FILE>...  Markdown files to check (default: README.md docs/guides/agent-quickstart.md)
   --json            Emit structured JSON report
   --self-test       Fast unit self-test (<0.1s, no subprocesses)
 """
@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DOCS = ("README.md", "docs/agent-quickstart.md")
+DEFAULT_DOCS = ("README.md", "docs/guides/agent-quickstart.md")
 
 # Subcommands that start servers, interactive windows, or heavy Cargo/Wasm builds.
 SKIPPED_SUBCOMMANDS = frozenset(

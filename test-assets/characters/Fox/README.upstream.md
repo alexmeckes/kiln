@@ -14,7 +14,7 @@ Multiple animations cycles: Survey, Walk, Run.
 
 * [Display](https://github.khronos.org/glTF-Sample-Viewer-Release/?model=https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/./Models/Fox/glTF-Binary/Fox.glb) in SampleViewer
 * [Download GLB](https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/./Models/Fox/glTF-Binary/Fox.glb)
-* [Model Directory](./)
+* [Model Directory](.)
 
 ## Screenshot
 

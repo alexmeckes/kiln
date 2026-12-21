@@ -14,11 +14,11 @@ policy or allocate GPU resources.
 
 | Responsibility | Source | Contract |
 | --- | --- | --- |
-| GLB admission and source identities | [parse.rs](src/parse.rs), [lib.rs](src/lib.rs) | [Characters](../../docs/characters.md) |
-| Geometry, maps and embedded image decoding | [geometry.rs](src/geometry.rs), [textures.rs](src/textures.rs) | [Materials and lighting](../../docs/materials-lighting.md) |
-| Fixed-tick transform and morph resampling | [animation.rs](src/animation.rs), [morph_animation.rs](src/morph_animation.rs), [morph.rs](src/morph.rs) | [Animation modifiers](../../docs/animation-modifiers.md) |
-| Explicit node-map retargeting | [retarget.rs](src/retarget.rs) | [Retargeting](../../docs/retargeting.md) |
-| Bounded material programs and texture dependencies | [material_program.rs](src/material_program.rs) | [Material programs](../../docs/material-programs.md) |
+| GLB admission and source identities | [parse.rs](src/parse.rs), [lib.rs](src/lib.rs) | [Characters](../../docs/guides/characters.md) |
+| Geometry, maps and embedded image decoding | [geometry.rs](src/geometry.rs), [textures.rs](src/textures.rs) | [Materials and lighting](../../docs/reference/materials-lighting.md) |
+| Fixed-tick transform and morph resampling | [animation.rs](src/animation.rs), [morph_animation.rs](src/morph_animation.rs), [morph.rs](src/morph.rs) | [Animation modifiers](../../docs/reference/animation-modifiers.md) |
+| Explicit node-map retargeting | [retarget.rs](src/retarget.rs) | [Retargeting](../../docs/reference/retargeting.md) |
+| Bounded material programs and texture dependencies | [material_program.rs](src/material_program.rs) | [Material programs](../../docs/reference/material-programs.md) |
 
 ## Coordinate and identity contract
 
@@ -91,7 +91,7 @@ an absent tangent has zero XYZ so renderers can derive a frame from UV0.
 Missing normals are generated with a structured warning. Extensions other than
 `KHR_texture_transform`, sparse accessors, cameras, vertex colors, UV sets beyond
 UV1 and additional skin influence sets produce errors rather than silent loss. See the shared
-[material and lighting contract](../../docs/materials-lighting.md).
+[material and lighting contract](../../docs/reference/materials-lighting.md).
 
 These are parser bounds. An authoring/runtime consumer may have smaller scene,
 component, rig or GPU limits and must report those before committing an import.

@@ -4,7 +4,7 @@ Audit of the effects path on engine main `b78d6071` (Nov 12, 2026): `engine_plat
 (admission, ledger, durable section, wire, state), `engine_platform_host` (driver, journal,
 mock `DeviceLife`), the kernel host channels they rely on, and MobileCore's use of the driver
 (`engine_desktop` `native/mobile/{services,saves}.rs`). The contract is
-[platform services](../platform-services.md); its accepted limits are not reported as defects.
+[platform services](../architecture/platform-services.md); its accepted limits are not reported as defects.
 
 Every invariant row names its tests on main and one mutation. Each mutation is saved as
 `test-results/ps10/mutants/<name>.patch` with the tests expected to fail (`<name>.tests`) and,
@@ -108,7 +108,7 @@ Notes added (statuses are the orchestrator's): EI-637 fixed by `5c391ca9`
 (`j04_launch_compaction_…`); EI-662 superseded by MH-07's single `Saves::enqueue`; EI-369 fixed
 on main (`durable::save_loads_after_update_drops_config_key_and_experiment`), still open in the
 log; EI-411, EI-412 and EI-413 still present on main by reading although PS-4a merged; EI-628
-still true (`docs/code-map.md` says 17 crash windows; the host has 19). Read and not re-logged:
+still true (`docs/history/code-map.md` says 17 crash windows; the host has 19). Read and not re-logged:
 EI-362, EI-370, EI-398, EI-420, EI-440, EI-492, EI-682, EI-694, EI-700, EI-705, EI-727,
 EI-740–EI-743, the EI-661 residual, and the older list (EI-054 is fixed).
 

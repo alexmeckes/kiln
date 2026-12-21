@@ -615,11 +615,11 @@ mod tests {
         tempfile::tempdir().unwrap()
     }
 
-    /// The example block of docs/release-pipeline.md 'Release manifest' is the contract: it
+    /// The example block of docs/architecture/release-pipeline.md 'Release manifest' is the contract: it
     /// parses (its art paths need not exist for `parse`; unknown modules fail later, in merge).
     #[test]
     fn the_documented_example_parses() {
-        let doc = include_str!("../../../../docs/release-pipeline.md");
+        let doc = include_str!("../../../../docs/architecture/release-pipeline.md");
         let section = doc.split("## Release manifest").nth(1).unwrap();
         let block = section
             .split("```toml\n")

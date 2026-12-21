@@ -9,5 +9,5 @@ and monotonically increasing reveal keys. `instances.scene.json` reveals all row
 verification also draws the first 13. `burst.json` starts at tick 100,000,000 to
 exercise exact integer clocks; browser proofs rebase it to zero before stepping.
 
-See [instance rendering](../../docs/instance-rendering.md) for commands, evidence
+See [instance rendering](../../docs/reference/instance-rendering.md) for commands, evidence
 scope and the separate Blender acceptance requirement.

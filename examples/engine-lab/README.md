@@ -52,13 +52,13 @@ Select scenes in Studio, then enter Play:
   around its right edge, climb the gold stair lane, and walk off the landing.
   The readout shows requested versus actual movement, shortfall, grounded state
   and vertical velocity. A separate capsule owns collision; the visual rig follows
-  its resolved pose. The reusable [physics bridge](../../docs/character-root-motion.md)
+  its resolved pose. The reusable [physics bridge](../../docs/reference/character-root-motion.md)
   performs conversion and submission, while the game owns inputs and HUD text.
 
 - **Moving platforms and one-way ledges** — A/D or arrows walk, Space jumps,
   S/Down drops and R restarts. Ride the horizontal ferry and vertical lift to
   reach the summit. Inspect support UUIDs, drop exclusions and requested/applied
-  carry in `engine.character_motor2d@1`. See [platform contracts](../../docs/platforms2d.md)
+  carry in `engine.character_motor2d@1`. See [platform contracts](../../docs/reference/platforms2d.md)
   for guarded scene preparation and the compiled native/Wasm proof.
 - **Terrain courier** — The courier course uses connected ground with outer
   edges and inner corners, two palettes sharing one terrain group, decorative
@@ -68,7 +68,7 @@ Select scenes in Studio, then enter Play:
   Regenerate through `python3 scripts/dev/prepare-terrain-course.py --publish`
   (add `--replace` only after reviewing an existing course). Verify with
   `node scripts/verify/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY`. See
-  [terrain rules](../../docs/tilesets.md) for the explicit mask convention.
+  [terrain rules](../../docs/reference/tilesets.md) for the explicit mask convention.
 - **14 · Slopes, query combat and jointed mechanisms** — A/D or arrows move,
   Space jumps, S/Down drops through one contiguous tile ledge, E fires a swept
   bolt, and F checks a melee volume. Traverse the compound crate and tile slopes,
@@ -76,7 +76,7 @@ Select scenes in Studio, then enter Play:
   the rider and attack counters while mechanisms retain their current state.
   The HUD and typed `lab.mechanics_course@1` resource expose attack results;
   `engine.physics_joint_state2d@1` exposes each joint's completed observations.
-  See [the mechanisms guide](../../docs/mechanics2d.md) for bounds and controls.
+  See [the mechanisms guide](../../docs/reference/mechanics2d.md) for bounds and controls.
   Author through `python3 scripts/dev/prepare-mechanics-course.py --publish`
   (an existing scene requires `--replace`), then verify with
   `node scripts/verify/check-mechanics-course.mjs NEW_OUTPUT_DIRECTORY` after a current

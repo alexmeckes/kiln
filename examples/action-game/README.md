@@ -25,7 +25,7 @@ Once the relays are online, the HUD shows any required kills, then guides you
 to that sector's exit. A pulse costs 15 energy. Release the button between
 pulses, even after the cooldown ends.
 
-Run the [pulse HUD check](../../docs/native-feedback-capture.md) to see ready,
+Run the [pulse HUD check](../../docs/guides/native-feedback-capture.md) to see ready,
 charging, held and rearmed states in four screenshots from one scenario.
 
 | Input | Action |
@@ -65,7 +65,7 @@ can be restored in the live scene. It uses `EngineWorld::validate_scene_overlay`
 to check the saved definitions against the installed scene validators, including
 the game's audio and follow-rig rules, without changing the world. Untouched
 animation tracks can stay borrowed. Its time is included in
-`phase.restore_validation`. See the [CPU profiling contract](../../docs/performance-api.md)
+`phase.restore_validation`. See the [CPU profiling contract](../../docs/guides/performance-api.md)
 for the timing fields and replay checks.
 
 `game/src/lib.rs` declares typed contracts and scheduling; `rules.rs` implements
@@ -147,7 +147,7 @@ node scripts/browser/check-animation-controller-browser.mjs --output test-result
 ```
 
 Use fresh output directories. The animation and navigation probes
-[poll a single component](../../docs/game-verification.md#reading-one-live-component)
+[poll a single component](../../docs/guides/game-verification.md#reading-one-live-component)
 while waiting for a transition. They compare each component with the complete
 snapshot at named phases. See `component_observations` in each report.
 These checks include typed transition decisions,
@@ -155,14 +155,14 @@ phase handoff, physical controls and complete saved continuation during interrup
 blends. The browser check records HUD labels, frame work on the browser thread
 and Wasm memory capacity. Full mission and campaign scenarios still exercise
 the same game rules. Omit `--gzip-snapshots` to keep plain JSON.
-The [storage guide](../../docs/build-storage.md#retaining-test-evidence-and-old-packages)
+The [storage guide](../../docs/guides/build-storage.md#retaining-test-evidence-and-old-packages)
 lists other checks with compressed output. For paired release measurements
-on native, Node and Chromium, see [Signal Run simulation](../../docs/performance.md#signal-run-simulation).
+on native, Node and Chromium, see [Signal Run simulation](../../docs/history/performance.md#signal-run-simulation).
 
 The follow-camera obstruction sphere sweep excludes the player and sensors.
 Its resolved distance, hit entity and minimum-distance limitation are inspectable
 and checkpointed. It does not depenetrate a camera starting inside geometry.
-See the [character contract](../../docs/characters.md) for asset and rig limits,
+See the [character contract](../../docs/guides/characters.md) for asset and rig limits,
 public inspect/prepare requests, state-machine semantics and unsupported data.
 
 The standalone player has a named browser-local save slot with Save/Load buttons.
@@ -193,7 +193,7 @@ inspect the planned route and progress. `node scripts/verify/check-signal-naviga
 --output NEW_DIRECTORY --gzip-snapshots` from the SDK root checks complete native/Wasm snapshots
 and saved route continuation; `scripts/browser/check-navigation-browser.mjs` exercises
 physical controls, both GPU backends and the shipped overlay. See
-[engine navigation contracts](../../docs/navigation.md) for bounds and exclusions.
+[engine navigation contracts](../../docs/reference/navigation.md) for bounds and exclusions.
 
 `game/src/effects.rs` triggers shared particle emitters for pulse impacts, relay
 restoration and movement dust. Impact origins are captured before defeated drones

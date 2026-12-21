@@ -18,7 +18,7 @@ committed output differs (the JSON byte for byte, the PNGs pixel for pixel).
 
 ## Strip layout
 
-The layout a LUT generator must write (`docs/pixel-presentation.md`, "Tone, palette
+The layout a LUT generator must write (`docs/architecture/pixel-presentation.md`, "Tone, palette
 exactness and LUTs"; `engine_render/src/renderer_lut.rs`):
 
 - A cube of edge `N` (16 or 32) is an `N² × N` PNG, row 0 at the top.
