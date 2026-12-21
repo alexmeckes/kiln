@@ -305,7 +305,12 @@ mod tests {
         if std::env::var_os("ENGINE_UPDATE_GOLDEN").is_some() {
             std::fs::write(&path, &xml).unwrap();
         }
-        assert_eq!(xml, std::fs::read_to_string(&path).unwrap());
+        assert_eq!(
+            xml.replace("\r\n", "\n"),
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("\r\n", "\n")
+        );
         assert!(!xml.contains("monochrome"));
         assert!(
             !res.path()

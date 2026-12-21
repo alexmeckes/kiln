@@ -1673,7 +1673,10 @@ fn export_targets_are_discoverable_and_transport_rejections_match() {
         .map(|target| target["target"].as_str().unwrap())
         .collect();
     names.sort_unstable();
-    assert_eq!(names, ["android", "ios", "macos", "web", "windows"]);
+    assert_eq!(
+        names,
+        ["android", "ios", "linux", "macos", "web", "windows"]
+    );
     let unavailable = if cfg!(target_os = "macos") {
         "windows"
     } else {
@@ -1814,7 +1817,6 @@ fn decals_and_dormant_mesh_particles_export_typed_assets_with_original_guards() 
         assert!(output.join("assets").join(asset).is_file());
     }
 }
-#[allow(dead_code)]
 #[path = "../../engine_physics/examples/support/physical_characters.rs"]
 mod physical_fixture;
 #[test]

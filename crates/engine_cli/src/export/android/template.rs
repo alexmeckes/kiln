@@ -661,8 +661,8 @@ mod tests {
         }
         let expected = fs::read(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
-            String::from_utf8_lossy(actual),
-            String::from_utf8_lossy(&expected),
+            String::from_utf8_lossy(actual).replace("\r\n", "\n"),
+            String::from_utf8_lossy(&expected).replace("\r\n", "\n"),
             "{name} differs from its golden (ENGINE_UPDATE_GOLDEN=1 rewrites it)"
         );
     }
