@@ -237,7 +237,7 @@ harness does not assume savings. Inspect its retained report before claiming any
 game, export or rendering result. Automated acceptance is distinct
 from a future fresh-agent productivity evaluation.
 
-The [October 8 acceptance record](project-query-acceptance.json) retains the
+The [October 8 acceptance record](evidence/project-query-acceptance.json) retains the
 Tactics proof and actual CLI reply sizes. Selecting its campaign texture returned
 2,920 bytes versus 163,478 for full-scene inspection, with one call each. Looking
 up the ten known atlas consumers plus complete guards returned 12,388 bytes in

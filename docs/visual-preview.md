@@ -132,7 +132,7 @@ publishes a separate guarded text edit only in its disposable fixture. The helpe
 owns/closes its loopback service and browsers, copies at most 16 MiB of assets,
 and creates no game, build cache or export.
 
-[Recorded acceptance](visual-preview-acceptance.json) covers both backends and
+[Recorded acceptance](evidence/visual-preview-acceptance.json) covers both backends and
 running/frozen preview. The local synchronous calls took 2.1 ms (WebGPU) and
 2.4 ms (WebGL); these individual warm observations exclude capture and GPU
 completion. The source fixture and complete state/save comparisons are retained

@@ -275,9 +275,9 @@ It exposes bounded structured diagnostics through CLI/MCP/HTTP, refuses stale
 application fallback and never builds or runs startup. It is not runtime, composed
 world, device or export acceptance; reports enumerate unchecked scope.
 
-[iOS native export](ios-exports.md) adds arm64 Simulator and unsigned device apps using the shared mobile runtime loop and wgpu Metal renderer. Touch uses UIKit safe areas; resign-active saves and releases devices, and become-active recreates them around the retained window. Single-scene/development bounds apply; device signing, store distribution and physical-phone acceptance remain separate. See [iOS evidence](ios-acceptance.json).
+[iOS native export](ios-exports.md) adds arm64 Simulator and unsigned device apps using the shared mobile runtime loop and wgpu Metal renderer. Touch uses UIKit safe areas; resign-active saves and releases devices, and become-active recreates them around the retained window. Single-scene/development bounds apply; device signing, store distribution and physical-phone acceptance remain separate. See [iOS evidence](evidence/ios-acceptance.json).
 
-[Android development export](mobile-exports.md) adds an arm64 native APK, shared Rust runtime/wgpu rendering, captured touch controls, background suspension and app-private save restoration. The initial host supports single scenes and development signing; world/page streaming, production store packaging, physical-device performance remain outside this Android slice. Consult the [mobile acceptance record](mobile-acceptance.json) for actual device evidence.
+[Android development export](mobile-exports.md) adds an arm64 native APK, shared Rust runtime/wgpu rendering, captured touch controls, background suspension and app-private save restoration. The initial host supports single scenes and development signing; world/page streaming, production store packaging, physical-device performance remain outside this Android slice. Consult the [mobile acceptance record](evidence/mobile-acceptance.json) for actual device evidence.
 
 The [Android Gradle route](mobile-exports.md#gradle-route-aab) (`--package aab --channel lab|internal`, `engine verify-package`) renders the pinned `hosts/native-android` template into a signed bundle and a lab universal APK with 16 KB-aligned native libraries, target API 36 and a Java inset bridge. It needs the Gradle wrapper and AGP cache (I-7); the lab overlay proxy, host modules and the Kotlin `EngineActivity` are not part of this v0, and no Play upload has been run.
 
@@ -335,7 +335,7 @@ state. The focused fixture includes real browser save/load across page reloads.
 
 Date: October 18, 2026. Stage: guarded multi-scene authoring, isolated campaign debugging, three independent games, reusable 2D/3D gameplay systems, incremental development builds, standalone player packaging, a shared skinned-character pipeline, and multi-scene campaign sessions. Imported-character game integration and standalone save/reload pass on both desktop GPU backends. Twelve earlier fresh-agent submissions passed independent simulation checks and 47/48 browser runs; conflicting fixture instructions invalidate that cohort's strict clean admission. Twenty complete edit-to-play samples measured 7.87s median and 10.14s p95, narrowly missing the 10s target. The full public-preview design gates remain open.
 
-The [engine capability expansion](engine-capabilities-acceptance.json) adds bounded
+The [engine capability expansion](evidence/engine-capabilities-acceptance.json) adds bounded
 3D hulls/compounds and queries, triangle-derived navigation and traversal, local
 shadows/material detail, animation modifiers and morphs, additive world composition,
 and measured rich text/grid layout. Its 990 passing workspace tests, exact
@@ -357,7 +357,7 @@ traversal, sampled dynamic obstacle closures and bounded local crowd avoidance.
 Read-only CLI/MCP/HTTP preparation returns the original guards for persistence;
 Studio displays routes without changing simulation. Signal Run sentinels patrol,
 pursue and return through the same follower, with a separate detour/blocked/island
-course. See [navigation contracts](navigation.md) and [milestone evidence](navigation-acceptance.json).
+course. See [navigation contracts](navigation.md) and [milestone evidence](evidence/navigation-acceptance.json).
 
 Dedicated [2D navigation](navigation2d.md) routes through explicit weighted world-XY
 grids with conservative radius-plus-skin clearance. Optional physical followers
@@ -382,7 +382,7 @@ collisions, delayed collision/death sub-emitters, static mesh particles, opaque-
 soft fading and receiver-clipped decals. Exact native/Wasm collision saves and
 actual WebGPU/WebGL rendering are verified separately. Remaining limits include
 GPU particle trails, general-purpose GPU particle programs, volumetrics and exact per-pixel fragment-list compositing; bounded weighted transparency is available. See the
-[particle contracts](particles.md) and [acceptance evidence](particles-acceptance.json).
+[particle contracts](particles.md) and [acceptance evidence](evidence/particles-acceptance.json).
 
 [CPU particle-attached trails](particle-trails.md) now share ribbon rendering and the 4,096-point world budget with standalone trails. Birth serials isolate histories, completed motion includes collisions, detached tails drain after death, saturation drops only new trails with saved receipts, and exact saves retain histories.
 
@@ -409,7 +409,7 @@ from state hashes.
 Studio's [direct debugger frame handoff](debugger.md#direct-agent-handoff-to-an-open-studio)
 exposes the existing startup-free preview to agents. It returns an exact-state,
 canvas-submission and live UI-layout receipt while freezing automatic ticks,
-including paused domains. A [fresh-agent trial](feedback-loop-acceptance.json)
+including paused domains. A [fresh-agent trial](evidence/feedback-loop-acceptance.json)
 identified duplicated experiment setup as the missing connection; guarded native
 edit/check operations already completed in 0.243 seconds in that local fixture.
 This is state-checked local feedback, not verified publication provenance or GPU
@@ -433,7 +433,7 @@ remains separate evidence.
 [Compact scenario feedback](scenario-feedback.md) provides opt-in bounded assertion
 and JSON-pointer projections through CLI/MCP/HTTP. Selection follows complete
 execution and save-continuation checks; full output remains the default and the
-verifier explicitly retains it. [The UI/VFX iteration proof](scenario-feedback-acceptance.json)
+verifier explicitly retains it. [The UI/VFX iteration proof](evidence/scenario-feedback-acceptance.json)
 compares failed-before/passed-after guarded edits and exact browser states on both
 rendering backends without creating a game or copying build caches.
 
@@ -465,11 +465,11 @@ CPU quad and trail [material effects](effect-materials.md) now reuse owner surfa
 
 ## Implemented architecture
 
-Multi-scene worlds now use a directed graph on an ordinary authored scene, resolved through shared project operations. A `WorldSession` owns one active engine and one optional prepared candidate. Explicitly session-scoped typed resources transfer before destination startup. Additive layers share one simulation and physics world; bounded region streaming prepares atomic membership changes with hysteresis. Explicit persistent roots and descendants carry live components across travel, and composed worlds preserve a continuous clock. Scene IDs, entry edges, source hashes and nonrestorable control epochs guard candidate activation. Failed candidate admission retains the current game. Campaign saves bind the entire world revision and restore complete active checkpoints without rerunning startup. Opt-in `engine.world_archive@1` also retains complete unloaded base scenes, including their loaded layers, with a 4 MiB aggregate budget; clock declarations rebase producer timestamps while local timers freeze. Current persistent groups and session resources win on reentry. Opt-in `engine.world_layer_archive@1` retains ordinary unloaded-layer entities, deletions and spawned descendants per base/source, with frozen component clocks and guarded, byte-bounded admission. Live shared resources and solver state remain authoritative; complete checkpoint witnesses validate the dormant records. Export packages all declared world members, including dormant additive layers, and their asset union. The [world guide](worlds.md) defines authoring, inspection, session scenarios and the current bounds; [recorded world acceptance](world-acceptance.json) covers 28 functional/content-integrity checks across Studio and the player on WebGPU/WebGL2, with raw player transport anomalies retained separately.
+Multi-scene worlds now use a directed graph on an ordinary authored scene, resolved through shared project operations. A `WorldSession` owns one active engine and one optional prepared candidate. Explicitly session-scoped typed resources transfer before destination startup. Additive layers share one simulation and physics world; bounded region streaming prepares atomic membership changes with hysteresis. Explicit persistent roots and descendants carry live components across travel, and composed worlds preserve a continuous clock. Scene IDs, entry edges, source hashes and nonrestorable control epochs guard candidate activation. Failed candidate admission retains the current game. Campaign saves bind the entire world revision and restore complete active checkpoints without rerunning startup. Opt-in `engine.world_archive@1` also retains complete unloaded base scenes, including their loaded layers, with a 4 MiB aggregate budget; clock declarations rebase producer timestamps while local timers freeze. Current persistent groups and session resources win on reentry. Opt-in `engine.world_layer_archive@1` retains ordinary unloaded-layer entities, deletions and spawned descendants per base/source, with frozen component clocks and guarded, byte-bounded admission. Live shared resources and solver state remain authoritative; complete checkpoint witnesses validate the dormant records. Export packages all declared world members, including dormant additive layers, and their asset union. The [world guide](worlds.md) defines authoring, inspection, session scenarios and the current bounds; [recorded world acceptance](evidence/world-acceptance.json) covers 28 functional/content-integrity checks across Studio and the player on WebGPU/WebGL2, with raw player transport anomalies retained separately.
 
-Two fresh-agent development tasks on frozen SDK `84c3c71` added Relay Annex and repaired a wrong mission edge. Both passed independent replay/save/export checks and all eight Studio/player browser runs; the Annex also passed two backend-specific physical Studio control runs. The [results](world-evaluation-results.json) retain two prior zero-turn Git setup failures, one temporary-file scope deviation, five verified delivery anomalies, and the distinction between participant and coordinator browser evidence. This is a two-task development observation, not a general success-rate or full-protocol-clean claim; the [protocol](world-evaluation.md) records the scope.
+Two fresh-agent development tasks on frozen SDK `84c3c71` added Relay Annex and repaired a wrong mission edge. Both passed independent replay/save/export checks and all eight Studio/player browser runs; the Annex also passed two backend-specific physical Studio control runs. The [results](evidence/world-evaluation-results.json) retain two prior zero-turn Git setup failures, one temporary-file scope deviation, five verified delivery anomalies, and the distinction between participant and coordinator browser evidence. This is a two-task development observation, not a general success-rate or full-protocol-clean claim; the [protocol](world-evaluation.md) records the scope.
 
-A subsequent HTTP worker-pool fix prevents queued connections from waiting indefinitely behind keep-alive clients. The [follow-up verification](world-acceptance.json) records 260 workspace tests, current native/Wasm campaign and legacy replay, and 28 Studio/player browser checks after that fix; it does not change the frozen agent-trial results.
+A subsequent HTTP worker-pool fix prevents queued connections from waiting indefinitely behind keep-alive clients. The [follow-up verification](evidence/world-acceptance.json) records 260 workspace tests, current native/Wasm campaign and legacy replay, and 28 Studio/player browser checks after that fix; it does not change the frozen agent-trial results.
 
 Workspace crates separate generic engine behavior from example-game rules. `engine_core` wraps Bevy ECS storage with stable UUIDs, typed component/resource registration, plugins, ordered startup/tick systems, logical input actions (scalar/axis input channels, not a gameplay command layer), entity lifecycle, hierarchy matrices, snapshots and checkpoints. `engine_assets` independently parses bounded GLB nodes, skins, materials and animation data for native and Wasm consumers. `game_arena` owns the legacy arena rules. `engine_runtime` installs the application factory selected by a game project and provides validated save envelopes.
 
@@ -506,7 +506,7 @@ skips unrelated path variables; every observation still inventories and hashes
 current files. Tests cover same-size/same-mtime edits, additions, deletions and
 missing include files. The source benchmark compares complete build-input
 digests, including dependency promotions and fallback decisions. The
-[source-scan acceptance](source-scan-acceptance.json) records the paired scan and
+[source-scan acceptance](evidence/source-scan-acceptance.json) records the paired scan and
 complete warm verification measurements, exact native/Wasm saves and negative
 freshness controls, together with host-load and storage limits.
 [Native feedback](native-feedback.md) provides an explicit dev-only compile and
@@ -532,7 +532,7 @@ Original source/executable/context and catalog/document guards bind new writes;
 exact retries use the existing durable scene journal. Neither native workflow
 selects a paired browser publication.
 The identity format changes once for legacy exact saves; it does not migrate
-checkpoints. [Focused acceptance](build-identities-acceptance.json) passes the
+checkpoints. [Focused acceptance](evidence/build-identities-acceptance.json) passes the
 four-domain build matrix, exact checkpoint continuation/rejection, authoring guard
 invalidation, failure/concurrent publication and real same-simulation Studio
 reload/save continuation on both GPU backends. Measured results and limits are
@@ -674,7 +674,7 @@ unchanged solver history. Checkpoint validation checks backend membership, handl
 configuration and derived observations. `examples/physics-joints.scene.json` is the
 four-mechanism lab. Later mechanism extensions add explicit rope limits and
 latched solver-impulse breakage; multibody articulations remain outside the contract.
-The [joint acceptance record](physics-joints-acceptance.json) retains the Rust
+The [joint acceptance record](evidence/physics-joints-acceptance.json) retains the Rust
 checks, four exact native/Wasm fixtures, an actively failing numerical negative
 control and reviewed captures from both desktop browser backends.
 
@@ -697,7 +697,7 @@ return original publication guards; detached Wasm previews omit game callbacks.
 Declared property ownership rejects physical movement and competing writers.
 This is bounded property sequencing, without nested timelines, automatic camera
 cuts, arbitrary component mutation or blending between competing sequence owners.
-See [recorded sequence acceptance](sequences-acceptance.json) for verification scope.
+See [recorded sequence acceptance](evidence/sequences-acceptance.json) for verification scope.
 
 [Prefab composition](prefab-composition.md) adds bounded nesting, single-parent
 variants, typed named parameters and field provenance. Sources pin their complete
@@ -708,7 +708,7 @@ queries expose inherited content as resolved projections. Dependency-aware teste
 rollouts retain parameters and overrides, reject untracked edits, and report
 unchanged pins explicitly. This excludes a visual variant editor, automatic
 repinning, atomic source-and-scene publication and scripted parameter expressions.
-See [composition acceptance](prefab-composition-acceptance.json) for current evidence.
+See [composition acceptance](evidence/prefab-composition-acceptance.json) for current evidence.
 
 [Animation modifiers](animation-modifiers.md) add explicit conditioned multi-leaf
 event streams with deterministic marker merging; physics-independent sampled
@@ -730,11 +730,11 @@ The [Engine Lab](../examples/engine-lab/README.md) is a separate application for
 crate; scene publication and asset imports use guarded public project operations.
 New material fields expose repairable field diagnostics, while light limits, blend
 ownership and physics authority are enforced during authored and runtime validation.
-[Milestone evidence](development-milestone-acceptance.json) records exact native/Wasm
+[Milestone evidence](evidence/development-milestone-acceptance.json) records exact native/Wasm
 continuation, the lab's forty browser checks across both GPU backends, and review fixes.
-[Material evidence](materials-lighting-acceptance.json) separately records pixel
+[Material evidence](evidence/materials-lighting-acceptance.json) separately records pixel
 counterfactuals and the normal-map defect caught by the first GPU run.
-[Movement and animation evidence](movement-animation-acceptance.json) records the
+[Movement and animation evidence](evidence/movement-animation-acceptance.json) records the
 next pass: capsule/tile movement, additive layers, translation root motion, exact
 replays and 68 functional checks across both browser backends.
 
@@ -750,11 +750,11 @@ source-only inspection without claiming custom registry validation.
 
 `examples/tactics-game` is Lumen Tactics: a three-mission turn-based campaign with two unit roles, action points, weighted movement, line-of-sight attacks, paced enemy turns, victory/defeat/restart, input controls, UI, audio, and complete saves. All game rules live in its independent Rust crate. Its campaign playthrough uses real logical inputs and clears all three missions; native and Wasm compare complete state, including save continuation during movement and enemy turns.
 
-`examples/action-game` is Signal Run: a hub and two separately authored missions in an independent third-person action game with capsule movement, sprint energy, jumping across a real gap, triangle-mesh ramps, stairs, sentinel combat, three relay checkpoints, defeat/restart and extraction. The dispatch hub unlocks Relay Yard after District completion, with portable progression and fresh local objectives on re-entry. Its character authoring pipeline prepares licensed CesiumMan geometry, skin and imported locomotion; idle is a rest pose and jump/pulse are original poses on the imported joints. An authored animation machine maps the game’s motion parameter to those clips. Game rules remain outside engine crates. Scene, character and original ramp/sound changes go through guarded public MCP operations. [Prior recorded acceptance](action-game-acceptance.json) covers the six-joint articulated placeholder, including five scenarios, exact native/Wasm state and both desktop GPU backends. [Character acceptance](character-acceptance.json) separately records the imported scene: all five exact native/Wasm scenarios, actual WebGPU/WebGL2 full missions, physical controls, and standalone UI save/reload/restart. Prior evidence is not relabeled as new-character evidence.
+`examples/action-game` is Signal Run: a hub and two separately authored missions in an independent third-person action game with capsule movement, sprint energy, jumping across a real gap, triangle-mesh ramps, stairs, sentinel combat, three relay checkpoints, defeat/restart and extraction. The dispatch hub unlocks Relay Yard after District completion, with portable progression and fresh local objectives on re-entry. Its character authoring pipeline prepares licensed CesiumMan geometry, skin and imported locomotion; idle is a rest pose and jump/pulse are original poses on the imported joints. An authored animation machine maps the game’s motion parameter to those clips. Game rules remain outside engine crates. Scene, character and original ramp/sound changes go through guarded public MCP operations. [Prior recorded acceptance](evidence/action-game-acceptance.json) covers the six-joint articulated placeholder, including five scenarios, exact native/Wasm state and both desktop GPU backends. [Character acceptance](evidence/character-acceptance.json) separately records the imported scene: all five exact native/Wasm scenarios, actual WebGPU/WebGL2 full missions, physical controls, and standalone UI save/reload/restart. Prior evidence is not relabeled as new-character evidence.
 
 Exports contain a dedicated standalone player and an explicit runtime allowlist, excluding Studio source, authoring controls and project API probes. Runtime image/mesh/audio loads verify content hashes before import/decode. Player lifecycle pauses on suspension and reports overload rather than silently dropping active simulation time. Named standalone Save/Load controls use browser-local IndexedDB with the same validated save envelope. Candidate restoration, assets and draw admission complete before replacing the current runtime; successful loads pause. An explicit UTF-8 project `CREDITS.md`, bounded to 64 KiB, is included and hashed on export. GitHub Actions runs SDK checks plus independent game build/test/conformance/export/player smoke jobs. See [performance methods and measurements](performance.md) for measured evidence and its limits.
 
-Separate [durable progress saves](progress-saves.md) let games migrate domain state across compiled releases and seed typed resources before fresh startup. Signal Run and Lumen Tactics each pass an explicit compiled v1-to-v2 fixture upgrade with exact native/Wasm receipts and resumed state. Studio and standalone player save/inspect/load flows passed real browser checks. [Progress acceptance](progress-saves-acceptance.json) records the evidence, including the 12-idle-tick continuation bound and unchanged strict full-checkpoint rules.
+Separate [durable progress saves](progress-saves.md) let games migrate domain state across compiled releases and seed typed resources before fresh startup. Signal Run and Lumen Tactics each pass an explicit compiled v1-to-v2 fixture upgrade with exact native/Wasm receipts and resumed state. Studio and standalone player save/inspect/load flows passed real browser checks. [Progress acceptance](evidence/progress-saves-acceptance.json) records the evidence, including the 12-idle-tick continuation bound and unchanged strict full-checkpoint rules.
 
 Optional [Windows/macOS exports](desktop-exports.md) default to the complete
 standalone player inside a Rust system-WebView window. Shared CLI/MCP/HTTP and
@@ -763,7 +763,7 @@ and launch receipts. Verified payloads and app-scoped native save slots survive
 relocation and relaunch. Host-only builds produce an unsigned macOS `.app` or
 Windows portable executable folder; signing, notarization, installers and
 auto-updates remain outside this scope.
-[Acceptance](desktop-export-acceptance.json) records local macOS package/integrity
+[Acceptance](evidence/desktop-export-acceptance.json) records local macOS package/integrity
 and a real arm64 Mac WKWebView render/save/relaunch with identical snapshots and
 saved JSON across distinct loopback origins. Windows shell/CLI cross-target checks
 pass; that WebView acceptance does not establish actual Windows execution,
@@ -779,7 +779,7 @@ exporter first. [Native segmented streaming](audio.md#native-desktop-streaming)
 uses bounded background decoding, source-phase windows and saved logical clocks.
 [Native DSP](audio.md#native-desktop-dsp) supports high/low-pass filters, stereo-linked
 compression and shared resolved box/physics occlusion. Independent audio speed,
-reverb and rooms remain unsupported. The [macOS acceptance](native-player-acceptance.json) records real
+reverb and rooms remain unsupported. The [macOS acceptance](evidence/native-player-acceptance.json) records real
 Metal window execution, audio callbacks, disk-save relaunch and 26 exact Wasm
 simulation states. A separate OS keyboard/mouse check covers movement, UI,
 save/load, camera preservation and pause/resume. Public native exports and the
@@ -796,7 +796,7 @@ use private staged resources, a 2 MiB per-turn byte cap and a 2 ms soft yield ta
 allocation and material compilation remain nonpreemptible. Browser GPU/audio
 budgets remain separate. The three-scene helper
 checks native/Wasm continuation and resource lifetimes; it does not establish
-process RSS, seamless streaming or Windows execution. The [completed macOS closeout](native-verification-closeout.json) verifies current native presentation, staged transfer bounds, cancellation, exact Wasm continuation and packaged save/relaunch. The original [resource record](resource-loading-acceptance.json) and [staged-upload record](gpu-upload-acceptance.json) retain earlier attempts and browser stress measurements.
+process RSS, seamless streaming or Windows execution. The [completed macOS closeout](evidence/native-verification-closeout.json) verifies current native presentation, staged transfer bounds, cancellation, exact Wasm continuation and packaged save/relaunch. The original [resource record](evidence/resource-loading-acceptance.json) and [staged-upload record](evidence/gpu-upload-acceptance.json) retain earlier attempts and browser stress measurements.
 
 Native terrain/tile page delivery now uses the shared ledger with a separate
 two-worker, 8 MiB encoded/8 MiB decoded pool. Complete guarded candidates retain
@@ -804,10 +804,10 @@ terrain edits, physics and world tickets across residency changes and restore.
 Required-page boundaries hold ticks; cancellation pauses active requests until
 explicit resume. The small fixture passes headless native traversal, cancellation,
 eviction and save continuation plus exact Wasm replay and real WebGPU/WebGL
-rendering. The [completed macOS closeout](native-verification-closeout.json) also
+rendering. The [completed macOS closeout](evidence/native-verification-closeout.json) also
 passes real native presentation, cancelled delivery and disk-save continuation.
 See the [page contract](resource-loading.md#native-terrain-and-tile-pages) and
-[original evidence](native-pages-acceptance.json).
+[original evidence](evidence/native-pages-acceptance.json).
 
 [Focused application discovery](discovery.md) exposes bounded catalog search and
 exact descriptor/JSON-pointer lookup through CLI, MCP and HTTP. It uses the
@@ -829,7 +829,7 @@ Queries never compile, run startup, recover pending decisions or mutate authored
 sources. This is still a bounded rescan of at most 64 documents, not a persistent
 index or arbitrary relationship inference. The proof command is
 `python3 scripts/check-project-query.py --output NEW_DIRECTORY --export`.
-[Acceptance evidence](project-query-acceptance.json) records all ten Tactics atlas
+[Acceptance evidence](evidence/project-query-acceptance.json) records all ten Tactics atlas
 consumers, stale observations, guarded reimport, exact native/Wasm continuation,
 and an exported-player rendering/save smoke check. Its single-field lookup used
 2,920 reply bytes versus 163,478 for full-scene inspection; the consumer lookup
@@ -847,7 +847,7 @@ remain unchanged during preparation and evaluation. This covers scene content
 against the selected compiled application, not candidate Rust compilation or an
 inference that native simulation establishes browser rendering or game quality.
 
-The [change-plan acceptance record](change-plans-acceptance.json) retains two
+The [change-plan acceptance record](evidence/change-plans-acceptance.json) retains two
 private-game proofs, 12 passing native baseline/candidate runs, failed/stale
 publication rejection, exact publication/retries and grouped undo. Ten matching
 Wasm/browser captures cover both preview sides on WebGPU/WebGL and the candidate
@@ -865,7 +865,7 @@ of build freshness. Compact UTF-8 source overlays preserve exact authored bytes
 and legacy plan readability within the existing artifact bounds. This covers
 declared scenario tests; it does not run candidate Rust tests or infer missing
 coverage.
-The [suite acceptance record](change-suites-acceptance.json) records all eleven
+The [suite acceptance record](evidence/change-suites-acceptance.json) records all eleven
 declared tests across both games plus two previews, 26 passing baseline/candidate
 runs, stale-test conflicts with fresh builds, a failing mandatory regression,
 publication/retry/undo and five matching Wasm/browser captures. It distinguishes
@@ -878,7 +878,7 @@ completed results and runs untouched sides; admitted work without a durable
 result becomes failed interruption evidence rather than being replayed. Exact
 control retries retain their original acknowledgment, and publication still uses
 the existing fixed-evidence and source guards. See [background evaluations](changes.md#run-a-background-evaluation).
-The [job acceptance record](change-jobs-acceptance.json) covers all five declared
+The [job acceptance record](evidence/change-jobs-acceptance.json) covers all five declared
 Tactics scenarios plus preview on both sides, 2,408 native ticks, observed live
 status, guarded publication/retry/undo, and subprocess cancellation/death recovery.
 Its test counts distinguish the earlier broad CLI run from final focused checks;
@@ -892,7 +892,7 @@ The complete original inventory and mandatory regression suite feed the ordinary
 candidate, background job and grouped publication contracts. Sources remain
 unchanged read dependencies. This adds explicit project-wide propagation, not
 nested prefab authoring or live-state migration.
-The [rollout acceptance record](prefab-changes-acceptance.json) retains 339 passing
+The [rollout acceptance record](evidence/prefab-changes-acceptance.json) retains 339 passing
 CLI tests, the final focused checks and a compiled two-scene Tactics proof: all
 five mandatory regressions pass on both sides, both new-value previews pass on
 the candidate and intentionally fail on the baseline, and exact publication,
@@ -907,7 +907,7 @@ include exact changes and full-candidate hashes; large payloads are opt-in.
 Indexed/skinned imports require explicit character ownership; incompatible node
 or palette changes, competing edits and linked prefab mutations fail explicitly.
 Copy texture imports preserve atlas dimensions. See [asset pipeline](asset-pipeline.md)
-for scope, [acceptance](asset-pipeline-acceptance.json) for evidence and
+for scope, [acceptance](evidence/asset-pipeline-acceptance.json) for evidence and
 [agent-first architecture](agent-first-architecture.md) for the
 authoring direction. This does not add automatic prefab propagation, custom-field
 reference inference or arbitrary rig remapping.
@@ -926,7 +926,7 @@ catalog identity. Built-in dormant particle/audio references use this same path.
 Lumen Tactics declares its campaign texture and sound, and its updated proof
 harness binds the texture in the same atlas recipe rather than applying a separate
 repair. This covers authored component data, not resource defaults or arbitrary
-runtime asset choices. [Acceptance](asset-dependencies-acceptance.json) records
+runtime asset choices. [Acceptance](evidence/asset-dependencies-acceptance.json) records
 701 workspace tests, both compiled native/Wasm fixtures and real browser export
 checks. The guide gives reproducible commands; earlier acceptance records retain
 their original scope and are not relabelled as new evidence.
@@ -934,7 +934,7 @@ their original scope and are not relabelled as new evidence.
 [2D character platforms](platforms2d.md) add explicit translating support,
 character-only one-way landing/drop-through, support UUIDs and swept carry
 receipts. A persistent blocked-carrier observation prevents rising prescribed
-lifts from forcing riders through ceilings. The [acceptance record](platforms2d-acceptance.json)
+lifts from forcing riders through ceilings. The [acceptance record](evidence/platforms2d-acceptance.json)
 includes 850 workspace tests, exact native/Wasm solver comparisons and a complete
 585-tick Engine Lab summit route with zero falls. That record covers the earlier
 box-platform contract. Rotating platforms, global one-way rigid-body collision and
@@ -977,9 +977,9 @@ Scene edits supply exact-byte document revisions, the authoring-schema catalog i
 
 [Project transactions](project-transactions.md) add guarded groups of scene documents through `Project::transaction`, CLI `transact`, MCP `engine_transact` and HTTP `/api/transact`. Creation, replacement and deletion validate one candidate overlay with every consumed world member guarded. One durable decision, exact retries and grouped undo cover the writes. Cooperating Project readers use a shared project lock and finish pending decisions before observing the group; raw filesystem readers do not have that guarantee. Recovery verifies archived bytes and the complete read set without rerunning plugins from a changed build. Rust/build files and prefab source archives remain separate.
 
-The [tooling acceptance record](campaign-tools-acceptance.json) retains workspace and fault/recovery checks, the 1,813-tick native/Wasm campaign comparison, 14 debugger capture checks across WebGPU/WebGL with exact full-state verification, and seven generated-project/cache-isolation checks. It also retains the initial larger debug request's deadline failure.
+The [tooling acceptance record](evidence/campaign-tools-acceptance.json) retains workspace and fault/recovery checks, the 1,813-tick native/Wasm campaign comparison, 14 debugger capture checks across WebGPU/WebGL with exact full-state verification, and seven generated-project/cache-isolation checks. It also retains the initial larger debug request's deadline failure.
 
-The [campaign agent results](campaign-agent-results.json) report two fresh participants on frozen SDK `5153dc8`, separately from the earlier trials. Canal Loop creation passed eight independent headless gates, all four Studio/player browser configurations, and both Studio backends' physical mission entry, return and save UI checks. The audited credit repair passed the original campaign and four browser configurations, but its longer independent replay timed out. A separately recorded unchanged serial diagnostic also timed out, leaving full repair replay/parity unverified. The repair helper also wrote temporary scratch outside its assigned project; no clean protocol claim is made for that attempt. Both attempts remain in the denominator, with participant claims, coordinator checks, technical image reviews and limitations reported separately. Physical standalone Canal traversal and human enjoyment remain unverified; the [protocol](agent-campaign-evaluation.md) defines the exact required scope.
+The [campaign agent results](evidence/campaign-agent-results.json) report two fresh participants on frozen SDK `5153dc8`, separately from the earlier trials. Canal Loop creation passed eight independent headless gates, all four Studio/player browser configurations, and both Studio backends' physical mission entry, return and save UI checks. The audited credit repair passed the original campaign and four browser configurations, but its longer independent replay timed out. A separately recorded unchanged serial diagnostic also timed out, leaving full repair replay/parity unverified. The repair helper also wrote temporary scratch outside its assigned project; no clean protocol claim is made for that attempt. Both attempts remain in the denominator, with participant claims, coordinator checks, technical image reviews and limitations reported separately. Physical standalone Canal traversal and human enjoyment remain unverified; the [protocol](agent-campaign-evaluation.md) defines the exact required scope.
 
 Scenarios apply named actions and evaluate JSON-pointer assertions over registered state. Reports include actual/expected values, pass/fail, completed tick, seed, revisions, catalog, state hash and faults. Check `passed`, independently of transport `ok`. Code compilation errors expose source spans; they are not represented as gameplay assertion failures.
 
@@ -996,7 +996,7 @@ sprite previews, tile inspection, paint/fill/rectangle operations, reusable room
 stamps, original guards, existing apply/retry and undo. Engine Lab includes a
 playable courier level and Lumen Tactics uses animated role templates. See
 [sprites](sprites.md), [tilesets](tilesets.md), and the
-[acceptance record](content2d-acceptance.json).
+[acceptance record](evidence/content2d-acceptance.json).
 
 ## Current boundaries
 
@@ -1006,13 +1006,13 @@ The gameplay/UI/2D-lighting expansion adds [typed behavior composition](behavior
 share ordinary guarded scene authoring. Behavior preparation is read-only; UI
 input commits in Rust; lighting never changes physics or picking.
 
-The [acceptance record](gameplay-ui-lighting-acceptance.json) records passing
+The [acceptance record](evidence/gameplay-ui-lighting-acceptance.json) records passing
 focused checks, native/Wasm comparisons and both browser rendering backends.
 That historical native attempt was incomplete: worker deadline assertions failed
 and later test/export processes stalled before `main`. Subsequent evidence covers
 [WKWebView stress playback and save/relaunch](desktop-exports.md#packaged-performance-on-macos),
-the [native macOS resource/UI/audio/save closeout](native-verification-closeout.json),
-and [native feedback capture with packaged-player regression](native-feedback-capture-acceptance.json).
+the [native macOS resource/UI/audio/save closeout](evidence/native-verification-closeout.json),
+and [native feedback capture with packaged-player regression](evidence/native-feedback-capture-acceptance.json).
 These records cover their specific fixtures and builds; later Windows DX12 native
 player, co-op, hot-reload, and Wave 14 release benchmark verification are recorded
 in [native player](native-player.md), [multiplayer](multiplayer.md), and
@@ -1087,13 +1087,13 @@ Renderer tests validate shader entry points and GLSL ES translation, actual impo
 
 Project acceptance is separate from the legacy arena/physics/MotionPlugin conformance scripts: a fresh project must compile its custom registry into both applications, expose it through agent operations, produce matching simulation evidence, retain a working build after deliberate compile failure, recover, and export a runnable package. See `scripts/check-project-workflow.py` and the independent workshop game's tests.
 
-The [IK and retargeting acceptance](ik-retargeting-acceptance.json) records 449 passing
+The [IK and retargeting acceptance](evidence/ik-retargeting-acceptance.json) records 449 passing
 workspace tests, exact native/Wasm transfer and pose reconstruction, four lab replays,
 96 browser checks across WebGPU/WebGL2 and a verified standalone export. Earlier
 worker timeouts, harness corrections and one unresolved aborted sprite request from
 a prior browser run remain recorded alongside the clean final run.
 
-The [directional locomotion acceptance](directional-locomotion-acceptance.json)
+The [directional locomotion acceptance](evidence/directional-locomotion-acceptance.json)
 records 471 passing workspace tests, explicit 2D blend spaces, Y-axis root turns,
 five native/Wasm scenario endpoints, exact restored continuation, 124 checks across
 ten WebGPU/WebGL2 contexts and a standalone locomotion-scene export. Geometry,
@@ -1103,7 +1103,7 @@ turning-frame and consumption limits remain explicit in the linked contracts.
 
 1. Tighten measured loading/frame/build budgets with named-device evidence, then expand physical mobile, Safari/Firefox and GPU-loss coverage.
 2. Expand the prespecified agent evaluation beyond the successful Relay Collector creation pilot to both reference genres, diagnosis and repair tasks, repeated trials and a matched baseline. One pilot does not establish a completion-rate or cost advantage. See `docs/agent-evaluation.md`.
-3. Expand the bounded animation/character capabilities through measured physical contact/balance needs and migration/versioning with executable compatibility contracts. Shared-body IK, explicit surface anchors and planar motion warping now have engine fixtures; automatic ground probes, foot-normal alignment and bounded capsule balance now have a separate physics adapter; separate contact-gated dynamic ragdoll balance assistance is available; anatomical muscle control and automatic gait inference remain outside the contract. [Character cohort results](character-cohort-results.json) preserve technical outcomes, transcript contamination, the retained browser failure and unverified human artistic review; a clean isolated repeat remains necessary before claiming protocol success.
+3. Expand the bounded animation/character capabilities through measured physical contact/balance needs and migration/versioning with executable compatibility contracts. Shared-body IK, explicit surface anchors and planar motion warping now have engine fixtures; automatic ground probes, foot-normal alignment and bounded capsule balance now have a separate physics adapter; separate contact-gated dynamic ragdoll balance assistance is available; anatomical muscle control and automatic gait inference remain outside the contract. [Character cohort results](evidence/character-cohort-results.json) preserve technical outcomes, transcript contamination, the retained browser failure and unverified human artistic review; a clean isolated repeat remains necessary before claiming protocol success.
 4. Extend tracing and debugger retention/session ownership where measured development tasks need them; complete accessibility and public-preview gates.
 
 ## Streamed 2D geometry
@@ -1215,7 +1215,7 @@ keep bounded outgoing graph clocks advancing, while destination events/root moti
 retain exclusive gameplay authority. These are bounded extensions: no recursive
 view graph, alpha-texture masks, animation inertialization or automatic gameplay
 input policy is implied. See the guides for commands and fixture scope.
-The [recorded acceptance](presentation-surfaces-acceptance.json) pins source and
+The [recorded acceptance](evidence/presentation-surfaces-acceptance.json) pins source and
 artifact hashes, device scope and cleanup; it does not certify later changes.
 
 Finite GPU emitters also expose shared burst/drain/stop/restart behavior capabilities,
@@ -1223,7 +1223,7 @@ a finished condition and typed sequence cues. Ordered preflight accounts for pen
 requests and intervening clears across owners. Isolated sequence preview advances
 selected GPU targets only; saved continuation never reissues effects. See
 [GPU controls](gpu-particles.md#behavior-and-sequence-controls) and the
-[recorded acceptance](gpu-controls-acceptance.json).
+[recorded acceptance](evidence/gpu-controls-acceptance.json).
 
 ## Web platform host slice
 

@@ -81,7 +81,7 @@ Small-scene timings were noisier: the 32-entity/eight-edit cell slowed from
 with test instrumentation, not an assertion that every workload improves.
 
 Recorded measurements and source-bound validation are in
-[atomic-staging-acceptance.json](atomic-staging-acceptance.json).
+[evidence/atomic-staging-acceptance.json](evidence/atomic-staging-acceptance.json).
 
 The remaining whole-scene encoding/decoding costs are explicit. Skipping untouched
 components would change custom deserialization, hooks and required-component

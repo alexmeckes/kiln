@@ -8,7 +8,7 @@ this is integration evidence, not a fresh-agent evaluation or a Godot benchmark.
 **Web acceptance passed on both backends, and native macOS acceptance passed.**
 The relocated Workshop package restored an exact paused save in a second process
 and resumed in a third. The separate SDK fixture passed GPU/audio, modal/drag,
-save/relaunch and exact Wasm replay checks. The [record](workshop-shipping-trial.json)
+save/relaunch and exact Wasm replay checks. The [record](evidence/workshop-shipping-trial.json)
 pins source hashes, timings, reports and limits, including the earlier failed attempts.
 
 ## Findings and repairs
@@ -92,7 +92,7 @@ The native package check used a fresh desktop compiler cache. After its processe
 stopped, guarded maintenance removed another 1,614,802,944 allocated bytes from
 `.engine/desktop-target`. Packages, saves, evidence, selected publications and the
 SDK cache remain; build status is still ready and current. The
-[native follow-up](ui-native-acceptance.json) closes the accumulated UI records'
+[native follow-up](evidence/ui-native-acceptance.json) closes the accumulated UI records'
 native gate while preserving their original fixture/browser/mobile scope.
 
 These changes are on [PR #7](https://github.com/alexmeckes/kiln/pull/7).

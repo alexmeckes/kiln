@@ -1,7 +1,7 @@
 # World authoring development trials
 
 Status: **two development observations completed** against frozen SDK
-`84c3c71444411f31015440a264c2922cd91ab1df`. The [retained results](world-evaluation-results.json)
+`84c3c71444411f31015440a264c2922cd91ab1df`. The [retained results](evidence/world-evaluation-results.json)
 record an add-level attempt (16.5 minutes of 45) and a one-field travel repair
 (5.0 minutes of 20). Both passed independent replay/save/export checks and the
 four-run Studio/player browser matrix; the added Annex also passed physical

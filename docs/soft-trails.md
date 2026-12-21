@@ -60,5 +60,5 @@ center-pixel checks require fading to respond. Both browser backends compare
 complete initial/continued native/Wasm scene state and exact same-runtime restored
 pixels. Paired hard/soft cases check stable render-target and ribbon-buffer capacity.
 
-The [recorded acceptance](soft-trails-acceptance.json) pins the checked sources,
+The [recorded acceptance](evidence/soft-trails-acceptance.json) pins the checked sources,
 builds and local evidence. It describes that run, not later changes or untested GPUs.

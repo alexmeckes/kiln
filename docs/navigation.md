@@ -519,7 +519,7 @@ search in every pair. These are local observations, not portable timing budgets.
 At 512 regions, requested allocation bytes fell from 1,959,711 to 232,523.
 Requested bytes are allocator traffic, not retained heap or RSS. Baking/index
 construction, physics, rendering, serialization and multiple actors are outside
-these measurements. The [acceptance record](navigation-scaling-acceptance.json)
+these measurements. The [acceptance record](evidence/navigation-scaling-acceptance.json)
 pins the sources, binaries, checks and measurement scope.
 
 ### Crowd capacity and measurement

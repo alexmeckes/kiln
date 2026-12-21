@@ -155,7 +155,7 @@ results demonstrate progress for this authored doorway; they do not establish a
 CPU speedup, dense-crowd guarantee or target frame rate. Timing remains subject to
 other work on the shared Mac.
 
-The [source-pinned acceptance record](navigation-passages-acceptance.json) retains
+The [source-pinned acceptance record](evidence/navigation-passages-acceptance.json) retains
 case coverage, hashes, timings and check results. Full evidence is local under
 `test-results/navigation-passages-20261101/`. SDK caches were reused; seven completed
 debug test executables (668 MiB allocated) were removed after process/open-file

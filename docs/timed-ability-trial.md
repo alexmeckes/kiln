@@ -86,7 +86,7 @@ directory. It checks freshness before and after execution and closes its browser
 Stop the service before offline cache cleanup. Changing proof source can invalidate
 the selected build; rebuild and pin the current publication before launching it.
 
-The [acceptance record](timed-ability-trial.json) pins source hashes, evidence paths
+The [acceptance record](evidence/timed-ability-trial.json) pins source hashes, evidence paths
 and scope. Raw logs, screenshots, requests and failed attempts are retained under
 `test-results/timed-ability-trial-20261025/`. The proof-owned 8.02 GiB Cargo cache
 and three obsolete publications were removed after all children exited; source,

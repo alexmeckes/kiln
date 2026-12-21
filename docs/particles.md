@@ -291,7 +291,7 @@ Export either gallery with the current SDK browser build:
 target/debug/engine export --project . --scene examples/particles3d.scene.json --web web --output NEW_DIRECTORY
 ```
 
-The [acceptance record](particles-acceptance.json) retains build identities,
+The [acceptance record](evidence/particles-acceptance.json) retains build identities,
 guarded game publication evidence, browser/save checks and measured costs.
 
 [Weighted transparency](area-transparency.md) optionally replaces center sorting for nonadditive 3D meshes, billboard particles and billboard trails. Additive effects follow resolve; XY painter ordering is unchanged. Shared triangle, radiance, device and target-memory limits apply.

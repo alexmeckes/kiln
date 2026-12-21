@@ -2,8 +2,8 @@
 
 Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Design, not
 implemented (drafted 2026-10-26, frozen 2026-10-26). The engine has never run on
-a physical phone: [mobile acceptance](mobile-acceptance.json) and
-[iOS acceptance](ios-acceptance.json) record an emulator and a Simulator only.
+a physical phone: [mobile acceptance](evidence/mobile-acceptance.json) and
+[iOS acceptance](evidence/ios-acceptance.json) record an emulator and a Simulator only.
 [Implementation status](implementation-status.md) stays authoritative. Companion
 designs: [mobile hosts](mobile-hosts.md), [release pipeline](release-pipeline.md),
 [platform services](platform-services.md) and
@@ -67,7 +67,7 @@ How the rows are measured and why the numbers hold together:
 - **Frames and pacing.** Frame rows count presented frames. A display callback the [frame pacer](mobile-hosts.md#frame-pacer) skips writes no frame record and is no interval, but its time and ticks count in `clock.active_s` and `ticks` (`frames.skipped` counts such callbacks after the warm-up). Frame and stall rows are judged only on runs with `pacing: active`, which `mobile-perf.py` soaks send by default. A `pacing: auto` run presents at the Idle and Deep idle rates when untouched: its frame rows are recorded, never judged, and `DL-PERF-IDLE-30` uses it.
 - **Memory.** iOS `phys_footprint`; Android total PSS (`dumpsys meminfo`). WebView builds add the WebView content process; where it cannot be read automatically the record says so in `limitations`.
 - **Battery.** Unplugged over Wi-Fi debugging at a fixed 50% brightness with auto-brightness off. Android uses the charge counter (µAh); iOS uses the reported battery level over the whole run, and the record states that level's resolution as a limitation.
-- **Size.** iOS downloads are larger for the same content because the store-encrypted executable does not compress. The measured engine baseline is about 43.0 MB uncompressed for the Arena fixture's release `aarch64-linux-android` library and 43.0 MB for its `aarch64-apple-ios` binary (`docs/mobile-acceptance.json`, `docs/ios-acceptance.json`). The budgets stay well below the stores' 200 MB lines (Play's compressed base-module limit; Apple's cellular-download prompt). All Android classes share one bundle, so the tier B number binds it.
+- **Size.** iOS downloads are larger for the same content because the store-encrypted executable does not compress. The measured engine baseline is about 43.0 MB uncompressed for the Arena fixture's release `aarch64-linux-android` library and 43.0 MB for its `aarch64-apple-ios` binary (`docs/evidence/mobile-acceptance.json`, `docs/evidence/ios-acceptance.json`). The budgets stay well below the stores' 200 MB lines (Play's compressed base-module limit; Apple's cellular-download prompt). All Android classes share one bundle, so the tier B number binds it.
 
 ## Lab builds
 

@@ -102,23 +102,23 @@ node scripts/check-material-browser.mjs --project examples/engine-lab --output t
 
 Choose fresh output directories for each browser run. These checks retain complete
 state, actual backend identity and screenshots; they do not measure mobile or
-production frame-time readiness. The [milestone evidence](../../docs/development-milestone-acceptance.json)
+production frame-time readiness. The [milestone evidence](../../docs/evidence/development-milestone-acceptance.json)
 records native/Wasm parity, browser checks and the remaining engine limits.
-The [movement and animation follow-up](../../docs/movement-animation-acceptance.json)
+The [movement and animation follow-up](../../docs/evidence/movement-animation-acceptance.json)
 records the character/tile scene, additive poses, extracted root translation and
 68 browser checks across WebGPU and WebGL2.
 
-The [IK and retargeting follow-up](../../docs/ik-retargeting-acceptance.json) records
+The [IK and retargeting follow-up](../../docs/evidence/ik-retargeting-acceptance.json) records
 explicit animation transfer, reconstructed pose modifiers, 96 browser checks
 across eight contexts and a verified standalone character-scene export.
 
-The [directional locomotion follow-up](../../docs/directional-locomotion-acceptance.json)
+The [directional locomotion follow-up](../../docs/evidence/directional-locomotion-acceptance.json)
 records explicit 2D blend spaces, translation/yaw extraction, five native/Wasm
 scenario endpoints and 124 browser checks across ten contexts. Each scenario also
 compares 60 restored versus uninterrupted Wasm ticks. A standalone locomotion
 export passes a functional player smoke check.
 
-The [collision locomotion follow-up](../../docs/collision-locomotion-acceptance.json)
+The [collision locomotion follow-up](../../docs/evidence/collision-locomotion-acceptance.json)
 records displacement/yaw capsule control, animation-to-physics receipts, nine
 native/Wasm scenario endpoints and 164 browser checks across twelve contexts.
 Wall-contact and airborne saves continue exactly in both browser backends; a

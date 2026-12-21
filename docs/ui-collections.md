@@ -407,15 +407,15 @@ cancellation, source replacement and save/load resets. Native adapter tests
 exercise RGBA painting and device routing. Window acceptance follows
 [the native player contract](native-player.md).
 
-The [item drag acceptance record](ui-collection-drag-acceptance.json) pins the
+The [item drag acceptance record](evidence/ui-collection-drag-acceptance.json) pins the
 expanded fixture's source and evidence. Native window acceptance remains separate
 from adapter tests and exact native/Wasm simulation parity.
 
-The [item destination acceptance record](ui-item-destinations-acceptance.json) records
+The [item destination acceptance record](evidence/ui-item-destinations-acceptance.json) records
 the extended fixture and the separate native window acceptance status.
 
-The [touch scrolling acceptance record](ui-touch-scroll-acceptance.json) records the shared gesture cases, browser touch checks and separate native host follow-up. Desktop window checks do not establish native touch support.
+The [touch scrolling acceptance record](evidence/ui-touch-scroll-acceptance.json) records the shared gesture cases, browser touch checks and separate native host follow-up. Desktop window checks do not establish native touch support.
 
-The [cell presentation acceptance record](ui-cell-presentation-acceptance.json) records
+The [cell presentation acceptance record](evidence/ui-cell-presentation-acceptance.json) records
 rich cell rendering, dormant image export, save restoration and the separate native
 window acceptance status.

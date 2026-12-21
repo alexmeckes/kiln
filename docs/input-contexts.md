@@ -178,5 +178,5 @@ Run the parity helper first so both fixture binaries are current. It requires
 and write to separate fresh directories without creating a game project. The
 browser helper keeps its web bindings with the evidence. The run does not test
 GPU rendering, a physical gamepad or the standalone IndexedDB envelope.
-See [recorded acceptance](input-contexts-acceptance.json) and
+See [recorded acceptance](evidence/input-contexts-acceptance.json) and
 [storage discipline](build-storage.md).

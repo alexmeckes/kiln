@@ -88,5 +88,5 @@ time. Complete initial/continued scenes compare between native and Wasm; each
 backend checks its own restored pixels. Failed parameter/vertex candidates preserve
 pixels, and continuation checks retain geometry-buffer capacities and render targets.
 
-[Recorded acceptance](effect-materials-acceptance.json) pins the checked sources,
+[Recorded acceptance](evidence/effect-materials-acceptance.json) pins the checked sources,
 build artifacts and local evidence; it does not certify later revisions or untested devices.

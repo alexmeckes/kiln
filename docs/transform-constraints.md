@@ -142,5 +142,5 @@ not claim native device rendering or mobile acceptance. Both helpers reuse the
 shared SDK target, require 12 GiB free and reject existing output directories.
 No game project or private compiler cache is created.
 
-See the [acceptance record](transform-constraints-acceptance.json) for tested
+See the [acceptance record](evidence/transform-constraints-acceptance.json) for tested
 builds, the batched-deletion integration fix and evidence limits.

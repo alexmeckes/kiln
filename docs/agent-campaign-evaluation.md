@@ -266,7 +266,7 @@ negatives and full positive controls are also mandatory before the launch barrie
 
 ## Cost per verified task
 
-Run `python3 scripts/campaign-evaluation/score.py --summarize docs/campaign-agent-results.json`
+Run `python3 scripts/campaign-evaluation/score.py --summarize docs/evidence/campaign-agent-results.json`
 to review an existing cohort without launching participants. Count every attempt's
 participant time, including failures, and divide by independently verified successes.
 Coordinator verification time is separate. Dollar totals require a recorded

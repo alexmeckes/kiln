@@ -120,7 +120,7 @@ counters are work diagnostics, not measured wall-time or allocation claims.
 
 Focused verification: `cargo test -p engine_core --test typed_queries --locked`.
 
-The [combined acceptance record](typed-queries-acceptance.json) includes queued
+The [combined acceptance record](evidence/typed-queries-acceptance.json) includes queued
 structural changes and exact JSON/native-Wasm continuation. The release
 `query_bench` example repeats work/allocation checks; see the
 [measurement scope](performance.md#typed-component-selection--2026-10-21).

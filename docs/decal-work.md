@@ -34,7 +34,7 @@ cases fell from 7,046–7,302 Rust allocation calls to 5,974 (15–18% fewer), a
 requested bytes decreased by approximately 98–122 KiB. Hidden decals instead
 added 13 calls and 4,584 requested bytes for the bounded index. These are Rust
 allocation-traffic counts, not live memory or driver allocations; no FPS or
-latency improvement is claimed. See the [acceptance record](decal-work-acceptance.json).
+latency improvement is claimed. See the [acceptance record](evidence/decal-work-acceptance.json).
 
 `capabilities_json().effects_expansion.receiver_lookup_entity_visits` counts
 entity entries inspected while resolving requested IDs for the latest view.

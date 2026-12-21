@@ -492,7 +492,7 @@ artifacts; Wasm emitted 238 compiled/0 fresh artifacts. Its private target used
 5,211,774,976 allocated bytes. Exact state and serialized-save checks passed.
 This initial probe identifies compiler output reuse as the useful next step;
 it is not a same-revision cache speedup comparison. Final comparison evidence
-is in [the portable acceptance report](first-run-builds-acceptance.json).
+is in [the portable acceptance report](evidence/first-run-builds-acceptance.json).
 
 The final local macOS pair used the same CLI hash, dev profile and all 1,917
 SDK input hashes. The cold fixture retained multiplier 26; the seeded fixture

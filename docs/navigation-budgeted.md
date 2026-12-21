@@ -127,7 +127,7 @@ budgeted ordering for three pairs (16 work units by default; pass a positional
 work-unit count after `--` to compare another quota), and checks identical first-route reports. It
 reports complete CPU tick peaks, time until all first routes arrive and total CPU
 work over equal horizons separately. Busy-host timings are observations, not a
-hard regression threshold. See the recorded [acceptance](navigation-budgeted-acceptance.json)
+hard regression threshold. See the recorded [acceptance](evidence/navigation-budgeted-acceptance.json)
 for the measured build and scope.
 
 ## Recorded workload

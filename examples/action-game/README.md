@@ -171,7 +171,7 @@ build. A successful load pauses; press Resume to play. Rejected/corrupt saves
 retain the current runtime. Slots use IndexedDB and require the same origin,
 player path and scene; they do not provide cloud synchronization or save migration.
 
-[Character acceptance](../../docs/character-acceptance.json) records the imported
+[Character acceptance](../../docs/evidence/character-acceptance.json) records the imported
 single scene, all five exact native/Wasm scenarios, full missions on WebGPU/WebGL2,
 physical controls, and standalone UI save/reload/restart. The older acceptance
 report remains evidence for the earlier rigid-part character. Neither report is

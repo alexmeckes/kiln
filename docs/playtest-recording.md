@@ -156,7 +156,7 @@ continuation. The obsolete exact checkpoint must reject the repaired scene.
 Reports, before/after snapshots, exports and images stay in the requested fresh
 output directory; no independent game, Cargo cache or SDK copy is created.
 
-[Recorded acceptance](playtest-acceptance.json) links the original reports and
+[Recorded acceptance](evidence/playtest-acceptance.json) links the original reports and
 source/artifact hashes. The measured repair-to-verification time is a local warm
 fixture observation, not a general speedup claim. Native WebView acceptance covers
 packaging/render/save/relaunch; recorder downloads are tested in Chromium.

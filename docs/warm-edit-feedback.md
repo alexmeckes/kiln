@@ -131,7 +131,7 @@ the before/after publications and hash receipts remain. An unused 47 MB static
 browser copy was removed; the rejected experiment's small native benchmark copy
 remains an evidence artifact. User caches were untouched.
 
-The [portable acceptance report](warm-edit-feedback-acceptance.json) records
+The [portable acceptance report](evidence/warm-edit-feedback-acceptance.json) records
 all trial/raw-report hashes, all ABBA samples and public-build reuse receipts,
 source/payload identities, exact verification and cleanup. Local raw evidence and
 the pinned ABBA runner are under `test-results/warm-edit-feedback-20261021`.

@@ -64,6 +64,6 @@ transition coverage, picking and eviction on both backends. Its immutable GLB
 inputs can be reused from the [mesh-detail proof](mesh-lod.md); record their hash
 rather than claiming a new simplification or physics proof.
 
-The [recorded acceptance](draw-selection-work-acceptance.json) identifies this run.
+The [recorded acceptance](evidence/draw-selection-work-acceptance.json) identifies this run.
 Allocation reduction does not establish frame time or game FPS. No new game,
 private build cache or platform host was added.

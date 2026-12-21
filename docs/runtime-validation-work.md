@@ -153,7 +153,7 @@ World validation and navigation following remain the largest profiled phases in
 this fixture. Their costs, and allocation traffic outside the optimized paths,
 remain follow-up candidates rather than claimed fixes.
 
-The [source-pinned acceptance record](runtime-validation-work-acceptance.json)
+The [source-pinned acceptance record](evidence/runtime-validation-work-acceptance.json)
 contains every lifecycle-stage aggregate, binary/source identities and cleanup
 receipts. Raw reports and complete states are retained under
 `test-results/runtime-performance-20261101/`. Baseline executables are losslessly

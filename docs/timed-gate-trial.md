@@ -80,4 +80,4 @@ and its longer reuse checks are separate from the fresh participant's result.
 Local evidence is under `test-results/timed-gate-trial-20261022/`, including frozen
 `participant-submission/`, `participant-submission.json`, `reuse-before.log`, and
 separate participant and final parity reports. The committed
-[acceptance record](timed-gate-acceptance.json) records the final scope and hashes.
+[acceptance record](evidence/timed-gate-acceptance.json) records the final scope and hashes.

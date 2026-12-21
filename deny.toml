@@ -1,9 +1,16 @@
-# Licence allowlist for `cargo deny check licenses` (REL-8 runs it in CI once cargo-deny is installed).
-# `crates/engine_cli/src/export/notices.rs` holds the same list and is the gate until then; a unit
-# test there asserts that the two agree.
+# Licence allowlist enforced in CI by `cargo deny check licenses` (.github/workflows/ci.yml).
+# `crates/engine_cli/src/export/notices.rs` holds the same list for export THIRD_PARTY_NOTICES
+# generation; a unit test there asserts that the two agree.
 
 [graph]
-targets = ["aarch64-linux-android", "aarch64-apple-ios"]
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+  "wasm32-unknown-unknown",
+  "aarch64-linux-android",
+  "aarch64-apple-ios",
+]
 
 [licenses]
 allow = [

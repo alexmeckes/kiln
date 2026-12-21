@@ -235,7 +235,7 @@ scheduler by themselves.
 All 216 complete sampled states and 660 restored continuation comparisons per
 host passed on native and Wasm. Seven ordered-diagnostic differential tests,
 37 existing navigation regression tests, the composition test, Clippy and format
-checks passed. The [acceptance record](composition-scaling-acceptance.json)
+checks passed. The [acceptance record](evidence/composition-scaling-acceptance.json)
 retains executable/source identities, both timing comparisons, isolated samples,
 proof scope and storage outcomes. Raw reports, complete compressed traces and
 the retained executables live under `test-results/composition-scaling-20261026/`.
@@ -288,7 +288,7 @@ Eleven ordered-diagnostic tests compare against the original owned-decoding
 loops, including malformed/default values, numeric forms and signed-zero bits,
 hierarchy failures and changed sources on subsequent calls. The existing physics,
 top-down movement and navigation suites provide 38 further regression tests.
-The [follow-up acceptance record](composition-validation-acceptance.json)
+The [follow-up acceptance record](evidence/composition-validation-acceptance.json)
 retains source/binary identities, native/Wasm continuation evidence, both timing
 matrices and storage scope. Raw reports and retained executables are under
 `test-results/composition-validation-20261026/`.
@@ -348,7 +348,7 @@ The original numeric predicate remains. Four direct contract tests now protect
 safe-range boundaries and float neighbors, nested values, completed custom JSON
 semantics, and codec error precedence/order. The temporary frozen-predicate
 self-comparison and random differential test were removed after reversion.
-The [serialization audit record](composition-encoding-audit.json) retains the
+The [serialization audit record](evidence/composition-encoding-audit.json) retains the
 candidate patch identity, original and final checks, timing matrices, component
 allocation evidence and storage inventory. Raw evidence is under
 `test-results/composition-encoding-20261026/`. This pass adds measurement and
@@ -413,7 +413,7 @@ read declarations. Checkpoint time measured 4.0767 → 3.9558 ms and restore tim
 8.9291 → 8.9648 ms. Neither is a claimed improvement. Spawn, destruction and
 survivor-stage measurements remain in the full report.
 
-See the [acceptance record](composition-live-validation-acceptance.json) for
+See the [acceptance record](evidence/composition-live-validation-acceptance.json) for
 source/binary identities, exact-state and save-continuation verification, callback
 and serialization regressions, all timing pairs and storage scope. Raw evidence
 and retained executables are under
@@ -472,7 +472,7 @@ At 64 actors, factory/build startup measured 24.3097 → 24.2454 ms, checkpoint
 3.7995 → 3.6103 ms and restore 8.5158 → 8.3418 ms. These secondary measurements
 are retained rather than used as acceptance gates.
 
-The [acceptance record](composition-invariants-acceptance.json) records ordered
+The [acceptance record](evidence/composition-invariants-acceptance.json) records ordered
 custom-serializer failures, malformed tween state, numeric transport boundaries,
 active-tween regressions, complete native/Wasm save continuation, source/binary
 identities and storage scope. Raw evidence and retained binaries are under

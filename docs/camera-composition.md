@@ -141,5 +141,5 @@ actual WebGPU/WebGL frames, and checks interpolation, host suspension, drawing p
 save continuation. Kernel pause is checked separately by the native/Wasm fixture.
 Use matching native CLI and `web/pkg` builds. Both helpers
 reuse the SDK target; no game or private compiler cache is created. See the
-[acceptance record](camera-composition-acceptance.json) for the exact tested build,
+[acceptance record](evidence/camera-composition-acceptance.json) for the exact tested build,
 coverage and evidence limits.

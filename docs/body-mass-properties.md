@@ -109,5 +109,5 @@ custom inertia respects locks. The verifier compares complete native/Node-Wasm s
 and checkpoints using the shared SDK target, two Cargo jobs, pinned tools and a
 fresh evidence directory. It creates no game, private cache, window or GPU context.
 
-[Recorded acceptance](body-mass-properties-acceptance.json) identifies the tested
+[Recorded acceptance](evidence/body-mass-properties-acceptance.json) identifies the tested
 source and artifacts; it does not establish correctness of future revisions.

@@ -58,7 +58,7 @@ launch, through background and resume (EI-115). So `resumed.json` carries the la
 tick rate, not the span times 60. A device ticks at 4 per presented frame up to 60 per second. Measured on `hk_pixel8`
 (Oct 27, software-rendered SwiftShader, about 9.5 presented frames per second, about 36 ticks per second): `--touch-span-s 40`
 gave 96 frames at `initial.json`, 1,767 at `background.json` and 1,779 at `resumed.json`. A phone ticks at up to 60 per second:
-with the 1,412-frame overhead the earlier AVD run recorded (`docs/mobile-acceptance.json`) about 45 s is the most that fits, so use
+with the 1,412-frame overhead the earlier AVD run recorded (`docs/evidence/mobile-acceptance.json`) about 45 s is the most that fits, so use
 40 or less everywhere. A truncated trace fails the run.
 
 On a phone: unlock it, keep USB or Wi-Fi debugging on, Samsung Auto Blocker off. The tap point is the Arena fixture's

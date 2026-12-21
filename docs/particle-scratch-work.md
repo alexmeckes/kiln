@@ -70,7 +70,7 @@ pixels and recovery after a weighted draw rejected with populated scratch. The
 native fixture checks rejection cleanup too. Repeat that browser route using the
 [runtime-rendering instructions](../scripts/README.md).
 
-See the [source-pinned acceptance](particle-scratch-work-acceptance.json). These
+See the [source-pinned acceptance](evidence/particle-scratch-work-acceptance.json). These
 allocation reductions do not establish frame time or FPS. No new game, private
 build cache or platform host is involved; keep reports/images/source and retire
 only completed proof executables after idle checks.

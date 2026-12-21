@@ -96,4 +96,4 @@ WebGL. The procedural geometry conformance helper compares complete native/Wasm
 checkpoints and continuation with one through four authored effects. Pixel hashes
 are compared within each backend, not across different GPU implementations.
 
-Recorded screen-effect results: [2026-10-30 acceptance](screen-effects-acceptance.json).
+Recorded screen-effect results: [2026-10-30 acceptance](evidence/screen-effects-acceptance.json).

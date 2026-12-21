@@ -242,7 +242,7 @@ python3 scripts/check-performance-campaign-summary.py
 ```
 
 This tooling refinement preserves all prior raw reports, their reproduction copies,
-their existing summaries and the portable `docs/performance-campaign.json` evidence.
+their existing summaries and the portable `docs/evidence/performance-campaign.json` evidence.
 It does not change the frozen thresholds or retrospectively regrade the cohort.
 New summaries use a new output path, record both input and summarizer hashes, and
 refuse to overwrite existing files. Use `performance-campaign-acceptance.mjs` for

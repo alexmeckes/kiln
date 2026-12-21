@@ -362,7 +362,7 @@ screenshot, bounded diagnostics and logs. The replay compares complete Android
 checkpoints and snapshots with the current Wasm application. Keep the SDK native
 and Wasm builds current. Emulator success establishes neither phone GPU speed,
 battery/thermal behavior nor audible speaker output. See the
-[mobile acceptance record](mobile-acceptance.json) for the exact measured scope.
+[mobile acceptance record](evidence/mobile-acceptance.json) for the exact measured scope.
 
 For changes to this host, run focused desktop input/UI/storage tests, export and
 wrapper tests, desktop native/shell Clippy, Android-target Clippy and this device

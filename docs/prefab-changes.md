@@ -176,7 +176,7 @@ removed dependency selection, parameter/override preservation, stale observation
 transport parity, fixed native
 evidence, exact publication retries and grouped undo.
 
-The [acceptance record](prefab-changes-acceptance.json) separates the full CLI
+The [acceptance record](evidence/prefab-changes-acceptance.json) separates the full CLI
 regression run, final focused/lint checks and the compiled-game proof. The final
 private Lumen Tactics run exercises all five mandatory cases plus two new-value
 previews across two linked scenes. All seven candidate runs pass; the two preview
