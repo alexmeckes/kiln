@@ -285,7 +285,7 @@ fn assert_profile_transports(
         cli["result"]["identity"]["input_digest"],
         expected["identity"]["input_digest"]
     );
-    let mut adapter = McpAdapter::new(directory, directory).unwrap();
+    let mut adapter = McpAdapter::new_with_surface(directory, directory, true, true).unwrap();
     adapter.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
     adapter.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let tools = adapter

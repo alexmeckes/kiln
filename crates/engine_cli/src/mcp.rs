@@ -14,8 +14,12 @@ use std::sync::{Arc, OnceLock};
 struct ToolRegistry {
     definitions: Vec<Value>,
     compact_definitions: Vec<Value>,
+    core_definitions: Vec<Value>,
+    core_full_definitions: Vec<Value>,
     tools_list_raw: Box<RawValue>,
     compact_tools_list_raw: Box<RawValue>,
+    core_tools_list_raw: Box<RawValue>,
+    core_full_tools_list_raw: Box<RawValue>,
     tool_names: Vec<String>,
     allowed_fields: Vec<Vec<String>>,
     required_fields: Vec<Vec<String>>,
@@ -29,6 +33,24 @@ fn registry() -> &'static ToolRegistry {
         let definitions = build_tool_definitions();
         let compact_definitions: Vec<Value> =
             definitions.iter().map(compact_tool_definition).collect();
+        let core_definitions: Vec<Value> = compact_definitions
+            .iter()
+            .filter(|tool| {
+                tool["name"]
+                    .as_str()
+                    .is_some_and(crate::self_teach::is_core_mcp_tool)
+            })
+            .cloned()
+            .collect();
+        let core_full_definitions: Vec<Value> = definitions
+            .iter()
+            .filter(|tool| {
+                tool["name"]
+                    .as_str()
+                    .is_some_and(crate::self_teach::is_core_mcp_tool)
+            })
+            .cloned()
+            .collect();
         #[derive(Serialize)]
         struct ToolsList<'a> {
             tools: &'a [Value],
@@ -47,6 +69,20 @@ fn registry() -> &'static ToolRegistry {
             .expect("compact tool definitions JSON"),
         )
         .expect("valid compact tool list JSON");
+        let core_tools_list_raw = RawValue::from_string(
+            serde_json::to_string(&ToolsList {
+                tools: &core_definitions,
+            })
+            .expect("core tool definitions JSON"),
+        )
+        .expect("valid core tool list JSON");
+        let core_full_tools_list_raw = RawValue::from_string(
+            serde_json::to_string(&ToolsList {
+                tools: &core_full_definitions,
+            })
+            .expect("core full tool definitions JSON"),
+        )
+        .expect("valid core full tool list JSON");
         let allowed_fields = definitions
             .iter()
             .map(|tool| {
@@ -87,8 +123,12 @@ fn registry() -> &'static ToolRegistry {
         ToolRegistry {
             definitions,
             compact_definitions,
+            core_definitions,
+            core_full_definitions,
             tools_list_raw,
             compact_tools_list_raw,
+            core_tools_list_raw,
+            core_full_tools_list_raw,
             tool_names,
             allowed_fields,
             required_fields,
@@ -137,21 +177,32 @@ pub struct McpAdapter {
     project: Project,
     web: PathBuf,
     compact_schemas: bool,
+    all_tools: bool,
     session: Arc<OperationSession>,
     initialized: bool,
     ready: bool,
 }
 
 impl McpAdapter {
-    /// Create an MCP adapter with compact tool schemas enabled by default.
+    /// Create an MCP adapter with the default Core 15-tool compact surface (`<10 KiB`).
     pub fn new(project: &Path, web: &Path) -> Result<Self, CliError> {
-        Self::new_with_options(project, web, true)
+        Self::new_with_surface(project, web, true, false)
     }
 
     pub fn new_with_options(
         project: &Path,
         web: &Path,
         compact_schemas: bool,
+    ) -> Result<Self, CliError> {
+        Self::new_with_surface(project, web, compact_schemas, !compact_schemas)
+    }
+
+    /// Create an MCP adapter with explicit schema compaction and Core vs All tool-list surface.
+    pub fn new_with_surface(
+        project: &Path,
+        web: &Path,
+        compact_schemas: bool,
+        all_tools: bool,
     ) -> Result<Self, CliError> {
         let project = Project::open(project)?;
         let web = if web.is_absolute() {
@@ -163,6 +214,7 @@ impl McpAdapter {
             project,
             web,
             compact_schemas,
+            all_tools,
             session: OperationSession::new(),
             initialized: false,
             ready: false,
@@ -224,10 +276,11 @@ impl McpAdapter {
                         "This bounded tool list has no pagination cursor",
                     ));
                 }
-                let tools = if self.compact_schemas {
-                    &registry().compact_definitions
-                } else {
-                    &registry().definitions
+                let tools = match (self.compact_schemas, self.all_tools) {
+                    (true, false) => &registry().core_definitions,
+                    (true, true) => &registry().compact_definitions,
+                    (false, false) => &registry().core_full_definitions,
+                    (false, true) => &registry().definitions,
                 };
                 Ok(json!({"tools": tools}))
             }
@@ -292,8 +345,10 @@ impl McpAdapter {
             return Err((-32602, "protocolVersion is required"));
         }
         self.initialized = true;
-        let instructions = if self.compact_schemas {
-            "Compact tool schemas are active (default): call kiln_discover {\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"<op>\"} to fetch full request schemas on demand (legacy engine_* tool aliases are also supported). Start with compact kiln_discover summaries, use kiln_set for ergonomic single-field scene edits, or inspect source scenes and preserve original document/catalog guards and complete query read sets for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
+        let instructions = if self.compact_schemas && !self.all_tools {
+            "Core MCP surface is active (default, 15 tools <10 KiB; Compact tool schemas are active (default)): call kiln_discover {\"request\":{\"operation\":\"list\",\"kind\":\"operation\"}} to discover all 67+ domain tools, or launch `kiln mcp --all-tools` to list them all in tools/list. Every kiln_* and legacy engine_* tool remains directly callable via tools/call even when omitted from the default Core list. Use kiln_set for ergonomic single-field scene edits, or inspect source scenes and preserve original document/catalog guards for authoring transactions. Tools are confined to the selected local project."
+        } else if self.compact_schemas {
+            "Compact tool schemas are active (default): call kiln_discover {\"request\":{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"<op>\"}} to fetch full request schemas on demand (legacy engine_* tool aliases are also supported). Start with compact kiln_discover summaries, use kiln_set for ergonomic single-field scene edits, or inspect source scenes and preserve original document/catalog guards and complete query read sets for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
         } else {
             "Start with compact kiln_discover summaries, then request the exact selected contracts you need (legacy engine_* tool aliases are also supported). Use kiln_set for ergonomic single-field scene edits, or inspect source scenes and preserve original document/catalog guards and complete query read sets for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
         };
@@ -465,10 +520,11 @@ impl McpAdapter {
                         "This bounded tool list has no pagination cursor",
                     );
                 }
-                let raw: &RawValue = if self.compact_schemas {
-                    &registry().compact_tools_list_raw
-                } else {
-                    &registry().tools_list_raw
+                let raw: &RawValue = match (self.compact_schemas, self.all_tools) {
+                    (true, false) => &registry().core_tools_list_raw,
+                    (true, true) => &registry().compact_tools_list_raw,
+                    (false, false) => &registry().core_full_tools_list_raw,
+                    (false, true) => &registry().tools_list_raw,
                 };
                 serde_json::to_writer(
                     out,
@@ -557,96 +613,16 @@ impl McpAdapter {
         let reg = registry();
         let definition = &reg.definitions[tool_index];
         let canonical_name = definition["name"].as_str().expect("tool name");
-        let properties = definition["inputSchema"]["properties"]
-            .as_object()
-            .expect("tool properties");
         let args_map = args.as_object().expect("object arguments");
-        if args_map.keys().any(|key| !properties.contains_key(key)) {
-            let mut unknown_fields: Vec<&str> = args_map
-                .keys()
-                .filter(|key| !properties.contains_key(*key))
-                .map(String::as_str)
-                .collect();
-            unknown_fields.sort_unstable();
-            let allowed = &reg.allowed_fields[tool_index];
-            let mut did_you_mean = serde_json::Map::new();
-            for &unknown in &unknown_fields {
-                let matches =
-                    crate::discovery::suggest_names(unknown, allowed.iter().map(String::as_str), 3);
-                if !matches.is_empty() {
-                    did_you_mean.insert(unknown.to_owned(), json!(matches));
-                }
-            }
-            let wraps_request = properties.contains_key("request");
-            let mut details = json!({
-                "tool": name,
-                "unknown_fields": unknown_fields,
-                "allowed_fields": allowed
-            });
-            if !did_you_mean.is_empty() {
-                details["did_you_mean"] = Value::Object(did_you_mean);
-            }
-            if wraps_request && let Some(op) = discover_operation_name(canonical_name) {
-                details["discover"] = json!({
-                    "operation": "get",
-                    "kind": "operation",
-                    "name": op
-                });
-                details["hint"] = json!(format!(
-                    "Nest operation parameters inside the 'request' object; call kiln_discover {{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"{op}\"}} for the exact request schema."
-                ));
-            } else if !allowed.is_empty() {
-                details["hint"] =
-                    json!(format!("Allowed fields for {name}: {}", allowed.join(", ")));
-            }
-            return Err(CliError::new(
-                "invalid_arguments",
-                format!(
-                    "Tool arguments contain unknown field(s): {}",
-                    unknown_fields.join(", ")
-                ),
-                details,
-            ));
-        }
-        let required = &reg.required_fields[tool_index];
-        if required.iter().any(|field| !args_map.contains_key(field)) {
-            let missing_fields: Vec<&str> = required
-                .iter()
-                .filter(|field| !args_map.contains_key(*field))
-                .map(String::as_str)
-                .collect();
-            let mut details = json!({
-                "tool": name,
-                "required": required,
-                "missing_fields": missing_fields,
-                "allowed_fields": &reg.allowed_fields[tool_index]
-            });
-            if missing_fields.contains(&"request")
-                && let Some(op) = discover_operation_name(canonical_name)
-            {
-                details["discover"] = json!({
-                    "operation": "get",
-                    "kind": "operation",
-                    "name": op
-                });
-                details["hint"] = json!(format!(
-                    "Pass the operation payload under arguments.request; call kiln_discover {{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"{op}\"}} for the exact request schema."
-                ));
-            } else {
-                details["hint"] = json!(format!(
-                    "Provide required field(s) for {name}: {}",
-                    missing_fields.join(", ")
-                ));
-            }
-            return Err(CliError::new(
-                "invalid_arguments",
-                format!(
-                    "Required tool argument(s) missing: {}",
-                    missing_fields.join(", ")
-                ),
-                details,
-            ));
-        }
+        crate::self_teach::validate_tool_arguments(
+            name,
+            canonical_name,
+            definition,
+            &reg.allowed_fields[tool_index],
+            &reg.required_fields[tool_index],
+            discover_operation_name(canonical_name),
+            args_map,
+        )?;
         fn text_ref<'a>(tool: &str, args: &'a Value, field: &str) -> Result<&'a str, CliError> {
             args.get(field).and_then(Value::as_str).ok_or_else(|| {
                 CliError::new(
@@ -1199,6 +1175,10 @@ pub fn tool_definitions() -> Vec<Value> {
 
 pub fn compact_tool_definitions() -> Vec<Value> {
     registry().compact_definitions.clone()
+}
+
+pub fn core_tool_definitions() -> Vec<Value> {
+    registry().core_definitions.clone()
 }
 
 fn discover_operation_name(tool_name: &str) -> Option<&'static str> {
@@ -2001,7 +1981,7 @@ fn rpc_error_with_data(id: Value, code: i32, message: &str, data: Value) -> Valu
 }
 
 pub fn run_stdio(project: &Path, web: &Path) -> Result<(), CliError> {
-    run_stdio_with_options(project, web, true)
+    run_stdio_with_surface(project, web, true, false)
 }
 
 pub fn run_stdio_with_options(
@@ -2009,7 +1989,16 @@ pub fn run_stdio_with_options(
     web: &Path,
     compact_schemas: bool,
 ) -> Result<(), CliError> {
-    let mut adapter = McpAdapter::new_with_options(project, web, compact_schemas)?;
+    run_stdio_with_surface(project, web, compact_schemas, !compact_schemas)
+}
+
+pub fn run_stdio_with_surface(
+    project: &Path,
+    web: &Path,
+    compact_schemas: bool,
+    all_tools: bool,
+) -> Result<(), CliError> {
+    let mut adapter = McpAdapter::new_with_surface(project, web, compact_schemas, all_tools)?;
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let stdout = std::io::stdout();

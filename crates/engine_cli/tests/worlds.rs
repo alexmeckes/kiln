@@ -360,9 +360,13 @@ fn world_requests_share_cli_http_mcp_results_and_reject_plain_scenes() {
         expected
     );
 
-    let mut adapter =
-        engine_cli::mcp::McpAdapter::new(fixture.directory.path(), fixture.directory.path())
-            .unwrap();
+    let mut adapter = engine_cli::mcp::McpAdapter::new_with_surface(
+        fixture.directory.path(),
+        fixture.directory.path(),
+        true,
+        true,
+    )
+    .unwrap();
     adapter.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
     adapter.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let list = adapter

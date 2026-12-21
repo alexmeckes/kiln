@@ -107,7 +107,13 @@ fn guarded_preview_transports_match_then_apply_retry_undo() {
             .any(|d| d["reason"] == "cooldown")
     );
     assert_eq!(http(directory.path(), &request)["result"], expected);
-    let mut mcp = engine_cli::mcp::McpAdapter::new(directory.path(), directory.path()).unwrap();
+    let mut mcp = engine_cli::mcp::McpAdapter::new_with_surface(
+        directory.path(),
+        directory.path(),
+        true,
+        true,
+    )
+    .unwrap();
     mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
     mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let list = mcp

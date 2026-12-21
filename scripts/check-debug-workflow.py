@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix="engine-debug-acceptance-") as directory
     checks.append({"name": "first failure, event provenance, replay and reproduction bundle", "passed": True})
 
     # A separate MCP process observes exactly the same durable experiment.
-    mcp = subprocess.Popen([str(WORKER), "mcp", "--project", str(project), "--web", str(ROOT / "web")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    mcp = subprocess.Popen([str(WORKER), "mcp", "--all-tools", "--project", str(project), "--web", str(ROOT / "web")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     def rpc(message, reply=True):
         mcp.stdin.write(json.dumps(message) + "\n")
         mcp.stdin.flush()

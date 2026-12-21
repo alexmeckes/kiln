@@ -12,7 +12,9 @@ fn mcp_discovers_and_executes_the_same_read_only_character_contract() {
             "../../../test-assets/characters/Fox/Fox.glb"
         ))
         .unwrap();
-    let mut adapter = engine_cli::mcp::McpAdapter::new(folder.path(), folder.path()).unwrap();
+    let mut adapter =
+        engine_cli::mcp::McpAdapter::new_with_surface(folder.path(), folder.path(), true, true)
+            .unwrap();
     adapter.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
     adapter.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let list = adapter

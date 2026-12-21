@@ -53,6 +53,7 @@ pub mod schema;
 pub mod script_check;
 pub mod scripted_runtime;
 pub mod see;
+pub mod self_teach;
 pub mod sequence;
 pub mod service;
 pub mod set;
@@ -82,11 +83,29 @@ use store::{MAX_DOCUMENT_BYTES, SceneStore, atomic_write_new, catalog_revision, 
 #[command(
     name = "kiln",
     version,
-    about = "Kiln — deterministic Rust game engine CLI, MCP server, and Studio host"
+    about = "Kiln — deterministic Rust game engine CLI, MCP server, and Studio host",
+    after_help = self_teach::CORE_HELP_FOOTER
 )]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct McpArgs {
+    #[arg(long, default_value = ".")]
+    pub project: PathBuf,
+    #[arg(long, default_value = "web")]
+    pub web: PathBuf,
+    /// List every MCP tool (67+ tools) on `tools/list` instead of the default 15-tool Core surface.
+    #[arg(long)]
+    pub all_tools: bool,
+    /// Serve compact tool schemas (default behavior; kept for backwards compatibility).
+    #[arg(long, conflicts_with = "full_schemas")]
+    pub compact_schemas: bool,
+    /// Serve full, uncompacted JSON schemas for every MCP tool on `tools/list`.
+    #[arg(long, conflicts_with = "compact_schemas")]
+    pub full_schemas: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -354,19 +373,8 @@ pub enum Command {
     },
     /// List the capabilities implemented by this local CLI.
     Capabilities,
-    /// Expose project tools through MCP 2025-11-25 stdio (compact tool schemas by default).
-    Mcp {
-        #[arg(long, default_value = ".")]
-        project: PathBuf,
-        #[arg(long, default_value = "web")]
-        web: PathBuf,
-        /// Serve compact tool schemas (default behavior; kept for backwards compatibility).
-        #[arg(long, conflicts_with = "full_schemas")]
-        compact_schemas: bool,
-        /// Serve full, uncompacted JSON schemas for every MCP tool on `tools/list`.
-        #[arg(long, conflicts_with = "compact_schemas")]
-        full_schemas: bool,
-    },
+    /// Expose project tools through MCP 2025-11-25 stdio (Core 15-tool surface <10 KiB by default).
+    Mcp(Box<McpArgs>),
     /// Discover scenes, imported assets, and supported project operations.
     Project {
         #[arg(long, default_value = ".")]
@@ -1339,13 +1347,13 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(|e| request_deserialization_error("serialization_error", "world", e))?,
         ),
-        Command::Mcp {
-            project,
-            web,
-            compact_schemas: _,
-            full_schemas,
-        } => {
-            mcp::run_stdio_with_options(&project, &web, !full_schemas)?;
+        Command::Mcp(args) => {
+            mcp::run_stdio_with_surface(
+                &args.project,
+                &args.web,
+                !args.full_schemas,
+                args.all_tools || args.full_schemas,
+            )?;
             Ok(Value::Null)
         }
         Command::NetworkServe {
@@ -2167,8 +2175,12 @@ pub(crate) fn request_deserialization_error_with_tool(
             "operation": "get",
             "kind": "operation",
             "name": operation
-        }
+        },
+        "working_example": self_teach::working_example_for_operation(operation, tool)
     });
+    if let Some(cli_ex) = self_teach::cli_example_for_command(operation) {
+        details["cli_example"] = json!(cli_ex);
+    }
     if let Some(tool) = tool {
         details["tool"] = json!(tool);
     }

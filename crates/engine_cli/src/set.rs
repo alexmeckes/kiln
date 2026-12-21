@@ -204,7 +204,17 @@ impl Project {
         }
         let pointer = normalize_pointer(request.pointer.as_deref())?;
 
-        let inspected = self.inspect(&scene_rel)?;
+        let is_builtin = crate::schema::query_component_schema(Some(&component), None).is_ok();
+        let (inspected, builtin_source_fallback) = match self.inspect(&scene_rel) {
+            Ok(inspected) => (inspected, false),
+            Err(err)
+                if is_builtin
+                    && matches!(err.code.as_str(), "bindgen_missing" | "build_not_fresh") =>
+            {
+                (self.inspect_source(&scene_rel)?, true)
+            }
+            Err(err) => return Err(err),
+        };
         let document_id = inspected["document_id"]
             .as_str()
             .ok_or_else(|| {
@@ -225,7 +235,11 @@ impl Project {
                 )
             })?
             .to_owned();
-        let validation_catalog = inspected["validation_catalog"].as_str().map(str::to_owned);
+        let validation_catalog = if builtin_source_fallback {
+            Some(crate::store::catalog_revision())
+        } else {
+            inspected["validation_catalog"].as_str().map(str::to_owned)
+        };
 
         let entities = inspected["scene"]["entities"].as_object().ok_or_else(|| {
             CliError::new(
@@ -371,8 +385,12 @@ impl Project {
             },
         };
 
-        let receipt = self.apply(&scene_rel, apply_request)?;
-        Ok(json!({
+        let receipt = if builtin_source_fallback {
+            self.apply_local(&scene_rel, apply_request)?
+        } else {
+            self.apply(&scene_rel, apply_request)?
+        };
+        let mut response = json!({
             "scene": scene_rel,
             "entity_id": entity_id,
             "entity_label": entity_label,
@@ -386,7 +404,11 @@ impl Project {
             "before_revision": before_revision,
             "after_revision": receipt.get("after_revision").cloned().unwrap_or(Value::Null),
             "scene_revision": receipt.get("scene_revision").cloned().unwrap_or(Value::Null),
-        }))
+        });
+        if builtin_source_fallback {
+            response["validation_mode"] = json!("builtin_source");
+        }
+        Ok(response)
     }
 }
 
