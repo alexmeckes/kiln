@@ -1,10 +1,11 @@
 # Target-aware project checks
 
 Run `engine doctor --project ROOT --target web` before a build or export to find
-static source problems and missing local prerequisites. For native macOS use
-`--target macos --backend native`; Android and iOS default to native. iOS also
+static source problems and missing local prerequisites. Desktop and mobile
+targets default to native (`--target macos`); pass `--backend webgl` to check the
+opt-in WebView shell on macOS or Windows. iOS also
 accepts `--ios-platform simulator|device` (default simulator). Windows packaging
-must be checked on Windows. Desktop defaults to the WebView backend, as export does.
+must be checked on Windows. Doctor resolves an omitted backend exactly as export does.
 
 Doctor never compiles, selects a build, runs game startup, opens a device, exports,
 or repairs content. Manifest projects require an already current selected build:

@@ -1057,6 +1057,22 @@ impl Project {
         )
     }
 
+    /// Native content of the bundled application: the same admission and bounds as
+    /// its web payload, without reading a web directory.
+    pub(crate) fn export_bundled_native_content(
+        &self,
+        relative: &str,
+        output: &Path,
+    ) -> Result<Value, CliError> {
+        self.stage_export(
+            relative,
+            Destination::Directory(output),
+            None,
+            None,
+            ExportRuntime::Native,
+        )
+    }
+
     /// Shared admission and staging. `build` is the application the running
     /// worker must match; `metadata` is what the manifest records about it.
     fn stage_export(

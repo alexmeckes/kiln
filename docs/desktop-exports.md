@@ -1,17 +1,24 @@
 # Windows, macOS and Linux game exports
 
-Desktop export has two runtime paths. The default packages the standalone Wasm
-player in a Rust window using WKWebView on macOS or WebView2 on Windows.
-`--backend native` instead links the Rust game factory and shared GPU renderer
-with OS input, audio, UI and save adapters across macOS (Metal), Windows (DX12),
-and Linux (Vulkan, `--target linux --backend native`). Neither needs an editor
-or development service to play. Omitting `--target` still exports for the web.
+Desktop export has two runtime paths. The default is the native player: it
+links the Rust game factory and shared GPU renderer with OS input, audio, UI and
+save adapters on macOS (Metal), Windows (DX12) and Linux (Vulkan). The opt-in
+WebView shell (`--backend webgl`, `webgpu` or `auto`; macOS and Windows only)
+instead packages the standalone Wasm player in a Rust window using WKWebView or
+WebView2. Neither needs an editor or development service to play. Omitting
+`--target` still exports for the web.
+
+An omitted `--backend` (or `backend` field over MCP and HTTP) means native on
+every packaged target and `webgl` for web exports. Requests that named a backend
+are unaffected. A desktop request that relied on the previous WebView default
+must now pass `--backend webgl`.
 
 The [native player guide](native-player.md) covers its build, controls, device
 bounds and fixture. For shipping native desktop builds on Steam and Steam Deck
 using the engine's zero-SDK-dependency platform boundary, see
 [Steam and Steam Deck integration](steamworks.md). The WebView route retains the browser player's wider device
 surface; native support does not imply all browser capabilities are available.
+Choose it explicitly for a game that depends on a browser-only binding or effect.
 
 ## Build and launch
 
@@ -28,29 +35,51 @@ cargo build -p engine_cli --locked
 
 # On macOS:
 target/debug/engine export --project examples/action-game \
-  --scene scenes/hub.scene.json --web web --target macos \
+  --scene scenes/hub.scene.json --web web --target macos --backend webgl \
   --app-id com.example.signal-run --app-name "Signal Run" --app-version 1.0.0 \
   --output examples/action-game/exports/macos-1
 
 # On Windows, from Git Bash:
 target/debug/engine.exe export --project examples/action-game \
-  --scene scenes/hub.scene.json --web web --target windows \
+  --scene scenes/hub.scene.json --web web --target windows --backend webgl \
   --app-id com.example.signal-run --app-name "Signal Run" --app-version 1.0.0 \
   --output examples/action-game/exports/windows-1
 
-# On Linux (native Vulkan backend):
+# On Linux (native only; no WebView route):
 target/debug/engine export --project examples/action-game \
-  --scene scenes/hub.scene.json --web web --target linux --backend native \
+  --scene scenes/hub.scene.json --web web --target linux \
   --app-id com.example.signal-run --app-name "Signal Run" --app-version 1.0.0 \
   --output examples/action-game/exports/linux-1
 ```
 
-Use `--backend native` for a project within the native device bounds. Existing
-browser games may contain unsupported bindings or effects; the commands above
-exercise their WebView route. Native export currently stages through common
-web-export content admission, so it still needs the matching web build.
-Delivered native packages contain no browser host or Wasm. See [native export
+The native default suits a project within the native device bounds. Existing
+browser games may contain unsupported bindings or effects; the macOS and Windows
+commands above select their WebView route explicitly. Delivered native packages
+contain no browser host or Wasm. See [native export
 details](native-player.md#build-and-export).
+
+### Native export without the web build
+
+A native package does not need the Wasm build. `--native-only` (`native_only:
+true`) stages content with the native application alone: an independent project
+compiles the same private release worker and player as `engine play`, without
+Wasm, `wasm-bindgen` or a publication under `.engine/builds`; the bundled
+application stages in the exporting process without reading `--web`. The same
+route is chosen automatically when the paired build cannot be produced on this
+host: no matching `wasm-bindgen` for an independent project, or no `web/pkg` for
+the bundled one. The result reports which route ran:
+
+```json
+{ "web_build": { "status": "skipped", "reason": "requested" } }
+```
+
+`reason` is `requested`, `wasm_bindgen_unavailable` or `web_build_missing`. Such a
+package's manifest records `application_build.kind: "native_export"` with the
+profile, source hash and identities it was admitted against, and no `build_id`,
+because nothing was published. While the web build is available and
+`--native-only` is absent, native export keeps the paired route and its
+`application_build.build_id`, so native/Wasm replay evidence is unchanged.
+`--native-only` is refused for web, mobile and WebView requests before any build.
 
 The output directory must not exist. An independent project is compiled for
 release automatically; exporting preserves its selected development preview.
@@ -68,7 +97,7 @@ Both layouts find resources relative to the executable and can be moved.
 hashes, game build, shell build, runtime requirement and signing status.
 
 The WebView runtime targets are macOS 13 or newer and Windows 10 or newer with
-WebView2 Runtime. WebGL2 is the default backend. `--backend webgpu` or `auto` is
+WebView2 Runtime. `--backend webgl` selects WebGL2; `--backend webgpu` or `auto` is
 available when the system WebView supports it; selecting it does not promise
 support on older operating systems. `--width` and `--height` set the initial
 window size (default 1280 by 720). The native backend requires a supported OS GPU
