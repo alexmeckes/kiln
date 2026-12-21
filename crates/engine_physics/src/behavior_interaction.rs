@@ -1,45 +1,23 @@
 //! Optional behavior subscriptions over complete, authoritative solver pairs.
-use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
+use engine_core::{EngineBuilder, EngineWorld, Plugin, TickContext};
+use engine_features::behavior::BehaviorRegistry;
 use engine_features::behavior::interaction::{
-    InteractionFrame, InteractionKind, InteractionPair, register_interaction_conditions,
-    scene_interaction_pairs, world_interaction_pairs,
+    DimensionInteractionFrame, InteractionFrame, InteractionKind, InteractionPair,
+    initialize_dimension_interactions, inspect_dimension_interactions,
+    reconcile_dimension_interactions, register_interaction_conditions, register_interaction_plugin,
+    register_interaction_types, sample_dimension_interactions, validate_dimension_interactions,
 };
-use engine_features::behavior::{BEHAVIOR, BehaviorRegistry};
-use serde::{Deserialize, Serialize};
 
 pub const PHYSICS_INTERACTION_FRAME: &str = "engine.physics.behavior_interactions@1";
+const MISSING_FRAME: &str = "Missing PhysicsBehaviorPlugin interaction observations";
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct PhysicsInteractionFrame {
-    pub frame: InteractionFrame,
-}
+pub type PhysicsInteractionFrame = DimensionInteractionFrame<3>;
 
 /// Authoring schemas and subscription capacity checks without executing physics.
 pub struct PhysicsBehaviorTypesPlugin;
 impl Plugin for PhysicsBehaviorTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
-        builder.register_resource(
-            PHYSICS_INTERACTION_FRAME,
-            PhysicsInteractionFrame::default(),
-            |value| value.frame.validate(),
-        )?;
-        builder.register_resource_clock_fields::<PhysicsInteractionFrame>(
-            PHYSICS_INTERACTION_FRAME,
-            engine_core::ClockFields::new(&["/frame/initialized_tick", "/frame/tick"]),
-        )?;
-        builder.model_registry_mut().register_scene_validator(
-            "engine.physics.behavior_interactions@1",
-            |scene| match scene_interaction_pairs(scene, "physics") {
-                Ok(_) => vec![],
-                Err(error) => vec![engine_model::Diagnostic::new(
-                    "interaction_subscriptions",
-                    "/entities",
-                    error,
-                )],
-            },
-        )?;
-        Ok(())
+        register_interaction_types::<3>(builder, PHYSICS_INTERACTION_FRAME, "physics")
     }
 }
 
@@ -49,43 +27,23 @@ impl Plugin for PhysicsBehaviorTypesPlugin {
 pub struct PhysicsBehaviorPlugin;
 impl Plugin for PhysicsBehaviorPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
-        if builder.resource_scope(crate::PHYSICS_STATE).is_none()
-            || !builder.model_registry().contains(BEHAVIOR)
-        {
-            return Err(
-                "PhysicsBehaviorPlugin requires feature types and PhysicsPlugin first".into(),
-            );
-        }
-        if builder.resource_scope(PHYSICS_INTERACTION_FRAME).is_none() {
-            PhysicsBehaviorTypesPlugin.build(builder)?;
-        }
-        builder.add_startup_system(
-            SystemDescriptor::new("physics.behavior.initialize")
-                .after("physics.initialize")
-                .reads(BEHAVIOR)
-                .reads(crate::PHYSICS_STATE)
-                .writes(PHYSICS_INTERACTION_FRAME),
+        register_interaction_plugin::<3>(
+            builder,
+            crate::PHYSICS_STATE,
+            PHYSICS_INTERACTION_FRAME,
+            "physics",
+            "PhysicsBehaviorPlugin requires feature types and PhysicsPlugin first",
+            "physics.behavior.initialize",
+            "physics.initialize",
+            "physics.behavior.reconcile",
+            "physics.reconcile",
+            "physics.behavior.observe",
+            "physics.step",
             initialize,
-        )?;
-        builder.add_reconcile_system(
-            SystemDescriptor::new("physics.behavior.reconcile")
-                .after("physics.reconcile")
-                .reads(BEHAVIOR)
-                .reads(crate::PHYSICS_STATE)
-                .writes(PHYSICS_INTERACTION_FRAME),
             reconcile,
-        )?;
-        builder.add_system(
-            SystemDescriptor::new("physics.behavior.observe")
-                .after("physics.step")
-                .after("features.behavior")
-                .reads(BEHAVIOR)
-                .reads(crate::PHYSICS_STATE)
-                .writes(PHYSICS_INTERACTION_FRAME),
             sample,
-        )?;
-        builder.add_restore_validator(validate_restored);
-        Ok(())
+            validate_restored,
+        )
     }
 }
 
@@ -103,10 +61,7 @@ pub fn register_physics_behaviors(registry: &mut BehaviorRegistry) -> Result<(),
 }
 
 pub fn inspect_physics_interactions(world: &EngineWorld) -> Result<&InteractionFrame, String> {
-    world
-        .resource::<PhysicsInteractionFrame>()
-        .map(|value| &value.frame)
-        .ok_or_else(|| "Missing PhysicsBehaviorPlugin interaction observations".into())
+    inspect_dimension_interactions::<3>(world, MISSING_FRAME)
 }
 
 fn touching(state: &crate::PhysicsState, pair: &InteractionPair) -> bool {
@@ -130,48 +85,36 @@ fn touching(state: &crate::PhysicsState, pair: &InteractionPair) -> bool {
 }
 
 fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    world
-        .resource_mut::<PhysicsInteractionFrame>()
-        .unwrap()
-        .frame = InteractionFrame {
-        initialized_tick: context.tick,
-        ..Default::default()
-    };
-    reconcile(world, context)
+    initialize_dimension_interactions::<3>(world, context, reconcile)
 }
 
 fn reconcile(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    let pairs = world_interaction_pairs(world, "physics")?;
-    let state = world
-        .resource::<crate::PhysicsState>()
-        .ok_or("Missing physics solver state")?;
-    let frame = inspect_physics_interactions(world)?.reconcile(pairs, |pair| touching(state, pair));
-    world
-        .resource_mut::<PhysicsInteractionFrame>()
-        .unwrap()
-        .frame = frame;
-    Ok(())
+    reconcile_dimension_interactions::<3, crate::PhysicsState>(
+        world,
+        "physics",
+        "Missing physics solver state",
+        MISSING_FRAME,
+        touching,
+    )
 }
 
 fn sample(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    let pairs = world_interaction_pairs(world, "physics")?;
-    let state = world
-        .resource::<crate::PhysicsState>()
-        .ok_or("Missing physics solver state")?;
-    let frame = inspect_physics_interactions(world)?
-        .sample(pairs, context.tick, |pair| touching(state, pair));
-    world
-        .resource_mut::<PhysicsInteractionFrame>()
-        .unwrap()
-        .frame = frame;
-    Ok(())
+    sample_dimension_interactions::<3, crate::PhysicsState>(
+        world,
+        "physics",
+        context.tick,
+        "Missing physics solver state",
+        MISSING_FRAME,
+        touching,
+    )
 }
 
 fn validate_restored(world: &EngineWorld) -> Result<(), String> {
-    let pairs = world_interaction_pairs(world, "physics")?;
-    let state = world
-        .resource::<crate::PhysicsState>()
-        .ok_or("Missing physics solver state")?;
-    inspect_physics_interactions(world)?
-        .validate_completed(&pairs, world.tick(), |pair| touching(state, pair))
+    validate_dimension_interactions::<3, crate::PhysicsState>(
+        world,
+        "physics",
+        "Missing physics solver state",
+        MISSING_FRAME,
+        touching,
+    )
 }

@@ -171,3 +171,69 @@ pub fn retain_collision_exceptions<const D: u8>(
     }
     Ok(pairs)
 }
+
+/// Insert a collision exception after verifying both endpoints have body component `B`.
+#[doc(hidden)]
+pub fn add_for_body<const D: u8, B: crate::Component>(
+    w: &mut EngineWorld,
+    a: &EntityLifetime,
+    b: &EntityLifetime,
+) -> Result<bool, String> {
+    if [a, b].iter().any(|p| w.get::<B>(&p.entity_id).is_none()) {
+        return Err("Collision exceptions require two bodies in the selected dimension".into());
+    }
+    insert_collision_exception::<D>(w, a, b)
+}
+
+/// Collect entity IDs whose exception membership changed between `previous` and `next`.
+#[doc(hidden)]
+pub fn changed_entities<'a>(
+    previous: &'a [CollisionException],
+    next: &'a [CollisionException],
+) -> std::collections::BTreeSet<&'a String> {
+    next.iter()
+        .filter(|p| !previous.contains(p))
+        .chain(previous.iter().filter(|p| !next.contains(p)))
+        .flat_map(|p| [&p.a.entity_id, &p.b.entity_id])
+        .collect()
+}
+
+/// Validate that every applied exception pair matches live link generations.
+#[doc(hidden)]
+pub fn validate_applied_pairs(
+    pairs: &[CollisionException],
+    mut generation_of: impl FnMut(&str) -> Option<u64>,
+) -> Result<(), String> {
+    validate_pairs(pairs)?;
+    for p in pairs {
+        for pin in [&p.a, &p.b] {
+            if generation_of(&pin.entity_id) != Some(pin.generation) {
+                return Err(
+                    "Applied collision exception disagrees with physical incarnation".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Collect canonical raw collider handle pairs excluded against `id`.
+#[doc(hidden)]
+pub fn excluded_raw_handles(
+    pairs: &[CollisionException],
+    id: &str,
+    mut lookup: impl FnMut(&str, u64) -> Option<(u32, u32)>,
+) -> std::collections::BTreeSet<(u32, u32)> {
+    pairs
+        .iter()
+        .filter_map(|p| p.other(id))
+        .filter_map(|p| lookup(&p.entity_id, p.generation))
+        .collect()
+}
+
+/// Canonical unordered key for a pair of raw collider handles.
+#[doc(hidden)]
+#[inline]
+pub fn handle_pair_key(a: (u32, u32), b: (u32, u32)) -> ((u32, u32), (u32, u32)) {
+    if a < b { (a, b) } else { (b, a) }
+}

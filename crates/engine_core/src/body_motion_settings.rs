@@ -103,3 +103,18 @@ pub fn register<const D: u8>(
     b.model_registry_mut()
         .declare_builtin_scene_validator_reads(name, &[], &[(&[name], &[body])], Some(&[name]))
 }
+
+/// Validate that every live `BodyMotionSettings<D>` belongs to an ordinary dynamic body.
+#[doc(hidden)]
+pub fn validate_world<const D: u8>(
+    world: &crate::EngineWorld,
+    is_ordinary_dynamic: impl Fn(crate::EntityView<'_>) -> bool,
+) -> Result<(), String> {
+    for (view, settings) in world.iter_views_with::<BodyMotionSettings<D>>() {
+        settings.validate()?;
+        if !is_ordinary_dynamic(view) {
+            return Err("Motion settings require an ordinary dynamic body".into());
+        }
+    }
+    Ok(())
+}

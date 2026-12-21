@@ -69,24 +69,12 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
         .ok_or("Missing physics solver")?;
     // One bounded schedule for this dimension. Failed or superseded eligible
     // requests may conservatively increase the count, but cannot decrease safety.
-    let rotation_steps = controls
-        .records
-        .iter()
-        .filter(|r| {
-            r.outcome.is_none()
-                && world.entity_lifetime(&r.target.entity_id).as_ref() == Some(&r.target)
-                && eligible(world, &r.target.entity_id)
-                && world.is_entity_active(&r.target.entity_id)
-        })
-        .filter_map(|r| match &r.command {
-            KinematicCommand::MoveAndRotate { request } => Some(
-                engine_core::rotation_move::rotation_move_steps(request.angle),
-            ),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(1)
-        .max(crate::kinematic_batches::steps(world));
+    let rotation_steps = pending_rotation_steps(
+        world,
+        controls,
+        eligible,
+        crate::kinematic_batches::steps(world),
+    );
     let mut plan = StepCommands {
         controls: controls.clone(),
         bodies: BTreeMap::new(),
@@ -368,26 +356,15 @@ pub(crate) fn finish(state: &mut crate::state::PhysicsState, plan: &mut Option<S
         };
         let linear = [body.linvel().x, body.linvel().y, 0.];
         let angular = [0., 0., body.angvel()];
-        let r = &mut plan.controls.records[applied.record];
-        r.outcome = Some(KinematicOutcome::Applied);
-        let mut sweep = applied.sweep.take();
-        if let Some(s) = &mut sweep {
-            let KinematicCommand::MoveAndCollide { displacement, .. } = &r.command else {
-                unreachable!()
-            };
-            for (i, requested) in displacement.iter().enumerate() {
-                s.travel[i] = end.translation[i] - s.start[i];
-                s.remainder[i] = requested - s.travel[i];
-            }
-        }
-        r.motion = Some(KinematicMotion {
+        finish_record(
+            &mut plan.controls.records[applied.record],
             end,
             linear,
             angular,
-            sweep,
-            slide: applied.slide.take(),
-            rotation: applied.rotation.take(),
-        });
+            applied.sweep.take(),
+            applied.slide.take(),
+            applied.rotation.take(),
+        );
         body.set_body_type(applied.original_type, true);
         body.set_linvel(Vector::ZERO, true);
         body.set_angvel(0., true);

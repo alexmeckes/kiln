@@ -2,34 +2,21 @@
 //! broad-phase rebuild or solver snapshot copy is needed to inspect geometry.
 use crate::{ConvexShape3d, PhysicsState, convex, finite_range as bounded};
 use engine_core::EngineWorld;
+use engine_core::physics_queries::{
+    MAX_OVERLAP_RESULTS, MAX_QUERY_EXCLUSIONS, PARALLEL_QUERY_THRESHOLD, build_bvh,
+    run_query_batch, traverse_bvh_any, traverse_bvh_ordered, traverse_bvh_overlap,
+};
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::{ShapeCastOptions, ShapeCastStatus, cast_shapes, contact};
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub const MAX_QUERY_EXCLUSIONS3D: usize = 64;
-pub const MAX_OVERLAP_RESULTS3D: usize = 256;
+pub const MAX_QUERY_EXCLUSIONS3D: usize = MAX_QUERY_EXCLUSIONS;
+pub const MAX_OVERLAP_RESULTS3D: usize = MAX_OVERLAP_RESULTS;
 /// Minimum batch size before 3D spatial queries fan out across the persistent worker pool.
-pub const PARALLEL_QUERY_THRESHOLD3D: usize = 16;
+pub const PARALLEL_QUERY_THRESHOLD3D: usize = PARALLEL_QUERY_THRESHOLD;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct QueryFilter3d {
-    pub include_sensors: bool,
-    pub memberships: u32,
-    pub filter: u32,
-    pub excluded_entities: Vec<String>,
-}
-impl Default for QueryFilter3d {
-    fn default() -> Self {
-        Self {
-            include_sensors: false,
-            memberships: u32::MAX,
-            filter: u32::MAX,
-            excluded_entities: vec![],
-        }
-    }
-}
+pub type QueryFilter3d = engine_core::physics_queries::QueryFilter;
 
 /// Explicit convex geometry in world meters, with a fixed unit XYZW rotation.
 /// Query shape dimensions do not depend on any entity transform or renderer.
@@ -100,12 +87,7 @@ impl Default for OverlapQuery3d {
 
 /// Stable UUID order, one result per body even when several compound parts
 /// overlap. The caller can distinguish a truncated list from all matches.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct OverlapResult3d {
-    pub entity_ids: Vec<String>,
-    pub total_matches: usize,
-    pub truncated: bool,
-}
+pub type OverlapResult3d = engine_core::physics_queries::OverlapResult;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -426,9 +408,6 @@ pub fn sphere_cast(
     }))
 }
 
-const BVH_THRESHOLD3D: usize = 16;
-const BVH_LEAF_MAX3D: usize = 4;
-
 #[derive(Clone, Copy)]
 struct IndexedCollider3d {
     id_start: u32,
@@ -492,134 +471,32 @@ impl QueryIndex {
                 is_sensor: collider.is_sensor(),
             });
         }
-        let (nodes, order) = if colliders.len() >= BVH_THRESHOLD3D {
-            Self::build_bvh(&colliders)
-        } else {
-            (Vec::new(), Vec::new())
-        };
+        let aabbs: Vec<([f32; 3], [f32; 3])> = colliders
+            .iter()
+            .map(|c| (c.aabb.mins.to_array(), c.aabb.maxs.to_array()))
+            .collect();
+        let (raw_nodes, order) = build_bvh(&aabbs);
+        let nodes = raw_nodes
+            .into_iter()
+            .map(|n| {
+                let aabb = Aabb::new(Vector::from_array(n.mins), Vector::from_array(n.maxs));
+                let (padded_mins, padded_maxs, pad) = aabb_padded(aabb);
+                BvhNode3d {
+                    aabb,
+                    padded_mins,
+                    padded_maxs,
+                    pad,
+                    first: n.first,
+                    count: n.count,
+                }
+            })
+            .collect();
         Self {
             id_arena,
             colliders,
             nodes,
             order,
         }
-    }
-
-    fn build_bvh(colliders: &[IndexedCollider3d]) -> (Vec<BvhNode3d>, Vec<u32>) {
-        let n = colliders.len();
-        let mut order: Vec<u32> = (0..n as u32).collect();
-        let centroids: Vec<[f32; 3]> = colliders
-            .iter()
-            .map(|c| {
-                let mid = (c.aabb.mins + c.aabb.maxs) * 0.5;
-                [mid.x, mid.y, mid.z]
-            })
-            .collect();
-        let mut nodes = Vec::with_capacity((n / 2).max(1) * 2);
-        let c0 = &colliders[0];
-        nodes.push(BvhNode3d {
-            aabb: c0.aabb,
-            padded_mins: c0.padded_mins,
-            padded_maxs: c0.padded_maxs,
-            pad: c0.pad,
-            first: 0,
-            count: n as u32,
-        });
-        Self::build_node(0, 0, n, colliders, &centroids, &mut order, &mut nodes);
-        (nodes, order)
-    }
-
-    fn build_node(
-        node_idx: usize,
-        start: usize,
-        end: usize,
-        colliders: &[IndexedCollider3d],
-        centroids: &[[f32; 3]],
-        order: &mut [u32],
-        nodes: &mut Vec<BvhNode3d>,
-    ) {
-        let mut aabb = colliders[order[start] as usize].aabb;
-        let first_c = centroids[order[start] as usize];
-        let mut cmin = first_c;
-        let mut cmax = first_c;
-        for &idx in &order[start + 1..end] {
-            let entry = &colliders[idx as usize];
-            aabb.merge(&entry.aabb);
-            let c = centroids[idx as usize];
-            for axis in 0..3 {
-                if c[axis] < cmin[axis] {
-                    cmin[axis] = c[axis];
-                }
-                if c[axis] > cmax[axis] {
-                    cmax[axis] = c[axis];
-                }
-            }
-        }
-        let (padded_mins, padded_maxs, pad) = aabb_padded(aabb);
-        let count = end - start;
-        if count <= BVH_LEAF_MAX3D {
-            order[start..end].sort_unstable();
-            nodes[node_idx] = BvhNode3d {
-                aabb,
-                padded_mins,
-                padded_maxs,
-                pad,
-                first: start as u32,
-                count: count as u32,
-            };
-            return;
-        }
-        let extents = [cmax[0] - cmin[0], cmax[1] - cmin[1], cmax[2] - cmin[2]];
-        let mut axis = 0usize;
-        if extents[1] > extents[axis] {
-            axis = 1;
-        }
-        if extents[2] > extents[axis] {
-            axis = 2;
-        }
-        let mid = count / 2;
-        order[start..end].select_nth_unstable_by(mid, |&a, &b| {
-            centroids[a as usize][axis]
-                .total_cmp(&centroids[b as usize][axis])
-                .then_with(|| a.cmp(&b))
-        });
-        let left_idx = nodes.len();
-        let placeholder = BvhNode3d {
-            aabb,
-            padded_mins,
-            padded_maxs,
-            pad,
-            first: 0,
-            count: 0,
-        };
-        nodes.push(placeholder);
-        nodes.push(placeholder);
-        nodes[node_idx] = BvhNode3d {
-            aabb,
-            padded_mins,
-            padded_maxs,
-            pad,
-            first: left_idx as u32,
-            count: 0,
-        };
-        Self::build_node(
-            left_idx,
-            start,
-            start + mid,
-            colliders,
-            centroids,
-            order,
-            nodes,
-        );
-        Self::build_node(
-            left_idx + 1,
-            start + mid,
-            end,
-            colliders,
-            centroids,
-            order,
-            nodes,
-        );
     }
 
     #[inline]
@@ -799,79 +676,22 @@ impl<'a> QueryScene<'a> {
                 }
             }
         } else {
-            let nodes = &self.index.nodes;
-            let order = &self.index.order;
-            let mut stack = [(0u32, 0.0f32); 64];
-            let mut sp = 0usize;
-            let root = &nodes[0];
-            if let Some(root_t) = ray_aabb_tmin_padded(
-                &prepared,
-                root.padded_mins,
-                root.padded_maxs,
-                root.pad,
-                best_toi,
-            ) {
-                stack[sp] = (0, root_t);
-                sp += 1;
-            }
-            while sp > 0 {
-                sp -= 1;
-                let (node_idx, node_tmin) = stack[sp];
-                if node_tmin > best_toi {
-                    continue;
-                }
-                let node = &nodes[node_idx as usize];
-                if node.count > 0 {
-                    let start = node.first as usize;
-                    let end = start + node.count as usize;
-                    for &entry_idx in &order[start..end] {
-                        test_entry(entry_idx, &mut best_toi, &mut nearest);
-                    }
-                    if best_toi == 0.0 && nearest.as_ref().is_some_and(|(idx, _)| *idx == 0) {
-                        break;
-                    }
-                } else {
-                    let left = node.first;
-                    let right = left + 1;
-                    let ln = &nodes[left as usize];
-                    let rn = &nodes[right as usize];
-                    let lt = ray_aabb_tmin_padded(
-                        &prepared,
-                        ln.padded_mins,
-                        ln.padded_maxs,
-                        ln.pad,
-                        best_toi,
-                    );
-                    let rt = ray_aabb_tmin_padded(
-                        &prepared,
-                        rn.padded_mins,
-                        rn.padded_maxs,
-                        rn.pad,
-                        best_toi,
-                    );
-                    match (lt, rt) {
-                        (Some(lt), Some(rt)) => {
-                            if lt <= rt {
-                                stack[sp] = (right, rt);
-                                stack[sp + 1] = (left, lt);
-                            } else {
-                                stack[sp] = (left, lt);
-                                stack[sp + 1] = (right, rt);
-                            }
-                            sp += 2;
-                        }
-                        (Some(lt), None) => {
-                            stack[sp] = (left, lt);
-                            sp += 1;
-                        }
-                        (None, Some(rt)) => {
-                            stack[sp] = (right, rt);
-                            sp += 1;
-                        }
-                        (None, None) => {}
-                    }
-                }
-            }
+            let mut state = (best_toi, nearest);
+            let _ = traverse_bvh_ordered::<_, _, ()>(
+                &self.index.nodes,
+                &self.index.order,
+                &mut state,
+                |n| (n.first, n.count),
+                |n, toi| ray_aabb_tmin_padded(&prepared, n.padded_mins, n.padded_maxs, n.pad, toi),
+                |_, _| true,
+                |s| s.0,
+                |s| s.0 == 0.0 && s.1.as_ref().is_some_and(|(idx, _)| *idx == 0),
+                |entry_idx, s| {
+                    test_entry(entry_idx, &mut s.0, &mut s.1);
+                    Ok(())
+                },
+            );
+            nearest = state.1;
         }
 
         Ok(nearest.map(|(entry_idx, hit)| RayHit3d {
@@ -912,85 +732,15 @@ impl<'a> QueryScene<'a> {
         };
 
         if self.index.nodes.is_empty() {
-            for entry_idx in 0..entries.len() as u32 {
-                if hits_entry(entry_idx) {
-                    return Ok(true);
-                }
-            }
-            return Ok(false);
+            return Ok((0..entries.len() as u32).any(hits_entry));
         }
-
-        let nodes = &self.index.nodes;
-        let order = &self.index.order;
-        let mut stack = [0u32; 64];
-        let mut sp = 0usize;
-        let root = &nodes[0];
-        if ray_aabb_tmin_padded(
-            &prepared,
-            root.padded_mins,
-            root.padded_maxs,
-            root.pad,
-            max_toi,
-        )
-        .is_some()
-        {
-            stack[sp] = 0;
-            sp += 1;
-        }
-        while sp > 0 {
-            sp -= 1;
-            let node = &nodes[stack[sp] as usize];
-            if node.count > 0 {
-                let start = node.first as usize;
-                let end = start + node.count as usize;
-                for &entry_idx in &order[start..end] {
-                    if hits_entry(entry_idx) {
-                        return Ok(true);
-                    }
-                }
-            } else {
-                let left = node.first;
-                let right = left + 1;
-                let ln = &nodes[left as usize];
-                let rn = &nodes[right as usize];
-                let lt = ray_aabb_tmin_padded(
-                    &prepared,
-                    ln.padded_mins,
-                    ln.padded_maxs,
-                    ln.pad,
-                    max_toi,
-                );
-                let rt = ray_aabb_tmin_padded(
-                    &prepared,
-                    rn.padded_mins,
-                    rn.padded_maxs,
-                    rn.pad,
-                    max_toi,
-                );
-                match (lt, rt) {
-                    (Some(lt), Some(rt)) => {
-                        if lt <= rt {
-                            stack[sp] = right;
-                            stack[sp + 1] = left;
-                        } else {
-                            stack[sp] = left;
-                            stack[sp + 1] = right;
-                        }
-                        sp += 2;
-                    }
-                    (Some(_), None) => {
-                        stack[sp] = left;
-                        sp += 1;
-                    }
-                    (None, Some(_)) => {
-                        stack[sp] = right;
-                        sp += 1;
-                    }
-                    (None, None) => {}
-                }
-            }
-        }
-        Ok(false)
+        Ok(traverse_bvh_any(
+            &self.index.nodes,
+            &self.index.order,
+            |n| (n.first, n.count),
+            |n| ray_aabb_tmin_padded(&prepared, n.padded_mins, n.padded_maxs, n.pad, max_toi),
+            hits_entry,
+        ))
     }
 
     fn shape_cast_unchecked(&self, query: &ShapeCastQuery3d) -> Result<Option<ShapeHit3d>, String> {
@@ -1136,63 +886,19 @@ impl<'a> QueryScene<'a> {
         } else {
             let expanded =
                 |aabb: Aabb| Aabb::new(aabb.mins - half_extents, aabb.maxs + half_extents);
-            let nodes = &self.index.nodes;
-            let order = &self.index.order;
-            let mut stack = [(0u32, 0.0f32); 64];
-            let mut sp = 0usize;
-            if let Some(root_t) = ray_aabb_tmin(&sweep_ray, expanded(nodes[0].aabb), best_toi) {
-                stack[sp] = (0, root_t);
-                sp += 1;
-            }
-            while sp > 0 {
-                sp -= 1;
-                let (node_idx, node_tmin) = stack[sp];
-                if node_tmin > best_toi {
-                    continue;
-                }
-                let node = &nodes[node_idx as usize];
-                if !swept_bounds.intersects(&node.aabb) {
-                    continue;
-                }
-                if node.count > 0 {
-                    let start = node.first as usize;
-                    let end = start + node.count as usize;
-                    for &entry_idx in &order[start..end] {
-                        test_entry(entry_idx, &mut best_toi, &mut swept_bounds, &mut nearest)?;
-                    }
-                    if best_toi == 0.0 && nearest.as_ref().is_some_and(|hit| hit.entry_idx == 0) {
-                        break;
-                    }
-                } else {
-                    let left = node.first;
-                    let right = left + 1;
-                    let lt =
-                        ray_aabb_tmin(&sweep_ray, expanded(nodes[left as usize].aabb), best_toi);
-                    let rt =
-                        ray_aabb_tmin(&sweep_ray, expanded(nodes[right as usize].aabb), best_toi);
-                    match (lt, rt) {
-                        (Some(lt), Some(rt)) => {
-                            if lt <= rt {
-                                stack[sp] = (right, rt);
-                                stack[sp + 1] = (left, lt);
-                            } else {
-                                stack[sp] = (left, lt);
-                                stack[sp + 1] = (right, rt);
-                            }
-                            sp += 2;
-                        }
-                        (Some(lt), None) => {
-                            stack[sp] = (left, lt);
-                            sp += 1;
-                        }
-                        (None, Some(rt)) => {
-                            stack[sp] = (right, rt);
-                            sp += 1;
-                        }
-                        (None, None) => {}
-                    }
-                }
-            }
+            let mut state = (best_toi, swept_bounds, nearest);
+            traverse_bvh_ordered::<_, _, String>(
+                &self.index.nodes,
+                &self.index.order,
+                &mut state,
+                |n| (n.first, n.count),
+                |n, toi| ray_aabb_tmin(&sweep_ray, expanded(n.aabb), toi),
+                |n, s| s.1.intersects(&n.aabb),
+                |s| s.0,
+                |s| s.0 == 0.0 && s.2.as_ref().is_some_and(|h| h.entry_idx == 0),
+                |entry_idx, s| test_entry(entry_idx, &mut s.0, &mut s.1, &mut s.2),
+            )?;
+            nearest = state.2;
         }
 
         Ok(nearest.map(|hit| ShapeHit3d {
@@ -1259,36 +965,13 @@ impl<'a> QueryScene<'a> {
                 test_entry(entry_idx)?;
             }
         } else {
-            let nodes = &self.index.nodes;
-            let order = &self.index.order;
-            let mut stack = [0u32; 64];
-            let mut sp = 0usize;
-            if query_bounds.intersects(&nodes[0].aabb) {
-                stack[sp] = 0;
-                sp += 1;
-            }
-            while sp > 0 {
-                sp -= 1;
-                let node = &nodes[stack[sp] as usize];
-                if node.count > 0 {
-                    let start = node.first as usize;
-                    let end = start + node.count as usize;
-                    for &entry_idx in &order[start..end] {
-                        test_entry(entry_idx)?;
-                    }
-                } else {
-                    let left = node.first;
-                    let right = left + 1;
-                    if query_bounds.intersects(&nodes[right as usize].aabb) {
-                        stack[sp] = right;
-                        sp += 1;
-                    }
-                    if query_bounds.intersects(&nodes[left as usize].aabb) {
-                        stack[sp] = left;
-                        sp += 1;
-                    }
-                }
-            }
+            traverse_bvh_overlap(
+                &self.index.nodes,
+                &self.index.order,
+                |n| (n.first, n.count),
+                |n| query_bounds.intersects(&n.aabb),
+                test_entry,
+            )?;
         }
 
         let matched_slice: &[u32] = if overflow_matches.is_empty() {
@@ -1321,31 +1004,13 @@ impl<'a> QueryScene<'a> {
         world: &EngineWorld,
         requests: &[RayQuery3d],
     ) -> Result<Vec<Option<RayHit3d>>, String> {
-        for query in requests {
-            if query.excluded_entities.len() > MAX_QUERY_EXCLUSIONS3D
-                || query.excluded_entities.iter().any(|id| !world.contains(id))
-            {
-                return Err(
-                    "3D ray requires bounded origin/direction/distance and at most 64 existing entity exclusions"
-                        .into(),
-                );
-            }
-        }
-        if requests.len() < PARALLEL_QUERY_THRESHOLD3D {
-            return requests
-                .iter()
-                .map(|query| self.filtered_ray_cast_unchecked(query))
-                .collect();
-        }
-        let mut results: Vec<Option<RayHit3d>> = vec![None; requests.len()];
-        let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
-        crate::parallel::try_for_each_chunk_mut(&mut results, min_chunk, |base, chunk| {
-            for (offset, slot) in chunk.iter_mut().enumerate() {
-                *slot = self.filtered_ray_cast_unchecked(&requests[base + offset])?;
-            }
-            Ok::<(), String>(())
-        })?;
-        Ok(results)
+        run_query_batch(
+            world,
+            requests,
+            |q| &q.excluded_entities,
+            "3D ray requires bounded origin/direction/distance and at most 64 existing entity exclusions",
+            |q| self.filtered_ray_cast_unchecked(q),
+        )
     }
 
     pub fn ray_intersects_batch(
@@ -1353,31 +1018,13 @@ impl<'a> QueryScene<'a> {
         world: &EngineWorld,
         requests: &[RayQuery3d],
     ) -> Result<Vec<bool>, String> {
-        for query in requests {
-            if query.excluded_entities.len() > MAX_QUERY_EXCLUSIONS3D
-                || query.excluded_entities.iter().any(|id| !world.contains(id))
-            {
-                return Err(
-                    "3D ray requires bounded origin/direction/distance and at most 64 existing entity exclusions"
-                        .into(),
-                );
-            }
-        }
-        if requests.len() < PARALLEL_QUERY_THRESHOLD3D {
-            return requests
-                .iter()
-                .map(|query| self.ray_intersects_unchecked(query))
-                .collect();
-        }
-        let mut results = vec![false; requests.len()];
-        let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
-        crate::parallel::try_for_each_chunk_mut(&mut results, min_chunk, |base, chunk| {
-            for (offset, slot) in chunk.iter_mut().enumerate() {
-                *slot = self.ray_intersects_unchecked(&requests[base + offset])?;
-            }
-            Ok::<(), String>(())
-        })?;
-        Ok(results)
+        run_query_batch(
+            world,
+            requests,
+            |q| &q.excluded_entities,
+            "3D ray requires bounded origin/direction/distance and at most 64 existing entity exclusions",
+            |q| self.ray_intersects_unchecked(q),
+        )
     }
 
     pub fn shape_cast_batch(
@@ -1385,36 +1032,13 @@ impl<'a> QueryScene<'a> {
         world: &EngineWorld,
         requests: &[ShapeCastQuery3d],
     ) -> Result<Vec<Option<ShapeHit3d>>, String> {
-        for query in requests {
-            if query.query.filter.excluded_entities.len() > MAX_QUERY_EXCLUSIONS3D
-                || query
-                    .query
-                    .filter
-                    .excluded_entities
-                    .iter()
-                    .any(|id| !world.contains(id))
-            {
-                return Err(
-                    "3D shape queries require world position within +/-100000, unit XYZW rotation and at most 64 existing entity exclusions"
-                        .into(),
-                );
-            }
-        }
-        if requests.len() < PARALLEL_QUERY_THRESHOLD3D {
-            return requests
-                .iter()
-                .map(|query| self.shape_cast_unchecked(query))
-                .collect();
-        }
-        let mut results: Vec<Option<ShapeHit3d>> = vec![None; requests.len()];
-        let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
-        crate::parallel::try_for_each_chunk_mut(&mut results, min_chunk, |base, chunk| {
-            for (offset, slot) in chunk.iter_mut().enumerate() {
-                *slot = self.shape_cast_unchecked(&requests[base + offset])?;
-            }
-            Ok::<(), String>(())
-        })?;
-        Ok(results)
+        run_query_batch(
+            world,
+            requests,
+            |q| &q.query.filter.excluded_entities,
+            "3D shape queries require world position within +/-100000, unit XYZW rotation and at most 64 existing entity exclusions",
+            |q| self.shape_cast_unchecked(q),
+        )
     }
 
     pub fn overlap_batch(
@@ -1422,43 +1046,29 @@ impl<'a> QueryScene<'a> {
         world: &EngineWorld,
         requests: &[OverlapQuery3d],
     ) -> Result<Vec<OverlapResult3d>, String> {
-        for query in requests {
-            if query.query.filter.excluded_entities.len() > MAX_QUERY_EXCLUSIONS3D
-                || query
-                    .query
-                    .filter
-                    .excluded_entities
-                    .iter()
-                    .any(|id| !world.contains(id))
-            {
-                return Err(
-                    "3D shape queries require world position within +/-100000, unit XYZW rotation and at most 64 existing entity exclusions"
-                        .into(),
-                );
-            }
-        }
-        if requests.len() < PARALLEL_QUERY_THRESHOLD3D {
-            return requests
-                .iter()
-                .map(|query| self.overlap_unchecked(query))
-                .collect();
-        }
-        let mut results: Vec<OverlapResult3d> = (0..requests.len())
-            .map(|_| OverlapResult3d {
-                entity_ids: Vec::new(),
-                total_matches: 0,
-                truncated: false,
-            })
-            .collect();
-        let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
-        crate::parallel::try_for_each_chunk_mut(&mut results, min_chunk, |base, chunk| {
-            for (offset, slot) in chunk.iter_mut().enumerate() {
-                *slot = self.overlap_unchecked(&requests[base + offset])?;
-            }
-            Ok::<(), String>(())
-        })?;
-        Ok(results)
+        run_query_batch(
+            world,
+            requests,
+            |q| &q.query.filter.excluded_entities,
+            "3D shape queries require world position within +/-100000, unit XYZW rotation and at most 64 existing entity exclusions",
+            |q| self.overlap_unchecked(q),
+        )
     }
+}
+
+fn with_scene_batch<Req, Res>(
+    world: &EngineWorld,
+    requests: &[Req],
+    run: impl FnOnce(&QueryScene<'_>, &[Req]) -> Result<Vec<Res>, String>,
+) -> Result<Vec<Res>, String> {
+    if requests.is_empty() {
+        let _ = world
+            .resource::<PhysicsState>()
+            .ok_or("Physics3dPlugin is not installed")?;
+        return Ok(Vec::new());
+    }
+    let scene = QueryScene::from_world(world)?;
+    run(&scene, requests)
 }
 
 /// Deterministic batch nearest-hit 3D ray casts. Fans out across the persistent worker pool
@@ -1467,14 +1077,7 @@ pub fn filtered_ray_cast_batch(
     world: &EngineWorld,
     requests: &[RayQuery3d],
 ) -> Result<Vec<Option<RayHit3d>>, String> {
-    if requests.is_empty() {
-        let _ = world
-            .resource::<PhysicsState>()
-            .ok_or("Physics3dPlugin is not installed")?;
-        return Ok(Vec::new());
-    }
-    let scene = QueryScene::from_world(world)?;
-    scene.filtered_ray_cast_batch(world, requests)
+    with_scene_batch(world, requests, |s, r| s.filtered_ray_cast_batch(world, r))
 }
 
 /// Deterministic batch boolean 3D ray intersection tests.
@@ -1482,14 +1085,7 @@ pub fn ray_intersects_batch(
     world: &EngineWorld,
     requests: &[RayQuery3d],
 ) -> Result<Vec<bool>, String> {
-    if requests.is_empty() {
-        let _ = world
-            .resource::<PhysicsState>()
-            .ok_or("Physics3dPlugin is not installed")?;
-        return Ok(Vec::new());
-    }
-    let scene = QueryScene::from_world(world)?;
-    scene.ray_intersects_batch(world, requests)
+    with_scene_batch(world, requests, |s, r| s.ray_intersects_batch(world, r))
 }
 
 /// Deterministic batch 3D convex shape casts.
@@ -1497,14 +1093,7 @@ pub fn shape_cast_batch(
     world: &EngineWorld,
     requests: &[ShapeCastQuery3d],
 ) -> Result<Vec<Option<ShapeHit3d>>, String> {
-    if requests.is_empty() {
-        let _ = world
-            .resource::<PhysicsState>()
-            .ok_or("Physics3dPlugin is not installed")?;
-        return Ok(Vec::new());
-    }
-    let scene = QueryScene::from_world(world)?;
-    scene.shape_cast_batch(world, requests)
+    with_scene_batch(world, requests, |s, r| s.shape_cast_batch(world, r))
 }
 
 /// Deterministic batch 3D overlap queries.
@@ -1512,14 +1101,7 @@ pub fn overlap_batch(
     world: &EngineWorld,
     requests: &[OverlapQuery3d],
 ) -> Result<Vec<OverlapResult3d>, String> {
-    if requests.is_empty() {
-        let _ = world
-            .resource::<PhysicsState>()
-            .ok_or("Physics3dPlugin is not installed")?;
-        return Ok(Vec::new());
-    }
-    let scene = QueryScene::from_world(world)?;
-    scene.overlap_batch(world, requests)
+    with_scene_batch(world, requests, |s, r| s.overlap_batch(world, r))
 }
 
 #[cfg(test)]

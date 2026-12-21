@@ -116,3 +116,19 @@ pub fn register<const D: u8>(
         .model_registry_mut()
         .declare_builtin_scene_validator_reads(name, &[], &[], Some(&[name]))
 }
+
+/// Validate every live `PhysicsMaterial<D>` component has matching body `B` and collider `C`.
+#[doc(hidden)]
+pub fn validate_world<const D: u8, B: Component, C: Component>(
+    world: &crate::EngineWorld,
+) -> Result<(), String> {
+    for (view, material) in world.iter_views_with::<PhysicsMaterial<D>>() {
+        material.validate()?;
+        if view.get::<B>().is_none() || view.get::<C>().is_none() {
+            return Err(
+                "Physics material requires a body and collider in the selected dimension".into(),
+            );
+        }
+    }
+    Ok(())
+}

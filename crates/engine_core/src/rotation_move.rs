@@ -194,3 +194,81 @@ impl RotationMoveResult {
         Ok(())
     }
 }
+
+/// Shared multi-segment rotation move planner for both 2D and 3D physics adapters.
+#[doc(hidden)]
+pub fn plan_rotation_move<const D: u8>(
+    path: RotatingBodyPath,
+    request: &RotationMove,
+    local_com: [f32; 3],
+    steps: usize,
+    blockers: &[(EntityLifetime, KinematicPose)],
+    canonical: impl Fn(&KinematicPose) -> KinematicPose,
+    mut sweep: impl FnMut(&RotationSweep) -> Result<RotationSweepResult, String>,
+) -> Result<RotationMoveResult, String> {
+    let mut result = RotationMoveResult {
+        request: request.clone(),
+        path: path.clone(),
+        local_com,
+        steps,
+        segments: vec![],
+        hit: None,
+        pair_tests: 0,
+        samples: 0,
+    };
+    let mut from = path.from.clone();
+    for index in 0..steps {
+        let segment = solver_segment(&path, local_com, from, index, steps);
+        segment.validate::<D>()?;
+        let mut winning: Option<RotationSweepResult> = None;
+        // Stable UUID order, then convex child order. Every admitted blocker is
+        // considered even after a zero-time hit; exhaustion never means success.
+        for (body, blocker_from) in blockers {
+            let remaining_pairs = request.max_pair_tests - result.pair_tests;
+            let remaining_samples = request.max_samples - result.samples;
+            if remaining_pairs == 0 || remaining_samples == 0 {
+                return Err("Rotation move global work budget exhausted".into());
+            }
+            let blocker = RotatingBodyPath {
+                body: body.clone(),
+                from: blocker_from.clone(),
+                displacement: [0.; 3],
+                pivot: [0.; 3],
+                axis: path.axis,
+                angle: 0.,
+            };
+            let query = RotationSweep {
+                initial_contact: InitialContact::AllowSeparation,
+                a: segment.clone(),
+                b: blocker,
+                max_pair_tests: remaining_pairs,
+                max_samples: remaining_samples,
+            };
+            let observation = sweep(&query)?;
+            result.pair_tests += observation.pair_tests;
+            result.samples += observation.samples;
+            if let Some(hit) = &observation.hit
+                && winning
+                    .as_ref()
+                    .is_none_or(|w| hit.fraction < w.hit.as_ref().unwrap().fraction)
+            {
+                winning = Some(observation);
+            }
+        }
+        let fraction = winning
+            .as_ref()
+            .map_or(1., |w| w.hit.as_ref().unwrap().fraction);
+        let sample = RotationMoveSegment {
+            path: segment,
+            fraction,
+        };
+        from = canonical(&sample.end());
+        result.segments.push(sample);
+        if winning.is_some() {
+            result.hit = winning;
+            break;
+        }
+    }
+    result.validate::<D>()?;
+    Ok(result)
+}

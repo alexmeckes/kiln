@@ -1,11 +1,9 @@
 //! Opt-in measurements from completed solver contacts, never gameplay policy.
 use engine_core::contact_observations::{
-    ContactEvent, ContactPair, ContactPoint, MAX_CONTACT_PAIRS, MAX_CONTACT_POINTS,
-    MAX_CONTACT_POINTS_PER_PAIR, contact_frame_name, contact_separation, publish_contacts,
-    register_contact_observations,
+    MAX_CONTACT_PAIRS, MAX_CONTACT_POINTS, MAX_CONTACT_POINTS_PER_PAIR, build_contact_pair,
+    build_contact_point, build_contacts_plugin, dedup_solver_contact_ids, publish_contacts,
 };
-use engine_core::messages::Message;
-use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
+use engine_core::{EngineBuilder, EngineWorld, Plugin, TickContext};
 use rapier2d::prelude::SolverFlags;
 
 /// Install after Physics2dPlugin. Notifications require an active subscriber before
@@ -16,19 +14,15 @@ pub struct Physics2dContactsPlugin {
 }
 impl Plugin for Physics2dContactsPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
-        if builder.resource_scope(crate::PHYSICS2D_STATE).is_none() {
-            return Err("Physics2dContactsPlugin requires Physics2dPlugin first".into());
-        }
-        register_contact_observations::<2>(builder, self.notifications)?;
-        let mut descriptor = SystemDescriptor::new("physics2d.contacts.observe")
-            .after("physics2d.step")
-            .reads(crate::PHYSICS2D_STATE)
-            .writes(contact_frame_name::<2>());
-        if self.notifications {
-            descriptor = descriptor.writes(ContactEvent::<2>::NAME);
-        }
-        builder.add_system(descriptor, sample)?;
-        Ok(())
+        build_contacts_plugin::<2>(
+            builder,
+            crate::PHYSICS2D_STATE,
+            "Physics2dContactsPlugin requires Physics2dPlugin first",
+            "physics2d.contacts.observe",
+            "physics2d.step",
+            self.notifications,
+            sample,
+        )
     }
 }
 
@@ -85,34 +79,15 @@ fn sample(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
             // Rapier tags the high bit as NEW_CONTACT_BIT; lower bits address
             // tracked geometric contacts. Solver anchors are not world points.
             let mut stack_ids = [0u32; 16];
-            let mut stack_len = 0usize;
-            let raw_contacts = &manifold.data.solver_contacts;
-            let unique_ids: &[u32] = if raw_contacts.len() <= stack_ids.len() {
-                for contact in raw_contacts {
-                    stack_ids[stack_len] = contact.contact_id[0] & 0x7fff_ffff;
-                    stack_len += 1;
-                }
-                let slice = &mut stack_ids[..stack_len];
-                slice.sort_unstable();
-                let mut dedup_len = 0usize;
-                for i in 0..slice.len() {
-                    if dedup_len == 0 || slice[i] != slice[dedup_len - 1] {
-                        slice[dedup_len] = slice[i];
-                        dedup_len += 1;
-                    }
-                }
-                &stack_ids[..dedup_len]
-            } else {
-                overflow_ids.clear();
-                overflow_ids.extend(
-                    raw_contacts
-                        .iter()
-                        .map(|contact| contact.contact_id[0] & 0x7fff_ffff),
-                );
-                overflow_ids.sort_unstable();
-                overflow_ids.dedup();
-                &overflow_ids
-            };
+            let unique_ids = dedup_solver_contact_ids(
+                manifold
+                    .data
+                    .solver_contacts
+                    .iter()
+                    .map(|c| c.contact_id[0]),
+                &mut stack_ids,
+                &mut overflow_ids,
+            );
             for &id in unique_ids {
                 if points.len() == MAX_CONTACT_POINTS_PER_PAIR || total_points == MAX_CONTACT_POINTS
                 {
@@ -122,54 +97,43 @@ fn sample(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
                     .points
                     .get(id as usize)
                     .ok_or("Invalid solver contact index")?;
-                let p1 = manifold
-                    .subshape_pos1()
-                    .map_or(point.local_p1, |pose| pose.transform_point(point.local_p1));
-                let p2 = manifold
-                    .subshape_pos2()
-                    .map_or(point.local_p2, |pose| pose.transform_point(point.local_p2));
-                let p1 = c1.position().transform_point(p1);
-                let p2 = c2.position().transform_point(p2);
-                let normal = manifold.data.normal;
-                let (mut first_point, mut second_point, mut normal) =
-                    ([p1.x, p1.y, 0.], [p2.x, p2.y, 0.], [normal.x, normal.y, 0.]);
-                let (mut first_subshape, mut second_subshape) = (
-                    (!clustered).then_some(manifold.subshape1),
-                    (!clustered).then_some(manifold.subshape2),
+                let p1 = c1.position().transform_point(
+                    manifold
+                        .subshape_pos1()
+                        .map_or(point.local_p1, |pose| pose.transform_point(point.local_p1)),
                 );
-                if swapped {
-                    std::mem::swap(&mut first_point, &mut second_point);
-                    std::mem::swap(&mut first_subshape, &mut second_subshape);
-                    normal = normal.map(|v| -v);
-                }
-                points.push(ContactPoint {
-                    manifold: u32::try_from(ordinal)
-                        .map_err(|_| "Contact manifold ordinal overflow")?,
-                    contact: id,
-                    first_subshape,
-                    second_subshape,
-                    first_point,
-                    second_point,
-                    normal,
-                    separation: contact_separation(first_point, second_point, normal),
-                    normal_impulse: measured.then_some(point.data.impulse),
-                });
+                let p2 = c2.position().transform_point(
+                    manifold
+                        .subshape_pos2()
+                        .map_or(point.local_p2, |pose| pose.transform_point(point.local_p2)),
+                );
+                let normal = manifold.data.normal;
+                points.push(build_contact_point(
+                    ordinal,
+                    id,
+                    clustered,
+                    manifold.subshape1,
+                    manifold.subshape2,
+                    [p1.x, p1.y, 0.],
+                    [p2.x, p2.y, 0.],
+                    [normal.x, normal.y, 0.],
+                    swapped,
+                    measured.then_some(point.data.impulse),
+                )?);
                 total_points += 1;
             }
         }
         if points.is_empty() {
             continue;
         }
-        let pin1 = engine_core::deferred_commands::EntityLifetime {
-            entity_id: id1.to_owned(),
-            generation: link1.generation,
-        };
-        let pin2 = engine_core::deferred_commands::EntityLifetime {
-            entity_id: id2.to_owned(),
-            generation: link2.generation,
-        };
-        let (first, second) = if swapped { (pin2, pin1) } else { (pin1, pin2) };
-        pairs.push(ContactPair::new(first, second, points));
+        pairs.push(build_contact_pair(
+            id1,
+            link1.generation,
+            id2,
+            link2.generation,
+            swapped,
+            points,
+        ));
     }
     publish_contacts::<2>(world, pairs)
 }
