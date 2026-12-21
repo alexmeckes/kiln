@@ -31,7 +31,7 @@ expected texels.
 ## `fit/`
 
 `fit/fit-table.json` is the contract's integer-fit table
-(`docs/pixel-presentation.md`, "Integer fit") as data: the settings block the rows use
+(`docs/architecture/pixel-presentation.md`, "Integer fit") as data: the settings block the rows use
 (`min_internal` [240, 480], `max_internal` [420, 760], `pixel_world_size` 0.0260417)
 and, for each of the 12 surfaces, `k`, the internal size, the `fit` kind and the
 origin `floor((W - w·k) / 2)`. The `renderer_pixel.rs` unit test and the fit cases
@@ -67,4 +67,4 @@ mode at 64×64 internal (k = 4), so intensity equals `light_scale` and each colo
 its row and band. They check part rows and a colour-only row swap, a sphere whose pixel
 set is the ramp colours, texel rows, glint on both sides of its threshold and per-pixel
 Bayer dither against independent references. The Bayer cell of a visible pixel includes
-the pixel block's overscan (see [toon materials](../../docs/toon-materials.md)).
+the pixel block's overscan (see [toon materials](../../docs/reference/toon-materials.md)).
