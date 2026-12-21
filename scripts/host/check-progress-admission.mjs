@@ -96,6 +96,7 @@ function fixture(kind) {
     runtimeGeneration: generation,
     invalidateRuntimeWork: () => generation.invalidate(),
     configureGameCamera() {},
+    readCamera: () => null,
     verifyWorldIdentity() {},
     retainRenderAssets(_renderer, runtimes) {
       boundary.retained = runtimes;

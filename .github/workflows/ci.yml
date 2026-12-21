@@ -43,6 +43,8 @@ jobs:
       - name: Record fresh runner disk budget
         run: df -h . "$RUNNER_TEMP"
       - run: npm ci
+      - name: Fetch Cargo dependencies
+        run: cargo fetch --locked
       - name: Architecture layer policy
         run: |
           python3 scripts/check-architecture.py

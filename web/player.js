@@ -1196,7 +1196,12 @@ async function hydrateRigClips(parsed) {
     if (!s || !s.entities || typeof s.entities !== 'object') continue;
     for (const entity of Object.values(s.entities)) {
       const rig = entity?.components?.['engine.rig@1'];
-      if (rig && typeof rig === 'object' && rig.clips == null && typeof rig.clips_asset === 'string') {
+      if (
+        rig &&
+        typeof rig === 'object' &&
+        rig.clips == null &&
+        typeof rig.clips_asset === 'string'
+      ) {
         rigs.push(rig);
         ids.add(rig.clips_asset);
       }
