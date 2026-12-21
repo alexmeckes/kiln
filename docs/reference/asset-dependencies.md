@@ -141,7 +141,7 @@ than silently omitting dependencies.
 
 ## Reproduce evidence
 
-[Recorded acceptance](../evidence/asset-dependencies-acceptance.json) covers 701 workspace
+Recorded acceptance covers 701 workspace
 tests, exact native/Wasm comparisons, a fresh independent plugin export, Tactics'
 single-transaction atlas reimport, and real browser render/save/load checks with
 audio muted. It records the limits of each proof and retained failed attempts.
@@ -165,7 +165,7 @@ recipe transaction as its built-in atlas consumers. It checks preserved scene
 content, source/inventory conflicts, exact retries, runtime-spawned sprite texture
 use, native/Wasm campaign state, save continuation and export inclusion. Actual
 browser rendering remains a separate check. The earlier
-[asset-pipeline acceptance record](../evidence/asset-pipeline-acceptance.json) is historical:
+asset-pipeline acceptance record is historical:
 its Tactics proof required a separate game-configuration repair before this
 declaration contract existed. That evidence is not relabelled as a new run.
 

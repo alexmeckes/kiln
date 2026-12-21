@@ -3,14 +3,14 @@
 <a id="platform-services-design"></a>
 
 The v1 design was approved on October 27, 2026. The engine implements the
-[simulation contract and host driver](../history/implementation-status.md#recent-integration-and-design-status),
+simulation contract and host driver,
 a mock provider, and the [agent operations](#agent-discovery) for inspecting a
 game's bindings. Web shipping includes [first-party consent and analytics](../guides/web-shipping.md#platform).
 Use the selected game's `platform` catalog to check availability on its target.
 
 The [SDK bridge](#sdk-bridge) describes provider contracts and the vendor API
 names reviewed for v1. For implementation and device evidence, follow the
-[implementation inventory](../history/implementation-status.md), [mobile hosts](mobile-hosts.md),
+implementation inventory, [mobile hosts](mobile-hosts.md),
 [release pipeline](release-pipeline.md) and [device lab](device-lab.md).
 
 Motivating example: a free-to-play portrait idle game needs rewarded ads under

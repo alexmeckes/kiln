@@ -52,7 +52,7 @@ node crates/engine_features/examples/verify_particles.mjs
 cargo test -p engine_render --features native --lib --locked -j2
 ```
 
-The [shared rendering fixture](../history/runtime-rendering-verification.md) adds 30 cases:
+The shared rendering fixture adds 30 cases:
 standalone and attached ribbons with hard/soft intersections, distant or absent
 opaque geometry, perspective cameras, weighted and additive transparency, named
 views, and padded orthographic rendering. An authored sequence moves the wall;
@@ -60,5 +60,5 @@ center-pixel checks require fading to respond. Both browser backends compare
 complete initial/continued native/Wasm scene state and exact same-runtime restored
 pixels. Paired hard/soft cases check stable render-target and ribbon-buffer capacity.
 
-The [recorded acceptance](../evidence/soft-trails-acceptance.json) pins the checked sources,
+The recorded acceptance pins the checked sources,
 builds and local evidence. It describes that run, not later changes or untested GPUs.

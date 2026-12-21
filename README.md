@@ -137,7 +137,7 @@ All example projects live under `examples/` and keep gameplay policy cleanly sep
 | [**Prism Dash**](examples/scripted-arcade/README.md) | 3D | **Zero-compile scripted arcade game** (`runtime = "scripted"`, zero `.rs` / `Cargo.toml`): dash-and-collect, patrolling hazards, spark spawns, HUD, instant `feedback`/`see`/`playtest`/`why`. |
 | [**Neon Swarm**](examples/neon-swarm/README.md) | 2D | 2,048-unit `SpriteBatches2d` horde-survival showcase with `SpatialHash2d`, 4-wide parallel ECS waves, custom WGSL sprite shaders, camera shake & Freeverb SFX. |
 | [**Sky Citadel**](examples/sky-citadel/README.md) | 3D | 3D action vertical slice: `AgX` + LUT presets, sky dome with clouds/stars, 2-cascade PCF shadows, bilateral SSAO, height fog, clearcoat/rim PBR & `engine.script@1` beacons. |
-| [**Kinetic Workshop**](examples/workshop-game/README.md) | 3D | Physics sandbox, imported assets, [timed ability](docs/history/timed-ability-trial.md), and [interactive UI](docs/guides/interactive-ui.md) with saved modal state. |
+| [**Kinetic Workshop**](examples/workshop-game/README.md) | 3D | Physics sandbox, imported assets, timed Focus ability, and [interactive UI](docs/guides/interactive-ui.md) with saved modal state. |
 | [**Lumen Tactics**](examples/tactics-game/README.md) | 2D | Grid movement/combat, enemy turns, and a three-mission campaign. |
 | [**Signal Run**](examples/action-game/README.md) | 3D | Third-person movement/combat, animated characters, hub travel, and progression. |
 | [**Engine Lab**](examples/engine-lab/README.md) | 2D/3D | Focused physics, terrain, animation, root-motion, IK, and rendering test courses. |
@@ -164,7 +164,7 @@ target/debug/kiln feedback --project "$PROJECT" --request "$PROJECT/tests/launch
 | **Multiplayer & saves** | Bit-exact checkpoints, durable progress migrations, cloud saves, pure-Rust TCP/UDP/WebSocket (`ENGF` v1) co-op, NAT relays, `RollbackSession` & zero-SDK-dep Steamworks. | [Multiplayer](docs/architecture/multiplayer.md) · [Progress](docs/architecture/progress-saves.md) · [Steamworks](docs/guides/steamworks.md) |
 | **Targets & verification** | Browser (WebGPU/WebGL2), native desktop (DX12/Metal/Vulkan), desktop WebView, Android APK/AAB, iOS native; `doctor`, `verify`, `verify-package` & `export`. | [Verification](docs/guides/game-verification.md) · [Desktop](docs/guides/desktop-exports.md) · [Web](docs/guides/web-shipping.md) · [Mobile](docs/guides/mobile-exports.md) |
 
-> **Scope note:** Web and native desktop (Windows DX12 & macOS Metal) have the strongest recorded end-to-end verification. Check [implementation status](docs/history/implementation-status.md#recent-integration-and-design-status) before committing to an API or export target.
+> **Scope note:** Web and native desktop (Windows DX12 & macOS Metal) have the strongest recorded end-to-end verification. Check [ARCHITECTURE.md](ARCHITECTURE.md) and [`docs/README.md`](docs/README.md) before committing to an API or export target.
 
 ---
 

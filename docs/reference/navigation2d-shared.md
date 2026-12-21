@@ -189,4 +189,4 @@ unrelated goals do more work than per-start search, and served-route validation
 adds restore cost. Use this opt-in plugin when followers commonly share exact
 destinations and clearance. It is not a universal replacement or a 60 FPS claim.
 The benchmark retains per-trial samples rather than treating timing as a portable
-hard threshold. See the [acceptance record](../evidence/navigation2d-shared-acceptance.json).
+hard threshold. See the acceptance record.

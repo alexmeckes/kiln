@@ -3,7 +3,7 @@
 The engine is organized by dependency and responsibility, not by a single tower
 of increasingly powerful crates. Simulation, rendering and authoring have
 different consumers. Start with this map to choose an owner, then use the
-[code map](../history/code-map.md#where-to-make-a-change) for the contract and checks.
+[code map](../../ARCHITECTURE.md) for the contract and checks.
 
 ## Layers and boundaries
 
@@ -115,7 +115,7 @@ layer. A new edge requires an architectural decision and a policy update; do not
 just widen it to silence a failure. The checker cannot determine whether Rust
 code contains game policy, enforce module-level ownership, or prove runtime
 correctness. Review those responsibilities and run the relevant
-[verification routes](../history/code-map.md#where-to-make-a-change). Preserve public type
+[verification routes](../../ARCHITECTURE.md). Preserve public type
 identities, catalog contracts and exact native/Wasm state when reorganizing
 code. Rebuild matching artifacts; source hashes must still reflect the changed
 files, and project checkpoint compatibility follows the

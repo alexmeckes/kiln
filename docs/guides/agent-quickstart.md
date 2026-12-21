@@ -2,7 +2,7 @@
 
 For a game edit, identify the application, choose an existing regression scenario,
 then make the change. For an engine change, start with the [contributor instructions](../../AGENTS.md)
-and the [code map](../history/code-map.md#where-to-make-a-change). To start a game from scratch, use the
+and the [code map](../../ARCHITECTURE.md). To start a game from scratch, use the
 [independent project template](../../README.md#create-an-independent-game) or
 genre starter templates via `kiln new --template game|3d-action|2d-horde|2d-tactics`
 (each configured with `opt-level = 3` / thin LTO release profiles, unused
@@ -74,7 +74,7 @@ can invalidate saves tied to the old simulation identity.
 
 ## Check feature availability
 
-[Implementation status](../history/implementation-status.md) describes the SDK. The game's
+Implementation status describes the SDK. The game's
 Rust factory selects the plugins and contracts that `discover` can return. For
 example, a game using BigNum must register `enable_big_numbers()`. The following
 request searches the selected registry without running startup:
@@ -221,7 +221,7 @@ If a scene edit recompiles Rust, check whether a test embeds the authored JSON.
 | <a id="compatibility-inputs-and-evidence"></a>Work with the bundled arena | [Compatibility inputs](agent-workflows.md#compatibility-inputs-and-evidence), [arena isolation](../architecture/arena-isolation.md) |
 | <a id="browser-observations"></a>Inspect a browser game | [Runtime state and sampled presentation](agent-workflows.md#browser-observations) |
 | <a id="independent-projects-and-builds"></a>Select or build an application | [Build profiles, implicit builds and cache reuse](agent-workflows.md#independent-projects-and-builds) |
-| <a id="reusable-content"></a>Compose reusable content | [Prefabs, characters and tiles](agent-workflows.md#reusable-content), [timed switch and gate](../history/timed-gate-trial.md) |
+| <a id="reusable-content"></a>Compose reusable content | [Prefabs, characters and tiles](agent-workflows.md#reusable-content), timed switch and gate |
 | <a id="consistent-player-controls"></a>Wire pause, resume and saves | [Player controls](../architecture/player-controls.md), [cross-version progress](../architecture/progress-saves.md) |
 | <a id="platform-services"></a>Inspect a platform integration | [Platform catalog, bindings and mock simulation](../architecture/platform-services.md#agent-discovery) |
 | <a id="verify-the-intended-player"></a>Verify a shipping target | [Web and native macOS acceptance](game-verification.md#target-selection) |

@@ -174,7 +174,7 @@ state at nine checkpoint phases with four restored continuation ticks each:
 CARGO_BUILD_JOBS=2 node scripts/check-entity-lifecycle.mjs test-results/NEW-OVERLAPS --spatial-overlaps
 ```
 
-See the [acceptance record](../evidence/spatial-overlaps-acceptance.json) for the tested build
+See the acceptance record for the tested build
 and validation scope. The fixture adds no game project or private build cache.
 
 ## Deterministic parallel 3D spatial hashing (`SpatialHash3d`)

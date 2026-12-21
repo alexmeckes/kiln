@@ -252,7 +252,7 @@ with tempfile.TemporaryDirectory(prefix="engine-example-") as temporary:
     print("Edited, verified, and restored:", scene)
 ```
 
-Supply the observed exact-byte `document_revision`, `validation_catalog`, and each operation's preconditions; a field edit includes its expected old value. Validation runs on the complete candidate scene before commit. Retrying the same request ID with the same normalized request returns the recorded receipt; reusing it for a different request fails. A stale revision fails without overwriting newer content. Undo is another guarded transaction and refuses if the scene no longer matches that transaction's output. Do not substitute `scene_revision`, `source_hash` or `build_id` for the document guard; see the [identity contracts](../history/code-map.md#state-and-identity-contracts).
+Supply the observed exact-byte `document_revision`, `validation_catalog`, and each operation's preconditions; a field edit includes its expected old value. Validation runs on the complete candidate scene before commit. Retrying the same request ID with the same normalized request returns the recorded receipt; reusing it for a different request fails. A stale revision fails without overwriting newer content. Undo is another guarded transaction and refuses if the scene no longer matches that transaction's output. Do not substitute `scene_revision`, `source_hash` or `build_id` for the document guard; see the [identity contracts](../../ARCHITECTURE.md).
 
 Use `engine apply scenes/example.scene.json --project ROOT --request edit.json` and the equivalent `undo --project ROOT` to enforce project-relative paths and asset existence/integrity, matching HTTP/MCP. Without `--project`, an existing scene inside a manifest project still discovers that project. Outside a manifest project, legacy single-file mode validates scene structure but cannot resolve project assets.
 
@@ -398,7 +398,7 @@ For characters, discover `engine_character` or the `character_schema` returned b
 
 For runtime spawning and destruction, read [entity lifecycle](../architecture/entity-lifecycle.md): expand a prefab read-only, publish its complete fragment, and repair incoming references atomically when removing it.
 
-For a small Rust gameplay composition, start with the [timed switch and gate](../history/timed-gate-trial.md).
+For a small Rust gameplay composition, start with the timed switch and gate.
 It combines shared input edges, timers, cancellation scopes, guarded deferred
 component changes and saves, including the cleanup needed for repeated use.
 
@@ -507,7 +507,7 @@ never force an old checkpoint onto changed gameplay or silently replace its guar
   A stale publication is not evidence of a gameplay failure. Never disable source
   or checksum validation to keep an old capture running.
 - For exact screenshots during active development, use a pinned debugger bundle
-  and [batch capture](../history/batch-capture.md), rather than Studio's live-reload tab.
+  and batch capture, rather than Studio's live-reload tab.
   `capture-debug-session.mjs --width 960 --height 540` renders a dedicated canvas
   at that size without editor chrome or advancing a tick. Captures verify the
   state before and after rendering and retain the matching publication. Editing
@@ -521,7 +521,7 @@ never force an old checkpoint onto changed gameplay or silently replace its guar
   extensions/attributes fail with decoder diagnostics rather than waiting until
   rendering. Container validity alone does not establish runtime support.
 
-The [repair ledger](../history/loot-goblins-repairs.md) records the Loot Goblins findings,
+The repair ledger records the Loot Goblins findings,
 verified fixes, and remaining work without treating review hypotheses as confirmed
 runtime bugs.
 

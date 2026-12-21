@@ -46,7 +46,7 @@ A corrupt value (NaN, infinity, out of range, rejected by its component validato
 
 **Limit: transient violations.** A cross-entity or whole-world violation written at tick k and repaired before the next Full point faults under Full and never under Periodic. Such a state never reaches a save, checkpoint, progress capture, platform dispatch or admission (all Full). It is a masked game bug; the shadow replay (below) looks for these.
 
-This is not the incremental dirty-set validation that [device lab](device-lab.md#decision-rules) keeps out of scope and that regressed in October ([performance](../history/performance.md)): Full is unchanged and remains the only authority; component-local checks are an early tripwire whose cost scales with what changed.
+This is not the incremental dirty-set validation that [device lab](device-lab.md#decision-rules) keeps out of scope and that regressed in October ([performance](../reference/benchmarks.md)): Full is unchanged and remains the only authority; component-local checks are an early tripwire whose cost scales with what changed.
 
 Profiling: under `Periodic`, a skipped phase records 0 ms (`world_validation` and `restore_validation` on partial steps, `component_validation` on Full steps), so each phase series keeps one sample per step; under `Full` the phases are exactly as before. `TickProfile` keeps its shape.
 

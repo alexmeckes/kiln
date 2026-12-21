@@ -115,7 +115,7 @@ observations. These are automated integration checks, not physical controller or
 audible/tactile hardware evidence. Physical controller testing was explicitly
 excluded from this task.
 
-[Recorded acceptance](../evidence/controller-input-acceptance.json) covers 100 focused Rust
+Recorded acceptance covers 100 focused Rust
 tests, 43 host checks, exact native/Wasm continuation, real Chromium integration
 and macOS native/WebView save/relaunch. It describes the recorded source hashes,
 not untested controllers or other operating systems.

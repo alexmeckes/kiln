@@ -213,7 +213,7 @@ The proof compares bitwise matrices with an independent ancestor-traversal oracl
 and retained query results with full samples, including eight checkpoints and
 four continuation ticks after JSON restore. The measurement uses existing SDK
 storage and a small engine fixture. Run it after builds stop; see
-[measurement scope and evidence](../evidence/hierarchy-spatial-acceptance.json).
+measurement scope and evidence.
 
 ## Verification
 
@@ -234,7 +234,7 @@ has a host regression check in `check-player.mjs`.
 
 Both helpers reuse the SDK build, require fresh evidence directories, and create
 no disposable game project or copied Cargo cache. The build helper requires
-12 GiB free. See [recorded acceptance](../evidence/core-primitives-acceptance.json) and
+12 GiB free. See recorded acceptance and
 [storage discipline](../guides/build-storage.md).
 
 ## Gameplay randomness and validation callbacks

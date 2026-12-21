@@ -217,7 +217,7 @@ extra files, forged hashes and snapshot isolation. The reported provenance-file
 hash records descriptive metadata; the pinned build identity binds executable
 payloads and input identities.
 
-For many independent replays or screenshots, use [headless batch capture](../history/batch-capture.md).
+For many independent replays or screenshots, use headless batch capture.
 It reuses a verified publication and warm workers, advances fixed ticks without
 real-time pacing, and captures only requested offsets from a restored checkpoint.
 The single-frame command above remains available.
@@ -283,7 +283,7 @@ This single exercise was not blinded: the repairing agent had previously worked 
 
 ## Watched-system acceptance and small repair comparison
 
-[The acceptance record](../evidence/system-watch-acceptance.json) preserves the public checks,
+The acceptance record preserves the public checks,
 exact state/replay boundary, optional tracing overhead and two fresh agent trials.
 One Sol participant in each condition repaired the same three authored fixture
 faults, with identical initial scene hashes and one frozen executable. Both repaired

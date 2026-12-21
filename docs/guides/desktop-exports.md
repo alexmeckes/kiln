@@ -288,7 +288,7 @@ The WebView application supports `--verify` for bounded JSON startup diagnostics
 without opening a window. `--smoke-report PATH --smoke-phase ready|save|restore|performance` is an
 opt-in acceptance mode using existing player controls and observations;
 `--data-dir PATH` isolates acceptance saves. It is not exposed in normal play.
-The [acceptance record](../evidence/desktop-export-acceptance.json) records a successful
+The acceptance record records a successful
 October 8, 2026 native macOS arm64 run through the public-export arena fixture.
 The real WKWebView rendered with Apple GPU/WebGL, advanced gameplay, saved, exited,
 and loaded in a new process on a different loopback port. Complete snapshots and

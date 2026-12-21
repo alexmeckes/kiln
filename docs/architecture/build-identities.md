@@ -156,7 +156,7 @@ fixture remains untouched. Compiler children are reaped before guarded cleanup;
 reports and publications remain. `--keep-build-cache` is only for an immediate
 follow-up on that owned copy; clean it once the follow-up ends.
 
-The [build-settings acceptance record](../evidence/build-settings-acceptance.json) contains
+The build-settings acceptance record contains
 the caller-environment regression, public reuse/invalidation checks, fresh-agent
 edit trial and cleanup receipts. Its wall-clock timings were measured on a shared
 Mac with other compilations running; they are not isolated compiler benchmarks.
@@ -316,7 +316,7 @@ payload at a time. Results are merged in traversal order before resolving
 dependencies. The repeatable
 `source_observation_benchmark` compares complete build-input digests as well as
 timings; see [measurement commands](../../scripts/README.md#warm-verification-measurements).
-The [source-scan acceptance](../evidence/source-scan-acceptance.json) records paired digest
+The source-scan acceptance records paired digest
 equivalence, native/Wasm save checks and complete warm verification timings,
 with background-load limitations stated separately from the isolated scan result.
 
@@ -403,7 +403,7 @@ package and input index for format-v2 publications. In eleven alternating
 warm Workshop trials on one Mac, median retained verification fell from 49 to
 27 ms and the complete unchanged dev build from 483 to 450 ms. Both runs
 reused all three artifacts and returned the same build record.
-The [verification-loop evidence](../evidence/verification-loop-acceptance.json) records the
+The verification-loop evidence records the
 paired scan timings, complete warm iterations, tamper controls and storage cleanup.
 
 On Apple Silicon macOS, native authoring enables the SHA-256 library's
@@ -411,7 +411,7 @@ CPU-detected accelerated backend. It produces the same SHA-256 bytes and falls
 back to software when the CPU feature is unavailable. Other hosts and Wasm keep
 their existing backend. This changes neither the hash format nor the required
 reads: sources and complete publications are still reobserved at every admission
-boundary. See the [scenario-setup measurement](../evidence/scenario-setup-acceptance.json)
+boundary. See the scenario-setup measurement
 and the repeatable profiler in [the scripts guide](../../scripts/README.md#warm-verification-measurements).
 
 The build lock serializes publishers. Source observations are checked again
@@ -472,7 +472,7 @@ guards and native/Wasm/browser publication integrity remain required.
 `build_cache_seed` reports `seeded`, `skipped`, `not_requested` or `not_needed`,
 with a skip reason or copied bytes/files and elapsed time. The hint's location
 is not a simulation input and cannot change checkpoint compatibility. See
-[storage policy](../guides/build-storage.md) and the [repeatable first-run measurement](../history/first-run-builds.md) for
+[storage policy](../guides/build-storage.md) and the repeatable first-run measurement for
 the measured scope; a seeded first build is distinct from an entirely cold one.
 
 ## Existing saves and verification
@@ -508,5 +508,5 @@ sources/reports and selected/recent publications. See [storage policy](../guides
 It does not mutate the active SDK and does not establish browser
 rendering, GPU performance or a general edit-to-play speedup.
 
-Measured results are recorded separately in [performance evidence](../history/performance.md)
-and [portable acceptance](../evidence/build-identities-acceptance.json).
+Measured results are recorded separately in [performance evidence](../reference/benchmarks.md)
+and portable acceptance.

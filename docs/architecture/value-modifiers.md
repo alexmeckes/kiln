@@ -144,7 +144,7 @@ checkpoints and eight restored continuation boundaries per case. Checkpoints and
 retained typed handles pass through actual JSON text serialization and parsing. It uses the shared SDK target, two Cargo
 jobs and compressed traces, with no game project or separate compiler cache.
 
-The [recorded acceptance](../evidence/value-modifiers-acceptance.json) includes 16 focused
+The recorded acceptance includes 16 focused
 tests (15 integration tests and the shared fixture), 56 scope/access regressions,
 16 core unit tests, exact scalar/scope/motion native-Wasm checks, both Clippy
 routes and matching CLI/web builds. It also records the retained evidence and

@@ -7,7 +7,7 @@ H1-H17 frame stages, with stub modules for later packages) is implemented behind
 UIScene-seed adapters; the Swift and Kotlin shells and the later packages' behavior described
 here remain unimplemented. The current Android and iOS hosts are described by
 [mobile exports](../guides/mobile-exports.md) and [iOS exports](../guides/ios-exports.md), and
-[implementation status](../history/implementation-status.md) stays authoritative: no rule
+implementation status stays authoritative: no rule
 here may be cited as current behavior until its package lands with evidence.
 The normative C header is [`hosts/abi/engine_host.h`](../../hosts/abi/engine_host.h);
 this guide explains it. Companion designs: [platform services](platform-services.md)
@@ -267,7 +267,7 @@ A newly prepared handle starts with OS state INACTIVE and no surface.
 - **L5 Surfaces.** Entering BACKGROUND drops the renderer, GPU device, audio stream and workers, and keeps the runtime, the CPU-side UI state and (on iOS) the retained layer handle. In OBSCURED, a detached surface releases only the wgpu surface and keeps the device. `engine_host_detach_surface` always returns after the wgpu surface is dropped. A new `ANativeWindow` (Android re-creates the `Surface`) is a detach then an attach.
 - **L6 Entering ACTIVE** admits devices before the first tick (existing rule: re-create what was released, re-own resources, wait until ready), then queues `clock.sample` (B6) and `lifecycle.resumed` facts. Test: `lifecycle::tests::resume_admits_before_tick_then_facts` (MH-02a).
 - **L7 Time.** Only ACTIVE time counts for autosave, the clock-sample cadence and PS-0's watchdog; INACTIVE and OBSCURED time does not ([driver timing](platform-services.md#driver-timing)).
-- **L9** The AGENTS.md mobile paragraph is amended by the draft in [`docs/drafts/agents-mobile-amendment.md`](../drafts/agents-mobile-amendment.md) when the shells become the hosts the mobile checks drive: suspension releases device resources only in BACKGROUND; INACTIVE and OBSCURED keep the GPU, freeze time and save.
+- **L9** The AGENTS.md mobile paragraph is amended by the draft in `docs/drafts/agents-mobile-amendment.md` when the shells become the hosts the mobile checks drive: suspension releases device resources only in BACKGROUND; INACTIVE and OBSCURED keep the GPU, freeze time and save.
 
 ### Device loss
 

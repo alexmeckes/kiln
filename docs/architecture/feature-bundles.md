@@ -200,7 +200,7 @@ checks; the callback counts below count scheduled systems, not validators.
 
 Focused plugins and the full bundle both support up to 1,024 UI elements
 and 256 input-map owners. Selected applications keep the existing
-[validation read contracts](../history/composition-scaling.md#live-validation-projection--2026-10-26);
+validation read contracts;
 custom scene callbacks remain conservative unless explicitly declared.
 
 The full `FeaturesPlugin` remains the convenience bundle. Its descriptor names,

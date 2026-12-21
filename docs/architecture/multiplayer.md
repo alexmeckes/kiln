@@ -297,7 +297,7 @@ and 2 MiB wire frame limit.
   WebKit Wasm, drives real HTTP asset preloading between stages, and checks
   cancellation, reconnect readiness, stale inputs, terrain/collider unloading and
   exact saved continuation. This is an in-process authority/peer fixture, not
-  network transport or GPU evidence. See [integration review](../history/integration-review.md).
+  network transport or GPU evidence. See integration review.
 - `cargo test -p engine_runtime --test it --locked -- network::`: loss/reordering,
   duplicate conflicts, ownership, reconnect, leases and malformed frame atomicity.
 - `cargo test -p engine_cli --test it --locked -- network_transport::`: real loopback HTTP

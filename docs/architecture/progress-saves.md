@@ -275,5 +275,5 @@ releases, not historical published games or arbitrary mid-combat migration.
 `--reuse` may recreate a marked scratch fixture while retaining its own Cargo
 cache; never share that cache with another project or the SDK.
 
-[Acceptance evidence](../evidence/progress-saves-acceptance.json) records the two-release
+Acceptance evidence records the two-release
 proofs, browser/storage checks, actual Studio/player saves, and remaining limits.

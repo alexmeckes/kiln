@@ -131,7 +131,7 @@ morph target import and independent weight playback are described in
 other glTF extensions remain unsupported. Physics continues to own a separate
 character capsule. Test both GPU backends and exact
 native/Wasm saves when changing these contracts. See
-[the character evaluation protocol](../history/character-agent-evaluation.md) for the prespecified integration/repair tasks;
+the character evaluation protocol for the prespecified integration/repair tasks;
 a parser test or coordinator demonstration is not an agent completion-rate claim.
 
 [Automatic rig mapping](../reference/rig-mapping.md) proposes selected-skin correspondences from names and conservative topology, reports ambiguities and leaves retarget policy/publication explicit.

@@ -5,7 +5,7 @@ notices, disclosures and the history freeze are implemented** (REL-4, 2026-11-10
 iOS fragments follow in January). The development packagers remain: a debug-signed APK assembled by
 `scripts/package-android.py` and an unsigned or ad-hoc iOS bundle from
 `scripts/package-ios.py` ([mobile exports](../guides/mobile-exports.md),
-[iOS exports](../guides/ios-exports.md)). [Implementation status](../history/implementation-status.md)
+[iOS exports](../guides/ios-exports.md)). Implementation status
 stays authoritative. Companion designs: [mobile hosts](mobile-hosts.md),
 [platform services](platform-services.md) and [device lab](device-lab.md).
 

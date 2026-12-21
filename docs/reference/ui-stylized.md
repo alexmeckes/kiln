@@ -5,7 +5,7 @@ Part F's structural sources, collection buttons, live-price updates and activati
 handling are available through the [current collection API](ui-collections.md).
 Parts A–E and their collection presentation extensions are implemented in shared
 Rust and the browser/native adapters. Device acceptance evidence is recorded
-separately from schema availability. [Implementation status](../history/implementation-status.md)
+separately from schema availability. Implementation status
 is authoritative; approved design fields are not automatically accepted by the
 runtime. The original package breakdown remains below to document ownership and order.
 Companion designs: [pixel presentation](../architecture/pixel-presentation.md) (integer fit `k`,

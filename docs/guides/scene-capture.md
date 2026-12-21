@@ -6,7 +6,7 @@ harness, creating a game project, compiling, or exporting. It reuses the guarded
 and player UI. Each invocation captures one fixed-tick endpoint on one backend.
 
 For an independent game with `engine.toml`, use [native feedback captures](native-feedback-capture.md)
-or [retained debugger batch capture](../history/batch-capture.md) instead. This helper rejects
+or retained debugger batch capture instead. This helper rejects
 manifest projects and prefab/world/recipe dependencies; it does not replace the
 game's factory with a generic one or strip unsupported gameplay components.
 
@@ -103,5 +103,5 @@ success and failure. No compiler cache or game package is created.
 Run `node scripts/check-capture-scene.mjs` for admission, exact-state and
 filesystem guard regressions; it also runs in `npm run test:host`. Real GPU
 acceptance uses the capture command above on each backend. The
-[styling trial](../history/styling-authoring-trial.md) records why this helper was added and
+styling trial records why this helper was added and
 separates agent mistakes, host restrictions and engine defects.

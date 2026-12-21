@@ -99,7 +99,7 @@ without writing runtime caches into the authored source.
 
 `needs_chunk_pages(world)` is the inexpensive host preflight.
 `chunk_page_plan(engine)` returns the observed world hash and complete selected
-owners, centers, previous residency and required hashes. Its [direct digest](../history/runtime-validation-work.md#replay-digests)
+owners, centers, previous residency and required hashes. Its direct digest
 covers the same complete state as the snapshot, including unrelated changes.
 Supply exactly that asset set to `prepare_chunk_pages(engine, plan, pages)`.
 It returns a separate engine after hash, tileset, scene and physics membership validation. Original raw

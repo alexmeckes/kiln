@@ -83,7 +83,7 @@ def draft(args):
         "format": "agent-campaign-preparation-v1", "status": "draft",
         "launch_authorized": False, "source": str(source), "projects": copies,
         "sdk_source": runner.source_manifest(SDK),
-        "protocol": pin(SDK / "docs/history/agent-campaign-evaluation.md"),
+        "protocol": pin(Path(__file__).with_name("protocol.md")),
         "helpers": [pin(path) for path in sorted(helpers)],
         "pending": [
             "Freeze SDK/APIs and record exact final pins",

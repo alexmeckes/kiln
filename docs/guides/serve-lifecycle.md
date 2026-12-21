@@ -48,8 +48,8 @@ cannot convert an orphan failure into a passing result. Browsers and owned group
 stop before `finish_proof` runs from `finally`. Sources and evidence remain;
 compiler caches are removed unless `--keep-build-cache` was explicitly selected.
 
-Recorded acceptance is in [the portable report](../evidence/serve-lifecycle-acceptance.json).
-The [earlier first-run measurement](../history/first-run-builds.md) retains its historical
+Recorded acceptance is in the portable report.
+The earlier first-run measurement retains its historical
 direct-service bypass and does not establish public-wrapper behavior.
 
 ## Recorded local acceptance

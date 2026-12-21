@@ -268,7 +268,7 @@ order it after both `features.ui_drag` and `features.ui_widgets`, and before
 `features.ui`. That preserves widget edits committed in the same tick, including
 scrolling, before replacing the source. Read only `UiDragEvents` for the current
 tick; validate game permissions and possession before applying a transfer.
-The [inventory composition trial](../history/ui-inventory-trial.md#collection-composition-trial)
+The inventory composition trial
 contains a complete scheduled example, including multi-container preparation.
 
 Persistent project edits still use the normal guarded authoring operations;
@@ -407,15 +407,15 @@ cancellation, source replacement and save/load resets. Native adapter tests
 exercise RGBA painting and device routing. Window acceptance follows
 [the native player contract](../guides/native-player.md).
 
-The [item drag acceptance record](../evidence/ui-collection-drag-acceptance.json) pins the
+The item drag acceptance record pins the
 expanded fixture's source and evidence. Native window acceptance remains separate
 from adapter tests and exact native/Wasm simulation parity.
 
-The [item destination acceptance record](../evidence/ui-item-destinations-acceptance.json) records
+The item destination acceptance record records
 the extended fixture and the separate native window acceptance status.
 
-The [touch scrolling acceptance record](../evidence/ui-touch-scroll-acceptance.json) records the shared gesture cases, browser touch checks and separate native host follow-up. Desktop window checks do not establish native touch support.
+The touch scrolling acceptance record records the shared gesture cases, browser touch checks and separate native host follow-up. Desktop window checks do not establish native touch support.
 
-The [cell presentation acceptance record](../evidence/ui-cell-presentation-acceptance.json) records
+The cell presentation acceptance record records
 rich cell rendering, dormant image export, save restoration and the separate native
 window acceptance status.

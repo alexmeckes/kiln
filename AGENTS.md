@@ -8,9 +8,9 @@ Inspect `git status --short` and the current branch before editing. Preserve
 unrelated changes and local task state. `main` is the integration branch; use a
 short-lived branch for new engine work and read only the relevant contracts below.
 
-1. For game authoring, use [the agent quickstart](docs/guides/agent-quickstart.md). For an engine change, use the relevant row in [the code map](docs/history/code-map.md) to find its owner, contract and checks.
+1. For game authoring, use [the agent quickstart](docs/guides/agent-quickstart.md). For an engine change, use [ARCHITECTURE.md](ARCHITECTURE.md) and [`docs/README.md`](docs/README.md) to find its owner, contract and checks.
 2. Read the scoped instructions for files you touch: [CLI](crates/engine_cli/AGENTS.md) or [browser](web/AGENTS.md). Read the relevant [domain contract](docs/architecture/engine-contracts.md) and its guide; there is no need to read every guide.
-3. Check [implementation status](docs/history/implementation-status.md) before assuming a feature from [the design](docs/architecture/design.md) exists. [README](README.md) covers launch commands; [the scripts guide](scripts/README.md) covers authoring helpers and evidence prerequisites.
+3. Check [ARCHITECTURE.md](ARCHITECTURE.md) and [`docs/README.md`](docs/README.md) before assuming a feature from [the design](docs/architecture/design.md) exists. [README](README.md) covers launch commands; [the scripts guide](scripts/README.md) covers authoring helpers and evidence prerequisites.
 
 ## Architecture
 
@@ -43,7 +43,7 @@ changes rather than widening the allowlist just to make the check pass.
 Read the relevant section of [engine domain contracts](docs/architecture/engine-contracts.md)
 before changing a subsystem. It preserves the ownership, ordering, save and
 publication invariants for each domain; the linked domain guides define the full
-contracts. Use [the code map](docs/history/code-map.md#where-to-make-a-change) to select the
+contracts. Use [ARCHITECTURE.md](ARCHITECTURE.md) to select the
 owner and checks. There is no need to read unrelated domains for a focused change.
 Add subsystem-specific instructions to that reference; keep this entry point
 focused on shared working rules.
@@ -152,7 +152,7 @@ Use `crates/engine_core/examples/support/motion.rs` as the minimal complete cust
 
 Scenario assertions address generic state by JSON pointer. Check `result.passed`, not just transport `ok`. See `examples/physics.scenario.json` and `scripts/verify/check-agent-workflow.py` for complete public-interface examples. For high-volume 2D rendering, UI, and host storage contracts, use `engine.sprite_batches@1`, `UiWorldAnchor.position`, `UiTextSpan.binding`, `UiImage.overlays`, and `host.save`/`host.write_document` where registered. To replay an already-built paired release directly without recompiling, run `node scripts/verify-simulation.mjs --current-release --project PROJECT --output NEW_DIR --gzip-snapshots`.
 
-Choose checks from [the task-based code map](docs/history/code-map.md#where-to-make-a-change).
+Choose checks from [ARCHITECTURE.md](ARCHITECTURE.md) and [the scripts guide](scripts/README.md).
 Run the affected crate/test target first, then the relevant public workflow or
 native/Wasm comparison. The broad workspace checks remain:
 
@@ -183,7 +183,7 @@ The [scripts guide](scripts/README.md) states prerequisites and output effects.
 Bundled runtime conformance uses fresh `target/debug/kiln` (or `engine` alias) and `web/pkg`;
 independent-game proofs use that project's current native/Wasm build. Native tests
 cannot establish GPU or browser behavior. `docs/guides/debugger.md` defines isolated
-runtime experiments; `docs/history/performance.md` records measurement methods and limits.
+runtime experiments; [`docs/reference/benchmarks.md`](docs/reference/benchmarks.md) records verified benchmarks and limits.
 
 Project builds bind checkpoints to `identities.simulation`, catalog/schedule and initial scene. Overall `source_hash` and publication `build_id` include authoring/editor/presentation inputs and are not checkpoint identities. Validation guards additionally bind `identities.authoring`. See `docs/architecture/build-identities.md` for dependency promotion, conservative fallback, verified artifact reuse and the one-time legacy identity boundary. Legacy direct builders must version declarations or set application identity when behavior changes. Exact checkpoint saves do not migrate across incompatible simulation builds. Durable game progress uses the separate explicit contract in `docs/architecture/progress-saves.md`: validate each schema step, preserve original preparation and slot guards, and seed typed game resources before fresh startup. Never import physics/session authority or overwrite the source save during loading. JSON numeric transport normalizes signed zero and requires string/binary encoding for values outside supported bounds. Never bypass validation just to make native/Wasm evidence agree.
 

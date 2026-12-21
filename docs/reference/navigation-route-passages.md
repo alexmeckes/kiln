@@ -156,7 +156,7 @@ across planner modes.
 The 37 focused native tests cover route integration, manual passages, navigation
 conformance and behavior control. Native/Wasm Clippy, formatting and matching CLI
 and production Wasm builds also passed. See the
-[source-pinned acceptance record](../evidence/navigation-route-passages-acceptance.json) for
+source-pinned acceptance record for
 case counts, hashes, commands and storage cleanup. This evidence describes its
 recorded sources and CPU simulation scope; it is not a browser/device or frame-rate
 benchmark.

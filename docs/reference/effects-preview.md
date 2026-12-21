@@ -76,7 +76,7 @@ elapsed times, fragment counts or mobile thermal measurements. Screenshots and
 renderer capabilities accompany the raw samples. The fixture's audio cue state
 is compared; browser VFX sound is not an audible-output claim.
 
-[Recorded UI/VFX acceptance](../evidence/ui-vfx-acceptance.json) includes measured reference
+Recorded UI/VFX acceptance includes measured reference
 budgets, the negative budget control, native desktop replay and the shared-host
 iOS/Android touch, lifecycle and save regression. The mobile regression uses the
 existing Arena fixture; combined VFX performance remains browser evidence.

@@ -220,6 +220,6 @@ conflicts, source/inventory guards, ownership, retries, undo and durable recover
 The game harness separately records real source changes, preserved authored work,
 scenario results and requested exports. Inspect each report's scope before making
 a browser, GPU or gameplay claim. The checked-in
-[acceptance record](../evidence/asset-pipeline-acceptance.json) separates native tests,
+acceptance record separates native tests,
 compiled game proofs and real browser observations. It predates plugin dependency
 declarations; its separate Tactics configuration repair remains historical evidence.

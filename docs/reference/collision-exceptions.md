@@ -85,7 +85,7 @@ cargo test --locked -p engine_runtime --test it -- collision_exceptions::
 node crates/engine_runtime/examples/verify_collision_exceptions.mjs NEW_OUTPUT_DIRECTORY
 ```
 
-The [acceptance record](../evidence/collision-exceptions-acceptance.json) pins the checked build.
+The acceptance record pins the checked build.
 The small shared fixture compares complete native-dev and release Node-Wasm
 snapshots/checkpoints, including save continuation, fast CCD crossings of an
 excluded wall into an ordinary wall, removal, same-UUID replacement, pause,

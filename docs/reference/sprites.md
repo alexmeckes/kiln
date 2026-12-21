@@ -216,7 +216,7 @@ Eligible built-in definitions also use the trusted typed adapter during
 discard-only validation, avoiding JSON that no scene consumer reads. This is a
 wire/roundtrip check, not a semantic-validation shortcut. Unsafe numeric values
 retain the original codec path; public scenes, snapshots and saves remain complete.
-See [runtime validation work](../history/runtime-validation-work.md) for the contract and checks.
+See runtime validation work for the contract and checks.
 
 ## Agent and Studio preview
 
@@ -271,7 +271,7 @@ contained tile regions. Tested/emitted quad counts exclude particles. Secondary
 `sprite_batches`. The existing `sprites.quad_count` plus
 `instance_upload_bytes`/`instance_buffer_bytes` describe the shared sprite/XY
 particle buffer. Buffer capacity can retain a previous larger view; it does not
-shrink on each draw. See [measurement scope](../history/performance.md#sprite-and-tile-camera-culling--2026-10-11).
+shrink on each draw. See [measurement scope](benchmarks.md).
 
 ## Verification
 

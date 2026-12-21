@@ -7,7 +7,7 @@ client for inspection, review and visual debugging. An agent must not need to
 manipulate editor controls to perform an otherwise supported authoring task.
 
 This is an architectural direction, not evidence that agents outperform another
-engine. The existing [evaluation protocol](../history/agent-evaluation.md) remains the way to
+engine. The existing evaluation protocol remains the way to
 measure verified completion, intervention, failures and edit-to-evidence cost.
 
 ## What changes

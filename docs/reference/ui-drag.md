@@ -145,11 +145,11 @@ also checks its device adapter and compares recorded state with Wasm. Mobile
 regressions exercise existing virtual controls, lifecycle and saves on emulators;
 they do not establish OS drag-gesture coverage or physical-phone performance.
 
-The [acceptance record](../evidence/ui-drag-acceptance.json) pins the checked sources and
-evidence. The [native follow-up](../evidence/ui-native-acceptance.json) also verifies real
+The acceptance record pins the checked sources and
+evidence. The native follow-up also verifies real
 native GPU presentation, drag/modal routing, save/relaunch and exact Wasm replay.
 
-The [inventory composition trial](../history/ui-inventory-trial.md) shows fixture-owned
+The inventory composition trial shows fixture-owned
 equipment decisions, confirmation and saves composed from these primitives.
 
 Custom hosts call `ui_drag_transition` (full layout) or
@@ -166,10 +166,10 @@ the later `Drop` loses its prerequisite revision, so admission correctly rejects
 it. A test can also use `Down` followed by a distant `Up`: that release emits both
 start and drop messages. Supply the whole returned message list rather than
 constructing a drop from its last element. The
-[collection composition trial](../history/ui-inventory-trial.md#collection-composition-trial)
+collection composition trial
 exercises this path with fixture-owned equipment and rearrangement rules.
 
-The [drag feedback acceptance record](../evidence/ui-drag-feedback-acceptance.json) pins the
+The drag feedback acceptance record pins the
 shared, adapter and browser checks and records native window acceptance separately.
 
 Collection touch input uses [shared tap/swipe/hold arbitration](ui-collections.md#touch-scrolling-and-item-dragging). A swipe scrolls; holding an enabled draggable cell promotes capture without fabricated movement. Mouse threshold behavior is unchanged.

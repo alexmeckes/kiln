@@ -191,13 +191,13 @@ inactivity, cancellation, supersession, rejection, replacement and saved continu
 The verifier reuses the repository cache, requires 12 GiB free and creates a fresh
 evidence directory. It creates no game and makes no browser, GPU or performance claim.
 
-[Acceptance evidence](../evidence/kinematic-commands-acceptance.json) records the checked
+Acceptance evidence records the checked
 sources, artifacts, test counts and bounded storage cleanup.
 
 The sweep fixture adds thin-wall crossings, corners, initial overlap and touching
 escape, real compound geometry/gaps, composed parent scale, filtering, edited
 blockers, historical hits, cancellation, pause and saved continuation.
-The [sweep acceptance record](../evidence/kinematic-sweeps-acceptance.json) also reruns the
+The sweep acceptance record also reruns the
 original kinematic native/Wasm fixture against the extended command contract.
 
 For two explicit paths that also rotate, use [rotation-aware sweeps](rotation-sweeps.md).

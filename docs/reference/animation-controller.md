@@ -241,7 +241,7 @@ explicit zero-weight event sources, interrupted pre-IK fades, public-control
 ownership, invalid definitions/live state, late initialization, re-signed derived
 state mutations and complete native/Wasm checkpoint continuation. Physical bridge
 and Signal Run tests exercise the same controller with actual movement consumers.
-The [acceptance record](../evidence/animation-controller-acceptance.json) pins the tested
+The acceptance record pins the tested
 builds, guarded campaign transaction, browser captures and exact continuation evidence.
 
 Motion matching, inertialization, automatic transition generation, a visual graph

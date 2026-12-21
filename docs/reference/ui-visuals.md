@@ -217,7 +217,7 @@ Use an unlocked Mac for desktop presentation. `--headless` omits native device
 execution; `--skip-build` requires current matching artifacts. Reports retain
 source/artifact identities, screenshots, complete comparison evidence and limits.
 
-[Recorded acceptance](../evidence/ui-vfx-acceptance.json) covers macOS and both browser
+Recorded acceptance covers macOS and both browser
 backends. The shared mobile host also passes the existing Arena touch-control
 fixture on iOS Simulator and Android emulator: touch input, suspension/resume,
 save/relaunch and exact complete Wasm replay. This regression does not establish
