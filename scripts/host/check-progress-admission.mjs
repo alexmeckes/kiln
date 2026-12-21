@@ -8,7 +8,11 @@ import { SaveSlots } from '../../web/game-host.js';
 
 const sources = {
   player: await readFile(new URL('../../web/player.js', import.meta.url), 'utf8'),
-  studio: await readFile(new URL('../../web/app.js', import.meta.url), 'utf8'),
+  studioRuntime: await readFile(new URL('../../web/app/runtime.js', import.meta.url), 'utf8'),
+  studioSaves: await readFile(
+    new URL('../../web/app/export-and-saves.js', import.meta.url),
+    'utf8',
+  ),
 };
 function section(source, start, end) {
   const first = source.indexOf(start);
@@ -145,8 +149,8 @@ function fixture(kind) {
     );
   } else {
     vm.runInContext(
-      section(sources.studio, 'function installGame(', 'async function startGame(') +
-        section(sources.studio, 'async function loadGameJson(', 'async function renderSaves('),
+      section(sources.studioRuntime, 'function installGame(', 'async function startGame(') +
+        section(sources.studioSaves, 'async function loadGameJson(', 'async function renderSaves('),
       context,
     );
   }

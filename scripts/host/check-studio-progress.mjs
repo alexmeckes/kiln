@@ -14,11 +14,19 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
-const first = source.indexOf('function drawSubmitted(');
-const last = source.indexOf('if (!playMode)', first);
+const appSource = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
+const loopSource = readFileSync(new URL('../../web/app/loop.js', import.meta.url), 'utf8');
+const runtimeSource = readFileSync(new URL('../../web/app/runtime.js', import.meta.url), 'utf8');
+const txSource = readFileSync(new URL('../../web/app/transactions.js', import.meta.url), 'utf8');
+const savesSource = readFileSync(
+  new URL('../../web/app/export-and-saves.js', import.meta.url),
+  'utf8',
+);
+const allStudioSource = [appSource, loopSource, runtimeSource, txSource, savesSource].join('\n');
+const first = loopSource.indexOf('function drawSubmitted(');
+const last = loopSource.indexOf('if (!playMode)', first);
 assert(first >= 0 && last > first);
-const functions = source.slice(first, last);
+const functions = loopSource.slice(first, last);
 function fixture() {
   let clock = 10,
     draws = 0,
@@ -108,16 +116,16 @@ function fixture() {
     accumulator: 0,
   });
   vm.runInContext(
-    source.slice(
-      source.indexOf('function studioControls()'),
-      source.indexOf('function actionFrame()'),
+    runtimeSource.slice(
+      runtimeSource.indexOf('function studioControls()'),
+      runtimeSource.indexOf('function actionFrame()'),
     ),
     context,
   );
   vm.runInContext(functions, context);
-  const installStart = source.indexOf('function installGame(');
-  const installEnd = source.indexOf('async function startGame(', installStart);
-  vm.runInContext(source.slice(installStart, installEnd), context);
+  const installStart = runtimeSource.indexOf('function installGame(');
+  const installEnd = runtimeSource.indexOf('async function startGame(', installStart);
+  vm.runInContext(runtimeSource.slice(installStart, installEnd), context);
   return {
     state,
     call: (code) => vm.runInContext(code, context),
@@ -296,16 +304,16 @@ let checks = 0;
       return elements.get(id);
     },
   });
-  const refreshStart = source.indexOf('async function refreshProject(');
-  const refreshEnd = source.indexOf('function renderScenes()', refreshStart);
-  vm.runInContext(source.slice(refreshStart, refreshEnd), context);
-  const bootStart = source.indexOf('async function boot()');
-  const discoveryStart = source.indexOf('let loadedScene;', bootStart);
-  const discoveryEnd = source.indexOf('if (!loadedScene)', discoveryStart);
+  const refreshStart = txSource.indexOf('async function refreshProject(');
+  const refreshEnd = txSource.indexOf('function renderScenes()', refreshStart);
+  vm.runInContext(txSource.slice(refreshStart, refreshEnd), context);
+  const bootStart = appSource.indexOf('async function boot()');
+  const discoveryStart = appSource.indexOf('let loadedScene;', bootStart);
+  const discoveryEnd = appSource.indexOf('if (!loadedScene)', discoveryStart);
   assert(refreshStart >= 0 && refreshEnd > refreshStart);
   assert(discoveryStart > bootStart && discoveryEnd > discoveryStart);
   const loaded = await vm.runInContext(
-    `(async () => { ${source.slice(discoveryStart, discoveryEnd)} return loadedScene; })()`,
+    `(async () => { ${appSource.slice(discoveryStart, discoveryEnd)} return loadedScene; })()`,
     context,
   );
   assert.deepEqual(requests, [
@@ -394,12 +402,12 @@ let checks = 0;
       return elements.get(id);
     },
   });
-  const reloadStart = source.indexOf('function reloadReadyBuild()');
-  const reloadEnd = source.indexOf("$('reload-build').addEventListener", reloadStart);
-  vm.runInContext(source.slice(reloadStart, reloadEnd), context);
-  const pollStart = source.indexOf('function buildNeedsReload(');
-  const pollEnd = source.indexOf('// Application startup', pollStart);
-  vm.runInContext(source.slice(pollStart, pollEnd), context);
+  const reloadStart = savesSource.indexOf('function reloadReadyBuild()');
+  const reloadEnd = savesSource.indexOf("$('reload-build').addEventListener", reloadStart);
+  vm.runInContext(savesSource.slice(reloadStart, reloadEnd), context);
+  const pollStart = savesSource.indexOf('function buildNeedsReload(');
+  const pollEnd = savesSource.indexOf('  return {', pollStart);
+  vm.runInContext(savesSource.slice(pollStart, pollEnd), context);
   await vm.runInContext('pollBuild()', context);
   assert.equal(replacements.length, 1);
   assert.equal(new URL(replacements[0]).searchParams.get('build'), 'build-b');
@@ -483,8 +491,8 @@ let checks = 0;
       return true;
     },
   });
-  const start = source.indexOf('function buildNeedsReload(');
-  vm.runInContext(source.slice(start, source.indexOf('// Application startup', start)), context);
+  const start = savesSource.indexOf('function buildNeedsReload(');
+  vm.runInContext(savesSource.slice(start, savesSource.indexOf('  return {', start)), context);
   const poll = () => vm.runInContext('pollBuild()', context);
   await poll();
   await poll();
@@ -546,14 +554,14 @@ let checks = 0;
   assert.equal(state.reload, 'content-e');
   checks++;
 }
-assert(source.includes('progress: studioProgress'));
+assert(loopSource.includes('progress: studioProgress'));
 assert.equal(
-  source.split('const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID').length - 1,
+  appSource.split('const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID').length - 1,
   1,
   'Packaging must have one unambiguous Studio identity marker',
 );
 assert.equal(
-  (source.match(/state\.renderer\.draw\(/g) || []).length,
+  (allStudioSource.match(/state\.renderer\.draw\(/g) || []).length,
   1,
   'All Studio draws must pass through the submission observation helper',
 );

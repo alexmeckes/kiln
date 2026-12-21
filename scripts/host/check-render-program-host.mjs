@@ -140,9 +140,16 @@ try {
 
 // Exercise the actual Studio failure path. A superseded shader candidate must
 // not release resources belonging to the newer candidate still being admitted.
-const studio = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
-const start = studio.indexOf('async function activateScene(');
-const end = studio.indexOf('const effectsPanel =', start);
+const studioTransactions = readFileSync(
+  new URL('../../web/app/transactions.js', import.meta.url),
+  'utf8',
+);
+const studioInspector = readFileSync(
+  new URL('../../web/app/inspector.js', import.meta.url),
+  'utf8',
+);
+const start = studioTransactions.indexOf('async function activateScene(');
+const end = studioTransactions.indexOf('async function applySpriteShaderPreset(', start);
 assert(start >= 0 && end > start);
 for (const currentCandidate of [false, true]) {
   let freed = 0;
@@ -158,7 +165,7 @@ for (const currentCandidate of [false, true]) {
     },
     pruneStudioAssets: () => pruned++,
   });
-  vm.runInContext(studio.slice(start, end), context);
+  vm.runInContext(studioTransactions.slice(start, end), context);
   await assert.rejects(context.activateScene({ entities: {} }), /compilation rejected/);
   assert.equal(freed, 1);
   assert.equal(
@@ -171,8 +178,8 @@ for (const currentCandidate of [false, true]) {
 // Material asset cards must use the guarded Project preparation operation.
 // Keep the real routing and publication functions; only their service/UI edges
 // are supplied by the harness, so stale-context checks execute unchanged.
-const assetStart = studio.indexOf('async function useAsset(');
-const assetEnd = studio.indexOf('function transform(', assetStart);
+const assetStart = studioInspector.indexOf('async function useAsset(');
+const assetEnd = studioInspector.indexOf('function transform(', assetStart);
 assert(assetStart >= 0 && assetEnd > assetStart);
 function materialAuthoringHarness() {
   const entityId = 'ca110000-0000-4000-8000-000000000001';
@@ -236,7 +243,7 @@ function materialAuthoringHarness() {
       commits.push({ operations, label });
     },
   });
-  vm.runInContext(studio.slice(assetStart, assetEnd), context);
+  vm.runInContext(studioInspector.slice(assetStart, assetEnd), context);
   return { state, context, prepared, started, response, requests, commits, busyCalls };
 }
 const materialAuthoring = materialAuthoringHarness();

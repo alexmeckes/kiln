@@ -108,6 +108,7 @@ fn domain(key: &str) -> Domain {
             | "tiles-panel.js"
             | "visual-preview.js",
         ) => Domain::Editor,
+        Some(rest) if rest.starts_with("app/") => Domain::Editor,
         _ => Domain::Simulation,
     }
 }

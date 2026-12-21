@@ -215,7 +215,10 @@ try {
 
 // Exercise Studio's actual request builder and availability presentation without
 // constructing a renderer or dispatching a real export in this boundary test.
-const source = await readFile(new URL('../../web/app.js', import.meta.url), 'utf8');
+const source = await readFile(
+  new URL('../../web/app/export-and-saves.js', import.meta.url),
+  'utf8',
+);
 const first = source.indexOf('function exportTargets()');
 const last = source.indexOf("$('export-target').addEventListener", first);
 assert(first >= 0 && last > first);

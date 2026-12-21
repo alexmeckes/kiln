@@ -3,7 +3,7 @@ import { PlaytestRecorder } from '../../web/playtest-recorder.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-const source = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../../web/app/runtime.js', import.meta.url), 'utf8');
 const functions = source.slice(
   source.indexOf('function studioControls()'),
   source.indexOf('function invalidateRuntimeWork()'),

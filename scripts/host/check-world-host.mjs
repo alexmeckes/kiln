@@ -294,9 +294,13 @@ try {
 // Run the actual Studio scenario control with a world that requests a
 // transition on its first tick. A single-scene projection or batched steps
 // across a prepared candidate would fail these contracts.
-const studio = await readFile(new URL('../../web/app.js', import.meta.url), 'utf8');
-const scenarioStart = studio.indexOf('async function runScenario(');
-const scenarioEnd = studio.indexOf("$('test-button').addEventListener", scenarioStart);
+const studioSaves = await readFile(
+  new URL('../../web/app/export-and-saves.js', import.meta.url),
+  'utf8',
+);
+const studioLoop = await readFile(new URL('../../web/app/loop.js', import.meta.url), 'utf8');
+const scenarioStart = studioSaves.indexOf('async function runScenario(');
+const scenarioEnd = studioSaves.indexOf("$('test-button').addEventListener", scenarioStart);
 assert(scenarioStart >= 0 && scenarioEnd > scenarioStart);
 function scenarioFixture({ world = true, revisionConflict = false } = {}) {
   const elements = new Map(),
@@ -383,7 +387,7 @@ function scenarioFixture({ world = true, revisionConflict = false } = {}) {
   function $(id) {
     return element(id);
   }
-  vm.runInContext(studio.slice(scenarioStart, scenarioEnd), context);
+  vm.runInContext(studioSaves.slice(scenarioStart, scenarioEnd), context);
   return {
     call: () => vm.runInContext('runScenario(true)', context),
     requests,
@@ -441,15 +445,15 @@ checks.push(
   'Both HTML save-slot patterns compile under the browser Unicode-sets flag and declare a favicon',
 );
 {
-  const start = studio.indexOf('    transition: async (edge, epoch) => {');
-  const end = studio.indexOf('    actionTape:', start);
+  const start = studioLoop.indexOf('    transition: async (edge, epoch) => {');
+  const end = studioLoop.indexOf('    actionTape:', start);
   assert(start >= 0 && end > start);
   const generation = new RuntimeGeneration(),
     owner = {};
   const token = generation.begin(owner);
   const state = { playing: true, running: false, runtimeLoading: true, game: owner };
   const context = vm.createContext({ state, runtimeGeneration: generation, sessionStatus });
-  vm.runInContext(`const controls = {${studio.slice(start, end)}}`, context);
+  vm.runInContext(`const controls = {${studioLoop.slice(start, end)}}`, context);
   await assert.rejects(
     vm.runInContext('controls.transition("edge", 1)', context),
     /control operation/,
