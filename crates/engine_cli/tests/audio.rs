@@ -118,7 +118,7 @@ fn guarded_preview_transports_match_then_apply_retry_undo() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|tool| tool["name"] == "engine_audio")
+            .any(|tool| tool["name"] == "kiln_audio")
     );
     let reply=mcp.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_audio","arguments":{"request":request}}})).unwrap();
     assert_eq!(reply["result"]["structuredContent"]["result"], expected);

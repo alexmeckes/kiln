@@ -1517,7 +1517,7 @@ fn mcp_stdio_has_only_protocol_messages_and_shares_project_operations() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|tool| tool["name"] == "engine_apply")
+            .any(|tool| tool["name"] == "kiln_apply")
     );
     assert_eq!(responses[2]["result"]["isError"], false);
     assert_eq!(
@@ -1564,7 +1564,7 @@ fn prefab_http_routes_persist_retry_and_undo_with_matching_mcp_schemas() {
     );
     let definitions = engine_cli::mcp::tool_definitions();
     for operation in ["list", "put", "capture", "instantiate", "rebase"] {
-        let name = format!("engine_prefab_{operation}");
+        let name = format!("kiln_prefab_{operation}");
         let tool = definitions
             .iter()
             .find(|value| value["name"] == name)
@@ -1910,7 +1910,8 @@ fn native_feedback_transports_share_preflight_and_discovery() {
     let (_, http) = server.json("POST", "/api/feedback", request.clone());
     assert_eq!(http["ok"], false);
     assert_eq!(http["error"]["code"], expected.code);
-    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    let mut mcp =
+        engine_cli::mcp::McpAdapter::new_with_options(&fixture.root, &fixture.web, false).unwrap();
     mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
     mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let tools = mcp
@@ -1920,7 +1921,7 @@ fn native_feedback_transports_share_preflight_and_discovery() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "engine_feedback")
+        .find(|tool| tool["name"] == "kiln_feedback")
         .unwrap();
     assert_eq!(tool["annotations"]["readOnlyHint"], false);
     assert_eq!(
@@ -1997,7 +1998,8 @@ fn native_authoring_transports_share_preflight_and_exact_request_contract() {
     let fixture = Fixture::new();
     let before = fixture.inspected();
     let server = HttpServer::new(&fixture);
-    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    let mut mcp =
+        engine_cli::mcp::McpAdapter::new_with_options(&fixture.root, &fixture.web, false).unwrap();
     mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
     mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let tools = mcp
@@ -2007,7 +2009,7 @@ fn native_authoring_transports_share_preflight_and_exact_request_contract() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "engine_native_authoring")
+        .find(|tool| tool["name"] == "kiln_native_authoring")
         .unwrap();
     assert_eq!(tool["annotations"]["readOnlyHint"], false);
     assert_eq!(
@@ -2163,7 +2165,8 @@ fn native_feedback_batch_transports_share_bounds_and_discovery() {
     let server = HttpServer::new(&fixture);
     let (_, http) = server.json("POST", "/api/feedback/batch", request.clone());
     assert_eq!(http["error"]["code"], expected.code);
-    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    let mut mcp =
+        engine_cli::mcp::McpAdapter::new_with_options(&fixture.root, &fixture.web, false).unwrap();
     mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
     mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let tools = mcp
@@ -2173,7 +2176,7 @@ fn native_feedback_batch_transports_share_bounds_and_discovery() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "engine_feedback_batch")
+        .find(|tool| tool["name"] == "kiln_feedback_batch")
         .unwrap();
     assert_eq!(tool["annotations"]["readOnlyHint"], false);
     assert_eq!(

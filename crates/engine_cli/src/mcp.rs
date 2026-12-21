@@ -72,12 +72,17 @@ fn registry() -> &'static ToolRegistry {
                     .collect()
             })
             .collect();
-        let index: HashMap<String, usize> = definitions
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, tool)| tool["name"].as_str().map(|name| (name.to_owned(), idx)))
-            .collect();
-        let mut tool_names: Vec<String> = index.keys().cloned().collect();
+        let mut index: HashMap<String, usize> = HashMap::with_capacity(definitions.len() * 2);
+        let mut tool_names: Vec<String> = Vec::with_capacity(definitions.len());
+        for (idx, tool) in definitions.iter().enumerate() {
+            if let Some(name) = tool["name"].as_str() {
+                tool_names.push(name.to_owned());
+                index.insert(name.to_owned(), idx);
+                if let Some(suffix) = name.strip_prefix("kiln_") {
+                    index.insert(format!("engine_{suffix}"), idx);
+                }
+            }
+        }
         tool_names.sort_unstable();
         ToolRegistry {
             definitions,
@@ -93,8 +98,12 @@ fn registry() -> &'static ToolRegistry {
 }
 
 fn unknown_tool_error(name: &str) -> (String, Value) {
+    let normalized = name
+        .strip_prefix("engine_")
+        .map(|suffix| format!("kiln_{suffix}"));
+    let query = normalized.as_deref().unwrap_or(name);
     let suggestions =
-        crate::discovery::suggest_names(name, registry().tool_names.iter().map(String::as_str), 5);
+        crate::discovery::suggest_names(query, registry().tool_names.iter().map(String::as_str), 5);
     let message = if suggestions.is_empty() {
         format!("Unknown tool '{name}'; call tools/list to inspect available tools")
     } else {
@@ -106,7 +115,7 @@ fn unknown_tool_error(name: &str) -> (String, Value) {
     let data = json!({
         "tool": name,
         "suggestions": suggestions,
-        "hint": "Call tools/list to inspect available MCP tool names."
+        "hint": "Call tools/list to inspect available MCP tool names (kiln_* canonical; engine_* aliases supported)."
     });
     (message, data)
 }
@@ -134,8 +143,9 @@ pub struct McpAdapter {
 }
 
 impl McpAdapter {
+    /// Create an MCP adapter with compact tool schemas enabled by default.
     pub fn new(project: &Path, web: &Path) -> Result<Self, CliError> {
-        Self::new_with_options(project, web, false)
+        Self::new_with_options(project, web, true)
     }
 
     pub fn new_with_options(
@@ -283,9 +293,9 @@ impl McpAdapter {
         }
         self.initialized = true;
         let instructions = if self.compact_schemas {
-            "Compact tool schemas are active: call engine_discover {\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"<op>\"} to fetch full request schemas on demand. Start with compact engine_discover summaries, then request the exact selected contracts you need. Inspect source scenes and preserve the original document/catalog guards and complete query read set for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
+            "Compact tool schemas are active (default): call kiln_discover {\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"<op>\"} to fetch full request schemas on demand (legacy engine_* tool aliases are also supported). Start with compact kiln_discover summaries, use kiln_set for ergonomic single-field scene edits, or inspect source scenes and preserve original document/catalog guards and complete query read sets for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
         } else {
-            "Start with compact engine_discover summaries, then request the exact selected contracts you need. Inspect source scenes and preserve the original document/catalog guards and complete query read set for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
+            "Start with compact kiln_discover summaries, then request the exact selected contracts you need (legacy engine_* tool aliases are also supported). Use kiln_set for ergonomic single-field scene edits, or inspect source scenes and preserve original document/catalog guards and complete query read sets for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
         };
         Ok(json!({
             "protocolVersion": "2025-11-25",
@@ -546,6 +556,7 @@ impl McpAdapter {
     fn call(&self, name: &str, tool_index: usize, mut args: Value) -> Result<Value, CliError> {
         let reg = registry();
         let definition = &reg.definitions[tool_index];
+        let canonical_name = definition["name"].as_str().expect("tool name");
         let properties = definition["inputSchema"]["properties"]
             .as_object()
             .expect("tool properties");
@@ -575,14 +586,14 @@ impl McpAdapter {
             if !did_you_mean.is_empty() {
                 details["did_you_mean"] = Value::Object(did_you_mean);
             }
-            if wraps_request && let Some(op) = discover_operation_name(name) {
+            if wraps_request && let Some(op) = discover_operation_name(canonical_name) {
                 details["discover"] = json!({
                     "operation": "get",
                     "kind": "operation",
                     "name": op
                 });
                 details["hint"] = json!(format!(
-                    "Nest operation parameters inside the 'request' object; call engine_discover {{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"{op}\"}} for the exact request schema."
+                    "Nest operation parameters inside the 'request' object; call kiln_discover {{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"{op}\"}} for the exact request schema."
                 ));
             } else if !allowed.is_empty() {
                 details["hint"] =
@@ -611,7 +622,7 @@ impl McpAdapter {
                 "allowed_fields": &reg.allowed_fields[tool_index]
             });
             if missing_fields.contains(&"request")
-                && let Some(op) = discover_operation_name(name)
+                && let Some(op) = discover_operation_name(canonical_name)
             {
                 details["discover"] = json!({
                     "operation": "get",
@@ -619,7 +630,7 @@ impl McpAdapter {
                     "name": op
                 });
                 details["hint"] = json!(format!(
-                    "Pass the operation payload under arguments.request; call engine_discover {{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"{op}\"}} for the exact request schema."
+                    "Pass the operation payload under arguments.request; call kiln_discover {{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"{op}\"}} for the exact request schema."
                 ));
             } else {
                 details["hint"] = json!(format!(
@@ -652,117 +663,117 @@ impl McpAdapter {
         let req_err = |code: &str, op: &str, err: serde_json::Error| {
             crate::request_deserialization_error_with_tool(code, op, Some(name), err)
         };
-        match name {
-            "engine_change" => self
+        match canonical_name {
+            "kiln_change" => self
                 .project
                 .change(crate::changes::ChangeRequest::from_value(take_request(
                     &mut args,
                 ))?),
-            "engine_discover" => {
+            "kiln_discover" => {
                 self.project
                     .discover(crate::discovery::DiscoveryRequest::from_value(
                         take_request(&mut args),
                     )?)
             }
-            "engine_query" => {
+            "kiln_query" => {
                 self.project
                     .query(crate::query::QueryRequest::from_value(take_request(
                         &mut args,
                     ))?)
             }
-            "engine_native_authoring" => self.project.native_authoring(
+            "kiln_native_authoring" => self.project.native_authoring(
                 crate::toolchain::native_authoring::NativeAuthoringRequest::from_value(
                     take_request(&mut args),
                 )?,
             ),
-            "engine_doctor" => self.project.doctor(
+            "kiln_doctor" => self.project.doctor(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "doctor", e))?,
             ),
-            "engine_ui_layout_batch" => self.project.ui_layout_batch(
+            "kiln_ui_layout_batch" => self.project.ui_layout_batch(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "ui-layout-batch", e))?,
             ),
-            "engine_ui_layout" => self.project.ui_layout(
+            "kiln_ui_layout" => self.project.ui_layout(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "ui-layout", e))?,
             ),
-            "engine_transact" => self.project.transaction(
+            "kiln_transact" => self.project.transaction(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "transact", e))?,
             ),
-            "engine_world" => self.project.world(
+            "kiln_world" => self.project.world(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "world", e))?,
             ),
-            "engine_tiles" => self.project.tiles(
+            "kiln_tiles" => self.project.tiles(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "tiles", e))?,
             ),
-            "engine_asset_pipeline" => self.project.asset_pipeline(
+            "kiln_asset_pipeline" => self.project.asset_pipeline(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "asset-pipeline", e))?,
             ),
-            "engine_progress" => self.project.progress(
+            "kiln_progress" => self.project.progress(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "progress", e))?,
             ),
-            "engine_platform" => self.project.platform(
+            "kiln_platform" => self.project.platform(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "platform", e))?,
             ),
-            "engine_audio" => self.project.audio(
+            "kiln_audio" => self.project.audio(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "audio", e))?,
             ),
-            "engine_behavior" => self.project.behavior(
+            "kiln_behavior" => self.project.behavior(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "behavior", e))?,
             ),
-            "engine_sequence" => self.project.sequence(
+            "kiln_sequence" => self.project.sequence(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "sequence", e))?,
             ),
-            "engine_sprites" => self.project.sprites(
+            "kiln_sprites" => self.project.sprites(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "sprites", e))?,
             ),
-            "engine_effects" => self.project.effects(
+            "kiln_effects" => self.project.effects(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "effects", e))?,
             ),
-            "engine_trails" => self.project.trails(
+            "kiln_trails" => self.project.trails(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "trails", e))?,
             ),
-            "engine_material" => self.project.material(
+            "kiln_material" => self.project.material(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "material", e))?,
             ),
-            "engine_collider" => self.project.collider(
+            "kiln_collider" => self.project.collider(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "collider", e))?,
             ),
-            "engine_navigation" => self.project.navigation(
+            "kiln_navigation" => self.project.navigation(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "navigation", e))?,
             ),
-            "engine_navigation2d" => self.project.navigation2d(
+            "kiln_navigation2d" => self.project.navigation2d(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "navigation2d", e))?,
             ),
-            "engine_character" => self.project.character(
+            "kiln_character" => self.project.character(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("serialization_error", "character", e))?,
             ),
-            name if name.starts_with("engine_prefab_") => self
+            prefab if prefab.starts_with("kiln_prefab_") => self
                 .project
-                .prefab_operation(name.trim_start_matches("engine_prefab_"), args),
-            "engine_debug" => self.project.debug(
+                .prefab_operation(prefab.trim_start_matches("kiln_prefab_"), args),
+            "kiln_debug" => self.project.debug(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("invalid_debug_request", "debug", e))?,
             ),
-            "engine_project" => {
+            "kiln_project" => {
                 let summary = take_field(&mut args, "summary")
                     .map(serde_json::from_value::<bool>)
                     .transpose()
@@ -774,16 +785,16 @@ impl McpAdapter {
                     self.project.describe()
                 }
             }
-            "engine_test_suite" => self.project.verification_suite(),
-            "engine_schema" => self.project.schema(),
-            "engine_build" => {
+            "kiln_test_suite" => self.project.verification_suite(),
+            "kiln_schema" => self.project.schema(),
+            "kiln_build" => {
                 let request: crate::toolchain::BuildRequest =
                     serde_json::from_value(args).map_err(crate::serialization_error)?;
                 crate::toolchain::build_request(self.project.root(), request)
             }
-            "engine_build_status" => crate::toolchain::status(self.project.root()),
-            "engine_test" => crate::toolchain::test_project_request(self.project.root(), &args),
-            "engine_inspect" => {
+            "kiln_build_status" => crate::toolchain::status(self.project.root()),
+            "kiln_test" => crate::toolchain::test_project_request(self.project.root(), &args),
+            "kiln_inspect" => {
                 let path = text(&args, "path")?;
                 let source_only = take_field(&mut args, "source_only")
                     .map(serde_json::from_value::<bool>)
@@ -810,7 +821,7 @@ impl McpAdapter {
                 self.project
                     .inspect_filtered(&path, source_only, summary, &entity_ids)
             }
-            "engine_scene_diff" => {
+            "kiln_scene_diff" => {
                 let from = text(&args, "from")?;
                 let to = text(&args, "to")?;
                 let max_changes = take_field(&mut args, "max_changes")
@@ -825,7 +836,7 @@ impl McpAdapter {
                     crate::scene_diff::SceneDiffOptions { max_changes },
                 )
             }
-            "engine_image_diff" => {
+            "kiln_image_diff" => {
                 let from = text(&args, "from")?;
                 let to = text(&args, "to")?;
                 let channel_tolerance = take_field(&mut args, "channel_tolerance")
@@ -850,7 +861,7 @@ impl McpAdapter {
                     heatmap.as_deref(),
                 )
             }
-            "engine_script_check" => {
+            "kiln_script_check" => {
                 let file = take_field(&mut args, "file")
                     .map(serde_json::from_value::<String>)
                     .transpose()
@@ -900,11 +911,11 @@ impl McpAdapter {
                     params,
                 )
             }
-            "engine_perf_audit" => {
+            "kiln_perf_audit" => {
                 let audit = crate::doctor::performance::audit(self.project.root());
                 serde_json::to_value(audit).map_err(crate::serialization_error)
             }
-            "engine_project_context" => {
+            "kiln_project_context" => {
                 let scene_path = take_field(&mut args, "scene_path")
                     .map(serde_json::from_value::<String>)
                     .transpose()
@@ -920,7 +931,7 @@ impl McpAdapter {
                     max_entities,
                 )
             }
-            "engine_find_entities" => {
+            "kiln_find_entities" => {
                 let label = take_field(&mut args, "label")
                     .map(serde_json::from_value::<String>)
                     .transpose()
@@ -948,7 +959,7 @@ impl McpAdapter {
                     },
                 )
             }
-            "engine_asset_audit" => {
+            "kiln_asset_audit" => {
                 let top_largest = take_field(&mut args, "top_largest")
                     .map(serde_json::from_value::<usize>)
                     .transpose()
@@ -956,7 +967,7 @@ impl McpAdapter {
                     .unwrap_or(crate::asset_audit::DEFAULT_TOP_LARGEST);
                 crate::asset_audit::audit_project_assets(self.project.root(), top_largest)
             }
-            "engine_project_health" => {
+            "kiln_project_health" => {
                 let dry_run_ticks = take_field(&mut args, "dry_run_ticks")
                     .map(serde_json::from_value::<u32>)
                     .transpose()
@@ -964,7 +975,7 @@ impl McpAdapter {
                     .unwrap_or(crate::health::DEFAULT_HEALTH_TICKS);
                 crate::health::build_project_health(self.project.root(), dry_run_ticks)
             }
-            "engine_scene_tree" => {
+            "kiln_scene_tree" => {
                 let scene_path = take_field(&mut args, "scene_path")
                     .map(serde_json::from_value::<String>)
                     .transpose()
@@ -986,14 +997,14 @@ impl McpAdapter {
                     max_nodes,
                 )
             }
-            "engine_scene_budget" => {
+            "kiln_scene_budget" => {
                 let scene_path = take_field(&mut args, "scene_path")
                     .map(serde_json::from_value::<String>)
                     .transpose()
                     .map_err(crate::serialization_error)?;
                 crate::budget::audit_project_budget(self.project.root(), scene_path.as_deref())
             }
-            "engine_perf_fix" => {
+            "kiln_perf_fix" => {
                 let dry_run = take_field(&mut args, "dry_run")
                     .map(serde_json::from_value::<bool>)
                     .transpose()
@@ -1001,7 +1012,7 @@ impl McpAdapter {
                     .unwrap_or(false);
                 crate::perf_fix::apply_perf_fix(self.project.root(), dry_run)
             }
-            "engine_component_schema" => {
+            "kiln_component_schema" => {
                 let component = take_field(&mut args, "component")
                     .map(serde_json::from_value::<String>)
                     .transpose()
@@ -1012,7 +1023,7 @@ impl McpAdapter {
                     .map_err(crate::serialization_error)?;
                 crate::schema::query_component_schema(component.as_deref(), filter.as_deref())
             }
-            "engine_validate_scenes" => {
+            "kiln_validate_scenes" => {
                 let scene_path = take_field(&mut args, "scene_path")
                     .map(serde_json::from_value::<String>)
                     .transpose()
@@ -1022,7 +1033,12 @@ impl McpAdapter {
                     scene_path.as_deref(),
                 )
             }
-            "engine_apply" => {
+            "kiln_set" => {
+                let request: crate::set::SetRequest =
+                    serde_json::from_value(args).map_err(crate::serialization_error)?;
+                self.project.set_field(request)
+            }
+            "kiln_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
                     CliError::new(
@@ -1037,36 +1053,36 @@ impl McpAdapter {
                         .map_err(|e| req_err("invalid_arguments", "apply", e))?,
                 )
             }
-            "engine_undo" => self.project.undo(
+            "kiln_undo" => self.project.undo(
                 text_ref(name, &args, "path")?,
                 text_ref(name, &args, "transaction_id")?,
                 text(&args, "request_id")?,
             ),
-            "engine_scene_create" => self.project.create_scene(
+            "kiln_scene_create" => self.project.create_scene(
                 text_ref(name, &args, "path")?,
                 text_ref(name, &args, "template")?,
             ),
-            "engine_assets" => Ok(json!({"assets":self.project.assets()?})),
-            "engine_asset_import" => self
+            "kiln_assets" => Ok(json!({"assets":self.project.assets()?})),
+            "kiln_asset_import" => self
                 .project
                 .import_asset_path(text_ref(name, &args, "path")?),
-            "engine_feedback_batch" => self.project.feedback_batch(
+            "kiln_feedback_batch" => self.project.feedback_batch(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("invalid_arguments", "feedback-batch", e))?,
             ),
-            "engine_feedback" => self.project.feedback(
+            "kiln_feedback" => self.project.feedback(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("invalid_arguments", "feedback", e))?,
             ),
-            "engine_scenario" => self.project.scenario(
+            "kiln_scenario" => self.project.scenario(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("invalid_arguments", "scenario", e))?,
             ),
-            "engine_profile" => self.project.profile_input(
+            "kiln_profile" => self.project.profile_input(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("invalid_arguments", "profile", e))?,
             ),
-            "engine_simulate" => {
+            "kiln_simulate" => {
                 let path = text(&args, "path")?;
                 let ticks = args
                     .get("ticks")
@@ -1115,7 +1131,7 @@ impl McpAdapter {
                     no_checkpoint,
                 )
             }
-            "engine_export" => {
+            "kiln_export" => {
                 let path = text(&args, "path")?;
                 let output = confined_path(self.project.root(), &text(&args, "output")?, true)?;
                 if let Some(map) = args.as_object_mut() {
@@ -1134,7 +1150,7 @@ impl McpAdapter {
                 self.project
                     .export_with_options(&path, &self.web, &output, options)
             }
-            "engine_replay_release" => {
+            "kiln_replay_release" => {
                 let output = take_field(&mut args, "output")
                     .map(serde_json::from_value::<String>)
                     .transpose()
@@ -1172,37 +1188,40 @@ pub fn compact_tool_definitions() -> Vec<Value> {
 }
 
 fn discover_operation_name(tool_name: &str) -> Option<&'static str> {
-    Some(match tool_name {
-        "engine_change" => "change",
-        "engine_discover" => "discover",
-        "engine_query" => "query",
-        "engine_native_authoring" => "native-authoring",
-        "engine_doctor" => "doctor",
-        "engine_ui_layout_batch" => "ui-layout-batch",
-        "engine_ui_layout" => "ui-layout",
-        "engine_transact" => "transact",
-        "engine_world" => "world",
-        "engine_tiles" => "tiles",
-        "engine_asset_pipeline" => "asset-pipeline",
-        "engine_progress" => "progress",
-        "engine_platform" => "platform",
-        "engine_audio" => "audio",
-        "engine_behavior" => "behavior",
-        "engine_sequence" => "sequence",
-        "engine_sprites" => "sprites",
-        "engine_effects" => "effects",
-        "engine_trails" => "trails",
-        "engine_material" => "material",
-        "engine_collider" => "collider",
-        "engine_navigation" => "navigation",
-        "engine_navigation2d" => "navigation2d",
-        "engine_character" => "character",
-        "engine_debug" => "debug",
-        "engine_apply" => "apply",
-        "engine_scenario" => "scenario",
-        "engine_feedback" => "feedback",
-        "engine_feedback_batch" => "feedback-batch",
-        "engine_profile" => "profile",
+    let suffix = tool_name
+        .strip_prefix("kiln_")
+        .or_else(|| tool_name.strip_prefix("engine_"))?;
+    Some(match suffix {
+        "change" => "change",
+        "discover" => "discover",
+        "query" => "query",
+        "native_authoring" => "native-authoring",
+        "doctor" => "doctor",
+        "ui_layout_batch" => "ui-layout-batch",
+        "ui_layout" => "ui-layout",
+        "transact" => "transact",
+        "world" => "world",
+        "tiles" => "tiles",
+        "asset_pipeline" => "asset-pipeline",
+        "progress" => "progress",
+        "platform" => "platform",
+        "audio" => "audio",
+        "behavior" => "behavior",
+        "sequence" => "sequence",
+        "sprites" => "sprites",
+        "effects" => "effects",
+        "trails" => "trails",
+        "material" => "material",
+        "collider" => "collider",
+        "navigation" => "navigation",
+        "navigation2d" => "navigation2d",
+        "character" => "character",
+        "debug" => "debug",
+        "apply" => "apply",
+        "scenario" => "scenario",
+        "feedback" => "feedback",
+        "feedback_batch" => "feedback-batch",
+        "profile" => "profile",
         _ => return None,
     })
 }
@@ -1268,7 +1287,7 @@ fn extract_discriminators(schema: &Value) -> Option<(&'static str, Vec<Value>)> 
 
 fn compact_tool_definition(tool: &Value) -> Value {
     let name = tool["name"].as_str().unwrap_or("");
-    if name == "engine_discover" {
+    if name == "kiln_discover" {
         return tool.clone();
     }
     let mut compact = tool.clone();
@@ -1294,7 +1313,7 @@ fn compact_tool_definition(tool: &Value) -> Value {
         && let Some(properties) = tool["inputSchema"]["properties"].as_object()
         && let Some(request_schema) = properties.get("request")
     {
-        let hint = format!("engine_discover '{op}'");
+        let hint = format!("kiln_discover '{op}'");
         let compact_request = if let Some((key, values)) = extract_discriminators(request_schema) {
             json!({
                 "type": "object",
@@ -1315,7 +1334,7 @@ fn compact_tool_definition(tool: &Value) -> Value {
         compact["inputSchema"]["properties"] = Value::Object(slim);
         return compact;
     }
-    if let Some(prefab_op) = name.strip_prefix("engine_prefab_") {
+    if let Some(prefab_op) = name.strip_prefix("kiln_prefab_") {
         let required = tool["inputSchema"]["required"].clone();
         let mut schema = serde_json::Map::new();
         schema.insert("type".into(), json!("object"));
@@ -1324,7 +1343,7 @@ fn compact_tool_definition(tool: &Value) -> Value {
         }
         schema.insert(
             "description".into(),
-            json!(format!("engine_discover 'prefab.{prefab_op}'")),
+            json!(format!("kiln_discover 'prefab.{prefab_op}'")),
         );
         compact["inputSchema"] = Value::Object(schema);
         return compact;
@@ -1358,7 +1377,7 @@ fn build_tool_definitions() -> Vec<Value> {
     let path = json!({"type":"string","description":"Project-relative path; no absolute, parent, hidden, or symlink paths"});
     let definitions = [
         (
-            "engine_build",
+            "kiln_build",
             "Compile matching native and Wasm profiles (or native_only:true to skip Wasm during iteration); dev favors iteration, release is required for export. Retain last good build on failure",
             json!({
                 "profile":{"type":"string","enum":["dev","release"],"default":"release"},
@@ -1368,14 +1387,14 @@ fn build_tool_definitions() -> Vec<Value> {
             false,
         ),
         (
-            "engine_build_status",
+            "kiln_build_status",
             "Inspect source identity, selected application build and structured Cargo diagnostics",
             json!({}),
             vec![],
             true,
         ),
         (
-            "engine_test",
+            "kiln_test",
             "Run game tests and scenarios, or select one Rust integration target for focused feedback",
             json!({"compact":{"type":"boolean","default":false},
                 "rust_target":{"type":"string","pattern":"^[A-Za-z0-9_][A-Za-z0-9_-]*$",
@@ -1384,56 +1403,56 @@ fn build_tool_definitions() -> Vec<Value> {
             false,
         ),
         (
-            "engine_test_suite",
+            "kiln_test_suite",
             "Observe every declared regression scenario without building or running gameplay",
             json!({}),
             vec![],
             true,
         ),
         (
-            "engine_project",
+            "kiln_project",
             "Discover scene identities, current revisions, assets, and capabilities (pass summary:true for a compact read-only bootstrap without capabilities schemas or implicit builds)",
             json!({"summary":{"type":"boolean","default":false,"description":"Return compact read-only bootstrap summary without static capabilities schemas or implicit builds"}}),
             vec![],
             true,
         ),
         (
-            "engine_discover",
+            "kiln_discover",
             "Discover bounded capability summaries or exact selected component, resource, action, system, recipe and authoring contracts from the current application. Read-only: never builds, writes or runs game startup. Use returned identities for discovery consistency; obtain original authoring guards with inspect/query before editing.",
             json!({"request":crate::discovery::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_schema",
+            "kiln_schema",
             "Discover component schemas and complete guarded authoring request schema",
             json!({}),
             vec![],
             true,
         ),
         (
-            "engine_native_authoring",
+            "kiln_native_authoring",
             "Compile only the native dev application, then discover contracts, inspect source scenes, resolve guarded UI layout batches or apply guarded single-scene edits in a supervised worker. Never selects a paired publication or runs game startup. Preserve the original native context and document/catalog guards for apply and UI batches. Writes Cargo artifacts; apply writes scenes. Native authoring is not acceptance evidence.",
             json!({"request":crate::toolchain::native_authoring::request_schema()}),
             vec!["request"],
             false,
         ),
         (
-            "engine_change",
+            "kiln_change",
             "Prepare immutable guarded scene changes and evaluate fixed baseline/candidate scenarios in isolated pinned workers. prepare_prefab_rebase derives all linked scene instances from one observed prefab source, preserves explicit overrides and rejects the whole preparation on conflicts. Use job_start for durable background work, job_status for current progress, and generation-guarded job_cancel/job_resume controls; progress does not advance the control generation. Inspect evidence and publish exactly the passing tested candidate. New preparation/publication require a current selected application; retained evaluation/jobs/status/bundles and exact retries remain available after source changes. Never builds. Original observations and complete guards reject stale publication. Writes candidate/evaluation/job records; publish writes scenes.",
             json!({"request":crate::changes::request_schema()}),
             vec!["request"],
             false,
         ),
         (
-            "engine_query",
+            "kiln_query",
             "Query bounded authored entities or declared asset consumers across scenes and prefab sources, or verify a pinned project observation. Current application required for manifest projects; never builds, writes, recovers or runs startup. Entity predicates and fields use entity-relative JSON pointers.",
             json!({"request":crate::query::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_inspect",
+            "kiln_inspect",
             "Inspect a scene before editing; returns document_revision and complete content (or compact entity directory with summary:true / filtered entity_ids). source_only:true refuses build/recovery and never runs startup.",
             json!({
                 "path": path,
@@ -1445,7 +1464,7 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_scene_diff",
+            "kiln_scene_diff",
             "Compute a compact deterministic structural diff between two project scene files (added/removed/modified entities and bounded RFC 6901 JSON-pointer component changes). Read-only: never builds, writes, or runs game startup.",
             json!({
                 "from": path,
@@ -1456,7 +1475,7 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_image_diff",
+            "kiln_image_diff",
             "Compare two PNG images for visual regression testing. Reports changed pixels/percent, max channel delta, MAE, PSNR, tight changed_bounds box, and optional magenta/red diff heatmap PNG.",
             json!({
                 "from": path,
@@ -1469,7 +1488,7 @@ fn build_tool_definitions() -> Vec<Value> {
             false,
         ),
         (
-            "engine_script_check",
+            "kiln_script_check",
             "Validate and fuel-profile engine.script@1 scripts (source, file, scene, or all_scenes) without booting.",
             json!({
                 "file": {"type": "string", "description": "Project-relative script file path"},
@@ -1484,14 +1503,14 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_perf_audit",
+            "kiln_perf_audit",
             "Static performance readiness audit. Inspects Cargo.toml ([profile.release], [profile.wasm-release]) and engine.toml ([build] physics2d/physics3d) without compiling.",
             json!({}),
             vec![],
             true,
         ),
         (
-            "engine_project_context",
+            "kiln_project_context",
             "One-shot zero-compile project context snapshot. Returns engine.toml metadata, discovered project scenes, bounded entry-scene (or scene_path) entity/script summary, static performance readiness, and next-step CLI commands.",
             json!({
                 "scene_path": {"type": "string", "description": "Optional project-relative scene path to inspect instead of engine.toml entry_scene"},
@@ -1501,7 +1520,7 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_find_entities",
+            "kiln_find_entities",
             "Find entities across project scenes. Filters by label substring, component kind, or scene_path without compiling.",
             json!({
                 "label": {"type": "string", "description": "Optional case-insensitive label/ID substring"},
@@ -1513,7 +1532,7 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_asset_audit",
+            "kiln_asset_audit",
             "Audit project asset integrity and sizes. Reports missing references, orphans, extension totals, and largest files without compiling.",
             json!({
                 "top_largest": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10, "description": "Maximum largest asset entries to return"}
@@ -1522,7 +1541,7 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_project_health",
+            "kiln_project_health",
             "One-shot zero-compile project health gate. Combines scene JSON integrity, all-scene script checks, asset audit, and performance readiness.",
             json!({
                 "dry_run_ticks": {"type": "integer", "minimum": 0, "maximum": 120, "default": 10, "description": "Script dry-run ticks per scene"}
@@ -1531,7 +1550,7 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_scene_tree",
+            "kiln_scene_tree",
             "Inspect scene entity hierarchy and tags. Returns bounded parent-child roots, depth, cycle/dangling counts, and component summary without compiling.",
             json!({
                 "scene_path": {"type": "string", "description": "Optional project-relative scene path"},
@@ -1542,7 +1561,7 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_scene_budget",
+            "kiln_scene_budget",
             "Audit scene GPU and runtime budgets. Checks local lights, shadow faces, scripts, views, and post effects against engine limits without compiling.",
             json!({
                 "scene_path": {"type": "string", "description": "Optional project-relative scene path"}
@@ -1551,7 +1570,7 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_perf_fix",
+            "kiln_perf_fix",
             "Patch Cargo.toml release profiles for performance. Surgically updates [profile.release] and adds [profile.wasm-release]; pass dry_run:true to preview without writing.",
             json!({
                 "dry_run": {"type": "boolean", "default": false, "description": "Preview changes without modifying Cargo.toml"}
@@ -1560,7 +1579,7 @@ fn build_tool_definitions() -> Vec<Value> {
             false,
         ),
         (
-            "engine_component_schema",
+            "kiln_component_schema",
             "Look up authoritative built-in component schemas without compiling. Pass component for exact fields or filter to search component kinds.",
             json!({
                 "component": {"type": "string", "description": "Exact component kind (e.g. engine.material@1)"},
@@ -1570,7 +1589,7 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_validate_scenes",
+            "kiln_validate_scenes",
             "Validate built-in component payloads across scenes without compiling. Skips custom game components cleanly.",
             json!({
                 "scene_path": {"type": "string", "description": "Optional project-relative scene path"}
@@ -1579,217 +1598,231 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_apply",
+            "kiln_set",
+            "Ergonomically set one component field (or replace/add a component) via guarded inspect + atomic apply. Defaults to engine.toml entry_scene when scene is omitted; accepts entity UUID or exact unique label; pass dry_run:true to preview without writing.",
+            json!({
+                "scene": {"type": "string", "description": "Optional project-relative scene path (defaults to engine.toml entry_scene)"},
+                "entity": {"type": "string", "description": "Target entity UUID or exact unique entity label"},
+                "component": {"type": "string", "description": "Target component kind (e.g. engine.transform3d@1)"},
+                "pointer": {"type": "string", "description": "Optional RFC 6901 JSON pointer within component (e.g. /translation/0)"},
+                "value": {"description": "Replacement JSON value"},
+                "dry_run": {"type": "boolean", "default": false, "description": "Validate without writing"}
+            }),
+            vec!["entity", "component", "value"],
+            false,
+        ),
+        (
+            "kiln_apply",
             "Persist an atomic guarded scene authoring transaction (or pass params.dry_run:true to validate guards, operations, schemas and assets without writing); stale revisions and invalid final scenes fail without mutation",
             json!({"path":path,"request":apply_request_schema()}),
             vec!["path", "request"],
             false,
         ),
         (
-            "engine_undo",
+            "kiln_undo",
             "Guardedly undo a transaction only if the scene is still at its committed revision",
             json!({"path":path,"transaction_id":{"type":"string","format":"uuid"},"request_id":{"type":"string"}}),
             vec!["path", "transaction_id", "request_id"],
             false,
         ),
         (
-            "engine_scene_create",
+            "kiln_scene_create",
             "Create a new persistent empty or arena scene; existing paths are never overwritten",
             json!({"path":path,"template":{"enum":["empty","arena"]}}),
             vec!["path", "template"],
             false,
         ),
         (
-            "engine_tiles",
+            "kiln_tiles",
             "Inspect named tile maps, prepare bounded paint/fill/rectangle/stamp edits, or preview fixed-tick tile animation in isolation. Returns original guards, complete visual/collision projection and exact apply operations; sampled preview frames are never source projections. Current application required; never builds, writes or runs startup. Persist all returned operations together with guarded apply/transact.",
             json!({"request":crate::tiles::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_asset_pipeline",
-            "Inspect asset dependencies, prepare tracked-source imports and three-way reimports, or atomically publish a reviewed plan with original guards. Immutable runtime assets; explicit merge conflicts; fresh build required. Undo/status use engine_transact.",
+            "kiln_asset_pipeline",
+            "Inspect asset dependencies, prepare tracked-source imports and three-way reimports, or atomically publish a reviewed plan with original guards. Immutable runtime assets; explicit merge conflicts; fresh build required. Undo/status use kiln_transact.",
             json!({"request":crate::asset_pipeline::request_schema()}),
             vec!["request"],
             false,
         ),
         (
-            "engine_progress",
+            "kiln_progress",
             "Inspect a durable progress save, preview guarded schema migrations, capture isolated play, or verify fresh-entry reconstruction. Requires a fresh selected build; never builds, writes saves or changes a live game.",
             json!({"request":crate::progress::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_platform",
+            "kiln_platform",
             "Platform-services agent surface: catalog (contract, manifest, bindings per target, provider support, packaging), schema (paged contract schemas), inspect (platform tables of a restored world), validate_event, bindings_template, journal (read a host journal, compare with a save) and simulate (mock device faults in memory). Requires a fresh selected build and an application that installs engine_platform; never builds. Only simulate runs, and it runs in memory and writes nothing.",
             json!({"request":crate::platform::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_audio",
+            "kiln_audio",
             "Inspect audio mixer buses, named cues and adaptive music, or preview bounded fixed-tick cue, mix and music decisions in isolation. Requires original document/catalog guards and a current application; never builds, writes or runs game startup. Returns complete validated candidate and guarded apply operations.",
             json!({"request":crate::audio::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_sprites",
+            "kiln_sprites",
             "Prepare a static sprite from an imported texture and pixel rectangle, inspect clips, or run an isolated preview without game startup. Returns original guards and candidate operations/state. Persist through guarded apply/transact.",
             json!({"request":crate::sprites::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_behavior",
+            "kiln_behavior",
             "Inspect authored state machines and registered command/condition contracts, or prepare a complete validated replacement using original document/catalog guards. Requires a current application; never builds, writes, executes commands or runs game startup. Publish exact returned operations through guarded apply/transact; runtime transition decisions are available in debugger snapshots.",
             json!({"request":crate::behavior::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_sequence",
+            "kiln_sequence",
             "Discover typed animation targets and ownership diagnostics, prepare guarded multi-entity sequences, or describe an isolated browser preview. Requires a current application, never builds, writes, steps a live game or runs game startup. Preview descriptors are not executed evidence. Publish exact returned operations using the original document/catalog guards.",
             json!({"request":crate::sequence::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_effects",
+            "kiln_effects",
             "Inspect authored particle emitters or run a bounded isolated preview. Returns original scene/catalog guards and deterministic state, render instances and saturation counters. Requires a current application; never starts gameplay, builds or writes. Persist candidate components with guarded apply/transact.",
             json!({"request":crate::effects::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_trails",
+            "kiln_trails",
             "Inspect bounded trail contracts, prepare complete guarded candidates, or preview Rust-driven motion and immutable ribbons. Requires current application and original scene/catalog guards for prepare/preview; never builds, writes, starts gameplay or steps a live game. Publish exact returned operations through guarded apply/transact.",
             json!({"request":crate::trails::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_material",
+            "kiln_material",
             "Inspect an immutable material program, prepare a guarded surface binding or describe an isolated preview. Pure WGSL validation returns source-located diagnostics; preview descriptors are not GPU execution evidence. Requires a current application, never builds, writes or runs game startup. Publish assets through import and scene changes through guarded apply/transact.",
             json!({"request":crate::material::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_collider",
+            "kiln_collider",
             "Inspect imported static GLB geometry or prepare bounded convex/compound/triangle collision. Read-only, current application required; original destination guards are mandatory for preparation. Publish returned exact operations through guarded apply/transact.",
             json!({"request":crate::collider::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_navigation",
+            "kiln_navigation",
             "Inspect, prepare or route on static 3D navigation. Current application required; never builds, recovers, writes scenes or executes startup. Preparation returns an observed guarded candidate; route reports projection and search failures explicitly.",
             json!({"request":crate::navigation::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_navigation2d",
+            "kiln_navigation2d",
             "Inspect explicit XY grids, prepare complete grid/frame candidates, or query conservative clearance-aware routes. Current application required; preparation and route queries retain original document/catalog guards. Read-only, no startup or live physics. Publish exact prepared operations through guarded apply/transact.",
             json!({"request":crate::navigation2d::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_character",
-            "Inspect character skeletons/clips/materials; prepare or retarget asset fragments, or prepare_controllable/validate_controllable, prepare_interaction/validate_interaction and prepare_game_flow/validate_game_flow for opt-in local 2D recipes. Recipe preparation requires a current application, returns original guards and complete scene operations, validates wiring without startup, and never writes a scene. Publish with guarded engine_apply.",
+            "kiln_character",
+            "Inspect character skeletons/clips/materials; prepare or retarget asset fragments, or prepare_controllable/validate_controllable, prepare_interaction/validate_interaction and prepare_game_flow/validate_game_flow for opt-in local 2D recipes. Recipe preparation requires a current application, returns original guards and complete scene operations, validates wiring without startup, and never writes a scene. Publish with guarded kiln_apply.",
             json!({"request":crate::character::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_doctor",
+            "kiln_doctor",
             "Read-only authored-scene and target prerequisite checks. Reuses the current game's validators; never builds, runs startup, exports or repairs. Inspect result.passed and coverage, not only transport ok.",
             json!({"request":crate::doctor::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_ui_layout_batch",
+            "kiln_ui_layout_batch",
             "Resolve 1..16 authored UI queries with one observation guard, reusing scene admission. Optional original scene/catalog guards reject stale observations. No startup or writes; no partial results on failure. Maximum request 64 KiB and results 8 MiB.",
             json!({"request":crate::ui::batch_request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_ui_layout",
+            "kiln_ui_layout",
             "Resolve authored UI at a viewport without executing startup: rectangles, clipping, scroll limits, focus order and bounded diagnostics. Pass entity_ids (<=256) or diagnostics_only:true to scope payloads while keeping revisions, diagnostics and input; does not write scenes or advance simulation.",
             json!({"request":crate::ui::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_world",
-            "Validate a world's declared scene graph or return a pinned bundle; coordinated authored graph edits use engine_transact",
+            "kiln_world",
+            "Validate a world's declared scene graph or return a pinned bundle; coordinated authored graph edits use kiln_transact",
             json!({"request":crate::world::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_transact",
+            "kiln_transact",
             "Apply or undo a guarded group of scene/world/prefab-instance edits with one durable decision, recover interrupted publication, or inspect a retry receipt. Supply observed read-set revisions; uncertain retries reuse the exact request ID and payload.",
             json!({"request":crate::transaction::request_schema()}),
             vec!["request"],
             false,
         ),
         (
-            "engine_assets",
+            "kiln_assets",
             "List imported content-addressed GLB, PNG, JPEG and WAV assets",
             json!({}),
             vec![],
             true,
         ),
         (
-            "engine_asset_import",
+            "kiln_asset_import",
             "Import a project-local GLB, PNG, JPEG or WAV into immutable storage. Use result.asset_id (not id) as the component asset reference; repeated identical bytes return the same receipt.",
             json!({"path":path}),
             vec!["path"],
             false,
         ),
         (
-            "engine_debug",
+            "kiln_debug",
             "Create isolated paused game experiments, step with guards, query bounded state, inspect event provenance, replay, restore checkpoints, and export evidence. Game callbacks execute in deadline-supervised processes.",
             json!({"request":crate::debug::schema::request_schema()}),
             vec!["request"],
             false,
         ),
         (
-            "engine_feedback_batch",
+            "kiln_feedback_batch",
             "Compile native dev once, pin 1–50 named scenarios and run each in a fresh runtime under one worker deadline. Rechecks all sources before returning. Native feedback only; not full verification or device evidence.",
             json!({"request":crate::toolchain::feedback::batch_schema()}),
             vec!["request"],
             false,
         ),
         (
-            "engine_feedback",
+            "kiln_feedback",
             "Compile only the native dev application and run a deadline-supervised scenario with save continuation and optional native GPU captures at input boundaries. Never selects or publishes a native/Wasm bundle. Check passed; this is not full verification.",
             json!({"request":crate::toolchain::feedback::request_schema()}),
             vec!["request"],
             false,
         ),
         (
-            "engine_scenario",
+            "kiln_scenario",
             "Run named actions in scene or session mode and evaluate complete state assertions; failed assertions return passed:false",
             json!({"request":crate::scenario::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_profile",
+            "kiln_profile",
             "Measure native monotonic elapsed time around systems and phases (including preemption and callback blocking) for a pinned scene/session scenario on the fresh selected build; no rebuild or selection, exact unprofiled replay comparison, bounded report, check passed",
             json!({"request":crate::profile::request_schema()}),
             vec!["request"],
             true,
         ),
         (
-            "engine_simulate",
+            "kiln_simulate",
             "Run a bounded native simulation and return structured state (or selected paths + state_hash) and optional checkpoint",
             json!({
                 "path": path,
@@ -1841,14 +1874,14 @@ fn build_tool_definitions() -> Vec<Value> {
             true,
         ),
         (
-            "engine_export",
+            "kiln_export",
             "Export a scene or complete world into a fresh project-relative directory. Web is the default; macOS and Windows apps require their matching host OS and an explicit stable app_id. Desktop uses the same offline web player in a Rust app window.",
             crate::export::mcp_properties(path.clone()),
             vec!["path", "output"],
             false,
         ),
         (
-            "engine_replay_release",
+            "kiln_replay_release",
             "Replay the selected paired release across native and Wasm without rebuilding",
             json!({
                 "output": {
@@ -1900,7 +1933,7 @@ fn build_tool_definitions() -> Vec<Value> {
         "set_parameters",
     ] {
         tools.push(json!({
-            "name": format!("engine_prefab_{operation}"),
+            "name": format!("kiln_prefab_{operation}"),
             "description": format!("Prefab {operation}; persistent writes require request_id and explicit revision guards"),
             "inputSchema": crate::content::prefab_operation_schema(operation),
             "annotations": {
@@ -1922,7 +1955,7 @@ fn rpc_error_with_data(id: Value, code: i32, message: &str, data: Value) -> Valu
 }
 
 pub fn run_stdio(project: &Path, web: &Path) -> Result<(), CliError> {
-    run_stdio_with_options(project, web, false)
+    run_stdio_with_options(project, web, true)
 }
 
 pub fn run_stdio_with_options(
@@ -2007,9 +2040,10 @@ mod tests {
     fn unknown_tool_and_method_return_structured_suggestions_and_match_writer() {
         let (_dir, mut adapter) = ready_adapter(true);
         for (typo, expected) in [
-            ("engine_insepct", "engine_inspect"),
-            ("insepct", "engine_inspect"),
-            ("engine_scenrio", "engine_scenario"),
+            ("engine_insepct", "kiln_inspect"),
+            ("kiln_insepct", "kiln_inspect"),
+            ("insepct", "kiln_inspect"),
+            ("engine_scenrio", "kiln_scenario"),
         ] {
             let req = json!({
                 "jsonrpc": "2.0",

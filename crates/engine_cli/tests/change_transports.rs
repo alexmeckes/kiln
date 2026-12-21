@@ -122,14 +122,18 @@ fn change_discovery_shares_schema_limits_and_write_annotations() {
                 .contains(&json!(operation))
         );
     }
-    let tools = adapter(&project)
+    let mut full_adapter =
+        McpAdapter::new_with_options(project.root(), &project.root().join("web"), false).unwrap();
+    full_adapter.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    full_adapter.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let tools = full_adapter
         .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
         .unwrap();
     let tool = tools["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "engine_change")
+        .find(|tool| tool["name"] == "kiln_change")
         .unwrap();
     assert_eq!(
         tool["inputSchema"]["properties"]["request"],

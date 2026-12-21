@@ -23,7 +23,7 @@ fn mcp_discovers_and_executes_the_same_read_only_character_contract() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|tool| tool["name"] == "engine_character")
+            .any(|tool| tool["name"] == "kiln_character")
     );
     let request = json!({"operation":"inspect","asset_id":asset["asset_id"]});
     let expected = project

@@ -295,7 +295,7 @@ fn assert_profile_transports(
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "engine_profile")
+        .find(|tool| tool["name"] == "kiln_profile")
         .unwrap();
     assert_eq!(tool["annotations"]["readOnlyHint"], true);
     let mcp=adapter.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_profile","arguments":{"request":body}}})).unwrap();

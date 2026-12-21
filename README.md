@@ -2,9 +2,9 @@
 
 **A deterministic, safe-Rust 2D & 3D game engine where AI coding agents and human developers work side-by-side—and ship fast, standalone games.**
 
-> *(Primary CLI binary: `kiln`. The legacy `engine` binary remains built as a backwards-compatible alias alongside stable `engine.toml` and `engine.*@1` schema identifiers.)*
+> *(Primary CLI binary: `kiln`, with canonical `kiln_*` MCP tools. The legacy `engine` binary and `engine_*` MCP tool names remain supported as backwards-compatible aliases alongside stable `engine.toml` and `engine.*@1` schema identifiers.)*
 
-**Jump to:** [What We're Doing & Why](#what-were-doing--why) · [Constitution](CONSTITUTION.md) · [Why Kiln is Fast](#why-kiln-is-fast-rust--performance) · [Why Kiln is AI-Friendly](#why-kiln-is-ai-friendly) · [Quick Start](#quick-start) · [Choose a Runtime](#choose-a-runtime) · [Reference Games](#play-and-debug-the-reference-games) · [Capabilities](#capabilities) · [Verify & Export](#verify-and-export)
+**Jump to:** [What We're Doing & Why](#what-were-doing--why) · [Constitution](CONSTITUTION.md) · [Build Your First Game in 5 Minutes](#build-your-first-game-in-5-minutes) · [Why Kiln is Fast](#why-kiln-is-fast-rust--performance) · [Why Kiln is AI-Friendly](#why-kiln-is-ai-friendly) · [Quick Start](#quick-start) · [Choose a Runtime](#choose-a-runtime) · [Reference Games](#play-and-debug-the-reference-games) · [Capabilities](#capabilities) · [Verify & Export](#verify-and-export)
 
 ---
 
@@ -30,10 +30,14 @@ Kiln is engineered in safe, dependency-disciplined Rust (`#![forbid(unsafe_code)
 
 - **Unified deterministic multithreading (`engine_parallel`, re-exported via `engine_model::parallel` & `engine_assets::parallel`)**: One zero-dependency cache-line-padded (`#[repr(align(64))]`) persistent worker pool with lockless non-panic completion powers 8 engine crates (`engine_assets`, `engine_model`, `engine_core`, `engine_render`, `engine_physics`, `engine_physics2d`, `engine_features`, `engine_desktop`) with automatic `wasm32` fallback and 100% bit-exact parity.
 - **Live parallel ECS waves (`StagePlan`)**: Conflict-free read-only and disjoint-write systems run concurrently across CPU cores using precomputed wave schedules and pooled command/write buffers while committing writes, commands, and events in strict deterministic order.
-- **Zero-alloc steady-state hot paths**: Cached flat AABB BVH broadphase (`100×+` faster 2D/3D spatial queries) + stack-allocated 3D `QueryShape` & incremental `CharacterQueryCache` + zero-alloc 2D perception rays, pooled top-down/character motion & shared Nav2D memo, scratch-reusing `canonical_hash` (`-99.98%` alloc bytes), zero-alloc `asset_references` validation, fused single-pass parallel `SpriteBatches2d` interpolation, O(1) `FastMap` entity lookup + contiguous L1-resident dirty scan + single-copy in-place dirty-row presentation + zero-alloc `query_into`/`ids_into` & pooled `WorldValidationScratch`, bit-exact IEEE-754 integer `BigNum` `exp10`/`checked_div`/`checked_add`, live-validated zero-alloc Script VM (`ScriptComponent`), `SpriteAnimationState`, `UiBitmapFont` & in-place `WorldScriptHost` mutations, indexed contiguous-slice animation blending & rig stepping, pooled stack-framed UI layout, bounded physics 2D/3D `reconcile`/`publish` scratch reuse, zero-alloc multi-emitter particle & audio mixer runtime scratch (`ParticleRuntimeScratch`, `AudioMixerRuntimeScratch`), zero-alloc 2D/3D navigation A*/funnel, avoidance & crowd scratch, bounded GPU staging (`reserve_bounded`) & tail mip coalescing, hoisted `FrustumPlanes` + ortho `ViewClip` + full frustum culling across 3D meshes, shadows, 2D sprites, decals, trails & particles (with `Inside` batch skips, pooled world AABBs, and parallel particle/entity-sprite assembly), zero-alloc trail validation, and parallel skinning, crowd steering, and vectorized masked-scanline UI rasterization.
+- **Zero-alloc steady-state hot paths**:
+  - *ECS, hashing & validation*: O(1) `FastMap` entity lookup, contiguous L1-resident dirty scan, single-copy in-place dirty-row presentation, zero-alloc `query_into`/`ids_into`, pooled `WorldValidationScratch`, scratch-reusing `canonical_hash` (`-99.98%` alloc bytes), zero-alloc `asset_references` & trail validation, and bit-exact IEEE-754 integer `BigNum` math (`exp10`/`checked_div`/`checked_add`).
+  - *Spatial, physics & navigation*: Cached flat AABB BVH broadphase (`100×+` faster 2D/3D spatial queries), stack-allocated 3D `QueryShape` & incremental `CharacterQueryCache`, zero-alloc 2D perception rays, bounded physics 2D/3D `reconcile`/`publish` scratch reuse, pooled character motion & shared Nav2D memo, and zero-alloc 2D/3D A*/funnel, avoidance & parallel crowd steering.
+  - *Scripting, animation, UI & audio*: Live-validated zero-alloc Script VM (`ScriptComponent`) with in-place `WorldScriptHost` mutations, `SpriteAnimationState`, indexed contiguous-slice animation blending & parallel skinning, pooled stack-framed UI layout with vectorized masked-scanline rasterization, and zero-alloc multi-emitter particle & audio mixer runtime scratch (`ParticleRuntimeScratch`, `AudioMixerRuntimeScratch`).
+  - *Rendering & culling*: Fused single-pass parallel `SpriteBatches2d` interpolation, bounded GPU staging (`reserve_bounded`) & tail mip coalescing, and hoisted `FrustumPlanes` + ortho `ViewClip` culling across 3D meshes, shadows, 2D sprites, decals, trails & particles (with `Inside` batch skips and pooled world AABBs).
 - **Lean, modular `opt-level = 3` builds**: Native exports default to `opt-level = 3`, thin LTO, single codegen unit, and stripped debuginfo (`kiln new --template game|3d-action|2d-horde|2d-tactics` & `kiln export --backend native`). Disable unused physics solvers in `engine.toml` (`physics2d = false` / `physics3d = false`) and strip unused decoders via Cargo features—`./scripts/build-web.sh --2d-webgpu` cuts `engine_web.wasm` by **`-37.0%`** raw (`29.49 → 18.58 MiB`) and **`-36.2%`** gzipped (`8.09 → 5.16 MiB`).
 - **Low-latency native desktop playback**: Automatic discrete GPU selection (`PowerPreference::HighPerformance`), 1-frame `Mailbox`/`Immediate` swapchain pacing with zero-sleep adaptive polling, 128-frame voice-outer block audio mixer & zero-alloc in-place Freeverb DSP, vectorized convex-mask scanline UI rasterization + bounded LRU glyph alpha-coverage cache (`<= 2 MiB`), full-width contiguous single-pass dirty-rect UI uploads, span-stamped zero-alloc F3 telemetry HUD (P50/P95/P99 & 1% low FPS), and parallel startup asset decoding.
-- **Automated release perf & agent-ergonomics gates**: `python scripts/check-perf-smoke.py --check-all-showcases --check-script-vm --check-canonical-hash --check-agent-ergonomics` gates core simulation, Script VM, canonical hashing, 2D/3D showcases, and zero-compile agent payload budgets (`scripts/check-agent-ergonomics.py`); `kiln doctor --perf-only`, guarded `kiln perf-fix`, MCP `engine_perf_audit`, and Kiln Studio's live Perf/Health popover (`POST /api/perf-fix`, Scene Tree, Budget & Asset Audit) audit and auto-fix release profiles without compiling (all 5 reference games score `0` advisories).
+- **Automated release perf & agent-ergonomics gates**: `python scripts/check-perf-smoke.py --check-all-showcases --check-script-vm --check-canonical-hash --check-agent-ergonomics` gates core simulation, Script VM, canonical hashing, 2D/3D showcases, and zero-compile agent payload budgets (`scripts/check-agent-ergonomics.py`); `kiln doctor --perf-only`, guarded `kiln perf-fix`, MCP `kiln_perf_audit`, and Kiln Studio's live Perf/Health popover (`POST /api/perf-fix`, Scene Tree, Budget & Asset Audit) audit and auto-fix release profiles without compiling (all 5 reference games score `0` advisories).
 
 ### Verified Release Benchmarks (8-core x86_64)
 
@@ -59,9 +63,9 @@ Kiln turns game development into a structured, verifiable loop where coding agen
 
 | Agent Pain Point | How Kiln Solves It |
 | --- | --- |
-| **Tool & schema drift** | CLI (`kiln`), MCP (`kiln mcp`), HTTP (`kiln serve`), and Kiln Studio share one Rust `Project` service and live schema registry—queryable without compiling via `kiln schema` / MCP `engine_component_schema`. |
-| **Context-window bloat** | Compact, zero-compile views (`kiln context`, `kiln scene-tree`, `kiln find`, `kiln budget`, `kiln asset-audit`, `kiln scene-diff`, `--compact`, and MCP `--compact-schemas`) return only the slice needed. |
-| **Fragile edits & merge conflicts** | Every entity has a stable UUID; writes preflight via `kiln apply --dry-run` or atomic `kiln transact` with optimistic-concurrency guards, idempotent retry IDs, and gated [change plans](docs/changes.md). |
+| **Tool & schema drift** | CLI (`kiln`), MCP (`kiln mcp`), HTTP (`kiln serve`), and Kiln Studio share one Rust `Project` service and live schema registry—queryable without compiling via `kiln schema` / MCP `kiln_component_schema`. |
+| **Context-window bloat** | Compact, zero-compile views (`kiln context`, `kiln scene-tree`, `kiln find`, `kiln budget`, `kiln asset-audit`, `kiln scene-diff --compact`) and default-compact MCP tool schemas (`<30 KiB`) return only the slice needed. |
+| **Fragile edits & merge conflicts** | Every entity has a stable UUID; use `kiln set` / MCP `kiln_set` for one-step guarded field edits, or preflight batches via `kiln apply --dry-run` / atomic `kiln transact` with optimistic-concurrency guards, idempotent retry IDs, and gated [change plans](docs/changes.md). |
 | **Cryptic validation errors** | Unknown UUIDs, component typos, and invalid fields return structured `suggestions` recovery hints automatically. |
 | **Slow GUI-only feedback** | Run a 5-pillar zero-compile `kiln health` gate (scene schemas, all-scenes scripts, assets, budgets & perf), auto-fix profiles with `kiln perf-fix`, simulate gameplay headlessly (`kiln feedback`), and diff screenshots with `kiln image-diff`. |
 | **Flaky non-deterministic tests** | Bit-exact fixed-tick simulation and exact `state_hash()` checkpoint replay guarantee identical results across native and Wasm. |
@@ -81,9 +85,41 @@ Kiln turns game development into a structured, verifiable loop where coding agen
 
 ---
 
+## Build Your First Game in 5 Minutes
+
+New to Kiln? You only need Rust (`rustup`) and a platform C/C++ linker to scaffold, edit, hot-reload, and test your first native game—no Node, Python, or Wasm required to start:
+
+1. **Build the `kiln` CLI once:**
+   ```sh
+   git clone https://github.com/alexmeckes/kiln.git
+   cd kiln
+   cargo build -p engine_cli --locked -j2
+   ```
+2. **Scaffold a starter game** (portable relative SDK paths by default when created next to `kiln`, or pass `--sdk-path` / `--sdk-git`):
+   ```sh
+   target/debug/kiln new ../my-game --template 3d-action
+   ```
+3. **Play natively with live hot-reload** (Windows DX12, macOS Metal, Linux Vulkan):
+   ```sh
+   target/debug/kiln play --project ../my-game --hot-reload
+   ```
+4. **Tweak your live scene without touching raw JSON** (in another terminal, then press **F6** in the game window to reload atomically):
+   ```sh
+   target/debug/kiln find --project ../my-game --compact
+   target/debug/kiln set --project ../my-game --entity "Player" --component engine.transform3d@1 --pointer /translation/1 --value 2.0 --compact
+   ```
+5. **Check health & run your first deterministic gameplay test:**
+   ```sh
+   target/debug/kiln health --project ../my-game --compact
+   target/debug/kiln feedback --project ../my-game --request ../my-game/tests/advance.scenario.json
+   ```
+6. **Add gameplay logic in Rust:** open `../my-game/game/src/lib.rs` to add components, input actions, and fixed-tick systems, or open the visual editor with `target/debug/kiln dev --project ../my-game --port 4180` once Wasm is built below.
+
+---
+
 ## Quick Start
 
-Prerequisites: [Rust via rustup](https://rustup.rs/) (toolchain and `wasm32-unknown-unknown` pinned in `rust-toolchain.toml`), a platform C/C++ linker (MSVC Build Tools on Windows; Xcode Command Line Tools on macOS), Node 22+, Python 3.9+, and at least 12 GiB of free disk space for build headroom.
+Prerequisites: [Rust via rustup](https://rustup.rs/) (toolchain and `wasm32-unknown-unknown` pinned in `rust-toolchain.toml`), a platform C/C++ linker (MSVC Build Tools on Windows; Xcode Command Line Tools on macOS), plus Node 22+, Python 3.9+, and at least 12 GiB of free disk space when running full browser/export verification.
 
 ### Build Kiln
 
@@ -95,7 +131,7 @@ cargo build -p engine_cli --locked -j2
 
 ### Create an independent game
 
-Create a standalone project in a fresh directory outside this checkout. Native scenario feedback requires only the Rust toolchain:
+Create a standalone project in a fresh directory outside this checkout (uses portable relative SDK paths automatically when adjacent to the checkout, or pass `--sdk-path PATH` / `--sdk-git URL`). Native scenario feedback requires only the Rust toolchain:
 
 ```sh
 target/debug/kiln new ../my-game --template 3d-action   # or: game | 2d-horde | 2d-tactics
@@ -117,27 +153,27 @@ target/debug/kiln test --project ../my-game --compact
 target/debug/kiln dev --project ../my-game --port 4180
 ```
 
-- `engine.toml` configures the entry scene, SDK, game crate (`game/src/lib.rs`), and optional `[build]` flags (`jobs = 2`, `physics2d = false`, `physics3d = false`; see [build settings](docs/build-identities.md#stable-project-build-settings)).
+- `engine.toml` configures the entry scene, SDK (`engine_path` or `engine_git`), game crate (`game/src/lib.rs`), and optional `[build]` flags (`jobs = 2`, `physics2d = false`, `physics3d = false`; see [build settings](docs/build-identities.md#stable-project-build-settings)).
 - `kiln dev` watches Rust code and reloads Studio on green builds while preserving the last-good runtime on compile errors; `kiln build --profile dev --native-only` skips Wasm during native iteration; `kiln doctor --project ../my-game` checks prerequisites without compiling.
 - Exact checkpoints bind to compatible simulation builds; use game-owned [progress migrations](docs/progress-saves.md) across updates and the shared [pause/resume/save flow](docs/player-controls.md). Keep one warm Cargo cache per project ([build storage](docs/build-storage.md)).
 
 ### Connect an AI agent via MCP or CLI
 
-Launch Kiln's stdio MCP server with absolute paths (pass `--compact-schemas` to shrink non-discovery tool schemas for smaller context footprints):
+Launch Kiln's stdio MCP server with absolute paths (compact tool schemas `<30 KiB` and canonical `kiln_*` tool names are active by default; pass `--full-schemas` to opt into full schemas; legacy `engine_*` tool aliases remain supported):
 
 ```sh
 /absolute/kiln/target/debug/kiln mcp \
   --project /absolute/my-game \
-  --web /absolute/kiln/web \
-  --compact-schemas
+  --web /absolute/kiln/web
 ```
 
 Or drive the exact same workflow from the CLI:
 
 ```sh
-target/debug/kiln --compact context --project examples/sky-citadel
+target/debug/kiln context --project examples/sky-citadel --compact
 target/debug/kiln --compact project --project . --summary
 target/debug/kiln inspect examples/physics.scene.json --summary
+target/debug/kiln set --project ../my-game --entity "Player" --component engine.transform3d@1 --pointer /translation/0 --value 2.0 --dry-run --compact
 target/debug/kiln scenario --project . --request examples/physics.scenario.json
 target/debug/kiln scene-diff --from examples/physics.scene.json --to modified.scene.json --compact
 target/debug/kiln script-check --scene examples/sky-citadel/scenes/citadel.scene.json --dry-run-ticks 60 --compact

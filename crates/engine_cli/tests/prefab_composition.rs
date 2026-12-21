@@ -323,11 +323,16 @@ fn inspection_and_preparation_have_cli_http_mcp_parity() {
     mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let reply=mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_prefab_inspect","arguments":arguments}})).unwrap();
     assert_eq!(reply["result"]["structuredContent"]["result"], expected);
-    let list = mcp
+    let mut full_mcp =
+        engine_cli::mcp::McpAdapter::new_with_options(directory.path(), directory.path(), false)
+            .unwrap();
+    full_mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    full_mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let list = full_mcp
         .handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}))
         .unwrap();
     for operation in ["inspect", "prepare", "preview", "set_parameters"] {
-        let name = format!("engine_prefab_{operation}");
+        let name = format!("kiln_prefab_{operation}");
         let tool = list["result"]["tools"]
             .as_array()
             .unwrap()

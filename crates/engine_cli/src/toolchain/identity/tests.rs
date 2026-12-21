@@ -100,6 +100,7 @@ impl Fixture {
             entry_scene: "scene.json".into(),
             game_crate: "game".into(),
             engine_path: self.sdk.clone(),
+            engine_git: None,
             tests: vec![],
             build: Default::default(),
         }
@@ -282,6 +283,7 @@ fn one_source_observation_derives_profiles_but_next_observation_reads_edits() {
         entry_scene: "scene.json".into(),
         game_crate: "game".into(),
         engine_path: fixture.sdk.clone(),
+        engine_git: None,
         tests: vec![],
         build: Default::default(),
     };
@@ -1089,6 +1091,7 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
             entry_scene: "scene.json".into(),
             game_crate: "game".into(),
             engine_path: sdk,
+            engine_git: None,
             tests: vec![],
             build: Default::default(),
         },

@@ -295,7 +295,8 @@ fn core_token(name: &str) -> &str {
         return tail;
     }
     without_version
-        .strip_prefix("engine_")
+        .strip_prefix("kiln_")
+        .or_else(|| without_version.strip_prefix("engine_"))
         .unwrap_or(without_version)
 }
 

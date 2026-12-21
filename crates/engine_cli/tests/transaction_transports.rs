@@ -99,7 +99,7 @@ fn cli_http_and_mcp_recover_the_same_group_receipt_and_reject_stale_guards() {
         "A different transport must recover the exact receipt"
     );
 
-    let mut adapter = McpAdapter::new(root, &web).unwrap();
+    let mut adapter = McpAdapter::new_with_options(root, &web, false).unwrap();
     adapter.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize",
         "params":{"protocolVersion":"2025-11-25"}}));
     adapter.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
@@ -111,7 +111,7 @@ fn cli_http_and_mcp_recover_the_same_group_receipt_and_reject_stale_guards() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "engine_transact")
+        .find(|tool| tool["name"] == "kiln_transact")
         .unwrap();
     assert_eq!(
         contract["inputSchema"]["properties"]["request"],

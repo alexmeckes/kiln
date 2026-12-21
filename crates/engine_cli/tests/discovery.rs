@@ -303,7 +303,7 @@ fn all_transports_share_focused_pages_exact_details_and_discovery_contract() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "engine_discover")
+        .find(|tool| tool["name"] == "kiln_discover")
         .unwrap();
     assert_eq!(
         tool["inputSchema"]["properties"]["request"],

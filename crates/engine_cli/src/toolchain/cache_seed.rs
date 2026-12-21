@@ -550,6 +550,7 @@ mod tests {
             entry_scene: "scene.json".into(),
             game_crate: "game".into(),
             engine_path: root.to_owned(),
+            engine_git: None,
             tests: vec![],
             build: Default::default(),
         }

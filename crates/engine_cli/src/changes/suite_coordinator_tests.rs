@@ -29,6 +29,7 @@ fn fixture(ticks: &[u32]) -> (tempfile::TempDir, Project) {
         entry_scene: SCENE.into(),
         game_crate: "game".into(),
         engine_path: "../..".into(),
+        engine_git: None,
         tests: paths,
         build: Default::default(),
     };
