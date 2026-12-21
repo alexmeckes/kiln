@@ -207,6 +207,10 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                 )
                 || matches!(
                     &parsed.command,
+                    Command::See(args) if args.compact
+                )
+                || matches!(
+                    &parsed.command,
                     Command::SceneDiff { compact: true, .. }
                         | Command::ImageDiff { compact: true, .. }
                         | Command::ScriptCheck { compact: true, .. }
@@ -999,6 +1003,36 @@ mod tests {
         assert!(matches!(
             parsed.command,
             Command::Set(ref args) if args.dry_run && args.compact
+        ));
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "see",
+            "--project",
+            ".",
+            "--scene",
+            "scenes/citadel.scene.json",
+            "--tick",
+            "12",
+            "--width",
+            "640",
+            "--height",
+            "360",
+            "--out",
+            "/tmp/frame.png",
+            "--software",
+            "--compact",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::See(ref args)
+                if args.tick == 12
+                    && args.width == 640
+                    && args.height == 360
+                    && args.software
+                    && args.compact
+                    && args.out.is_some()
         ));
 
         let parsed = EntryCli::try_parse_from([

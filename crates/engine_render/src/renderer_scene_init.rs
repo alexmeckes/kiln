@@ -213,7 +213,7 @@ impl SceneRenderer {
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
             .map_err(error)?;
         let size = [canvas.width(), canvas.height()];
-        Self::create_for_surface(instance, Some(surface), size, backend, canvas).await
+        Self::create_for_surface(instance, Some(surface), size, backend, false, canvas).await
     }
 
     /// Create the same scene renderer on a host-owned native window surface.
@@ -224,15 +224,66 @@ impl SceneRenderer {
         surface: wgpu::Surface<'static>,
         size: [u32; 2],
     ) -> Result<Self, RenderError> {
-        Self::create_for_surface(instance, Some(surface), size, "native").await
+        Self::create_for_surface(instance, Some(surface), size, "native", false).await
     }
 
     /// Native GPU renderer with no window, display handle, surface or event loop.
+    /// Automatically falls back to a software adapter (`force_fallback_adapter: true`)
+    /// if no hardware adapter is available.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn create_native_offscreen(size: [u32; 2]) -> Result<Self, RenderError> {
+        Self::create_native_offscreen_with_options(size, false).await
+    }
+
+    /// Native offscreen renderer with explicit software-adapter selection.
+    /// When `software_only` is true, requests `force_fallback_adapter: true` directly;
+    /// otherwise tries hardware adapters first and automatically falls back to software.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn create_native_offscreen_with_options(
+        size: [u32; 2],
+        software_only: bool,
+    ) -> Result<Self, RenderError> {
         capture::dimensions(size)?;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        Self::create_for_surface(instance, None, size, "native_offscreen").await
+        let backend_label = if software_only {
+            "native_offscreen_software"
+        } else {
+            "native_offscreen"
+        };
+        Self::create_for_surface(instance, None, size, backend_label, software_only).await
+    }
+
+    /// Ordered `(power_preference, force_fallback_adapter)` attempts for adapter acquisition.
+    /// Explicit software mode tries only `force_fallback_adapter: true`; automatic mode
+    /// tries preferred power, alternate power, and then automatic software fallback.
+    pub fn adapter_request_sequence(
+        preferred_power: wgpu::PowerPreference,
+        software_only: bool,
+    ) -> Vec<(wgpu::PowerPreference, bool)> {
+        if software_only {
+            return vec![(wgpu::PowerPreference::LowPower, true)];
+        }
+        let alt_power = match preferred_power {
+            wgpu::PowerPreference::HighPerformance => wgpu::PowerPreference::LowPower,
+            _ => wgpu::PowerPreference::HighPerformance,
+        };
+        vec![
+            (preferred_power, false),
+            (alt_power, false),
+            (wgpu::PowerPreference::LowPower, true),
+        ]
+    }
+
+    /// Classify an admitted wgpu adapter as `"software"` or `"hardware"`.
+    pub fn classify_adapter_kind(
+        device_type: wgpu::DeviceType,
+        forced_fallback: bool,
+    ) -> &'static str {
+        if forced_fallback || device_type == wgpu::DeviceType::Cpu {
+            "software"
+        } else {
+            "hardware"
+        }
     }
     /// Select GPU power preference for adapter admission.
     /// Respects optional `KILN_GPU_POWER` (`"low"` -> `LowPower`, `"high"` -> `HighPerformance`,
@@ -304,6 +355,7 @@ impl SceneRenderer {
         surface: Option<wgpu::Surface<'static>>,
         size: [u32; 2],
         backend: &str,
+        software_only: bool,
         #[cfg(target_arch = "wasm32")] canvas: web_sys::HtmlCanvasElement,
     ) -> Result<Self, RenderError> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -311,40 +363,42 @@ impl SceneRenderer {
         #[cfg(target_arch = "wasm32")]
         let env_override: Option<String> = None;
         let preferred_power = Self::select_power_preference(backend, env_override.as_deref());
-        let (adapter, active_power) = match instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: preferred_power,
-                compatible_surface: surface.as_ref(),
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            })
-            .await
-        {
-            Ok(adapter) => (adapter, preferred_power),
-            Err(primary_err) => {
-                let fallback_power = match preferred_power {
-                    wgpu::PowerPreference::HighPerformance => wgpu::PowerPreference::LowPower,
-                    _ => wgpu::PowerPreference::HighPerformance,
-                };
-                match instance
-                    .request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference: fallback_power,
-                        compatible_surface: surface.as_ref(),
-                        force_fallback_adapter: false,
-                        apply_limit_buckets: false,
-                    })
-                    .await
-                {
-                    Ok(adapter) => (adapter, fallback_power),
-                    Err(_) => return Err(error(primary_err)),
+        let attempts = Self::adapter_request_sequence(preferred_power, software_only);
+        let mut selected = None;
+        let mut first_error = None;
+        for (power_preference, force_fallback_adapter) in attempts {
+            match instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference,
+                    compatible_surface: surface.as_ref(),
+                    force_fallback_adapter,
+                    apply_limit_buckets: false,
+                })
+                .await
+            {
+                Ok(adapter) => {
+                    selected = Some((adapter, power_preference, force_fallback_adapter));
+                    break;
+                }
+                Err(err) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
                 }
             }
+        }
+        let Some((adapter, active_power, used_fallback_adapter)) = selected else {
+            return Err(match first_error {
+                Some(err) => error(err),
+                None => error("No compatible wgpu hardware or software adapter found"),
+            });
         };
         let power_preference_label = match active_power {
             wgpu::PowerPreference::HighPerformance => "high_performance",
             _ => "low_power",
         };
         let info = adapter.get_info();
+        let adapter_kind = Self::classify_adapter_kind(info.device_type, used_fallback_adapter);
         let backend_name = backend_label(info.backend);
         let anisotropy_clamp = Self::select_anisotropy_clamp(info.backend);
         let hdr_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
@@ -756,7 +810,7 @@ impl SceneRenderer {
             mapped_at_creation: false,
         });
         let capabilities = serde_json::json!({
-            "backend":format!("{:?}",info.backend), "adapter":info.name, "requested_backend":backend,
+            "backend":format!("{:?}",info.backend), "adapter":info.name, "adapter_kind":adapter_kind, "requested_backend":backend,
             "power_preference":power_preference_label,
             "desired_maximum_frame_latency":config.desired_maximum_frame_latency,
             "anisotropy_clamp":anisotropy_clamp,
@@ -832,6 +886,7 @@ impl SceneRenderer {
             #[cfg(not(target_arch = "wasm32"))]
             supported_present_modes,
             backend_name,
+            adapter_kind,
             ui_views,
             ui_view_surfaces: Vec::new(),
             #[cfg(test)]

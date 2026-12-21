@@ -1088,6 +1088,7 @@ pub struct SceneRenderer {
     #[cfg(not(target_arch = "wasm32"))]
     supported_present_modes: Vec<wgpu::PresentMode>,
     backend_name: &'static str,
+    adapter_kind: &'static str,
     surface: Option<wgpu::Surface<'static>>,
     #[cfg(not(target_arch = "wasm32"))]
     offscreen_output: Option<wgpu::TextureView>,
@@ -1546,6 +1547,11 @@ impl SceneRenderer {
         self.ui_overlay_signature = None;
         self.last_ui_upload_mode = UiUploadMode::None;
         self.last_ui_upload_bytes = 0;
+    }
+
+    /// Whether this renderer initialized on a `"hardware"` or `"software"` wgpu adapter.
+    pub fn adapter_kind(&self) -> &'static str {
+        self.adapter_kind
     }
 
     pub fn capabilities_json(&self) -> String {

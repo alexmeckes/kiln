@@ -52,6 +52,7 @@ pub mod scene_tree;
 pub mod schema;
 pub mod script_check;
 pub mod scripted_runtime;
+pub mod see;
 pub mod sequence;
 pub mod service;
 pub mod set;
@@ -781,6 +782,8 @@ pub enum Command {
         #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
+    /// Visually inspect a scene: camera framing, screen-space entity boxes, HUD overlaps, and optional PNG/image-health capture.
+    See(Box<see::SeeArgs>),
     /// Ergonomically set one component field (or replace/add a component) via guarded `apply`.
     Set(Box<set::SetArgs>),
     /// Run N parallel deterministic bot playtests to measure fun, pacing, reachability, and skill spread.
@@ -1715,6 +1718,19 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 )?;
             }
             Ok(result)
+        }
+        Command::See(args) => {
+            let camera = see::parse_camera_arg(args.camera.as_deref())?;
+            project::Project::open(&args.project)?.see(see::SeeRequest {
+                scene: args.scene,
+                tick: args.tick,
+                seed: args.seed,
+                width: args.width,
+                height: args.height,
+                out: args.out.map(|p| p.display().to_string()),
+                software: args.software,
+                camera,
+            })
         }
         Command::Set(args) => {
             let parsed_value = set::parse_json_value(&args.value)?;

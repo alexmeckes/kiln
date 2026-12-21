@@ -389,6 +389,11 @@ pub(crate) fn execute_bridge_bytes(
                 .map_err(crate::serialization_error)?;
             project.simulate_with_options(&path, ticks, seed, inputs, &paths, no_checkpoint)
         }
+        "see" => {
+            let request: crate::see::SeeRequest =
+                serde_json::from_value(args).map_err(crate::serialization_error)?;
+            project.see(request)
+        }
         "test_scenarios" => test_suite::execute(&project, &args),
         "dev_web_play_package" => web_play::stage_pinned(
             &project,
