@@ -456,7 +456,11 @@ for (const marker of [
   assert(indexHtml.includes(marker), `web/index.html missing required control marker: ${marker}`);
 }
 
-const appJs = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
+const appJs = [
+  readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../web/app/viewport.js', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../web/app/loop.js', import.meta.url), 'utf8'),
+].join('\n');
 for (const marker of [
   "from './ui-overlay.js'",
   'new UiBoundsOverlay(',

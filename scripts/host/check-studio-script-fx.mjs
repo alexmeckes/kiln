@@ -476,7 +476,10 @@ for (const marker of [
   assert.ok(indexHtml.includes(marker), `web/index.html missing marker: ${marker}`);
 }
 
-const appJs = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
+const appJs =
+  readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8') +
+  '\n' +
+  readFileSync(new URL('../../web/app/loop.js', import.meta.url), 'utf8');
 for (const marker of [
   "from './script-panel.js'",
   'new ScriptPanel(',

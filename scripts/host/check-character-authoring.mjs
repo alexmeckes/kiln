@@ -4,20 +4,25 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
-function between(start, end) {
+const stateSource = readFileSync(new URL('../../web/app/state.js', import.meta.url), 'utf8');
+const txSource = readFileSync(new URL('../../web/app/transactions.js', import.meta.url), 'utf8');
+const inspectorSource = readFileSync(
+  new URL('../../web/app/inspector.js', import.meta.url),
+  'utf8',
+);
+function between(source, start, end) {
   const first = source.indexOf(start),
     last = source.indexOf(end, first + start.length);
   assert(first >= 0 && last > first, `Missing Studio function boundary: ${start}`);
   return source.slice(first, last);
 }
 const functions = [
-  between('async function api(', 'function busy('),
-  between('function ensureEditable(', '// Project discovery'),
-  between('function applyLocally(', 'function select('),
-  between('function transform(', 'async function createEntity('),
-  between('async function spawnMesh(', 'async function importAsset('),
-  between('async function refreshProject(', 'function renderScenes('),
+  between(stateSource, 'async function api(', 'function busy('),
+  between(stateSource, 'function ensureEditable(', '  function mountErrorListeners('),
+  between(txSource, 'function applyLocally(', '  return {'),
+  between(inspectorSource, 'function transform(', 'async function createEntity('),
+  between(inspectorSource, 'async function spawnMesh(', 'async function importAsset('),
+  between(txSource, 'async function refreshProject(', 'function renderScenes('),
 ].join('\n');
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const assetId = 'a'.repeat(64);

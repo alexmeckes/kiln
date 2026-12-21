@@ -885,7 +885,10 @@ for (const marker of [
   );
 }
 
-const appJs = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
+const appJs =
+  readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8') +
+  '\n' +
+  readFileSync(new URL('../../web/app/loop.js', import.meta.url), 'utf8');
 for (const marker of [
   "from './perf-audit-ui.js'",
   'buildQuickSpawnOperation',
