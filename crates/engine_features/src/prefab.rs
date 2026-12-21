@@ -81,15 +81,7 @@ fn error(code: &str, path: impl Into<String>, message: impl Into<String>) -> Vec
     vec![Diagnostic::new(code, path, message)]
 }
 pub fn prefab_revision(template: &PrefabTemplate) -> String {
-    engine_core::canonical_hash(template).unwrap_or_else(|_| {
-        Scene {
-            schema_version: template.schema_version,
-            id: template.id.clone(),
-            label: template.label.clone(),
-            entities: template.entities.clone(),
-        }
-        .revision()
-    })
+    engine_model::canonical_json_revision(template)
 }
 /// Identity depends only on template, instance and local entity identity, never path,
 /// label, contents, enumeration order, or the current template revision.

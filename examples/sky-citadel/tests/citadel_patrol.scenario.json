@@ -24,12 +24,12 @@
       "value": 0
     },
     {
-      "op": "ge",
+      "op": "gte",
       "path": "/resources/sky_citadel.state@1/pulse_events",
       "value": 2
     },
     {
-      "op": "ge",
+      "op": "gte",
       "path": "/resources/sky_citadel.state@1/beacon_charge",
       "value": 4
     }

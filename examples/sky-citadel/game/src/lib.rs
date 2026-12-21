@@ -1154,7 +1154,7 @@ mod tests {
                         actual, expected,
                         "{name}: assertion {path} == {expected} failed (got {actual})"
                     ),
-                    "ge" => assert!(
+                    "gte" => assert!(
                         actual.as_i64().unwrap() >= expected.as_i64().unwrap(),
                         "{name}: assertion {path} >= {expected} failed (got {actual})"
                     ),

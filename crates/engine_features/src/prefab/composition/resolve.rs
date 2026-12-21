@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// they happen to produce identical resolved entity values.
 pub fn prefab_source_revision(source: &PrefabSource) -> Result<String, String> {
     if source.composition.is_none() {
-        engine_core::canonical_hash(source)
+        engine_core::canonical_hash(source)?;
+        Ok(engine_model::canonical_json_revision(source))
     } else {
         #[derive(serde::Serialize)]
         struct VersionedSource<'a> {
