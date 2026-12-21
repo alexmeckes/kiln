@@ -257,3 +257,177 @@ where
     let min_chunk = (requests.len() / parallel::worker_count()).max(4);
     parallel::try_map_indexed(requests.len(), min_chunk, |i| eval(&requests[i]))
 }
+
+/// Ordered nearest-child-first BVH traversal with dynamic `best_toi` pruning.
+#[doc(hidden)]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn traverse_bvh_ordered<N, S, E>(
+    nodes: &[N],
+    order: &[u32],
+    state: &mut S,
+    node_meta: impl Fn(&N) -> (u32, u32),
+    mut node_tmin: impl FnMut(&N, f32) -> Option<f32>,
+    mut node_filter: impl FnMut(&N, &S) -> bool,
+    mut best_toi: impl FnMut(&S) -> f32,
+    mut stop_after_leaf: impl FnMut(&S) -> bool,
+    mut visit_entry: impl FnMut(u32, &mut S) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut stack = [(0u32, 0.0f32); 64];
+    let mut sp = 0usize;
+    if let Some(root_t) = node_tmin(&nodes[0], best_toi(state)) {
+        stack[sp] = (0, root_t);
+        sp += 1;
+    }
+    while sp > 0 {
+        sp -= 1;
+        let (node_idx, tmin) = stack[sp];
+        if tmin > best_toi(state) {
+            continue;
+        }
+        let node = &nodes[node_idx as usize];
+        if !node_filter(node, state) {
+            continue;
+        }
+        let (first, count) = node_meta(node);
+        if count > 0 {
+            let start = first as usize;
+            let end = start + count as usize;
+            for &entry_idx in &order[start..end] {
+                visit_entry(entry_idx, state)?;
+            }
+            if stop_after_leaf(state) {
+                break;
+            }
+        } else {
+            let left = first;
+            let right = left + 1;
+            let cur_toi = best_toi(state);
+            let lt = node_tmin(&nodes[left as usize], cur_toi);
+            let rt = node_tmin(&nodes[right as usize], cur_toi);
+            match (lt, rt) {
+                (Some(lt), Some(rt)) => {
+                    if lt <= rt {
+                        stack[sp] = (right, rt);
+                        stack[sp + 1] = (left, lt);
+                    } else {
+                        stack[sp] = (left, lt);
+                        stack[sp + 1] = (right, rt);
+                    }
+                    sp += 2;
+                }
+                (Some(lt), None) => {
+                    stack[sp] = (left, lt);
+                    sp += 1;
+                }
+                (None, Some(rt)) => {
+                    stack[sp] = (right, rt);
+                    sp += 1;
+                }
+                (None, None) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Nearest-child-first boolean BVH traversal returning `true` on the first matching entry.
+#[doc(hidden)]
+#[inline]
+pub fn traverse_bvh_any<N>(
+    nodes: &[N],
+    order: &[u32],
+    node_meta: impl Fn(&N) -> (u32, u32),
+    mut node_tmin: impl FnMut(&N) -> Option<f32>,
+    mut hits_entry: impl FnMut(u32) -> bool,
+) -> bool {
+    let mut stack = [0u32; 64];
+    let mut sp = 0usize;
+    if node_tmin(&nodes[0]).is_some() {
+        stack[sp] = 0;
+        sp += 1;
+    }
+    while sp > 0 {
+        sp -= 1;
+        let node = &nodes[stack[sp] as usize];
+        let (first, count) = node_meta(node);
+        if count > 0 {
+            let start = first as usize;
+            let end = start + count as usize;
+            for &entry_idx in &order[start..end] {
+                if hits_entry(entry_idx) {
+                    return true;
+                }
+            }
+        } else {
+            let left = first;
+            let right = left + 1;
+            let lt = node_tmin(&nodes[left as usize]);
+            let rt = node_tmin(&nodes[right as usize]);
+            match (lt, rt) {
+                (Some(lt), Some(rt)) => {
+                    if lt <= rt {
+                        stack[sp] = right;
+                        stack[sp + 1] = left;
+                    } else {
+                        stack[sp] = left;
+                        stack[sp + 1] = right;
+                    }
+                    sp += 2;
+                }
+                (Some(_), None) => {
+                    stack[sp] = left;
+                    sp += 1;
+                }
+                (None, Some(_)) => {
+                    stack[sp] = right;
+                    sp += 1;
+                }
+                (None, None) => {}
+            }
+        }
+    }
+    false
+}
+
+/// Depth-first overlap BVH traversal visiting every entry in overlapping leaves.
+#[doc(hidden)]
+#[inline]
+pub fn traverse_bvh_overlap<N, E>(
+    nodes: &[N],
+    order: &[u32],
+    node_meta: impl Fn(&N) -> (u32, u32),
+    mut node_overlaps: impl FnMut(&N) -> bool,
+    mut visit_entry: impl FnMut(u32) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut stack = [0u32; 64];
+    let mut sp = 0usize;
+    if node_overlaps(&nodes[0]) {
+        stack[sp] = 0;
+        sp += 1;
+    }
+    while sp > 0 {
+        sp -= 1;
+        let node = &nodes[stack[sp] as usize];
+        let (first, count) = node_meta(node);
+        if count > 0 {
+            let start = first as usize;
+            let end = start + count as usize;
+            for &entry_idx in &order[start..end] {
+                visit_entry(entry_idx)?;
+            }
+        } else {
+            let left = first;
+            let right = left + 1;
+            if node_overlaps(&nodes[right as usize]) {
+                stack[sp] = right;
+                sp += 1;
+            }
+            if node_overlaps(&nodes[left as usize]) {
+                stack[sp] = left;
+                sp += 1;
+            }
+        }
+    }
+    Ok(())
+}

@@ -26,18 +26,14 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
 }
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for (id, settings) in world.iter::<BodyMassProperties2d>() {
-        settings.validate()?;
-        if !world.get::<crate::RigidBody2d>(id).is_some_and(|body| {
+    engine_core::body_mass_properties::validate_world::<2>(world, |view| {
+        view.get::<crate::RigidBody2d>().is_some_and(|body| {
             body.kind == crate::BodyKind2d::Dynamic
-                && world.get::<crate::CharacterController2d>(id).is_none()
-                && world.get::<crate::TopDownController2d>(id).is_none()
-                && world.get::<crate::CharacterPlatform2d>(id).is_none()
-        }) {
-            return Err("Mass properties require an ordinary dynamic body".into());
-        }
-    }
-    Ok(())
+                && view.get::<crate::CharacterController2d>().is_none()
+                && view.get::<crate::TopDownController2d>().is_none()
+                && view.get::<crate::CharacterPlatform2d>().is_none()
+        })
+    })
 }
 
 /// Derive automatic properties from the actual scaled collider, then replace only

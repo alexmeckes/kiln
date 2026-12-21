@@ -15,17 +15,13 @@ pub(crate) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     )
 }
 pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
-    for (view, settings) in w.iter_views_with::<BodyMotionSettings3d>() {
-        settings.validate()?;
-        if !view.get::<crate::RigidBody>().is_some_and(|b| {
+    engine_core::body_motion_settings::validate_world::<3>(w, |view| {
+        view.get::<crate::RigidBody>().is_some_and(|b| {
             b.kind == "dynamic"
                 && view.get::<crate::CharacterController>().is_none()
                 && view.get::<crate::CharacterPlatform>().is_none()
-        }) {
-            return Err("Motion settings require an ordinary dynamic body".into());
-        }
-    }
-    Ok(())
+        })
+    })
 }
 pub(crate) fn locks(s: &BodyMotionSettings3d) -> LockedAxes {
     let mut flags = LockedAxes::empty();

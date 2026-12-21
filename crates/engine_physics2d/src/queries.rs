@@ -4,7 +4,7 @@ use crate::{ConvexShape2d, geometry, state::PhysicsState, types::bounded};
 use engine_core::EngineWorld;
 use engine_core::physics_queries::{
     MAX_OVERLAP_RESULTS, MAX_QUERY_EXCLUSIONS, PARALLEL_QUERY_THRESHOLD, ResolvedExclusions,
-    build_bvh, run_query_batch,
+    build_bvh, run_query_batch, traverse_bvh_any, traverse_bvh_ordered, traverse_bvh_overlap,
 };
 use rapier2d::parry::bounding_volume::BoundingVolume;
 use rapier2d::parry::query::{ShapeCastOptions, ShapeCastStatus, cast_shapes, contact};
@@ -602,72 +602,22 @@ impl<'a> QueryScene2d<'a> {
                 }
             }
         } else {
-            let nodes = &self.index.nodes;
-            let order = &self.index.order;
-            let mut stack = [(0u32, 0.0f32); 64];
-            let mut sp = 0usize;
-            if let Some(root_t) =
-                ray_aabb_tmin_with_origin_max(&ray, inv_dir, origin_max, &nodes[0].aabb, best_toi)
-            {
-                stack[sp] = (0, root_t);
-                sp += 1;
-            }
-            while sp > 0 {
-                sp -= 1;
-                let (node_idx, node_tmin) = stack[sp];
-                if node_tmin > best_toi {
-                    continue;
-                }
-                let node = &nodes[node_idx as usize];
-                if node.count > 0 {
-                    let start = node.first as usize;
-                    let end = start + node.count as usize;
-                    for &entry_idx in &order[start..end] {
-                        test_entry(entry_idx, &mut best_toi, &mut nearest);
-                    }
-                    if best_toi == 0.0 && nearest.as_ref().is_some_and(|(idx, _)| *idx == 0) {
-                        break;
-                    }
-                } else {
-                    let left = node.first;
-                    let right = left + 1;
-                    let lt = ray_aabb_tmin_with_origin_max(
-                        &ray,
-                        inv_dir,
-                        origin_max,
-                        &nodes[left as usize].aabb,
-                        best_toi,
-                    );
-                    let rt = ray_aabb_tmin_with_origin_max(
-                        &ray,
-                        inv_dir,
-                        origin_max,
-                        &nodes[right as usize].aabb,
-                        best_toi,
-                    );
-                    match (lt, rt) {
-                        (Some(lt), Some(rt)) => {
-                            if lt <= rt {
-                                stack[sp] = (right, rt);
-                                stack[sp + 1] = (left, lt);
-                            } else {
-                                stack[sp] = (left, lt);
-                                stack[sp + 1] = (right, rt);
-                            }
-                            sp += 2;
-                        }
-                        (Some(lt), None) => {
-                            stack[sp] = (left, lt);
-                            sp += 1;
-                        }
-                        (None, Some(rt)) => {
-                            stack[sp] = (right, rt);
-                            sp += 1;
-                        }
-                        (None, None) => {}
-                    }
-                }
-            }
+            let mut state = (best_toi, nearest);
+            let _ = traverse_bvh_ordered::<_, _, ()>(
+                &self.index.nodes,
+                &self.index.order,
+                &mut state,
+                |n| (n.first, n.count),
+                |n, toi| ray_aabb_tmin_with_origin_max(&ray, inv_dir, origin_max, &n.aabb, toi),
+                |_, _| true,
+                |s| s.0,
+                |s| s.0 == 0.0 && s.1.as_ref().is_some_and(|(idx, _)| *idx == 0),
+                |entry_idx, s| {
+                    test_entry(entry_idx, &mut s.0, &mut s.1);
+                    Ok(())
+                },
+            );
+            nearest = state.1;
         }
 
         Ok(nearest.map(|(entry_idx, hit)| RayHit2d {
@@ -714,76 +664,15 @@ impl<'a> QueryScene2d<'a> {
         };
 
         if self.index.nodes.is_empty() {
-            for entry_idx in 0..entries.len() as u32 {
-                if hits_entry(entry_idx) {
-                    return true;
-                }
-            }
-            return false;
+            return (0..entries.len() as u32).any(hits_entry);
         }
-
-        let nodes = &self.index.nodes;
-        let order = &self.index.order;
-        let mut stack = [0u32; 64];
-        let mut sp = 0usize;
-        if ray_aabb_tmin_with_origin_max(&ray, inv_dir, origin_max, &nodes[0].aabb, max_toi)
-            .is_some()
-        {
-            stack[sp] = 0;
-            sp += 1;
-        }
-        while sp > 0 {
-            sp -= 1;
-            let node = &nodes[stack[sp] as usize];
-            if node.count > 0 {
-                let start = node.first as usize;
-                let end = start + node.count as usize;
-                for &entry_idx in &order[start..end] {
-                    if hits_entry(entry_idx) {
-                        return true;
-                    }
-                }
-            } else {
-                let left = node.first;
-                let right = left + 1;
-                let lt = ray_aabb_tmin_with_origin_max(
-                    &ray,
-                    inv_dir,
-                    origin_max,
-                    &nodes[left as usize].aabb,
-                    max_toi,
-                );
-                let rt = ray_aabb_tmin_with_origin_max(
-                    &ray,
-                    inv_dir,
-                    origin_max,
-                    &nodes[right as usize].aabb,
-                    max_toi,
-                );
-                match (lt, rt) {
-                    (Some(lt), Some(rt)) => {
-                        if lt <= rt {
-                            stack[sp] = right;
-                            stack[sp + 1] = left;
-                        } else {
-                            stack[sp] = left;
-                            stack[sp + 1] = right;
-                        }
-                        sp += 2;
-                    }
-                    (Some(_), None) => {
-                        stack[sp] = left;
-                        sp += 1;
-                    }
-                    (None, Some(_)) => {
-                        stack[sp] = right;
-                        sp += 1;
-                    }
-                    (None, None) => {}
-                }
-            }
-        }
-        false
+        traverse_bvh_any(
+            &self.index.nodes,
+            &self.index.order,
+            |n| (n.first, n.count),
+            |n| ray_aabb_tmin_with_origin_max(&ray, inv_dir, origin_max, &n.aabb, max_toi),
+            hits_entry,
+        )
     }
 
     fn ray_intersects_unchecked(&self, query: &RayQuery2d) -> Result<bool, String> {
@@ -976,76 +865,19 @@ impl<'a> QueryScene2d<'a> {
         } else {
             let expanded =
                 |aabb: Aabb| Aabb::new(aabb.mins - half_extents, aabb.maxs + half_extents);
-            let nodes = &self.index.nodes;
-            let order = &self.index.order;
-            let mut stack = [(0u32, 0.0f32); 64];
-            let mut sp = 0usize;
-            if let Some(root_t) = ray_aabb_tmin(
-                &sweep_ray,
-                sweep_inv_dir,
-                &expanded(nodes[0].aabb),
-                best_toi,
-            ) {
-                stack[sp] = (0, root_t);
-                sp += 1;
-            }
-            while sp > 0 {
-                sp -= 1;
-                let (node_idx, node_tmin) = stack[sp];
-                if node_tmin > best_toi {
-                    continue;
-                }
-                let node = &nodes[node_idx as usize];
-                if !swept_bounds.intersects(&node.aabb) {
-                    continue;
-                }
-                if node.count > 0 {
-                    let start = node.first as usize;
-                    let end = start + node.count as usize;
-                    for &entry_idx in &order[start..end] {
-                        test_entry(entry_idx, &mut best_toi, &mut swept_bounds, &mut nearest)?;
-                    }
-                    if best_toi == 0.0 && nearest.as_ref().is_some_and(|hit| hit.entry_idx == 0) {
-                        break;
-                    }
-                } else {
-                    let left = node.first;
-                    let right = left + 1;
-                    let lt = ray_aabb_tmin(
-                        &sweep_ray,
-                        sweep_inv_dir,
-                        &expanded(nodes[left as usize].aabb),
-                        best_toi,
-                    );
-                    let rt = ray_aabb_tmin(
-                        &sweep_ray,
-                        sweep_inv_dir,
-                        &expanded(nodes[right as usize].aabb),
-                        best_toi,
-                    );
-                    match (lt, rt) {
-                        (Some(lt), Some(rt)) => {
-                            if lt <= rt {
-                                stack[sp] = (right, rt);
-                                stack[sp + 1] = (left, lt);
-                            } else {
-                                stack[sp] = (left, lt);
-                                stack[sp + 1] = (right, rt);
-                            }
-                            sp += 2;
-                        }
-                        (Some(lt), None) => {
-                            stack[sp] = (left, lt);
-                            sp += 1;
-                        }
-                        (None, Some(rt)) => {
-                            stack[sp] = (right, rt);
-                            sp += 1;
-                        }
-                        (None, None) => {}
-                    }
-                }
-            }
+            let mut state = (best_toi, swept_bounds, nearest);
+            traverse_bvh_ordered::<_, _, String>(
+                &self.index.nodes,
+                &self.index.order,
+                &mut state,
+                |n| (n.first, n.count),
+                |n, toi| ray_aabb_tmin(&sweep_ray, sweep_inv_dir, &expanded(n.aabb), toi),
+                |n, s| s.1.intersects(&n.aabb),
+                |s| s.0,
+                |s| s.0 == 0.0 && s.2.as_ref().is_some_and(|h| h.entry_idx == 0),
+                |entry_idx, s| test_entry(entry_idx, &mut s.0, &mut s.1, &mut s.2),
+            )?;
+            nearest = state.2;
         }
 
         Ok(nearest.map(|hit| ShapeHit2d {
@@ -1113,36 +945,13 @@ impl<'a> QueryScene2d<'a> {
                 test_entry(entry_idx)?;
             }
         } else {
-            let nodes = &self.index.nodes;
-            let order = &self.index.order;
-            let mut stack = [0u32; 64];
-            let mut sp = 0usize;
-            if query_bounds.intersects(&nodes[0].aabb) {
-                stack[sp] = 0;
-                sp += 1;
-            }
-            while sp > 0 {
-                sp -= 1;
-                let node = &nodes[stack[sp] as usize];
-                if node.count > 0 {
-                    let start = node.first as usize;
-                    let end = start + node.count as usize;
-                    for &entry_idx in &order[start..end] {
-                        test_entry(entry_idx)?;
-                    }
-                } else {
-                    let left = node.first;
-                    let right = left + 1;
-                    if query_bounds.intersects(&nodes[right as usize].aabb) {
-                        stack[sp] = right;
-                        sp += 1;
-                    }
-                    if query_bounds.intersects(&nodes[left as usize].aabb) {
-                        stack[sp] = left;
-                        sp += 1;
-                    }
-                }
-            }
+            traverse_bvh_overlap(
+                &self.index.nodes,
+                &self.index.order,
+                |n| (n.first, n.count),
+                |n| query_bounds.intersects(&n.aabb),
+                test_entry,
+            )?;
             if matched_indices.len() > 1 {
                 matched_indices.sort_unstable();
             }

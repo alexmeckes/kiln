@@ -16,18 +16,14 @@ pub(crate) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     )
 }
 pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
-    for (id, settings) in w.iter::<BodyMotionSettings2d>() {
-        settings.validate()?;
-        if !w.get::<crate::RigidBody2d>(id).is_some_and(|b| {
+    engine_core::body_motion_settings::validate_world::<2>(w, |view| {
+        view.get::<crate::RigidBody2d>().is_some_and(|b| {
             b.kind == crate::BodyKind2d::Dynamic
-                && w.get::<crate::CharacterController2d>(id).is_none()
-                && w.get::<crate::TopDownController2d>(id).is_none()
-                && w.get::<crate::CharacterPlatform2d>(id).is_none()
-        }) {
-            return Err("Motion settings require an ordinary dynamic body".into());
-        }
-    }
-    Ok(())
+                && view.get::<crate::CharacterController2d>().is_none()
+                && view.get::<crate::TopDownController2d>().is_none()
+                && view.get::<crate::CharacterPlatform2d>().is_none()
+        })
+    })
 }
 pub(crate) fn locks(s: &BodyMotionSettings2d, config: &crate::RigidBody2d) -> LockedAxes {
     let mut flags = crate::state::locked_axes(config);

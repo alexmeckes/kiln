@@ -644,3 +644,63 @@ pub fn acknowledge_kinematic_command<const D: u8>(
         .remove(idx);
     Ok(())
 }
+
+/// Maximum solver rotation subdivision steps required by eligible pending commands.
+#[doc(hidden)]
+pub fn pending_rotation_steps<const D: u8>(
+    world: &EngineWorld,
+    controls: &KinematicCommands<D>,
+    eligible: impl Fn(&EngineWorld, &str) -> bool,
+    batch_steps: usize,
+) -> usize {
+    controls
+        .records
+        .iter()
+        .filter(|r| {
+            r.outcome.is_none()
+                && world.entity_lifetime(&r.target.entity_id).as_ref() == Some(&r.target)
+                && eligible(world, &r.target.entity_id)
+                && world.is_entity_active(&r.target.entity_id)
+        })
+        .filter_map(|r| match &r.command {
+            KinematicCommand::MoveAndRotate { request } => {
+                Some(crate::rotation_move::rotation_move_steps(request.angle))
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(1)
+        .max(batch_steps)
+}
+
+/// Populate `outcome` and `motion` on a completed kinematic command record, computing
+/// sweep travel/remainder when applicable.
+#[doc(hidden)]
+pub fn finish_record(
+    record: &mut KinematicRecord,
+    end: KinematicPose,
+    linear: [f32; 3],
+    angular: [f32; 3],
+    mut sweep: Option<KinematicSweep>,
+    slide: Option<crate::slide_test::SlideTestResult>,
+    rotation: Option<crate::rotation_move::RotationMoveResult>,
+) {
+    record.outcome = Some(KinematicOutcome::Applied);
+    if let Some(s) = &mut sweep {
+        let KinematicCommand::MoveAndCollide { displacement, .. } = &record.command else {
+            unreachable!()
+        };
+        for (i, requested) in displacement.iter().enumerate() {
+            s.travel[i] = end.translation[i] - s.start[i];
+            s.remainder[i] = requested - s.travel[i];
+        }
+    }
+    record.motion = Some(KinematicMotion {
+        end,
+        linear,
+        angular,
+        sweep,
+        slide,
+        rotation,
+    });
+}
