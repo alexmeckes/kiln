@@ -115,14 +115,25 @@ pub struct NativeCapture {
 impl NativeCapture {
     /// Creates no window, surface, audio device or event loop.
     pub fn new(size: [u32; 2]) -> Result<Self> {
+        Self::new_with_options(size, false)
+    }
+    /// Creates an offscreen capture renderer with explicit software-adapter mode.
+    /// When `software` is false, hardware adapters are preferred with automatic
+    /// fallback to a software adapter (`force_fallback_adapter: true`).
+    pub fn new_with_options(size: [u32; 2], software: bool) -> Result<Self> {
         validate_size(size)?;
-        let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen(size))?;
+        let mut renderer = pollster::block_on(
+            SceneRenderer::create_native_offscreen_with_options(size, software),
+        )?;
         renderer.set_grid(false);
         renderer.set_gizmos(false);
         Ok(Self {
             renderer,
             ui: NativeUi::default(),
         })
+    }
+    pub fn adapter_kind(&self) -> &'static str {
+        self.renderer.adapter_kind()
     }
     pub fn capabilities(&self) -> Result<Value> {
         serde_json::from_str(&self.renderer.capabilities_json()).map_err(|e| e.to_string())
@@ -246,7 +257,7 @@ impl NativeCapture {
         let frame = renderer.capture_rgba()?;
         let camera =
             serde_json::from_str::<Value>(&renderer.camera_json()).map_err(|e| e.to_string())?;
-        let receipt = json!({"width":width,"height":height,"tick":tick,"alpha":alpha,"requested_alpha":request.alpha,"camera":camera,"pixel_sha256":frame.pixel_sha256(),"observations":observations,"ui":"shared_native_ui","window_created":false,"surface_created":false});
+        let receipt = json!({"width":width,"height":height,"tick":tick,"alpha":alpha,"requested_alpha":request.alpha,"adapter_kind":renderer.adapter_kind(),"camera":camera,"pixel_sha256":frame.pixel_sha256(),"observations":observations,"ui":"shared_native_ui","window_created":false,"surface_created":false});
         Ok(CaptureResult { frame, receipt })
     }
 }

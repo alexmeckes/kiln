@@ -24,6 +24,8 @@ pub mod native_input;
 #[cfg(any(feature = "capture", feature = "player"))]
 pub mod native_ui;
 mod package;
+#[cfg(feature = "capabilities")]
+pub mod screen_report;
 mod server;
 mod storage;
 

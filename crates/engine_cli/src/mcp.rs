@@ -1033,6 +1033,11 @@ impl McpAdapter {
                     scene_path.as_deref(),
                 )
             }
+            "kiln_see" => {
+                let request: crate::see::SeeRequest =
+                    serde_json::from_value(args).map_err(crate::serialization_error)?;
+                self.project.see(request)
+            }
             "kiln_set" => {
                 let request: crate::set::SetRequest =
                     serde_json::from_value(args).map_err(crate::serialization_error)?;
@@ -1360,7 +1365,6 @@ fn compact_tool_definition(tool: &Value) -> Value {
         if !properties.is_empty() {
             let mut schema = serde_json::Map::new();
             schema.insert("type".into(), json!("object"));
-            schema.insert("additionalProperties".into(), json!(false));
             schema.insert(
                 "properties".into(),
                 Value::Object(slim_property_map(properties)),
@@ -1370,10 +1374,7 @@ fn compact_tool_definition(tool: &Value) -> Value {
             }
             compact["inputSchema"] = Value::Object(schema);
         } else if !has_required {
-            compact["inputSchema"] = json!({
-                "type": "object",
-                "additionalProperties": false
-            });
+            compact["inputSchema"] = json!({"type": "object"});
         }
     }
     compact
@@ -1599,6 +1600,22 @@ fn build_tool_definitions() -> Vec<Value> {
             "Validate built-in component payloads across scenes without compiling. Skips custom game components cleanly.",
             json!({
                 "scene_path": {"type": "string", "description": "Optional project-relative scene path"}
+            }),
+            vec![],
+            true,
+        ),
+        (
+            "kiln_see",
+            "Visually inspect a scene at tick N (framing, 2D/3D boxes, HUD overlaps, warnings, PNG/image_health).",
+            json!({
+                "scene": {"type": "string", "description": "Optional scene path (defaults to entry_scene)"},
+                "tick": {"type": "integer", "minimum": 0, "maximum": 100000, "default": 0},
+                "seed": {"type": "integer", "minimum": 0, "default": 1},
+                "width": {"type": "integer", "minimum": 1, "maximum": 2048, "default": 800},
+                "height": {"type": "integer", "minimum": 1, "maximum": 2048, "default": 450},
+                "out": {"type": "string", "description": "Optional output PNG path"},
+                "software": {"type": "boolean", "default": false, "description": "Force software wgpu fallback adapter"},
+                "camera": {"type": "object", "description": "Optional camera override JSON"}
             }),
             vec![],
             true,

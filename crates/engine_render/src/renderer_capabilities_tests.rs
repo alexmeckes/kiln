@@ -7270,3 +7270,52 @@ fn pr3_native_renderer_uses_single_aliased_texture_vram_and_native_limits_on_gpu
         "sRGB + linear view aliasing (single texture)"
     );
 }
+
+#[test]
+fn pr6_adapter_fallback_sequence_and_classification_cover_hardware_and_software() {
+    let auto_low = SceneRenderer::adapter_request_sequence(wgpu::PowerPreference::LowPower, false);
+    assert_eq!(
+        auto_low,
+        vec![
+            (wgpu::PowerPreference::LowPower, false),
+            (wgpu::PowerPreference::HighPerformance, false),
+            (wgpu::PowerPreference::LowPower, true),
+        ]
+    );
+    let auto_high =
+        SceneRenderer::adapter_request_sequence(wgpu::PowerPreference::HighPerformance, false);
+    assert_eq!(
+        auto_high,
+        vec![
+            (wgpu::PowerPreference::HighPerformance, false),
+            (wgpu::PowerPreference::LowPower, false),
+            (wgpu::PowerPreference::LowPower, true),
+        ]
+    );
+    let sw_only =
+        SceneRenderer::adapter_request_sequence(wgpu::PowerPreference::HighPerformance, true);
+    assert_eq!(sw_only, vec![(wgpu::PowerPreference::LowPower, true)]);
+
+    assert_eq!(
+        SceneRenderer::classify_adapter_kind(wgpu::DeviceType::DiscreteGpu, false),
+        "hardware"
+    );
+    assert_eq!(
+        SceneRenderer::classify_adapter_kind(wgpu::DeviceType::IntegratedGpu, false),
+        "hardware"
+    );
+    assert_eq!(
+        SceneRenderer::classify_adapter_kind(wgpu::DeviceType::Cpu, false),
+        "software"
+    );
+    assert_eq!(
+        SceneRenderer::classify_adapter_kind(wgpu::DeviceType::DiscreteGpu, true),
+        "software"
+    );
+
+    let renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+    assert!(matches!(renderer.adapter_kind(), "hardware" | "software"));
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["adapter_kind"], renderer.adapter_kind());
+}
