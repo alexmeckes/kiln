@@ -498,20 +498,6 @@ pub(crate) fn repair(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     publish_status(world)
 }
 
-fn same_opt_f32_bits(a: Option<f32>, b: Option<f32>) -> bool {
-    a.map(f32::to_bits) == b.map(f32::to_bits)
-}
-
-fn same_joint_state_bits(a: &JointState2d, b: &JointState2d) -> bool {
-    same_opt_f32_bits(a.position, b.position)
-        && same_opt_f32_bits(a.velocity, b.velocity)
-        && a.anchor_error.to_bits() == b.anchor_error.to_bits()
-        && a.enabled == b.enabled
-        && a.broken == b.broken
-        && a.linear_impulse.to_bits() == b.linear_impulse.to_bits()
-        && a.angular_impulse.to_bits() == b.angular_impulse.to_bits()
-}
-
 pub(crate) fn publish_status(world: &mut EngineWorld) -> Result<(), String> {
     let physics = world
         .resource::<PhysicsState>()
@@ -522,17 +508,13 @@ pub(crate) fn publish_status(world: &mut EngineWorld) -> Result<(), String> {
     let mut states = Vec::new();
     for (id, link) in &physics.joints {
         let next = status(physics, link)?;
-        if !world
-            .get::<JointState2d>(id)
-            .is_some_and(|current| same_joint_state_bits(current, &next))
-        {
+        if !world.get::<JointState2d>(id).is_some_and(|current| {
+            engine_core::physics_joints::same_joint_state_bits(current, &next)
+        }) {
             states.push((id.clone(), next));
         }
     }
-    for (id, state) in states {
-        world.insert(&id, state)?;
-    }
-    Ok(())
+    engine_core::physics_joints::publish_joint_states::<2>(world, states)
 }
 
 pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
@@ -554,19 +536,9 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             ));
         }
     }
-    if world.has_component_type::<PhysicsJoint2d>() {
-        for (id, _) in world.iter::<PhysicsJoint2d>() {
-            // A newly spawned joint after physics2d.step has not influenced the
-            // solver yet. Its *absent* status and handle are a coherent pending
-            // state, preserved by restore and initialized on the next step.
-            if !physics.joints.contains_key(id) && world.get::<JointState2d>(id).is_some() {
-                return Err(format!(
-                    "Pending physics joint {id} must not contain fabricated status"
-                ));
-            }
-        }
-    }
-    Ok(())
+    engine_core::physics_joints::validate_pending_joints::<PhysicsJoint2d, 2>(world, |id| {
+        physics.joints.contains_key(id)
+    })
 }
 
 #[cfg(test)]

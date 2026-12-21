@@ -185,8 +185,8 @@ pub fn solve_recovery<const D: u8>(
             };
             let deficit = request.clearance - c.separation - dot;
             if deficit > RECOVERY_TOLERANCE {
-                for i in 0..usize::from(D) {
-                    delta[i] += c.normal[i] * deficit;
+                for (d, n) in delta.iter_mut().zip(c.normal).take(usize::from(D)) {
+                    *d += n * deficit;
                 }
             }
         }
@@ -212,8 +212,8 @@ pub fn solve_recovery<const D: u8>(
             }
         }
         let mut next_translation = translation;
-        for i in 0..usize::from(D) {
-            next_translation[i] += delta[i];
+        for (dst, d) in next_translation.iter_mut().zip(delta).take(usize::from(D)) {
+            *dst += d;
         }
         if next_translation[..usize::from(D)]
             .iter()

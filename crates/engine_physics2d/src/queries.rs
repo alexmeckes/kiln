@@ -2,34 +2,21 @@
 //! broad-phase rebuild or solver snapshot copy is needed to inspect geometry.
 use crate::{ConvexShape2d, geometry, state::PhysicsState, types::bounded};
 use engine_core::EngineWorld;
+use engine_core::physics_queries::{
+    MAX_OVERLAP_RESULTS, MAX_QUERY_EXCLUSIONS, PARALLEL_QUERY_THRESHOLD, ResolvedExclusions,
+    build_bvh, run_query_batch,
+};
 use rapier2d::parry::bounding_volume::BoundingVolume;
 use rapier2d::parry::query::{ShapeCastOptions, ShapeCastStatus, cast_shapes, contact};
 use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub const MAX_QUERY_EXCLUSIONS2D: usize = 64;
-pub const MAX_OVERLAP_RESULTS2D: usize = 256;
+pub const MAX_QUERY_EXCLUSIONS2D: usize = MAX_QUERY_EXCLUSIONS;
+pub const MAX_OVERLAP_RESULTS2D: usize = MAX_OVERLAP_RESULTS;
 /// Minimum batch size before 2D spatial queries fan out across the persistent worker pool.
-pub const PARALLEL_QUERY_THRESHOLD2D: usize = 16;
+pub const PARALLEL_QUERY_THRESHOLD2D: usize = PARALLEL_QUERY_THRESHOLD;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct QueryFilter2d {
-    pub include_sensors: bool,
-    pub memberships: u32,
-    pub filter: u32,
-    pub excluded_entities: Vec<String>,
-}
-impl Default for QueryFilter2d {
-    fn default() -> Self {
-        Self {
-            include_sensors: false,
-            memberships: u32::MAX,
-            filter: u32::MAX,
-            excluded_entities: vec![],
-        }
-    }
-}
+pub type QueryFilter2d = engine_core::physics_queries::QueryFilter;
 
 /// Explicit convex geometry in world meters, with a fixed Z rotation in radians.
 /// Query shape dimensions do not depend on any entity transform or renderer.
@@ -89,12 +76,7 @@ impl Default for OverlapQuery2d {
 
 /// Stable UUID order, one result per body even when several compound parts
 /// overlap. The caller can distinguish a truncated list from all matches.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct OverlapResult2d {
-    pub entity_ids: Vec<String>,
-    pub total_matches: usize,
-    pub truncated: bool,
-}
+pub type OverlapResult2d = engine_core::physics_queries::OverlapResult;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -368,9 +350,6 @@ pub fn overlap(world: &EngineWorld, query: &OverlapQuery2d) -> Result<OverlapRes
     scene.overlap_unchecked(query)
 }
 
-const BVH_THRESHOLD2D: usize = 16;
-const BVH_LEAF_MAX2D: usize = 4;
-
 #[derive(Clone, Copy)]
 struct IndexedCollider2d {
     id_start: u32,
@@ -439,11 +418,19 @@ impl QueryIndex {
                 is_sensor,
             });
         }
-        let (nodes, order) = if colliders.len() >= BVH_THRESHOLD2D {
-            Self::build_bvh(&colliders)
-        } else {
-            (Vec::new(), Vec::new())
-        };
+        let aabbs: Vec<([f32; 2], [f32; 2])> = colliders
+            .iter()
+            .map(|c| (c.aabb.mins.to_array(), c.aabb.maxs.to_array()))
+            .collect();
+        let (raw_nodes, order) = build_bvh(&aabbs);
+        let nodes = raw_nodes
+            .into_iter()
+            .map(|n| BvhNode2d {
+                aabb: Aabb::new(Vector::from_array(n.mins), Vector::from_array(n.maxs)),
+                first: n.first,
+                count: n.count,
+            })
+            .collect();
         Self {
             id_arena,
             colliders,
@@ -454,109 +441,6 @@ impl QueryIndex {
             solid_memberships,
             solid_filters,
         }
-    }
-
-    fn build_bvh(colliders: &[IndexedCollider2d]) -> (Vec<BvhNode2d>, Vec<u32>) {
-        let n = colliders.len();
-        let mut order: Vec<u32> = (0..n as u32).collect();
-        let centroids: Vec<[f32; 2]> = colliders
-            .iter()
-            .map(|c| {
-                let mid = (c.aabb.mins + c.aabb.maxs) * 0.5;
-                [mid.x, mid.y]
-            })
-            .collect();
-        let mut nodes = Vec::with_capacity((n / 2).max(1) * 2);
-        nodes.push(BvhNode2d {
-            aabb: colliders[0].aabb,
-            first: 0,
-            count: n as u32,
-        });
-        Self::build_node(0, 0, n, colliders, &centroids, &mut order, &mut nodes);
-        (nodes, order)
-    }
-
-    fn build_node(
-        node_idx: usize,
-        start: usize,
-        end: usize,
-        colliders: &[IndexedCollider2d],
-        centroids: &[[f32; 2]],
-        order: &mut [u32],
-        nodes: &mut Vec<BvhNode2d>,
-    ) {
-        let mut aabb = colliders[order[start] as usize].aabb;
-        let first_c = centroids[order[start] as usize];
-        let mut cmin = first_c;
-        let mut cmax = first_c;
-        for &idx in &order[start + 1..end] {
-            let entry = &colliders[idx as usize];
-            aabb.merge(&entry.aabb);
-            let c = centroids[idx as usize];
-            if c[0] < cmin[0] {
-                cmin[0] = c[0];
-            }
-            if c[0] > cmax[0] {
-                cmax[0] = c[0];
-            }
-            if c[1] < cmin[1] {
-                cmin[1] = c[1];
-            }
-            if c[1] > cmax[1] {
-                cmax[1] = c[1];
-            }
-        }
-        let count = end - start;
-        if count <= BVH_LEAF_MAX2D {
-            order[start..end].sort_unstable();
-            nodes[node_idx] = BvhNode2d {
-                aabb,
-                first: start as u32,
-                count: count as u32,
-            };
-            return;
-        }
-        let axis = usize::from((cmax[1] - cmin[1]) > (cmax[0] - cmin[0]));
-        let mid = count / 2;
-        order[start..end].select_nth_unstable_by(mid, |&a, &b| {
-            centroids[a as usize][axis]
-                .total_cmp(&centroids[b as usize][axis])
-                .then_with(|| a.cmp(&b))
-        });
-        let left_idx = nodes.len();
-        nodes.push(BvhNode2d {
-            aabb,
-            first: 0,
-            count: 0,
-        });
-        nodes.push(BvhNode2d {
-            aabb,
-            first: 0,
-            count: 0,
-        });
-        nodes[node_idx] = BvhNode2d {
-            aabb,
-            first: left_idx as u32,
-            count: 0,
-        };
-        Self::build_node(
-            left_idx,
-            start,
-            start + mid,
-            colliders,
-            centroids,
-            order,
-            nodes,
-        );
-        Self::build_node(
-            left_idx + 1,
-            start + mid,
-            end,
-            colliders,
-            centroids,
-            order,
-            nodes,
-        );
     }
 
     #[inline]
@@ -577,49 +461,9 @@ impl QueryIndex {
 
     #[inline]
     fn resolve_exclusions(&self, excluded_entities: &[String]) -> ResolvedExclusions {
-        let mut out = ResolvedExclusions {
-            indices: [0; MAX_QUERY_EXCLUSIONS2D],
-            len: 0,
-        };
-        if excluded_entities.is_empty() || self.colliders.is_empty() {
-            return out;
-        }
-        let first_id = self.id_of(&self.colliders[0]);
-        let last_id = self.id_of(self.colliders.last().unwrap());
-        for ex in excluded_entities {
-            let ex_str = ex.as_str();
-            if ex_str < first_id || ex_str > last_id {
-                continue;
-            }
-            if let Ok(idx) = self
-                .colliders
-                .binary_search_by(|entry| self.id_of(entry).cmp(ex_str))
-            {
-                out.indices[out.len as usize] = idx as u32;
-                out.len += 1;
-            }
-        }
-        out
-    }
-}
-
-struct ResolvedExclusions {
-    indices: [u32; MAX_QUERY_EXCLUSIONS2D],
-    len: u8,
-}
-
-impl ResolvedExclusions {
-    #[inline]
-    fn contains(&self, entry_idx: u32) -> bool {
-        let len = self.len as usize;
-        let mut i = 0;
-        while i < len {
-            if self.indices[i] == entry_idx {
-                return true;
-            }
-            i += 1;
-        }
-        false
+        ResolvedExclusions::resolve(self.colliders.len(), excluded_entities, |i| {
+            self.id_of(&self.colliders[i])
+        })
     }
 }
 
@@ -659,7 +503,7 @@ impl<'a> QueryScene2d<'a> {
     ) -> bool {
         (include_sensors || !entry.is_sensor)
             && groups.test(entry.groups)
-            && (excluded.len == 0 || !excluded.contains(entry_idx))
+            && (excluded.is_empty() || !excluded.contains(entry_idx))
     }
 
     fn prepare_ray_params(
@@ -1322,26 +1166,13 @@ impl<'a> QueryScene2d<'a> {
         world: &EngineWorld,
         requests: &[RayQuery2d],
     ) -> Result<Vec<Option<RayHit2d>>, String> {
-        for query in requests {
-            if query.excluded_entities.len() > MAX_QUERY_EXCLUSIONS2D
-                || query.excluded_entities.iter().any(|id| !world.contains(id))
-            {
-                return Err(
-                    "2D ray requires bounded origin/direction/distance and at most64 existing entity exclusions"
-                        .into(),
-                );
-            }
-        }
-        if requests.len() < PARALLEL_QUERY_THRESHOLD2D {
-            return requests
-                .iter()
-                .map(|query| self.ray_cast_unchecked(query))
-                .collect();
-        }
-        let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
-        crate::parallel::try_map_indexed(requests.len(), min_chunk, |idx| {
-            self.ray_cast_unchecked(&requests[idx])
-        })
+        run_query_batch(
+            world,
+            requests,
+            |q| &q.excluded_entities,
+            "2D ray requires bounded origin/direction/distance and at most64 existing entity exclusions",
+            |q| self.ray_cast_unchecked(q),
+        )
     }
 
     pub fn ray_intersects_batch(
@@ -1349,31 +1180,13 @@ impl<'a> QueryScene2d<'a> {
         world: &EngineWorld,
         requests: &[RayQuery2d],
     ) -> Result<Vec<bool>, String> {
-        for query in requests {
-            if query.excluded_entities.len() > MAX_QUERY_EXCLUSIONS2D
-                || query.excluded_entities.iter().any(|id| !world.contains(id))
-            {
-                return Err(
-                    "2D ray requires bounded origin/direction/distance and at most64 existing entity exclusions"
-                        .into(),
-                );
-            }
-        }
-        if requests.len() < PARALLEL_QUERY_THRESHOLD2D {
-            return requests
-                .iter()
-                .map(|query| self.ray_intersects_unchecked(query))
-                .collect();
-        }
-        let mut results = vec![false; requests.len()];
-        let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
-        crate::parallel::try_for_each_chunk_mut(&mut results, min_chunk, |base, chunk| {
-            for (offset, slot) in chunk.iter_mut().enumerate() {
-                *slot = self.ray_intersects_unchecked(&requests[base + offset])?;
-            }
-            Ok::<(), String>(())
-        })?;
-        Ok(results)
+        run_query_batch(
+            world,
+            requests,
+            |q| &q.excluded_entities,
+            "2D ray requires bounded origin/direction/distance and at most64 existing entity exclusions",
+            |q| self.ray_intersects_unchecked(q),
+        )
     }
 
     pub fn shape_cast_batch(
@@ -1381,31 +1194,13 @@ impl<'a> QueryScene2d<'a> {
         world: &EngineWorld,
         requests: &[ShapeCastQuery2d],
     ) -> Result<Vec<Option<ShapeHit2d>>, String> {
-        for query in requests {
-            if query.query.filter.excluded_entities.len() > MAX_QUERY_EXCLUSIONS2D
-                || query
-                    .query
-                    .filter
-                    .excluded_entities
-                    .iter()
-                    .any(|id| !world.contains(id))
-            {
-                return Err(
-                    "2D shape queries require world position within +/-100000, rotation within +/-TAU and at most64 existing entity exclusions"
-                        .into(),
-                );
-            }
-        }
-        if requests.len() < PARALLEL_QUERY_THRESHOLD2D {
-            return requests
-                .iter()
-                .map(|query| self.shape_cast_unchecked(query))
-                .collect();
-        }
-        let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
-        crate::parallel::try_map_indexed(requests.len(), min_chunk, |idx| {
-            self.shape_cast_unchecked(&requests[idx])
-        })
+        run_query_batch(
+            world,
+            requests,
+            |q| &q.query.filter.excluded_entities,
+            "2D shape queries require world position within +/-100000, rotation within +/-TAU and at most64 existing entity exclusions",
+            |q| self.shape_cast_unchecked(q),
+        )
     }
 
     pub fn overlap_batch(
@@ -1413,32 +1208,29 @@ impl<'a> QueryScene2d<'a> {
         world: &EngineWorld,
         requests: &[OverlapQuery2d],
     ) -> Result<Vec<OverlapResult2d>, String> {
-        for query in requests {
-            if query.query.filter.excluded_entities.len() > MAX_QUERY_EXCLUSIONS2D
-                || query
-                    .query
-                    .filter
-                    .excluded_entities
-                    .iter()
-                    .any(|id| !world.contains(id))
-            {
-                return Err(
-                    "2D shape queries require world position within +/-100000, rotation within +/-TAU and at most64 existing entity exclusions"
-                        .into(),
-                );
-            }
-        }
-        if requests.len() < PARALLEL_QUERY_THRESHOLD2D {
-            return requests
-                .iter()
-                .map(|query| self.overlap_unchecked(query))
-                .collect();
-        }
-        let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
-        crate::parallel::try_map_indexed(requests.len(), min_chunk, |idx| {
-            self.overlap_unchecked(&requests[idx])
-        })
+        run_query_batch(
+            world,
+            requests,
+            |q| &q.query.filter.excluded_entities,
+            "2D shape queries require world position within +/-100000, rotation within +/-TAU and at most64 existing entity exclusions",
+            |q| self.overlap_unchecked(q),
+        )
     }
+}
+
+fn with_scene_batch<Req, Res>(
+    world: &EngineWorld,
+    requests: &[Req],
+    run: impl FnOnce(&QueryScene2d<'_>, &[Req]) -> Result<Vec<Res>, String>,
+) -> Result<Vec<Res>, String> {
+    if requests.is_empty() {
+        let _ = world
+            .resource::<PhysicsState>()
+            .ok_or("Physics2dPlugin is not installed")?;
+        return Ok(Vec::new());
+    }
+    let scene = QueryScene2d::from_world(world)?;
+    run(&scene, requests)
 }
 
 /// Deterministic batch nearest-hit 2D ray casts. Fans out across the persistent worker pool
@@ -1447,14 +1239,7 @@ pub fn ray_cast_batch(
     world: &EngineWorld,
     requests: &[RayQuery2d],
 ) -> Result<Vec<Option<RayHit2d>>, String> {
-    if requests.is_empty() {
-        let _ = world
-            .resource::<PhysicsState>()
-            .ok_or("Physics2dPlugin is not installed")?;
-        return Ok(Vec::new());
-    }
-    let scene = QueryScene2d::from_world(world)?;
-    scene.ray_cast_batch(world, requests)
+    with_scene_batch(world, requests, |s, r| s.ray_cast_batch(world, r))
 }
 
 /// Deterministic batch boolean 2D ray intersection tests.
@@ -1462,14 +1247,7 @@ pub fn ray_intersects_batch(
     world: &EngineWorld,
     requests: &[RayQuery2d],
 ) -> Result<Vec<bool>, String> {
-    if requests.is_empty() {
-        let _ = world
-            .resource::<PhysicsState>()
-            .ok_or("Physics2dPlugin is not installed")?;
-        return Ok(Vec::new());
-    }
-    let scene = QueryScene2d::from_world(world)?;
-    scene.ray_intersects_batch(world, requests)
+    with_scene_batch(world, requests, |s, r| s.ray_intersects_batch(world, r))
 }
 
 /// Deterministic batch 2D convex shape casts.
@@ -1477,14 +1255,7 @@ pub fn shape_cast_batch(
     world: &EngineWorld,
     requests: &[ShapeCastQuery2d],
 ) -> Result<Vec<Option<ShapeHit2d>>, String> {
-    if requests.is_empty() {
-        let _ = world
-            .resource::<PhysicsState>()
-            .ok_or("Physics2dPlugin is not installed")?;
-        return Ok(Vec::new());
-    }
-    let scene = QueryScene2d::from_world(world)?;
-    scene.shape_cast_batch(world, requests)
+    with_scene_batch(world, requests, |s, r| s.shape_cast_batch(world, r))
 }
 
 /// Deterministic batch 2D overlap queries.
@@ -1492,14 +1263,7 @@ pub fn overlap_batch(
     world: &EngineWorld,
     requests: &[OverlapQuery2d],
 ) -> Result<Vec<OverlapResult2d>, String> {
-    if requests.is_empty() {
-        let _ = world
-            .resource::<PhysicsState>()
-            .ok_or("Physics2dPlugin is not installed")?;
-        return Ok(Vec::new());
-    }
-    let scene = QueryScene2d::from_world(world)?;
-    scene.overlap_batch(world, requests)
+    with_scene_batch(world, requests, |s, r| s.overlap_batch(world, r))
 }
 
 #[cfg(test)]

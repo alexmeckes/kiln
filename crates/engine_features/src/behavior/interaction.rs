@@ -363,3 +363,182 @@ pub fn register_interaction_conditions(
     }
     Ok(())
 }
+
+/// Dimension-tagged interaction frame resource shared by 2D (`D=2`) and 3D (`D=3`) adapters.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DimensionInteractionFrame<const D: u8> {
+    pub frame: InteractionFrame,
+}
+
+#[doc(hidden)]
+pub fn register_interaction_types<const D: u8>(
+    builder: &mut engine_core::EngineBuilder,
+    frame_resource: &'static str,
+    namespace: &'static str,
+) -> Result<(), String> {
+    builder.register_resource(
+        frame_resource,
+        DimensionInteractionFrame::<D>::default(),
+        |value| value.frame.validate(),
+    )?;
+    builder.register_resource_clock_fields::<DimensionInteractionFrame<D>>(
+        frame_resource,
+        engine_core::ClockFields::new(&["/frame/initialized_tick", "/frame/tick"]),
+    )?;
+    builder
+        .model_registry_mut()
+        .register_scene_validator(frame_resource, move |scene| {
+            match scene_interaction_pairs(scene, namespace) {
+                Ok(_) => vec![],
+                Err(error) => vec![engine_model::Diagnostic::new(
+                    "interaction_subscriptions",
+                    "/entities",
+                    error,
+                )],
+            }
+        })?;
+    Ok(())
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn register_interaction_plugin<const D: u8>(
+    builder: &mut engine_core::EngineBuilder,
+    physics_state_resource: &'static str,
+    frame_resource: &'static str,
+    namespace: &'static str,
+    missing_error: &'static str,
+    init_sys: &'static str,
+    after_init: &'static str,
+    reconcile_sys: &'static str,
+    after_reconcile: &'static str,
+    observe_sys: &'static str,
+    after_step: &'static str,
+    initialize: engine_core::SystemFn,
+    reconcile: engine_core::SystemFn,
+    sample: engine_core::SystemFn,
+    validate_restored: engine_core::WorldValidator,
+) -> Result<(), String> {
+    if builder.resource_scope(physics_state_resource).is_none()
+        || !builder.model_registry().contains(BEHAVIOR)
+    {
+        return Err(missing_error.into());
+    }
+    if builder.resource_scope(frame_resource).is_none() {
+        register_interaction_types::<D>(builder, frame_resource, namespace)?;
+    }
+    builder.add_startup_system(
+        engine_core::SystemDescriptor::new(init_sys)
+            .after(after_init)
+            .reads(BEHAVIOR)
+            .reads(physics_state_resource)
+            .writes(frame_resource),
+        initialize,
+    )?;
+    builder.add_reconcile_system(
+        engine_core::SystemDescriptor::new(reconcile_sys)
+            .after(after_reconcile)
+            .reads(BEHAVIOR)
+            .reads(physics_state_resource)
+            .writes(frame_resource),
+        reconcile,
+    )?;
+    builder.add_system(
+        engine_core::SystemDescriptor::new(observe_sys)
+            .after(after_step)
+            .after("features.behavior")
+            .reads(BEHAVIOR)
+            .reads(physics_state_resource)
+            .writes(frame_resource),
+        sample,
+    )?;
+    builder.add_restore_validator(validate_restored);
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn inspect_dimension_interactions<'a, const D: u8>(
+    world: &'a EngineWorld,
+    missing_error: &str,
+) -> Result<&'a InteractionFrame, String> {
+    world
+        .resource::<DimensionInteractionFrame<D>>()
+        .map(|value| &value.frame)
+        .ok_or_else(|| missing_error.into())
+}
+
+#[doc(hidden)]
+pub fn initialize_dimension_interactions<const D: u8>(
+    world: &mut EngineWorld,
+    context: &TickContext,
+    reconcile: impl FnOnce(&mut EngineWorld, &TickContext) -> Result<(), String>,
+) -> Result<(), String> {
+    world
+        .resource_mut::<DimensionInteractionFrame<D>>()
+        .unwrap()
+        .frame = InteractionFrame {
+        initialized_tick: context.tick,
+        ..Default::default()
+    };
+    reconcile(world, context)
+}
+
+#[doc(hidden)]
+pub fn reconcile_dimension_interactions<const D: u8, S: 'static>(
+    world: &mut EngineWorld,
+    namespace: &str,
+    missing_solver_error: &str,
+    missing_frame_error: &str,
+    touching: impl Fn(&S, &InteractionPair) -> bool,
+) -> Result<(), String> {
+    let pairs = world_interaction_pairs(world, namespace)?;
+    let state = world.resource::<S>().ok_or(missing_solver_error)?;
+    let frame = inspect_dimension_interactions::<D>(world, missing_frame_error)?
+        .reconcile(pairs, |pair| touching(state, pair));
+    world
+        .resource_mut::<DimensionInteractionFrame<D>>()
+        .unwrap()
+        .frame = frame;
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn sample_dimension_interactions<const D: u8, S: 'static>(
+    world: &mut EngineWorld,
+    namespace: &str,
+    tick: u64,
+    missing_solver_error: &str,
+    missing_frame_error: &str,
+    touching: impl Fn(&S, &InteractionPair) -> bool,
+) -> Result<(), String> {
+    let pairs = world_interaction_pairs(world, namespace)?;
+    let state = world.resource::<S>().ok_or(missing_solver_error)?;
+    let frame = inspect_dimension_interactions::<D>(world, missing_frame_error)?.sample(
+        pairs,
+        tick,
+        |pair| touching(state, pair),
+    );
+    world
+        .resource_mut::<DimensionInteractionFrame<D>>()
+        .unwrap()
+        .frame = frame;
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn validate_dimension_interactions<const D: u8, S: 'static>(
+    world: &EngineWorld,
+    namespace: &str,
+    missing_solver_error: &str,
+    missing_frame_error: &str,
+    touching: impl Fn(&S, &InteractionPair) -> bool,
+) -> Result<(), String> {
+    let pairs = world_interaction_pairs(world, namespace)?;
+    let state = world.resource::<S>().ok_or(missing_solver_error)?;
+    inspect_dimension_interactions::<D>(world, missing_frame_error)?.validate_completed(
+        &pairs,
+        world.tick(),
+        |pair| touching(state, pair),
+    )
+}
