@@ -1,0 +1,400 @@
+//! Parallel episode execution loop, deterministic per-seed worker dispatch,
+//! win/loss/score evaluation, and per-tick spatial observation for `kiln playtest`.
+
+use super::cli::{BotPolicyKind, PlaytestRequest, validate_request};
+use super::config::{
+    ResolvedConfig, build_simulation, project_plane, resolve_config, resolve_scene_path,
+    to_grid_cell,
+};
+use super::policies::BotEpisodeState;
+use super::telemetry::{
+    ComparePlaytestReport, EpisodeOutcomeKind, PolicyPlaytestReport, aggregate_policy_report,
+    compute_skill_spread,
+};
+use super::{DeterministicRng, STALL_DISTANCE_EPSILON};
+use crate::CliError;
+use crate::project::Project;
+use crate::scenario::read_engine_pointer;
+use crate::store::SceneStore;
+use engine_core::{Engine, Transform};
+use engine_model::Scene;
+use engine_model::parallel::ParallelPool;
+use engine_runtime::ApplicationFactory;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+#[derive(Clone, Debug)]
+pub(super) struct EpisodeResult {
+    pub(super) seed: u64,
+    pub(super) outcome: EpisodeOutcomeKind,
+    pub(super) ticks: u32,
+    pub(super) final_score: Option<f64>,
+    pub(super) fault: Option<String>,
+    pub(super) longest_stall_ticks: u32,
+    pub(super) visited_cells: BTreeMap<(i32, i32), u32>,
+    pub(super) target_min_dist: Vec<f32>,
+    pub(super) action_ticks: BTreeMap<String, u64>,
+    pub(super) total_active_action_ticks: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Public Entrypoints
+// ---------------------------------------------------------------------------
+
+pub fn run_project_playtest(
+    project: &Project,
+    request: PlaytestRequest,
+) -> Result<Value, CliError> {
+    validate_request(&request)?;
+    let scene_path = resolve_scene_path(project.root(), request.scene.as_deref())?;
+    let _guard = project.observation_guard()?;
+    let full_path = project.scene_path(&scene_path)?;
+    let store = SceneStore::open_for_observation(&full_path)?;
+    let mut loaded = store.read_scene_model()?;
+    project.hydrate_scene_rigs(&mut loaded.model)?;
+    let factory = engine_runtime::installed_application();
+    run_scene_playtest_with_factory(&scene_path, &loaded.model, request, factory)
+}
+
+pub fn run_scene_playtest_with_factory(
+    scene_path: &str,
+    scene: &Scene,
+    request: PlaytestRequest,
+    factory: Option<ApplicationFactory>,
+) -> Result<Value, CliError> {
+    validate_request(&request)?;
+    let resolved = resolve_config(scene_path, scene, &request, factory)?;
+
+    if request.policy == BotPolicyKind::Compare {
+        let compare_list = if request.compare_policies.is_empty() {
+            vec![
+                BotPolicyKind::Noop,
+                BotPolicyKind::Random,
+                BotPolicyKind::Explore,
+                BotPolicyKind::GoalSeek,
+            ]
+        } else {
+            let mut list = Vec::new();
+            for p in &request.compare_policies {
+                if *p == BotPolicyKind::Compare {
+                    return Err(CliError::new(
+                        "invalid_playtest_request",
+                        "compare_policies cannot contain 'compare'",
+                        json!({}),
+                    ));
+                }
+                if !list.contains(p) {
+                    list.push(*p);
+                }
+            }
+            list
+        };
+        let mut policies = BTreeMap::new();
+        for policy in compare_list {
+            let report = execute_policy(scene, &resolved, policy, factory)?;
+            policies.insert(policy.as_str().to_owned(), report);
+        }
+        let skill_spread = compute_skill_spread(&policies);
+        let workers_used = effective_worker_count(resolved.serial, resolved.runs);
+        let compare_report = ComparePlaytestReport {
+            scene: resolved.scene_path.clone(),
+            policy: BotPolicyKind::Compare,
+            runs_per_policy: resolved.runs,
+            base_seed: resolved.seeds.first().copied().unwrap_or(request.seed),
+            max_ticks: resolved.max_ticks,
+            execution_mode: if resolved.serial || workers_used <= 1 {
+                "serial".into()
+            } else {
+                "parallel".into()
+            },
+            workers_used,
+            policies,
+            skill_spread,
+        };
+        return serde_json::to_value(&compare_report).map_err(crate::serialization_error);
+    }
+
+    let report = execute_policy(scene, &resolved, request.policy, factory)?;
+    serde_json::to_value(&report).map_err(crate::serialization_error)
+}
+
+// ---------------------------------------------------------------------------
+// Parallel Execution & Episode Runner
+// ---------------------------------------------------------------------------
+
+fn effective_worker_count(serial: bool, runs: usize) -> usize {
+    if serial || runs <= 1 {
+        1
+    } else {
+        ParallelPool::global().worker_count().min(runs)
+    }
+}
+
+fn execute_policy(
+    scene: &Scene,
+    config: &ResolvedConfig,
+    policy: BotPolicyKind,
+    factory: Option<ApplicationFactory>,
+) -> Result<PolicyPlaytestReport, CliError> {
+    let runs = config.runs;
+    let slots: Mutex<Vec<Option<Result<EpisodeResult, String>>>> =
+        Mutex::new((0..runs).map(|_| None).collect());
+
+    let run_range = |range: std::ops::Range<usize>| {
+        let mut local: Vec<(usize, Result<EpisodeResult, String>)> =
+            Vec::with_capacity(range.len());
+        for idx in range {
+            let seed = config.seeds[idx];
+            let res = run_single_episode(scene, config, policy, seed, factory);
+            local.push((idx, res));
+        }
+        let mut guard = slots.lock().expect("playtest results mutex poisoned");
+        for (idx, res) in local {
+            guard[idx] = Some(res);
+        }
+    };
+
+    let workers_used = effective_worker_count(config.serial, runs);
+    if config.serial || workers_used <= 1 {
+        run_range(0..runs);
+    } else {
+        // Use `engine_parallel::for_each_chunk` (re-exported via `engine_model::parallel`)
+        // with min_chunk=1 so even small batches (e.g. 8-50 runs) parallelize cleanly.
+        ParallelPool::global().for_each_chunk(runs, 1, run_range);
+    }
+
+    let raw_slots = slots.into_inner().expect("playtest results mutex poisoned");
+    let mut episodes = Vec::with_capacity(runs);
+    for slot in raw_slots {
+        let ep = slot
+            .expect("missing episode slot")
+            .map_err(|error| CliError::new("playtest_episode_failed", error, json!({})))?;
+        episodes.push(ep);
+    }
+
+    Ok(aggregate_policy_report(
+        config,
+        policy,
+        workers_used,
+        &episodes,
+    ))
+}
+
+fn run_single_episode(
+    scene: &Scene,
+    config: &ResolvedConfig,
+    policy: BotPolicyKind,
+    seed: u64,
+    factory: Option<ApplicationFactory>,
+) -> Result<EpisodeResult, String> {
+    let mut sim = build_simulation(scene, seed, factory)?;
+    let mut rng = DeterministicRng::from_seed(seed, policy.salt());
+    let mut bot_state = BotEpisodeState::new(config.hold_ticks);
+
+    let mut visited_cells: BTreeMap<(i32, i32), u32> = BTreeMap::new();
+    let mut target_min_dist: Vec<f32> = vec![f32::INFINITY; config.reach_targets.len()];
+    let mut action_ticks: BTreeMap<String, u64> = BTreeMap::new();
+    let mut total_active_action_ticks: u64 = 0;
+
+    let mut last_pos: Option<[f32; 2]> = None;
+    let mut current_stall: u32 = 0;
+    let mut longest_stall: u32 = 0;
+    let mut final_score: Option<f64> = None;
+
+    // Sample initial position & target distances at tick 0.
+    observe_spatial(
+        sim.engine(),
+        config,
+        &mut visited_cells,
+        &mut target_min_dist,
+        &mut last_pos,
+        &mut current_stall,
+        &mut longest_stall,
+    );
+
+    let mut outcome = EpisodeOutcomeKind::Timeout;
+    let mut ticks_completed: u32 = 0;
+    let mut fault_msg: Option<String> = None;
+
+    for tick in 0..config.max_ticks {
+        let input = bot_state.next_input(policy, tick, sim.engine(), config, &mut rng);
+        for (name, val) in &input.actions {
+            if val.abs() > 1e-4 {
+                *action_ticks.entry(name.clone()).or_insert(0) += 1;
+                total_active_action_ticks += 1;
+            }
+        }
+        if let Err(err) = sim.engine_mut().step(input) {
+            ticks_completed = tick + 1;
+            outcome = EpisodeOutcomeKind::Fault;
+            fault_msg = Some(err);
+            break;
+        }
+        ticks_completed = tick + 1;
+
+        observe_spatial(
+            sim.engine(),
+            config,
+            &mut visited_cells,
+            &mut target_min_dist,
+            &mut last_pos,
+            &mut current_stall,
+            &mut longest_stall,
+        );
+
+        let mut cached_hash = None;
+        if let Some(score_ptr) = config.score_pointer.as_deref()
+            && let Some(val) = read_pointer_fast(sim.engine(), &mut cached_hash, score_ptr)?
+            && let Some(num) = val.as_f64()
+            && num.is_finite()
+        {
+            final_score = Some(num);
+        }
+
+        if let Some(win_ptr) = config.win_pointer.as_deref()
+            && let Some(val) = read_pointer_fast(sim.engine(), &mut cached_hash, win_ptr)?
+            && matches_win_condition(&val, config.win_value.as_ref())
+        {
+            outcome = EpisodeOutcomeKind::Win;
+            break;
+        }
+
+        if let Some(loss_ptr) = config.loss_pointer.as_deref()
+            && let Some(val) = read_pointer_fast(sim.engine(), &mut cached_hash, loss_ptr)?
+            && matches_loss_condition(loss_ptr, &val, config.loss_value.as_ref())
+        {
+            outcome = EpisodeOutcomeKind::Loss;
+            break;
+        }
+    }
+
+    Ok(EpisodeResult {
+        seed,
+        outcome,
+        ticks: ticks_completed,
+        final_score,
+        fault: fault_msg,
+        longest_stall_ticks: longest_stall,
+        visited_cells,
+        target_min_dist,
+        action_ticks,
+        total_active_action_ticks,
+    })
+}
+
+fn read_pointer_fast(
+    engine: &Engine,
+    cached_hash: &mut Option<String>,
+    pointer: &str,
+) -> Result<Option<Value>, String> {
+    match read_engine_pointer(engine, cached_hash, pointer)? {
+        Some(opt) => Ok(opt),
+        None => {
+            let snap = engine.snapshot()?;
+            let val = serde_json::to_value(&snap).map_err(|e| e.to_string())?;
+            Ok(val.pointer(pointer).cloned())
+        }
+    }
+}
+
+fn matches_win_condition(value: &Value, expected: Option<&Value>) -> bool {
+    if let Some(exp) = expected {
+        return value == exp;
+    }
+    match value {
+        Value::Bool(b) => *b,
+        Value::String(s) => {
+            let lower = s.to_ascii_lowercase();
+            matches!(
+                lower.as_str(),
+                "win" | "won" | "victory" | "complete" | "completed" | "cleared"
+            )
+        }
+        Value::Number(n) => n.as_f64().is_some_and(|v| v > 0.0),
+        _ => false,
+    }
+}
+
+fn matches_loss_condition(pointer: &str, value: &Value, expected: Option<&Value>) -> bool {
+    if let Some(exp) = expected {
+        return value == exp;
+    }
+    match value {
+        Value::Bool(b) => *b,
+        Value::String(s) => {
+            let lower = s.to_ascii_lowercase();
+            matches!(
+                lower.as_str(),
+                "loss" | "lost" | "lose" | "defeat" | "defeated" | "dead" | "game_over" | "failed"
+            )
+        }
+        Value::Number(n) => {
+            let lower = pointer.to_ascii_lowercase();
+            let is_vital = lower.ends_with("/hp")
+                || lower.ends_with("/health")
+                || lower.ends_with("/player_health")
+                || lower.ends_with("/lives")
+                || lower.ends_with("/shields")
+                || lower.ends_with("/player_shields");
+            is_vital && n.as_f64().is_some_and(|v| v <= 0.0)
+        }
+        _ => false,
+    }
+}
+
+fn observe_spatial(
+    engine: &Engine,
+    config: &ResolvedConfig,
+    visited_cells: &mut BTreeMap<(i32, i32), u32>,
+    target_min_dist: &mut [f32],
+    last_pos: &mut Option<[f32; 2]>,
+    current_stall: &mut u32,
+    longest_stall: &mut u32,
+) {
+    let Some(player_id) = config.player_entity.as_deref() else {
+        return;
+    };
+    let Some(tf) = engine.world().get::<Transform>(player_id) else {
+        return;
+    };
+    let pos = tf.translation;
+    if !pos.iter().all(|v| v.is_finite()) {
+        return;
+    }
+    let cell = to_grid_cell(pos, config.plane, config.cell_size);
+    *visited_cells.entry(cell).or_insert(0) += 1;
+
+    let plane_pos = project_plane(pos, config.plane);
+    if let Some(prev) = *last_pos {
+        let dx = plane_pos[0] - prev[0];
+        let dy = plane_pos[1] - prev[1];
+        if (dx * dx + dy * dy) < (STALL_DISTANCE_EPSILON * STALL_DISTANCE_EPSILON) {
+            *current_stall = current_stall.saturating_add(1);
+            if *current_stall > *longest_stall {
+                *longest_stall = *current_stall;
+            }
+        } else {
+            *current_stall = 0;
+            *last_pos = Some(plane_pos);
+        }
+    } else {
+        *last_pos = Some(plane_pos);
+    }
+
+    for (idx, target) in config.reach_targets.iter().enumerate() {
+        let tpos = target
+            .entity_id
+            .as_deref()
+            .and_then(|id| engine.world().get::<Transform>(id))
+            .map(|t| t.translation)
+            .unwrap_or(target.position);
+        let tp = project_plane(tpos, config.plane);
+        let dx = plane_pos[0] - tp[0];
+        let dy = plane_pos[1] - tp[1];
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist < target_min_dist[idx] {
+            target_min_dist[idx] = dist;
+        }
+    }
+}
