@@ -51,7 +51,7 @@ pub struct FeedbackRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub captures: Vec<FeedbackCapture>,
     pub timeout_ms: u64,
-    /// Validation policy of every scene run (`docs/validation-policy.md`): `"full"`
+    /// Validation policy of every scene run (`docs/architecture/validation-policy.md`): `"full"`
     /// (default; omitted when serialized) or `{"periodic": N}`, N in 1..=600. A
     /// non-Full scene run ends with one complete-world check before its result is read.
     #[serde(default, skip_serializing_if = "is_full")]
@@ -333,7 +333,7 @@ pub(super) fn require_manifest(project: &Project) -> Result<(), CliError> {
                     "cpu":"engine scenario --project ROOT --request SCENARIO.json",
                     "engine_only_browser":"node SDK/scripts/capture-scene.mjs --project ROOT --request GUARDED_PREVIEW.json --output NEW_DIRECTORY"
                 },
-                "guide":"docs/scene-capture.md",
+                "guide":"docs/guides/scene-capture.md",
                 "build_started":false
             }),
         ));

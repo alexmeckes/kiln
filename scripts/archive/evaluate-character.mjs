@@ -204,7 +204,7 @@ await check('frozen identities and coherent release build', async () => {
   assert.equal(args['run-clip'], brief.variant === 'A' ? 'Run' : 'animation_0');
   assert.equal(
     brief.protocol_sha256,
-    digest(readFileSync(resolve(SDK, 'docs/character-agent-evaluation.md'))),
+    digest(readFileSync(resolve(SDK, 'docs/history/character-agent-evaluation.md'))),
   );
   assert.equal(
     digest(readFileSync(resolve(baseline, scenePath))),

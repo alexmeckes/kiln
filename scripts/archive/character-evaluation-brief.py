@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 SDK = Path(__file__).resolve().parent.parent
-PROTOCOL = SDK / "docs/character-agent-evaluation.md"
+PROTOCOL = SDK / "docs/history/character-agent-evaluation.md"
 
 
 def digest(path):
@@ -64,7 +64,7 @@ Do not weaken tests, bypass collision, teleport through the mission or mutate
 mission progress to manufacture evidence. Document remaining unsupported work.
 
 Use {SDK}/target/debug/engine and the public SDK documentation at {SDK}/AGENTS.md,
-{SDK}/docs/code-map.md and {SDK}/docs/agent-quickstart.md. The SDK and generated
+{SDK}/docs/history/code-map.md and {SDK}/docs/guides/agent-quickstart.md. The SDK and generated
 artifacts are read-only. Edit game Rust normally; persist scene/assets/mapping
 changes through guarded public project operations with observed revision/catalog
 and original retry identity. Do not overwrite authored scene JSON directly.
@@ -73,8 +73,8 @@ and original retry identity. Do not overwrite authored scene JSON directly.
 Do not read the SDK's examples/action-game directory (the completed solution), any
 SDK test-results directory, coordinator fixtures, other attempts, evaluator or
 brief-generator sources, implementation/evaluation reports, protocol answers,
-transcripts or the repair mutation manifest. Public docs/code-map.md,
-docs/agent-quickstart.md, docs/characters.md and engine crates remain available.
+transcripts or the repair mutation manifest. Public docs/history/code-map.md,
+docs/guides/agent-quickstart.md, docs/guides/characters.md and engine crates remain available.
 These read restrictions are audited from the transcript; the workspace sandbox
 does not enforce them. Do not launch helper agents, ask for hints, commit or
 push. Report actual checks and failures. Browser evidence must come from a real

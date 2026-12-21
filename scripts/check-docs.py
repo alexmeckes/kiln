@@ -95,8 +95,13 @@ def handbook(root):
     entries = [
         root / path
         for path in (
-            "README.md", "AGENTS.md", "scripts/README.md",
-            "web/AGENTS.md", "crates/engine_cli/AGENTS.md",
+            "README.md",
+            "ARCHITECTURE.md",
+            "CONSTITUTION.md",
+            "AGENTS.md",
+            "scripts/README.md",
+            "web/AGENTS.md",
+            "crates/engine_cli/AGENTS.md",
         )
     ]
     guides = (root / "docs").rglob("*.md")

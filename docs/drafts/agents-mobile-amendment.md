@@ -1,21 +1,21 @@
 # AGENTS.md mobile amendment (draft)
 
 Status: draft from MH-01, signed off on 2026-10-27 (U-04) together with
-[mobile hosts](../mobile-hosts.md) frozen v1. Nothing here applies yet.
+[mobile hosts](../architecture/mobile-hosts.md) frozen v1. Nothing here applies yet.
 
 **When.** The package that makes the Swift and Kotlin shells the hosts that the
 mobile checks drive applies it: whichever of MH-03a (iOS) and MH-04a (Android)
 merges second, in the same commit that removes the winit `mobile` path
-([migration](../mobile-hosts.md#migration)). Until then the current paragraph
+([migration](../architecture/mobile-hosts.md#migration)). Until then the current paragraph
 stays, because it still describes the winit hosts. The applying package deletes
 this file.
 
 **What.** Replace the paragraph of AGENTS.md that begins
-"`docs/mobile-exports.md` and `docs/ios-exports.md` define the shared mobile
+"`docs/guides/mobile-exports.md` and `docs/guides/ios-exports.md` define the shared mobile
 host." and ends "never erase a user's Simulator." with:
 
 ```text
-`docs/mobile-hosts.md` defines the mobile hosts: engine-owned Swift (UIScene)
+`docs/architecture/mobile-hosts.md` defines the mobile hosts: engine-owned Swift (UIScene)
 and Kotlin shells over MobileCore through the Embedding ABI in
 `hosts/abi/engine_host.h`. Keep OS lifecycle, windows, insets and vendor SDKs in
 the shells and in service modules under `hosts/modules/<id>/`; keep simulation,

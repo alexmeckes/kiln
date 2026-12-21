@@ -5,7 +5,7 @@ same authored types and cross-component validation without running a simulation.
 The application catalog exposes the schemas and bounds.
 
 This crate owns 3D physical transform authority. Dedicated XY simulation lives in
-`engine_physics2d`; see its [contract](../../docs/physics2d.md). Gameplay behaviors
+`engine_physics2d`; see its [contract](../../docs/reference/physics2d.md). Gameplay behaviors
 may request movement through typed plugin adapters, but must not write a physical
 transform or consume a rig's root motion a second time.
 
@@ -13,11 +13,11 @@ transform or consume a rig's root motion a second time.
 
 | Responsibility                                     | Source                                                                                                     | Contract                                                                                                                                                                 |
 | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Registration, solver lifecycle and checkpoints     | [lib.rs](src/lib.rs)                                                                                       | [Code map](../../docs/code-map.md)                                                                                                                                       |
-| Capsule motors and explicit per-tick displacement  | [character.rs](src/character.rs), [character_motion.rs](src/character_motion.rs)                           | [Character root motion](../../docs/character-root-motion.md)                                                                                                             |
-| Convex/compound/mesh geometry and filtered queries | [convex.rs](src/convex.rs), [collision_prepare.rs](src/collision_prepare.rs), [queries.rs](src/queries.rs) | [3D geometry](../../docs/physics3d-geometry.md)                                                                                                                          |
-| Joint declarations and Rapier constraints          | [joints.rs](src/joints.rs), [joints_backend.rs](src/joints_backend.rs)                                     | [Joints](../../docs/physics-joints.md)                                                                                                                                   |
-| Optional feature bridges                           | [camera.rs](src/camera.rs), [root_motion.rs](src/root_motion.rs), [navigation.rs](src/navigation.rs)       | [Camera obstruction](../engine_features/README.md#follow-camera-obstruction), [root motion](../../docs/character-root-motion.md), [navigation](../../docs/navigation.md) |
+| Registration, solver lifecycle and checkpoints     | [lib.rs](src/lib.rs)                                                                                       | [Code map](../../docs/history/code-map.md)                                                                                                                                       |
+| Capsule motors and explicit per-tick displacement  | [character.rs](src/character.rs), [character_motion.rs](src/character_motion.rs)                           | [Character root motion](../../docs/reference/character-root-motion.md)                                                                                                             |
+| Convex/compound/mesh geometry and filtered queries | [convex.rs](src/convex.rs), [collision_prepare.rs](src/collision_prepare.rs), [queries.rs](src/queries.rs) | [3D geometry](../../docs/reference/physics3d-geometry.md)                                                                                                                          |
+| Joint declarations and Rapier constraints          | [joints.rs](src/joints.rs), [joints_backend.rs](src/joints_backend.rs)                                     | [Joints](../../docs/reference/physics-joints.md)                                                                                                                                   |
+| Optional feature bridges                           | [camera.rs](src/camera.rs), [root_motion.rs](src/root_motion.rs), [navigation.rs](src/navigation.rs)       | [Camera obstruction](../engine_features/README.md#follow-camera-obstruction), [root motion](../../docs/reference/character-root-motion.md), [navigation](../../docs/reference/navigation.md) |
 
 `PhysicsCameraPlugin`, `PhysicsRootMotionPlugin` and `PhysicsNavigationPlugin` are
 explicit application choices. Navigation and root motion cannot both own a
@@ -31,7 +31,7 @@ crate-wide or native/Wasm checks.
 prismatic or spherical constraint. Hinges and sliders support limits and bounded
 force-based motors. `engine.physics_joint_state@1` exposes their position, velocity
 and positional constraint error to game systems, agents and scenario assertions.
-The [joint guide](../../docs/physics-joints.md) defines body-local meter frames,
+The [joint guide](../../docs/reference/physics-joints.md) defines body-local meter frames,
 motor units, lifecycle, prefab references and checkpoint validation. The runnable
 `examples/physics-joints.scene.json` lab demonstrates all four types.
 

@@ -147,7 +147,7 @@ pub fn capabilities() -> Value {
         "full_requires":["Target-specific player prerequisites listed in targets"],
         "full_acceptance":"Requires mode full and passed true; web requires both backends, macos requires package integrity and native GPU/save/relaunch/resume",
         "scope":"declared tests and target-player acceptance; not proof of complete gameplay, physical input or audible output",
-        "guide":"docs/game-verification.md"
+        "guide":"docs/guides/game-verification.md"
     })
 }
 

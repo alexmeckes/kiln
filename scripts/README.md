@@ -1,7 +1,7 @@
 # Build, authoring and verification scripts
 
-Use the [agent quickstart](../docs/agent-quickstart.md#choose-the-smallest-useful-check)
-for game iteration, or one [code-map row](../docs/code-map.md#where-to-make-a-change)
+Use the [agent quickstart](../docs/guides/agent-quickstart.md#choose-the-smallest-useful-check)
+for game iteration, or one [code-map row](../docs/history/code-map.md#where-to-make-a-change)
 for an engine change. This page is a reference for each helper's prerequisites,
 outputs and cleanup responsibilities; it is not a suite to run in full.
 
@@ -24,138 +24,138 @@ outputs and cleanup responsibilities; it is not a suite to run in full.
 
 | Task | Entrypoint | Inputs and effects |
 | --- | --- | --- |
-| Check arena-free production graphs | `python3 scripts/check-arena-isolation.py`; optional `--json` or `--self-test` | Locked offline Cargo tree, no compilation or devices. Checks generic CLI/web/native/mobile paths and bundled positive controls. See [feature contract](../docs/arena-isolation.md). |
+| Check arena-free production graphs | `python3 scripts/check-arena-isolation.py`; optional `--json` or `--self-test` | Locked offline Cargo tree, no compilation or devices. Checks generic CLI/web/native/mobile paths and bundled positive controls. See [feature contract](../docs/architecture/arena-isolation.md). |
 | Verify project 2D physics selection | `python3 scripts/archive/check-physics-selection.py --output NEW_DIRECTORY` | Requires a current CLI, pinned Rust/Wasm/bindgen tools, Node and 12 GiB free. Copies the existing Workshop and small Engine Lab fixtures; rejects an incompatible opt-out dependency graph before compilation, records actual native/Wasm compiler invocations, and runs public iteration verification for all twelve Workshop scenarios. The default-on Engine Lab control runs its declared Rust/scenario tests and the shared exact native/Wasm save verifier; its UI layout acceptance is separate. Retains reports and source copies; finishes both private caches in `finally`, unless `--keep-build-cache`. No browser or device claim. |
 | Verify application isolation and save parity | `node scripts/archive/check-application-isolation.mjs NEW_DIRECTORY` | Pinned native/Wasm tools, Node and 12 GiB free. Existing motion fixture, shared SDK cache, two jobs. Exact selected-application state across native/Wasm and generic/bundled modes; records artifact bytes, retains JSON traces/reports and removes temporary bindings in `finally`. No new game or device/performance claim. |
-| Verify focused authored animation | `node crates/engine_features/examples/verify_features.mjs` | Existing animated-panel fixture on native and Node/Wasm. Compares full and focused playback, marker events and paused/running checkpoint continuation. Uses the shared SDK target and writes `target/features-conformance.json`. [Contract](../docs/feature-bundles.md). |
-| Verify focused UI/input plugins | `node scripts/archive/check-feature-bundles.mjs NEW_DIRECTORY` | Shared SDK release native/Node-Wasm; existing UI-controls fixture, complete state/save/layout parity, mapped input and pause, and idle callback/checkpoint counts. Checks evidence/free-space budgets; removes temporary bindings. No game, private cache or device/FPS claim. [Contract](../docs/feature-bundles.md). |
+| Verify focused authored animation | `node crates/engine_features/examples/verify_features.mjs` | Existing animated-panel fixture on native and Node/Wasm. Compares full and focused playback, marker events and paused/running checkpoint continuation. Uses the shared SDK target and writes `target/features-conformance.json`. [Contract](../docs/architecture/feature-bundles.md). |
+| Verify focused UI/input plugins | `node scripts/archive/check-feature-bundles.mjs NEW_DIRECTORY` | Shared SDK release native/Node-Wasm; existing UI-controls fixture, complete state/save/layout parity, mapped input and pause, and idle callback/checkpoint counts. Checks evidence/free-space budgets; removes temporary bindings. No game, private cache or device/FPS claim. [Contract](../docs/architecture/feature-bundles.md). |
 | Verify focused property targets/tweens | `node scripts/archive/check-feature-bundles.mjs NEW_DIRECTORY --tweens` | Extends that fixture with UI offsets, independent/gameplay clocks, cancellation, replacement, destruction/recreation and JSON-save continuation. Compares full/focused native/Wasm state and layout; records added work/state over UI/input alone. Same storage limits and CPU-only scope. |
 | Verify focused audio | `node scripts/archive/check-feature-bundles.mjs NEW_DIRECTORY --audio` | Existing mixer fixture plus legacy source; complete native/Wasm state/mix and JSON-save continuation, play/stop, fades, pause and destruction/recreation. Shared cache, bounded evidence and temporary-binding cleanup; no device claim. Run `check-audio-browser.mjs` and `check-native-audio-stream.py` for shared host output regression. |
-| Check crate boundaries | `python3 scripts/check-architecture.py`; optional `--json` or `--self-test` | Locked offline Cargo metadata; no compilation or source writes. Checks all workspace crates against [layer policy](../docs/architecture.md), including optional/target-specific normal, build and dev dependencies. Does not enforce semantic ownership inside modules. |
+| Check crate boundaries | `python3 scripts/check-architecture.py`; optional `--json` or `--self-test` | Locked offline Cargo metadata; no compilation or source writes. Checks all workspace crates against [layer policy](../docs/architecture/architecture.md), including optional/target-specific normal, build and dev dependencies. Does not enforce semantic ownership inside modules. |
 | Check handbook links | `python3 scripts/check-docs.py`; optional `--json` or `--self-test` | Checks local inline/reference links and Markdown fragments in README, root/scoped instructions, docs and this guide; ignores fenced/inline code and external URLs. No build or network access. Optional file arguments narrow the scope. It does not verify documented runtime behavior. |
-| Build, test, export and browser-check a game | `engine verify --project GAME --output NEW_EVIDENCE_DIRECTORY` | SDK `verify-game.py` orchestrates public CLI calls, source/build guards, authored/live UI gates, complete declared-suite discovery (independent of change-plan limits), exact native/Wasm scenario parity and save continuation with per-case progress, fresh release export and real WebGL/WebGPU checks; retains logs and compact results. Optional authored browser hook. See [workflow and limits](../docs/game-verification.md). |
+| Build, test, export and browser-check a game | `engine verify --project GAME --output NEW_EVIDENCE_DIRECTORY` | SDK `verify-game.py` orchestrates public CLI calls, source/build guards, authored/live UI gates, complete declared-suite discovery (independent of change-plan limits), exact native/Wasm scenario parity and save continuation with per-case progress, fresh release export and real WebGL/WebGPU checks; retains logs and compact results. Optional authored browser hook. See [workflow and limits](../docs/guides/game-verification.md). |
 | Resume verification without repeating accepted stages | `engine verify --project GAME --mode iteration --resume OLD/report.json --output NEW` | Requires matching source/tool/build identities and retained stage evidence. Failed/incomplete stages rerun. `--owned-fixture` adds bounded failure-cache retention and success cleanup. `python3 scripts/archive/check-verify-resume.py` tests rejection/retention paths without builds; `python3 scripts/archive/check-verify-resume-workflow.py --project OWNED_FIXTURE --owned-project --output NEW` performs a real interruption, resume and stale-source rejection. |
-| Verify modal UI focus | `node scripts/archive/check-ui-focus.mjs NEW_DIRECTORY`; `node scripts/archive/check-ui-focus-browser.mjs --proof FIRST_DIRECTORY --output NEW_DIRECTORY` | Requires matching SDK `ui_focus` example executable and browser Wasm. Compares native/Wasm layout, shared focus and saved widget continuation; browser uses real keyboard/pointer on both backends. No game or private compiler cache. See [contract](../docs/ui-focus.md). |
-| Verify shared UI drag/drop | `node scripts/archive/check-ui-drag.mjs NEW_DIRECTORY`; `node scripts/archive/check-ui-drag-browser.mjs --proof FIRST_DIRECTORY --output NEW_DIRECTORY` | Requires matching SDK `ui_drag` example and browser Wasm. Exact native/Wasm recognition, delivery, saved continuation and duplicate rejection; real browser pointer input on both backends. No game or private compiler cache. See [contract](../docs/ui-drag.md). |
-| Exercise inventory UI composition | `node scripts/archive/check-ui-inventory-trial.mjs NEW_DIRECTORY` | Requires matching native and Wasm `ui_inventory_trial` examples; see the [build commands and trial findings](../docs/ui-inventory-trial.md). Extends the existing drag fixture in memory. Game-owned equip/unequip, collection rearrangement and scroll identity, modal confirmation, save continuation and stale-drop rejection are compared exactly; temporary bindings are removed in `finally`. No new game or private compiler cache. |
+| Verify modal UI focus | `node scripts/archive/check-ui-focus.mjs NEW_DIRECTORY`; `node scripts/archive/check-ui-focus-browser.mjs --proof FIRST_DIRECTORY --output NEW_DIRECTORY` | Requires matching SDK `ui_focus` example executable and browser Wasm. Compares native/Wasm layout, shared focus and saved widget continuation; browser uses real keyboard/pointer on both backends. No game or private compiler cache. See [contract](../docs/reference/ui-focus.md). |
+| Verify shared UI drag/drop | `node scripts/archive/check-ui-drag.mjs NEW_DIRECTORY`; `node scripts/archive/check-ui-drag-browser.mjs --proof FIRST_DIRECTORY --output NEW_DIRECTORY` | Requires matching SDK `ui_drag` example and browser Wasm. Exact native/Wasm recognition, delivery, saved continuation and duplicate rejection; real browser pointer input on both backends. No game or private compiler cache. See [contract](../docs/reference/ui-drag.md). |
+| Exercise inventory UI composition | `node scripts/archive/check-ui-inventory-trial.mjs NEW_DIRECTORY` | Requires matching native and Wasm `ui_inventory_trial` examples; see the [build commands and trial findings](../docs/history/ui-inventory-trial.md). Extends the existing drag fixture in memory. Game-owned equip/unequip, collection rearrangement and scroll identity, modal confirmation, save continuation and stale-drop rejection are compared exactly; temporary bindings are removed in `finally`. No new game or private compiler cache. |
 | Verify stylized presentation UI | `node scripts/archive/check-ui-stylized.mjs NEW_DIRECTORY`; `node scripts/archive/check-ui-stylized-browser.mjs --proof FIRST_DIRECTORY --output NEW_DIRECTORY` | Requires matching native/release-Wasm `engine_runtime --example ui_stylized` built with `--features bundled-arena` (the browser Wasm registers the arena actions its button names) and current browser Wasm. Exact complete face/bitmap/grid reports and fractional motion checkpoint continuation; real WebGPU/WebGL atlas painting, pressed/released faces, stable price-update capture and transformed form keyboard selection/editing. Uses the shared SDK cache; browser/server close in `finally`. |
-| Verify virtualized collections | `node scripts/archive/check-ui-collections.mjs NEW_DIRECTORY --gzip-snapshots`; `node scripts/archive/check-ui-collections-browser.mjs --proof FIRST_DIRECTORY --output NEW_DIRECTORY` | Build the native and Wasm `ui_collections` examples with `--features bundled-arena` to match the SDK browser factory. Keep the first report with its plain or compressed traces. Checks bounded 1,000-item list/grid projection, stable IDs, item dragging through cell recycling, same/cross-collection destinations and placement, transient drag captions/markers, stale-drop rejection, live-price button capture, current-disabled activation rejection, activation save continuation and real browser wheel/key/pointer/touch input. See [collection contract](../docs/ui-collections.md). Shared SDK cache only. |
-| Verify anchored popups and tooltips | `node scripts/archive/check-ui-inventory-trial.mjs NEW_DIRECTORY`; `node scripts/archive/check-ui-popup-browser.mjs --proof FIRST_DIRECTORY --output NEW_DIRECTORY` | Build the [native/Wasm inventory examples](../docs/ui-inventory-trial.md#reproduction) with `bundled-arena` and the current SDK browser Wasm first. The oracle compares shared placement, delay, lifetime and save/reset behavior; browser checks use real pointer/focus on both backends. See [popup contract](../docs/ui-popups.md). No private compiler cache. |
+| Verify virtualized collections | `node scripts/archive/check-ui-collections.mjs NEW_DIRECTORY --gzip-snapshots`; `node scripts/archive/check-ui-collections-browser.mjs --proof FIRST_DIRECTORY --output NEW_DIRECTORY` | Build the native and Wasm `ui_collections` examples with `--features bundled-arena` to match the SDK browser factory. Keep the first report with its plain or compressed traces. Checks bounded 1,000-item list/grid projection, stable IDs, item dragging through cell recycling, same/cross-collection destinations and placement, transient drag captions/markers, stale-drop rejection, live-price button capture, current-disabled activation rejection, activation save continuation and real browser wheel/key/pointer/touch input. See [collection contract](../docs/reference/ui-collections.md). Shared SDK cache only. |
+| Verify anchored popups and tooltips | `node scripts/archive/check-ui-inventory-trial.mjs NEW_DIRECTORY`; `node scripts/archive/check-ui-popup-browser.mjs --proof FIRST_DIRECTORY --output NEW_DIRECTORY` | Build the [native/Wasm inventory examples](../docs/history/ui-inventory-trial.md#reproduction) with `bundled-arena` and the current SDK browser Wasm first. The oracle compares shared placement, delay, lifetime and save/reset behavior; browser checks use real pointer/focus on both backends. See [popup contract](../docs/reference/ui-popups.md). No private compiler cache. |
 | Verify nested intrinsic UI | `node scripts/archive/check-ui-intrinsic.mjs NEW_DIRECTORY`; `node scripts/archive/check-ui-intrinsic-browser.mjs --output NEW_DIRECTORY [--software]` | Requires current matching SDK CLI and `web/pkg`; browser route also needs pinned Playwright Chromium with WebGL/WebGPU. Reuses the SDK build without compiling or creating game caches. Creates a manifest-free evidence fixture and publicly captures/instantiates the UI subtree with guarded idempotent retries; checks exact native/Wasm/restored layout at four viewports, hidden space, scrolling and locale-change restoration. For the instantiated browser scene append `--project FIRST_OUTPUT/project --scene instance.scene.json`; the common harness checks visible DOM rectangles and captures three viewports. Writes fresh reports/screenshots; browser/server close in `finally`. |
-| Measure warm gameplay edit feedback | `python3 scripts/archive/check-serve-workflow.py --fixture EXISTING_COUNTER_FIXTURE --warm-samples 3 --keep-build-cache --output NEW_BASELINE` | Reuses the lifecycle helper with concurrent first-frame observers and timestamped build phases; compare with `--existing-project BASELINE/project --warm-samples 3 --output NEW_CANDIDATE`, then clean its single owned cache. Same build/browser prerequisites; see [method and limits](../docs/warm-edit-feedback.md). |
-| Verify public serve/dev lifecycle | `python3 scripts/archive/check-serve-workflow.py --fixture EXISTING_COUNTER_FIXTURE --output NEW_DIRECTORY` | Current CLI, pinned build/browser tools, POSIX process inspection and 12 GiB free. Copies existing counter source into one owned private target; checks public serve frames, dev code reload/failure/recovery on both GPU backends, parent-only shutdown and finally cleanup. See [scope](../docs/serve-lifecycle.md). |
+| Measure warm gameplay edit feedback | `python3 scripts/archive/check-serve-workflow.py --fixture EXISTING_COUNTER_FIXTURE --warm-samples 3 --keep-build-cache --output NEW_BASELINE` | Reuses the lifecycle helper with concurrent first-frame observers and timestamped build phases; compare with `--existing-project BASELINE/project --warm-samples 3 --output NEW_CANDIDATE`, then clean its single owned cache. Same build/browser prerequisites; see [method and limits](../docs/guides/warm-edit-feedback.md). |
+| Verify public serve/dev lifecycle | `python3 scripts/archive/check-serve-workflow.py --fixture EXISTING_COUNTER_FIXTURE --output NEW_DIRECTORY` | Current CLI, pinned build/browser tools, POSIX process inspection and 12 GiB free. Copies existing counter source into one owned private target; checks public serve frames, dev code reload/failure/recovery on both GPU backends, parent-only shutdown and finally cleanup. See [scope](../docs/guides/serve-lifecycle.md). |
 | Verify a development iteration | `engine verify --mode iteration --project GAME --output NEW_EVIDENCE_DIRECTORY` | Native gameplay/save gate first, then dev native/Wasm build, Rust/scenario tests, authored UI, exact parity/save continuation and final freshness guards. Skips release export and all browser checks; no Chromium needed. Reports `full_acceptance:false`. |
-| [Replay a selected release](../docs/game-verification.md#replay-the-selected-release) | `node scripts/verify-simulation.mjs --current-release --project GAME --output NEW_DIRECTORY --gzip-snapshots` | Requires the current SDK CLI and a selected, fresh release. Runs the full suite against native and Node Wasm with save continuation. Writes evidence and removes a private source copy. No build or device use. |
+| [Replay a selected release](../docs/guides/game-verification.md#replay-the-selected-release) | `node scripts/verify-simulation.mjs --current-release --project GAME --output NEW_DIRECTORY --gzip-snapshots` | Requires the current SDK CLI and a selected, fresh release. Runs the full suite against native and Node Wasm with save continuation. Writes evidence and removes a private source copy. No build or device use. |
 | Verify a native macOS project | `engine verify --target macos --project GAME --output NEW_DIRECTORY` | Shared dev tests/UI/parity/doctor, native release export, payload/CPU integrity and three real GPU processes checking pause/save/exact restoration/resume. Requires an interactive Mac and audio device. No physical-input or audible-output claim. |
 | Check an existing native macOS export | `python3 scripts/verify-native.py --export PACKAGE --output NEW_DIRECTORY` | Reuses desktop integrity/save checks; no build, writes only logs/scripts/saves in fresh evidence. Does not establish project freshness by itself. |
 | Verify native gameplay before Wasm | `python3 scripts/archive/check-native-first.py`; `python3 scripts/archive/check-verification-diff.py`; `node scripts/archive/check-native-verification-evidence.mjs`; `python3 scripts/archive/check-native-first-workflow.py --project OWNED_FIXTURE --owned-project --output NEW` | Fast bounds/pinning/save and bounded assertion/fault/save-difference diagnostics tests (`check-verify-game.py` also checks the child-process report path), then an existing-fixture early failure, full native/Wasm acceptance, native compiler reuse, exact-request evidence reuse and resume check. The real proof restores its temporary assertion and cleans its owned compiler cache. |
-| Compare single-frame and batched Wasm verification       | `node scripts/archive/check-replay-batches.mjs`; `python3 scripts/archive/check-replay-batching.py --project OWNED_FIXTURE --owned-project --build BUILD_JSON --suite SUITE_JSON --output NEW`                                                                | Planner/message/pause controls, then alternating replay of every declared case against a current retained native/Wasm build. Requires exact saves, UI results, final snapshots and equal input coverage with fewer calls. Optional `--native-evidence INDEX` reuses guarded native results. No compilation or game edits; cleans only the owned fixture cache. See [batched replay](../docs/game-verification.md#batched-wasm-replay).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Compare single-frame and batched Wasm verification       | `node scripts/archive/check-replay-batches.mjs`; `python3 scripts/archive/check-replay-batching.py --project OWNED_FIXTURE --owned-project --build BUILD_JSON --suite SUITE_JSON --output NEW`                                                                | Planner/message/pause controls, then alternating replay of every declared case against a current retained native/Wasm build. Requires exact saves, UI results, final snapshots and equal input coverage with fewer calls. Optional `--native-evidence INDEX` reuses guarded native results. No compilation or game edits; cleans only the owned fixture cache. See [batched replay](../docs/guides/game-verification.md#batched-wasm-replay).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Exercise target-aware verification | `python3 scripts/archive/check-target-verify.py --output NEW_DIRECTORY` | Minimal existing counter scaffold, iteration then full web and macOS runs, followed by a deliberate scenario failure. Requires both target prerequisites. Cleans fixture caches in `finally`; no new game. |
-| Check compact feedback during a UI/VFX edit | `node scripts/archive/check-scenario-feedback.mjs --fixture EXISTING_UI_VFX_ACCEPTANCE --output NEW_DIRECTORY` | Reuses `check-ui-vfx.py` scenes/assets and current SDK CLI/Wasm. Guarded particle/UI edits, full/compact verdict equality, exact save continuation and WebGPU/WebGL frame checks. No builds/new game/cache copies; bounded small fixture assets. See [contract](../docs/scenario-feedback.md). |
-| Check live UI/material tuning | `node scripts/archive/check-visual-preview.mjs --fixture EXISTING_SCENARIO_FEEDBACK_OUTPUT --output NEW_DIRECTORY` | Current CLI/Wasm, npm and Chromium; reuses the prior small fixture. Exact state/save continuation, both Studio backends, pixel revert, stale/invalid rejection and separate guarded publication. Owns/closes service and browser; copies ≤16 MiB assets, no builds/cache copies/game/export. See [contract](../docs/visual-preview.md). |
+| Check compact feedback during a UI/VFX edit | `node scripts/archive/check-scenario-feedback.mjs --fixture EXISTING_UI_VFX_ACCEPTANCE --output NEW_DIRECTORY` | Reuses `check-ui-vfx.py` scenes/assets and current SDK CLI/Wasm. Guarded particle/UI edits, full/compact verdict equality, exact save continuation and WebGPU/WebGL frame checks. No builds/new game/cache copies; bounded small fixture assets. See [contract](../docs/guides/scenario-feedback.md). |
+| Check live UI/material tuning | `node scripts/archive/check-visual-preview.mjs --fixture EXISTING_SCENARIO_FEEDBACK_OUTPUT --output NEW_DIRECTORY` | Current CLI/Wasm, npm and Chromium; reuses the prior small fixture. Exact state/save continuation, both Studio backends, pixel revert, stale/invalid rejection and separate guarded publication. Owns/closes service and browser; copies ≤16 MiB assets, no builds/cache copies/game/export. See [contract](../docs/guides/visual-preview.md). |
 | Check opt-in watched-system debugging | `python3 scripts/archive/check-debug-system-watch.py` | Requires current `cargo build -p engine_cli --example debug_faults --locked`. Uses the existing fixture executable and temporary authored scenes; verifies later-writer observations, unchanged legacy tick watches, complete checkpoint/snapshot/input/hash equality with tracing off/on, retries, replay and bounded truncation. `--prepare-trials NEW_DIRECTORY` creates authored cases, a neutral brief and operation-timing wrapper without compiling a game; `--verify-trials DIRECTORY` independently checks repaired scenarios. |
-| Check direct debugger-to-Studio feedback | `node scripts/archive/check-debug-handoff.mjs --url http://127.0.0.1:PORT --session EXISTING_SESSION_ID --output NEW_DIRECTORY` | Requires a running project service with matching Studio/Wasm, a paused native debugger session containing visible UI, and Chromium. Reuses that experiment on WebGPU/WebGL, checks complete state before/after screenshot, UI presence, mismatch rejection and unchanged authored data/session list. Five local preview timings per backend; no edits/builds/new sessions. Retains two PNGs and a compact report, closes owned browsers. See [handoff contract](../docs/debugger.md#direct-agent-handoff-to-an-open-studio). |
-| Run a fresh-agent repair pilot | `python3 scripts/dev/agent-repair-trial.py prepare --output NEW_DIRECTORY --keep-build-cache` | Baselines the existing interaction fixture on web/macOS, seeds three defects and writes a participant brief. Give that brief to an isolated agent; freeze SDK sources. `evaluate --output SAME_DIRECTORY` scores protected sources, a held-out continuation and both targets, then cleans caches. See [protocol and recorded result](../docs/agent-repair-evaluation.md). |
+| Check direct debugger-to-Studio feedback | `node scripts/archive/check-debug-handoff.mjs --url http://127.0.0.1:PORT --session EXISTING_SESSION_ID --output NEW_DIRECTORY` | Requires a running project service with matching Studio/Wasm, a paused native debugger session containing visible UI, and Chromium. Reuses that experiment on WebGPU/WebGL, checks complete state before/after screenshot, UI presence, mismatch rejection and unchanged authored data/session list. Five local preview timings per backend; no edits/builds/new sessions. Retains two PNGs and a compact report, closes owned browsers. See [handoff contract](../docs/guides/debugger.md#direct-agent-handoff-to-an-open-studio). |
+| Run a fresh-agent repair pilot | `python3 scripts/dev/agent-repair-trial.py prepare --output NEW_DIRECTORY --keep-build-cache` | Baselines the existing interaction fixture on web/macOS, seeds three defects and writes a participant brief. Give that brief to an isolated agent; freeze SDK sources. `evaluate --output SAME_DIRECTORY` scores protected sources, a held-out continuation and both targets, then cleans caches. See [protocol and recorded result](../docs/history/agent-repair-evaluation.md). |
 | Check an existing standalone export | `node scripts/verify-player.mjs --export PLAYER --output NEW_DIRECTORY` | No build or project service; explicit first-frame readiness, build identity, rendering/ticks, browser errors, screenshots and static asset integrity on both backends. |
 | Measure native feedback batches | `python3 scripts/archive/check-native-feedback-batch.py --owned-project test-results/EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY --controls` | Compares 1/10/50 warm repeated cases with one native batch, separates cold warmup and phase timings, checks isolation/save continuation and failure/cancellation/source-edit/deletion controls. Add `--mode batch --mixed-scene scenes/stress.scene.json` for alternating existing sources and per-source reference hashes. Uses the same owned fixture cache, restores temporary source edits and calls `finish_proof` in `finally`. Explicit `--keep-build-cache` only for immediate follow-up; full paired acceptance remains separate. |
 | Check native feedback report processing | `python3 scripts/archive/check-native-feedback-batch-report.py PATH/TO/report.json [MORE_REPORTS...]` | Replays retained single/batch JSON and stderr through the report helpers, compares summaries and medians exactly, and rejects failed, compiling, mismatched-state or browser-build evidence. Requires adjacent raw logs; creates no project/cache and runs no compiler. This validates report tooling, not current engine behavior or performance. |
-| Capture native gameplay feedback | `python3 scripts/archive/check-native-feedback-capture.py --owned-project examples/workshop-game --output NEW_DIRECTORY` | Requires current CLI, a native GPU, pinned native/Wasm tools and 12 GiB free. Checks actual PNGs, repeated and paused boundaries, unchanged state/save evidence, fresh-path controls and warm edit-to-image latency, then full paired iteration. Restores owned source edits and calls `finish_proof` in `finally`; explicit `--keep-build-cache` only for an immediate follow-up. [Contract](../docs/native-feedback-capture.md). |
-| Check retained dev feedback | `python3 scripts/archive/check-retained-feedback.py --owned-project DISPOSABLE_WORKSHOP --output NEW_DIRECTORY` | Start with an idle, dev-published Workshop copy, its compiler cache retired, the original build environment, and POSIX. Checks absent, empty and populated cache directories, exact Focus scenario continuation, native authoring, stale sources and damaged publications. [Retained dev builds](../docs/native-feedback.md#resume-after-compiler-cache-cleanup). |
+| Capture native gameplay feedback | `python3 scripts/archive/check-native-feedback-capture.py --owned-project examples/workshop-game --output NEW_DIRECTORY` | Requires current CLI, a native GPU, pinned native/Wasm tools and 12 GiB free. Checks actual PNGs, repeated and paused boundaries, unchanged state/save evidence, fresh-path controls and warm edit-to-image latency, then full paired iteration. Restores owned source edits and calls `finish_proof` in `finally`; explicit `--keep-build-cache` only for an immediate follow-up. [Contract](../docs/guides/native-feedback-capture.md). |
+| Check retained dev feedback | `python3 scripts/archive/check-retained-feedback.py --owned-project DISPOSABLE_WORKSHOP --output NEW_DIRECTORY` | Start with an idle, dev-published Workshop copy, its compiler cache retired, the original build environment, and POSIX. Checks absent, empty and populated cache directories, exact Focus scenario continuation, native authoring, stale sources and damaged publications. [Retained dev builds](../docs/guides/native-feedback.md#resume-after-compiler-cache-cleanup). |
 | Compare Workshop's full and focused plugin selections | `python3 scripts/verify/check-workshop-cold-profile.py --compare focused-composition --output NEW_DIRECTORY` | Two isolated native builds of the same game. Checks the selected catalog, all declared gameplay and save cases, warm scene feedback, a Rust edit and 1,000-tick completion. Repeat with `--baseline-first` in a fresh directory. [Select the feature in a copy](../examples/workshop-game/README.md#choose-the-feature-composition). |
-| Compare a proposed feature boundary | `python3 scripts/verify/check-workshop-cold-profile.py --compare feature-boundary --sdk BASELINE --candidate-sdk CANDIDATE --output NEW_DIRECTORY` | Two source checkouts, a current CLI, POSIX, offline native dependencies, 12 GiB free and LLVM's Rust-aware `llvm-nm`. Compares actual catalog changes, native compiler costs and the declared Workshop suite. [Reproduce the behavior tree experiment](../docs/first-run-builds.md#test-a-subsystem-boundary-on-workshop). |
-| Measure Workshop without 2D physics | `python3 scripts/verify/check-workshop-cold-profile.py --compare physics3d-only --sdk BASELINE --candidate-sdk CANDIDATE --output NEW_DIRECTORY` | Checks first native feedback, actual compiled solver packages, Workshop's runtime catalog and the declared gameplay/save suite. [Prepare both SDKs and reproduce the result](../docs/first-run-builds.md#measure-3d-only-native-feedback). |
-| Time Workshop's first Wasm verification with and without 2D physics | `python3 scripts/archive/check-workshop-wasm-physics.py --output NEW_DIRECTORY` | Warm native, cold Wasm, compiler CPU time by crate, declared gameplay, HUD and save checks. Repeat with `--reverse` in a fresh directory. [Protocol and prerequisites](../docs/first-run-builds.md#measure-first-wasm-verification-with-3d-only-physics). |
-| Compare cold native dev profiles | `python3 scripts/verify/check-workshop-cold-profile.py --output NEW_DIRECTORY` | Runs two sequential cold Workshop builds and eight warm edits per profile. Requires POSIX, offline native dependencies and 12 GiB free. Reports package CPU time and wall time spent as the only active rustc, checks gameplay observations, then cleans each private target. For large runs, use a scratch directory outside the repository and retain the JSON reports. Use `--compare dependency-incremental` to measure cache size and verify a Rust rule edit recompiles only workspace code, or `--compare features-codegen` / `--compare features-opt` for the 1,000-tick comparisons. `--compare physics-opt` also runs every declared Workshop case and save continuation while varying only the 3D physics wrapper’s dev optimization. Add `--first-frame` for a separate cold standalone Chromium launch, keyboard input and save/reload comparison. Use `--sdk` to measure a frozen SDK checkout. [First build measurements](../docs/first-run-builds.md#first-native-request-from-a-generated-game). |
-| Measure the first native feedback request | `python3 scripts/archive/check-workshop-feedback-seed.py --output NEW_DIRECTORY` | Times identical edited Workshop rules with an empty target and with a verified dependency donor. Checks exact scenario and save results, warm reuse, and host-only copying. Requires offline Cargo dependencies, pinned wasm-bindgen and the Wasm Rust target for donor preparation. Reserves 12 GiB free before each build stage and cleans both project caches. [Native feedback](../docs/native-feedback.md#use-an-existing-build-to-speed-up-the-first-request). |
-| Measure repeat scene edits in one session | `python3 scripts/verify/check-workshop-feedback-session.py --check-invalidation --output NEW_DIRECTORY` | Compares 12 matched edits and save continuations on a disposable Workshop copy. Requires offline native dependencies and 12 GiB free. Add `--hud` to measure real Metal/GPU screenshots, compare all 12 PNG pairs, and check switching between CPU and GPU requests. Separately reports the first request, tests rebuild and stale-input handling, and removes the private cache. [Session protocol](../docs/native-feedback.md#check-successive-scene-edits). |
-| Measure scene, HUD and Rust edit latency | `python3 scripts/verify/check-workshop-edit-loop.py --output NEW_DIRECTORY` | Times three edits on a disposable Workshop copy. Requires offline Cargo dependencies, an offscreen GPU for HUD images and 12 GiB free. Checks zero content recompilation, changed pixels and fresh Rust behavior. Use `--owned-project DISPOSABLE_WORKSHOP` to measure the first scene edit against an existing dev publication in the same build environment. Use `--cases scene hud --compare-engine PREVIOUS_CLI` to alternate coordinators against one worker build. Use `--cases rust --compare-engine PREVIOUS_CLI` to compare full gameplay and save results across worker targets on matched recompilations. Add `--inspect-after-rust` to include native authoring and compare the complete inspected scene while keeping gameplay worker bytes matched. Use `--cases hud --require-publication` on a capture-capable dev build to catch recompilation starting with the first screenshot. Add `--check-invalidation` for source and dependency edits during an admitted run and replacements of both macOS executable paths. Retains requests, timings and PNGs and cleans the private cache. [Native feedback](../docs/native-feedback.md#keep-scene-and-hud-edits-fast). |
-| Measure native-only gameplay feedback | `python3 scripts/archive/check-native-feedback.py --owned-project test-results/EXISTING_COUNTER_PROJECT --mode native --output NEW_DIRECTORY` | Temporarily edits an owned existing counter fixture, measures compilation plus assertions/save continuation, checks same-size/mtime edits and failed compilation, restores source and cleans its cache in `finally`. `--mode paired` measures the ordinary scenario route; explicit `--keep-build-cache` only for an immediate follow-up. Shared-host timing limits and API contract: [native feedback](../docs/native-feedback.md). |
-| Check live gameplay UI headlessly | `python3 scripts/archive/check-live-ui-feedback.py --owned-project examples/workshop-game --output NEW_DIRECTORY` | Current CLI, pinned native/Wasm tools and 12 GiB free. Declared Focus HUD and interactive-panel states at three viewports, paused/save boundaries, failure controls and complete declared-suite native/Wasm UI/state parity. Native steps preserve browser publication selection; proof cleans its private cache in `finally`. No device rendering claim. [Contract](../docs/scenario-feedback.md#observe-live-ui-at-input-boundaries). |
-| Check authored UI before Wasm | `python3 scripts/archive/check-native-ui-layout.py --owned-project examples/workshop-game --output NEW_DIRECTORY` | Requires a current CLI, pinned native/Wasm tools and 12 GiB free. Reuses Focus HUD at desktop/portrait/landscape sizes, guarded break/repair, stale guards, batch timing and complete no-startup Wasm layout/input comparisons; finishes the complete declared iteration suite. Restores fixture bytes and cleans the private cache in `finally`; `--keep-build-cache` is only for an immediate follow-up. No GPU/device evidence. [Contract](../docs/native-authoring.md#check-authored-ui-before-wasm). |
+| Compare a proposed feature boundary | `python3 scripts/verify/check-workshop-cold-profile.py --compare feature-boundary --sdk BASELINE --candidate-sdk CANDIDATE --output NEW_DIRECTORY` | Two source checkouts, a current CLI, POSIX, offline native dependencies, 12 GiB free and LLVM's Rust-aware `llvm-nm`. Compares actual catalog changes, native compiler costs and the declared Workshop suite. [Reproduce the behavior tree experiment](../docs/history/first-run-builds.md#test-a-subsystem-boundary-on-workshop). |
+| Measure Workshop without 2D physics | `python3 scripts/verify/check-workshop-cold-profile.py --compare physics3d-only --sdk BASELINE --candidate-sdk CANDIDATE --output NEW_DIRECTORY` | Checks first native feedback, actual compiled solver packages, Workshop's runtime catalog and the declared gameplay/save suite. [Prepare both SDKs and reproduce the result](../docs/history/first-run-builds.md#measure-3d-only-native-feedback). |
+| Time Workshop's first Wasm verification with and without 2D physics | `python3 scripts/archive/check-workshop-wasm-physics.py --output NEW_DIRECTORY` | Warm native, cold Wasm, compiler CPU time by crate, declared gameplay, HUD and save checks. Repeat with `--reverse` in a fresh directory. [Protocol and prerequisites](../docs/history/first-run-builds.md#measure-first-wasm-verification-with-3d-only-physics). |
+| Compare cold native dev profiles | `python3 scripts/verify/check-workshop-cold-profile.py --output NEW_DIRECTORY` | Runs two sequential cold Workshop builds and eight warm edits per profile. Requires POSIX, offline native dependencies and 12 GiB free. Reports package CPU time and wall time spent as the only active rustc, checks gameplay observations, then cleans each private target. For large runs, use a scratch directory outside the repository and retain the JSON reports. Use `--compare dependency-incremental` to measure cache size and verify a Rust rule edit recompiles only workspace code, or `--compare features-codegen` / `--compare features-opt` for the 1,000-tick comparisons. `--compare physics-opt` also runs every declared Workshop case and save continuation while varying only the 3D physics wrapper’s dev optimization. Add `--first-frame` for a separate cold standalone Chromium launch, keyboard input and save/reload comparison. Use `--sdk` to measure a frozen SDK checkout. [First build measurements](../docs/history/first-run-builds.md#first-native-request-from-a-generated-game). |
+| Measure the first native feedback request | `python3 scripts/archive/check-workshop-feedback-seed.py --output NEW_DIRECTORY` | Times identical edited Workshop rules with an empty target and with a verified dependency donor. Checks exact scenario and save results, warm reuse, and host-only copying. Requires offline Cargo dependencies, pinned wasm-bindgen and the Wasm Rust target for donor preparation. Reserves 12 GiB free before each build stage and cleans both project caches. [Native feedback](../docs/guides/native-feedback.md#use-an-existing-build-to-speed-up-the-first-request). |
+| Measure repeat scene edits in one session | `python3 scripts/verify/check-workshop-feedback-session.py --check-invalidation --output NEW_DIRECTORY` | Compares 12 matched edits and save continuations on a disposable Workshop copy. Requires offline native dependencies and 12 GiB free. Add `--hud` to measure real Metal/GPU screenshots, compare all 12 PNG pairs, and check switching between CPU and GPU requests. Separately reports the first request, tests rebuild and stale-input handling, and removes the private cache. [Session protocol](../docs/guides/native-feedback.md#check-successive-scene-edits). |
+| Measure scene, HUD and Rust edit latency | `python3 scripts/verify/check-workshop-edit-loop.py --output NEW_DIRECTORY` | Times three edits on a disposable Workshop copy. Requires offline Cargo dependencies, an offscreen GPU for HUD images and 12 GiB free. Checks zero content recompilation, changed pixels and fresh Rust behavior. Use `--owned-project DISPOSABLE_WORKSHOP` to measure the first scene edit against an existing dev publication in the same build environment. Use `--cases scene hud --compare-engine PREVIOUS_CLI` to alternate coordinators against one worker build. Use `--cases rust --compare-engine PREVIOUS_CLI` to compare full gameplay and save results across worker targets on matched recompilations. Add `--inspect-after-rust` to include native authoring and compare the complete inspected scene while keeping gameplay worker bytes matched. Use `--cases hud --require-publication` on a capture-capable dev build to catch recompilation starting with the first screenshot. Add `--check-invalidation` for source and dependency edits during an admitted run and replacements of both macOS executable paths. Retains requests, timings and PNGs and cleans the private cache. [Native feedback](../docs/guides/native-feedback.md#keep-scene-and-hud-edits-fast). |
+| Measure native-only gameplay feedback | `python3 scripts/archive/check-native-feedback.py --owned-project test-results/EXISTING_COUNTER_PROJECT --mode native --output NEW_DIRECTORY` | Temporarily edits an owned existing counter fixture, measures compilation plus assertions/save continuation, checks same-size/mtime edits and failed compilation, restores source and cleans its cache in `finally`. `--mode paired` measures the ordinary scenario route; explicit `--keep-build-cache` only for an immediate follow-up. Shared-host timing limits and API contract: [native feedback](../docs/guides/native-feedback.md). |
+| Check live gameplay UI headlessly | `python3 scripts/archive/check-live-ui-feedback.py --owned-project examples/workshop-game --output NEW_DIRECTORY` | Current CLI, pinned native/Wasm tools and 12 GiB free. Declared Focus HUD and interactive-panel states at three viewports, paused/save boundaries, failure controls and complete declared-suite native/Wasm UI/state parity. Native steps preserve browser publication selection; proof cleans its private cache in `finally`. No device rendering claim. [Contract](../docs/guides/scenario-feedback.md#observe-live-ui-at-input-boundaries). |
+| Check authored UI before Wasm | `python3 scripts/archive/check-native-ui-layout.py --owned-project examples/workshop-game --output NEW_DIRECTORY` | Requires a current CLI, pinned native/Wasm tools and 12 GiB free. Reuses Focus HUD at desktop/portrait/landscape sizes, guarded break/repair, stale guards, batch timing and complete no-startup Wasm layout/input comparisons; finishes the complete declared iteration suite. Restores fixture bytes and cleans the private cache in `finally`; `--keep-build-cache` is only for an immediate follow-up. No GPU/device evidence. [Contract](../docs/guides/native-authoring.md#check-authored-ui-before-wasm). |
 | Check Workshop suite evidence guards | `python3 scripts/archive/check-workshop-suite.py` | CPU-only controls: added scenarios are accepted only with complete evidence; missing required cases, duplicate declarations and missing save comparisons fail. No build/cache/device effects. |
-| Wire gameplay contracts before Wasm | `python3 scripts/archive/check-native-authoring.py --owned-project examples/workshop-game --output NEW_DIRECTORY` | Requires a current CLI, pinned native/Wasm tools and 12 GiB free. Uses the existing Focus fixture for native discovery, source inspection, guarded edits, stale/context/catalog conflicts and durable retries, then native feedback and complete paired iteration. Temporarily edits and restores owned fixture source, keeps browser selection unchanged during native operations, and cleans the private cache in `finally`. Use `--keep-build-cache` only for an immediate follow-up. [Contract](../docs/native-authoring.md). |
-| Measure gameplay Rust edits | `python3 scripts/archive/performance-build.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY/build.json --samples 5 --require-packaging-overlap` | Copies existing source only, warms one private dev cache, then measures actual speed edits through coherent native/Wasm publication and exact replay. Records phase timings, same-build save continuation, old-build save rejection and compiler failure recovery. `--require-packaging-overlap` checks bindgen/native phase overlap; `--baseline-engine RETAINED_CLI` alternates paired edits against another orchestrator on the same current SDK and private cache. Cleans the owned cache in `finally`; `--keep-build-cache` retains it for a browser follow-up. `--project` instead uses an explicitly disposable warm project and leaves its edits/cache. Browser feedback is measured separately with `scripts/archive/measure-edit-to-play.mjs`; see [gameplay edit loop](../docs/performance.md#gameplay-code-edit-loop--2026-10-19). |
+| Wire gameplay contracts before Wasm | `python3 scripts/archive/check-native-authoring.py --owned-project examples/workshop-game --output NEW_DIRECTORY` | Requires a current CLI, pinned native/Wasm tools and 12 GiB free. Uses the existing Focus fixture for native discovery, source inspection, guarded edits, stale/context/catalog conflicts and durable retries, then native feedback and complete paired iteration. Temporarily edits and restores owned fixture source, keeps browser selection unchanged during native operations, and cleans the private cache in `finally`. Use `--keep-build-cache` only for an immediate follow-up. [Contract](../docs/guides/native-authoring.md). |
+| Measure gameplay Rust edits | `python3 scripts/archive/performance-build.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY/build.json --samples 5 --require-packaging-overlap` | Copies existing source only, warms one private dev cache, then measures actual speed edits through coherent native/Wasm publication and exact replay. Records phase timings, same-build save continuation, old-build save rejection and compiler failure recovery. `--require-packaging-overlap` checks bindgen/native phase overlap; `--baseline-engine RETAINED_CLI` alternates paired edits against another orchestrator on the same current SDK and private cache. Cleans the owned cache in `finally`; `--keep-build-cache` retains it for a browser follow-up. `--project` instead uses an explicitly disposable warm project and leaves its edits/cache. Browser feedback is measured separately with `scripts/archive/measure-edit-to-play.mjs`; see [gameplay edit loop](../docs/history/performance.md#gameplay-code-edit-loop--2026-10-19). |
 | Measure the warm verification loop | `python3 scripts/archive/check-verification-loop.py --project GAME --output NEW_DIRECTORY [--baseline PREVIOUS_REPORT.json]` | Run one ordinary iteration first. Measures three complete public iteration runs, requires reused builds and already-built Rust tests, checks unchanged authored inputs/coverage, and reports stage medians. `--target web` or `--target macos`; no devices. May compile if stale, but rejects that sample as warm evidence. Does not edit or clean the supplied project; disposable proof owners must clean its cache afterward. |
 | Measure authored UI batching | `python3 scripts/archive/check-ui-layout-batch.py --project CURRENT_PROJECT --discovery DISCOVERY.json --policy UI_POLICY.json --output NEW_DIRECTORY` | Requires a current selected build and original discovery/policy from verification. Three single/batch timing samples with complete result equality, actual batched verifier, stale/invalid controls and a tiny source-only oversized-panel fixture. Never compiles, edits or cleans the supplied project; creates no Cargo cache. |
-| Verify stable build settings and reuse | `python3 scripts/archive/check-build-settings.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY`; `--self-test` checks its manifest edit without building | Copies bounded existing source only. Real native/Wasm build, caller job variants, independently logged no-compile reuse, every logged Cargo child using `--target-dir`, no `CARGO_TARGET_DIR` and no project path in any `CARGO_*` variable, `ENGINE_BUILD_JOBS` leaving build identity and reuse unchanged while the child gets `build.jobs=N`, `invalid_build_jobs` before any compile, source/lock/configuration invalidation, and iteration/save parity. Cleans the single private cache after children exit; `--keep-build-cache` only for immediate follow-up. See [settings](../docs/build-identities.md#stable-project-build-settings). |
-| Measure first project builds | `python3 scripts/archive/check-first-run-builds.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY` | Copies bounded existing sources only; whole-command native/Wasm phase timings, Cargo counts, exact declared-suite replay and native/Wasm JSON save continuation, payload/cache bytes and final freshness. Optional `--cache-source COMPLETED_DONOR` exercises private dependency seeding; `--keep-build-cache` retains the owned donor for a paired run. No new game, shared target, tool installation or browser claim. `check-first-run-browser.mjs --url LOCAL_SERVICE --build-id ID --output NEW_DIRECTORY` separately checks both backends' first submission. See [protocol and limits](../docs/first-run-builds.md). |
-| Test Wasm-only cache seeding after native feedback | `python3 scripts/archive/check-workshop-wasm-seed.py --output NEW_DIRECTORY` | Requires the [experimental CLI patch and benchmark setup](../docs/first-run-builds.md#wasm-only-seeding-after-native-feedback). Times two Workshop iteration runs, checks executable and state hashes, samples disk use and cleans both caches. |
+| Verify stable build settings and reuse | `python3 scripts/archive/check-build-settings.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY`; `--self-test` checks its manifest edit without building | Copies bounded existing source only. Real native/Wasm build, caller job variants, independently logged no-compile reuse, every logged Cargo child using `--target-dir`, no `CARGO_TARGET_DIR` and no project path in any `CARGO_*` variable, `ENGINE_BUILD_JOBS` leaving build identity and reuse unchanged while the child gets `build.jobs=N`, `invalid_build_jobs` before any compile, source/lock/configuration invalidation, and iteration/save parity. Cleans the single private cache after children exit; `--keep-build-cache` only for immediate follow-up. See [settings](../docs/architecture/build-identities.md#stable-project-build-settings). |
+| Measure first project builds | `python3 scripts/archive/check-first-run-builds.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY` | Copies bounded existing sources only; whole-command native/Wasm phase timings, Cargo counts, exact declared-suite replay and native/Wasm JSON save continuation, payload/cache bytes and final freshness. Optional `--cache-source COMPLETED_DONOR` exercises private dependency seeding; `--keep-build-cache` retains the owned donor for a paired run. No new game, shared target, tool installation or browser claim. `check-first-run-browser.mjs --url LOCAL_SERVICE --build-id ID --output NEW_DIRECTORY` separately checks both backends' first submission. See [protocol and limits](../docs/history/first-run-builds.md). |
+| Test Wasm-only cache seeding after native feedback | `python3 scripts/archive/check-workshop-wasm-seed.py --output NEW_DIRECTORY` | Requires the [experimental CLI patch and benchmark setup](../docs/history/first-run-builds.md#wasm-only-seeding-after-native-feedback). Times two Workshop iteration runs, checks executable and state hashes, samples disk use and cleans both caches. |
 | Rebuild the bundled browser runtime | `./scripts/build-web.sh` | Uses the pinned Rust/bindgen versions; generates `web/pkg`. Pair with a fresh native CLI after runtime changes. |
-| Replay and capture many frames headlessly | `node scripts/capture-batch.mjs --request FILE --output NEW_DIRECTORY` | Restores a retained native/Wasm debugger bundle into bounded warm workers, runs unpaced fixed ticks and captures only requested offsets. Optional complete native endpoint snapshot/save comparison; verified publication, PNG hashes, timings and cancellation. No build or service required; temporary web staging is removed. See [batch capture](../docs/batch-capture.md). |
+| Replay and capture many frames headlessly | `node scripts/capture-batch.mjs --request FILE --output NEW_DIRECTORY` | Restores a retained native/Wasm debugger bundle into bounded warm workers, runs unpaced fixed ticks and captures only requested offsets. Optional complete native endpoint snapshot/save comparison; verified publication, PNG hashes, timings and cancellation. No build or service required; temporary web staging is removed. See [batch capture](../docs/history/batch-capture.md). |
 | Check batch replay speed and isolation | `node scripts/host/check-capture-batch.mjs --request FILE --output NEW_DIRECTORY` | Reuses 2–8 existing fixture jobs with native endpoint bundles. Cold/warm/two-worker runs must match complete endpoints and PNG bytes; checks output budget, deadlines, cancellation, state/save and signed-zero mismatches, plus oracle-free simulation. Reports phase timings; optional `--max-finish-boundary-ms N` gates warm serial endpoint boundary p95. Retains screenshots and compact acceptance evidence; no compiler caches. Without arguments, runs admission tests only. |
 | Verify suite pinning and capture during source edits | `python3.11 scripts/archive/check-pinned-tooling.py --project EXISTING_COUNTER_FIXTURE --output NEW_DIRECTORY` | Uses one existing POSIX manifest fixture with an `advance` action, a shape and one-line `tests` declaration. Builds one current native/Wasm publication in its required private target; tests source/test-file/guarded-scene edits during admitted suites, then complete native endpoint parity and repeatable GPU captures on both backends while the authored scene differs. Restores fixture source/scene edits in `finally`; retains immutable publications/evidence. Measure and explicitly clean the generated private target after all children exit. No new game or shared-target override; `--skip-build` only reuses an already current matching publication. |
-| Inspect SDK build storage | `python3 scripts/inventory-sdk-target.py --details [--include-example-twins]` | Lists outdated SDK libraries, tests and examples. The optional scan also finds matching Cargo copies of examples. [Review usage and limits](../docs/build-storage.md#ordinary-development) before pruning. The inventory is read-only. |
-| Inspect or clean completed project builds | `python3 scripts/clean-build-artifacts.py --project PROJECT [--apply]` | Dry-run by default. Offline POSIX cleanup with locks and `lsof`: removes compiler caches, retains selected builds plus two recent publications per profile. Historical debugger/change pins preserve all publications. Sources, reports, saves and exports remain. See [storage policy](../docs/build-storage.md). |
-| Bound test evidence and retire old compiled packages | `python3 scripts/clean-test-artifacts.py [--check or --apply]` | `--check` enforces an 8 GiB maintenance budget; no flag previews retirement of compiled payloads in runs inactive for seven days. `--apply` requires idle runs, records SHA-256 receipts, and preserves reports, fixtures, saves, media and recent/pinned packages. Shared Python proof preflights check the budget. Run `python3 scripts/archive/check-evidence-storage.py` for safety tests; see [retention](../docs/build-storage.md#retaining-test-evidence-and-old-packages). |
-| Verify shared resource loading and lifetime | `python3 scripts/archive/check-resource-loading.py --output NEW_DIRECTORY` | Use `--content-only` for CPU validation of the three-scene package without a desktop session. The full check requires matching native/CLI/Wasm builds, an interactive GPU/audio desktop and Chromium. It covers cancelled travel, repeated ownership and residency and exact browser save continuation on WebGPU/WebGL; delayed/corrupt HTTP controls use the real Wasm ledger. The browser proof also checks large texture/mesh transfer budgets, partial cancellation and exact staged/synchronous pixels. Reuses SDK target, no new game; child groups and proof cleanup in `finally`. `--skip-build` is iteration only. See [resource contract](../docs/resource-loading.md). |
+| Inspect SDK build storage | `python3 scripts/inventory-sdk-target.py --details [--include-example-twins]` | Lists outdated SDK libraries, tests and examples. The optional scan also finds matching Cargo copies of examples. [Review usage and limits](../docs/guides/build-storage.md#ordinary-development) before pruning. The inventory is read-only. |
+| Inspect or clean completed project builds | `python3 scripts/clean-build-artifacts.py --project PROJECT [--apply]` | Dry-run by default. Offline POSIX cleanup with locks and `lsof`: removes compiler caches, retains selected builds plus two recent publications per profile. Historical debugger/change pins preserve all publications. Sources, reports, saves and exports remain. See [storage policy](../docs/guides/build-storage.md). |
+| Bound test evidence and retire old compiled packages | `python3 scripts/clean-test-artifacts.py [--check or --apply]` | `--check` enforces an 8 GiB maintenance budget; no flag previews retirement of compiled payloads in runs inactive for seven days. `--apply` requires idle runs, records SHA-256 receipts, and preserves reports, fixtures, saves, media and recent/pinned packages. Shared Python proof preflights check the budget. Run `python3 scripts/archive/check-evidence-storage.py` for safety tests; see [retention](../docs/guides/build-storage.md#retaining-test-evidence-and-old-packages). |
+| Verify shared resource loading and lifetime | `python3 scripts/archive/check-resource-loading.py --output NEW_DIRECTORY` | Use `--content-only` for CPU validation of the three-scene package without a desktop session. The full check requires matching native/CLI/Wasm builds, an interactive GPU/audio desktop and Chromium. It covers cancelled travel, repeated ownership and residency and exact browser save continuation on WebGPU/WebGL; delayed/corrupt HTTP controls use the real Wasm ledger. The browser proof also checks large texture/mesh transfer budgets, partial cancellation and exact staged/synchronous pixels. Reuses SDK target, no new game; child groups and proof cleanup in `finally`. `--skip-build` is iteration only. See [resource contract](../docs/architecture/resource-loading.md). |
 | Verify world asset preloading | `cargo run -p engine_runtime --features bundled-arena --example world_preload --locked -j2 > test-results/world-preload-native.json`, then `node scripts/archive/check-world-preload-browser.mjs --native test-results/world-preload-native.json --output NEW_DIRECTORY` | Requires matching native and `web/pkg` builds and Chromium with WebGL/WebGPU; dev builds suffice. Small authored world fixture, no game/project clone or compiler cache. Exact native/Wasm transition/save comparison, slow/failed fetches, stable repeated residency, real shipped player stepping during prefetch. Writes only report/screenshots; closes browser/server in `finally`. `node scripts/host/check-world-preload.mjs` supplies deterministic budget/cancellation/stream-corruption controls and runs in `test:host`. |
-| Verify sprite/tile camera culling | `node scripts/browser/check-sprite-culling-browser.mjs --output NEW_DIRECTORY [--web WEB_DIR] [--reference BASELINE_DIRECTORY]` | Requires release `web/pkg` and Chromium with both WebGL/WebGPU. Isolated 50,157-quad source, orthographic/perspective/panned/empty views, secondary-view aspect, offscreen asset errors and exact unchanged state/checkpoint. Retains screenshots, work counters and 50 CPU draw-submission timings after 15 warmups; optional reference requires exact state/checkpoint/pixel hashes. No authored writes. Parent directory must exist. See [measurement limits](../docs/performance.md#sprite-and-tile-camera-culling--2026-10-11). |
-| Verify the interaction recipe and real browser input | `node scripts/archive/check-interaction-recipe.mjs NEW_DIRECTORY` | Reuses SDK native/release-Wasm example caches; exact full saves, real Chromium/WebKit keyboard events through shipped GameHost, Rust/DOM HUD, IndexedDB save roundtrip and exact native replay of captured samples. Requires 12 GiB free, pinned bindgen and Playwright browsers; closes browsers/server in `finally`. No game project or GPU-renderer claim. See [interaction recipe](../docs/interaction-recipe.md). |
-| Measure a macOS package | `python3 scripts/archive/check-desktop-performance.py --output NEW_DIRECTORY [--baseline PACKAGE --fixture-project RETAINED_FIXTURE]` | Current CLI/release Wasm, 12 GiB free and an unlocked interactive Mac. Publicly authors a 165-entity stress fixture, exports, checks exact native/packaged-Wasm state and save continuation, then measures three native WKWebView processes after warmup. Optional alternating comparison rejects CPU p50/p95 regression above 10%. Removes its owned shell cache in `finally`; `--keep-build-cache` explicitly retains it for a follow-up. Reports/packages/saves stay. See [packaged measurement scope](../docs/desktop-exports.md#packaged-performance-on-macos). |
-| Check authored sources and local target prerequisites | `engine doctor --project ROOT --target web` (or `--target macos --backend native`) | Read-only, current selected application required; never builds or runs startup. Bounded structured diagnostics, no evidence directory or project compiler cache. Repeatable small fixture: `cargo test -p engine_cli --test it --locked -j2 -- project_doctor::`; local HTTP socket required. See [doctor](../docs/project-doctor.md). |
-| Verify the native Rust desktop player | `python3 scripts/browser/check-native-player.py --output NEW_DIRECTORY` | Interactive macOS/Windows desktop, GPU/audio device, pinned Rust/Wasm/bindgen, Node and 12 GiB free. Reuses SDK caches for a small fixture; opens an actual native wgpu window, scripts shipped input/UI adapters, checks nonzero OS audio callbacks, saves/relaunches/loads and compares exact complete Wasm replay. Retains reports/saves/bindings and runs proof cleanup in `finally`; no new game or private target. `--skip-build` reuses binaries without establishing freshness. Scripted input is not physical device evidence; no pixel/audio-sample parity or performance claim. See [native contract](../docs/native-player.md). |
+| Verify sprite/tile camera culling | `node scripts/browser/check-sprite-culling-browser.mjs --output NEW_DIRECTORY [--web WEB_DIR] [--reference BASELINE_DIRECTORY]` | Requires release `web/pkg` and Chromium with both WebGL/WebGPU. Isolated 50,157-quad source, orthographic/perspective/panned/empty views, secondary-view aspect, offscreen asset errors and exact unchanged state/checkpoint. Retains screenshots, work counters and 50 CPU draw-submission timings after 15 warmups; optional reference requires exact state/checkpoint/pixel hashes. No authored writes. Parent directory must exist. See [measurement limits](../docs/history/performance.md#sprite-and-tile-camera-culling--2026-10-11). |
+| Verify the interaction recipe and real browser input | `node scripts/archive/check-interaction-recipe.mjs NEW_DIRECTORY` | Reuses SDK native/release-Wasm example caches; exact full saves, real Chromium/WebKit keyboard events through shipped GameHost, Rust/DOM HUD, IndexedDB save roundtrip and exact native replay of captured samples. Requires 12 GiB free, pinned bindgen and Playwright browsers; closes browsers/server in `finally`. No game project or GPU-renderer claim. See [interaction recipe](../docs/guides/interaction-recipe.md). |
+| Measure a macOS package | `python3 scripts/archive/check-desktop-performance.py --output NEW_DIRECTORY [--baseline PACKAGE --fixture-project RETAINED_FIXTURE]` | Current CLI/release Wasm, 12 GiB free and an unlocked interactive Mac. Publicly authors a 165-entity stress fixture, exports, checks exact native/packaged-Wasm state and save continuation, then measures three native WKWebView processes after warmup. Optional alternating comparison rejects CPU p50/p95 regression above 10%. Removes its owned shell cache in `finally`; `--keep-build-cache` explicitly retains it for a follow-up. Reports/packages/saves stay. See [packaged measurement scope](../docs/guides/desktop-exports.md#packaged-performance-on-macos). |
+| Check authored sources and local target prerequisites | `engine doctor --project ROOT --target web` (or `--target macos --backend native`) | Read-only, current selected application required; never builds or runs startup. Bounded structured diagnostics, no evidence directory or project compiler cache. Repeatable small fixture: `cargo test -p engine_cli --test it --locked -j2 -- project_doctor::`; local HTTP socket required. See [doctor](../docs/guides/project-doctor.md). |
+| Verify the native Rust desktop player | `python3 scripts/browser/check-native-player.py --output NEW_DIRECTORY` | Interactive macOS/Windows desktop, GPU/audio device, pinned Rust/Wasm/bindgen, Node and 12 GiB free. Reuses SDK caches for a small fixture; opens an actual native wgpu window, scripts shipped input/UI adapters, checks nonzero OS audio callbacks, saves/relaunches/loads and compares exact complete Wasm replay. Retains reports/saves/bindings and runs proof cleanup in `finally`; no new game or private target. `--skip-build` reuses binaries without establishing freshness. Scripted input is not physical device evidence; no pixel/audio-sample parity or performance claim. See [native contract](../docs/guides/native-player.md). |
 | Verify desktop packaging and saved continuation | `python3 scripts/verify/check-desktop-export.py --backend native --output NEW_DIRECTORY` | Uses the public export, relocates and verifies the package, and runs three native processes for save/load/resume. Requires a current CLI and matching browser build for shared content staging. Omit `--backend native` to check the existing WebView player. `--project ROOT --scene PATH` selects an existing custom factory; its owner must finish cache cleanup after the proof. Reports, saves and packages are retained. |
-| Verify headless native GPU readback | Included in `python3 scripts/browser/check-native-player.py --output NEW_DIRECTORY` | Uses the same verified fixture/package and game factory. Creates no Tao window/event loop or surface for its separate `--offscreen` script. Checks odd-width RGBA row padding against PNG pixels, repeated image hashes, fractional entity/world-UI poses, exact native/Wasm state and fresh-path/bounds negative controls. Retains PNGs and receipts under `offscreen/`; device support is host-specific. See [offscreen capture](../docs/native-offscreen.md). |
-| Verify Signal Run observations | `node scripts/verify/check-signal-animation.mjs --output NEW_DIRECTORY --gzip-snapshots`, then `check-signal-navigation.mjs` and `check-audio-games.mjs --game signal` with separate output directories | Requires current native and Wasm project builds. Checks [component reads](../docs/game-verification.md#reading-one-live-component) against complete snapshots, native/Wasm equality and save continuation. Omit `--gzip-snapshots` for plain JSON. |
+| Verify headless native GPU readback | Included in `python3 scripts/browser/check-native-player.py --output NEW_DIRECTORY` | Uses the same verified fixture/package and game factory. Creates no Tao window/event loop or surface for its separate `--offscreen` script. Checks odd-width RGBA row padding against PNG pixels, repeated image hashes, fractional entity/world-UI poses, exact native/Wasm state and fresh-path/bounds negative controls. Retains PNGs and receipts under `offscreen/`; device support is host-specific. See [offscreen capture](../docs/guides/native-offscreen.md). |
+| Verify Signal Run observations | `node scripts/verify/check-signal-animation.mjs --output NEW_DIRECTORY --gzip-snapshots`, then `check-signal-navigation.mjs` and `check-audio-games.mjs --game signal` with separate output directories | Requires current native and Wasm project builds. Checks [component reads](../docs/guides/game-verification.md#reading-one-live-component) against complete snapshots, native/Wasm equality and save continuation. Omit `--gzip-snapshots` for plain JSON. |
 | Check the navigation overlay and saves | `node scripts/browser/check-navigation-browser.mjs --backend all --output NEW_DIRECTORY --gzip-snapshots` | Drives browser keyboard events through Signal Run on WebGPU and WebGL. Compares every input and navigation frame, complete captured states and save continuations. The flag stores each route in `runs[].trace_file.path` alongside compressed captures and saves. Omit it for plain JSON and inline `runs[].trace`. |
-| Verify live observations and saves | `node scripts/host/check-verification-snapshots.mjs` for local controls. For an existing build run `node scripts/verify/check-audio-games.mjs --game lab --output NEW_DIRECTORY --gzip-snapshots` | Choose `lab`, `signal` or `tactics`. Lab drives movement with the [course resource](../docs/game-verification.md#reading-one-live-resource), transform and motor. All three check overlapping voices, music fades, victory, and three 60-tick save continuations. |
-| Compare Signal Run release Wasm | `node scripts/dev/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json [--phases] [--chromium] [--reads]` | Runs three paired District missions on two trusted release publications in Node, compares full snapshots and verifies same-build save continuation. Add `--phases` for an instrumented pair, `--chromium` for three browser pairs checked against Node or `--reads` for candidate observation costs. No builds or rendering. [Method and limits](../docs/performance.md#signal-run-simulation). |
-| Compare playtest digest cost | `node scripts/dev/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json --digests [--chromium] [--native]` | [Times the state hash](../docs/performance.md#timing-replay-digests) on 160 District inputs, checks each digest against a full snapshot and restores saves. Use trusted releases. `--native` runs both published binaries on that recording and times the complete CLI replay separately. |
-| Compare packaged simulation CPU | `node --expose-gc scripts/archive/benchmark-packaged-simulation.mjs BASELINE_PACKAGE CANDIDATE_PACKAGE NEW_REPORT.json` | Requires two trusted, verified desktop exports of the same scene and Node; no builds or browser. Five pairs use 240 warmup/measured ticks per side in alternating 12-tick batches, require exact complete final states, and retain phase timings. Parent directory must exist; refuses an existing report. Passing means valid samples/state equality, not an automatic speedup. See [method and limits](../docs/performance.md#identical-animation-decoding--2026-10-16). |
-| Compare UI sizing work | `python3 scripts/archive/compare-ui-text-work.py --baseline OLD_UI_TEXT --candidate NEW_UI_TEXT --output NEW_DIRECTORY` | Build and retain both `engine_features --example ui_text` native dev executables from identical fixture sources before timing. Three alternating pairs reuse the existing four-node UI fixture, compare complete layouts/checkpoints and gate requested allocation reductions in validation, layout and ticks. For a focused change, `--improve-stage layout` requires both layout metrics to decrease while other stages must not regress; repeat the flag for more stages. Gate negative controls: `python3 scripts/archive/test_compare_ui_text_work.py`. No compilation or devices; timings include host preemption. Exact native/Wasm check: `CARGO_BUILD_JOBS=2 node crates/engine_features/examples/verify_ui_text.mjs`. [Measurement scope](../docs/performance.md#dimensions-only-text-sizing--2026-11-13). |
-| [Compare retained builds on a suite](../docs/performance.md#compare-retained-releases) | `node scripts/dev/compare-runtime-replay.mjs --project ROOT --baseline BUILD_JSON --candidate BUILD_JSON --baseline-evidence SIMULATION_DIR --candidate-evidence SIMULATION_DIR --output NEW_DIRECTORY` | Use passing direct-native reports. Supports compressed release evidence, world sessions, platform input and same-build saves. Separates profiling from 1–5 paired Node runs. Check `same_wasm` before interpreting timings. No compilation or package changes. |
-| Compare native runtime performance | `python3 scripts/archive/compare-runtime-performance.py --baseline BASELINE_DIR --candidate CANDIDATE_DIR --output NEW_DIRECTORY` | Three alternating pairs of retained `runtime_hotpaths_bench` and `sprite_animation_bench` executables. Use `--runtime-only` to skip the sprite binary and compare full ticks, validation, throughput and presentation. Both versions must use the same benchmark source, including flat and sixteen-level hierarchy presentation. No builds during timing; exact full state equality required. Fresh output only. See [method and build prerequisites](../docs/performance.md#validation-lookup-and-diagnostic-allocation--2026-10-16). |
-| Compare retained native simulation profiles | `python3 scripts/archive/compare-profile-performance.py --baseline BEFORE --candidate AFTER --project FIXTURE --request PROFILE.json --output NEW_DIRECTORY` | Pass two native CLIs, or add `--release-builds` for trusted project release directories. Use a **non-manifest** fixture so both runs cannot dispatch to the same selected worker. Five alternating pairs check executable hashes, workload, catalogs, schedules and full reference digests. Retains profiles and paired median/p95 changes. [Signal Run example and interpretation](../docs/performance.md#comparing-retained-native-releases). |
-| Verify time domains and timers | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --time-domains` | SDK native/release Node-Wasm fixture, exact checkpoints/snapshots and six-step continuation at eight observations: fractional scale, pause, cancellation, repetition, acknowledgement and lifetime expiry. Requires 12 GiB free and pinned bindgen; uses the SDK cache, creates no game project. No browser/GPU claim. See [time domains](../docs/time-domains.md). |
-| Verify hierarchy and retained spatial propagation | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --hierarchy-spatial` | SDK native/Node-Wasm proof, exact bitwise hierarchy oracle, full-vs-retained queries and eight checkpoints with four continuation ticks. `cargo build -p engine_core --example hierarchy_spatial --release --locked`, then run `target/release/examples/hierarchy_spatial --bench` after builds stop for paired consumer timings and deterministic work assertions. No new game or GPU claim. See [core contract](../docs/core-primitives.md). |
-| Verify budgeted 3D navigation | `node scripts/archive/check-navigation-budgeted.mjs NEW_DIRECTORY` | Shared SDK release native/Node-Wasm complete snapshots and solver checkpoints across eight small trials; quota/capacity, cancellation, geometry, lifetime, pause/inactivity and saves. Requires 12 GiB free and pinned bindgen; writes compressed reports, no private game cache. `navigation_budgeted_bench` separately measures complete CPU tick peaks and planning delay. See [contract](../docs/navigation-budgeted.md). |
-| Verify indexed 3D navigation scaling | `node scripts/archive/check-navigation-scaling.mjs NEW_DIRECTORY` | Shared SDK release native/Node-Wasm queries at 16/64/256/512 regions, zero native allocations for valid mesh checks, original complete-route digests, query allocation bounds, saved-bake reconstruction and existing complete physical traversal/save fixtures. Requires 12 GiB free and pinned bindgen; writes compressed reports. CPU-only; no game or private cache. See [search contract](../docs/navigation.md#indexed-route-searches). |
-| Verify budgeted physical 2D navigation | `node scripts/archive/check-navigation2d-budgeted.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm fixture, exact complete solver checkpoints, running/pending saves, pause, request/map cancellation and owner cleanup. Requires 12 GiB free and pinned bindgen; no game or private target. See [contract and measurement commands](../docs/navigation2d-budgeted.md). |
-| Verify shared destination 2D navigation | `node scripts/archive/check-navigation2d-shared.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm fixture with exact complete checkpoints, partial searches, cancellation, field eviction and served-route restoration. Requires 12 GiB free and pinned bindgen; writes compressed complete fixture JSON. [Contract and benchmark](../docs/navigation2d-shared.md). |
-| Verify runtime composition | `node scripts/archive/check-composition-scaling.mjs NEW_DIRECTORY` | Shared SDK native/release Node-Wasm proof of 8/32/64 actors navigating, animating and using owned timers through deferred destruction and five save points. Complete per-tick state and restored continuation; 12 GiB free and pinned bindgen, no game/private cache/device claim. See [composition scaling](../docs/composition-scaling.md). |
-| Compare composed runtime costs | `python3 scripts/archive/compare-composition-scaling.py --baseline RELEASE_EXECUTABLE --candidate RELEASE_EXECUTABLE --output NEW_DIRECTORY --gzip-snapshots` | Retain two `composition_scaling_bench` executables from identical fixture sources. The check alternates three pairs, verifies complete state, and reports paired timing differences by lifecycle stage. Use `--candidate-first` to reverse the order or pass the same binary twice to measure noise. See [protocol and limits](../docs/composition-scaling.md#native-performance). |
-| Attribute immutable validation costs | `target/release/examples/composition_validation_bench --samples 100 > NEW_REPORT.json` | Build the current release diagnostic first using the shared SDK target. Unchanged 8/32/64 composition fixture at tick 16; separate elapsed/allocation samples for projection, model/world checks, component probes and 15 indexed restore callbacks plus their ordered pass. Indices belong to the exact built engine, not stable callback names. Pure/read-only callbacks repeat; complete frozen-state guards stay outside timing. No builds during measurement. See [commands, guards and scope](../docs/composition-scaling.md#immutable-validation-attribution). |
-| Verify tracked spatial overlaps | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --spatial-overlaps` | Shared SDK native/Node-Wasm proof of enter/exit delivery, sampled membership, lifetime cancellation, pause and exact saved continuation. Requires 12 GiB free and pinned bindgen. No game project or private compiler cache. See [tracked overlaps](../docs/spatial-overlaps.md). |
-| Verify swept trigger intervals | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --swept-triggers` | Shared SDK native/Node-Wasm proof of fast crossings, moving targets, teleport resets and exact saved continuation. Requires 12 GiB free and pinned bindgen; no game or private compiler cache. See [swept triggers](../docs/swept-triggers.md). |
-| Verify camera composition | `node crates/engine_features/examples/verify_camera_composition.mjs NEW_DIRECTORY`; `node scripts/archive/check-follow-camera-browser.mjs --output NEW_DIRECTORY` | Shared SDK native/Wasm checkpoint parity, then actual WebGPU/WebGL camera transition, pause and save rendering. Requires matching CLI/Wasm; no game or private target. See [camera composition](../docs/camera-composition.md). |
-| Verify final camera obstruction | `node crates/engine_physics/examples/verify_camera_composition_obstruction.mjs NEW_DIRECTORY`; `node scripts/archive/check-follow-camera-browser.mjs --output NEW_DIRECTORY` | Bounded native/Wasm obstruction/recovery/save proof, then actual WebGPU/WebGL protected-camera frames. Reuses the SDK target; see [final obstruction](../docs/camera-obstruction.md). |
-| Verify GPU loss reconstruction | `node scripts/archive/check-device-recovery.mjs --output NEW_DIRECTORY` | Requires current SDK `web/pkg` with recovery bindings and pinned Chromium supporting WebGPU/WebGL. Uses one generic shape, destroys/loses each backend, admits a new renderer and checks subsequent submissions plus exact checkpoint equality. No game, Cargo build or private cache; writes a compact report and closes its local HTTP server/browser in `finally`. `node scripts/host/check-renderer-recovery.mjs` is the controlled host-only counterpart. Native recovery is injected by `check-native-player.py`, including exact runtime observation and held-key/save continuation checks. See [device recovery](../docs/device-recovery.md). |
-| Verify ordinary transform constraints | `node crates/engine_features/examples/verify_transform_constraints.mjs NEW_DIRECTORY`; `node scripts/archive/check-transform-constraints-browser.mjs --output NEW_DIRECTORY` | Shared SDK native/Wasm complete-state proof, then matching stock CLI/Wasm with real WebGPU/WebGL aim/follow and linear/angular damped momentum, target reversal/expiry/reset, save continuation and draw purity. Fresh output and 12 GiB free; no game or private target. See [contract](../docs/transform-constraints.md). |
-| Verify spatial paths and saved followers | `node scripts/archive/check-spatial-paths.mjs NEW_DIRECTORY` | Shared SDK native/release Node-Wasm fixture; complete XY/XYZ motion, pause, source/owner lifecycle and JSON-restored continuation. Requires 12 GiB free and pinned bindgen; compressed traces, no game/private target/device claim. See [contract](../docs/spatial-paths.md). |
-| Verify shared action lifetimes | `node scripts/archive/check-ownership-scopes.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm proof with eight cases and eight complete restored boundaries each: nested cancellation, sibling isolation, timer/message/job/command composition, owner reuse, pause, capacity and release. Requires 12 GiB free and pinned bindgen; gzip traces, no game/private target or device claim. See [ownership scopes](../docs/ownership-scopes.md). |
-| Check semantic hash allocation work | Build `cargo build --release --locked -j2 -p engine_core --example canonical_hash_bench`, then run `target/release/examples/canonical_hash_bench > NEW_REPORT.json` | Alternating frozen-oracle/candidate samples, exact digests and allocation gates including empty/scalar controls. Shared SDK target; wait for builds to stop before timing. No FPS claim. See [runtime work](../docs/runtime-validation-work.md). |
-| Check replay digest allocations | `target/release/examples/canonical_hash_bench --scene-digest` after the build above, then `cargo run --locked -j2 -p engine_features --example animation_validation_allocations -- --rig-digest` | Compares live digests with independent full snapshots in a 256-actor scene and the existing Signal Run rig. Uses the shared SDK target. See [replay digests](../docs/runtime-validation-work.md#replay-digests). |
-| Measure atomic staging phases | `python3 scripts/archive/check-atomic-staging.py --output NEW_DIRECTORY` | Shared SDK release core test binary; 1/8/32 edits through 4,096 entities, phase timing/allocation counters and exact checkpoint/save continuation. Optional `--baseline-executable PATH` alternates before/after runs. Fresh output, 12 GiB free; no game/private target or FPS claim. See [measurement contract](../docs/atomic-staging-performance.md). |
-| Verify read-only atomic preconditions and timed actions | `node scripts/archive/check-atomic-read-guards.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm complete-state continuation for captured dependencies, absence/null, conflicts, incarnation safety, pause/cancellation and actual JavaScript pending-save transport; also repeated timed-gate refresh/completion and scope retirement. See the [timed action example](../docs/timed-gate-trial.md). Compressed traces, no game/private target/device claim. See [atomic commands](../docs/atomic-commands.md#read-only-preconditions). |
-| Verify typed atomic component edits | `node scripts/archive/check-atomic-components.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm proof of component-local conflicts, preserved unrelated movement, insert/remove, cancellation and complete save continuation. Compressed traces; release `atomic_components_bench` compares whole-entity/component staging without a game or private target. See [atomic commands](../docs/atomic-commands.md). |
-| Verify atomic runtime batches | `node scripts/archive/check-atomic-commands.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm proof of mixed entity/resource/message commit, rejection, owner cancellation and complete save continuation. Compressed traces; no new game/private target or device claim. See [atomic commands](../docs/atomic-commands.md). |
-| Verify scoped scalar composition | `node scripts/archive/check-value-modifiers.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm proof of ordered contributions, scoped cancellation, base changes, owner expiry and complete restored continuation. Compressed traces; no game/private target. See [value modifiers](../docs/value-modifiers.md). |
-| Verify resumable jobs and spatial volumes | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --jobs-volumes` | Shared SDK native/Node-Wasm graph-search fixture: operation quotas, captured volume overlaps, cancellation/revision replacement, pause and exact checkpoint continuation. Requires 12 GiB free and pinned bindgen. No new game/private compiler target, GPU or wall-time latency claim. See [jobs](../docs/runtime-jobs.md) and [volumes](../docs/spatial-volumes.md). |
+| Verify live observations and saves | `node scripts/host/check-verification-snapshots.mjs` for local controls. For an existing build run `node scripts/verify/check-audio-games.mjs --game lab --output NEW_DIRECTORY --gzip-snapshots` | Choose `lab`, `signal` or `tactics`. Lab drives movement with the [course resource](../docs/guides/game-verification.md#reading-one-live-resource), transform and motor. All three check overlapping voices, music fades, victory, and three 60-tick save continuations. |
+| Compare Signal Run release Wasm | `node scripts/dev/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json [--phases] [--chromium] [--reads]` | Runs three paired District missions on two trusted release publications in Node, compares full snapshots and verifies same-build save continuation. Add `--phases` for an instrumented pair, `--chromium` for three browser pairs checked against Node or `--reads` for candidate observation costs. No builds or rendering. [Method and limits](../docs/history/performance.md#signal-run-simulation). |
+| Compare playtest digest cost | `node scripts/dev/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json --digests [--chromium] [--native]` | [Times the state hash](../docs/history/performance.md#timing-replay-digests) on 160 District inputs, checks each digest against a full snapshot and restores saves. Use trusted releases. `--native` runs both published binaries on that recording and times the complete CLI replay separately. |
+| Compare packaged simulation CPU | `node --expose-gc scripts/archive/benchmark-packaged-simulation.mjs BASELINE_PACKAGE CANDIDATE_PACKAGE NEW_REPORT.json` | Requires two trusted, verified desktop exports of the same scene and Node; no builds or browser. Five pairs use 240 warmup/measured ticks per side in alternating 12-tick batches, require exact complete final states, and retain phase timings. Parent directory must exist; refuses an existing report. Passing means valid samples/state equality, not an automatic speedup. See [method and limits](../docs/history/performance.md#identical-animation-decoding--2026-10-16). |
+| Compare UI sizing work | `python3 scripts/archive/compare-ui-text-work.py --baseline OLD_UI_TEXT --candidate NEW_UI_TEXT --output NEW_DIRECTORY` | Build and retain both `engine_features --example ui_text` native dev executables from identical fixture sources before timing. Three alternating pairs reuse the existing four-node UI fixture, compare complete layouts/checkpoints and gate requested allocation reductions in validation, layout and ticks. For a focused change, `--improve-stage layout` requires both layout metrics to decrease while other stages must not regress; repeat the flag for more stages. Gate negative controls: `python3 scripts/archive/test_compare_ui_text_work.py`. No compilation or devices; timings include host preemption. Exact native/Wasm check: `CARGO_BUILD_JOBS=2 node crates/engine_features/examples/verify_ui_text.mjs`. [Measurement scope](../docs/history/performance.md#dimensions-only-text-sizing--2026-11-13). |
+| [Compare retained builds on a suite](../docs/history/performance.md#compare-retained-releases) | `node scripts/dev/compare-runtime-replay.mjs --project ROOT --baseline BUILD_JSON --candidate BUILD_JSON --baseline-evidence SIMULATION_DIR --candidate-evidence SIMULATION_DIR --output NEW_DIRECTORY` | Use passing direct-native reports. Supports compressed release evidence, world sessions, platform input and same-build saves. Separates profiling from 1–5 paired Node runs. Check `same_wasm` before interpreting timings. No compilation or package changes. |
+| Compare native runtime performance | `python3 scripts/archive/compare-runtime-performance.py --baseline BASELINE_DIR --candidate CANDIDATE_DIR --output NEW_DIRECTORY` | Three alternating pairs of retained `runtime_hotpaths_bench` and `sprite_animation_bench` executables. Use `--runtime-only` to skip the sprite binary and compare full ticks, validation, throughput and presentation. Both versions must use the same benchmark source, including flat and sixteen-level hierarchy presentation. No builds during timing; exact full state equality required. Fresh output only. See [method and build prerequisites](../docs/history/performance.md#validation-lookup-and-diagnostic-allocation--2026-10-16). |
+| Compare retained native simulation profiles | `python3 scripts/archive/compare-profile-performance.py --baseline BEFORE --candidate AFTER --project FIXTURE --request PROFILE.json --output NEW_DIRECTORY` | Pass two native CLIs, or add `--release-builds` for trusted project release directories. Use a **non-manifest** fixture so both runs cannot dispatch to the same selected worker. Five alternating pairs check executable hashes, workload, catalogs, schedules and full reference digests. Retains profiles and paired median/p95 changes. [Signal Run example and interpretation](../docs/history/performance.md#comparing-retained-native-releases). |
+| Verify time domains and timers | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --time-domains` | SDK native/release Node-Wasm fixture, exact checkpoints/snapshots and six-step continuation at eight observations: fractional scale, pause, cancellation, repetition, acknowledgement and lifetime expiry. Requires 12 GiB free and pinned bindgen; uses the SDK cache, creates no game project. No browser/GPU claim. See [time domains](../docs/architecture/time-domains.md). |
+| Verify hierarchy and retained spatial propagation | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --hierarchy-spatial` | SDK native/Node-Wasm proof, exact bitwise hierarchy oracle, full-vs-retained queries and eight checkpoints with four continuation ticks. `cargo build -p engine_core --example hierarchy_spatial --release --locked`, then run `target/release/examples/hierarchy_spatial --bench` after builds stop for paired consumer timings and deterministic work assertions. No new game or GPU claim. See [core contract](../docs/architecture/core-primitives.md). |
+| Verify budgeted 3D navigation | `node scripts/archive/check-navigation-budgeted.mjs NEW_DIRECTORY` | Shared SDK release native/Node-Wasm complete snapshots and solver checkpoints across eight small trials; quota/capacity, cancellation, geometry, lifetime, pause/inactivity and saves. Requires 12 GiB free and pinned bindgen; writes compressed reports, no private game cache. `navigation_budgeted_bench` separately measures complete CPU tick peaks and planning delay. See [contract](../docs/reference/navigation-budgeted.md). |
+| Verify indexed 3D navigation scaling | `node scripts/archive/check-navigation-scaling.mjs NEW_DIRECTORY` | Shared SDK release native/Node-Wasm queries at 16/64/256/512 regions, zero native allocations for valid mesh checks, original complete-route digests, query allocation bounds, saved-bake reconstruction and existing complete physical traversal/save fixtures. Requires 12 GiB free and pinned bindgen; writes compressed reports. CPU-only; no game or private cache. See [search contract](../docs/reference/navigation.md#indexed-route-searches). |
+| Verify budgeted physical 2D navigation | `node scripts/archive/check-navigation2d-budgeted.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm fixture, exact complete solver checkpoints, running/pending saves, pause, request/map cancellation and owner cleanup. Requires 12 GiB free and pinned bindgen; no game or private target. See [contract and measurement commands](../docs/reference/navigation2d-budgeted.md). |
+| Verify shared destination 2D navigation | `node scripts/archive/check-navigation2d-shared.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm fixture with exact complete checkpoints, partial searches, cancellation, field eviction and served-route restoration. Requires 12 GiB free and pinned bindgen; writes compressed complete fixture JSON. [Contract and benchmark](../docs/reference/navigation2d-shared.md). |
+| Verify runtime composition | `node scripts/archive/check-composition-scaling.mjs NEW_DIRECTORY` | Shared SDK native/release Node-Wasm proof of 8/32/64 actors navigating, animating and using owned timers through deferred destruction and five save points. Complete per-tick state and restored continuation; 12 GiB free and pinned bindgen, no game/private cache/device claim. See [composition scaling](../docs/history/composition-scaling.md). |
+| Compare composed runtime costs | `python3 scripts/archive/compare-composition-scaling.py --baseline RELEASE_EXECUTABLE --candidate RELEASE_EXECUTABLE --output NEW_DIRECTORY --gzip-snapshots` | Retain two `composition_scaling_bench` executables from identical fixture sources. The check alternates three pairs, verifies complete state, and reports paired timing differences by lifecycle stage. Use `--candidate-first` to reverse the order or pass the same binary twice to measure noise. See [protocol and limits](../docs/history/composition-scaling.md#native-performance). |
+| Attribute immutable validation costs | `target/release/examples/composition_validation_bench --samples 100 > NEW_REPORT.json` | Build the current release diagnostic first using the shared SDK target. Unchanged 8/32/64 composition fixture at tick 16; separate elapsed/allocation samples for projection, model/world checks, component probes and 15 indexed restore callbacks plus their ordered pass. Indices belong to the exact built engine, not stable callback names. Pure/read-only callbacks repeat; complete frozen-state guards stay outside timing. No builds during measurement. See [commands, guards and scope](../docs/history/composition-scaling.md#immutable-validation-attribution). |
+| Verify tracked spatial overlaps | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --spatial-overlaps` | Shared SDK native/Node-Wasm proof of enter/exit delivery, sampled membership, lifetime cancellation, pause and exact saved continuation. Requires 12 GiB free and pinned bindgen. No game project or private compiler cache. See [tracked overlaps](../docs/reference/spatial-overlaps.md). |
+| Verify swept trigger intervals | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --swept-triggers` | Shared SDK native/Node-Wasm proof of fast crossings, moving targets, teleport resets and exact saved continuation. Requires 12 GiB free and pinned bindgen; no game or private compiler cache. See [swept triggers](../docs/reference/swept-triggers.md). |
+| Verify camera composition | `node crates/engine_features/examples/verify_camera_composition.mjs NEW_DIRECTORY`; `node scripts/archive/check-follow-camera-browser.mjs --output NEW_DIRECTORY` | Shared SDK native/Wasm checkpoint parity, then actual WebGPU/WebGL camera transition, pause and save rendering. Requires matching CLI/Wasm; no game or private target. See [camera composition](../docs/reference/camera-composition.md). |
+| Verify final camera obstruction | `node crates/engine_physics/examples/verify_camera_composition_obstruction.mjs NEW_DIRECTORY`; `node scripts/archive/check-follow-camera-browser.mjs --output NEW_DIRECTORY` | Bounded native/Wasm obstruction/recovery/save proof, then actual WebGPU/WebGL protected-camera frames. Reuses the SDK target; see [final obstruction](../docs/reference/camera-obstruction.md). |
+| Verify GPU loss reconstruction | `node scripts/archive/check-device-recovery.mjs --output NEW_DIRECTORY` | Requires current SDK `web/pkg` with recovery bindings and pinned Chromium supporting WebGPU/WebGL. Uses one generic shape, destroys/loses each backend, admits a new renderer and checks subsequent submissions plus exact checkpoint equality. No game, Cargo build or private cache; writes a compact report and closes its local HTTP server/browser in `finally`. `node scripts/host/check-renderer-recovery.mjs` is the controlled host-only counterpart. Native recovery is injected by `check-native-player.py`, including exact runtime observation and held-key/save continuation checks. See [device recovery](../docs/architecture/device-recovery.md). |
+| Verify ordinary transform constraints | `node crates/engine_features/examples/verify_transform_constraints.mjs NEW_DIRECTORY`; `node scripts/archive/check-transform-constraints-browser.mjs --output NEW_DIRECTORY` | Shared SDK native/Wasm complete-state proof, then matching stock CLI/Wasm with real WebGPU/WebGL aim/follow and linear/angular damped momentum, target reversal/expiry/reset, save continuation and draw purity. Fresh output and 12 GiB free; no game or private target. See [contract](../docs/reference/transform-constraints.md). |
+| Verify spatial paths and saved followers | `node scripts/archive/check-spatial-paths.mjs NEW_DIRECTORY` | Shared SDK native/release Node-Wasm fixture; complete XY/XYZ motion, pause, source/owner lifecycle and JSON-restored continuation. Requires 12 GiB free and pinned bindgen; compressed traces, no game/private target/device claim. See [contract](../docs/reference/spatial-paths.md). |
+| Verify shared action lifetimes | `node scripts/archive/check-ownership-scopes.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm proof with eight cases and eight complete restored boundaries each: nested cancellation, sibling isolation, timer/message/job/command composition, owner reuse, pause, capacity and release. Requires 12 GiB free and pinned bindgen; gzip traces, no game/private target or device claim. See [ownership scopes](../docs/architecture/ownership-scopes.md). |
+| Check semantic hash allocation work | Build `cargo build --release --locked -j2 -p engine_core --example canonical_hash_bench`, then run `target/release/examples/canonical_hash_bench > NEW_REPORT.json` | Alternating frozen-oracle/candidate samples, exact digests and allocation gates including empty/scalar controls. Shared SDK target; wait for builds to stop before timing. No FPS claim. See [runtime work](../docs/history/runtime-validation-work.md). |
+| Check replay digest allocations | `target/release/examples/canonical_hash_bench --scene-digest` after the build above, then `cargo run --locked -j2 -p engine_features --example animation_validation_allocations -- --rig-digest` | Compares live digests with independent full snapshots in a 256-actor scene and the existing Signal Run rig. Uses the shared SDK target. See [replay digests](../docs/history/runtime-validation-work.md#replay-digests). |
+| Measure atomic staging phases | `python3 scripts/archive/check-atomic-staging.py --output NEW_DIRECTORY` | Shared SDK release core test binary; 1/8/32 edits through 4,096 entities, phase timing/allocation counters and exact checkpoint/save continuation. Optional `--baseline-executable PATH` alternates before/after runs. Fresh output, 12 GiB free; no game/private target or FPS claim. See [measurement contract](../docs/history/atomic-staging-performance.md). |
+| Verify read-only atomic preconditions and timed actions | `node scripts/archive/check-atomic-read-guards.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm complete-state continuation for captured dependencies, absence/null, conflicts, incarnation safety, pause/cancellation and actual JavaScript pending-save transport; also repeated timed-gate refresh/completion and scope retirement. See the [timed action example](../docs/history/timed-gate-trial.md). Compressed traces, no game/private target/device claim. See [atomic commands](../docs/architecture/atomic-commands.md#read-only-preconditions). |
+| Verify typed atomic component edits | `node scripts/archive/check-atomic-components.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm proof of component-local conflicts, preserved unrelated movement, insert/remove, cancellation and complete save continuation. Compressed traces; release `atomic_components_bench` compares whole-entity/component staging without a game or private target. See [atomic commands](../docs/architecture/atomic-commands.md). |
+| Verify atomic runtime batches | `node scripts/archive/check-atomic-commands.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm proof of mixed entity/resource/message commit, rejection, owner cancellation and complete save continuation. Compressed traces; no new game/private target or device claim. See [atomic commands](../docs/architecture/atomic-commands.md). |
+| Verify scoped scalar composition | `node scripts/archive/check-value-modifiers.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm proof of ordered contributions, scoped cancellation, base changes, owner expiry and complete restored continuation. Compressed traces; no game/private target. See [value modifiers](../docs/architecture/value-modifiers.md). |
+| Verify resumable jobs and spatial volumes | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --jobs-volumes` | Shared SDK native/Node-Wasm graph-search fixture: operation quotas, captured volume overlaps, cancellation/revision replacement, pause and exact checkpoint continuation. Requires 12 GiB free and pinned bindgen. No new game/private compiler target, GPU or wall-time latency claim. See [jobs](../docs/architecture/runtime-jobs.md) and [volumes](../docs/reference/spatial-volumes.md). |
 | Verify parallel captured runtime jobs | `node scripts/archive/check-parallel-jobs.mjs NEW_DIRECTORY` | Shared SDK native/Node-Wasm complete checkpoints: one vs four host workers, running/pending restore, cancellation, replacement, owner expiry and atomic callback failure. Wasm takes the serial fallback. Requires 12 GiB free and pinned bindgen; defaults `CARGO_BUILD_JOBS=2`. No private game build or GPU claim. |
 | Benchmark captured runtime jobs | `cargo run --release -p engine_core --example parallel_jobs --locked -j2 -- --benchmark` | Reuses the SDK release target. Emits full-boundary CPU timings for small and expensive integer captures, one warmup and five alternating-order samples for one vs four workers, with exact result checks. Includes queue/validation/thread overhead; small captures may regress. Timing is diagnostic and excluded from native/Wasm equality. |
-| Verify typed queries and checked deferred commands | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --query-commands` | Shared SDK native/Node-Wasm fixture, complete checkpoint/snapshot equality, independent changed-only cursors, deferred edits, cancellation and save continuation. Requires 12 GiB free and pinned bindgen; no game or browser/GPU claim. Build `cargo build -p engine_core --example query_bench --release --locked`, then run `target/release/examples/query_bench` after builds stop for five alternating read-selection allocation/work comparisons. See [contract](../docs/typed-queries.md). |
-| Verify data-sharing primitives | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --data-primitives` | Reuses the SDK target for a core-only native/Node-Wasm fixture: incremental cursors, checked writes, relationship lifetime policies, spatial observations and exact JSON save continuation. No game project or GPU/browser claim. Requires 12 GiB free and pinned bindgen. See [contracts](../docs/core-primitives.md#data-sharing-primitives). |
-| Verify combined core primitives | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --core-primitives` | SDK native/release Node-Wasm exact checkpoints, independent subscribers, domain processing, activation, queries, reparenting and save continuation; no game project. Requires 12 GiB free and pinned bindgen. See [core contracts](../docs/core-primitives.md). |
-| Verify input contexts and buffers | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --input-contexts`, then `node scripts/archive/check-input-contexts-browser.mjs NEW_BROWSER_DIRECTORY` | SDK native/release-Wasm exact saves and continuation, real browser keyboard through GameHost/Rust mapping, controlled gamepad samples and full native replay of captured snapshots. Requires 12 GiB free for builds and pinned bindgen/Playwright; no new game or private cache. See [input contract](../docs/input-contexts.md). |
-| Verify controller ownership and rebinding | `node scripts/archive/check-controllers.mjs NEW_DIRECTORY`, then `node scripts/archive/check-controller-input-browser.mjs NEW_BROWSER_DIRECTORY` | Shared native/Wasm routing, guarded preferences, feedback checkpoint continuation and malformed-save rejection. The browser check requires fresh `web/pkg` and exercises GameHost/Rust UI with controlled Gamepad API observations. Native device injection and save/relaunch are in `check-native-player.py`. Reuses SDK targets; no physical controller or rumble-motor claim. See [controller contract](../docs/controller-input.md). |
+| Verify typed queries and checked deferred commands | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --query-commands` | Shared SDK native/Node-Wasm fixture, complete checkpoint/snapshot equality, independent changed-only cursors, deferred edits, cancellation and save continuation. Requires 12 GiB free and pinned bindgen; no game or browser/GPU claim. Build `cargo build -p engine_core --example query_bench --release --locked`, then run `target/release/examples/query_bench` after builds stop for five alternating read-selection allocation/work comparisons. See [contract](../docs/architecture/typed-queries.md). |
+| Verify data-sharing primitives | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --data-primitives` | Reuses the SDK target for a core-only native/Node-Wasm fixture: incremental cursors, checked writes, relationship lifetime policies, spatial observations and exact JSON save continuation. No game project or GPU/browser claim. Requires 12 GiB free and pinned bindgen. See [contracts](../docs/architecture/core-primitives.md#data-sharing-primitives). |
+| Verify combined core primitives | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --core-primitives` | SDK native/release Node-Wasm exact checkpoints, independent subscribers, domain processing, activation, queries, reparenting and save continuation; no game project. Requires 12 GiB free and pinned bindgen. See [core contracts](../docs/architecture/core-primitives.md). |
+| Verify input contexts and buffers | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY --input-contexts`, then `node scripts/archive/check-input-contexts-browser.mjs NEW_BROWSER_DIRECTORY` | SDK native/release-Wasm exact saves and continuation, real browser keyboard through GameHost/Rust mapping, controlled gamepad samples and full native replay of captured snapshots. Requires 12 GiB free for builds and pinned bindgen/Playwright; no new game or private cache. See [input contract](../docs/reference/input-contexts.md). |
+| Verify controller ownership and rebinding | `node scripts/archive/check-controllers.mjs NEW_DIRECTORY`, then `node scripts/archive/check-controller-input-browser.mjs NEW_BROWSER_DIRECTORY` | Shared native/Wasm routing, guarded preferences, feedback checkpoint continuation and malformed-save rejection. The browser check requires fresh `web/pkg` and exercises GameHost/Rust UI with controlled Gamepad API observations. Native device injection and save/relaunch are in `check-native-player.py`. Reuses SDK targets; no physical controller or rumble-motor claim. See [controller contract](../docs/reference/controller-input.md). |
 | Verify paused browser processing | `node scripts/archive/check-core-primitives-browser.mjs NEW_DIRECTORY NATIVE_REPORT` | Run the combined core proof first; pass its `native.json`. Uses the resulting release fixture Wasm, real Chromium DOM clicks, local storage and shipped clock accounting. Checks pause/save/load/resume against native output. Fresh report/bindings directory; no GPU or standalone IndexedDB-envelope claim. |
-| Verify runtime entity lifecycle | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY` | SDK native/release-Wasm fixture, complete checkpoint/presentation equality, prefab wildcard bindings, atomic reference repair, 2D/3D same-UUID recreation and save continuation. Add `--deferred` for queued spawning/destruction, incarnation-owned cancellation, pause and exact pending/result save restoration. Requires 12 GiB free and pinned bindgen. Fresh evidence directory; no disposable project/cache, browser or GPU claim. See [lifecycle](../docs/entity-lifecycle.md). |
-| Verify objectives, run flow and browser restart | `node scripts/archive/check-game-flow-recipe.mjs NEW_DIRECTORY` | Extends the same two-switch fixture, reuses SDK native/release-Wasm cache; exact checkpoints and native replay of Chromium/WebKit physical input, real save/load buttons and IndexedDB across page reloads. Tests won/failed/held-restart saves and no duplicated effects. Requires 12 GiB free, pinned bindgen and Playwright; closes browsers/server in `finally`. No new game or GPU claim. See [game flow](../docs/objective-game-flow.md). |
-| Verify the controllable character recipe | `node scripts/archive/check-controllable-character.mjs NEW_DIRECTORY` | Builds one SDK native/release-Wasm example using the warm cache; exact full checkpoints, mapped input, collision, sprite/camera/HUD, pause and respawn saved continuation. Requires 12 GiB free and pinned bindgen; fresh evidence directory, no game project or disposable cache. Headless; no browser/GPU claim. See [recipe](../docs/controllable-character.md). |
-| Verify contact reversal and recovery | `node crates/engine_runtime/examples/verify_contact_motion.mjs NEW_DIRECTORY` | Existing native-dev/release-Node-Wasm fixture: separation, tangency, rotating re-entry, explicit recovery and saves. Shared SDK cache, 12 GiB free, pinned bindgen; no GPU claim. See [contract](../docs/contact-motion.md). |
-| Verify collision-aware platform movement | `node crates/engine_runtime/examples/verify_platform_moves.mjs NEW_DIRECTORY` | Existing native-dev/release-Node-Wasm fixture: clipped lift/rotation carry, ceilings, fast crossings, cancellation and complete save continuation. Shared SDK cache, 12 GiB free and pinned bindgen. No new game or GPU claim. See [contract](../docs/platform-moves.md). |
-| Verify coordinated kinematic batches | `node crates/engine_runtime/examples/verify_kinematic_batches.mjs NEW_DIRECTORY` | Shared SDK native-dev/release-Node-Wasm fixture: crossing/rotating/three-member paths, all-or-none rejection, cancellation and complete save continuation. Requires 12 GiB free and pinned bindgen. No game, private cache or GPU/device claim. See [contract](../docs/kinematic-batches.md). |
+| Verify runtime entity lifecycle | `node scripts/archive/check-entity-lifecycle.mjs NEW_DIRECTORY` | SDK native/release-Wasm fixture, complete checkpoint/presentation equality, prefab wildcard bindings, atomic reference repair, 2D/3D same-UUID recreation and save continuation. Add `--deferred` for queued spawning/destruction, incarnation-owned cancellation, pause and exact pending/result save restoration. Requires 12 GiB free and pinned bindgen. Fresh evidence directory; no disposable project/cache, browser or GPU claim. See [lifecycle](../docs/architecture/entity-lifecycle.md). |
+| Verify objectives, run flow and browser restart | `node scripts/archive/check-game-flow-recipe.mjs NEW_DIRECTORY` | Extends the same two-switch fixture, reuses SDK native/release-Wasm cache; exact checkpoints and native replay of Chromium/WebKit physical input, real save/load buttons and IndexedDB across page reloads. Tests won/failed/held-restart saves and no duplicated effects. Requires 12 GiB free, pinned bindgen and Playwright; closes browsers/server in `finally`. No new game or GPU claim. See [game flow](../docs/guides/objective-game-flow.md). |
+| Verify the controllable character recipe | `node scripts/archive/check-controllable-character.mjs NEW_DIRECTORY` | Builds one SDK native/release-Wasm example using the warm cache; exact full checkpoints, mapped input, collision, sprite/camera/HUD, pause and respawn saved continuation. Requires 12 GiB free and pinned bindgen; fresh evidence directory, no game project or disposable cache. Headless; no browser/GPU claim. See [recipe](../docs/guides/controllable-character.md). |
+| Verify contact reversal and recovery | `node crates/engine_runtime/examples/verify_contact_motion.mjs NEW_DIRECTORY` | Existing native-dev/release-Node-Wasm fixture: separation, tangency, rotating re-entry, explicit recovery and saves. Shared SDK cache, 12 GiB free, pinned bindgen; no GPU claim. See [contract](../docs/reference/contact-motion.md). |
+| Verify collision-aware platform movement | `node crates/engine_runtime/examples/verify_platform_moves.mjs NEW_DIRECTORY` | Existing native-dev/release-Node-Wasm fixture: clipped lift/rotation carry, ceilings, fast crossings, cancellation and complete save continuation. Shared SDK cache, 12 GiB free and pinned bindgen. No new game or GPU claim. See [contract](../docs/reference/platform-moves.md). |
+| Verify coordinated kinematic batches | `node crates/engine_runtime/examples/verify_kinematic_batches.mjs NEW_DIRECTORY` | Shared SDK native-dev/release-Node-Wasm fixture: crossing/rotating/three-member paths, all-or-none rejection, cancellation and complete save continuation. Requires 12 GiB free and pinned bindgen. No game, private cache or GPU/device claim. See [contract](../docs/reference/kinematic-batches.md). |
 | Verify the bundled native/Wasm runtime | `node scripts/verify/check-conformance.mjs` | Requires fresh `target/debug/engine` and `web/pkg`; compares complete state. |
-| Verify pose modifiers, morph playback and blended events | `node crates/engine_features/examples/verify_animation_expansion.mjs` | Builds matching release native/Wasm examples with pinned bindgen, then compares complete catalogs, snapshots, checkpoints and saved continuations. Writes `target/animation-expansion-conformance/`; no game startup, authored writes or browser/GPU claim. See [animation contracts](../docs/animation-modifiers.md). |
+| Verify pose modifiers, morph playback and blended events | `node crates/engine_features/examples/verify_animation_expansion.mjs` | Builds matching release native/Wasm examples with pinned bindgen, then compares complete catalogs, snapshots, checkpoints and saved continuations. Writes `target/animation-expansion-conformance/`; no game startup, authored writes or browser/GPU claim. See [animation contracts](../docs/reference/animation-modifiers.md). |
 | Exercise agent discovery and guarded authoring | `python3 scripts/verify/check-agent-workflow.py` | Creates an isolated temporary project and uses MCP to inspect, edit, test and export. |
 | Verify an independent project | `target/debug/engine test --project examples/engine-lab` | Requires that project's current build; runs its declared scenarios and Rust tests. |
 | Verify terrain preparation and gameplay | `node scripts/verify/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY` | Requires a current Engine Lab; retains detached previews, native/Wasm snapshots and save continuations without publishing scene edits. |
-| Verify sprite animation in Lab or Tactics | `node scripts/verify/check-content2d-games.mjs --game lab --output NEW_DIRECTORY --gzip-snapshots` | Use `--game tactics` to check campaign goals and every live unit’s animation. See [diagnosing a failed game probe](../docs/game-verification.md#diagnosing-a-failed-game-probe). Requires a current build. Compares each captured state against native and each save against 30 ticks of a fresh replay from startup. The optional flag compresses full native snapshots. |
+| Verify sprite animation in Lab or Tactics | `node scripts/verify/check-content2d-games.mjs --game lab --output NEW_DIRECTORY --gzip-snapshots` | Use `--game tactics` to check campaign goals and every live unit’s animation. See [diagnosing a failed game probe](../docs/guides/game-verification.md#diagnosing-a-failed-game-probe). Requires a current build. Compares each captured state against native and each save against 30 ticks of a fresh replay from startup. The optional flag compresses full native snapshots. |
 | Verify animated tiles | `node crates/engine_features/examples/verify_tile_animation.mjs`, then `node scripts/archive/check-tile-animation-browser.mjs --output NEW_DIRECTORY` | First builds native/Wasm fixtures and compares exact clocks, terrain/frame sampling and saves; writes `target/tile_animation-*.json`. Browser check needs fresh `web/pkg`, uses that native fixture and an ephemeral static server, and captures both GPU backends with pixel checks. No authored writes or audio. |
 | Verify platforms and drop-through saves | `node scripts/archive/check-platform-course.mjs NEW_OUTPUT_DIRECTORY` | Requires a current Engine Lab; compares existing authored scenarios and native/Wasm state. |
-| Verify 2D shapes, joints and query gameplay | `node crates/engine_physics2d/examples/verify_physics2d.mjs`, then `node scripts/verify/check-mechanics-course.mjs NEW_OUTPUT_DIRECTORY` | Shared release native/Wasm proof, followed by the current compiled Engine Lab course and saved continuation. Neither establishes browser rendering. See [mechanisms](../docs/mechanics2d.md). |
-| Verify world-XY grid navigation | `node crates/engine_features/examples/verify_navigation2d.mjs`, then `node crates/engine_physics2d/examples/verify_physics2d.mjs` | Builds matching native/Wasm examples; compares bounded clearance, routes, source/policy hashes and exact checkpoints, followed by physical follower/one-shot motor continuation. Writes generated evidence under `target/`; no authored writes or browser/audio access. See [routing](../docs/navigation2d.md) and [following](../docs/navigation2d-following.md). |
-| Verify hold interactions from authoring through export | `python3 scripts/verify/check-interaction-project.py --output NEW_DIRECTORY` | Requires fresh CLI, pinned Rust/Wasm/bindgen, SDK npm dependencies and Chromium. Creates a private project, performs guarded scene authoring with retry/conflict checks, and runs full `engine verify`: nine scenarios, exact native/Wasm saves, UI layouts, release export and physical-key/IndexedDB hooks on both backends. Retains source/evidence/export; cleans compiler caches on success and failure unless `--keep-build-cache`. See [interaction patterns](../docs/interaction-patterns.md). |
+| Verify 2D shapes, joints and query gameplay | `node crates/engine_physics2d/examples/verify_physics2d.mjs`, then `node scripts/verify/check-mechanics-course.mjs NEW_OUTPUT_DIRECTORY` | Shared release native/Wasm proof, followed by the current compiled Engine Lab course and saved continuation. Neither establishes browser rendering. See [mechanisms](../docs/reference/mechanics2d.md). |
+| Verify world-XY grid navigation | `node crates/engine_features/examples/verify_navigation2d.mjs`, then `node crates/engine_physics2d/examples/verify_physics2d.mjs` | Builds matching native/Wasm examples; compares bounded clearance, routes, source/policy hashes and exact checkpoints, followed by physical follower/one-shot motor continuation. Writes generated evidence under `target/`; no authored writes or browser/audio access. See [routing](../docs/reference/navigation2d.md) and [following](../docs/reference/navigation2d-following.md). |
+| Verify hold interactions from authoring through export | `python3 scripts/verify/check-interaction-project.py --output NEW_DIRECTORY` | Requires fresh CLI, pinned Rust/Wasm/bindgen, SDK npm dependencies and Chromium. Creates a private project, performs guarded scene authoring with retry/conflict checks, and runs full `engine verify`: nine scenarios, exact native/Wasm saves, UI layouts, release export and physical-key/IndexedDB hooks on both backends. Retains source/evidence/export; cleans compiler caches on success and failure unless `--keep-build-cache`. See [interaction patterns](../docs/reference/interaction-patterns.md). |
 | Verify agent-authored 2D navigation in a new game | `python3 scripts/archive/check-navigation2d-project.py --keep --output NEW_DIRECTORY` | Requires a fresh native CLI plus pinned Rust/Wasm/bindgen and Node. Creates a private scaffolded project, builds matching native/Wasm once, authors through guarded public operations, rejects stale guards, checks typed movement behavior and exact saved continuation. Retains evidence; `--keep` retains successful project sources, failures always retain them. Compiler caches are cleaned unless `--keep-build-cache`. No server, browser or audio. |
 | Draft or regenerate the terrain example | `python3 scripts/dev/prepare-terrain-course.py --replace` | Prepares an existing destination without publishing; imports its atlas and retains the draft/requests. Add `--publish` to write the scene through a guarded transaction. |
 | Draft or regenerate the platform example | `python3 scripts/archive/prepare-platform-course.py` | Writes a scratch draft. `--publish` enables a guarded scene write; an existing destination also requires `--replace`. |
@@ -231,54 +231,54 @@ For ownership-scoped capacity, `node scripts/archive/check-reservations.mjs NEW_
 compares complete native/Node-Wasm traces and saved continuation for eight small
 contention cases. It reuses the SDK target (`-j2`), requires 12 GiB free and the
 evidence budget, retains compressed traces and creates no new game.
-See the [reservation contract](../docs/reservations.md).
+See the [reservation contract](../docs/architecture/reservations.md).
 
 The reservation proof also verifies atomic grant guards: twelve cases of mixed
 commit, invalidation, paused execution and complete native/Wasm save continuation.
 It retains the original eight contention cases and uses the same SDK cache.
 
-The existing runtime-rendering proof also covers [CPU effect materials](../docs/effect-materials.md): native/Wasm initial and continued scene equality, same-backend saved pixels, rejection recovery and stable geometry-buffer/target capacity. It reuses the SDK cache and adds no game project.
+The existing runtime-rendering proof also covers [CPU effect materials](../docs/reference/effect-materials.md): native/Wasm initial and continued scene equality, same-backend saved pixels, rejection recovery and stable geometry-buffer/target capacity. It reuses the SDK cache and adds no game project.
 
 For renderer allocation work, `check-render-hotpaths.py` alternates two prebuilt
 release benchmark executables, checks every captured frame/state and allocation
 reductions, and records timings as diagnostics under external load. It owns no
 Cargo cache and retains bounded reports/logs. See the
-[protocol and limits](../docs/render-hotpaths.md).
+[protocol and limits](../docs/history/render-hotpaths.md).
 
 For stable draw sorting, `check-sorting-work.py BASELINE/native.json
 CANDIDATE/native.json NEW_REPORT.json --self-test` checks sort invocation/comparison
 counts, allocation reductions and exact output using the same instrumented fixture.
-See the [ordering contract](../docs/sorting-work.md).
+See the [ordering contract](../docs/history/sorting-work.md).
 
 For particle expansion scratch, `check-particle-work.py BASELINE/native.json
 CANDIDATE/native.json NEW_REPORT.json --self-test` verifies preparation counters,
 bounded warm reuse and exact pixels/state using the existing instrumented fixture.
-See the [scoped lifetime contract](../docs/particle-scratch-work.md).
+See the [scoped lifetime contract](../docs/history/particle-scratch-work.md).
 
 For deferred environment diagnostics, `check-diagnostic-work.py BASELINE/native.json
 CANDIDATE/native.json NEW_REPORT.json --self-test` compares nested capture work,
 complete report values, pixels and state. Use the same `native,allocation-tracing`
-fixture build on both sides; [protocol and retention bounds](../docs/diagnostic-work.md).
+fixture build on both sides; [protocol and retention bounds](../docs/history/diagnostic-work.md).
 
 For draw-list selection, build `runtime_rendering` with `native,allocation-tracing`
 and use `check-draw-work.py BASELINE/native.json CANDIDATE/native.json NEW_REPORT.json
 --self-test`. It checks stage allocations, exact pixels/state and existing staging
-receipts; [protocol and limits](../docs/draw-selection-work.md). Production players
+receipts; [protocol and limits](../docs/history/draw-selection-work.md). Production players
 do not enable allocation tracing.
 
 For bounded CPU upload staging, `check-staging-work.py BASELINE/native.json
 CANDIDATE/native.json NEW_REPORT.json --self-test` compares warmed allocations,
 exact frames/state and retention receipts without timing gates. It uses the existing
-runtime-rendering fixture and SDK cache; see [the protocol](../docs/staging-work.md).
+runtime-rendering fixture and SDK cache; see [the protocol](../docs/history/staging-work.md).
 
 For decal scratch/receiver work, `check-decal-work.py BASELINE/native.json
 CANDIDATE/native.json NEW_REPORT.json --self-test` checks exact pixels/state and
 work reductions without timing gates. It reads existing reports and creates no
-build cache. See [the fixture and limits](../docs/decal-work.md).
+build cache. See [the fixture and limits](../docs/history/decal-work.md).
 
 Run commands from the repository root. Start with the relevant row in the
-[code map](../docs/code-map.md); it identifies the smallest useful check for a
-change. The [agent quickstart](../docs/agent-quickstart.md) describes public
+[code map](../docs/history/code-map.md); it identifies the smallest useful check for a
+change. The [agent quickstart](../docs/guides/agent-quickstart.md) describes public
 operations. Scripts are callers of those operations, not alternate engine APIs.
 
 For manual play without Studio, use `target/debug/engine play --project GAME`.
@@ -329,7 +329,7 @@ World-resolution checks reuse the existing instance fixture and SDK cache:
 uses the native GPU; `node scripts/archive/check-render-resolution.mjs --output NEW_DIRECTORY`
 uses current `web/pkg` on real WebGPU/WebGL2. The latter closes its server/browser
 in `finally` and retains reports/screenshots without creating a game or build cache.
-See [resolution semantics and measurement limits](../docs/render-resolution.md).
+See [resolution semantics and measurement limits](../docs/reference/render-resolution.md).
 
 Unlit/tone checks reuse the procedural triangle: native
 `cargo test -p engine_render --features native --test unlit --locked -j2 -- --nocapture`
@@ -337,7 +337,7 @@ and real-browser `node scripts/archive/check-unlit-browser.mjs --output NEW_DIRE
 The browser helper supports `--baseline` before a renderer change and
 `--reference BASELINE/report.json` afterward for exact default-image comparison.
 It closes its browser/server in `finally` without creating a game or compiler
-cache. See [color semantics and proof bounds](../docs/unlit-materials.md).
+cache. See [color semantics and proof bounds](../docs/reference/unlit-materials.md).
 
 Toon checks reuse the procedural triangle and instance tables:
 `cargo test -p engine_render --features native --test toon --locked -j2 -- --nocapture`
@@ -345,14 +345,14 @@ and `node scripts/archive/check-toon-browser.mjs --output NEW_DIRECTORY`. Build 
 CLI/Wasm first. They check band boundaries, atlas rows, lighting, batching and
 save restoration. The browser helper also checks camera snapping; native snapping
 uses `cargo test -p engine_render --features native --test camera_snap --locked -j2`.
-See [toon semantics](../docs/toon-materials.md). The procedural
+See [toon semantics](../docs/reference/toon-materials.md). The procedural
 geometry conformance helper compares complete native/Wasm saved continuation.
 
 Material silhouette checks reuse the existing procedural geometry and instances:
 `cargo test -p engine_render --features native --test outlines --locked -j2`
 and `node scripts/archive/check-outlines-browser.mjs --output NEW_DIRECTORY`. Build current
 matching CLI/Wasm first. The browser helper closes its browser/server in `finally`;
-no game or private build cache is created. See [bounds and evidence](../docs/material-outlines.md).
+no game or private build cache is created. See [bounds and evidence](../docs/reference/material-outlines.md).
 
 Compensated camera scrolling uses a small shared scene and the SDK cache:
 `cargo test -p engine_render --features native --test camera_compensation --test camera_compensation_effects --locked -j2`
@@ -361,9 +361,9 @@ Build current matching CLI/Wasm first. The fixture checks pans across snap bound
 edge coverage, coordinate mapping, resize, restoration and stable allocation counters.
 The browser helper owns and closes its server/browser in `finally`; it creates no
 private compiler cache. Run the procedural-geometry helper for complete native/Wasm
-save continuation. See [camera compensation](../docs/render-resolution.md#compensated-scrolling-and-overscan).
+save continuation. See [camera compensation](../docs/reference/render-resolution.md#compensated-scrolling-and-overscan).
 
-Scene-only visual feedback: `node scripts/capture-scene.mjs --project ROOT --request GUARDED_PREVIEW.json --output NEW_DIRECTORY`. It uses the existing effects preview request and current CLI/Wasm without building/exporting. One frame/backend, original guards, exact native/Wasm state, shared player UI, frozen runtime/assets and owned browser/server teardown; see [scope and limits](../docs/scene-capture.md). `node scripts/host/check-capture-scene.mjs` covers admission and exact-state failure checks.
+Scene-only visual feedback: `node scripts/capture-scene.mjs --project ROOT --request GUARDED_PREVIEW.json --output NEW_DIRECTORY`. It uses the existing effects preview request and current CLI/Wasm without building/exporting. One frame/backend, original guards, exact native/Wasm state, shared player UI, frozen runtime/assets and owned browser/server teardown; see [scope and limits](../docs/guides/scene-capture.md). `node scripts/host/check-capture-scene.mjs` covers admission and exact-state failure checks.
 
 ### Manual play comparison
 
@@ -391,7 +391,7 @@ It does not compile, start a browser, run game startup or write authored content
 Open the printed URL through browser UI, then exercise both `backend=webgpu` and
 `backend=webgl`. Controls expose local shadows, UV1/UV transforms, occlusion, morphs,
 distance LOD and shared geometry instances. Visible observations compare the entire
-isolated state before and after draw/pick. [Renderer contracts](../docs/render-capabilities.md)
+isolated state before and after draw/pick. [Renderer contracts](../docs/architecture/render-capabilities.md)
 state limits and focused checks. Retain screenshots/readouts under `test-results/`
 with the build identity; those observations do not verify later builds.
 
@@ -406,7 +406,7 @@ Generated-data fixtures require explicit inputs from the proof you intend to tes
 These options may be combined. Missing input files reject startup; omitted options
 leave their generated-data routes unavailable. Stop the task-owned server when done.
 `python3 scripts/archive/check-fixture-workflows.py` checks routing, input preflight and failed TLS setup cleanup without
-building or launching a browser. See [cloud progress](../docs/cloud-progress.md#bounds-and-evidence)
+building or launching a browser. See [cloud progress](../docs/architecture/cloud-progress.md#bounds-and-evidence)
 for the separate authenticated browser proof.
 
 The same server exposes `/ui-text-capabilities.html`. Its Wide, Narrow and Narrow
@@ -427,7 +427,7 @@ The fixture server also exposes `/world-layers.html?backend=webgpu` and
 contacts, saves/restores exact state, unloads/reloads, and travels with a persistent
 entity while verifying the source stays frozen during candidate preparation.
 
-`node crates/engine_physics/examples/verify_geometry_queries.mjs` compares complete native/Wasm hull/compound simulation and filtered query observations. `node crates/engine_physics/examples/verify_navigation_advanced.mjs` compares traversal, obstacle and crowd state including midair checkpoint continuation. See the bounded [3D collision](../docs/physics3d-geometry.md) and [navigation](../docs/navigation.md) contracts.
+`node crates/engine_physics/examples/verify_geometry_queries.mjs` compares complete native/Wasm hull/compound simulation and filtered query observations. `node crates/engine_physics/examples/verify_navigation_advanced.mjs` compares traversal, obstacle and crowd state including midair checkpoint continuation. See the bounded [3D collision](../docs/reference/physics3d-geometry.md) and [navigation](../docs/reference/navigation.md) contracts.
 
 ## Scene sequence verification
 
@@ -451,7 +451,7 @@ and open `/prefab-capabilities.html?backend=webgpu` and `backend=webgl` with the
 supported browser tools. The fixture checks actual parameter-driven pixel changes,
 stable entity IDs, one owning anchor, explicit override precedence and read-only
 rendering through the existing editor admission path. It creates no audio device.
-See [composition contracts](../docs/prefab-composition.md); the browser checks do
+See [composition contracts](../docs/reference/prefab-composition.md); the browser checks do
 not establish authoring guards or runtime continuation, which have separate tests.
 
 ## Behaviors, UI controls and 2D lighting
@@ -461,7 +461,7 @@ matching native/Wasm hold-interaction fixture and compares full snapshots and JS
 checkpoints, including neutral resume, once-only completion, HUD text and reset
 edges. Requires pinned Rust/Wasm/bindgen and Node; writes
 `target/interaction-patterns-{native,wasm,conformance}.json`. It exercises no browser
-or storage device. See [interaction patterns](../docs/interaction-patterns.md).
+or storage device. See [interaction patterns](../docs/reference/interaction-patterns.md).
 
 `node crates/engine_features/examples/verify_behavior.mjs` compares complete
 native/Wasm behavior catalogs, state machines and checkpoint continuation.
@@ -478,7 +478,7 @@ After matching native CLI/Wasm builds, the read-only fixture server exposes
 `/lighting2d-capabilities.html?backend=webgpu` and `?backend=webgl`. Its comparisons
 exercise actual lit/occluded pixels, masks/layers, parent transforms, legacy
 unlit content and read-only rendering. Use task-owned ports; port 4180 remains
-reserved. The [UI controls guide](../docs/ui-controls.md) defines the real DOM
+reserved. The [UI controls guide](../docs/reference/ui-controls.md) defines the real DOM
 fixture and input checks. Retain new reports under an unused `test-results/`
 directory; earlier screenshots do not verify a later build.
 
@@ -496,19 +496,19 @@ real WebGPU and WebGL ribbon pixels, ordering and immutable draw checks. It also
 compares sequence-controlled live and isolated-preview phases to Rust observations,
 checks visible pause/break/drain/restart behavior, and restores both game saves and
 same-owner preview checkpoints. The helper serves only static fixtures on an ephemeral loopback port, never port 4180, and
-opens no audio device. See [trails](../docs/trails.md) for geometry and preview bounds.
+opens no audio device. See [trails](../docs/reference/trails.md) for geometry and preview bounds.
 
 `verify-game.py` runs `verify-simulation.mjs` against its selected development build
 and declared suite before export. The helper retains native save envelopes, Wasm
 round trips, continued snapshots and the first exact mismatch. See
-[scope and checkpoint selection](../docs/game-verification.md). Regression commands:
+[scope and checkpoint selection](../docs/guides/game-verification.md). Regression commands:
 `node scripts/host/check-verify-simulation.mjs`, `node scripts/browser/check-player.mjs`, and
 `python3 scripts/verify/check-verify-game.py` and `python3 scripts/archive/check-verify-native.py`.
 
 Verification streams stage elapsed times and bounded child build phases to stderr,
 including native/Wasm rebuild reasons and artifact reuse. Its retained report
 separates Cargo's fresh/compiled artifact counts from Rust-test and scenario time.
-See [iteration measurement and progress](../docs/game-verification.md) before
+See [iteration measurement and progress](../docs/guides/game-verification.md) before
 comparing warm, scene-only, tooling-only and gameplay-edit runs. Complete acceptance
 still runs the tests, parity/save checks, UI checks, export and browser checks.
 
@@ -516,12 +516,12 @@ still runs the tests, parity/save checks, UI checks, export and browser checks.
 batching up to 16 scene/viewport queries per engine invocation. Original document
 guards and the observed catalog remain required across batches; capacity failures
 may split, stale observations cannot retry. Individual evidence and all policy
-checks remain. See [batch inspection](../docs/ui.md#batch-authored-observations).
+checks remain. See [batch inspection](../docs/reference/ui.md#batch-authored-observations).
 `ui-checks.mjs` shares diagnostic policy with `verify-player.mjs`; it does not solve
 layout in JavaScript. Run `node scripts/host/check-ui-checks.mjs` for policy negative
 controls and `node scripts/host/check-verify-ui.mjs` for batch splitting, bounded calls,
 large single-report fallback and stale-guard failure handling. `verification.json` supplies viewports and explicit allowances; see
-[verification](../docs/game-verification.md).
+[verification](../docs/guides/game-verification.md).
 
 ### Warm verification measurements
 
@@ -586,7 +586,7 @@ after the comparison; do not copy a Cargo target tree into evidence.
 creates bounded complete WAV/FLAC chunks and `stream.json`, plus an ordered import
 list. It never publishes scenes or writes an asset catalog. Optional FLAC encoding
 requires local ffmpeg; the engine runtime uses its pinned Rust decoder. Import all
-chunks, then the manifest, using `engine asset-import`. See [audio](../docs/audio.md).
+chunks, then the manifest, using `engine asset-import`. See [audio](../docs/reference/audio.md).
 
 After matching native/Wasm builds:
 
@@ -674,7 +674,7 @@ Wasm target, `.tools/bin/wasm-bindgen`, Node and 12 GiB free. It creates JSON re
 and a small Node Wasm package in the fresh output directory; it reuses SDK caches
 and creates no game/cache copy. Inspect `du -sh target test-results` first and clean
 idle incremental/unused profiles at the 8 GiB maintenance trigger. This is physics
-and routing evidence, not GPU evidence. See [the contract](../docs/platformer-navigation2d.md).
+and routing evidence, not GPU evidence. See [the contract](../docs/reference/platformer-navigation2d.md).
 
 `node scripts/archive/check-chunked-tiles.mjs NEW_DIRECTORY` builds an engine-only physical seam fixture using the shared SDK native/release-Wasm caches. Requires the pinned toolchain and wasm-bindgen. Compares complete snapshots, catalog and solver saves with restored continuation; writes JSON and a small Wasm package in a fresh evidence directory. Checks 12 GiB free and creates no independent game build cache. No GPU claim.
 
@@ -695,17 +695,17 @@ and submit the prepared request through `engine transact`.
 
 ### Advanced animation conformance
 
-`node scripts/archive/check-advanced-animation.mjs NEW_OUTPUT_DIRECTORY` builds the engine-only advanced animation fixture in the SDK native dev and release-Wasm caches. It requires 12 GiB free and the pinned wasm-bindgen binary; writes complete raw snapshots/checkpoints and `report.json` to a fresh output. It creates no disposable game project or independent target. It compares shared-body poses, moving foot surfaces, pause/save continuation, motion-warp caps, collision blocking and physical receipts exactly. See [contract](../docs/advanced-animation.md).
+`node scripts/archive/check-advanced-animation.mjs NEW_OUTPUT_DIRECTORY` builds the engine-only advanced animation fixture in the SDK native dev and release-Wasm caches. It requires 12 GiB free and the pinned wasm-bindgen binary; writes complete raw snapshots/checkpoints and `report.json` to a fresh output. It creates no disposable game project or independent target. It compares shared-body poses, moving foot surfaces, pause/save continuation, motion-warp caps, collision blocking and physical receipts exactly. See [contract](../docs/reference/advanced-animation.md).
 
 ### Behavior composition
 
-`node scripts/archive/check-behavior-composition.mjs NEW_OUTPUT_DIRECTORY` requires the pinned Rust/Wasm tools and 12 GiB free. It reuses SDK native-dev/release-Wasm caches and writes compressed exact snapshots/checkpoints and `report.json`. It creates no game workspace. Covers parent timers, inherited transitions, memory-tree tasks, completion/cancel/timeout, pause, signals and dormant save continuation. See [behaviors](../docs/behaviors.md).
+`node scripts/archive/check-behavior-composition.mjs NEW_OUTPUT_DIRECTORY` requires the pinned Rust/Wasm tools and 12 GiB free. It reuses SDK native-dev/release-Wasm caches and writes compressed exact snapshots/checkpoints and `report.json`. It creates no game workspace. Covers parent timers, inherited transitions, memory-tree tasks, completion/cancel/timeout, pause, signals and dormant save continuation. See [behaviors](../docs/reference/behaviors.md).
 
 The behavior composition proof includes independent FSM regions on one actor,
 next-tick targeted interruption, entry/exit receipts, local/global pause and exact
 JSON-restored native/Wasm continuation. It reuses the shared SDK cache with two
 Cargo jobs, checks free space/evidence bounds, pins wasm-bindgen and retains
-compressed traces. See [region semantics](../docs/behaviors.md#independent-state-machine-regions).
+compressed traces. See [region semantics](../docs/reference/behaviors.md#independent-state-machine-regions).
 
 - `node scripts/archive/check-layer-archives.mjs NEW_DIRECTORY`: engine-only native/release-Wasm
   conformance for base-scoped ordinary layer retention, deleted/spawned entities,
@@ -744,7 +744,7 @@ uses SDK native dev and release Wasm caches, requires 12 GiB free and a fresh
 output directory, and retains exact raw snapshots/checkpoints plus `report.json`.
 It covers automatic ground contacts, surface normals/anchors, paused controls,
 capped/blocked balance and save continuation. It creates no game project and
-makes no GPU claim. See [the contract](../docs/character-environment.md).
+makes no GPU claim. See [the contract](../docs/reference/character-environment.md).
 
 ### Skeletal2D proof
 
@@ -756,7 +756,7 @@ With matching fresh `web/pkg`, run `node scripts/archive/check-skeletal2d-browse
 test-results/NEW-SKELETAL-PROOF/engine_features-skeletal2d/native.json` for actual
 WebGPU/WebGL pixel, picking, bounds and save checks. Both retain reports; browser
 acceptance retains rest/bent screenshots and closes its browser/server in finally.
-No independent game or Cargo target is created. See [the contract](../docs/skeletal2d.md).
+No independent game or Cargo target is created. See [the contract](../docs/reference/skeletal2d.md).
 
 ### Expanded 2D lighting
 
@@ -807,11 +807,11 @@ transients. Profiled stepping must preserve every complete state hash; save rest
 is also checked. `--mode default` and `--mode budgeted` isolate either policy.
 It creates no project or private Cargo cache; redirect JSON to a fresh evidence
 file if retaining a run. Timing is host dependent and includes scheduling noise.
-See [the contract and measured tradeoffs](../docs/perception-budgeted.md).
+See [the contract and measured tradeoffs](../docs/reference/perception-budgeted.md).
 
 `node scripts/archive/check-behavior-reactive.mjs NEW_OUTPUT` compares complete native/release-Wasm reactive selector/sequence and parallel all/any task snapshots, pause, cancellation, timeout and saved/dormant continuation. Uses SDK caches, writes fresh reports; no new game. Run matching native CLI and Wasm builds for public integration.
 
-`node scripts/archive/check-navigation3.mjs NEW_OUTPUT` compares six engine-only native/release-Wasm tile-run, rotating-carrier, carving and crowd cases with exact saves. Requires12 GiB free; reuses SDK caches, writes fresh reports and creates no game. See [the contract](../docs/navigation-expansion.md).
+`node scripts/archive/check-navigation3.mjs NEW_OUTPUT` compares six engine-only native/release-Wasm tile-run, rotating-carrier, carving and crowd cases with exact saves. Requires12 GiB free; reuses SDK caches, writes fresh reports and creates no game. See [the contract](../docs/reference/navigation-expansion.md).
 
 `node scripts/archive/check-rotating-carrier.mjs NEW_OUTPUT` compares complete native/release-Wasm off-center3D yaw carry and rotating navigation docking, including mid-rotation saves. Uses SDK caches and a fresh report directory; no game or GPU claim.
 
@@ -824,11 +824,11 @@ fixture is `/terrain-expansion.html?backend=webgpu` / `webgl`; it exercises laye
 textures, triplanar projection, morph selection, cut-cell picking and production
 page admission. Neither fixture creates a new game.
 
-`node scripts/archive/check-terrain.mjs OUTPUT` creates a fresh evidence directory and reuses SDK native/release-Wasm caches for exact full solver continuation and zero-time source-edit comparison. It requires the pinned tools and 12 GiB free; no disposable game build or game startup. See [terrain contract](../docs/terrain3d.md). GPU evidence separately uses `serve-render-capabilities.py --port 4197 --web web` and `/terrain-capabilities.html?backend=webgpu` / `webgl`, after matching CLI/Web builds. Keep readouts/screenshots; stop the fixture server when done.
+`node scripts/archive/check-terrain.mjs OUTPUT` creates a fresh evidence directory and reuses SDK native/release-Wasm caches for exact full solver continuation and zero-time source-edit comparison. It requires the pinned tools and 12 GiB free; no disposable game build or game startup. See [terrain contract](../docs/reference/terrain3d.md). GPU evidence separately uses `serve-render-capabilities.py --port 4197 --web web` and `/terrain-capabilities.html?backend=webgpu` / `webgl`, after matching CLI/Web builds. Keep readouts/screenshots; stop the fixture server when done.
 
 ### Environment lighting acceptance
 
-`node scripts/archive/check-environment.mjs OUTPUT` creates fresh native/Wasm component/save evidence using SDK warm caches (12 GiB free required). It does not render. After matching CLI/Web builds, use `serve-render-capabilities.py --port 4197 --web web` and `/environment-capabilities.html?backend=webgpu` / `webgl` for actual image/probe/lightmap rendering. See [contract and limits](../docs/environment-lighting.md); stop the fixture server afterward.
+`node scripts/archive/check-environment.mjs OUTPUT` creates fresh native/Wasm component/save evidence using SDK warm caches (12 GiB free required). It does not render. After matching CLI/Web builds, use `serve-render-capabilities.py --port 4197 --web web` and `/environment-capabilities.html?backend=webgpu` / `webgl` for actual image/probe/lightmap rendering. See [contract and limits](../docs/reference/environment-lighting.md); stop the fixture server afterward.
 
 ### Decals and particle interactions
 
@@ -839,7 +839,7 @@ and 12 GiB free, reuses SDK caches and creates no game. Use matching CLI/Web bui
 and `serve-render-capabilities.py --port 4197 --web web` with
 `/effects-expansion.html?backend=webgpu` / `webgl` for decals, soft intersections,
 mesh particles, dormant dependencies, invalid admission and read-only rendering.
-Retain readouts/screenshots and stop the server afterward. See [limits](../docs/effects-expansion.md).
+Retain readouts/screenshots and stop the server afterward. See [limits](../docs/reference/effects-expansion.md).
 
 ### Physical character and vehicle acceptance
 
@@ -847,7 +847,7 @@ Retain readouts/screenshots and stop the server afterward. See [limits](../docs/
 native/release-Wasm ragdoll handoffs, pending requests, physical and recovery poses,
 wheel suspension/traction and saved solver continuation in both plugin orders.
 Requires 12 GiB free, reuses SDK caches and retains reports in a fresh
-directory. No new game or GPU claim. See [contract](../docs/physical-characters.md).
+directory. No new game or GPU claim. See [contract](../docs/reference/physical-characters.md).
 
 ### Multiplayer proofs
 
@@ -863,15 +863,15 @@ not claim rendering or multiplayer HTTP transport coverage. The small native
 fixture embeds both authority and peers, so its Wasm is a test harness, not a
 public private-view client bundle. Browser/server cleanup runs in `finally`;
 receipts and bindings stay in the output directory. There is no disposable game
-or copied Cargo target. See [the integration review](../docs/integration-review.md).
+or copied Cargo target. See [the integration review](../docs/history/integration-review.md).
 
-`node scripts/archive/check-network.mjs test-results/NEW` compares complete native/Wasm session and prediction results using SDK caches. `node scripts/archive/prepare-network-browser.mjs test-results/NEW` prepares matching production Wasm bindings, a native loopback server and a two-client fault fixture; it does not start a process or establish browser acceptance. Run its printed command, open `/network.html`, press Run and preserve the actual report. Stop the task-owned server afterward. No disposable project target is created. See [multiplayer](../docs/multiplayer.md).
+`node scripts/archive/check-network.mjs test-results/NEW` compares complete native/Wasm session and prediction results using SDK caches. `node scripts/archive/prepare-network-browser.mjs test-results/NEW` prepares matching production Wasm bindings, a native loopback server and a two-client fault fixture; it does not start a process or establish browser acceptance. Run its printed command, open `/network.html`, press Run and preserve the actual report. Stop the task-owned server afterward. No disposable project target is created. See [multiplayer](../docs/architecture/multiplayer.md).
 
 ### Reverb acceptance
 
 `node scripts/archive/check-audio-reverb.mjs test-results/NEW` uses warm SDK caches for native/Wasm exact intent continuation. `node scripts/archive/prepare-reverb-browser.mjs test-results/NEW-BROWSER PROOF/native.json` copies only the bounded source fixture and production audio adapter; it does not build or launch a browser/server. Serve the resulting directory on loopback and press Run at `/reverb.html` for actual OfflineAudioContext measurements. Retain the report and stop the task-owned server.
 
-`node scripts/archive/check-atlas-packing.mjs test-results/NEW` compares exact native/release-Wasm PNG bytes and frame mapping, retaining `atlas.png`. It reuses SDK caches and creates no game/project build cache. Public apply/retry/conflict/export is covered by CLI `sprites` tests. See [atlas packing](../docs/atlas-packing.md).
+`node scripts/archive/check-atlas-packing.mjs test-results/NEW` compares exact native/release-Wasm PNG bytes and frame mapping, retaining `atlas.png`. It reuses SDK caches and creates no game/project build cache. Public apply/retry/conflict/export is covered by CLI `sprites` tests. See [atlas packing](../docs/reference/atlas-packing.md).
 
 `node scripts/archive/check-rig-mapping.mjs test-results/NEW` compares complete native/Wasm selected-skin proposals and retargeted tracks for a real character with target namespace/case changes and reversed skin order. SDK cache only. Public guarded apply/retry/conflict/continuation is covered by CLI `retargeting` tests.
 
@@ -920,7 +920,7 @@ model values, snapshots and saves through cadence, pause, cancelled candidates,
 archived travel and additive membership. Requires pinned Cargo/wasm-bindgen and
 12 GiB free. It reuses SDK dev/release-Wasm caches, creates no game project and
 retains the full results and report in the fresh evidence directory. No browser/GPU
-claim is made. See [contract](../docs/background-regions.md).
+claim is made. See [contract](../docs/reference/background-regions.md).
 
 ### Character physics expansion
 
@@ -934,7 +934,7 @@ folder with native/Wasm JSON. No new game or GPU claim.
 
 ### Area lighting and transparency
 
-`/render-expansion.html?backend=webgpu` and `?backend=webgl`, served by `serve-render-capabilities.py`, run isolated area-light and weighted-transparency GPU fixtures. Require matching rebuilt CLI/Web, retain the readout/screenshots, and stop the task-owned server. No project or game is created. See [contract](../docs/area-transparency.md).
+`/render-expansion.html?backend=webgpu` and `?backend=webgl`, served by `serve-render-capabilities.py`, run isolated area-light and weighted-transparency GPU fixtures. Require matching rebuilt CLI/Web, retain the readout/screenshots, and stop the task-owned server. No project or game is created. See [contract](../docs/reference/area-transparency.md).
 
 ### Animation expansion
 
@@ -1016,7 +1016,7 @@ stale generation, ownership and world rejection separately.
 
 ## Android development APKs
 
-`package-android.py` is invoked by `engine export --target android --backend native`; it needs Android SDK/platform/build tools, NDK, Java and a current Rust cross-build as described in [mobile exports](../docs/mobile-exports.md). It creates a new APK and retains a project-local development signing key. `--orientation portrait|landscape` and `--icon PNG` (a legacy launcher icon) are optional; `engine export` passes them from its own `--orientation` and `--icon DIR` flags. No store upload or Gradle cache is involved.
+`package-android.py` is invoked by `engine export --target android --backend native`; it needs Android SDK/platform/build tools, NDK, Java and a current Rust cross-build as described in [mobile exports](../docs/guides/mobile-exports.md). It creates a new APK and retains a project-local development signing key. `--orientation portrait|landscape` and `--icon PNG` (a legacy launcher icon) are optional; `engine export` passes them from its own `--orientation` and `--icon DIR` flags. No store upload or Gradle cache is involved.
 
 `prepare-mobile-fixture.py --project NEW_PROJECT` copies the existing Arena scene and adds two touch controls through guarded public operations. `check-mobile-player.py --output OUTPUT --adb ABS_ADB --serial SERIAL` requires its current APK in `OUTPUT/export`; it uninstalls/reinstalls only `com.engine.mobilefixture` (including its old saves), sends actual Android input, checks suspension/relaunch and retains screenshot/diagnostic evidence. It stops the fixture app in `finally`; it does not stop an emulator it did not start. `node scripts/verify/check-mobile-replay.mjs OUTPUT web/pkg` requires matching Wasm and compares full recorded mobile state. Follow the usual proof/cache cleanup discipline; emulator evidence is not physical-mobile performance evidence.
 
@@ -1028,7 +1028,7 @@ exported dedicated fixture and a booted Apple Silicon Simulator. It resets only 
 fixture/test-runner apps, sends real touches through XCTest and verifies OS
 suspension/save restoration. It retains reports, screenshots and XCTest results;
 `finally` stops its apps and removes its unique temporary DerivedData cache. Follow with `check-mobile-replay.mjs OUTPUT web/pkg`.
-See [the iOS guide](../docs/ios-exports.md) for signing bounds and build storage.
+See [the iOS guide](../docs/guides/ios-exports.md) for signing bounds and build storage.
 
 ## Shared UI and combined VFX
 
@@ -1050,7 +1050,7 @@ artifacts. Optional `--tick-p95-ms`, `--draw-p95-ms`, `--frame-p95-ms` fail
 when either density/backend exceeds the selected budget. Evidence includes
 source/artifact hashes, raw samples, screenshots and explicit scope. It reuses
 the SDK target, creates no game project, and retains no copied compiler cache.
-See [combined effects](../docs/effects-preview.md) for metric limits.
+See [combined effects](../docs/reference/effects-preview.md) for metric limits.
 
 ## Browser playtest repair loop
 
@@ -1064,7 +1064,7 @@ recordings, screenshots and reports, with no independent build cache or new game
 `node scripts/archive/playtest-regression.mjs --project ROOT --recording FILE --assertions
 FILE --start fresh --output NEW_CASE` replays the recording with its original
 retained build and writes a scenario for the recorded scene. For a standalone
-bindings directory, use `--pkg ORIGINAL_PKG`. The [playtest contract](../docs/playtest-recording.md)
+bindings directory, use `--pkg ORIGINAL_PKG`. The [playtest contract](../docs/guides/playtest-recording.md)
 covers checkpoint starts and explicit scene paths.
 
 ## Authored follow-camera repair check
@@ -1077,7 +1077,7 @@ It also uses real cursor/click/wheel events to verify plane aiming, stationary
 camera updates, viewport exit, logical-pixel motion and one-shot wheel delivery.
 It owns its loopback server/browser and retains eight PNGs plus a JSON report.
 It creates no game project or compiler cache. Run the matching CLI/Wasm build
-and `verify_rig_camera.mjs` first; see the [camera contract](../docs/cameras.md).
+and `verify_rig_camera.mjs` first; see the [camera contract](../docs/reference/cameras.md).
 
 `node crates/engine_physics/examples/verify_navigation_crowd.mjs` uses the shared
 SDK cache for a no-game 100/128-agent physical navigation fixture. It writes
@@ -1089,7 +1089,7 @@ and wasm-bindgen tools, but no browser, service or asset downloads.
 CLI and Wasm builds. It reuses the arena scene as an input-wiring fixture and
 checks raw device mapping, logical holds, profiling and exact native/Wasm save
 continuation. It writes a small scene and evidence without a new game/cache.
-See [scenario input tapes](../docs/scenario-inputs.md).
+See [scenario input tapes](../docs/guides/scenario-inputs.md).
 
 ## Runtime and rendering primitives
 
@@ -1109,7 +1109,7 @@ after rebuilding the matching CLI and web package. Run
 for WebGPU execution and WebGL2 portable execution/compute rejection. If the
 page never reports (default 120 s, `RUNTIME_RENDERING_TIMEOUT_MS`), the failure
 lists the requests still pending and the last fixture case. See
-[verification scope](../docs/runtime-rendering-verification.md); CPU tests alone
+[verification scope](../docs/history/runtime-rendering-verification.md); CPU tests alone
 are not device evidence. The shared UI cases check nested geometric masks,
 camera viewports and picking, real browser clicks, resize, runtime replacement,
 and save/load. All output directories must be fresh.
@@ -1186,7 +1186,7 @@ Requires unlocked macOS with an output device, pinned tooling and 12 GiB free.
 verified matching artifacts. Reports, saves and packages are retained; temporary
 proof state is cleaned in `finally`. Moving box/physics occlusion is covered by
 `node scripts/archive/check-audio-expansion.mjs NEW_DIRECTORY`. See the
-[native DSP contract](../docs/audio.md#native-desktop-dsp) for device differences.
+[native DSP contract](../docs/reference/audio.md#native-desktop-dsp) for device differences.
 
 ### Structured contact observations
 
@@ -1195,7 +1195,7 @@ compares complete native/Wasm 2D/3D solver-contact checkpoints, geometry oracles
 pause, independent notification readers and saved continuation. It needs the
 pinned Rust/Wasm toolchain, wasm-bindgen and Node, checks for 12 GiB free, reuses
 the SDK target and writes compressed evidence to a fresh directory. No new game,
-private Cargo cache or device is created. See [the contract](../docs/physics-contacts.md).
+private Cargo cache or device is created. See [the contract](../docs/reference/physics-contacts.md).
 
 ### Shared rigid-body controls
 
@@ -1205,7 +1205,7 @@ persistent forces, torque, velocity, wake, pause, cancellation, incarnation
 replacement and save continuation. Independent mass/inertia checks verify the
 physical effect. It uses two build jobs, the shared SDK target and compressed
 traces; it requires 12 GiB free. No game, private Cargo cache or device is created.
-See [the contract](../docs/body-controls.md).
+See [the contract](../docs/reference/body-controls.md).
 
 ### Owned body forces and gravity
 
@@ -1214,7 +1214,7 @@ compares complete native/Wasm snapshots and checkpoints for independent forces,
 gravity priority/direction/scale, cancellation, lifetime cleanup, activity, pause,
 sleep and saved continuation. Requires the pinned Rust/Wasm and wasm-bindgen tools
 and at least 12 GiB free disk. Uses the shared SDK target, two Cargo jobs and a fresh
-evidence directory; no private cache or game. See [the contract](../docs/body-influences.md).
+evidence directory; no private cache or game. See [the contract](../docs/reference/body-influences.md).
 
 ### Body mass distribution
 
@@ -1223,7 +1223,7 @@ compares complete native/Wasm mass-distribution fixtures: center/point impulses,
 principal inertia frames, shape/mass edits, pause, inactivity, sleep, replacement
 and exact save continuation. Requires pinned Rust/Wasm/wasm-bindgen tools and
 12 GiB free; uses the shared SDK target and two jobs. No game or private cache.
-See [the contract](../docs/body-mass-properties.md).
+See [the contract](../docs/reference/body-mass-properties.md).
 
 ### Rigid-body motion settings
 
@@ -1232,7 +1232,7 @@ compares complete native-dev/release-Node-Wasm 2D/3D damping, axis locks,
 sleep/wake, activation, pause, CCD crossings and saved continuation. It checks
 that settings edits retain solver handles. Uses two build jobs, the shared SDK
 cache, compressed traces and a 12 GiB free-space guard. No new game or device
-is created. See [the contract](../docs/body-motion-settings.md).
+is created. See [the contract](../docs/reference/body-motion-settings.md).
 
 ### Pairwise collision exceptions
 
@@ -1241,7 +1241,7 @@ compares complete native-dev/release-Node-Wasm pair filtering for CCD, sensors,
 sleep, capsule/top-down sweeps, removal, incarnation replacement, pause and save
 continuation. Geometric queries retain their own filters. Uses two build jobs,
 the shared SDK cache, compressed traces and a 12 GiB free-space guard. No game,
-private Cargo cache or device is created. See [the contract](../docs/collision-exceptions.md).
+private Cargo cache or device is created. See [the contract](../docs/reference/collision-exceptions.md).
 
 ### Physics materials
 
@@ -1250,7 +1250,7 @@ compares complete native/Node-Wasm floor-and-box traces for friction, bounce,
 combination rules, runtime edits, sleep and saved continuation. It uses the SDK
 `target`, two Cargo jobs, pinned wasm-bindgen and a fresh evidence directory with
 at least 12 GiB free. No game, private cache or GPU/device check is created.
-See [the material contract](../docs/physics-materials.md).
+See [the material contract](../docs/reference/physics-materials.md).
 
 ### Kinematic command conformance
 
@@ -1259,7 +1259,7 @@ checks exact native-dev/release Node-Wasm target motion, teleport, dynamic pushi
 rotation, lifetimes, pause and saved continuation. Requires the pinned Rust/Wasm
 and wasm-bindgen tools and 12 GiB free. Uses the root Cargo cache with two jobs
 and writes compressed observations and a report to a fresh evidence directory.
-It creates no game. See [the contract](../docs/kinematic-commands.md).
+It creates no game. See [the contract](../docs/reference/kinematic-commands.md).
 
 `node crates/engine_runtime/examples/verify_kinematic_sweeps.mjs NEW_DIRECTORY`
 uses the same prerequisites/cache discipline for exact thin-wall, overlap/touch,
@@ -1272,21 +1272,21 @@ It covers hypothetical/chained poses, admitted geometry, queued work, body autho
 and restored/replaced identities. Pair it with `verify_kinematic_sweeps.mjs` for
 prediction-versus-execution coverage. Both reuse the shared root cache, require
 12 GiB free and create a fresh evidence directory. No game or device check. See
-[the motion test contract](../docs/motion-tests.md).
+[the motion test contract](../docs/reference/motion-tests.md).
 
 `node crates/engine_runtime/examples/verify_recovery_test.mjs NEW_DIRECTORY` compares
 complete native-dev/release-Node-Wasm overlap recovery results and unchanged state.
 It covers corners, compounds, tight spaces, budgets, filters, explicit application
 and restore/replacement. It reuses the root target, requires 12 GiB free and creates
 a fresh evidence directory. No game or device check. See
-[recovery tests](../docs/recovery-tests.md).
+[recovery tests](../docs/reference/recovery-tests.md).
 
 `node crates/engine_runtime/examples/verify_slide_test.mjs NEW_DIRECTORY` compares
 complete native-dev/release-Node-Wasm sweep-and-slide plans and saved command state.
 It reuses the existing body-query fixture and SDK target with two Cargo jobs;
 requires pinned Rust/Wasm tools, wasm-bindgen 0.2.129 and 12 GiB free. It retains
 compressed full traces and artifact hashes in the fresh directory.
-No new game, GPU or device proof. See [slide tests](../docs/slide-tests.md).
+No new game, GPU or device proof. See [slide tests](../docs/reference/slide-tests.md).
 
 `node crates/engine_runtime/examples/verify_relative_motion.mjs NEW_DIRECTORY`
 compares complete native-dev/release-Node-Wasm two-body translation queries:
@@ -1294,7 +1294,7 @@ moving crossings and witnesses, compound gaps, filters, replacement history and
 save continuation. It uses the existing fixture, shared target and two Cargo jobs.
 Requires pinned Rust/Wasm, wasm-bindgen 0.2.129 and 12 GiB free. It writes
 compressed traces and artifact hashes to a fresh directory. No device check.
-See [relative motion](../docs/relative-motion.md).
+See [relative motion](../docs/reference/relative-motion.md).
 
 `node crates/engine_runtime/examples/verify_rotation_sweep.mjs NEW_DIRECTORY`
 compares complete native-dev/release-Node-Wasm rotating-door, compound-gap,
@@ -1302,7 +1302,7 @@ translating-pivot, filter and historical-save observations. Uses the existing
 body-query fixture and shared target with two Cargo jobs. Requires pinned
 Rust/Wasm tools, wasm-bindgen 0.2.129 and 12 GiB free. Retains compressed traces
 and artifact hashes in a fresh directory. No game or device check.
-See [rotation-aware sweeps](../docs/rotation-sweeps.md).
+See [rotation-aware sweeps](../docs/reference/rotation-sweeps.md).
 
 `node crates/engine_runtime/examples/verify_rotation_move.mjs NEW_DIRECTORY`
 compares complete native-dev/release-Node-Wasm collision-aware kinematic turns
@@ -1310,7 +1310,7 @@ using the existing body-query fixture. Covers pivots, full winding, compound gap
 translation plus rotation, bounded failures, cancellation and saved continuation.
 Uses the root SDK target with two Cargo jobs and checks 12 GiB free first. It
 saves compressed snapshots and checkpoints with the report. No new game,
-private cache, device or performance claim. See [rotation moves](../docs/rotation-moves.md).
+private cache, device or performance claim. See [rotation moves](../docs/reference/rotation-moves.md).
 
 `node scripts/host/check-ship-shell-host.mjs` (part of `npm run test:host`) runs the web
 ship shell against DOM mocks in plain node: the device-pixel backing store, splash,
@@ -1324,7 +1324,7 @@ emulated safe areas (Chromium is launched once per ratio with
 size, audio unlock, throttle, back, splash and the fatal screen, with a screenshot per case
 (and one with the emulated notch drawn) for judging. Needs `web/pkg`, wasm-bindgen
 0.2.129 and `npm ci` with Playwright's browsers. No audible-output or device claim.
-See [web shipping](../docs/web-shipping.md).
+See [web shipping](../docs/guides/web-shipping.md).
 
 `node scripts/host/check-ship-persistence-host.mjs` (part of `npm run test:host`) runs ship
 persistence in plain node on a fake IndexedDB: strict durability on every readwrite
@@ -1345,7 +1345,7 @@ build swap); `--reuse-exports DIR` with `--game-upgrade` reuses the `export-n` a
 `export-n1` directories of an earlier run. Needs `target/debug/engine`, `web/pkg`, wasm-bindgen 0.2.129 and Playwright's
 browsers; it writes `recovery-*.png`, `fatal-*.png` and `report.json`. IndexedDB flushing
 to disk and a Capacitor WebView are not established. See
-[web shipping](../docs/web-shipping.md#persistence).
+[web shipping](../docs/guides/web-shipping.md#persistence).
 
 ## Phone bring-up kit
 
@@ -1376,27 +1376,27 @@ stops its browser and loopback server in `finally`; it does not compile.
 `ENGINE_INSTANCE_EVIDENCE=/absolute/report/path cargo test -p engine_render
 --features native --test instances --locked -j2` additionally retains native
 Metal PNGs and receipts (the test process starts in the crate directory, so use an
-absolute report path). See [instance rendering](../docs/instance-rendering.md).
+absolute report path). See [instance rendering](../docs/reference/instance-rendering.md).
 
 The GPU particle conformance helper also runs the shared behavior/sequence control
 fixture (`crates/engine_features/examples/support/gpu_controls.rs`), comparing
 complete native/Wasm checkpoints, pending seek requests, pause and deletion
 continuation. `check-runtime-rendering.mjs` exercises the selected sequence preview
 on actual WebGPU and rejects compute admission on WebGL; see
-[verification](../docs/runtime-rendering-verification.md).
+[verification](../docs/history/runtime-rendering-verification.md).
 
 The existing native `runtime_rendering` fixture also writes `visibility-cost.json`:
 eight 4,096-particle GPU emitters with eight/one/zero owners visible, measured with
 blocking readback. Dispatch counts are asserted; noisy timing is diagnostic.
 `check-runtime-rendering.mjs` checks camera re-entry, independent secondary views,
-finite world/local births and saved continuation. See [visibility verification](../docs/runtime-rendering-verification.md).
+finite world/local births and saved continuation. See [visibility verification](../docs/history/runtime-rendering-verification.md).
 
 The GPU particle fixture also covers disk/ring, sphere/shell and cone emission,
 with shared native/browser scenes and exact native/Wasm saved-input continuation.
 For distribution statistics, run the native renderer library test
 `production_gpu_shape_distributions_and_transformed_motion` with `--features native`;
 it requires a real compute adapter and reads transient GPU output only in the test.
-See [the verification guide](../docs/runtime-rendering-verification.md) for commands
+See [the verification guide](../docs/history/runtime-rendering-verification.md) for commands
 and backend limits. Reuse the SDK cache and retain only reports/captures after the proof.
 
 The shared runtime-rendering proof includes CPU/GPU aspect ratio, velocity
@@ -1404,13 +1404,13 @@ alignment and capped stretching. CPU cases execute on WebGL and WebGPU; compute
 cases require WebGPU/native. `verify_particles.mjs` and `verify_gpu_particles.mjs`
 cover complete saved-input and derived-velocity continuation. Native library tests
 also check geometry fallbacks, culling bounds and actual GPU geometry readback;
-see [particle quad geometry](../docs/particle-billboards.md).
+see [particle quad geometry](../docs/reference/particle-billboards.md).
 
 The shared runtime-rendering fixture also checks CPU particle-attached ribbons,
 death/expiration counterfactuals and exact saved redraw on Metal/WebGPU/WebGL.
-See [particle trails](../docs/particle-trails.md) and its native/Wasm continuation helper.
+See [particle trails](../docs/reference/particle-trails.md) and its native/Wasm continuation helper.
 
-The runtime-rendering fixture also verifies [soft billboard trails](../docs/soft-trails.md):
+The runtime-rendering fixture also verifies [soft billboard trails](../docs/reference/soft-trails.md):
 moving opaque intersections, named/padded views, weighted/additive blending,
 unchanged hard defaults and exact restored pixels on Metal/WebGPU/WebGL.
 
@@ -1425,7 +1425,7 @@ ordinary prepared spawning. Writes compressed traces, `work.json` and
 `report.json`; calls `finish_proof` in `finally`. No game project, device execution,
 private Cargo cache, frame-time claim or automatic deletion of retained evidence.
 
-For [shared 3D destination searches](../docs/navigation-shared.md),
+For [shared 3D destination searches](../docs/reference/navigation-shared.md),
 `node scripts/archive/check-navigation-shared.mjs NEW_DIRECTORY` compares complete
 native/Wasm state and five saved continuations across eleven small cases. It reuses
 SDK caches (`-j2`), checks disk/evidence budgets and retains compressed observations.
@@ -1433,7 +1433,7 @@ SDK caches (`-j2`), checks disk/evidence budgets and retains compressed observat
 compares common and unrelated goals, reporting peak/total CPU work, latency and
 cold saves separately; wall-clock results on a busy host are not thresholds.
 
-For [bounded 3D corridor smoothing](../docs/navigation-smoothing.md),
+For [bounded 3D corridor smoothing](../docs/reference/navigation-smoothing.md),
 `node scripts/archive/check-navigation-smoothing.mjs NEW_DIRECTORY` compares full
 native/Wasm pure geometry reports and physical saves across all three planners,
 moving blockers, pause/cancel and saved continuation. It builds one SDK example
@@ -1443,7 +1443,7 @@ proof cleanup from `finally`; no game/private target, browser or device is creat
 `cargo run --release --locked -j2 -p engine_physics --example navigation_smoothing_bench`
 prints bounded path-quality assertions and busy-host CPU/save observations.
 
-For [crowd scoring and congestion](../docs/navigation-crowds.md),
+For [crowd scoring and congestion](../docs/reference/navigation-crowds.md),
 `node scripts/archive/check-navigation-congestion.mjs NEW_DIRECTORY` compares 360 exact
 native/Wasm checkpoint hashes and selected complete states, with cold JSON saves,
 cancellation and destroyed-neighbor cleanup. It uses the shared SDK cache with
@@ -1453,7 +1453,7 @@ The `navigation_congestion` example accepts `--benchmark` for 32/64/128-actor
 arrival/stall/CPU measurements and `--profile` for phase/system timings. These
 checks create no game, browser or devices and do not assert frame-rate thresholds.
 
-For [reserved navigation passages](../docs/navigation-passages.md), run
+For [reserved navigation passages](../docs/reference/navigation-passages.md), run
 `node scripts/archive/check-navigation-passages.mjs NEW_DIRECTORY`. It builds matching
 release native/Wasm fixtures in the shared SDK cache and compares ten doorway
 cases, every checkpoint boundary, selected full state and cold save continuation.
@@ -1463,7 +1463,7 @@ private target or device access. The same example's `--benchmark` alternates
 uncoordinated/coordinated four-actor doorway runs and records arrivals and CPU
 times without timing thresholds.
 
-For [entity-targeted navigation](../docs/navigation-targets.md), run
+For [entity-targeted navigation](../docs/reference/navigation-targets.md), run
 `node scripts/archive/check-navigation-targets.mjs NEW_DIRECTORY`. It compares complete
 native/Wasm checkpoint boundaries and cold continuation for moving targets through
 two doors and back, holding jitter, target replacement, inside cancellation, pause,
@@ -1472,7 +1472,7 @@ changes and stable-ticket samples. It uses shared SDK caches, requires 12 GiB fr
 and evidence within 8 GiB, and calls `finish_proof` in `finally`. No new game,
 private target cache or device-performance claim.
 
-For [automatic passage routing](../docs/navigation-route-passages.md), run
+For [automatic passage routing](../docs/reference/navigation-route-passages.md), run
 `node scripts/archive/check-navigation-route-passages.mjs NEW_DIRECTORY`. It compares
 native/Wasm two-door, queue, planner, smoothing, redirect/cancel, retry and pause
 cases plus a legacy explicit passage. Every boundary is compared exactly, with
@@ -1481,7 +1481,7 @@ assertions check repeated planning. Uses the SDK target, requires 12 GiB free
 and evidence within budget, retains compressed reports, and calls
 `finish_proof` in `finally`. No game, private cache or device access.
 
-For the [web platform slice](../docs/web-shipping.md#platform), `node scripts/host/check-ship-telemetry-host.mjs`
+For the [web platform slice](../docs/guides/web-shipping.md#platform), `node scripts/host/check-ship-telemetry-host.mjs`
 (part of `npm run test:host`) needs only node: the D9 lane order, the slice around a fake
 driver and the uploader on a fake clock. `node scripts/browser/check-ship-telemetry.mjs --project
 examples/platform-fixture --web WEB --output NEW_DIR` exports the fixture with `--shell ship`

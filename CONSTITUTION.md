@@ -36,7 +36,7 @@ Traditional game engines trap project state inside opaque GUI editors, mix rende
 
 ### Article IV — Safety, Architecture & Dependency Discipline
 - **Enforced `unsafe` boundaries**: Safety and clarity are non-negotiable. All simulation, model, asset, physics, rendering, runtime, and platform-logic crates compile with `#![forbid(unsafe_code)]` (or `#![cfg_attr(not(test), forbid(unsafe_code))]` where native test-only allocation instrumentation exists). Production `unsafe` is strictly quarantined to the single audited zero-dependency worker pool (`engine_parallel`) and OS/C-ABI/JNI host boundaries (`engine_desktop`, `engine_ios_scene`, `engine_cli`, Android FFI shim), enforced offline by [`scripts/check-unsafe-policy.py`](scripts/check-unsafe-policy.py). Reach for data-oriented safe Rust, slice chunking, and stack scratch buffers before ever considering `unsafe`.
-- **Strict, reviewable crate boundaries**: Dependencies flow cleanly through the layers defined in [architecture.md](docs/architecture.md) and enforced offline by [`scripts/check-architecture.py`](scripts/check-architecture.py). Never widen the allowlist merely to silence a check.
+- **Strict, reviewable crate boundaries**: Dependencies flow cleanly through the layers defined in [architecture.md](docs/architecture/architecture.md) and enforced offline by [`scripts/check-architecture.py`](scripts/check-architecture.py). Never widen the allowlist merely to silence a check.
 - **Zero dependency sprawl**: Keep `Cargo.lock` tight and deliberate. Do not add external crates or `build.rs` scripts casually when clean, small, zero-dependency Rust solves the problem better and keeps compile times and Wasm sizes lean.
 - **Reproducible hygiene**: LF-only line endings (`0` CRLF), `--locked` builds, zero Clippy warnings (`-D warnings`), and clean formatting across Rust, Python, and Studio JS/CSS.
 
@@ -51,7 +51,7 @@ Traditional game engines trap project state inside opaque GUI editors, mix rende
 
 ### Article VII — Backwards Compatibility & Honest Evolution
 - **Stable public contracts**: Keep `engine.toml`, `engine.*@1` wire schemas, `crates/engine_*` crate names, the legacy `engine` CLI alias alongside `kiln`, and the standalone `web/ship/ship.js` export shell stable.
-- **Honest save semantics**: Exact checkpoints bind strictly to simulation identity (`identities.simulation`); durable player progress uses explicit versioned migrations ([`docs/progress-saves.md`](docs/progress-saves.md)). Never fake compatibility by silently dropping validation.
+- **Honest save semantics**: Exact checkpoints bind strictly to simulation identity (`identities.simulation`); durable player progress uses explicit versioned migrations ([`docs/architecture/progress-saves.md`](docs/architecture/progress-saves.md)). Never fake compatibility by silently dropping validation.
 
 ### Article VIII — Shipped Games Must Feel Great to Play
 - **Native desktop excellence**: Windowed desktop players must launch fast (parallel asset decode), pick the discrete GPU by default, pace frames smoothly without OS timer stalls (`Mailbox`/`Immediate`/adaptive polling), mix glitch-free real-time audio, support instant `F6` live hot-reload and `F3` telemetry during development, and ship cleanly as standalone executables.
@@ -67,7 +67,7 @@ Staying sharp requires saying **no** clearly. Kiln is **not**:
 - **An AI-at-runtime engine or natural-language prompt DSL**: Coding agents author real Rust and deterministic `engine.script@1` scripts *during development*. Shipped games never require an LLM, API key, or inference service to run.
 - **A photorealistic AAA cinematic suite**: Kiln targets crisp, expressive, high-framerate 2D and stylized/PBR 3D games—not ray-traced Hollywood film pipelines, multi-gigabyte shader monoliths, or closed console SDK lock-in.
 - **A GUI-only black-box editor**: Kiln Studio is a fast, visual client of the structured project service—never a walled garden of opaque binary scenes or click-only workflows.
-- **A hosted cloud/MMO platform**: Hosted accounts, matchmaking servers, NAT-traversal relays, asset marketplaces, and built-in TLS termination stay outside core engine scope (bounded loopback/LAN authoritative co-op remains supported via [`docs/multiplayer.md`](docs/multiplayer.md)).
+- **A hosted cloud/MMO platform**: Hosted accounts, matchmaking servers, NAT-traversal relays, asset marketplaces, and built-in TLS termination stay outside core engine scope (bounded loopback/LAN authoritative co-op remains supported via [`docs/architecture/multiplayer.md`](docs/architecture/multiplayer.md)).
 - **A kitchen-sink crate aggregator**: Every dependency must earn its compile time, binary size, and maintenance cost.
 
 ---
@@ -77,7 +77,7 @@ Staying sharp requires saying **no** clearly. Kiln is **not**:
 Before building a new feature, subsystem, or optimization—human or agent—run it through these six questions:
 
 1. **Purpose**: Does this concretely advance **game-making capability**, **runtime/desktop/web performance**, or the **agent + human edit-to-verify loop**?
-2. **Layering**: Is it placed in the **lowest reusable crate** ([`docs/architecture.md`](docs/architecture.md)) with zero game-policy leakage?
+2. **Layering**: Is it placed in the **lowest reusable crate** ([`docs/architecture/architecture.md`](docs/architecture/architecture.md)) with zero game-policy leakage?
 3. **Invariants**: Does it preserve **bit-exact native == `wasm32` determinism** ([`scripts/check-determinism-math.py`](scripts/check-determinism-math.py)), **strict `#![forbid(unsafe_code)]` boundaries** ([`scripts/check-unsafe-policy.py`](scripts/check-unsafe-policy.py)), **zero unnecessary external crates**, and **clean `web/ship/` isolation**?
 4. **Agent & Human Parity**: If it introduces an authored component, setting, or diagnostic, is it **schema-backed**, **zero-compile inspectable/validated** via `kiln` CLI/MCP, and surfaced cleanly in Studio where appropriate?
 5. **Performance Budget**: Does it keep steady-state hot paths **zero-alloc / scratch-reusing** and pass `scripts/check-perf-smoke.py` without regression?
@@ -91,10 +91,11 @@ If a proposal fails one of these checks, redesign it before shipping rather than
 
 - **Project Constitution**: `CONSTITUTION.md` *(this file — mission, non-negotiable principles, non-goals, and alignment gate)*
 - **Contributor & Agent Operating Rules**: [`AGENTS.md`](AGENTS.md)
-- **Layer & Dependency Policy**: [`docs/architecture.md`](docs/architecture.md) & [`docs/architecture.json`](docs/architecture.json)
-- **Subsystem Owners & Verification Routes**: [`docs/code-map.md`](docs/code-map.md)
-- **Domain Invariants**: [`docs/engine-contracts.md`](docs/engine-contracts.md)
-- **Implementation Reality**: [`docs/implementation-status.md`](docs/implementation-status.md)
-- **Performance Evidence & Budgets**: [`docs/performance.md`](docs/performance.md)
+- **Engineering Map & Crate Layers**: [`ARCHITECTURE.md`](ARCHITECTURE.md)
+- **Layer & Dependency Policy**: [`docs/architecture/architecture.md`](docs/architecture/architecture.md) & [`docs/architecture.json`](docs/architecture.json)
+- **Subsystem Owners & Verification Routes**: [`docs/history/code-map.md`](docs/history/code-map.md)
+- **Domain Invariants**: [`docs/architecture/engine-contracts.md`](docs/architecture/engine-contracts.md)
+- **Implementation Reality**: [`docs/history/implementation-status.md`](docs/history/implementation-status.md)
+- **Performance Evidence & Budgets**: [`docs/history/performance.md`](docs/history/performance.md) & [`docs/reference/benchmarks.md`](docs/reference/benchmarks.md)
 
 **Amendments**: This constitution is living, not sacred dogma—but changes to core principles or non-goals must be made **explicitly** in a reviewed commit to `CONSTITUTION.md` (alongside any required updates to `docs/architecture.json` or `AGENTS.md`), never through quiet drift.

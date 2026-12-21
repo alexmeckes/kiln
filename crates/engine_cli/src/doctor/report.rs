@@ -209,22 +209,22 @@ impl Report {
         let reference = details.get("reference").unwrap_or(&details);
         let remediation = match stage {
             "build" => {
-                json!({"summary":"Build explicitly, then rerun doctor; no bundled fallback was used.","command":["engine","build","--project","PROJECT","--profile","dev"],"guide":"docs/build-identities.md"})
+                json!({"summary":"Build explicitly, then rerun doctor; no bundled fallback was used.","command":["engine","build","--project","PROJECT","--profile","dev"],"guide":"docs/architecture/build-identities.md"})
             }
             "prerequisites" if code == "build_storage_low" => {
                 json!({"summary":"Free disk space (at least 12 GiB required for build headroom; clean stale exports or Cargo target directories), then rerun doctor.","guide":"README.md"})
             }
             "prerequisites" => {
-                json!({"summary":"Install/configure the reported prerequisite for this target, then rerun doctor.","guide":match self.target { crate::export::ExportTarget::Ios=>"docs/ios-exports.md",crate::export::ExportTarget::Android=>"docs/mobile-exports.md", _=>"README.md"}})
+                json!({"summary":"Install/configure the reported prerequisite for this target, then rerun doctor.","guide":match self.target { crate::export::ExportTarget::Ios=>"docs/guides/ios-exports.md",crate::export::ExportTarget::Android=>"docs/guides/mobile-exports.md", _=>"README.md"}})
             }
             "target" => {
-                json!({"summary":"Use supported content or choose a compatible export host; rerun the original validators after a guarded edit.","command":["engine","inspect","--source-only","--project","PROJECT",scene.unwrap_or("SCENE")],"guide":"docs/project-doctor.md"})
+                json!({"summary":"Use supported content or choose a compatible export host; rerun the original validators after a guarded edit.","command":["engine","inspect","--source-only","--project","PROJECT",scene.unwrap_or("SCENE")],"guide":"docs/guides/project-doctor.md"})
             }
             "platform" => {
-                json!({"summary":"Fix platform.toml or the game's platform manifest, run engine build (a bindings edit changes the source hash), then rerun doctor.","guide":"docs/project-doctor.md"})
+                json!({"summary":"Fix platform.toml or the game's platform manifest, run engine build (a bindings edit changes the source hash), then rerun doctor.","guide":"docs/guides/project-doctor.md"})
             }
             _ => {
-                json!({"summary":"Inspect the original source and component contract, then prepare a guarded repair; do not refresh guards blindly.","command":["engine","inspect","--source-only","--project","PROJECT",scene.unwrap_or("SCENE")],"discover":component.as_ref().map(|name|json!({"operation":"get","kind":"component","name":name})),"guide":"docs/agent-quickstart.md"})
+                json!({"summary":"Inspect the original source and component contract, then prepare a guarded repair; do not refresh guards blindly.","command":["engine","inspect","--source-only","--project","PROJECT",scene.unwrap_or("SCENE")],"discover":component.as_ref().map(|name|json!({"operation":"get","kind":"component","name":name})),"guide":"docs/guides/agent-quickstart.md"})
             }
         };
         self.findings.push(Finding {

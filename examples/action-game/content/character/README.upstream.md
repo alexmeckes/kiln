@@ -14,7 +14,7 @@ Textured. Animations. Skins. [Issues: non-Khronos mark]
 
 * [Display](https://github.khronos.org/glTF-Sample-Viewer-Release/?model=https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/./Models/CesiumMan/glTF-Binary/CesiumMan.glb) in SampleViewer
 * [Download GLB](https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/./Models/CesiumMan/glTF-Binary/CesiumMan.glb)
-* [Model Directory](./)
+* [Model Directory](.)
 
 ## Screenshot
 

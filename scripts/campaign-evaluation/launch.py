@@ -20,7 +20,7 @@ REQUIRED_CONTROLS = {
     "stale_publication", "false_assertion", "button_negatives", "delivery_negatives",
 }
 EXECUTABLE_PATHS = {
-    "protocol": SDK / "docs/agent-campaign-evaluation.md",
+    "protocol": SDK / "docs/history/agent-campaign-evaluation.md",
     "runner": SDK / "scripts/dev/run-agent-evaluation.py",
     "launcher": Path(__file__), "support": Path(__file__).with_name("support.py"),
     "scorer": Path(__file__).with_name("evaluate.mjs"),

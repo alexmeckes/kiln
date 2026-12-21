@@ -71,7 +71,7 @@ for (const path of [
   './performance-campaign-acceptance.mjs',
   './performance-browser.mjs',
   './browser-stream-evidence.mjs',
-  '../docs/performance-milestone.md',
+  '../docs/history/performance-milestone.md',
 ]) {
   const bytes = await readFile(new URL(path, import.meta.url));
   const name = path.split('/').at(-1);
@@ -93,7 +93,7 @@ const report = {
   harness_sha256: hash(await readFile(new URL(import.meta.url))),
   probe_sha256: hash(await readFile(new URL('./performance-campaign-probe.mjs', import.meta.url))),
   protocol_sha256: hash(
-    await readFile(new URL('../docs/performance-milestone.md', import.meta.url)),
+    await readFile(new URL('../docs/history/performance-milestone.md', import.meta.url)),
   ),
   machine: {
     cpu: cpus()[0]?.model,
