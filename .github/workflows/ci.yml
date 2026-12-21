@@ -89,7 +89,7 @@ jobs:
       - run: node scripts/check-verify-simulation.mjs
       - run: cargo build -p engine_cli --example debug_faults --locked
       - name: Failed change evaluations never publish
-        run: cargo test -p engine_cli --test it --locked -- changes_evaluation:: --ignored
+        run: 'cargo test -p engine_cli --test it --locked -- changes_evaluation:: --ignored'
       - name: Verify debugger fixture storage headroom
         run: |
           python3 - <<'PY'
