@@ -23,13 +23,7 @@ pub fn add_collision_exception(
     a: &EntityLifetime,
     b: &EntityLifetime,
 ) -> Result<bool, String> {
-    if [a, b]
-        .iter()
-        .any(|p| w.get::<crate::RigidBody2d>(&p.entity_id).is_none())
-    {
-        return Err("Collision exceptions require two bodies in the selected dimension".into());
-    }
-    collision_exceptions::insert_collision_exception::<2>(w, a, b)
+    collision_exceptions::add_for_body::<2, crate::RigidBody2d>(w, a, b)
 }
 pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
     let next = collision_exceptions::retain_collision_exceptions::<2>(w, |w, id| {
@@ -44,17 +38,7 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
     // Filtering changes are not transform changes. Explicitly dirty affected
     // colliders so even resting/previously filtered pairs get reconsidered.
     // Rapier's hook setter alone does not mark narrow-phase groups dirty.
-    let changed: BTreeSet<_> = next
-        .iter()
-        .filter(|p| !state.collision_exceptions.contains(p))
-        .chain(
-            state
-                .collision_exceptions
-                .iter()
-                .filter(|p| !next.contains(p)),
-        )
-        .flat_map(|p| [&p.a.entity_id, &p.b.entity_id])
-        .collect();
+    let changed = collision_exceptions::changed_entities(&state.collision_exceptions, &next);
     for (id, link) in &state.links {
         let hooks = if next.iter().any(|p| p.other(id).is_some()) {
             ActiveHooks::FILTER_CONTACT_PAIRS | ActiveHooks::FILTER_INTERSECTION_PAIR
@@ -79,36 +63,23 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn validate_applied(state: &PhysicsState) -> Result<(), String> {
-    collision_exceptions::validate_pairs(&state.collision_exceptions)?;
-    for p in &state.collision_exceptions {
-        for pin in [&p.a, &p.b] {
-            if state
-                .links
-                .get(&pin.entity_id)
-                .is_none_or(|l| l.generation != pin.generation)
-            {
-                return Err(
-                    "Applied collision exception disagrees with physical incarnation".into(),
-                );
-            }
-        }
-    }
-    Ok(())
+    collision_exceptions::validate_applied_pairs(&state.collision_exceptions, |id| {
+        state.links.get(id).map(|l| l.generation)
+    })
 }
 /// Physical caches are reconciled before this view is used; no UUID repinning.
 pub(crate) fn excluded_colliders(state: &PhysicsState, id: &str) -> BTreeSet<(u32, u32)> {
-    state
-        .collision_exceptions
-        .iter()
-        .filter_map(|p| p.other(id))
-        .filter_map(|p| {
+    collision_exceptions::excluded_raw_handles(
+        &state.collision_exceptions,
+        id,
+        |eid, generation| {
             state
                 .links
-                .get(&p.entity_id)
-                .filter(|l| l.generation == p.generation)
-        })
-        .map(|l| l.collider.into_raw_parts())
-        .collect()
+                .get(eid)
+                .filter(|l| l.generation == generation)
+                .map(|l| l.collider.into_raw_parts())
+        },
+    )
 }
 pub(crate) fn excludes(state: &PhysicsState, a: &str, b: &str) -> bool {
     state
@@ -119,8 +90,7 @@ pub(crate) fn excludes(state: &PhysicsState, a: &str, b: &str) -> bool {
 type HandlePair = ((u32, u32), (u32, u32));
 pub(crate) struct PairFilter(BTreeSet<HandlePair>);
 fn key(a: ColliderHandle, b: ColliderHandle) -> HandlePair {
-    let (a, b) = (a.into_raw_parts(), b.into_raw_parts());
-    if a < b { (a, b) } else { (b, a) }
+    collision_exceptions::handle_pair_key(a.into_raw_parts(), b.into_raw_parts())
 }
 impl PairFilter {
     pub fn new(state: &PhysicsState) -> Self {

@@ -480,6 +480,30 @@ where
     ParallelPool::global().for_each_row_band_mut(slice, row_stride, min_rows, f);
 }
 
+/// Deterministically map `0..len` in parallel chunks, returning results in ascending index
+/// order or the exact first error in ascending index order.
+pub fn try_map_indexed<T, E, F>(len: usize, min_chunk: usize, f: F) -> Result<Vec<T>, E>
+where
+    T: Send,
+    E: Send,
+    F: Fn(usize) -> Result<T, E> + Sync,
+{
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let mut slots: Vec<Option<T>> = (0..len).map(|_| None).collect();
+    try_for_each_chunk_mut(&mut slots, min_chunk, |base, chunk| {
+        for (offset, slot) in chunk.iter_mut().enumerate() {
+            *slot = Some(f(base + offset)?);
+        }
+        Ok(())
+    })?;
+    Ok(slots
+        .into_iter()
+        .map(|slot| slot.expect("every parallel slot populated"))
+        .collect())
+}
+
 #[cfg(any(not(target_arch = "wasm32"), test))]
 #[inline]
 fn chunk_range(len: usize, chunks: usize, idx: usize) -> Range<usize> {
@@ -920,6 +944,23 @@ mod tests {
             assert_eq!(nested.into_iter().sum::<usize>(), outer.len());
         });
         assert_eq!(count.load(Ordering::Relaxed), 128);
+    }
+
+    #[test]
+    fn try_map_indexed_preserves_exact_order_and_first_error() {
+        let values = try_map_indexed(64, 4, |i| Ok::<usize, usize>(i * 3 + 1)).unwrap();
+        let expected: Vec<usize> = (0..64).map(|i| i * 3 + 1).collect();
+        assert_eq!(values, expected);
+
+        let err = try_map_indexed(64, 4, |i| {
+            if i == 17 || i == 41 || i == 60 {
+                Err(format!("err-{i}"))
+            } else {
+                Ok(i)
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err, "err-17");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

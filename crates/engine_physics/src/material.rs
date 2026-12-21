@@ -18,15 +18,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     )
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for (view, material) in world.iter_views_with::<PhysicsMaterial3d>() {
-        material.validate()?;
-        if view.get::<crate::RigidBody>().is_none() || view.get::<crate::Collider>().is_none() {
-            return Err(
-                "Physics material requires a body and collider in the selected dimension".into(),
-            );
-        }
-    }
-    Ok(())
+    engine_core::physics_material::validate_world::<3, crate::RigidBody, crate::Collider>(world)
 }
 fn backend_rule(rule: MaterialCombineRule) -> CoefficientCombineRule {
     match rule {

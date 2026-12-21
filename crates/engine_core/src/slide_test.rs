@@ -81,6 +81,38 @@ impl SlideTestResult {
         Ok(())
     }
 }
+/// Shared slide planning entry point for both dimensional physics adapters.
+#[doc(hidden)]
+pub fn test_slide<const D: u8>(
+    target: &EntityLifetime,
+    request: &SlideTest,
+    mut test_motion: impl FnMut(&MotionTest) -> Result<MotionTestResult, String>,
+    mut test_recovery: impl FnMut(
+        &crate::recovery_test::RecoveryTest,
+    ) -> Result<crate::recovery_test::RecoveryTestResult, String>,
+) -> Result<SlideTestResult, String> {
+    resolve::<D>(target, request, |motion| {
+        let result = test_motion(motion)?;
+        let penetrating = if result.hit.as_ref().is_some_and(|h| h.fraction == 0.) {
+            test_recovery(&crate::recovery_test::RecoveryTest {
+                from: motion.from.clone(),
+                clearance: 0.,
+                max_distance: 0.,
+                max_iterations: 1,
+            })?
+            .initial_contacts
+            .iter()
+            .any(|c| c.separation < 0.)
+        } else {
+            false
+        };
+        Ok(SlideSegment {
+            motion: result,
+            penetrating,
+        })
+    })
+}
+
 /// Shared arithmetic for both dimensional adapters and static receipt validation.
 #[doc(hidden)]
 pub fn resolve<const D: u8>(

@@ -143,3 +143,116 @@ impl RecoveryTestResult {
         Ok(())
     }
 }
+
+/// Shared bounded iterative overlap recovery solver for both 2D and 3D physics adapters.
+#[doc(hidden)]
+pub fn solve_recovery<const D: u8>(
+    target: &EntityLifetime,
+    request: &RecoveryTest,
+    mut sample_contacts: impl FnMut([f32; 3], &mut u32) -> Result<Vec<RecoveryContact>, String>,
+) -> Result<RecoveryTestResult, String> {
+    let mut translation = request.from.translation;
+    let mut pair_tests = 0;
+    let mut contacts = sample_contacts(translation, &mut pair_tests)?;
+    let initial_contacts = contacts.clone();
+    let mut iterations = 0;
+    let mut distance_used = 0.;
+    let mut status = RecoveryStatus::IterationLimit;
+    loop {
+        if contacts
+            .iter()
+            .all(|c| request.clearance - c.separation <= RECOVERY_TOLERANCE)
+        {
+            status = RecoveryStatus::Satisfied;
+            break;
+        }
+        if iterations == request.max_iterations {
+            break;
+        }
+        let remaining = request.max_distance - distance_used;
+        if remaining <= 0. {
+            status = RecoveryStatus::DistanceLimit;
+            break;
+        }
+        // Project each sampled separating plane in stable UUID/part order. A new
+        // sample after every step catches conflicting planes and newly met shapes.
+        let mut delta = [0.0f32; 3];
+        for c in &contacts {
+            let dot = if D == 2 {
+                glam::Vec2::new(c.normal[0], c.normal[1]).dot(glam::Vec2::new(delta[0], delta[1]))
+            } else {
+                glam::Vec3::from_array(c.normal).dot(glam::Vec3::from_array(delta))
+            };
+            let deficit = request.clearance - c.separation - dot;
+            if deficit > RECOVERY_TOLERANCE {
+                for i in 0..usize::from(D) {
+                    delta[i] += c.normal[i] * deficit;
+                }
+            }
+        }
+        let len_of = |v: [f32; 3]| {
+            if D == 2 {
+                glam::Vec2::new(v[0], v[1]).length()
+            } else {
+                glam::Vec3::from_array(v).length()
+            }
+        };
+        let length = len_of(delta);
+        if !length.is_finite() {
+            return Err("Recovery correction is nonfinite".into());
+        }
+        if length == 0. {
+            status = RecoveryStatus::Stalled;
+            break;
+        }
+        if length > remaining {
+            let scale = remaining / length;
+            for component in &mut delta[..usize::from(D)] {
+                *component *= scale;
+            }
+        }
+        let mut next_translation = translation;
+        for i in 0..usize::from(D) {
+            next_translation[i] += delta[i];
+        }
+        if next_translation[..usize::from(D)]
+            .iter()
+            .any(|v| v.abs() > 100000.)
+        {
+            status = RecoveryStatus::PositionLimit;
+            break;
+        }
+        let actual = len_of(std::array::from_fn(|i| {
+            next_translation[i] - translation[i]
+        }));
+        if actual == 0. {
+            status = RecoveryStatus::Stalled;
+            break;
+        }
+        // Enforce the actual rounded path budget, not just the proposed vector.
+        if distance_used + actual > request.max_distance {
+            status = RecoveryStatus::DistanceLimit;
+            break;
+        }
+        translation = next_translation;
+        distance_used += actual;
+        iterations += 1;
+        contacts = sample_contacts(translation, &mut pair_tests)?;
+    }
+    Ok(RecoveryTestResult {
+        target: target.clone(),
+        from: request.from.clone(),
+        end: KinematicPose {
+            translation,
+            rotation: request.from.rotation,
+        },
+        correction: std::array::from_fn(|i| translation[i] - request.from.translation[i]),
+        initial_contacts,
+        remaining_contacts: contacts,
+        status,
+        unresolved: status != RecoveryStatus::Satisfied,
+        iterations,
+        distance_used,
+        pair_tests,
+    })
+}
