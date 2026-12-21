@@ -1,0 +1,432 @@
+use crate::{
+    Camera2d, DebugDraw, Decal, DitherFade, EngineWorld, Entity, EntityMeta, EnvironmentLighting,
+    GpuParticleEmitter, GpuParticleState, Light, Light2d, Light2dEnvironment, Light2dOccluder,
+    Light2dReceiver, Lightmap, Lod, Material, Mesh, MeshLod, MorphWeights, PixelSnap, Presentation,
+    ProceduralMesh, ReflectionProbe, RenderEntity, RenderPipeline, Shape, Sprite, Surface, Terrain,
+    Tilemap, Transform, ViewTexture, instances, parallel, skin, sprite_skin2d, typed_queries,
+};
+use glam::{Mat4, Quat, Vec3};
+
+impl EngineWorld {
+    pub fn world_matrix(&self, id: &str) -> Result<Mat4, String> {
+        self.cached_world_matrix(id)
+    }
+    /// Decomposed world transform for inspection. Use world_matrix for exact geometry.
+    /// These values also appear in serialized presentation, so the workspace
+    /// pins glam's scalar/libm path across native and Wasm. Do not normalize or
+    /// round the result to hide differences between arithmetic implementations.
+    pub fn world_transform(&self, id: &str) -> Result<Transform, String> {
+        Self::decompose_world_matrix(id, self.world_matrix(id)?)
+    }
+    pub(crate) fn decompose_world_matrix(id: &str, matrix: Mat4) -> Result<Transform, String> {
+        let (s, r, t) = matrix.to_scale_rotation_translation();
+        if !s.is_finite() || !r.is_finite() || !t.is_finite() {
+            return Err(format!("Entity {id} has a non-finite world transform"));
+        }
+        Ok(Transform {
+            translation: t.to_array(),
+            rotation: r.to_array(),
+            scale: s.to_array(),
+        })
+    }
+    /// The complete presentation: every row, then every modifier in name order. Engines
+    /// publish the same bytes incrementally (`Engine::presentation_ref`, CONT-5).
+    pub fn presentation(&self) -> Result<Vec<RenderEntity>, String> {
+        let mut entities = self.base_presentation_rows()?;
+        let _ = self.run_presentation_modifiers(&mut entities, |_, _| true)?;
+        Ok(entities)
+    }
+    /// Every row before any modifier, in id order.
+    pub(crate) fn base_presentation_rows(&self) -> Result<Vec<RenderEntity>, String> {
+        const PARALLEL_PRESENTATION_THRESHOLD: usize = 512;
+        const PARALLEL_PRESENTATION_MIN_CHUNK: usize = 64;
+
+        if self.entities.len() >= PARALLEL_PRESENTATION_THRESHOLD && parallel::worker_count() > 1 {
+            let entries: Vec<(&String, &EntityMeta)> = self.entities.iter().collect();
+            let chunks: Vec<Result<Vec<RenderEntity>, String>> =
+                parallel::map_chunks(entries.len(), PARALLEL_PRESENTATION_MIN_CHUNK, |range| {
+                    let mut rows = Vec::with_capacity(range.len());
+                    for &(id, meta) in &entries[range] {
+                        rows.push(self.presentation_row(id, meta)?);
+                    }
+                    Ok(rows)
+                });
+            let mut out = Vec::with_capacity(entries.len());
+            for chunk in chunks {
+                out.extend(chunk?);
+            }
+            return Ok(out);
+        }
+        self.entities
+            .iter()
+            .map(|(id, meta)| self.presentation_row(id, meta))
+            .collect()
+    }
+    /// Root-entity fast path for presentation transform calculation: skips
+    /// `Mutex<Hierarchy>`, chain allocation, and `cache.matrices` churn completely,
+    /// and skips `to_scale_rotation_translation()` when rotation and scale are identity.
+    pub(crate) fn root_presentation_transform(
+        &self,
+        id: &str,
+        entity: Entity,
+    ) -> Result<(Transform, [[f32; 4]; 4]), String> {
+        let Some(t) = self.ecs.get::<Transform>(entity) else {
+            return Ok((Transform::default(), Mat4::IDENTITY.to_cols_array_2d()));
+        };
+        if t.rotation == [0.0, 0.0, 0.0, 1.0] && t.scale == [1.0, 1.0, 1.0] {
+            let [tx, ty, tz] = t.translation;
+            if !tx.is_finite() || !ty.is_finite() || !tz.is_finite() {
+                return Err(format!("Entity {id} has a non-finite world matrix"));
+            }
+            // Canonicalize -0.0 to +0.0 to match `Mat4::IDENTITY * Mat4::from_scale_rotation_translation(...)`
+            // bit-for-bit on every lane.
+            let translation = [
+                if tx == 0.0 { 0.0 } else { tx },
+                if ty == 0.0 { 0.0 } else { ty },
+                if tz == 0.0 { 0.0 } else { tz },
+            ];
+            let world_matrix = [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [translation[0], translation[1], translation[2], 1.0],
+            ];
+            return Ok((
+                Transform {
+                    translation,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                },
+                world_matrix,
+            ));
+        }
+        let matrix = Mat4::IDENTITY
+            * Mat4::from_scale_rotation_translation(
+                Vec3::from_array(t.scale),
+                Quat::from_array(t.rotation),
+                Vec3::from_array(t.translation),
+            );
+        if !matrix.is_finite() {
+            return Err(format!("Entity {id} has a non-finite world matrix"));
+        }
+        let transform = Self::decompose_world_matrix(id, matrix)?;
+        Ok((transform, matrix.to_cols_array_2d()))
+    }
+    /// Root-entity fast path that avoids touching cached `RenderEntity` rows on the hot path,
+    /// resolving the entity ID string lazily from `RuntimeEntityId` only on error.
+    pub(crate) fn root_presentation_transform_entity(
+        &self,
+        entity: Entity,
+    ) -> Result<(Transform, [[f32; 4]; 4]), String> {
+        let Some(t) = self.ecs.get::<Transform>(entity) else {
+            return Ok((Transform::default(), Mat4::IDENTITY.to_cols_array_2d()));
+        };
+        if t.rotation == [0.0, 0.0, 0.0, 1.0] && t.scale == [1.0, 1.0, 1.0] {
+            let [tx, ty, tz] = t.translation;
+            if !tx.is_finite() || !ty.is_finite() || !tz.is_finite() {
+                let id = self
+                    .ecs
+                    .get::<typed_queries::RuntimeEntityId>(entity)
+                    .map(|r| r.0.as_ref())
+                    .unwrap_or("<unknown>");
+                return Err(format!("Entity {id} has a non-finite world matrix"));
+            }
+            let translation = [
+                if tx == 0.0 { 0.0 } else { tx },
+                if ty == 0.0 { 0.0 } else { ty },
+                if tz == 0.0 { 0.0 } else { tz },
+            ];
+            let world_matrix = [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [translation[0], translation[1], translation[2], 1.0],
+            ];
+            return Ok((
+                Transform {
+                    translation,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                },
+                world_matrix,
+            ));
+        }
+        let matrix = Mat4::IDENTITY
+            * Mat4::from_scale_rotation_translation(
+                Vec3::from_array(t.scale),
+                Quat::from_array(t.rotation),
+                Vec3::from_array(t.translation),
+            );
+        if !matrix.is_finite() {
+            let id = self
+                .ecs
+                .get::<typed_queries::RuntimeEntityId>(entity)
+                .map(|r| r.0.as_ref())
+                .unwrap_or("<unknown>");
+            return Err(format!("Entity {id} has a non-finite world matrix"));
+        }
+        let (s, r, tr) = matrix.to_scale_rotation_translation();
+        if !s.is_finite() || !r.is_finite() || !tr.is_finite() {
+            let id = self
+                .ecs
+                .get::<typed_queries::RuntimeEntityId>(entity)
+                .map(|r| r.0.as_ref())
+                .unwrap_or("<unknown>");
+            return Err(format!("Entity {id} has a non-finite world transform"));
+        }
+        Ok((
+            Transform {
+                translation: tr.to_array(),
+                rotation: r.to_array(),
+                scale: s.to_array(),
+            },
+            matrix.to_cols_array_2d(),
+        ))
+    }
+    /// Compute only the world matrix and decomposed transform for `id`, matching
+    /// `presentation_row`'s exact transform calculation without reading or cloning
+    /// any non-transform component.
+    pub(crate) fn presentation_transform(
+        &self,
+        id: &str,
+        meta: &EntityMeta,
+    ) -> Result<(Transform, [[f32; 4]; 4]), String> {
+        self.presentation_transform_for(id, meta.entity, meta.parent.is_some())
+    }
+    pub(crate) fn presentation_transform_for(
+        &self,
+        id: &str,
+        entity: Entity,
+        has_parent: bool,
+    ) -> Result<(Transform, [[f32; 4]; 4]), String> {
+        if !has_parent {
+            return self.root_presentation_transform(id, entity);
+        }
+        let matrix = self.cached_world_matrix_for(id, entity)?;
+        let transform = Self::decompose_world_matrix(id, matrix)?;
+        Ok((transform, matrix.to_cols_array_2d()))
+    }
+    #[cfg(test)]
+    pub(crate) fn scene_codecs_scratch_metrics(&self) -> [(usize, usize); 2] {
+        self.scene_codecs_scratch.lock().unwrap().metrics()
+    }
+    /// Update an existing `RenderEntity` slot in-place, reusing `String` and `Box<T>`
+    /// allocations across steady-state refreshes while producing bit-identical output
+    /// to [`Self::presentation_row`].
+    pub(crate) fn update_presentation_row_in_place(
+        &self,
+        id: &str,
+        meta: &EntityMeta,
+        dst: &mut RenderEntity,
+    ) -> Result<(), String> {
+        #[inline]
+        fn update_opt_box<T: Clone>(slot: &mut Option<Box<T>>, src: Option<&T>) {
+            match (slot.as_mut(), src) {
+                (Some(existing), Some(val)) => existing.as_mut().clone_from(val),
+                (None, Some(val)) => *slot = Some(Box::new(val.clone())),
+                (Some(_), None) => *slot = None,
+                (None, None) => {}
+            }
+        }
+        #[inline]
+        fn update_opt_string(slot: &mut Option<String>, src: Option<&String>) {
+            match (slot.as_mut(), src) {
+                (Some(existing), Some(val)) => existing.clone_from(val),
+                (None, Some(val)) => *slot = Some(val.clone()),
+                (Some(_), None) => *slot = None,
+                (None, None) => {}
+            }
+        }
+        let entity = self.ecs.entity(meta.entity);
+        let (transform, world_matrix) = self.presentation_transform(id, meta)?;
+        let skin = skin::presentation(self, id)?;
+        let sprite_skin = sprite_skin2d::presentation(self, id)?;
+        let shape = entity.get::<Shape>();
+        let material = entity.get::<Material>();
+        let mesh = entity.get::<Mesh>();
+
+        dst.id.clear();
+        dst.id.push_str(id);
+        dst.label.clone_from(&meta.label);
+        dst.kind.clear();
+        dst.kind.push_str(shape.map_or("none", |s| s.kind.as_str()));
+        dst.translation = transform.translation;
+        dst.rotation = transform.rotation;
+        dst.scale = transform.scale;
+        dst.color = material
+            .map(|m| m.color)
+            .or_else(|| shape.map(|s| s.color))
+            .unwrap_or([1.0; 3]);
+        if let Some(p) = entity.get::<Presentation>() {
+            dst.role.clone_from(&p.role);
+            dst.active = p.active;
+        } else {
+            dst.role.clear();
+            dst.role.push_str("object");
+            dst.active = true;
+        }
+        update_opt_string(&mut dst.mesh_id, mesh.map(|m| &m.asset));
+        update_opt_box(&mut dst.procedural_mesh, entity.get::<ProceduralMesh>());
+        update_opt_box(
+            &mut dst.instance_set,
+            entity.get::<instances::InstanceSet>().map(|v| &v.0),
+        );
+        update_opt_box(
+            &mut dst.instance_burst,
+            entity.get::<instances::InstanceBurst>().map(|v| &v.0),
+        );
+        update_opt_box(
+            &mut dst.gpu_particle_emitter,
+            entity.get::<GpuParticleEmitter>().map(|v| &v.0),
+        );
+        update_opt_box(
+            &mut dst.gpu_particle_state,
+            entity.get::<GpuParticleState>().map(|v| &v.0),
+        );
+        update_opt_box(&mut dst.terrain, entity.get::<Terrain>().map(|t| &t.0));
+        update_opt_box(&mut dst.decal, entity.get::<Decal>().map(|t| &t.0));
+        update_opt_box(
+            &mut dst.environment_lighting,
+            entity.get::<EnvironmentLighting>().map(|t| &t.0),
+        );
+        update_opt_box(
+            &mut dst.reflection_probe,
+            entity.get::<ReflectionProbe>().map(|t| &t.0),
+        );
+        update_opt_box(&mut dst.lightmap, entity.get::<Lightmap>().map(|t| &t.0));
+        update_opt_box(&mut dst.debug_draw, entity.get::<DebugDraw>().map(|t| &t.0));
+        dst.mesh_node = mesh.and_then(|m| m.node_index);
+        dst.skin = skin.map(Box::new);
+        dst.sprite_skin = sprite_skin.map(Box::new);
+        update_opt_box(&mut dst.morph_weights, entity.get::<MorphWeights>());
+        dst.roughness = material.map_or(0.65, |m| m.roughness);
+        dst.metallic = material.map_or(0., |m| m.metallic);
+        dst.material_override = material.is_some();
+        update_opt_string(
+            &mut dst.color_texture,
+            material.and_then(|m| m.color_texture.as_ref()),
+        );
+        dst.material_features = material.and_then(Material::features).map(Box::new);
+        update_opt_box(&mut dst.surface, entity.get::<Surface>().map(|s| &s.0));
+        update_opt_box(
+            &mut dst.view_texture,
+            entity.get::<ViewTexture>().map(|v| &v.0),
+        );
+        update_opt_box(
+            &mut dst.render_pipeline,
+            entity.get::<RenderPipeline>().map(|p| &p.0),
+        );
+        update_opt_box(&mut dst.light, entity.get::<Light>().map(|l| &l.0));
+        update_opt_box(&mut dst.light2d, entity.get::<Light2d>().map(|v| &v.0));
+        update_opt_box(
+            &mut dst.light2d_environment,
+            entity.get::<Light2dEnvironment>().map(|v| &v.0),
+        );
+        update_opt_box(
+            &mut dst.light2d_receiver,
+            entity.get::<Light2dReceiver>().map(|v| &v.0),
+        );
+        dst.light2d_occluder = entity.get::<Light2dOccluder>().map(|v| v.0.clone());
+        dst.lod = entity.get::<Lod>().map(|lod| lod.0.clone());
+        update_opt_box(&mut dst.mesh_lod, entity.get::<MeshLod>().map(|lod| &lod.0));
+        update_opt_box(&mut dst.pixel_snap, entity.get::<PixelSnap>().map(|v| &v.0));
+        dst.dither_fade = entity.get::<DitherFade>().map(|v| v.0);
+        dst.world_matrix = Some(world_matrix);
+        update_opt_box(&mut dst.sprite, entity.get::<Sprite>());
+        update_opt_box(&mut dst.tilemap, entity.get::<Tilemap>());
+        update_opt_box(&mut dst.camera2d, entity.get::<Camera2d>());
+        Ok(())
+    }
+    /// One entity's row before any modifier: a pure function of its own components, its
+    /// world matrix and its skin joints' or sprite bones' world matrices. The full build and
+    /// the dirty-row step both call this, so their bytes cannot drift.
+    pub(crate) fn presentation_row(
+        &self,
+        id: &str,
+        meta: &EntityMeta,
+    ) -> Result<RenderEntity, String> {
+        // Resolve this immutable entity once. Reuse the exact composed
+        // matrix for decomposition and geometry; never round or regroup
+        // hierarchy multiplication to manufacture matching snapshots.
+        let entity = self.ecs.entity(meta.entity);
+        let (transform, world_matrix) = self.presentation_transform(id, meta)?;
+        let shape = entity.get::<Shape>();
+        let material = entity.get::<Material>();
+        let presentation = entity.get::<Presentation>().cloned().unwrap_or_default();
+        Ok(RenderEntity {
+            id: id.to_owned(),
+            label: meta.label.clone(),
+            kind: shape
+                .map(|s| s.kind.clone())
+                .unwrap_or_else(|| "none".into()),
+            translation: transform.translation,
+            rotation: transform.rotation,
+            scale: transform.scale,
+            color: material
+                .map(|m| m.color)
+                .or_else(|| shape.map(|s| s.color))
+                .unwrap_or([1.0; 3]),
+            role: presentation.role,
+            active: presentation.active,
+            mesh_id: entity.get::<Mesh>().map(|m| m.asset.clone()),
+            procedural_mesh: entity.get::<ProceduralMesh>().map(|v| Box::new(v.clone())),
+            instance_set: entity
+                .get::<instances::InstanceSet>()
+                .map(|v| Box::new(v.0.clone())),
+            instance_burst: entity
+                .get::<instances::InstanceBurst>()
+                .map(|v| Box::new(v.0.clone())),
+            gpu_particle_emitter: entity
+                .get::<GpuParticleEmitter>()
+                .map(|v| Box::new(v.0.clone())),
+            gpu_particle_state: entity
+                .get::<GpuParticleState>()
+                .map(|v| Box::new(v.0.clone())),
+            terrain: entity.get::<Terrain>().map(|t| Box::new(t.0.clone())),
+            decal: entity.get::<Decal>().map(|t| Box::new(t.0.clone())),
+            environment_lighting: entity
+                .get::<EnvironmentLighting>()
+                .map(|t| Box::new(t.0.clone())),
+            reflection_probe: entity
+                .get::<ReflectionProbe>()
+                .map(|t| Box::new(t.0.clone())),
+            lightmap: entity.get::<Lightmap>().map(|t| Box::new(t.0.clone())),
+            debug_draw: entity.get::<DebugDraw>().map(|t| Box::new(t.0.clone())),
+            mesh_node: entity.get::<Mesh>().and_then(|m| m.node_index),
+            skin: skin::presentation(self, id)?.map(Box::new),
+            sprite_skin: sprite_skin2d::presentation(self, id)?.map(Box::new),
+            morph_weights: entity.get::<MorphWeights>().map(|v| Box::new(v.clone())),
+            roughness: material.map_or(0.65, |m| m.roughness),
+            metallic: material.map_or(0., |m| m.metallic),
+            material_override: material.is_some(),
+            color_texture: material.and_then(|m| m.color_texture.clone()),
+            material_features: material.and_then(Material::features).map(Box::new),
+            surface: entity
+                .get::<Surface>()
+                .map(|surface| Box::new(surface.0.clone())),
+            view_texture: entity
+                .get::<ViewTexture>()
+                .map(|binding| Box::new(binding.0.clone())),
+            render_pipeline: entity
+                .get::<RenderPipeline>()
+                .map(|pipeline| Box::new(pipeline.0.clone())),
+            light: entity.get::<Light>().map(|light| Box::new(light.0.clone())),
+            light2d: entity.get::<Light2d>().map(|v| Box::new(v.0.clone())),
+            light2d_environment: entity
+                .get::<Light2dEnvironment>()
+                .map(|v| Box::new(v.0.clone())),
+            light2d_receiver: entity
+                .get::<Light2dReceiver>()
+                .map(|v| Box::new(v.0.clone())),
+            light2d_occluder: entity.get::<Light2dOccluder>().map(|v| v.0.clone()),
+            lod: entity.get::<Lod>().map(|lod| lod.0.clone()),
+            mesh_lod: entity.get::<MeshLod>().map(|lod| Box::new(lod.0.clone())),
+            pixel_snap: entity.get::<PixelSnap>().map(|v| Box::new(v.0.clone())),
+            dither_fade: entity.get::<DitherFade>().map(|v| v.0),
+            world_matrix: Some(world_matrix),
+            sprite: entity.get::<Sprite>().map(|v| Box::new(v.clone())),
+            tilemap: entity.get::<Tilemap>().map(|v| Box::new(v.clone())),
+            camera2d: entity.get::<Camera2d>().map(|v| Box::new(v.clone())),
+        })
+    }
+}

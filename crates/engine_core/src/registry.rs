@@ -1,0 +1,318 @@
+use crate::{
+    ActionDescriptor, ClockFields, MessageBoundary, ResourceValidator, Shape, Sprite, Surface,
+    SystemDescriptor, Transform, atomic_commands, canonical_hash, extensions, host_channels, jobs,
+    on_demand_presentation, progress, scopes, system_access, validate_wire_numbers,
+    value_modifiers,
+};
+use bevy_ecs::prelude::{Entity, World as EcsWorld};
+use engine_model::ComponentRegistry;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    any::{Any, TypeId},
+    collections::BTreeMap,
+    sync::Arc,
+};
+
+#[derive(Clone)]
+pub(crate) struct ComponentBinding {
+    pub(crate) ty: TypeId,
+    pub(crate) normalize: fn(Value) -> Result<Value, String>,
+    pub(crate) insert: fn(&mut EcsWorld, Entity, Value) -> Result<(), String>,
+    pub(crate) copy: fn(&EcsWorld, Entity, &mut EcsWorld, Entity),
+    pub(crate) encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
+    pub(crate) encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
+    pub(crate) check_wire: fn(&EcsWorld, Entity, &str) -> Result<(), String>,
+    pub(crate) read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world (dyn Any + Sync)>,
+    pub(crate) read_ref:
+        for<'world> fn(bevy_ecs::world::EntityRef<'world>) -> Option<&'world (dyn Any + Sync)>,
+    pub(crate) runtime_eligible: Option<RuntimeComponentBinding>,
+    pub(crate) trusted_decode: bool,
+}
+
+#[inline]
+pub(crate) fn is_valid_builtin_transform(t: &Transform) -> bool {
+    let [tx, ty, tz] = [
+        f64::from(t.translation[0]),
+        f64::from(t.translation[1]),
+        f64::from(t.translation[2]),
+    ];
+    let [sx, sy, sz] = [
+        f64::from(t.scale[0]),
+        f64::from(t.scale[1]),
+        f64::from(t.scale[2]),
+    ];
+    let [rx, ry, rz, rw] = [
+        f64::from(t.rotation[0]),
+        f64::from(t.rotation[1]),
+        f64::from(t.rotation[2]),
+        f64::from(t.rotation[3]),
+    ];
+    let norm_sq = ((rx * rx + ry * ry) + rz * rz) + rw * rw;
+    (-100_000.0..=100_000.0).contains(&tx)
+        && (-100_000.0..=100_000.0).contains(&ty)
+        && (-100_000.0..=100_000.0).contains(&tz)
+        && (0.001..=1000.0).contains(&sx)
+        && (0.001..=1000.0).contains(&sy)
+        && (0.001..=1000.0).contains(&sz)
+        && (norm_sq - 1.0).abs() <= 0.001
+}
+
+#[inline]
+pub(crate) fn is_valid_builtin_sprite<'a>(
+    s: &'a Sprite,
+    last_valid_texture: &mut Option<&'a str>,
+) -> bool {
+    let [r, g, b, a] = s.tint;
+    let [w, h] = s.size;
+    let [ax, ay] = s.anchor;
+    let [u0, v0, u1, v1] = s.uv_rect;
+    let tex_str = s.texture.as_str();
+    let tex_ok = last_valid_texture.is_some_and(|prev| prev == tex_str)
+        || engine_model::is_lowercase_sha256(tex_str);
+    if tex_ok
+        && (0.0..=engine_model::MAX_SPRITE_TINT_RGB).contains(&r)
+        && (0.0..=engine_model::MAX_SPRITE_TINT_RGB).contains(&g)
+        && (0.0..=engine_model::MAX_SPRITE_TINT_RGB).contains(&b)
+        && (0.0..=1.0).contains(&a)
+        && (-32768..=32767).contains(&s.layer)
+        && (s.filter == "nearest" || (!s.pixel_scale && s.filter == "linear"))
+        && (0.001..=1000.0).contains(&w)
+        && (0.001..=1000.0).contains(&h)
+        && (0.0..=1.0).contains(&ax)
+        && (0.0..=1.0).contains(&ay)
+        && (0.0..=1.0).contains(&u0)
+        && (0.0..=1.0).contains(&v0)
+        && (0.0..=1.0).contains(&u1)
+        && (0.0..=1.0).contains(&v1)
+        && u0 < u1
+        && v0 < v1
+    {
+        *last_valid_texture = Some(tex_str);
+        true
+    } else {
+        false
+    }
+}
+
+#[inline]
+pub(crate) fn is_valid_builtin_shape(s: &Shape) -> bool {
+    let [r, g, b] = s.color;
+    matches!(
+        s.kind.as_str(),
+        "box" | "sphere" | "capsule" | "cylinder" | "ring"
+    ) && (0.0..=1.0).contains(&r)
+        && (0.0..=1.0).contains(&g)
+        && (0.0..=1.0).contains(&b)
+}
+
+#[inline]
+pub(crate) fn is_valid_builtin_surface<'a>(
+    s: &'a Surface,
+    last_valid_program: &mut Option<&'a str>,
+) -> bool {
+    let program = s.0.program.as_str();
+    let program_ok = last_valid_program.is_some_and(|prev| prev == program)
+        || engine_model::is_lowercase_sha256(program);
+    if !program_ok || s.0.parameters.len() > engine_model::MAX_SURFACE_PARAMETERS {
+        return false;
+    }
+    let valid_scalar = |v: &serde_json::Value| {
+        v.as_f64()
+            .is_some_and(|f| f.is_finite() && f.abs() <= 10_000.0)
+    };
+    for (name, value) in &s.0.parameters {
+        let bytes = name.as_bytes();
+        if bytes.is_empty()
+            || bytes.len() > 32
+            || !bytes[0].is_ascii_alphabetic()
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            return false;
+        }
+        let value_ok = valid_scalar(value)
+            || value
+                .as_array()
+                .is_some_and(|a| (2..=4).contains(&a.len()) && a.iter().all(valid_scalar));
+        if !value_ok {
+            return false;
+        }
+    }
+    *last_valid_program = Some(program);
+    true
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FastLiveKind {
+    Generic,
+    BuiltinTransform,
+    BuiltinShape,
+    BuiltinSprite,
+    BuiltinSurface,
+    BuiltinPresentation,
+}
+
+#[derive(Clone)]
+pub(crate) struct RuntimeComponentBinding {
+    pub(crate) registration: engine_model::RuntimeComponentRegistration,
+    pub(crate) eligible: RuntimeComponentEligibility,
+    pub(crate) hash: Option<canonical_hash::state::ComponentWriter>,
+    pub(crate) fast_kind: FastLiveKind,
+}
+pub(crate) type RuntimeComponentEligibility = Arc<dyn Fn(&dyn Any) -> bool + Send + Sync>;
+
+/// Scene resources are rebuilt on entry. Session resources explicitly opt into
+/// carrying portable, typed domain state between independently constructed worlds.
+/// Session scope does not make scene-local entity IDs or backend handles portable.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceScope {
+    #[default]
+    Scene,
+    Session,
+}
+
+#[derive(Clone)]
+pub(crate) struct RuntimeResourceHash {
+    pub(crate) eligible: RuntimeComponentEligibility,
+    pub(crate) writer: canonical_hash::state::ResourceWriter,
+}
+
+pub(crate) type ResourceCheckedEncoder = fn(&dyn Any, &str) -> Result<Value, String>;
+
+#[derive(Clone)]
+pub(crate) struct ResourceBinding {
+    pub(crate) ty: TypeId,
+    pub(crate) scope: ResourceScope,
+    pub(crate) descriptor: Value,
+    pub(crate) initial: Arc<dyn Fn() -> Box<dyn Any + Send + Sync> + Send + Sync>,
+    pub(crate) clone: fn(&dyn Any) -> Box<dyn Any + Send + Sync>,
+    pub(crate) decode: fn(&Value) -> Result<Box<dyn Any + Send + Sync>, String>,
+    pub(crate) encode: fn(&dyn Any) -> Result<Value, String>,
+    pub(crate) encode_checked: Option<ResourceCheckedEncoder>,
+    pub(crate) validate: ResourceValidator,
+    pub(crate) hash: Option<RuntimeResourceHash>,
+}
+
+impl ResourceBinding {
+    pub(crate) fn encode_checked(&self, name: &str, resource: &dyn Any) -> Result<Value, String> {
+        if let Some(fast) = self.encode_checked {
+            return fast(resource, name);
+        }
+        let value = (self.encode)(resource)?;
+        validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
+        // Reject non-roundtrippable serde output, such as an unguarded NaN
+        // encoded as null for a required floating-point field.
+        (self.decode)(&value)?;
+        Ok(value)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Registry {
+    pub(crate) atomic_commands: Option<atomic_commands::AtomicRegistry>,
+    pub(crate) runtime_jobs: Option<jobs::JobRegistry>,
+    pub(crate) value_modifiers: Option<value_modifiers::ValueRegistry>,
+    pub(crate) message_boundaries: Vec<MessageBoundary>,
+    pub(crate) scope_message_cancellations: Vec<scopes::MessageCancellation>,
+    pub(crate) scope_message_references: Vec<scopes::MessageReferences>,
+    pub(crate) application_identity: Option<String>,
+    pub(crate) model: ComponentRegistry,
+    pub(crate) components: BTreeMap<String, ComponentBinding>,
+    pub(crate) reuse_restore_projection: bool,
+    pub(crate) resources: BTreeMap<String, ResourceBinding>,
+    // Derived lookup indexes only. Catalogs, snapshots and callbacks retain the
+    // ordered name maps; a Rust type can have exactly one registered name.
+    pub(crate) component_names_by_type: BTreeMap<TypeId, String>,
+    pub(crate) resource_names_by_type: BTreeMap<TypeId, String>,
+    pub(crate) actions: BTreeMap<String, ActionDescriptor>,
+    pub(crate) presentation_modifiers: BTreeMap<String, on_demand_presentation::ScopedModifier>,
+    pub(crate) progress: Option<progress::ProgressContract>,
+    pub(crate) durable_sections: Vec<progress::DurableSection>,
+    pub(crate) component_clocks: BTreeMap<String, ClockFields>,
+    pub(crate) resource_clocks: BTreeMap<String, ClockFields>,
+    pub(crate) extensions: BTreeMap<String, extensions::ExtensionBinding>,
+    pub(crate) internal_hooks: BTreeMap<TypeId, Arc<dyn Any + Send + Sync>>,
+    pub(crate) big_numbers: bool,
+    pub(crate) host_channels: host_channels::HostChannels,
+}
+#[derive(Clone)]
+pub(crate) struct RegisteredSystem {
+    pub(crate) descriptor: SystemDescriptor,
+    pub(crate) run: system_access::SystemRunner,
+    pub(crate) access: Option<Arc<system_access::AccessIndex>>,
+}
+
+pub(crate) struct EntityMeta {
+    pub(crate) label: String,
+    pub(crate) parent: Option<String>,
+    pub(crate) entity: Entity,
+    pub(crate) canonical_uuid: bool,
+    pub(crate) label_valid: bool,
+}
+
+pub(crate) fn is_valid_label(label: &str) -> bool {
+    let mut diagnostics = Vec::new();
+    engine_model::validate_label(label, "", &mut diagnostics);
+    diagnostics.is_empty()
+}
+
+/// Fast deterministic 64-bit hasher for internal O(1) point-lookup maps (`entity_index`,
+/// `presentation_entity_versions`, hierarchy caches). Never iterated for deterministic output.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FastStrBuildHasher;
+
+pub(crate) struct FastStrHasher(u64);
+
+impl std::hash::BuildHasher for FastStrBuildHasher {
+    type Hasher = FastStrHasher;
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        FastStrHasher(0)
+    }
+}
+
+impl std::hash::Hasher for FastStrHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut hash = self.0;
+        let (chunks, remainder) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            let word = u64::from_le_bytes(chunk);
+            hash = (hash.rotate_left(5) ^ word).wrapping_mul(K);
+        }
+        for &b in remainder {
+            hash = (hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+        self.0 = hash;
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(K);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(K);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(K);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+
+pub(crate) type FastMap<K, V> = std::collections::HashMap<K, V, FastStrBuildHasher>;
+pub(crate) type FastSet<K> = std::collections::HashSet<K, FastStrBuildHasher>;
