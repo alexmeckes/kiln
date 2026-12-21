@@ -5,7 +5,7 @@
 //!   schema type/enum/range violations in a single pass instead of failing one field per retry.
 //! - Every MCP/CLI validation error attaches a minimal, copy-paste-ready `working_example`
 //!   (and `cli_example` where applicable).
-//! - `CORE_MCP_TOOLS` defines the tight 15-tool default MCP surface (`<10 KiB`) while keeping
+//! - `CORE_MCP_TOOLS` defines the tight 18-tool default MCP surface (`<12 KiB`) while keeping
 //!   every `kiln_*` and legacy `engine_*` tool 100% directly callable.
 
 use crate::CliError;
@@ -14,9 +14,9 @@ use serde_json::{Map, Value, json};
 
 /// Default Core MCP surface returned by `tools/list` unless `--all-tools` is passed.
 ///
-/// Covers the complete `discover -> inspect -> edit -> verify -> ship` loop in under 10 KiB
-/// of context, while `kiln_discover` exposes all 67+ tools/operations on demand and every
-/// `kiln_*` / `engine_*` tool remains directly callable via `tools/call`.
+/// Covers the complete `discover -> inspect -> see -> edit -> verify -> playtest -> why -> ship`
+/// loop in under 12 KiB of context, while `kiln_discover` exposes all 70+ tools/operations on
+/// demand and every `kiln_*` / `engine_*` tool remains directly callable via `tools/call`.
 pub const CORE_MCP_TOOLS: &[&str] = &[
     "kiln_discover",
     "kiln_project_context",
@@ -25,12 +25,15 @@ pub const CORE_MCP_TOOLS: &[&str] = &[
     "kiln_find_entities",
     "kiln_scene_tree",
     "kiln_inspect",
+    "kiln_see",
     "kiln_set",
     "kiln_apply",
     "kiln_scene_diff",
     "kiln_image_diff",
     "kiln_script_check",
     "kiln_feedback",
+    "kiln_playtest",
+    "kiln_why",
     "kiln_scenario",
     "kiln_export",
 ];
@@ -45,12 +48,15 @@ pub const CORE_CLI_COMMANDS: &[&str] = &[
     "find",
     "scene-tree",
     "inspect",
+    "see",
     "set",
     "apply",
     "scene-diff",
     "image-diff",
     "script-check",
     "feedback",
+    "playtest",
+    "why",
     "play",
     "dev",
     "export",
@@ -59,11 +65,11 @@ pub const CORE_CLI_COMMANDS: &[&str] = &[
 
 pub const CORE_HELP_FOOTER: &str = "\
 Core workflow commands (listed first):
-  new | context | health | discover | schema | find | scene-tree | inspect
-  set | apply | scene-diff | image-diff | script-check | feedback | play | dev | export | mcp
+  new [--scripted] | context | health | discover | schema | find | scene-tree | inspect | see
+  set | apply | scene-diff | image-diff | script-check | feedback | playtest | why | play | dev | export | mcp
 
 Advanced & domain commands follow below (all remain 100% supported).
-For MCP, `kiln mcp` exposes the 15-tool Core surface (<10 KiB) by default; pass `--all-tools` for all 67+ tools.";
+For MCP, `kiln mcp` exposes the 18-tool Core surface (<12 KiB) by default; pass `--all-tools` for all 70+ tools.";
 
 /// Apply Core-first `display_order` dynamically without expanding Clap's derived subcommand stack frame.
 pub fn apply_core_command_order(cmd: clap::Command) -> clap::Command {
@@ -121,6 +127,21 @@ pub fn working_example_for_tool(canonical_name: &str, input_schema: &Value) -> V
         "inspect" => {
             json!({"path": "scenes/main.scene.json", "source_only": true, "summary": true})
         }
+        "see" => json!({
+            "scene": "scenes/main.scene.json",
+            "tick": 30,
+            "software": true
+        }),
+        "playtest" => json!({
+            "runs": 20,
+            "max_ticks": 300,
+            "policy": "compare"
+        }),
+        "why" => json!({
+            "scenario": "tests/playthrough.scenario.json",
+            "pointer": "/resources/engine.script_state@1/globals/score",
+            "depth": 2
+        }),
         "set" => json!({
             "scene": "scenes/main.scene.json",
             "entity": "Signal Beacon",
@@ -240,13 +261,20 @@ pub fn working_example_for_tool(canonical_name: &str, input_schema: &Value) -> V
 /// Minimal, copy-paste-ready CLI command example for a Kiln subcommand.
 pub fn cli_example_for_command(command: &str) -> Option<&'static str> {
     Some(match command {
-        "new" => "kiln new ../my-game --template 3d-action",
+        "new" => "kiln new ../my-game --scripted  # or: --template 3d-action",
         "context" => "kiln context --project examples/sky-citadel --compact",
         "health" => "kiln health --project examples/sky-citadel --compact",
         "schema" => "kiln schema --component engine.transform3d@1 --compact",
         "find" => "kiln find --project examples/sky-citadel --component engine.script@1 --compact",
         "scene-tree" => "kiln scene-tree --project examples/sky-citadel --compact",
         "inspect" => "kiln --compact inspect examples/physics.scene.json --summary",
+        "see" => "kiln see --project examples/scripted-arcade --tick 30 --software --compact",
+        "playtest" => {
+            "kiln playtest --project examples/scripted-arcade --runs 20 --max-ticks 300 --policy compare --compact"
+        }
+        "why" => {
+            "kiln why --project examples/scripted-arcade --scenario tests/playthrough.scenario.json --pointer /resources/engine.script_state@1/globals/score --compact"
+        }
         "set" => {
             "kiln set --project . --scene scenes/main.scene.json --entity \"Signal Beacon\" --component engine.transform3d@1 --pointer /translation/1 --value 2.0 --dry-run --compact"
         }
@@ -757,19 +785,26 @@ mod tests {
     use crate::mcp::{compact_tool_definitions, core_tool_definitions, tool_definitions};
 
     #[test]
-    fn core_mcp_surface_stays_under_10_kib_and_contains_full_discover() {
+    fn core_mcp_surface_stays_under_12_kib_and_contains_full_discover() {
         let core = core_tool_definitions();
         assert_eq!(core.len(), CORE_MCP_TOOLS.len());
         let bytes = serde_json::to_vec(&core).unwrap().len();
+        eprintln!("CORE_MCP_BYTES={bytes}");
         assert!(
-            bytes < 10_000,
-            "expected default Core MCP surface < 10 KiB, got {bytes} B"
+            bytes < 12_288,
+            "expected default Core MCP surface < 12 KiB, got {bytes} B"
         );
         let discover = core.iter().find(|t| t["name"] == "kiln_discover").unwrap();
         assert_eq!(
             discover["inputSchema"]["properties"]["request"],
             crate::discovery::request_schema()
         );
+        for expected in ["kiln_see", "kiln_playtest", "kiln_why", "kiln_set"] {
+            assert!(
+                core.iter().any(|t| t["name"] == expected),
+                "expected Core MCP surface to include {expected}"
+            );
+        }
         // Every core tool also exists in full & compact definitions.
         let full = tool_definitions();
         let compact = compact_tool_definitions();
@@ -788,10 +823,26 @@ mod tests {
         for tool in tool_definitions() {
             let name = tool["name"].as_str().unwrap();
             let example = working_example_for_tool(name, &tool["inputSchema"]);
-            assert!(
-                example.is_object(),
-                "expected object working_example for {name}, got {example}"
-            );
+            let obj = example.as_object().unwrap_or_else(|| {
+                panic!("expected object working_example for {name}, got {example}")
+            });
+            let allowed: Vec<String> = tool["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            let required: Vec<String> = tool["inputSchema"]["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            validate_tool_arguments(name, name, &tool, &allowed, &required, None, obj)
+                .unwrap_or_else(|err| {
+                    panic!("working_example for {name} failed schema validation: {err:?}")
+                });
         }
     }
 

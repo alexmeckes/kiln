@@ -207,6 +207,21 @@ def find_subcommand(tokens):
     return None, None
 
 
+def project_is_scripted(tokens, repo_root):
+    """Return True if `--project <DIR>` points at a `runtime = "scripted"` project (zero-compile)."""
+    for idx in range(len(tokens) - 1):
+        if tokens[idx] == "--project":
+            proj = Path(tokens[idx + 1])
+            if not proj.is_absolute():
+                proj = repo_root / proj
+            manifest = proj / "engine.toml"
+            if manifest.is_file():
+                text = manifest.read_text(encoding="utf-8", errors="replace")
+                if re.search(r'(?m)^\s*runtime\s*=\s*"scripted"\s*$', text):
+                    return True
+    return False
+
+
 def extract_runnable_examples(doc_path, markdown_text, repo_root):
     """Extract and classify all commands from fenced shell blocks in one doc file."""
     variables = {"PWD": str(repo_root)}
@@ -288,7 +303,9 @@ def extract_runnable_examples(doc_path, markdown_text, repo_root):
                 )
                 continue
 
-            if subcommand in SKIPPED_SUBCOMMANDS:
+            if subcommand in SKIPPED_SUBCOMMANDS and not (
+                subcommand == "feedback" and project_is_scripted(tokens, repo_root)
+            ):
                 skipped.append(
                     {
                         "doc": doc_path,
@@ -318,6 +335,7 @@ def rewrite_sandbox_args(example, sandbox_dir, repo_root, new_counter):
     rewritten = []
     subcommand = example["subcommand"]
     my_game_dir = sandbox_dir / "my-game"
+    my_scripted_dir = sandbox_dir / "my-scripted-game"
     modified_scene = sandbox_dir / "modified.scene.json"
 
     for tok in example["args"]:
@@ -333,6 +351,15 @@ def rewrite_sandbox_args(example, sandbox_dir, repo_root, new_counter):
         elif tok.startswith("../my-game/"):
             rel = tok[len("../my-game/") :]
             rewritten.append(str(my_game_dir / rel))
+        elif tok == "../my-scripted-game":
+            if subcommand == "new" and my_scripted_dir.exists():
+                new_counter[0] += 1
+                rewritten.append(str(sandbox_dir / f"my-scripted-game-{new_counter[0]}"))
+            else:
+                rewritten.append(str(my_scripted_dir))
+        elif tok.startswith("../my-scripted-game/"):
+            rel = tok[len("../my-scripted-game/") :]
+            rewritten.append(str(my_scripted_dir / rel))
         elif tok == "modified.scene.json":
             if not modified_scene.exists():
                 baseline = repo_root / "examples/physics.scene.json"
@@ -352,8 +379,13 @@ def rewrite_sandbox_args(example, sandbox_dir, repo_root, new_counter):
                 if (proj / "engine.toml").is_file() and not (proj / ".engine/builds").is_dir():
                     rewritten[idx + 1] = str(repo_root)
 
-    # Ensure `kiln new` in a temp dir outside the checkout receives `--sdk-path` pointing at repo_root.
-    if subcommand == "new" and "--sdk-path" not in rewritten and "--sdk-git" not in rewritten:
+    # Ensure non-scripted `kiln new` in a temp dir outside the checkout receives `--sdk-path` pointing at repo_root.
+    if (
+        subcommand == "new"
+        and "--scripted" not in rewritten
+        and "--sdk-path" not in rewritten
+        and "--sdk-git" not in rewritten
+    ):
         rewritten.extend(["--sdk-path", str(repo_root)])
 
     return rewritten

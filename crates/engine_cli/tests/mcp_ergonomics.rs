@@ -2672,7 +2672,7 @@ fn mcp_defaults_to_compact_schemas_with_kiln_names_and_engine_aliases() {
     let dir = tempfile::tempdir().unwrap();
     write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
 
-    // Default McpAdapter::new serves the tight Core 15-tool surface (<10 KiB) with canonical kiln_* names.
+    // Default McpAdapter::new serves the tight Core 18-tool surface (<12 KiB) with canonical kiln_* names.
     let mut default_adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
     let init = init_mcp(&mut default_adapter);
     assert!(
@@ -2686,19 +2686,29 @@ fn mcp_defaults_to_compact_schemas_with_kiln_names_and_engine_aliases() {
         .unwrap();
     let default_tools = default_list["result"]["tools"].as_array().unwrap();
     assert_eq!(default_tools.len(), core_tool_definitions().len());
-    assert_eq!(default_tools.len(), 15);
+    assert_eq!(default_tools.len(), 18);
     assert!(
         default_tools
             .iter()
             .all(|t| t["name"].as_str().unwrap().starts_with("kiln_")),
         "expected every canonical tools/list entry to start with kiln_"
     );
-    assert!(default_tools.iter().any(|t| t["name"] == "kiln_set"));
-    assert!(default_tools.iter().any(|t| t["name"] == "kiln_discover"));
+    for core_name in [
+        "kiln_set",
+        "kiln_see",
+        "kiln_playtest",
+        "kiln_why",
+        "kiln_discover",
+    ] {
+        assert!(
+            default_tools.iter().any(|t| t["name"] == core_name),
+            "expected default Core MCP surface to include {core_name}"
+        );
+    }
     let default_bytes = serde_json::to_vec(default_tools).unwrap().len();
     assert!(
-        default_bytes < 10_240,
-        "default Core MCP tools/list must stay <10 KiB, got {default_bytes} B"
+        default_bytes < 12_288,
+        "default Core MCP tools/list must stay <12 KiB, got {default_bytes} B"
     );
 
     // Explicit --all-tools (compact) returns all 67+ tools under 30 KiB.
@@ -2811,8 +2821,8 @@ fn mcp_defaults_to_compact_schemas_with_kiln_names_and_engine_aliases() {
     let (stdio_default_bytes, stdio_default_count) = run_mcp_list(&[]);
     let (stdio_all_bytes, stdio_all_count) = run_mcp_list(&["--all-tools"]);
     let (stdio_full_bytes, stdio_full_count) = run_mcp_list(&["--full-schemas"]);
-    assert_eq!(stdio_default_count, 15);
-    assert!(stdio_default_bytes < 10_240, "got {stdio_default_bytes} B");
+    assert_eq!(stdio_default_count, 18);
+    assert!(stdio_default_bytes < 12_288, "got {stdio_default_bytes} B");
     assert_eq!(stdio_all_count, all_compact_tools.len());
     assert!(stdio_all_bytes < 32_000, "got {stdio_all_bytes} B");
     assert_eq!(stdio_full_count, full_tools.len());
@@ -3120,7 +3130,34 @@ fn self_teaching_multi_field_mcp_and_cli_errors_include_working_examples() {
             .contains("kiln set")
     );
 
-    // 5. `kiln --help` lists Core commands before Advanced commands.
+    // 5. `kiln_why` single-pass validation collects missing `pointer` + invalid `tick` type + `working_example`.
+    let why_bad = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": {
+                "name": "kiln_why",
+                "arguments": {
+                    "tick": "thirty"
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(why_bad["result"]["isError"], true);
+    let why_err = &why_bad["result"]["structuredContent"]["error"];
+    assert_eq!(why_err["code"], "invalid_arguments");
+    assert_eq!(why_err["details"]["missing_fields"], json!(["pointer"]));
+    assert_eq!(why_err["details"]["invalid_fields"][0]["field"], "tick");
+    assert!(why_err["details"]["working_example"].is_object());
+    assert!(
+        why_err["details"]["cli_example"]
+            .as_str()
+            .unwrap()
+            .contains("kiln why")
+    );
+
+    // 6. `kiln --help` lists Core commands (including see, playtest, why) before Advanced commands.
     let help_out = Command::new(env!("CARGO_BIN_EXE_kiln"))
         .arg("--help")
         .output()
@@ -3129,8 +3166,18 @@ fn self_teaching_multi_field_mcp_and_cli_errors_include_working_examples() {
     let help = String::from_utf8(help_out.stdout).unwrap();
     assert!(help.contains("Core workflow commands"));
     let pos_new = help.find("\n  new").unwrap();
+    let pos_see = help.find("\n  see").unwrap();
     let pos_set = help.find("\n  set").unwrap();
+    let pos_playtest = help.find("\n  playtest").unwrap();
+    let pos_why = help.find("\n  why").unwrap();
     let pos_mcp = help.find("\n  mcp").unwrap();
     let pos_transact = help.find("\n  transact").unwrap();
-    assert!(pos_new < pos_set && pos_set < pos_mcp && pos_mcp < pos_transact);
+    assert!(
+        pos_new < pos_see
+            && pos_see < pos_set
+            && pos_set < pos_playtest
+            && pos_playtest < pos_why
+            && pos_why < pos_mcp
+            && pos_mcp < pos_transact
+    );
 }

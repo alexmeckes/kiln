@@ -1092,7 +1092,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("expected subcommand '{name}' in --help:\n{help}"))
         };
         for core in [
-            "new", "context", "health", "inspect", "set", "feedback", "play", "export", "mcp",
+            "new", "context", "health", "inspect", "see", "set", "feedback", "playtest", "why",
+            "play", "export", "mcp",
         ] {
             for advanced in ["ui-bitmap-font", "transact", "cloud-progress-serve"] {
                 assert!(

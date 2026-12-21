@@ -326,37 +326,18 @@ pub fn explain_scene_in_process(
     lookback: usize,
     depth: usize,
 ) -> Result<Value, CliError> {
-    let has_scripts = scene
-        .entities
-        .values()
-        .any(|e| e.components.contains_key(engine_features::SCRIPT));
     let scene_a = scene.clone();
     let scene_b = scene.clone();
-    if has_scripts {
-        explain_with_closures(
-            move || build_script_enabled_engine(&scene_a)?.build(scene_a.clone(), seed),
-            move |cp| {
-                build_script_enabled_engine(&scene_b)?.restore_checkpoint(scene_b.clone(), cp)
-            },
-            actions,
-            device_inputs,
-            target_tick,
-            pointer,
-            lookback,
-            depth,
-        )
-    } else {
-        explain_with_closures(
-            move || Simulation::new(scene_a.clone(), seed).map(Simulation::into_engine),
-            move |cp| Simulation::from_checkpoint(scene_b.clone(), cp).map(Simulation::into_engine),
-            actions,
-            device_inputs,
-            target_tick,
-            pointer,
-            lookback,
-            depth,
-        )
-    }
+    explain_with_closures(
+        move || Simulation::new(scene_a.clone(), seed).map(Simulation::into_engine),
+        move |cp| Simulation::from_checkpoint(scene_b.clone(), cp).map(Simulation::into_engine),
+        actions,
+        device_inputs,
+        target_tick,
+        pointer,
+        lookback,
+        depth,
+    )
 }
 
 /// Direct engine-level causal explainer for unit/integration tests and custom `EngineBuilder`s.
@@ -1154,29 +1135,4 @@ fn parse_scene_for_why(scene_text: &str) -> Result<Scene, CliError> {
             json!({ "diagnostics": diags }),
         )
     })
-}
-
-fn build_script_enabled_engine(scene: &Scene) -> Result<EngineBuilder, String> {
-    let mut builder = EngineBuilder::new();
-    #[cfg(feature = "physics3d")]
-    if scene
-        .entities
-        .values()
-        .any(|e| e.components.contains_key(engine_physics::RIGID_BODY))
-    {
-        engine_physics::PhysicsPlugin.build(&mut builder)?;
-    }
-    #[cfg(feature = "physics2d")]
-    if scene
-        .entities
-        .values()
-        .any(|e| e.components.contains_key(engine_physics2d::RIGID_BODY2D))
-    {
-        engine_physics2d::Physics2dPlugin.build(&mut builder)?;
-    }
-    engine_features::FeaturesPlugin.build(&mut builder)?;
-    engine_features::CameraCompositionPlugin.build(&mut builder)?;
-    engine_features::PerceptionPlugin.build(&mut builder)?;
-    engine_features::ScriptPlugin.build(&mut builder)?;
-    Ok(builder)
 }
