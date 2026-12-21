@@ -175,6 +175,14 @@ pub trait ScriptHost {
     fn get_param(&self, key: &str) -> Option<ScriptValue>;
     fn action_pressed(&self, name: &str) -> bool;
     fn action_value(&self, name: &str) -> f64;
+    /// Rising-edge check: true only on the tick `name` transitioned from `<= 0.5` to `> 0.5`.
+    fn input_pressed(&self, name: &str) -> bool {
+        self.action_pressed(name)
+    }
+    /// Next deterministic `[0.0, 1.0)` float drawn from the world's checkpointed `RandomStream`.
+    fn next_rand_f32(&mut self) -> f64 {
+        deterministic_rand_f32(0x5343_5249_5054, self.tick())
+    }
     fn emit_signal(&mut self, name: &str) -> Result<(), String>;
     fn has_signal(&self, name: &str) -> bool;
     fn emit_event(&mut self, name: &str, value: ScriptValue) -> Result<(), String>;
@@ -195,6 +203,35 @@ pub trait ScriptHost {
         Ok(false)
     }
     fn set_active(&mut self, active: bool) -> Result<(), String>;
+    fn set_entity_active(&mut self, entity_id: &str, active: bool) -> Result<bool, String> {
+        if entity_id == self.entity_id() {
+            self.set_active(active)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+    fn set_visible(&mut self, _entity_id: &str, _visible: bool) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn spawn_primitive(
+        &mut self,
+        _kind: &str,
+        _pos: [f64; 3],
+        _label: Option<&str>,
+        _color: Option<[f64; 3]>,
+        _scale: Option<[f64; 3]>,
+    ) -> Result<String, String> {
+        Err("spawn_primitive is not supported by this script host".into())
+    }
+    fn despawn_entity(&mut self, entity_id: &str) -> Result<bool, String> {
+        if entity_id == self.entity_id() {
+            self.despawn_self();
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
     fn despawn_self(&mut self);
 }
 
@@ -2077,15 +2114,74 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     canonical_f64(z),
                 ]))
             }
+            "get_pos_x" | "get_pos_y" | "get_pos_z" => {
+                let axis = match name {
+                    "get_pos_x" => 0,
+                    "get_pos_y" => 1,
+                    _ => 2,
+                };
+                match args.len() {
+                    0 => Ok(ScriptValue::Float(canonical_f64(self.host.get_pos()[axis]))),
+                    1 => {
+                        let id = args[0].as_str().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "{name}() entity_id must be str, got {}",
+                                    args[0].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?;
+                        Ok(match self.host.get_entity_pos(id) {
+                            Some(pos) => ScriptValue::Float(canonical_f64(pos[axis])),
+                            None => ScriptValue::Null,
+                        })
+                    }
+                    n => Err(EvalError::arity_error(name, "0 or 1", n, Some(span))),
+                }
+            }
             "set_pos" => {
-                let pos = expect_vec3_or_3_nums(name, args, span)?;
+                let pos = if args.len() == 2 {
+                    let x = args[0].as_f64().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("set_pos() x must be numeric, got {}", args[0].type_name()),
+                            Some(span),
+                        )
+                    })?;
+                    let y = args[1].as_f64().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("set_pos() y must be numeric, got {}", args[1].type_name()),
+                            Some(span),
+                        )
+                    })?;
+                    let cur = self.host.get_pos();
+                    [x, y, cur[2]]
+                } else {
+                    expect_vec3_or_3_nums(name, args, span)?
+                };
                 self.host
                     .set_pos(pos)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
-            "translate" => {
-                let delta = expect_vec3_or_3_nums(name, args, span)?;
+            "translate" | "move_by" => {
+                let delta = if args.len() == 2 {
+                    let dx = args[0].as_f64().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("{name}() dx must be numeric, got {}", args[0].type_name()),
+                            Some(span),
+                        )
+                    })?;
+                    let dy = args[1].as_f64().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("{name}() dy must be numeric, got {}", args[1].type_name()),
+                            Some(span),
+                        )
+                    })?;
+                    [dx, dy, 0.0]
+                } else {
+                    expect_vec3_or_3_nums(name, args, span)?
+                };
                 self.host
                     .translate(delta)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
@@ -2472,12 +2568,33 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 Ok(ScriptValue::Bool(self.host.is_active(id)))
             }
             "distance_to" => {
-                let other_id = expect_1_str(name, args, span)?;
                 let Some(cur) = self.host.get_entity_pos(self.host.entity_id()) else {
                     return Ok(ScriptValue::Float(-1.0));
                 };
-                let Some(other) = self.host.get_entity_pos(other_id) else {
-                    return Ok(ScriptValue::Float(-1.0));
+                let other = match args.len() {
+                    1 => match &args[0] {
+                        ScriptValue::Str(other_id) => {
+                            let Some(pos) = self.host.get_entity_pos(other_id) else {
+                                return Ok(ScriptValue::Float(-1.0));
+                            };
+                            pos
+                        }
+                        ScriptValue::Vec3(pos) => *pos,
+                        other => {
+                            return Err(EvalError::type_error(
+                                format!(
+                                    "distance_to() expected entity_id (str) or vec3, got {}",
+                                    other.type_name()
+                                ),
+                                Some(span),
+                            ));
+                        }
+                    },
+                    3 => {
+                        let (x, y, z) = expect_3_nums(name, args, span)?;
+                        [x, y, z]
+                    }
+                    n => return Err(EvalError::arity_error(name, "1 or 3", n, Some(span))),
                 };
                 let dx = other[0] - cur[0];
                 let dy = other[1] - cur[1];
@@ -2608,61 +2725,96 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
-            "rand_f32" => {
-                if args.len() != 1 {
-                    return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
-                }
-                let seed = args[0].as_i64().ok_or_else(|| {
-                    EvalError::type_error(
-                        format!("rand_f32() seed must be int, got {}", args[0].type_name()),
-                        Some(span),
-                    )
-                })?;
-                Ok(ScriptValue::Float(deterministic_rand_f32(
-                    seed as u64,
-                    self.host.tick(),
-                )))
-            }
-            "rand_range" => {
-                if args.len() != 3 {
-                    return Err(EvalError::arity_error(name, "3", args.len(), Some(span)));
-                }
-                let seed = args[0].as_i64().ok_or_else(|| {
-                    EvalError::type_error(
-                        format!("rand_range() seed must be int, got {}", args[0].type_name()),
-                        Some(span),
-                    )
-                })?;
-                let min = args[1].as_f64().ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "rand_range() min must be numeric, got {}",
-                            args[1].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
-                let max = args[2].as_f64().ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "rand_range() max must be numeric, got {}",
-                            args[2].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
-                if !min.is_finite() || !max.is_finite() || min > max {
-                    return Err(EvalError::type_error(
-                        "rand_range() requires finite min <= max",
-                        Some(span),
-                    ));
-                }
-                let t = deterministic_rand_f32(seed as u64, self.host.tick());
-                Ok(ScriptValue::Float(Self::checked_f64(
-                    min + t * (max - min),
+            "rand_f32" => match args.len() {
+                0 => Ok(ScriptValue::Float(Self::checked_f64(
+                    self.host.next_rand_f32(),
                     Some(span),
-                )?))
-            }
+                )?)),
+                1 => {
+                    let seed = args[0].as_i64().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("rand_f32() seed must be int, got {}", args[0].type_name()),
+                            Some(span),
+                        )
+                    })?;
+                    Ok(ScriptValue::Float(deterministic_rand_f32(
+                        seed as u64,
+                        self.host.tick(),
+                    )))
+                }
+                n => Err(EvalError::arity_error(name, "0 or 1", n, Some(span))),
+            },
+            "rand_range" => match args.len() {
+                2 => {
+                    let min = args[0].as_f64().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "rand_range() min must be numeric, got {}",
+                                args[0].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
+                    let max = args[1].as_f64().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "rand_range() max must be numeric, got {}",
+                                args[1].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
+                    if !min.is_finite() || !max.is_finite() || min > max {
+                        return Err(EvalError::type_error(
+                            "rand_range() requires finite min <= max",
+                            Some(span),
+                        ));
+                    }
+                    let t = self.host.next_rand_f32();
+                    Ok(ScriptValue::Float(Self::checked_f64(
+                        min + t * (max - min),
+                        Some(span),
+                    )?))
+                }
+                3 => {
+                    let seed = args[0].as_i64().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("rand_range() seed must be int, got {}", args[0].type_name()),
+                            Some(span),
+                        )
+                    })?;
+                    let min = args[1].as_f64().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "rand_range() min must be numeric, got {}",
+                                args[1].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
+                    let max = args[2].as_f64().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "rand_range() max must be numeric, got {}",
+                                args[2].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
+                    if !min.is_finite() || !max.is_finite() || min > max {
+                        return Err(EvalError::type_error(
+                            "rand_range() requires finite min <= max",
+                            Some(span),
+                        ));
+                    }
+                    let t = deterministic_rand_f32(seed as u64, self.host.tick());
+                    Ok(ScriptValue::Float(Self::checked_f64(
+                        min + t * (max - min),
+                        Some(span),
+                    )?))
+                }
+                n => Err(EvalError::arity_error(name, "2 or 3", n, Some(span))),
+            },
             "rand_int" => {
                 let (seed_u64, min, max) = match args.len() {
                     2 => {
@@ -3110,17 +3262,17 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
-            "get_global" => {
+            "get_global" | "game_get" => {
                 let (key, default) = expect_key_and_opt_default(name, args, span)?;
                 Ok(self.host.get_global(key).unwrap_or(default))
             }
-            "set_global" => {
+            "set_global" | "game_set" => {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
                 let key = args[0].as_str().ok_or_else(|| {
                     EvalError::type_error(
-                        format!("set_global() key must be str, got {}", args[0].type_name()),
+                        format!("{name}() key must be str, got {}", args[0].type_name()),
                         Some(span),
                     )
                 })?;
@@ -3129,19 +3281,91 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
+            "game_add" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                let key = args[0].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!("game_add() key must be str, got {}", args[0].type_name()),
+                        Some(span),
+                    )
+                })?;
+                let current = self.host.get_global(key).unwrap_or(ScriptValue::Int(0));
+                let next = match (&current, &args[1]) {
+                    (ScriptValue::Null, ScriptValue::Int(d)) => {
+                        ScriptValue::Int(Self::checked_i64(Some(*d), Some(span))?)
+                    }
+                    (ScriptValue::Null, ScriptValue::Float(d)) => {
+                        ScriptValue::Float(Self::checked_f64(*d, Some(span))?)
+                    }
+                    (ScriptValue::Int(c), ScriptValue::Int(d)) => {
+                        ScriptValue::Int(Self::checked_i64(c.checked_add(*d), Some(span))?)
+                    }
+                    (c, d) if c.as_f64().is_some() && d.as_f64().is_some() => ScriptValue::Float(
+                        Self::checked_f64(c.as_f64().unwrap() + d.as_f64().unwrap(), Some(span))?,
+                    ),
+                    (c, d) => {
+                        return Err(EvalError::type_error(
+                            format!(
+                                "game_add() requires numeric state and delta, got {} and {}",
+                                c.type_name(),
+                                d.type_name()
+                            ),
+                            Some(span),
+                        ));
+                    }
+                };
+                self.host
+                    .set_global(key, next.clone())
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(next)
+            }
+            "str" => {
+                if args.len() != 1 {
+                    return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
+                }
+                let text = match &args[0] {
+                    ScriptValue::Null => "null".to_owned(),
+                    ScriptValue::Bool(b) => if *b { "true" } else { "false" }.to_owned(),
+                    ScriptValue::Int(i) => i.to_string(),
+                    ScriptValue::Float(f) => format!("{}", canonical_f64(*f)),
+                    ScriptValue::Str(s) => s.clone(),
+                    ScriptValue::Vec2([x, y]) => {
+                        format!("({}, {})", canonical_f64(*x), canonical_f64(*y))
+                    }
+                    ScriptValue::Vec3([x, y, z]) => format!(
+                        "({}, {}, {})",
+                        canonical_f64(*x),
+                        canonical_f64(*y),
+                        canonical_f64(*z)
+                    ),
+                };
+                if text.len() > MAX_SCRIPT_STRING_BYTES {
+                    return Err(EvalError::host_error(
+                        format!("str() output exceeds {MAX_SCRIPT_STRING_BYTES} bytes"),
+                        Some(span),
+                    ));
+                }
+                Ok(ScriptValue::Str(text))
+            }
             "get_param" => {
                 let (key, default) = expect_key_and_opt_default(name, args, span)?;
                 Ok(self.host.get_param(key).unwrap_or(default))
             }
-            "action_pressed" => {
+            "action_pressed" | "input_down" => {
                 let key = expect_1_str(name, args, span)?;
                 Ok(ScriptValue::Bool(self.host.action_pressed(key)))
+            }
+            "input_pressed" => {
+                let key = expect_1_str(name, args, span)?;
+                Ok(ScriptValue::Bool(self.host.input_pressed(key)))
             }
             "is_pressed" => {
                 let key = expect_1_str(name, args, span)?;
                 Ok(ScriptValue::Bool(self.host.action_value(key) > 0.5))
             }
-            "get_input_axis" => {
+            "get_input_axis" | "input_axis" => {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
@@ -3465,20 +3689,191 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Bool(updated))
             }
-            "set_active" => {
-                if args.len() != 1 {
-                    return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
+            "set_visible" => match args.len() {
+                1 => {
+                    let visible = args[0].as_bool().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("set_visible() requires bool, got {}", args[0].type_name()),
+                            Some(span),
+                        )
+                    })?;
+                    let id = self.host.entity_id().to_owned();
+                    let updated = self
+                        .host
+                        .set_visible(&id, visible)
+                        .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                    Ok(ScriptValue::Bool(updated))
                 }
-                let active = args[0].as_bool().ok_or_else(|| {
+                2 => {
+                    let id = args[0].as_str().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "set_visible() entity_id must be str, got {}",
+                                args[0].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
+                    let visible = args[1].as_bool().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "set_visible() visible must be bool, got {}",
+                                args[1].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
+                    let updated = self
+                        .host
+                        .set_visible(id, visible)
+                        .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                    Ok(ScriptValue::Bool(updated))
+                }
+                n => Err(EvalError::arity_error(name, "1 or 2", n, Some(span))),
+            },
+            "set_active" => match args.len() {
+                1 => {
+                    let active = args[0].as_bool().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("set_active() requires bool, got {}", args[0].type_name()),
+                            Some(span),
+                        )
+                    })?;
+                    self.host
+                        .set_active(active)
+                        .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                    Ok(ScriptValue::Null)
+                }
+                2 => {
+                    let id = args[0].as_str().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "set_active() entity_id must be str, got {}",
+                                args[0].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
+                    let active = args[1].as_bool().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "set_active() active must be bool, got {}",
+                                args[1].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
+                    let updated = self
+                        .host
+                        .set_entity_active(id, active)
+                        .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                    Ok(ScriptValue::Bool(updated))
+                }
+                n => Err(EvalError::arity_error(name, "1 or 2", n, Some(span))),
+            },
+            "spawn_primitive" => {
+                // Supports:
+                // - spawn_primitive(kind, vec3 [, label])
+                // - spawn_primitive(kind, x, y, z [, label [, r, g, b [, sx, sy, sz]]])
+                if args.len() < 2 {
+                    return Err(EvalError::arity_error(
+                        name,
+                        "2, 3, 4, 5, 8, or 11",
+                        args.len(),
+                        Some(span),
+                    ));
+                }
+                let kind = args[0].as_str().ok_or_else(|| {
                     EvalError::type_error(
-                        format!("set_active() requires bool, got {}", args[0].type_name()),
+                        format!(
+                            "spawn_primitive() kind must be str, got {}",
+                            args[0].type_name()
+                        ),
                         Some(span),
                     )
                 })?;
-                self.host
-                    .set_active(active)
+                let (pos, label, color, scale) = if let ScriptValue::Vec3(pos) = args[1] {
+                    if args.len() > 3 {
+                        return Err(EvalError::arity_error(
+                            name,
+                            "2 or 3 with vec3 position",
+                            args.len(),
+                            Some(span),
+                        ));
+                    }
+                    let label = if args.len() == 3 {
+                        Some(args[2].as_str().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "spawn_primitive() label must be str, got {}",
+                                    args[2].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?)
+                    } else {
+                        None
+                    };
+                    (pos, label, None, None)
+                } else {
+                    if !matches!(args.len(), 4 | 5 | 8 | 11) {
+                        return Err(EvalError::arity_error(
+                            name,
+                            "4, 5, 8, or 11",
+                            args.len(),
+                            Some(span),
+                        ));
+                    }
+                    let num_at = |idx: usize, field: &str| -> Result<f64, EvalError> {
+                        args[idx].as_f64().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "spawn_primitive() {field} must be numeric, got {}",
+                                    args[idx].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })
+                    };
+                    let pos = [num_at(1, "x")?, num_at(2, "y")?, num_at(3, "z")?];
+                    let label = if args.len() >= 5 {
+                        Some(args[4].as_str().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "spawn_primitive() label must be str, got {}",
+                                    args[4].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?)
+                    } else {
+                        None
+                    };
+                    let color = if args.len() >= 8 {
+                        Some([num_at(5, "r")?, num_at(6, "g")?, num_at(7, "b")?])
+                    } else {
+                        None
+                    };
+                    let scale = if args.len() == 11 {
+                        Some([num_at(8, "sx")?, num_at(9, "sy")?, num_at(10, "sz")?])
+                    } else {
+                        None
+                    };
+                    (pos, label, color, scale)
+                };
+                let uuid = self
+                    .host
+                    .spawn_primitive(kind, pos, label, color, scale)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
-                Ok(ScriptValue::Null)
+                Ok(ScriptValue::Str(uuid))
+            }
+            "despawn_entity" => {
+                let id = expect_1_str(name, args, span)?;
+                let removed = self
+                    .host
+                    .despawn_entity(id)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Bool(removed))
             }
             "despawn_self" => {
                 expect_0(name, args, span)?;
