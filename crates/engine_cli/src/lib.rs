@@ -40,6 +40,7 @@ mod network_proxy;
 pub mod perf_fix;
 pub mod platform;
 pub mod play;
+pub mod playtest;
 pub mod profile;
 pub mod progress;
 pub mod project;
@@ -778,6 +779,8 @@ pub enum Command {
     },
     /// Ergonomically set one component field (or replace/add a component) via guarded `apply`.
     Set(Box<set::SetArgs>),
+    /// Run N parallel deterministic bot playtests to measure fun, pacing, reachability, and skill spread.
+    Playtest(Box<playtest::PlaytestArgs>),
     /// Apply a guarded project.apply request to exactly one scene file.
     Apply {
         scene: PathBuf,
@@ -1713,6 +1716,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 value: parsed_value,
                 dry_run: args.dry_run,
             })
+        }
+        Command::Playtest(args) => {
+            let request = playtest::PlaytestRequest::from_cli_args(&args)?;
+            let project = project::Project::open(&args.project)?;
+            playtest::run_project_playtest(&project, request)
         }
         Command::Apply {
             scene,

@@ -1038,6 +1038,10 @@ impl McpAdapter {
                     serde_json::from_value(args).map_err(crate::serialization_error)?;
                 self.project.set_field(request)
             }
+            "kiln_playtest" => {
+                let request = crate::playtest::parse_mcp_request(args)?;
+                crate::playtest::run_project_playtest(&self.project, request)
+            }
             "kiln_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1610,6 +1614,13 @@ fn build_tool_definitions() -> Vec<Value> {
             }),
             vec!["entity", "component", "value"],
             false,
+        ),
+        (
+            "kiln_playtest",
+            "Run N parallel deterministic bot playtests to measure pacing, reachability, entropy, and skill spread.",
+            crate::playtest::mcp_properties(),
+            vec![],
+            true,
         ),
         (
             "kiln_apply",
