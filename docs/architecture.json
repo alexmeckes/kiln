@@ -62,11 +62,53 @@
         "engine_legacy"
       ]
     },
-    "engine_features": {
+    "engine_ui": {
       "role": "domain",
       "normal": [
         "engine_core",
         "engine_model"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_audio": {
+      "role": "domain",
+      "normal": [
+        "engine_core",
+        "engine_model"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_animation": {
+      "role": "domain",
+      "normal": [
+        "engine_core",
+        "engine_model"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_script": {
+      "role": "domain",
+      "normal": [
+        "engine_audio",
+        "engine_core",
+        "engine_model",
+        "engine_ui"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_features": {
+      "role": "domain",
+      "normal": [
+        "engine_animation",
+        "engine_audio",
+        "engine_core",
+        "engine_model",
+        "engine_script",
+        "engine_ui"
       ],
       "build": [],
       "dev": [

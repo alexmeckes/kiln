@@ -781,6 +781,7 @@ struct Registry {
     component_clocks: BTreeMap<String, ClockFields>,
     resource_clocks: BTreeMap<String, ClockFields>,
     extensions: BTreeMap<String, extensions::ExtensionBinding>,
+    internal_hooks: BTreeMap<TypeId, Arc<dyn Any + Send + Sync>>,
     big_numbers: bool,
     host_channels: host_channels::HostChannels,
 }
@@ -1475,6 +1476,16 @@ impl EngineWorld {
             }
         }
         self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())
+    }
+    /// Returns true if entity `id` currently holds the registered component `name`.
+    pub fn has_component_named(&self, id: &str, name: &str) -> bool {
+        let Some(binding) = self.registry.components.get(name) else {
+            return false;
+        };
+        let Some(&entity) = self.entity_index.get(id) else {
+            return false;
+        };
+        (binding.read)(&self.ecs, entity).is_some()
     }
     /// Read one component from the current entity using the scene's checked wire codec.
     ///

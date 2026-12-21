@@ -70,64 +70,64 @@ pub(super) fn register_types(builder: &mut EngineBuilder) -> Result<(), String> 
     builder.register_component::<UiElement>(UI, descriptor(UI), validate_ui)?;
     builder.enable_runtime_component_validation::<UiElement>(
         UI,
-        <UiElement as crate::ui_source::UiComponent>::numbers_are_finite,
+        <UiElement as engine_ui::ui_source::UiComponent>::numbers_are_finite,
     )?;
     builder.enable_runtime_component_hash::<UiElement>(UI)?;
     builder.register_component::<UiState>(UI_STATE, descriptor(UI_STATE), validate_ui_state)?;
     builder.enable_runtime_component_validation::<UiState>(UI_STATE, |_| true)?;
     builder.enable_runtime_component_hash::<UiState>(UI_STATE)?;
-    ui_visual::register(builder)?;
-    ui_motion::register(builder)?;
-    ui_mask::register(builder)?;
-    ui_viewport::register(builder)?;
-    ui_grid::register(builder)?;
-    ui_bitmap_font::register(builder)?;
-    ui_progress::register(builder)?;
-    ui_world_anchor::register(builder)?;
-    ui_layout::register(builder)?;
-    ui_focus::register(builder)?;
-    ui_popup::register(builder)?;
-    ui_drag::register(builder)?;
-    ui_text::register(builder)?;
-    ui_shaping::register(builder)?;
-    ui_control::register(builder)?;
-    ui_widgets::register(builder)?;
-    ui_locale::register(builder)?;
+    engine_ui::__ui_internal::ui_visual_register(builder)?;
+    engine_ui::__ui_internal::ui_motion_register(builder)?;
+    engine_ui::__ui_internal::ui_mask_register(builder)?;
+    engine_ui::__ui_internal::ui_viewport_register(builder)?;
+    engine_ui::__ui_internal::ui_grid_register(builder)?;
+    engine_ui::__ui_internal::ui_bitmap_font_register(builder)?;
+    engine_ui::__ui_internal::ui_progress_register(builder)?;
+    engine_ui::__ui_internal::ui_world_anchor_register(builder)?;
+    engine_ui::__ui_internal::ui_layout_register(builder)?;
+    engine_ui::__ui_internal::ui_focus_register(builder)?;
+    engine_ui::__ui_internal::ui_popup_register(builder)?;
+    engine_ui::__ui_internal::ui_drag_register(builder)?;
+    engine_ui::__ui_internal::ui_text_register(builder)?;
+    engine_ui::__ui_internal::ui_shaping_register(builder)?;
+    engine_ui::__ui_internal::ui_control_register(builder)?;
+    engine_ui::__ui_internal::ui_widgets_register(builder)?;
+    engine_ui::__ui_internal::ui_locale_register(builder)?;
     Ok(())
 }
 
 pub(super) fn install_systems(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.add_system(
         SystemDescriptor::new("features.ui_drag").before("features.ui"),
-        ui_drag::update,
+        engine_ui::__ui_internal::ui_drag_update,
     )?;
     builder.add_system(
         SystemDescriptor::new("features.ui_widgets")
             .before("features.ui")
             .reads(UI_WIDGET)
             .writes(UI_WIDGET_STATE),
-        ui_widgets::update,
+        engine_ui::__ui_internal::ui_widgets_update,
     )?;
     builder.add_system(
         SystemDescriptor::new("features.ui_locale")
             .before("features.ui")
             .reads(UI_LOCALE)
             .writes(UI_LOCALE_STATE),
-        ui_locale::update,
+        engine_ui::__ui_internal::ui_locale_update,
     )?;
     builder.add_system(
         SystemDescriptor::new("features.ui")
             .reads(UI)
             .writes(UI_STATE),
-        ui::update,
+        engine_ui::__ui_internal::ui_update,
     )?;
     Ok(())
 }
 
 pub(super) fn initialize_controls(world: &mut EngineWorld) -> Result<(), String> {
-    ui_widgets::initialize(world)?;
-    ui_drag::initialize(world)?;
-    ui_locale::initialize(world)
+    engine_ui::__ui_internal::ui_widgets_initialize(world)?;
+    engine_ui::__ui_internal::ui_drag_initialize(world)?;
+    engine_ui::__ui_internal::ui_locale_initialize(world)
 }
 
 pub(super) fn initialize_elements(world: &mut EngineWorld) -> Result<(), String> {
@@ -156,21 +156,21 @@ pub(super) fn initialize_elements(world: &mut EngineWorld) -> Result<(), String>
 }
 
 pub(super) fn validate_controls(world: &EngineWorld) -> Result<(), String> {
-    ui_widgets::validate_world(world)?;
-    ui_drag::validate_world(world)?;
-    ui_popup::validate_world(world)?;
-    ui_locale::validate_world(world)
+    engine_ui::__ui_internal::ui_widgets_validate_world(world)?;
+    engine_ui::__ui_internal::ui_drag_validate_world(world)?;
+    engine_ui::__ui_internal::ui_popup_validate_world(world)?;
+    engine_ui::__ui_internal::ui_locale_validate_world(world)
 }
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
     validate_controls(world)?;
-    ui::validate_actions(world)?;
-    crate::ui_focus::validate_actions(world)?;
-    ui_control::validate_actions(world)
+    engine_ui::__ui_internal::ui_validate_actions(world)?;
+    engine_ui::__ui_internal::ui_focus_validate_actions(world)?;
+    engine_ui::__ui_internal::ui_control_validate_actions(world)
 }
 fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     initialize_controls(world)?;
-    ui::validate_actions(world)?;
-    crate::ui_focus::validate_actions(world)?;
-    ui_control::validate_actions(world)?;
+    engine_ui::__ui_internal::ui_validate_actions(world)?;
+    engine_ui::__ui_internal::ui_focus_validate_actions(world)?;
+    engine_ui::__ui_internal::ui_control_validate_actions(world)?;
     initialize_elements(world)
 }

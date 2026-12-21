@@ -2,12 +2,12 @@
 //! Browser device APIs remain in the host; checkpointed intent lives in the kernel.
 //! Domain modules implement mechanisms; `composition/` installs the default bundle.
 #![forbid(unsafe_code)]
-pub mod animation;
-pub mod animation_blend;
-pub mod animation_controller;
-pub mod animation_machine;
-pub mod audio;
-pub mod audio_mixer;
+pub use engine_animation::{
+    ANIMATION, ANIMATION_STATE, animation, animation_blend, animation_controller,
+    animation_machine, foot_plant, full_body_ik, ik, morph_animation, motion_warp,
+    pose_constraints, rig, root_motion, sprite_animation,
+};
+pub use engine_audio::{AUDIO_SOURCE, AUDIO_STATE, audio, audio_mixer};
 pub mod behavior;
 pub mod behavior_animation;
 pub mod camera;
@@ -19,20 +19,14 @@ pub mod chunked_tiles;
 mod composition;
 pub use chunked_tiles::*;
 mod dormancy;
-pub mod foot_plant;
-pub mod full_body_ik;
 pub mod gpu_particles;
 pub mod grid;
-pub mod ik;
-pub use full_body_ik::*;
 pub mod input;
 pub mod interaction;
-pub mod morph_animation;
 pub mod navigation;
 pub mod navigation2d;
 mod navigation_links;
 mod navigation_mesh_prepare;
-pub mod pose_constraints;
 pub use navigation_links::{
     MAX_NAVIGATION_LINKS, NavigationLink, NavigationLinkKind, NavigationTraversalCapabilities,
     navigation_link_flight,
@@ -41,71 +35,41 @@ pub use navigation_mesh_prepare::{
     NavigationMeshBlocker, NavigationTriangleRecipe, PreparedTriangleNavigation,
     prepare_triangle_navigation,
 };
-pub mod motion_warp;
 pub mod navigation_prepare;
 pub mod parallel;
 pub mod particles;
 pub mod paths;
 pub mod perception;
 pub use perception::*;
+pub mod background;
 pub mod prefab;
 pub mod presentation_activity;
-pub mod rig;
-pub mod root_motion;
 pub mod rules;
-pub use motion_warp::*;
-pub mod background;
 pub mod runtime_tweens;
 mod runtime_validation;
 pub mod scene_layers;
-pub mod script_vm;
+pub use engine_script::script_vm;
 pub mod sequence;
 pub mod sequence_preview;
 pub mod sequence_targets;
 pub mod spatial_hash2d;
 pub mod spatial_hash3d;
-pub mod sprite_animation;
 pub mod terrain;
 pub mod tile_animation;
 pub mod tiles;
 pub mod trails;
 pub mod transform_constraints;
-pub mod ui;
-pub mod ui_bitmap_font;
-pub mod ui_control;
-pub mod ui_drag;
-pub mod ui_focus;
-pub mod ui_grid;
-pub mod ui_layout;
-pub mod ui_locale;
-pub mod ui_mask;
-pub mod ui_motion;
-mod ui_numeric;
-pub mod ui_popup;
-pub mod ui_progress;
-pub mod ui_shaping;
-mod ui_source;
-pub mod ui_text;
-pub mod ui_viewport;
-pub mod ui_visual;
-pub mod ui_world_anchor;
-pub use ui_shaping::*;
-pub mod ui_collection;
-mod ui_collection_events;
-pub use ui_collection_events::*;
-mod ui_collection_presentation;
-pub use ui_collection_presentation::*;
-pub mod ui_widgets;
+pub use engine_ui::{
+    UI, UI_COLLECTION_ACTIVATE_CHANNEL, UI_STATE, UiCollectionActivation, UiCollectionButtonReport,
+    UiCollectionCellPresentation, UiCollectionPresentation, UiCollectionValue, ui, ui_bitmap_font,
+    ui_collection, ui_control, ui_drag, ui_focus, ui_grid, ui_layout, ui_locale, ui_mask,
+    ui_motion, ui_popup, ui_progress, ui_shaping, ui_text, ui_viewport, ui_visual, ui_widgets,
+    ui_world_anchor,
+};
 pub mod visual_preview;
 pub mod world;
 pub mod world_archive;
 pub mod world_layer_archive;
-pub use animation::*;
-pub use animation_blend::*;
-pub use animation_controller::*;
-pub use animation_machine::*;
-pub use audio::*;
-pub use audio_mixer::*;
 pub use behavior::*;
 pub use behavior_animation::*;
 pub use camera::*;
@@ -113,60 +77,32 @@ pub use camera_composition::*;
 pub use camera_composition_obstruction::*;
 pub use camera_shake2d::*;
 pub use camera_shake3d::*;
-pub use foot_plant::*;
+pub use engine_animation::*;
+pub use engine_audio::*;
+pub use engine_script::*;
+pub use engine_ui::*;
 pub use grid::*;
-pub use ik::*;
 pub use input::*;
 pub use interaction::*;
-pub use morph_animation::*;
 pub use navigation::*;
 pub use navigation_prepare::*;
 pub use navigation2d::*;
 pub use particles::*;
 pub use paths::*;
-pub use pose_constraints::*;
 pub use prefab::*;
-pub use rig::*;
-pub use root_motion::*;
 pub use rules::*;
 pub use runtime_tweens::*;
 pub use scene_layers::*;
-pub use script_vm::*;
 pub use sequence::*;
 pub use spatial_hash2d::*;
 pub use spatial_hash3d::*;
-pub use sprite_animation::*;
 pub use tile_animation::*;
 pub use tiles::*;
 pub use trails::*;
 pub use transform_constraints::*;
-pub use ui::*;
-pub use ui_bitmap_font::*;
-pub use ui_collection::*;
-pub use ui_control::*;
-pub use ui_drag::*;
-pub use ui_focus::*;
-pub use ui_grid::*;
-pub use ui_layout::*;
-pub use ui_locale::*;
-pub use ui_mask::*;
-pub use ui_motion::*;
-pub use ui_popup::*;
-pub use ui_progress::*;
-pub use ui_text::*;
-pub use ui_viewport::*;
-pub use ui_visual::*;
-pub use ui_widgets::*;
-pub use ui_world_anchor::*;
 pub use world::*;
 pub use world_archive::{WORLD_ARCHIVE, WorldArchive};
 pub use world_layer_archive::{WORLD_LAYER_ARCHIVE, WorldLayerArchive};
-pub const ANIMATION: &str = "engine.animation@1";
-pub const ANIMATION_STATE: &str = "engine.animation_state@1";
-pub const UI: &str = "engine.ui@1";
-pub const UI_STATE: &str = "engine.ui_state@1";
-pub const AUDIO_SOURCE: &str = "engine.audio_source@1";
-pub const AUDIO_STATE: &str = "engine.audio_state@1";
 pub const INPUT_MAP: &str = "engine.input_map@1";
 pub(crate) fn asset_id(value: &str) -> bool {
     value.len() == 64

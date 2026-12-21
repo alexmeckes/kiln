@@ -707,10 +707,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_animation"
+version = "0.1.0"
+dependencies = [
+ "bevy_ecs",
+ "engine_core",
+ "engine_model",
+ "glam 0.30.10",
+ "libm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+]
+
+[[package]]
 name = "engine_assets"
 version = "0.1.0"
 dependencies = [
  "claxon",
+ "engine_parallel",
  "glam 0.30.10",
  "gltf",
  "image",
@@ -721,6 +737,21 @@ dependencies = [
  "serde_json",
  "symphonia",
  "ttf-parser",
+]
+
+[[package]]
+name = "engine_audio"
+version = "0.1.0"
+dependencies = [
+ "bevy_ecs",
+ "engine_core",
+ "engine_model",
+ "glam 0.30.10",
+ "libm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
 ]
 
 [[package]]
@@ -796,20 +827,17 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bevy_ecs",
+ "engine_animation",
+ "engine_audio",
  "engine_core",
  "engine_model",
+ "engine_script",
+ "engine_ui",
  "glam 0.30.10",
- "intl_pluralrules",
  "libm",
- "rustybuzz",
  "serde",
  "serde_json",
  "sha2",
- "ttf-parser",
- "unic-langid",
- "unicode-bidi",
- "unicode-script",
- "unicode-segmentation",
  "uuid",
 ]
 
@@ -827,6 +855,7 @@ dependencies = [
 name = "engine_model"
 version = "0.1.0"
 dependencies = [
+ "engine_parallel",
  "glam 0.30.10",
  "libm",
  "serde",
@@ -842,6 +871,10 @@ dependencies = [
  "libm",
  "serde",
 ]
+
+[[package]]
+name = "engine_parallel"
+version = "0.1.0"
 
 [[package]]
 name = "engine_physics"
@@ -869,6 +902,7 @@ dependencies = [
  "engine_features",
  "engine_model",
  "glam 0.30.10",
+ "libm",
  "postcard",
  "rapier2d",
  "serde",
@@ -930,7 +964,6 @@ dependencies = [
  "engine_features",
  "engine_model",
  "glam 0.30.10",
- "gltf",
  "image",
  "js-sys",
  "serde",
@@ -957,6 +990,46 @@ dependencies = [
  "libm",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "engine_script"
+version = "0.1.0"
+dependencies = [
+ "bevy_ecs",
+ "engine_audio",
+ "engine_core",
+ "engine_model",
+ "engine_ui",
+ "glam 0.30.10",
+ "libm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+]
+
+[[package]]
+name = "engine_ui"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bevy_ecs",
+ "engine_core",
+ "engine_model",
+ "glam 0.30.10",
+ "intl_pluralrules",
+ "libm",
+ "rustybuzz",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ttf-parser",
+ "unic-langid",
+ "unicode-bidi",
+ "unicode-script",
+ "unicode-segmentation",
+ "uuid",
 ]
 
 [[package]]

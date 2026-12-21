@@ -20,7 +20,7 @@ impl Plugin for AudioTypesPlugin {
         let before = builder
             .model_registry()
             .capture_scene_validator_registrations();
-        audio_mixer::register(builder)?;
+        engine_audio::__audio_internal::mixer_register(builder)?;
         register_sources(builder)?;
         builder.model_registry_mut().register_scene_validator(
             "engine.audio.sources@1",
@@ -117,25 +117,28 @@ pub(super) fn source_dependency(
 }
 
 pub(super) fn install_systems(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.add_system(
+    builder.add_parallel_write_system(
         SystemDescriptor::new("features.audio")
+            .reads(engine_core::system_access::ENTITIES)
             .reads(AUDIO_SOURCE)
             .writes(AUDIO_STATE),
-        audio::update,
+        engine_audio::__audio_internal::audio_update_parallel,
     )?;
-    builder.add_system(
+    builder.add_parallel_write_system(
         SystemDescriptor::new("features.audio_mixer")
+            .reads(engine_core::system_access::ENTITIES)
             .reads(AUDIO_MIXER)
-            .writes(AUDIO_MIXER_STATE),
-        audio_mixer::update,
+            .writes(AUDIO_MIXER_STATE)
+            .writes("engine.audio_source_cache@1"),
+        engine_audio::__audio_internal::mixer_update_parallel,
     )?;
     Ok(())
 }
 pub(super) fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    audio::initialize(world, context)?;
-    audio_mixer::initialize(world, context)
+    engine_audio::__audio_internal::audio_initialize(world, context)?;
+    engine_audio::__audio_internal::mixer_initialize(world, context)
 }
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    audio::validate_world(world)?;
-    audio_mixer::validate_world(world)
+    engine_audio::__audio_internal::audio_validate_world(world)?;
+    engine_audio::__audio_internal::mixer_validate_world(world)
 }

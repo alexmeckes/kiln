@@ -1185,6 +1185,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_animation"
+version = "0.1.0"
+dependencies = [
+ "bevy_ecs",
+ "engine_core",
+ "engine_model",
+ "glam 0.30.10",
+ "libm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "engine_assets"
 version = "0.1.0"
 dependencies = [
@@ -1201,6 +1217,22 @@ dependencies = [
  "sha2",
  "symphonia",
  "ttf-parser",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "engine_audio"
+version = "0.1.0"
+dependencies = [
+ "bevy_ecs",
+ "engine_core",
+ "engine_model",
+ "glam 0.30.10",
+ "libm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
  "wasm-bindgen",
 ]
 
@@ -1295,21 +1327,18 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bevy_ecs",
+ "engine_animation",
+ "engine_audio",
  "engine_core",
  "engine_legacy",
  "engine_model",
+ "engine_script",
+ "engine_ui",
  "glam 0.30.10",
- "intl_pluralrules",
  "libm",
- "rustybuzz",
  "serde",
  "serde_json",
  "sha2",
- "ttf-parser",
- "unic-langid",
- "unicode-bidi",
- "unicode-script",
- "unicode-segmentation",
  "uuid",
  "wasm-bindgen",
 ]
@@ -1472,6 +1501,48 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "engine_script"
+version = "0.1.0"
+dependencies = [
+ "bevy_ecs",
+ "engine_audio",
+ "engine_core",
+ "engine_model",
+ "engine_ui",
+ "glam 0.30.10",
+ "libm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "engine_ui"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bevy_ecs",
+ "engine_core",
+ "engine_model",
+ "glam 0.30.10",
+ "intl_pluralrules",
+ "libm",
+ "rustybuzz",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ttf-parser",
+ "unic-langid",
+ "unicode-bidi",
+ "unicode-script",
+ "unicode-segmentation",
+ "uuid",
  "wasm-bindgen",
 ]
 

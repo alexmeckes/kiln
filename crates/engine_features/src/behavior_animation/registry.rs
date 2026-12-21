@@ -170,34 +170,6 @@ fn rig_event_source_scene(scene: &Scene, id: &str, clip: &str) -> Result<(), Str
     }
     Ok(())
 }
-pub(super) fn controller_emits_clip(controller: &AnimationController, clip_name: &str) -> bool {
-    use crate::{AnimationEventPolicy, BlendNode};
-    for state in controller.states.values() {
-        let Some(graph) = controller.graphs.get(&state.graph) else {
-            continue;
-        };
-        let leaf_matches = |leaf: &str| {
-            matches!(
-                graph.nodes.get(leaf),
-                Some(BlendNode::Clip { clip }) if clip == clip_name
-            )
-        };
-        match &state.events {
-            AnimationEventPolicy::None => {}
-            AnimationEventPolicy::Leaf { leaf } => {
-                if leaf_matches(leaf) {
-                    return true;
-                }
-            }
-            AnimationEventPolicy::Sources { sources, .. } => {
-                if sources.iter().any(|source| leaf_matches(&source.leaf)) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
 pub(super) fn controller_event_clips(
     controller: &AnimationController,
 ) -> std::collections::BTreeSet<String> {

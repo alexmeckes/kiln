@@ -112,9 +112,9 @@ without output is pending and must leave the base pose untouched until sampled.
 
 ## Code and verification
 
-- [Modifier, solver, schemas, validation](../crates/engine_features/src/ik.rs)
-- [Legacy sampling and crossfades](../crates/engine_features/src/rig.rs)
-- [Blend graph integration](../crates/engine_features/src/animation_blend.rs)
+- [Modifier, solver, schemas, validation](../crates/engine_animation/src/ik.rs)
+- [Legacy sampling and crossfades](../crates/engine_animation/src/rig.rs)
+- [Blend graph integration](../crates/engine_animation/src/animation_blend.rs)
 - [Minimal authored fixture and controls](../crates/engine_features/examples/support/ik_demo.rs)
 - [Behavior and tamper regressions](../crates/engine_features/tests/ik.rs)
 

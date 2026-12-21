@@ -51,6 +51,7 @@ impl EngineBuilder {
                 component_clocks: BTreeMap::new(),
                 resource_clocks: BTreeMap::new(),
                 extensions: BTreeMap::new(),
+                internal_hooks: BTreeMap::new(),
                 big_numbers: false,
                 host_channels: Default::default(),
                 reuse_restore_projection: false,

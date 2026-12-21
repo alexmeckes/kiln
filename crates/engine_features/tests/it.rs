@@ -205,3 +205,8 @@ fn every_test_file_is_built() {
         }
     }
 }
+
+#[path = "parallel_waves.rs"]
+pub mod parallel_waves;
+#[path = "script_vm_features.rs"]
+pub mod script_vm_features;

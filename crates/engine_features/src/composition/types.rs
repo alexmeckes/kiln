@@ -7,23 +7,23 @@ use serde_json::json;
 impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         super::reject_focused_composition(builder)?;
-        rig::register(builder)?;
-        morph_animation::register(builder)?;
-        ik::register(builder)?;
-        full_body_ik::register(builder)?;
-        foot_plant::register(builder)?;
-        pose_constraints::register(builder)?;
-        animation_machine::register(builder)?;
-        animation_blend::register(builder)?;
-        animation_controller::register(builder)?;
-        root_motion::register(builder)?;
-        motion_warp::register(builder)?;
+        engine_animation::__animation_internal::rig_register(builder)?;
+        engine_animation::__animation_internal::morph_animation_register(builder)?;
+        engine_animation::__animation_internal::ik_register(builder)?;
+        engine_animation::__animation_internal::full_body_ik_register(builder)?;
+        engine_animation::__animation_internal::foot_plant_register(builder)?;
+        engine_animation::__animation_internal::pose_constraints_register(builder)?;
+        engine_animation::__animation_internal::animation_machine_register(builder)?;
+        engine_animation::__animation_internal::animation_blend_register(builder)?;
+        engine_animation::__animation_internal::animation_controller_register(builder)?;
+        engine_animation::__animation_internal::root_motion_register(builder)?;
+        engine_animation::__animation_internal::motion_warp_register(builder)?;
         camera::register(builder)?;
         navigation::register(builder)?;
         particles::register(builder)?;
         gpu_particles::register(builder)?;
         trails::register(builder)?;
-        sprite_animation::register(builder)?;
+        engine_animation::__animation_internal::sprite_animation_register(builder)?;
         builder.enable_runtime_component_validation::<SpriteAnimationState>(
             SPRITE_ANIMATION_STATE,
             runtime_validation::sprite_animation_state_runtime_eligible,
@@ -41,7 +41,7 @@ impl Plugin for FeaturesTypesPlugin {
         chunked_tiles::register(builder)?;
         terrain::stream::register(builder)?;
         tile_animation::register(builder)?;
-        audio_mixer::register(builder)?;
+        engine_audio::__audio_internal::mixer_register(builder)?;
         perception::register(builder)?;
         world::register(builder)?;
         background::register(builder)?;
@@ -121,122 +121,10 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
     errors
 }
 
-fn encode_sprite_animation_state_checked(
-    state: &SpriteAnimationState,
-    name: &str,
-) -> Result<serde_json::Value, String> {
-    let SpriteAnimationState {
-        source_hash,
-        clip,
-        position_ticks,
-        cycles,
-        playing,
-        flip_x,
-        flip_y,
-    } = state;
-    let mut map = serde_json::Map::new();
-    map.insert(
-        "source_hash".into(),
-        serde_json::Value::String(source_hash.clone()),
-    );
-    map.insert("clip".into(), serde_json::Value::String(clip.clone()));
-    map.insert(
-        "position_ticks".into(),
-        serde_json::Value::Number((*position_ticks).into()),
-    );
-    map.insert(
-        "cycles".into(),
-        engine_core::u64_to_json_checked(*cycles, name)?,
-    );
-    map.insert("playing".into(), serde_json::Value::Bool(*playing));
-    map.insert("flip_x".into(), serde_json::Value::Bool(*flip_x));
-    map.insert("flip_y".into(), serde_json::Value::Bool(*flip_y));
-    Ok(serde_json::Value::Object(map))
-}
-
-fn encode_animation_observations_checked(
-    observations: &AnimationObservations,
-    name: &str,
-) -> Result<serde_json::Value, String> {
-    let AnimationObservations { streams } = observations;
-    let mut streams_map = serde_json::Map::new();
-    for (producer, stream) in streams {
-        let producer_key = match producer {
-            AnimationProducer::Sprite => "sprite",
-            AnimationProducer::Rig => "rig",
-            AnimationProducer::Controller => "controller",
-        };
-        let AnimationObservationStream {
-            source_hash,
-            frames,
-        } = stream;
-        let mut encoded_frames = Vec::with_capacity(frames.len());
-        for frame in frames {
-            let AnimationObservationFrame { tick, occurrences } = frame;
-            let mut encoded_occurrences = Vec::with_capacity(occurrences.len());
-            for occ in occurrences {
-                let AnimationOccurrence { clip, kind, marker } = occ;
-                let mut occ_map = serde_json::Map::new();
-                occ_map.insert("clip".into(), serde_json::Value::String(clip.clone()));
-                occ_map.insert(
-                    "kind".into(),
-                    serde_json::Value::String(
-                        match kind {
-                            AnimationOccurrenceKind::Marker => "marker",
-                            AnimationOccurrenceKind::Looped => "looped",
-                            AnimationOccurrenceKind::Finished => "finished",
-                        }
-                        .into(),
-                    ),
-                );
-                occ_map.insert(
-                    "marker".into(),
-                    match marker {
-                        Some(m) => serde_json::Value::String(m.clone()),
-                        None => serde_json::Value::Null,
-                    },
-                );
-                encoded_occurrences.push(serde_json::Value::Object(occ_map));
-            }
-            let mut frame_map = serde_json::Map::new();
-            frame_map.insert(
-                "tick".into(),
-                engine_core::u64_to_json_checked(*tick, name)?,
-            );
-            frame_map.insert(
-                "occurrences".into(),
-                serde_json::Value::Array(encoded_occurrences),
-            );
-            encoded_frames.push(serde_json::Value::Object(frame_map));
-        }
-        let mut stream_map = serde_json::Map::new();
-        stream_map.insert(
-            "source_hash".into(),
-            serde_json::Value::String(source_hash.clone()),
-        );
-        stream_map.insert("frames".into(), serde_json::Value::Array(encoded_frames));
-        streams_map.insert(producer_key.into(), serde_json::Value::Object(stream_map));
-    }
-    let mut root = serde_json::Map::new();
-    root.insert("streams".into(), serde_json::Value::Object(streams_map));
-    Ok(serde_json::Value::Object(root))
-}
-
-impl engine_core::CheckedComponentEncoder for SpriteAnimationState {
-    fn encode_checked(&self, name: &str) -> Result<serde_json::Value, String> {
-        encode_sprite_animation_state_checked(self, name)
-    }
-}
-
-impl engine_core::CheckedComponentEncoder for AnimationObservations {
-    fn encode_checked(&self, name: &str) -> Result<serde_json::Value, String> {
-        encode_animation_observations_checked(self, name)
-    }
-}
-
 #[cfg(test)]
 mod checked_encoder_tests {
     use super::*;
+    use engine_core::CheckedComponentEncoder;
     use std::collections::BTreeMap;
 
     #[test]
@@ -250,8 +138,7 @@ mod checked_encoder_tests {
             flip_x: false,
             flip_y: true,
         };
-        let encoded_state =
-            encode_sprite_animation_state_checked(&state, SPRITE_ANIMATION_STATE).unwrap();
+        let encoded_state = state.encode_checked(SPRITE_ANIMATION_STATE).unwrap();
         assert_eq!(encoded_state, serde_json::to_value(&state).unwrap());
         assert_eq!(
             engine_core::canonical_hash(&encoded_state).unwrap(),
@@ -261,11 +148,10 @@ mod checked_encoder_tests {
             cycles: 9_007_199_254_740_992,
             ..state
         };
-        assert!(encode_sprite_animation_state_checked(&bad_state, SPRITE_ANIMATION_STATE).is_err());
+        assert!(bad_state.encode_checked(SPRITE_ANIMATION_STATE).is_err());
 
         let empty_obs = AnimationObservations::default();
-        let encoded_empty =
-            encode_animation_observations_checked(&empty_obs, ANIMATION_OBSERVATIONS).unwrap();
+        let encoded_empty = empty_obs.encode_checked(ANIMATION_OBSERVATIONS).unwrap();
         assert_eq!(encoded_empty, serde_json::to_value(&empty_obs).unwrap());
 
         let populated_obs = AnimationObservations {
@@ -307,8 +193,9 @@ mod checked_encoder_tests {
                 ),
             ]),
         };
-        let encoded_obs =
-            encode_animation_observations_checked(&populated_obs, ANIMATION_OBSERVATIONS).unwrap();
+        let encoded_obs = populated_obs
+            .encode_checked(ANIMATION_OBSERVATIONS)
+            .unwrap();
         assert_eq!(encoded_obs, serde_json::to_value(&populated_obs).unwrap());
         assert_eq!(
             engine_core::canonical_hash(&encoded_obs).unwrap(),
@@ -327,6 +214,6 @@ mod checked_encoder_tests {
                 },
             )]),
         };
-        assert!(encode_animation_observations_checked(&bad_obs, ANIMATION_OBSERVATIONS).is_err());
+        assert!(bad_obs.encode_checked(ANIMATION_OBSERVATIONS).is_err());
     }
 }

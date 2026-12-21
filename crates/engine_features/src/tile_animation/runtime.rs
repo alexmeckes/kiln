@@ -160,34 +160,65 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    initialize(world, context)?;
-    if !world.has_component_type::<TileAnimationState>() {
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    _: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    let has_maps = world.has_component_type::<LevelMap>();
+    let has_states = world.has_component_type::<TileAnimationState>();
+    if !has_maps && !has_states {
         return Ok(());
     }
-    for id in world.query::<TileAnimationState>() {
-        let (next_position, stop) = {
-            let source = world
-                .get::<LevelMap>(&id)
-                .ok_or("Entity has no level map")?;
-            let state = world.get::<TileAnimationState>(&id).unwrap();
-            validation::validate_pair(source, state)?;
-            if !state.playing {
+    let mut initialized: std::collections::BTreeMap<String, TileAnimationState> =
+        std::collections::BTreeMap::new();
+    if has_maps {
+        for id in world.query::<LevelMap>()? {
+            let source = world.get::<LevelMap>(&id)?.unwrap();
+            if source.tileset.frame_animations.is_empty()
+                || world.get::<TileAnimationState>(&id)?.is_some()
+            {
                 continue;
             }
-            let next_position = state
-                .position_ticks
-                .checked_add(1)
-                .filter(|tick| *tick <= engine_core::MAX_TICK)
-                .ok_or("Tile animation clock bound reached")?;
-            (next_position, terminal(source, next_position))
+            initialized.insert(id, initial(source)?);
+        }
+    }
+    let mut ids: std::collections::BTreeSet<String> = initialized.keys().cloned().collect();
+    if has_states {
+        for id in world.query::<TileAnimationState>()? {
+            ids.insert(id);
+        }
+    }
+    for id in ids {
+        let source = world
+            .get::<LevelMap>(&id)?
+            .ok_or("Entity has no level map")?;
+        let (mut state, was_missing) = match initialized.remove(&id) {
+            Some(init) => (init, true),
+            None => (
+                world.get::<TileAnimationState>(&id)?.unwrap().clone(),
+                false,
+            ),
         };
-        let state = world.get_mut::<TileAnimationState>(&id).unwrap();
+        validation::validate_pair(source, &state)?;
+        if !state.playing {
+            if was_missing {
+                out.set_component(&id, state)?;
+            }
+            continue;
+        }
+        let next_position = state
+            .position_ticks
+            .checked_add(1)
+            .filter(|tick| *tick <= engine_core::MAX_TICK)
+            .ok_or("Tile animation clock bound reached")?;
+        let stop = terminal(source, next_position);
         state.position_ticks = next_position;
         if stop {
             state.playing = false;
         }
-        validation::validate_tile_animation_state(state)?;
+        validation::validate_tile_animation_state(&state)?;
+        out.set_component(&id, state)?;
     }
     Ok(())
 }

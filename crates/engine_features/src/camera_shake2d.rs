@@ -180,6 +180,7 @@ pub fn trigger_camera_shake2d(world: &mut EngineWorld, amount: f32) -> usize {
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    engine_script::register_camera_shake_trigger(builder, trigger_camera_shake2d);
     builder.register_component::<CameraShake2d>(
         CAMERA_SHAKE2D,
         json!({
@@ -202,52 +203,56 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
 }
 
 pub(crate) fn install(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.add_system(
+    builder.add_parallel_write_system(
         SystemDescriptor::new("features.camera_shake2d")
+            .reads(engine_core::system_access::ENTITIES)
             .reads(CAMERA_SHAKE2D)
+            .reads("engine.camera2d@1")
             .writes(CAMERA_SHAKE2D)
             .writes("engine.camera2d@1"),
-        update,
+        update_parallel,
     )?;
     Ok(())
 }
 
-pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
     if !world.has_component_type::<CameraShake2d>() {
         return Ok(());
     }
-    let updates: Vec<(String, Option<f32>, [f32; 2])> = world
-        .iter::<CameraShake2d>()
-        .filter_map(|(id, shake)| {
-            if !world.is_entity_active(id) || world.get::<Camera2d>(id).is_none() {
-                return None;
-            }
-            if !shake.active {
-                return Some((id.to_owned(), None, [0.0, 0.0]));
-            }
-            let next_trauma = if context.dt > 0.0 && shake.trauma > 0.0 {
-                normalize_zero((shake.trauma - shake.decay * context.dt).max(0.0))
-            } else {
-                shake.trauma
-            };
-            let mut next_shake = shake.clone();
-            next_shake.trauma = next_trauma;
-            let offset = next_shake.compute_offset(context.tick, context.dt);
-            let trauma_changed = (next_trauma != shake.trauma).then_some(next_trauma);
-            Some((id.to_owned(), trauma_changed, offset))
-        })
-        .collect();
-    for (id, next_trauma, offset) in updates {
-        if let Some(trauma) = next_trauma
-            && let Some(shake) = world.get_mut::<CameraShake2d>(&id)
-        {
-            shake.trauma = trauma;
+    for (id, shake) in world.iter::<CameraShake2d>()? {
+        if !world.is_entity_active(id)? {
+            continue;
         }
-        let needs_offset_write = world
-            .get::<Camera2d>(&id)
-            .is_some_and(|camera| camera.offset != offset);
-        if needs_offset_write && let Some(camera) = world.get_mut::<Camera2d>(&id) {
-            camera.offset = offset;
+        let Some(camera) = world.get::<Camera2d>(id)? else {
+            continue;
+        };
+        if !shake.active {
+            if camera.offset != [0.0, 0.0] {
+                let mut next_camera = camera.clone();
+                next_camera.offset = [0.0, 0.0];
+                out.set_component(id, next_camera)?;
+            }
+            continue;
+        }
+        let next_trauma = if context.dt > 0.0 && shake.trauma > 0.0 {
+            normalize_zero((shake.trauma - shake.decay * context.dt).max(0.0))
+        } else {
+            shake.trauma
+        };
+        let mut next_shake = shake.clone();
+        next_shake.trauma = next_trauma;
+        let offset = next_shake.compute_offset(context.tick, context.dt);
+        if next_trauma != shake.trauma {
+            out.set_component(id, next_shake)?;
+        }
+        if camera.offset != offset {
+            let mut next_camera = camera.clone();
+            next_camera.offset = offset;
+            out.set_component(id, next_camera)?;
         }
     }
     Ok(())
