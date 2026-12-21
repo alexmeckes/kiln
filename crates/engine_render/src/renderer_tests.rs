@@ -4,9 +4,9 @@
 mod presentation_clock;
 #[cfg(feature = "native")]
 use super::{
-    Vertex, camera, debug, decals, glb, gpu_bounds, gpu_particles_shader, lighting, lighting2d,
-    local_shadows, material, morph, particles, primitives, program_shader, skin, sprites, texture,
-    trails, transform,
+    Vertex, camera, debug, decals, empty_vec, glb, gpu_bounds, gpu_particles_shader, lighting,
+    lighting2d, local_shadows, material, morph, particle_scratch, particles, primitives,
+    program_shader, skin, sprites, texture, trails, transform,
 };
 #[cfg(not(feature = "native"))]
 struct LineVertex {
@@ -50,6 +50,9 @@ mod debug;
 #[path = "renderer_decals.rs"]
 mod decals;
 #[cfg(not(feature = "native"))]
+#[path = "renderer_empty_vec.rs"]
+mod empty_vec;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_environment.rs"]
 mod environment;
 #[cfg(not(feature = "native"))]
@@ -76,6 +79,9 @@ mod material;
 #[cfg(not(feature = "native"))]
 #[path = "renderer_morph.rs"]
 mod morph;
+#[cfg(not(feature = "native"))]
+#[path = "renderer_particle_scratch.rs"]
+mod particle_scratch;
 #[cfg(not(feature = "native"))]
 #[path = "renderer_particles.rs"]
 mod particles;

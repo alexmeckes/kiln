@@ -1094,6 +1094,7 @@ fn execute_cases_observed_with_workers(
         let mut ordered: Vec<Option<(Result<Value, CliError>, f64)>> =
             (0..cases.len()).map(|_| None).collect();
         type CaseOutcome = (usize, Result<Value, CliError>, f64);
+        let app_factory = engine_runtime::installed_application();
         let chunks: Result<Vec<Vec<CaseOutcome>>, CliError> = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(workers);
             for _ in 0..workers {
@@ -1102,7 +1103,12 @@ fn execute_cases_observed_with_workers(
                 let progress_ref = &progress_guard;
                 let handle = std::thread::Builder::new()
                     .name("feedback-batch-case".into())
-                    .spawn_scoped(scope, move || {
+                    .spawn_scoped(scope, move || -> Result<Vec<CaseOutcome>, CliError> {
+                        if let Some(factory) = app_factory {
+                            engine_runtime::install_application(factory).map_err(|error| {
+                                CliError::new("application_install", error, json!({}))
+                            })?;
+                        }
                         let mut local = Vec::new();
                         loop {
                             let idx = next_ref.fetch_add(1, Ordering::Relaxed);
@@ -1120,7 +1126,7 @@ fn execute_cases_observed_with_workers(
                             }
                             local.push((idx, res, elapsed_ms));
                         }
-                        local
+                        Ok(local)
                     })
                     .map_err(|e| {
                         CliError::new(
@@ -1139,7 +1145,7 @@ fn execute_cases_observed_with_workers(
                         "Feedback batch worker thread panicked",
                         json!({}),
                     )
-                })?;
+                })??;
                 collected.push(local);
             }
             Ok(collected)

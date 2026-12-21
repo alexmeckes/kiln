@@ -24,7 +24,11 @@ import {
   buildSpriteShaderProgram,
   validateSpriteShaderProgram,
 } from '../../web/sprites-panel.js';
-import { mountDebugger, formatProfilerSnapshot, computeSparklineBars } from '../../web/debug-panel.js';
+import {
+  mountDebugger,
+  formatProfilerSnapshot,
+  computeSparklineBars,
+} from '../../web/debug-panel.js';
 
 // 1. TileMap brush footprint, world-to-cell coordinate math, eyedropper, and stroke batching.
 assert.equal(normalizeBrushSize(1), 1);

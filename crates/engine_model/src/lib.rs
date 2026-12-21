@@ -767,51 +767,7 @@ impl Scene {
     /// signed zero becomes zero. Other finite floating-point bits are preserved.
     /// It identifies source content, not a proof that the scene is valid.
     pub fn revision(&self) -> String {
-        struct BufferedSha256 {
-            digest: Sha256,
-            buf: [u8; 4096],
-            len: usize,
-        }
-        impl BufferedSha256 {
-            fn flush_buf(&mut self) {
-                if self.len > 0 {
-                    self.digest.update(&self.buf[..self.len]);
-                    self.len = 0;
-                }
-            }
-        }
-        impl std::io::Write for BufferedSha256 {
-            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-                if data.len() <= self.buf.len() - self.len {
-                    self.buf[self.len..self.len + data.len()].copy_from_slice(data);
-                    self.len += data.len();
-                } else {
-                    self.flush_buf();
-                    if data.len() >= self.buf.len() {
-                        self.digest.update(data);
-                    } else {
-                        self.buf[..data.len()].copy_from_slice(data);
-                        self.len = data.len();
-                    }
-                }
-                Ok(data.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                self.flush_buf();
-                Ok(())
-            }
-        }
-        let mut canonical =
-            serde_json::to_value(self).expect("Scene contains only JSON-compatible values");
-        canonicalize_value(&mut canonical);
-        let mut writer = BufferedSha256 {
-            digest: Sha256::new(),
-            buf: [0u8; 4096],
-            len: 0,
-        };
-        serde_json::to_writer(&mut writer, &canonical).expect("Canonical scene is JSON-compatible");
-        writer.flush_buf();
-        format!("{:x}", writer.digest.finalize())
+        canonical_json_revision(self)
     }
 
     pub fn to_pretty_json(&self) -> Result<String, serde_json::Error> {
@@ -1085,6 +1041,55 @@ impl<'de> Deserialize<'de> for UniqueJson {
     }
 }
 
-#[cfg(test)]
+/// SHA-256 hex digest of a JSON-compatible value's canonicalized compact JSON encoding.
+/// Shared by `Scene::revision` and `PrefabTemplate` revisioning without cloning into a `Scene`.
+pub fn canonical_json_revision<T: Serialize + ?Sized>(value: &T) -> String {
+    struct BufferedSha256 {
+        digest: Sha256,
+        buf: [u8; 4096],
+        len: usize,
+    }
+    impl BufferedSha256 {
+        fn flush_buf(&mut self) {
+            if self.len > 0 {
+                self.digest.update(&self.buf[..self.len]);
+                self.len = 0;
+            }
+        }
+    }
+    impl std::io::Write for BufferedSha256 {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            if data.len() <= self.buf.len() - self.len {
+                self.buf[self.len..self.len + data.len()].copy_from_slice(data);
+                self.len += data.len();
+            } else {
+                self.flush_buf();
+                if data.len() >= self.buf.len() {
+                    self.digest.update(data);
+                } else {
+                    self.buf[..data.len()].copy_from_slice(data);
+                    self.len = data.len();
+                }
+            }
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flush_buf();
+            Ok(())
+        }
+    }
+    let mut canonical =
+        serde_json::to_value(value).expect("Document contains only JSON-compatible values");
+    canonicalize_value(&mut canonical);
+    let mut writer = BufferedSha256 {
+        digest: Sha256::new(),
+        buf: [0u8; 4096],
+        len: 0,
+    };
+    serde_json::to_writer(&mut writer, &canonical).expect("Canonical document is JSON-compatible");
+    writer.flush_buf();
+    format!("{:x}", writer.digest.finalize())
+}
+
 #[cfg(test)]
 mod lib_tests;

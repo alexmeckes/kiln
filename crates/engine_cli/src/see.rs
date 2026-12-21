@@ -782,7 +782,7 @@ fn collect_ui_elements(
     let mut projections = engine_features::UiWorldProjections::default();
     for (id, point) in points {
         let projected = point
-            .and_then(|p| camera.project_point(aspect, [p[0] as f32, p[1] as f32, p[2] as f32]))
+            .and_then(|p| camera.project_point(aspect, [p[0], p[1], p[2]]))
             .map(|p| [p[0], p[1]]);
         projections.insert(id, projected);
     }

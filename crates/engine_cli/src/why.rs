@@ -681,8 +681,8 @@ fn match_deferred_command<'a>(
         None
     };
     for cmd in commands.iter().rev() {
-        if let Some(eid) = target_entity {
-            if cmd.spawned.iter().any(|s| s == eid)
+        if let Some(eid) = target_entity
+            && (cmd.spawned.iter().any(|s| s == eid)
                 || cmd.despawned.iter().any(|s| s == eid)
                 || cmd.replaced.iter().any(|s| s == eid)
                 || cmd
@@ -692,10 +692,9 @@ fn match_deferred_command<'a>(
                 || cmd
                     .removed_components
                     .iter()
-                    .any(|c| c.entity_id == eid && target_comp.is_none_or(|tc| tc == c.component))
-            {
-                return Some(cmd);
-            }
+                    .any(|c| c.entity_id == eid && target_comp.is_none_or(|tc| tc == c.component)))
+        {
+            return Some(cmd);
         }
     }
     commands.last()
@@ -1128,7 +1127,7 @@ fn parse_scene_for_why(scene_text: &str) -> Result<Scene, CliError> {
     engine_features::ScriptTypesPlugin
         .build(&mut builder)
         .map_err(crate::runtime_error)?;
-    Scene::from_json_with_registry(scene_text, &builder.model_registry()).map_err(|diags| {
+    Scene::from_json_with_registry(scene_text, builder.model_registry()).map_err(|diags| {
         CliError::new(
             "invalid_scene",
             format!("Failed to parse scene: {diags:?}"),

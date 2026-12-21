@@ -929,7 +929,7 @@
       "value": "victory"
     },
     {
-      "op": "ge",
+      "op": "gte",
       "path": "/resources/sky_citadel.state@1/score",
       "value": 500
     }

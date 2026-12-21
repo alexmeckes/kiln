@@ -444,8 +444,13 @@ pub(crate) struct AtomicPayload {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reservation_guards: Vec<crate::reservations::ReservationId>,
 }
+pub(crate) struct CausalComponentWrites {
+    pub(crate) inserted: Vec<(String, String)>,
+    pub(crate) removed: Vec<(String, String)>,
+}
+
 impl AtomicPayload {
-    pub(crate) fn causal_component_writes(&self) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    pub(crate) fn causal_component_writes(&self) -> CausalComponentWrites {
         let mut inserted = Vec::new();
         let mut removed = Vec::new();
         for write in &self.components {
@@ -459,7 +464,7 @@ impl AtomicPayload {
                 inserted.push(pair);
             }
         }
-        (inserted, removed)
+        CausalComponentWrites { inserted, removed }
     }
 }
 fn source_ids(batch: &EntityBatch, removed: &BTreeSet<String>) -> BTreeSet<String> {

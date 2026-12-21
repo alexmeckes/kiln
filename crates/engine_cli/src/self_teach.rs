@@ -727,21 +727,18 @@ pub fn enrich_cli_parse_error(error: &clap::Error, raw_args: &[String]) -> CliEr
     let mut invalid_arg: Option<String> = None;
 
     for (kind, value) in error.context() {
-        match kind {
-            ContextKind::InvalidArg => {
-                let text = value.to_string();
-                if error.kind() == clap::error::ErrorKind::MissingRequiredArgument {
-                    for part in text.lines() {
-                        let trimmed = part.trim();
-                        if !trimmed.is_empty() {
-                            missing_args.push(trimmed.to_owned());
-                        }
+        if kind == ContextKind::InvalidArg {
+            let text = value.to_string();
+            if error.kind() == clap::error::ErrorKind::MissingRequiredArgument {
+                for part in text.lines() {
+                    let trimmed = part.trim();
+                    if !trimmed.is_empty() {
+                        missing_args.push(trimmed.to_owned());
                     }
-                } else {
-                    invalid_arg = Some(text);
                 }
+            } else {
+                invalid_arg = Some(text);
             }
-            _ => {}
         }
     }
 

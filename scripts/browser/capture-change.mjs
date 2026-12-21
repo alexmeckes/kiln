@@ -9,7 +9,10 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { resolve, dirname, join, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { argumentsMap } from './performance-browser.mjs';
-import { requireExactCaptureState, verifyCaptureCheckpoint } from '../dev/compare-capture-state.mjs';
+import {
+  requireExactCaptureState,
+  verifyCaptureCheckpoint,
+} from '../dev/compare-capture-state.mjs';
 import {
   verifyBuildPublication,
   stageVerifiedWeb,

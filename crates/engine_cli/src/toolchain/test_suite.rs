@@ -239,6 +239,7 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
         let mut ordered: Vec<Option<(Result<Value, CliError>, f64)>> =
             (0..total).map(|_| None).collect();
         type CaseOutcome = (usize, Result<Value, CliError>, f64);
+        let app_factory = engine_runtime::installed_application();
         let chunks: Result<Vec<Vec<CaseOutcome>>, CliError> = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(workers);
             for _ in 0..workers {
@@ -248,7 +249,12 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
                 let compact = options.compact;
                 let handle = std::thread::Builder::new()
                     .name("test-suite-case".into())
-                    .spawn_scoped(scope, move || {
+                    .spawn_scoped(scope, move || -> Result<Vec<CaseOutcome>, CliError> {
+                        if let Some(factory) = app_factory {
+                            engine_runtime::install_application(factory).map_err(|error| {
+                                CliError::new("application_install", error, json!({}))
+                            })?;
+                        }
                         let mut local = Vec::new();
                         loop {
                             let index = next_ref.fetch_add(1, Ordering::Relaxed);
@@ -289,7 +295,7 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
                             }));
                             local.push((index, result, seconds));
                         }
-                        local
+                        Ok(local)
                     })
                     .map_err(|e| {
                         CliError::new(
@@ -308,7 +314,7 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
                         "Test suite worker thread panicked",
                         json!({}),
                     )
-                })?;
+                })??;
                 collected.push(local);
             }
             Ok(collected)

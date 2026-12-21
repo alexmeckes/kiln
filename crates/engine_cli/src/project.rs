@@ -19,7 +19,7 @@ use uuid::Uuid;
 pub const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_PROJECT_FILES: usize = 10_000;
 pub const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
-const ASSET_EXTENSIONS: [&str; 13] = [
+const ASSET_EXTENSIONS: [&str; 14] = [
     "glb",
     "png",
     "jpg",
@@ -33,6 +33,7 @@ const ASSET_EXTENSIONS: [&str; 13] = [
     "tile",
     "terrain",
     "instances",
+    "rig",
 ];
 
 fn describe_scene(path: &str, loaded: LoadedSceneModel) -> Value {

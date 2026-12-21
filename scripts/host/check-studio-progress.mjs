@@ -81,6 +81,7 @@ function fixture() {
       update() {},
     },
     navigationOverlay: { update() {}, clear() {} },
+    uiBoundsOverlay: { enabled: false, render() {}, canvas: { hidden: true } },
     runtimeGeneration: { generation: 0 },
     state,
     loadedBuildId: 'build-a',

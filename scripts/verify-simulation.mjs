@@ -15,11 +15,18 @@ import {
   same,
 } from './dev/replay-diagnostics.mjs';
 
-import { loadDeclaredTestEvidence, loadNativeEvidence } from './dev/native-verification-evidence.mjs';
+import {
+  loadDeclaredTestEvidence,
+  loadNativeEvidence,
+} from './dev/native-verification-evidence.mjs';
 import { planReplayBatches } from './dev/replay-batches.mjs';
 import { assertLoadedApplicationIdentity } from './browser/browser-runtime-identity.mjs';
 import { snapshotWriter } from './dev/verification-snapshots.mjs';
-import { checkReleaseOutput, openReleaseReplay, verifyReleaseScenario } from './dev/release-replay.mjs';
+import {
+  checkReleaseOutput,
+  openReleaseReplay,
+  verifyReleaseScenario,
+} from './dev/release-replay.mjs';
 import { watchReplayInterrupts } from './dev/replay-sources.mjs';
 
 export { commandFailure, mismatch, mismatchValue, same } from './dev/replay-diagnostics.mjs';
