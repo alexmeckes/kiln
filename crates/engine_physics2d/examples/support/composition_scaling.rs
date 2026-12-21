@@ -1,4 +1,5 @@
 //! Engine-only composition workload, shared by correctness proofs and CPU measurements.
+#![allow(dead_code)]
 use engine_core::{
     Engine, EngineBuilder, EngineWorld, EntityBatch, InputState, Sprite, SystemDescriptor,
     TickContext, Transform,

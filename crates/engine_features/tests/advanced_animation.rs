@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/advanced_pose.rs"]
 mod pose;
 use engine_core::{InputState, Transform};

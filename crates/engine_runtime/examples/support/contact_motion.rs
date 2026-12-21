@@ -1,5 +1,4 @@
 //! Contact reversal and explicit recovery in the existing body-query fixture.
-#[allow(dead_code)]
 #[path = "kinematic_batches.rs"]
 pub mod batches;
 pub use batches::turns::{self, check, record, sweeps};

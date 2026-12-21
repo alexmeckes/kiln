@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, Transform};
 use engine_model::{EntityDef, Scene};
 use engine_physics2d::*;

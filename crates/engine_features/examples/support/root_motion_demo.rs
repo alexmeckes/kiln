@@ -1,7 +1,6 @@
 //! A game-owned consumer. The generic feature extracts intent, while this example
 //! deliberately applies it to a nonphysical owner's parent-space translation.
 #[path = "blend_demo.rs"]
-#[allow(dead_code)] // This fixture reuses the base graph, not the additive demo entrypoint.
 mod blend_demo;
 pub use blend_demo::{HAND, HIP, ROOT, input};
 use engine_core::{EngineBuilder, SystemDescriptor, Transform};

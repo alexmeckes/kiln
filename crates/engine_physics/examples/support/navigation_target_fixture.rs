@@ -1,6 +1,5 @@
 //! Moving target in the existing two-door fixture; no separate game or device host.
 #[path = "navigation_route_passage_fixture.rs"]
-#[allow(dead_code)]
 mod doors;
 pub use doors::actor;
 use engine_core::{Engine, EngineWorld, InputMessage, InputState, SystemDescriptor, Transform};

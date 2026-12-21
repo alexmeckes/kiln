@@ -1,5 +1,4 @@
 //! Generate complete stock-runtime checkpoints for browser GPU acceptance.
-#[allow(dead_code)]
 #[path = "../../engine_features/examples/support/camera_composition.rs"]
 mod fixture;
 use engine_core::{InputState, Transform};

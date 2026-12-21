@@ -116,11 +116,9 @@ pub fn max_delta(a: [u8; 3], b: [u8; 3]) -> u8 {
     (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0)
 }
 
-#[allow(dead_code)]
 const MAX_SHIFT: i32 = 8;
 /// The integer translation `[dx, dy]` (within ±8 pixels) that turns `a` into `b`
 /// (`b(x + dx, y + dy) == a(x, y)` over the overlap), or None. Smallest shift wins.
-#[allow(dead_code)] // Shared with the pan-sweep cases of later packages; unit-tested below.
 pub fn shift_between(a: &Image, b: &Image) -> Option<[i32; 2]> {
     if (a.width, a.height) != (b.width, b.height) {
         return None;

@@ -2,7 +2,6 @@
 #[path = "support/allocation_counter.rs"]
 mod allocation_counter;
 #[path = "support/atomic_components.rs"]
-#[allow(dead_code)]
 mod fixture;
 use engine_core::{
     Engine, EntityBatch, InputState, Transform, atomic_commands::AtomicCommandBatch,

@@ -1,4 +1,5 @@
 //! Engine-only overlap membership and reliable next-boundary delivery proof.
+#![allow(dead_code)]
 use engine_core::{
     Engine, EngineBuilder, EngineWorld, InputState, SystemDescriptor, Transform,
     activation::ActivationPlugin,

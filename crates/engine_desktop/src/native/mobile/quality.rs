@@ -1,16 +1,6 @@
 //! Quality profile and thermal governor (H12). Stub: no profile changes.
 use engine_render::SceneRenderer;
 
-/// What H12 measured for the frame that just ended.
-#[allow(dead_code)] // read by PX-17
-pub(crate) struct QualityFrame {
-    /// Milliseconds since the previous rendered frame.
-    pub interval_ms: f64,
-    /// The previous frame's draw time (H13).
-    pub render_ms: f64,
-    /// `1000 / pacing.preferred_rate()`.
-    pub target_ms: f64,
-}
 /// What the governor changed: a frame cap for `pacing.set_frame_cap`, a UI raster divisor for
 /// `ui_scale.set_quality_divisor`.
 #[derive(Default)]
@@ -24,7 +14,7 @@ impl Quality {
     pub fn new() -> Self {
         Self
     }
-    pub fn apply(&mut self, _renderer: &mut SceneRenderer, _frame: &QualityFrame) -> QualityChange {
+    pub fn apply(&mut self, _renderer: &mut SceneRenderer) -> QualityChange {
         QualityChange::default()
     }
     /// `EhThermal` from `engine_host_environment`.

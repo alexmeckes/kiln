@@ -1,6 +1,5 @@
 //! Mixer command and idle-tick CPU timing; uses the existing audio fixture.
 #[path = "support/audio_mixer.rs"]
-#[allow(dead_code)]
 mod fixture;
 use engine_core::InputState;
 use engine_features::{AUDIO_MIXER, AudioMixerState, AudioPlayOptions, play_cue};

@@ -1097,7 +1097,6 @@ impl Saves {
         self.outstanding > 0
     }
     /// `launch.previous_exit`: the `last_exit` read before the first ACTIVE entry.
-    #[allow(dead_code)]
     pub fn previous_exit(&self) -> Option<&str> {
         self.previous_exit.as_deref()
     }

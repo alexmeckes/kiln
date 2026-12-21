@@ -1,4 +1,5 @@
 //! Engine-only native/Wasm fixture; no authored game or engine-specific game rules.
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, SystemDescriptor, Transform};
 use engine_model::Scene;
 use serde_json::{Value, json};

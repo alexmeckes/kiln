@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/audio_reverb.rs"]
 mod fixture;
 use engine_features::*;

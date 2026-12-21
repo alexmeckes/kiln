@@ -39,7 +39,6 @@ use uuid::Uuid;
 pub const SCENE: &str = "cb000000-0000-4000-8000-0000000000ff";
 pub const OWNER: &str = "cb000000-0000-4000-8000-000000000001";
 pub const ENTROPY: [u8; 16] = [7; 16];
-pub const LIVE_UNIT: &str = "ca-app-pub-1111111111111111/2222222222";
 pub const TEST_UNIT: &str = "ca-app-pub-3940256099942544/5224354917";
 
 // --------------------------------------------------------------- script provider
@@ -125,9 +124,6 @@ impl ScriptHandle {
     pub fn queue(&self, event: ProviderEvent) {
         self.0.borrow_mut().queued.push(event);
     }
-    pub fn set_capabilities(&self, capabilities: Capabilities) {
-        self.0.borrow_mut().capabilities = capabilities;
-    }
     pub fn auto_finish(&self, status: Option<FinishStatus>) {
         self.0.borrow_mut().auto_finish = status;
     }
@@ -197,11 +193,6 @@ impl ScriptHandle {
                 _ => None,
             })
             .collect()
-    }
-    /// Calls that reach a provider through `dispatch`, `reconcile`, `effect`, `refresh`,
-    /// `finish` or `begin_session`.
-    pub fn side_effects(&self) -> usize {
-        self.calls().len()
     }
 }
 

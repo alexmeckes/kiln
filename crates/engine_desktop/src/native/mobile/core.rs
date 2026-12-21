@@ -14,7 +14,7 @@ use super::{
     lab::{Lab, LabEvent, Phase},
     lifecycle::{Effective, Lifecycle, OsState, Step, Transition},
     pacing::{FrameDecision, Pacing},
-    quality::{Quality, QualityFrame},
+    quality::Quality,
     saves::{Restored, Saves},
     services::{HostInfo, Services, entropy_override},
     share::Share,
@@ -126,7 +126,6 @@ pub(crate) struct Config {
     pub content: ContentSource,
     pub app_version: String,
     pub os_version: String,
-    pub device_model: String,
     pub locale: String,
     pub modules_json: String,
     pub lab_request: Option<String>,
@@ -155,7 +154,6 @@ impl Config {
             content,
             app_version: env!("CARGO_PKG_VERSION").into(),
             os_version: String::new(),
-            device_model: String::new(),
             locale: "en".into(),
             modules_json: r#"{"modules":[]}"#.into(),
             lab_request,
@@ -187,9 +185,6 @@ pub(crate) enum SurfaceSource {
 pub(crate) struct UiViewport {
     pub surface_px: [u32; 2],
     pub scale: f64,
-    /// Read by world-anchored UI and device-scale UI rasterization.
-    #[allow(dead_code)]
-    pub safe_px: [f32; 4],
     pub origin_pt: [u32; 2],
     pub size_pt: [u32; 2],
 }
@@ -388,7 +383,6 @@ fn prepare_in(mut config: Config, root: &Path) -> Result<Prepared> {
         build: config.build,
         app_version: config.app_version.clone(),
         os_version: config.os_version.clone(),
-        device_model: config.device_model.clone(),
         locale: config.locale.clone(),
         modules_json: config.modules_json.clone(),
         // PS-6a: an allowed payload, hash-checked with the rest of the package.
@@ -593,8 +587,6 @@ pub(crate) struct Host {
     /// INACTIVE renders one frame, then asks for none (L3 table).
     inactive_frame_pending: bool,
     presented: bool,
-    last_render_ms: f64,
-    last_render_at: Option<Instant>,
     environment: EhEnvironment,
     probe: Option<Vec<&'static str>>,
     /// F3: the quarantine came from a panic, so `poll` no longer pumps the services.
@@ -658,8 +650,6 @@ impl Host {
             touch_ids: BTreeSet::new(),
             inactive_frame_pending: false,
             presented: false,
-            last_render_ms: 0.,
-            last_render_at: None,
             environment,
             probe: None,
             panicked: false,
@@ -1589,7 +1579,6 @@ impl Host {
         let view = UiViewport {
             surface_px: self.surface.size_px,
             scale,
-            safe_px: self.safe_px,
             origin_pt: viewport.origin,
             size_pt: viewport.size,
         };
@@ -1685,7 +1674,7 @@ impl Host {
             self.accumulator -= DT;
         }
         if !skip {
-            match self.render_frame(&view, effective, t, host_ms, stepped || poll_settled)? {
+            match self.render_frame(&view, effective, host_ms, stepped || poll_settled)? {
                 None => return Ok(()),
                 Some(changed) => self.ui_changed = Some(changed),
             }
@@ -1719,7 +1708,6 @@ impl Host {
         &mut self,
         view: &UiViewport,
         effective: Effective,
-        frame_t: f64,
         host_ms: u64,
         refresh_resources: bool,
     ) -> Result<Option<bool>> {
@@ -1785,18 +1773,7 @@ impl Host {
         self.ui_scale.upload(&mut devices.renderer, &paint)?;
         lab.time(Phase::Upload, t);
         stage!(self, "H12");
-        let now = Instant::now();
-        let change = self.quality.apply(
-            &mut devices.renderer,
-            &QualityFrame {
-                interval_ms: self
-                    .last_render_at
-                    .map_or(0., |at| now.duration_since(at).as_secs_f64() * 1000.),
-                render_ms: self.last_render_ms,
-                target_ms: 1000. / f64::from(self.pacing.preferred_rate(frame_t)),
-            },
-        );
-        self.last_render_at = Some(now);
+        let change = self.quality.apply(&mut devices.renderer);
         if let Some(fps) = change.frame_cap {
             self.pacing.set_frame_cap(fps);
         }
@@ -1806,7 +1783,6 @@ impl Host {
         // H13: draw. A lost device goes to `device_loss.lost()`.
         stage!(self, "H13");
         let t = lab.stamp();
-        let draw_start = Instant::now();
         // F5: rows, particles and trails that need a degraded resource are left out of the draw;
         // `presentation_ref` itself, the camera and the UI anchors keep the unfiltered rows.
         let rows =
@@ -1902,7 +1878,6 @@ impl Host {
             return Err(error.to_string());
         }
         lab.time(Phase::Render, t);
-        self.last_render_ms = draw_start.elapsed().as_secs_f64() * 1000.;
         devices.admitted = true;
         self.ui_scale.after_draw(&devices.renderer);
         self.presented = true;

@@ -1,13 +1,10 @@
 //! The engine's scoped presentation modifiers publish the same bytes as the legacy
 //! full pass (`PresentationMode::PerTick`, which runs every modifier over every row at every
 //! step). Sprite and tile animation are `RowLocal`, chunked animation is `Rows`.
-#[allow(dead_code)]
 #[path = "../examples/support/chunked_tiles_source.rs"]
 mod chunks;
-#[allow(dead_code)]
 #[path = "../examples/support/sprite_animation.rs"]
 mod sprites;
-#[allow(dead_code)]
 #[path = "../examples/support/tile_animation.rs"]
 mod tiles;
 use engine_core::{

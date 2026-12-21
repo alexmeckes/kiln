@@ -1,4 +1,5 @@
 //! Small engine-only lifecycle proof: no game project, assets or export cache.
+#![allow(dead_code)]
 use engine_core::{
     Component, Engine, EngineBuilder, EntityBatch, InputState, SystemDescriptor, Transform,
 };
@@ -237,7 +238,6 @@ pub fn run() -> Result<Value, String> {
 
 /// Same engine-only prefab/physics workload through the deferred boundary.
 /// All pending work, durable results and complete solver continuations are saved.
-#[allow(dead_code)] // Also compiled by the immediate-only fixture executable.
 pub fn run_deferred() -> Result<Value, String> {
     use engine_core::deferred_commands::{
         DeferredCancellation, DeferredCommandsPlugin, DeferredOutcome,

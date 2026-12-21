@@ -1,13 +1,9 @@
-#[allow(dead_code)]
 #[path = "support/navigation_dynamic2d.rs"]
 mod carving;
-#[allow(dead_code)]
 #[path = "support/navigation_crowd2d.rs"]
 mod crowd;
-#[allow(dead_code)]
 #[path = "support/navigation2d.rs"]
 mod navigation_base;
-#[allow(dead_code)]
 #[path = "support/navigation3.rs"]
 mod platforms;
 fn run() -> Result<serde_json::Value, String> {

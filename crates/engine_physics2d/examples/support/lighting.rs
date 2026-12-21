@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, InputState};
 use engine_model::Scene;
 use engine_physics2d::*;

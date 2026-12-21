@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 mod support;
 use engine_assets::{AlphaMode, CharacterAsset, Wrap};
 use serde_json::json;

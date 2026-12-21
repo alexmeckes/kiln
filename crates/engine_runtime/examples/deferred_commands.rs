@@ -1,5 +1,4 @@
 #[path = "support/entity_lifecycle.rs"]
-#[allow(dead_code)]
 mod fixture;
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn run_deferred_commands() -> String {

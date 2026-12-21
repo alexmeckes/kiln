@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/polygon_routes.rs"]
 mod fixture;
 use engine_physics2d::*;

@@ -1,4 +1,5 @@
 //! Shared physical workloads for native tests and exact native/Wasm comparison.
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, InputState, Transform};
 use engine_model::{EntityDef, Scene};
 use engine_physics2d::*;

@@ -32,7 +32,6 @@ pub(crate) struct App {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Parsed and validated only; REL-6 and REL-7 read the rest.
 pub(crate) struct Android {
     pub min_sdk: Option<u32>,
     pub target_sdk: Option<u32>,
@@ -68,7 +67,6 @@ pub(crate) struct Splash {
 /// `[art]`: `icon` is a path; the adaptive icon and splash are tables.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // `icon` is validated only; the Play listing icon is the developer's upload.
 pub(crate) struct Art {
     pub icon: Option<String>,
     pub android_adaptive: Option<AndroidAdaptive>,
@@ -97,7 +95,7 @@ impl Art {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Parsed and validated only; REL-5, REL-6 and REL-7 read the rest.
+#[allow(dead_code)] // Schema-validated via #[serde(deny_unknown_fields)].
 pub(crate) struct Ios {
     pub device_family: Option<Vec<String>>,
     pub minimum_os: Option<String>,
@@ -475,7 +473,7 @@ pub(crate) fn load(project: &Path) -> Result<Option<(Release, Vec<u8>)>, CliErro
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Parsed and validated only; REL-5, REL-6 and REL-7 read the rest.
+#[allow(dead_code)] // Schema-validated via #[serde(deny_unknown_fields)].
 pub(crate) struct Build {
     pub store: String,
     pub channel: String,
@@ -619,7 +617,8 @@ mod tests {
     /// parses (its art paths need not exist for `parse`; unknown modules fail later, in merge).
     #[test]
     fn the_documented_example_parses() {
-        let doc = include_str!("../../../../docs/architecture/release-pipeline.md");
+        let doc =
+            include_str!("../../../../docs/architecture/release-pipeline.md").replace("\r\n", "\n");
         let section = doc.split("## Release manifest").nth(1).unwrap();
         let block = section
             .split("```toml\n")

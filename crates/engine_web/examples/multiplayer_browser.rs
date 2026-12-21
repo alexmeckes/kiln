@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../../engine_runtime/examples/support/network_fixture.rs"]
 mod fixture;
 #[cfg(target_arch = "wasm32")]

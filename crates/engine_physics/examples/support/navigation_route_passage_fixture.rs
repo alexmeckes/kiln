@@ -1,6 +1,6 @@
 //! Existing doorway extended to a corridor with two explicit passage bindings.
+#![allow(dead_code)]
 #[path = "navigation_passage_fixture.rs"]
-#[allow(dead_code)]
 mod base;
 pub use base::{BLOCKER, PASSAGE, actor};
 use engine_core::{Engine, EngineBuilder, InputState, Transform};

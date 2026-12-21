@@ -49,14 +49,12 @@ use uuid::Uuid;
 
 /// What `PlatformHost::new` needs from the configuration and the package (B2).
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // `device_model` is read by MH-15b's share sheet
 pub(crate) struct HostInfo {
     pub platform: u32,
     pub device_class: u32,
     pub build: u64,
     pub app_version: String,
     pub os_version: String,
-    pub device_model: String,
     pub locale: String,
     pub modules_json: String,
     /// The verified package's `player/platform.json`, when it has one.

@@ -1,7 +1,6 @@
 use engine_core::{InputState, Transform};
 use engine_physics::*;
 use rotation::navigation as fixture;
-#[allow(dead_code)]
 #[path = "../examples/support/platform_rotation.rs"]
 mod rotation;
 use rotation::{builder, scene};

@@ -1,5 +1,6 @@
 //! Independent behavior/animation conformance: three producers, shared observers,
 //! parameter-selected controller playback and overflowing diagnostic history.
+#![allow(dead_code)]
 use engine_core::{Engine, EngineBuilder, InputState, SystemDescriptor, Transform};
 use engine_features::*;
 use engine_model::{EntityDef, Scene};

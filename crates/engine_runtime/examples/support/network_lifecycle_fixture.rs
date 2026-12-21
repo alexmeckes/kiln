@@ -1,6 +1,5 @@
 //! Engine-only lifecycle probe. Host preload hints remain private; peers receive
 //! only reviewed projections. No game project, transport service or renderer.
-#[allow(dead_code)]
 #[path = "network_pages_fixture.rs"]
 mod pages_fixture;
 use engine_core::{Sprite, Transform};

@@ -1,5 +1,4 @@
 //! Extend the existing body-query fixture; no game or device dependency.
-#[allow(dead_code)]
 #[path = "recovery_test.rs"]
 mod geometry;
 use engine_core::{

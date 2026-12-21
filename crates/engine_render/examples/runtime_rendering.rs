@@ -6,7 +6,6 @@ mod decal_work;
 #[path = "support/effect_materials.rs"]
 mod effect_materials;
 #[path = "../../engine_features/examples/support/gpu_controls.rs"]
-#[allow(dead_code)]
 mod gpu_controls;
 #[path = "support/gpu_shapes.rs"]
 mod gpu_shapes;

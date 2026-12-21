@@ -1,5 +1,4 @@
 #[path = "../examples/support/perception.rs"]
-#[allow(dead_code)]
 mod fixture;
 use engine_core::{Transform, canonical_hash};
 use engine_features::*;

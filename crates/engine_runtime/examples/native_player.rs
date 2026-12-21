@@ -1,5 +1,4 @@
 #[path = "support/native_player.rs"]
-#[allow(dead_code)]
 mod fixture;
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn replay_native_player(scene: &str, trace: &str) -> String {

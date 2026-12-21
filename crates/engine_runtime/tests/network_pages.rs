@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/network_pages_fixture.rs"]
 mod fixture;
 #[test]

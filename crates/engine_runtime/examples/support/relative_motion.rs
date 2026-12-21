@@ -1,5 +1,4 @@
 //! Two paths in the existing physical-query fixture; no game rules or devices.
-#[allow(dead_code)]
 #[path = "recovery_test.rs"]
 pub mod geometry;
 use engine_core::{

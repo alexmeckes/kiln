@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, InputState, Transform};
 use engine_features::*;
 use engine_physics::*;

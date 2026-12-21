@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../../engine_features/examples/support/audio_physics.rs"]
 mod fixture;
 use engine_features::*;
@@ -18,7 +17,6 @@ fn empty_physical_world_still_installs_declared_audio_query_backend() {
     }
 }
 
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod layers;
 

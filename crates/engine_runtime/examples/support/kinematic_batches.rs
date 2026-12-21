@@ -1,5 +1,5 @@
 //! Extend the existing query fixture with coordinated movers; no game or devices.
-#[allow(dead_code)]
+#![allow(dead_code)]
 #[path = "rotation_move.rs"]
 pub mod turns;
 use engine_core::{

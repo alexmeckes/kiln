@@ -1,5 +1,4 @@
 //! Opt-in host channels on the input message lane (platform-services K1-K3, I2, I10).
-#[allow(dead_code)]
 #[path = "../examples/support/input_contexts.rs"]
 mod fixture;
 use engine_core::{

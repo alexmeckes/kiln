@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use engine_core::{Engine, EngineBuilder, InputState, Plugin, SystemDescriptor, Transform};
 use engine_model::{EntityDef, Scene};
 use engine_physics2d::*;
@@ -285,7 +286,6 @@ pub fn conformance() -> Result<Value, String> {
     Ok(json!({"cases":cases,"catalog":builder()?.catalog()}))
 }
 
-#[allow(dead_code)] // Used by a dedicated conformance binary.
 pub fn run_prepared() -> Result<Value, String> {
     let mut source = scene(PlatformerLinkKind2d::Jump);
     let prepared = prepare_platformer2d(

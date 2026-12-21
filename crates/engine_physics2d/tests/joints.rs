@@ -1,5 +1,4 @@
 //! Test observable motion and lifecycle, not private solver implementation.
-#[allow(dead_code)]
 #[path = "../examples/support/mechanisms.rs"]
 mod mechanisms;
 use engine_core::{InputState, SystemDescriptor, Transform};

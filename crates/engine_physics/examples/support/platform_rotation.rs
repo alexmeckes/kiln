@@ -1,7 +1,7 @@
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, InputState, Transform};
 use engine_physics::*;
 use serde_json::{Value, json};
-#[allow(dead_code)]
 #[path = "navigation_advanced.rs"]
 pub mod navigation;
 pub use navigation::{ACTOR, OBSTACLE};

@@ -1,4 +1,5 @@
 //! One shared small scene for native, Wasm and GPU/browser surface proofs.
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, InputState};
 use engine_features::*;
 use engine_model::Scene;
@@ -20,7 +21,6 @@ pub fn scene(color: [f32; 3]) -> Scene {
         BUTTON:{"label":"Masked toggle","parent":null,"components":{UI:{"kind":"panel","text":"","rect":[180,20,120,100],"background":[0.1,0.8,0.1,1]},UI_MASK:{"kind":"rounded_rect","radius":40},UI_WIDGET:{"control":{"kind":"toggle","initial":false}}}}
     }})).unwrap()
 }
-#[allow(dead_code)]
 pub fn conformance() -> Result<Value, String> {
     let source = scene([1., 0., 0.]);
     let mut b = EngineBuilder::new();

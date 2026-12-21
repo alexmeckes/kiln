@@ -1,6 +1,5 @@
 //! Explicit game-owned turning consumer, shared by native/Wasm and behavior tests.
 #[path = "blend_demo.rs"]
-#[allow(dead_code)]
 // The combined conformance example loads both independently usable fixtures.
 #[allow(clippy::duplicate_mod)]
 mod blend_demo;

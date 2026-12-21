@@ -1,5 +1,4 @@
 //! Bounded complete-tick sight benchmark. No renderer, game or private project.
-#[allow(dead_code)]
 #[path = "../../engine_features/examples/support/perception.rs"]
 mod fixture;
 

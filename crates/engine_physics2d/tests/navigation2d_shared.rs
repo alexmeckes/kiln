@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/navigation2d.rs"]
 mod fixture;
 use engine_core::jobs::{JobLimits, RUNTIME_JOBS, RuntimeJobsPlugin};

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, EngineWorld, InputState, SystemDescriptor, TickContext};
 use engine_features::*;
 use engine_model::{EntityDef, Scene};

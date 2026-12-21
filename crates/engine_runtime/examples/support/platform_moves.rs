@@ -1,5 +1,4 @@
 //! Existing body-query fixture with a marked box and capsule rider.
-#[allow(dead_code)]
 #[path = "rotation_move.rs"]
 pub mod turns;
 use engine_core::{

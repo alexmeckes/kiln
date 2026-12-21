@@ -1,6 +1,5 @@
 //! Bounded work/quality checks plus busy-host CPU observations, never FPS claims.
 #[path = "support/navigation_smoothing.rs"]
-#[allow(dead_code)]
 mod physical;
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {

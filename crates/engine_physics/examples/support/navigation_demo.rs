@@ -1,4 +1,5 @@
 //! Independent navigation/physics fixture; no example-game rules or assets.
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};
 use engine_features::{
     FeaturesPlugin, NAVIGATION_MESH, NavigationClearance, NavigationMesh, NavigationPortal,

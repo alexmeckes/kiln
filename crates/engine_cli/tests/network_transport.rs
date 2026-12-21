@@ -117,7 +117,6 @@ fn real_loopback_authentication_bounds_and_lifecycle() {
     }
 }
 
-#[allow(dead_code)]
 #[path = "../../engine_runtime/examples/support/network_view_fixture.rs"]
 mod private_fixture;
 #[test]

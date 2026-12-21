@@ -1,9 +1,8 @@
 //! Shared native/Wasm proof and workload; no game, assets or device access.
+#![allow(dead_code)]
 #[path = "navigation_demo.rs"]
-#[allow(dead_code)]
 mod base;
 #[path = "../../../engine_features/examples/support/navigation_job_fixture.rs"]
-#[allow(dead_code)]
 pub mod grid;
 use engine_core::{
     Engine, EngineBuilder, InputState, Transform,
@@ -186,11 +185,9 @@ pub const CASES: &[&str] = &[
     "inactive_follower",
     "unrelated",
 ];
-#[allow(dead_code)]
 pub fn run() -> Result<Value, String> {
     run_cases(CASES)
 }
-#[allow(dead_code)]
 pub fn run_case(kind: &str) -> Result<Value, String> {
     if !CASES.contains(&kind) {
         return Err(format!("Unknown shared navigation case: {kind}"));

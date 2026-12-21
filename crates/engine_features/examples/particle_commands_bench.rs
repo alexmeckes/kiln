@@ -1,6 +1,5 @@
 //! Command-only timing on the existing particle fixture; no game or GPU.
 #[path = "support/particles.rs"]
-#[allow(dead_code)]
 mod fixture;
 use engine_core::InputState;
 use engine_features::{ParticleEmitter, ParticleState, emit_particles};

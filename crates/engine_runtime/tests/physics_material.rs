@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/physics_material.rs"]
 mod fixture;
 use engine_core::physics_material::{MaterialCombineRule as Rule, PhysicsMaterial};

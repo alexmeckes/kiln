@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use engine_features::*;
 use std::collections::BTreeMap;
 fn id(n: usize) -> String {

@@ -1,10 +1,10 @@
+#![allow(dead_code)]
 use engine_core::{Component, Transform};
 use engine_runtime::{Simulation, network::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 #[path = "network_fixture.rs"]
-#[allow(dead_code)]
 pub mod base;
 pub use base::{ALICE_ENTITY, BOB_ENTITY, ticket};
 pub const PRIVATE: &str = "e7800000-0000-4000-8000-000000000003";

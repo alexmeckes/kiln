@@ -1,6 +1,5 @@
 //! Complete CPU tick latency and planning delay on the same warmed scene.
 #[path = "support/navigation_budgeted.rs"]
-#[allow(dead_code)]
 mod fixture;
 #[cfg(not(target_arch = "wasm32"))]
 fn trial(budgeted: bool, horizon: Option<usize>, quota: u32) -> serde_json::Value {

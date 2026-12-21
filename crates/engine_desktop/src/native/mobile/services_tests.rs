@@ -92,7 +92,6 @@ fn info() -> HostInfo {
         build: 7,
         app_version: "1.0.0".into(),
         os_version: "test".into(),
-        device_model: "test".into(),
         locale: "en-US".into(),
         modules_json: String::new(),
         platform_json: None,

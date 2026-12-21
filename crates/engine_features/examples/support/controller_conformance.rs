@@ -1,5 +1,6 @@
 //! Independent controller fixture: unequal gait clocks, interrupted pose fades,
 //! explicitly selected events, extracted motion and a separate IK arm.
+#![allow(dead_code)]
 use engine_core::{
     EngineBuilder, EngineWorld, InputState, SystemDescriptor, TickContext, Transform,
 };
@@ -303,7 +304,6 @@ pub fn curved_scene() -> Scene {
 
 /// Same independent fixture with continuing outgoing graph clocks. Longer
 /// blends retain an interrupted source through pause, explicit sample and seek.
-#[allow(dead_code)] // Shared fixture is also included by frozen-controller-only tests.
 pub fn live_scene() -> Scene {
     let mut scene = scene();
     let clips = &mut scene

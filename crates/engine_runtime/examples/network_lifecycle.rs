@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "support/network_lifecycle_fixture.rs"]
 mod fixture;
 

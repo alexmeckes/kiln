@@ -1,4 +1,5 @@
 //! Small authored corridor cases shared by unit, native/Wasm and benchmark checks.
+#![allow(dead_code)]
 use super::grid;
 use engine_core::jobs::{JobStep, RuntimeJob};
 use engine_features::*;

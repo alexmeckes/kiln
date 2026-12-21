@@ -1,6 +1,5 @@
 //! Navigation ownership follows admitted scene membership; saved requests retain
 //! their continuous clock when a persistent closed group crosses base scenes.
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod layers;
 

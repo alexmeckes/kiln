@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../../engine_features/examples/support/advanced_pose.rs"]
 mod pose;
 #[path = "support/advanced_animation.rs"]

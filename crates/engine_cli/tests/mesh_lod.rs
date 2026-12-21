@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../../engine_assets/examples/support/simplification.rs"]
 mod fixture;
 use engine_cli::{character::CharacterRequest, project::Project};

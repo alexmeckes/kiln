@@ -1,7 +1,5 @@
-#[allow(dead_code)]
 #[path = "../../engine_runtime/examples/support/network_pages_fixture.rs"]
 mod fixture;
-#[allow(dead_code)]
 #[path = "../../engine_assets/examples/support/simplification.rs"]
 mod mesh;
 use serde_json::json;

@@ -1,4 +1,4 @@
-#[allow(dead_code)]
+#![allow(dead_code)]
 #[path = "../../../engine_features/examples/support/ik_demo.rs"]
 pub mod rig;
 use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};

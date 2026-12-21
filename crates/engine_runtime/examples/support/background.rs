@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "layers.rs"]
 mod layers;
 use engine_core::{EngineBuilder, InputState, Plugin, SystemDescriptor};

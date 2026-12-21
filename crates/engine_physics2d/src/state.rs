@@ -1133,7 +1133,6 @@ pub(crate) fn diff_pairs(state: &mut PhysicsState, events: &mut Vec<(&'static st
 mod fixture;
 
 #[cfg(test)]
-#[allow(dead_code)]
 #[path = "../examples/support/movement.rs"]
 mod movement;
 

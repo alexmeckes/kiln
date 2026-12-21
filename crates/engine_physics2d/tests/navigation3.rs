@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/navigation3.rs"]
 mod fixture;
 use engine_physics2d::*;

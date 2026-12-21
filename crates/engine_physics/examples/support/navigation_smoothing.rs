@@ -1,13 +1,11 @@
 //! Small existing-engine fixture, with exact full-state save continuation.
+#![allow(dead_code)]
 #[path = "navigation_shared.rs"]
-#[allow(dead_code)]
 mod shared_base;
 pub use shared_base::grid;
 #[path = "navigation_advanced.rs"]
-#[allow(dead_code)]
 mod advanced;
 #[path = "../../../engine_features/examples/support/navigation_smoothing.rs"]
-#[allow(dead_code)]
 pub mod pure;
 use engine_core::{Engine, InputState, Transform, jobs::RuntimeJobsPlugin};
 use engine_features::{NavigationPathSmoothing, NavigationRouteStatus};

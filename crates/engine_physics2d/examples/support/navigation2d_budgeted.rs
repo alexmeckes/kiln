@@ -1,5 +1,4 @@
 //! Physical followers wait for captured jobs, then consume ordinary motor receipts.
-#[allow(dead_code)]
 #[path = "navigation2d.rs"]
 mod synchronous;
 
