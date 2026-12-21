@@ -622,15 +622,15 @@ impl CausalStepCollector {
             .flatten();
         let changed = !optional_values_equal(self.current_value.as_ref(), after.as_ref());
         let events_emitted = world.trace_events.take().unwrap_or_default();
-        let (msgs_out, msgs_in, def_enq, def_app, scripts) = drain_recorder(world);
+        let drained = drain_recorder(world);
         let state_changes = self.baseline.diff_and_update(world);
         let has_activity = changed
             || !events_emitted.is_empty()
-            || !msgs_out.is_empty()
-            || !msgs_in.is_empty()
-            || !def_enq.is_empty()
-            || !def_app.is_empty()
-            || !scripts.is_empty()
+            || !drained.messages_emitted.is_empty()
+            || !drained.messages_consumed.is_empty()
+            || !drained.deferred_commands_enqueued.is_empty()
+            || !drained.deferred_commands_applied.is_empty()
+            || !drained.script_executions.is_empty()
             || !state_changes.is_empty()
             || fault.is_some();
         if has_activity {
@@ -649,11 +649,11 @@ impl CausalStepCollector {
                     changed,
                 }),
                 events_emitted,
-                messages_emitted: msgs_out,
-                messages_consumed: msgs_in,
-                deferred_commands_enqueued: def_enq,
-                deferred_commands_applied: def_app,
-                script_executions: scripts,
+                messages_emitted: drained.messages_emitted,
+                messages_consumed: drained.messages_consumed,
+                deferred_commands_enqueued: drained.deferred_commands_enqueued,
+                deferred_commands_applied: drained.deferred_commands_applied,
+                script_executions: drained.script_executions,
                 state_changes,
                 fault,
             });
@@ -671,7 +671,7 @@ impl CausalStepCollector {
             .ok()
             .flatten();
         let changed = !optional_values_equal(self.current_value.as_ref(), after.as_ref());
-        let (msgs_out, msgs_in, def_enq, def_app, scripts) = drain_recorder(world);
+        let drained = drain_recorder(world);
         let state_changes = self.baseline.diff_and_update(world);
         let step_index = self.boundaries.len();
         let before = std::mem::replace(&mut self.current_value, after.clone());
@@ -688,11 +688,11 @@ impl CausalStepCollector {
                 changed,
             }),
             events_emitted,
-            messages_emitted: msgs_out,
-            messages_consumed: msgs_in,
-            deferred_commands_enqueued: def_enq,
-            deferred_commands_applied: def_app,
-            script_executions: scripts,
+            messages_emitted: drained.messages_emitted,
+            messages_consumed: drained.messages_consumed,
+            deferred_commands_enqueued: drained.deferred_commands_enqueued,
+            deferred_commands_applied: drained.deferred_commands_applied,
+            script_executions: drained.script_executions,
             state_changes,
             fault,
         });
@@ -719,24 +719,10 @@ impl CausalStepCollector {
     }
 }
 
-fn drain_recorder(
-    world: &mut EngineWorld,
-) -> (
-    Vec<CausalMessageActivity>,
-    Vec<CausalMessageActivity>,
-    Vec<CausalDeferredCommand>,
-    Vec<CausalDeferredCommand>,
-    Vec<CausalScriptExecution>,
-) {
-    if let Some(rec) = &mut world.causal_recorder {
-        (
-            std::mem::take(&mut rec.messages_emitted),
-            std::mem::take(&mut rec.messages_consumed),
-            std::mem::take(&mut rec.deferred_commands_enqueued),
-            std::mem::take(&mut rec.deferred_commands_applied),
-            std::mem::take(&mut rec.script_executions),
-        )
-    } else {
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
-    }
+fn drain_recorder(world: &mut EngineWorld) -> ActiveCausalRecorder {
+    world
+        .causal_recorder
+        .as_mut()
+        .map(std::mem::take)
+        .unwrap_or_default()
 }

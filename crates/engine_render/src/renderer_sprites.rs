@@ -5,7 +5,7 @@ use glam::{Mat4, Vec3};
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(
-    any(target_arch = "wasm32", feature = "native"),
+    any(target_arch = "wasm32", feature = "native", test),
     derive(bytemuck::Pod, bytemuck::Zeroable)
 )]
 pub(super) struct Instance {

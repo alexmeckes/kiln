@@ -347,10 +347,8 @@ impl EngineWorld {
             crate::atomic_commands::capture_sources(self, payload, &batch, &removed)?;
         }
         let causal_entry = self.causal_recorder.is_some().then(|| {
-            let (ins_raw, rem_raw) = atomic
-                .as_ref()
-                .map(|p| p.causal_component_writes())
-                .unwrap_or_default();
+            let writes = atomic.as_ref().map(|p| p.causal_component_writes());
+            let (ins_raw, rem_raw) = writes.map(|w| (w.inserted, w.removed)).unwrap_or_default();
             let make_ref =
                 |(entity_id, component): (String, String)| causal_trace::CausalComponentRef {
                     entity_label: self.label(&entity_id).map(str::to_owned),
@@ -462,11 +460,8 @@ pub(crate) fn flush(world: &mut EngineWorld) -> Result<(), String> {
             .remove(&id)
             .unwrap();
         let mut causal_entry = world.causal_recorder.is_some().then(|| {
-            let (ins_raw, rem_raw) = command
-                .atomic
-                .as_ref()
-                .map(|p| p.causal_component_writes())
-                .unwrap_or_default();
+            let writes = command.atomic.as_ref().map(|p| p.causal_component_writes());
+            let (ins_raw, rem_raw) = writes.map(|w| (w.inserted, w.removed)).unwrap_or_default();
             let make_ref =
                 |(entity_id, component): (String, String)| causal_trace::CausalComponentRef {
                     entity_label: world.label(&entity_id).map(str::to_owned),
