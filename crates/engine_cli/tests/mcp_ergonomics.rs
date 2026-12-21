@@ -1,5 +1,7 @@
 use engine_cli::doctor::DoctorRequest;
-use engine_cli::mcp::{McpAdapter, compact_tool_definitions, tool_definitions};
+use engine_cli::mcp::{
+    McpAdapter, compact_tool_definitions, core_tool_definitions, tool_definitions,
+};
 use engine_cli::project::Project;
 use serde_json::{Value, json};
 use std::fs;
@@ -72,7 +74,7 @@ fn mcp_compact_schemas_cuts_payload_and_preserves_discover_and_error_hints() {
         "expected compact schemas ({compact_bytes} B) to be <25% of full ({full_bytes} B)"
     );
 
-    let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    let mut adapter = McpAdapter::new_with_surface(dir.path(), dir.path(), true, true).unwrap();
     let init = init_mcp(&mut adapter);
     assert!(
         init["result"]["instructions"]
@@ -1521,7 +1523,14 @@ fn mcp_engine_perf_audit_lists_and_audits_optimal_and_suboptimal_projects() {
     );
 
     // 1. Suboptimal project (no Cargo.toml / engine.toml) reports structured advisories.
-    let mut adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
+    let mut adapter = McpAdapter::new_with_surface(dir.path(), dir.path(), true, true).unwrap();
+    let init = init_mcp(&mut adapter);
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Compact tool schemas")
+    );
     init_mcp(&mut adapter);
     let listed = adapter
         .handle(json!({
@@ -1581,7 +1590,8 @@ fn mcp_engine_perf_audit_lists_and_audits_optimal_and_suboptimal_projects() {
     )
     .unwrap();
 
-    let mut compact_adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    let mut compact_adapter =
+        McpAdapter::new_with_surface(dir.path(), dir.path(), true, true).unwrap();
     init_mcp(&mut compact_adapter);
     let compact_list = compact_adapter
         .handle(json!({
@@ -2662,47 +2672,76 @@ fn mcp_defaults_to_compact_schemas_with_kiln_names_and_engine_aliases() {
     let dir = tempfile::tempdir().unwrap();
     write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
 
-    // Default McpAdapter::new serves compact schemas (<30 KiB) with canonical kiln_* names.
+    // Default McpAdapter::new serves the tight Core 18-tool surface (<12 KiB) with canonical kiln_* names.
     let mut default_adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
     let init = init_mcp(&mut default_adapter);
     assert!(
         init["result"]["instructions"]
             .as_str()
             .unwrap()
-            .contains("Compact tool schemas are active (default)")
+            .contains("Core MCP surface is active (default")
     );
     let default_list = default_adapter
         .handle(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
         .unwrap();
     let default_tools = default_list["result"]["tools"].as_array().unwrap();
+    assert_eq!(default_tools.len(), core_tool_definitions().len());
+    assert_eq!(default_tools.len(), 18);
     assert!(
         default_tools
             .iter()
             .all(|t| t["name"].as_str().unwrap().starts_with("kiln_")),
         "expected every canonical tools/list entry to start with kiln_"
     );
-    assert!(default_tools.iter().any(|t| t["name"] == "kiln_set"));
+    for core_name in [
+        "kiln_set",
+        "kiln_see",
+        "kiln_playtest",
+        "kiln_why",
+        "kiln_discover",
+    ] {
+        assert!(
+            default_tools.iter().any(|t| t["name"] == core_name),
+            "expected default Core MCP surface to include {core_name}"
+        );
+    }
     let default_bytes = serde_json::to_vec(default_tools).unwrap().len();
     assert!(
-        default_bytes < 30_000,
-        "default compact MCP tools/list must stay <30 KiB, got {default_bytes} B"
+        default_bytes < 12_288,
+        "default Core MCP tools/list must stay <12 KiB, got {default_bytes} B"
     );
 
-    // Explicit full-schema mode returns uncompacted schemas (>4x larger).
+    // Explicit --all-tools (compact) returns all 67+ tools under 30 KiB.
+    let mut all_compact_adapter =
+        McpAdapter::new_with_surface(dir.path(), dir.path(), true, true).unwrap();
+    init_mcp(&mut all_compact_adapter);
+    let all_compact_list = all_compact_adapter
+        .handle(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        .unwrap();
+    let all_compact_tools = all_compact_list["result"]["tools"].as_array().unwrap();
+    assert!(all_compact_tools.len() > default_tools.len());
+    let all_compact_bytes = serde_json::to_vec(all_compact_tools).unwrap().len();
+    assert!(
+        all_compact_bytes < 30_000,
+        "--all-tools compact MCP tools/list must stay <30 KiB, got {all_compact_bytes} B"
+    );
+
+    // Explicit full-schema mode returns uncompacted schemas for all tools (>4x larger than compact all-tools).
     let mut full_adapter = McpAdapter::new_with_options(dir.path(), dir.path(), false).unwrap();
     init_mcp(&mut full_adapter);
     let full_list = full_adapter
         .handle(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
         .unwrap();
     let full_tools = full_list["result"]["tools"].as_array().unwrap();
-    assert_eq!(full_tools.len(), default_tools.len());
+    assert_eq!(full_tools.len(), all_compact_tools.len());
     let full_bytes = serde_json::to_vec(full_tools).unwrap().len();
     assert!(
-        default_bytes * 4 < full_bytes,
-        "expected default compact ({default_bytes} B) < 25% of full ({full_bytes} B)"
+        all_compact_bytes * 4 < full_bytes,
+        "expected compact all-tools ({all_compact_bytes} B) < 25% of full ({full_bytes} B)"
     );
 
-    // Both canonical kiln_* and backwards-compatible engine_* names dispatch identically.
+    // Both canonical kiln_* and backwards-compatible engine_* names dispatch identically,
+    // including non-core tools (kiln_project, kiln_prefab_list) on the default Core adapter.
     for (kiln_name, engine_name, arguments) in [
         ("kiln_project", "engine_project", json!({"summary": true})),
         (
@@ -2740,8 +2779,9 @@ fn mcp_defaults_to_compact_schemas_with_kiln_names_and_engine_aliases() {
         );
     }
 
-    // Stdio CLI `kiln mcp` defaults to compact schemas and `--full-schemas` opts into full schemas.
-    let run_mcp_list_bytes = |extra_args: &[&str]| -> usize {
+    // Stdio CLI `kiln mcp` defaults to Core surface (<10 KiB), `--all-tools` lists all tools (<32 KiB),
+    // and `--full-schemas` opts into uncompacted schemas for all tools.
+    let run_mcp_list = |extra_args: &[&str]| -> (usize, usize) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_kiln"))
             .args(["mcp", "--project"])
             .arg(dir.path())
@@ -2774,12 +2814,19 @@ fn mcp_defaults_to_compact_schemas_with_kiln_names_and_engine_aliases() {
         );
         let lines: Vec<&str> = std::str::from_utf8(&out.stdout).unwrap().lines().collect();
         assert_eq!(lines.len(), 2);
-        lines[1].len()
+        let parsed: Value = serde_json::from_str(lines[1]).unwrap();
+        let count = parsed["result"]["tools"].as_array().unwrap().len();
+        (lines[1].len(), count)
     };
-    let stdio_default_bytes = run_mcp_list_bytes(&[]);
-    let stdio_full_bytes = run_mcp_list_bytes(&["--full-schemas"]);
-    assert!(stdio_default_bytes < 32_000, "got {stdio_default_bytes} B");
-    assert!(stdio_default_bytes * 4 < stdio_full_bytes);
+    let (stdio_default_bytes, stdio_default_count) = run_mcp_list(&[]);
+    let (stdio_all_bytes, stdio_all_count) = run_mcp_list(&["--all-tools"]);
+    let (stdio_full_bytes, stdio_full_count) = run_mcp_list(&["--full-schemas"]);
+    assert_eq!(stdio_default_count, 18);
+    assert!(stdio_default_bytes < 12_288, "got {stdio_default_bytes} B");
+    assert_eq!(stdio_all_count, all_compact_tools.len());
+    assert!(stdio_all_bytes < 32_000, "got {stdio_all_bytes} B");
+    assert_eq!(stdio_full_count, full_tools.len());
+    assert!(stdio_all_bytes * 4 < stdio_full_bytes);
 }
 
 #[test]
@@ -2966,4 +3013,171 @@ fn kiln_scene_diff_accepts_trailing_compact_flag() {
     let parsed: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["result"]["summary"]["modified_entities"], 1);
+}
+
+#[test]
+fn self_teaching_multi_field_mcp_and_cli_errors_include_working_examples() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+
+    // 1. MCP single-pass validation reports missing fields + unknown typo + invalid type + working_example together.
+    let mut adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
+    init_mcp(&mut adapter);
+
+    let multi = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/call",
+            "params": {
+                "name": "kiln_set",
+                "arguments": {
+                    "scne": "scenes/main.scene.json",
+                    "dry_run": "yes"
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(multi["result"]["isError"], true);
+    let err = &multi["result"]["structuredContent"]["error"];
+    assert_eq!(err["code"], "invalid_arguments");
+    assert_eq!(err["details"]["unknown_fields"], json!(["scne"]));
+    assert!(
+        err["details"]["did_you_mean"]["scne"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "scene")
+    );
+    assert_eq!(
+        err["details"]["missing_fields"],
+        json!(["component", "entity", "value"])
+    );
+    let invalid = err["details"]["invalid_fields"].as_array().unwrap();
+    assert_eq!(invalid.len(), 1);
+    assert_eq!(invalid[0]["field"], "dry_run");
+    assert_eq!(invalid[0]["expected"], "boolean");
+    assert!(err["details"]["working_example"].is_object());
+    assert!(
+        err["details"]["cli_example"]
+            .as_str()
+            .unwrap()
+            .contains("kiln set")
+    );
+
+    // 2. Non-core tool (`kiln_simulate`) also collects missing + invalid type together on the default Core adapter.
+    let sim_bad = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "kiln_simulate",
+                "arguments": {
+                    "ticks": "sixty"
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(sim_bad["result"]["isError"], true);
+    let sim_err = &sim_bad["result"]["structuredContent"]["error"];
+    assert_eq!(sim_err["code"], "invalid_arguments");
+    assert_eq!(sim_err["details"]["missing_fields"], json!(["path"]));
+    assert_eq!(sim_err["details"]["invalid_fields"][0]["field"], "ticks");
+    assert_eq!(
+        sim_err["details"]["invalid_fields"][0]["expected"],
+        "integer"
+    );
+    assert!(sim_err["details"]["working_example"].is_object());
+
+    // 3. Nested deserialization errors also attach a working_example.
+    let nested_bad = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": {
+                "name": "kiln_tiles",
+                "arguments": {"request": {"action": "not_real"}}
+            }
+        }))
+        .unwrap();
+    let nested_err = &nested_bad["result"]["structuredContent"]["error"];
+    assert_eq!(nested_err["code"], "serialization_error");
+    assert!(nested_err["details"]["working_example"].is_object());
+
+    // 4. CLI parse errors emit structured JSON with command, missing_args, and working_example.
+    let cli_bad = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["set", "--project"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(!cli_bad.status.success());
+    let cli_err: Value = serde_json::from_slice(&cli_bad.stdout).unwrap();
+    assert_eq!(cli_err["ok"], false);
+    assert_eq!(cli_err["error"]["code"], "invalid_arguments");
+    assert_eq!(cli_err["error"]["details"]["command"], "set");
+    assert!(
+        !cli_err["error"]["details"]["missing_args"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        cli_err["error"]["details"]["working_example"]
+            .as_str()
+            .unwrap()
+            .contains("kiln set")
+    );
+
+    // 5. `kiln_why` single-pass validation collects missing `pointer` + invalid `tick` type + `working_example`.
+    let why_bad = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": {
+                "name": "kiln_why",
+                "arguments": {
+                    "tick": "thirty"
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(why_bad["result"]["isError"], true);
+    let why_err = &why_bad["result"]["structuredContent"]["error"];
+    assert_eq!(why_err["code"], "invalid_arguments");
+    assert_eq!(why_err["details"]["missing_fields"], json!(["pointer"]));
+    assert_eq!(why_err["details"]["invalid_fields"][0]["field"], "tick");
+    assert!(why_err["details"]["working_example"].is_object());
+    assert!(
+        why_err["details"]["cli_example"]
+            .as_str()
+            .unwrap()
+            .contains("kiln why")
+    );
+
+    // 6. `kiln --help` lists Core commands (including see, playtest, why) before Advanced commands.
+    let help_out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help_out.status.success());
+    let help = String::from_utf8(help_out.stdout).unwrap();
+    assert!(help.contains("Core workflow commands"));
+    let pos_new = help.find("\n  new").unwrap();
+    let pos_see = help.find("\n  see").unwrap();
+    let pos_set = help.find("\n  set").unwrap();
+    let pos_playtest = help.find("\n  playtest").unwrap();
+    let pos_why = help.find("\n  why").unwrap();
+    let pos_mcp = help.find("\n  mcp").unwrap();
+    let pos_transact = help.find("\n  transact").unwrap();
+    assert!(
+        pos_new < pos_see
+            && pos_see < pos_set
+            && pos_set < pos_playtest
+            && pos_playtest < pos_why
+            && pos_why < pos_mcp
+            && pos_mcp < pos_transact
+    );
 }

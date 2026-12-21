@@ -1,5 +1,5 @@
 use crate::{Cli, CliError, Command, execute};
-use clap::{Parser, error::ErrorKind};
+use clap::{CommandFactory, FromArgMatches, Parser, error::ErrorKind};
 use std::{
     cell::Cell,
     io::{self, BufWriter, Write},
@@ -109,7 +109,8 @@ fn watched_worker_command() -> Option<std::ffi::OsString> {
 #[command(
     name = "kiln",
     version,
-    about = "Kiln — deterministic Rust game engine CLI, MCP server, and Studio host"
+    about = "Kiln — deterministic Rust game engine CLI, MCP server, and Studio host",
+    after_help = crate::self_teach::CORE_HELP_FOOTER
 )]
 struct EntryCli {
     /// Emit single-line compact JSON instead of pretty-printed JSON.
@@ -144,7 +145,7 @@ enum CommandOutput {
 impl CommandOutput {
     fn for_command(command: &Command, compact: bool) -> Self {
         match command {
-            Command::Mcp { .. }
+            Command::Mcp(_)
             | Command::FeedbackSession { .. }
             | Command::FeedbackSessionWorker { .. }
             | Command::ProjectOperationWorker { .. } => Self::Streaming,
@@ -180,6 +181,12 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
     }
 }
 
+fn parse_entry_cli(raw_args: &[String]) -> Result<EntryCli, clap::Error> {
+    let matches = crate::self_teach::apply_core_command_order(EntryCli::command())
+        .try_get_matches_from(raw_args)?;
+    EntryCli::from_arg_matches(&matches)
+}
+
 fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
     let env_compact = compact_env_enabled();
     let mut output = if env_compact {
@@ -188,7 +195,8 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
         CommandOutput::Pretty
     };
     let mut check_outcome = false;
-    let result = match EntryCli::try_parse() {
+    let raw_args: Vec<String> = std::env::args().collect();
+    let result = match parse_entry_cli(&raw_args) {
         Ok(parsed) => {
             let compact = env_compact
                 || parsed.compact
@@ -253,11 +261,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
             error.print().expect("print CLI help");
             return;
         }
-        Err(error) => Err(CliError::new(
-            "invalid_arguments",
-            error.to_string(),
-            serde_json::Value::Null,
-        )),
+        Err(error) => Err(crate::self_teach::enrich_cli_parse_error(&error, &raw_args)),
     };
     write_result(output, result, check_outcome);
 }
@@ -938,32 +942,20 @@ mod tests {
                 .unwrap();
         assert!(matches!(
             parsed.command,
-            Command::Mcp {
-                compact_schemas: true,
-                full_schemas: false,
-                ..
-            }
+            Command::Mcp(ref args) if args.compact_schemas && !args.full_schemas
         ));
 
         let parsed = EntryCli::try_parse_from(["kiln", "mcp", "--project", "."]).unwrap();
         assert!(matches!(
             parsed.command,
-            Command::Mcp {
-                compact_schemas: false,
-                full_schemas: false,
-                ..
-            }
+            Command::Mcp(ref args) if !args.compact_schemas && !args.full_schemas && !args.all_tools
         ));
 
         let parsed =
             EntryCli::try_parse_from(["kiln", "mcp", "--project", ".", "--full-schemas"]).unwrap();
         assert!(matches!(
             parsed.command,
-            Command::Mcp {
-                compact_schemas: false,
-                full_schemas: true,
-                ..
-            }
+            Command::Mcp(ref args) if !args.compact_schemas && args.full_schemas
         ));
 
         let parsed = EntryCli::try_parse_from([
@@ -1071,5 +1063,67 @@ mod tests {
         };
         assert!(summary);
         assert_eq!(entity_ids, vec!["e1", "e2"]);
+
+        let parsed = EntryCli::try_parse_from(["kiln", "mcp", "--all-tools"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Mcp(ref args) if args.all_tools && !args.full_schemas
+        ));
+
+        let parsed = EntryCli::try_parse_from(["kiln", "mcp"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Mcp(ref args) if !args.all_tools && !args.full_schemas
+        ));
+    }
+
+    #[test]
+    fn help_lists_core_commands_before_advanced_and_parse_errors_include_working_example() {
+        let help = {
+            let mut cmd = crate::self_teach::apply_core_command_order(EntryCli::command());
+            cmd.render_help().to_string()
+        };
+        assert!(
+            help.contains("Core workflow commands"),
+            "expected Core workflow footer in --help:\n{help}"
+        );
+        let pos = |name: &str| {
+            help.find(&format!("\n  {name}"))
+                .unwrap_or_else(|| panic!("expected subcommand '{name}' in --help:\n{help}"))
+        };
+        for core in [
+            "new", "context", "health", "inspect", "see", "set", "feedback", "playtest", "why",
+            "play", "export", "mcp",
+        ] {
+            for advanced in ["ui-bitmap-font", "transact", "cloud-progress-serve"] {
+                assert!(
+                    pos(core) < pos(advanced),
+                    "expected Core command '{core}' before Advanced command '{advanced}' in --help"
+                );
+            }
+        }
+
+        let raw = vec![
+            "kiln".to_owned(),
+            "set".to_owned(),
+            "--project".to_owned(),
+            ".".to_owned(),
+        ];
+        let clap_err = parse_entry_cli(&raw).unwrap_err();
+        let enriched = crate::self_teach::enrich_cli_parse_error(&clap_err, &raw);
+        assert_eq!(enriched.code, "invalid_arguments");
+        assert_eq!(enriched.details["command"], "set");
+        assert!(
+            enriched.details["working_example"]
+                .as_str()
+                .unwrap()
+                .contains("kiln set")
+        );
+        assert!(
+            !enriched.details["missing_args"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 }

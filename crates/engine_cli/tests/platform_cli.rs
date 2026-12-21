@@ -831,7 +831,8 @@ fn http_post(root: &std::path::Path, request: &Value) -> Value {
 }
 
 fn mcp(root: &std::path::Path, method: Value) -> Value {
-    let mut adapter = engine_cli::mcp::McpAdapter::new(root, root).unwrap();
+    let mut adapter =
+        engine_cli::mcp::McpAdapter::new_with_surface(root, root, true, true).unwrap();
     adapter.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
     adapter.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     adapter

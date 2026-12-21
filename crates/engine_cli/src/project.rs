@@ -365,9 +365,17 @@ impl Project {
         ) {
             return result;
         }
+        self.apply_local(relative, request)
+    }
+
+    pub(crate) fn apply_local(
+        &self,
+        relative: &str,
+        request: ApplyRequest,
+    ) -> Result<Value, CliError> {
         let _guard = self.authored_guard()?;
-        SceneStore::open(&self.scene_path(relative)?)?
-            .apply_with_validator(request, |scene| self.validate_assets(scene))
+        SceneStore::open_for_source_builtin(&self.scene_path(relative)?)?
+            .apply_source_builtin(request, |scene| self.validate_assets_builtin(scene))
     }
 
     pub fn undo(
@@ -770,6 +778,17 @@ impl Project {
         let _guard = self.authored_guard()?;
         let mut cache = AssetValidationCache::new();
         self.validate_assets_cached(scene, &mut cache)
+    }
+
+    fn validate_assets_builtin(&self, scene: &Scene) -> Result<(), CliError> {
+        let registry = crate::asset_references::application_registry()?;
+        let mut filtered = scene.clone();
+        for entity in filtered.entities.values_mut() {
+            entity.components.retain(|kind, _| registry.contains(kind));
+        }
+        let mut cache = AssetValidationCache::new();
+        let _ = self.validate_assets_cached_with_registry(&registry, &filtered, &mut cache)?;
+        Ok(())
     }
 
     /// Validate scene assets using an operation-local verified cache while the

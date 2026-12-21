@@ -1179,6 +1179,37 @@ fn source_scene_model(value: Value, bytes: &[u8]) -> Result<LoadedSceneModel, Cl
     })
 }
 
+fn validate_candidate_builtins(candidate: &Value) -> Result<(), CliError> {
+    let registries = crate::schema::builtin_registries()?;
+    let mut diagnostics: Vec<Value> = Vec::new();
+    if let Some(entities) = candidate.get("entities").and_then(Value::as_object) {
+        for (entity_id, entity) in entities {
+            if let Some(components) = entity.get("components").and_then(Value::as_object) {
+                for (kind, payload) in components {
+                    if !registries.contains(kind) {
+                        continue;
+                    }
+                    for diag in registries.validate_component(kind, payload) {
+                        diagnostics.push(json!({
+                            "code": diag.code,
+                            "message": diag.message,
+                            "path": format!("/entities/{entity_id}/components/{kind}{}", diag.path),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    if !diagnostics.is_empty() {
+        return Err(CliError::new(
+            "validation_failed",
+            "Scene validation failed",
+            json!({ "diagnostics": diagnostics }),
+        ));
+    }
+    Ok(())
+}
+
 fn load_source_scene(bytes: Vec<u8>) -> Result<LoadedScene, CliError> {
     let value = source_json(&bytes)?;
     let model = Scene::deserialize(&value)
@@ -1202,6 +1233,12 @@ impl SceneStore {
     /// must ask the caller to recover a pending transaction explicitly.
     pub(crate) fn open_for_observation(scene_path: &Path) -> Result<Self, CliError> {
         Self::open_with_recovery(scene_path, false)
+    }
+
+    pub(crate) fn open_for_source_builtin(scene_path: &Path) -> Result<Self, CliError> {
+        let mut store = Self::open_internal(scene_path, false, true)?;
+        store.recover_inner(false)?;
+        Ok(store)
     }
 
     fn open_with_recovery(scene_path: &Path, recover: bool) -> Result<Self, CliError> {
@@ -1439,7 +1476,7 @@ impl SceneStore {
         request: ApplyRequest,
         validate: impl FnOnce(&Scene) -> Result<(), CliError>,
     ) -> Result<Value, CliError> {
-        self.apply_inner(request, None, validate)
+        self.apply_inner(request, None, false, validate)
     }
 
     pub(crate) fn apply_with_context(
@@ -1448,13 +1485,22 @@ impl SceneStore {
         context_digest: &str,
         validate: impl FnOnce(&Scene) -> Result<(), CliError>,
     ) -> Result<Value, CliError> {
-        self.apply_inner(request, Some(context_digest), validate)
+        self.apply_inner(request, Some(context_digest), false, validate)
+    }
+
+    pub(crate) fn apply_source_builtin(
+        &mut self,
+        request: ApplyRequest,
+        validate: impl FnOnce(&Scene) -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
+        self.apply_inner(request, None, true, validate)
     }
 
     fn apply_inner(
         &mut self,
         request: ApplyRequest,
         context_digest: Option<&str>,
+        builtin_source: bool,
         validate: impl FnOnce(&Scene) -> Result<(), CliError>,
     ) -> Result<Value, CliError> {
         check_request_id(&request.request_id)?;
@@ -1478,7 +1524,11 @@ impl SceneStore {
             }
             digest_value
         };
-        let loaded = self.read_scene()?;
+        let loaded = if builtin_source {
+            self.read_source_scene()?
+        } else {
+            self.read_scene()?
+        };
         if request.params.documents.len() != 1
             || !request.params.documents.contains_key(&loaded.document_id)
         {
@@ -1554,7 +1604,12 @@ impl SceneStore {
                 Value::Null,
             ));
         }
-        let after = load_scene_model(&bytes)?;
+        let after = if builtin_source {
+            validate_candidate_builtins(&candidate)?;
+            source_scene_model(candidate, &bytes)?
+        } else {
+            load_scene_model(&bytes)?
+        };
         validate(&after.model)?;
         if dry_run {
             return Ok(json!({
@@ -1578,6 +1633,7 @@ impl SceneStore {
             request_digest,
             "apply",
             None,
+            !builtin_source,
         )
     }
 
@@ -1635,6 +1691,7 @@ impl SceneStore {
             request_digest,
             "undo",
             Some(transaction_id),
+            true,
         )
     }
 
@@ -1650,6 +1707,7 @@ impl SceneStore {
         request_digest: String,
         kind: &str,
         undo_of: Option<String>,
+        validate_registry: bool,
     ) -> Result<Value, CliError> {
         let transaction_id = Uuid::new_v4().to_string();
         let folder = self.transaction_path(&transaction_id)?;
@@ -1689,7 +1747,7 @@ impl SceneStore {
             ));
         }
         write_json(&self.history.join("pending.json"), &receipt)?;
-        self.recover()?;
+        self.recover_inner(validate_registry)?;
         Ok(json!(receipt))
     }
 

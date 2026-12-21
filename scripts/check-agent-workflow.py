@@ -18,7 +18,7 @@ import time
 class Client:
     def __init__(self, executable, project, web, stderr):
         self.process = subprocess.Popen(
-            [str(executable), "mcp", "--project", str(project), "--web", str(web)],
+            [str(executable), "mcp", "--all-tools", "--project", str(project), "--web", str(web)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
             text=True, bufsize=1,
         )
