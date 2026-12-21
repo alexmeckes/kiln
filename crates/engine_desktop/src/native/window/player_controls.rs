@@ -1,0 +1,647 @@
+//! Player control actions, save/load, hot-reload, input, resize, recovery, and frame draw.
+use super::*;
+
+impl Player {
+    pub(super) fn control(&mut self, op: &Operation, record: bool) -> Result<()> {
+        if self.pending.is_some() {
+            return Err("Resource admission is still pending".into());
+        }
+        match op {
+            Operation::PageCenters {
+                tiles,
+                terrain,
+                cancel,
+            } => {
+                if tiles.len() + terrain.len() > 8 {
+                    return Err("Script page-center batch exceeds eight owners".into());
+                }
+                let PlayerRuntime::Scene(scene) = &mut self.runtime else {
+                    return Err("Page-center script requires a scene fixture".into());
+                };
+                *scene.engine_mut() = scene.engine().edited_candidate(|world| {
+                    for (owner, center) in tiles {
+                        engine_features::request_chunk_center(world, owner, *center)?;
+                    }
+                    for (owner, center) in terrain {
+                        engine_features::terrain::stream::request_center(world, owner, *center)?;
+                    }
+                    Ok(())
+                })?;
+                if engine_features::needs_chunk_pages(self.runtime.engine().world())? {
+                    self.begin_active_pages()?;
+                }
+                if record {
+                    self.pending_record = Some(PendingRecord {
+                        operation: json!(op),
+                        trace_override: None,
+                        paths: Vec::new(),
+                    });
+                }
+                if *cancel {
+                    if self.pending.is_some() {
+                        self.advance_pages()?;
+                    }
+                    self.cancel_admission()?;
+                } else if self.pending.is_none()
+                    && let Some(pending_record) = self.pending_record.take()
+                {
+                    self.record_with(pending_record)?;
+                }
+            }
+            Operation::TerrainEdit { entity, brushes } => {
+                let PlayerRuntime::Scene(scene) = &mut self.runtime else {
+                    return Err("Terrain-edit script requires a scene fixture".into());
+                };
+                *scene.engine_mut() = scene.engine().edited_candidate(|world| {
+                    let revision = world
+                        .get::<engine_core::Terrain>(entity)
+                        .ok_or("Missing terrain edit target")?
+                        .0
+                        .source_hash()?;
+                    engine_features::terrain::deform(world, entity, &revision, brushes)?;
+                    Ok(())
+                })?;
+                if record {
+                    self.record(json!(op))?;
+                }
+            }
+            Operation::Travel { transition, cancel } => {
+                let PlayerRuntime::World(world) = &mut self.runtime else {
+                    return Err("Travel requires a world".into());
+                };
+                world
+                    .prepare_transition(transition, world.status().epoch)
+                    .map_err(|error| error.to_string())?;
+                self.activate_pending_world()?;
+                self.resources.start(&mut self.renderer, &mut self.audio)?;
+                if *cancel {
+                    self.cancel_admission()?;
+                }
+                if record {
+                    let operation = json!({"op":"travel","transition":transition,"cancel":cancel});
+                    if *cancel {
+                        self.record(operation)?;
+                    } else {
+                        self.pending_record = Some(PendingRecord {
+                            operation,
+                            trace_override: None,
+                            paths: Vec::new(),
+                        });
+                    }
+                }
+            }
+            Operation::Pause { paused } => {
+                if self.runtime.is_coop() {
+                    return Err(
+                        "Local pause is disabled during an authoritative co-op session".into(),
+                    );
+                }
+                if !paused {
+                    self.page_suspended = false;
+                }
+                self.runtime.pause(*paused)?;
+                if self.runtime.engine().player_controls().is_none() {
+                    self.host_paused = *paused;
+                } else {
+                    self.host_paused = false;
+                }
+                self.reset_capture();
+                self.sync_audio()?;
+                if record {
+                    self.record(json!({"op":"pause","paused":paused}))?;
+                }
+            }
+            Operation::Save => {
+                if self.runtime.is_coop() {
+                    return Err(
+                        "Offline saves are disabled during an authoritative co-op session".into(),
+                    );
+                }
+                self.reset_capture();
+                self.runtime.validate_full()?;
+                self.runtime.write_slot(&self.store, &self.app_id)?;
+                if record {
+                    self.record(json!({"op":"save"}))?;
+                }
+            }
+            Operation::Load => {
+                self.prepare_load(record)?;
+            }
+            _ => return Err("Not a host control".into()),
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare_load(&mut self, record: bool) -> Result<()> {
+        if self.runtime.is_coop() {
+            return Err(
+                "Offline save loading is disabled during an authoritative co-op session".into(),
+            );
+        }
+        if self.pending.is_some() {
+            return Err("Resource admission is still pending".into());
+        }
+        let policy = self.runtime.engine().validation_policy();
+        let mut candidate = self.runtime.read_slot(&self.store, &self.app_id)?;
+        if matches!(candidate, PlayerRuntime::Scene(_)) {
+            candidate.set_validation_policy(policy)?;
+        }
+        candidate.pause(true)?;
+        self.resources.release("warm");
+        self.resources
+            .own_engine("candidate", candidate.engine(), &self.renderer)?;
+        if let Err(error) = self
+            .resources
+            .own_initial_audio("candidate", candidate.engine())
+        {
+            self.resources.release("candidate");
+            return Err(error);
+        }
+        self.pending = Some(PendingAdmission::Load(candidate, record));
+        self.sync_audio()
+    }
+
+    pub(super) fn publish_load(
+        &mut self,
+        candidate: PlayerRuntime,
+        devices: PreparedDevices,
+        record: bool,
+    ) -> Result<()> {
+        if self.runtime.is_coop() {
+            return Err(
+                "Offline save loading is disabled during an authoritative co-op session".into(),
+            );
+        }
+        // The fallback camera is a host observation, not checkpoint state. Do
+        // not fit it to moving/falling bodies when restoring the current scene.
+        // Authored and follow cameras remain authoritative on every draw.
+        let camera =
+            if self.runtime.engine().world().scene_id() == candidate.engine().world().scene_id() {
+                CameraPlacement::Preserve
+            } else {
+                CameraPlacement::FrameScene
+            };
+        self.runtime = candidate;
+        self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
+        self.host_paused = self.runtime.engine().player_controls().is_none();
+        self.accept_devices(devices, camera)?;
+        if record {
+            self.record(json!({"op":"load"}))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn record_hot_reload_failure(&mut self, error: &str) {
+        let message = if let Some(reloader) = &mut self.hot_reloader {
+            reloader.record_failure(error)
+        } else {
+            error.chars().take(160).collect()
+        };
+        self.last_save_error = Some(format!("Hot-reload failed: {message}"));
+    }
+
+    pub(super) fn begin_hot_reload(
+        &mut self,
+        scene_result: Result<engine_model::Scene>,
+    ) -> Result<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        let candidate =
+            match scene_result.and_then(|scene| self.runtime.hot_reload_candidate(scene)) {
+                Ok(candidate) => candidate,
+                Err(error) => {
+                    self.record_hot_reload_failure(&error);
+                    return Ok(());
+                }
+            };
+        if let Err(error) = self
+            .resources
+            .own_engine("candidate", candidate.engine(), &self.renderer)
+            .and_then(|()| {
+                self.resources
+                    .own_initial_audio("candidate", candidate.engine())
+            })
+        {
+            self.resources.release("candidate");
+            self.record_hot_reload_failure(&error);
+            return Ok(());
+        }
+        self.resources.release("warm");
+        self.pending = Some(PendingAdmission::HotReload(candidate));
+        self.resources.start(&mut self.renderer, &mut self.audio)?;
+        Ok(())
+    }
+
+    pub(super) fn poll_hot_reload(&mut self, now: Instant) -> Result<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        let changed = self
+            .hot_reloader
+            .as_mut()
+            .and_then(|reloader| reloader.poll_if_changed(now));
+        if let Some(scene_result) = changed {
+            self.begin_hot_reload(scene_result)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn trigger_hot_reload(&mut self) -> Result<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        let Some(reloader) = self.hot_reloader.as_mut() else {
+            return Ok(());
+        };
+        let scene_result = reloader.force_read();
+        self.begin_hot_reload(scene_result)
+    }
+
+    pub(super) fn key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
+        if code == "AltLeft" {
+            self.alt[0] = down;
+        }
+        if code == "AltRight" {
+            self.alt[1] = down;
+        }
+        let alt = self.alt.iter().any(|held| *held);
+        if down && !repeat && alt && code == "Enter" && !self.strict_trace {
+            self.toggle_fullscreen();
+            return Ok(());
+        }
+        if down && !repeat && code == "F3" && !self.strict_trace {
+            self.perf_overlay.toggle();
+            return Ok(());
+        }
+        if down && !repeat && code == "F6" && !self.strict_trace && self.hot_reloader.is_some() {
+            return self.trigger_hot_reload();
+        }
+        let game_owns_escape = self.game_owns_escape();
+        if code == "Escape" {
+            match escape_priority(down, repeat, self.pending.is_some(), self.paused()) {
+                EscapePriority::CancelAdmission => return self.cancel_admission(),
+                // Loading pauses the schedule, including modal close callbacks
+                // and animations. Resume before UI routing so an open saved
+                // modal cannot consume the only native host resume control.
+                EscapePriority::Resume => {
+                    return self.control(&Operation::Pause { paused: false }, true);
+                }
+                EscapePriority::Ui => {}
+            }
+        }
+        if code == "ShiftLeft" {
+            self.shift[0] = down;
+        }
+        if code == "ShiftRight" {
+            self.shift[1] = down;
+        }
+        let shift = self.shift.iter().any(|held| *held);
+        if code == "Escape" && !game_owns_escape {
+            let captured = self.ui.key(code, down, repeat, shift);
+            self.input.set_keyboard_captured(self.ui.input_captured());
+            if captured {
+                return Ok(());
+            }
+            if down && !repeat {
+                self.reset_capture();
+            }
+        }
+        if down && !repeat {
+            let control = match code {
+                "F5" => Some(Operation::Save),
+                "F9" => Some(Operation::Load),
+                "Escape" if !game_owns_escape => Some(Operation::Pause {
+                    paused: !self.paused(),
+                }),
+                _ => None,
+            };
+            if let Some(control) = control {
+                return self.control(&control, true);
+            }
+        }
+        let captured = self.ui.key(code, down, repeat, shift);
+        self.input.set_keyboard_captured(self.ui.input_captured());
+        if !captured || !down {
+            self.input.key(code, down, repeat)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn manual_key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
+        let storage_control = down && !repeat && matches!(code, "F5" | "F9");
+        let coop_pause_control = self.runtime.is_coop()
+            && down
+            && !repeat
+            && code == "Escape"
+            && !self.game_owns_escape();
+        match self.key(code, down, repeat) {
+            Ok(()) => {
+                if storage_control {
+                    self.last_save_error = None;
+                }
+                Ok(())
+            }
+            Err(error) if storage_control || coop_pause_control => self.reject_save_control(&error),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn reject_save_control(&mut self, error: &str) -> Result<()> {
+        // Invalid/missing saves and filesystem conflicts are user-facing
+        // rejections. Keep the active runtime/window and redraw its UI.
+        if !matches!(self.pending, Some(PendingAdmission::Active)) {
+            self.draw()?;
+            self.sync_audio()?;
+        }
+        let message: String = error
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(180)
+            .collect();
+        self.rejected_save_controls = self.rejected_save_controls.saturating_add(1);
+        self.last_save_error = Some(message);
+        eprintln!("Native save control rejected: {error}");
+        Ok(())
+    }
+
+    pub(super) fn pointer(&mut self, position: [f32; 2]) -> Result<()> {
+        if self.pointer_locked {
+            return Ok(());
+        }
+        if position.iter().any(|value| !value.is_finite()) {
+            return Err("Native pointer coordinates must be finite".into());
+        }
+        let motion_available = self.focused && self.visible && !self.ui.pointer_captured();
+        if let Some(previous) = self.pointer_motion_origin.filter(|_| motion_available) {
+            self.input
+                .motion([position[0] - previous[0], position[1] - previous[1]])?;
+        }
+        self.pointer_motion_origin = motion_available.then_some(position);
+        self.pointer = position;
+        self.pointer_seen = true;
+        self.ui.pointer_move(position);
+        Ok(())
+    }
+
+    pub(super) fn button(&mut self, button: u8, down: bool) -> Result<bool> {
+        let captured = if button == 0 {
+            self.ui.pointer_button(down)
+        } else {
+            self.ui.modal_active()
+        };
+        self.input.set_keyboard_captured(self.ui.input_captured());
+        if !captured || !down {
+            self.input.mouse_button(button, down)?;
+        }
+        Ok(captured)
+    }
+
+    pub(super) fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        let was_available = self.surface_available;
+        self.surface_available = width > 0 && height > 0;
+        if !self.surface_available {
+            return Ok(());
+        }
+        let size = logical_size(width, height, self.scale)?;
+        let changed = size != self.size || !was_available;
+        self.size = size;
+        self.surface_size = [width.max(1), height.max(1)];
+        self.renderer.resize(width, height)?;
+        self.renderer
+            .set_logical_size([self.size[0] as f32, self.size[1] as f32])?;
+        self.ui_upload.invalidate();
+        self.pixel_fit_stale = true;
+        // Window systems may repeat their initial size after input has begun.
+        // Only a real logical viewport change invalidates pointer/key capture.
+        if changed {
+            self.reset_capture();
+        }
+        Ok(())
+    }
+
+    pub(super) fn recover_renderer(&mut self) -> Result<()> {
+        if self.device_recoveries >= 3 {
+            return Err("GPU recovery limit reached (3 losses per launch)".into());
+        }
+        self.device_recoveries += 1;
+        let physical = window_surface(&self.window, self.pinned_surface);
+        let camera_json = self.renderer.camera_json();
+        // Drop the lost swapchain surface before creating a new one: Windows DXGI
+        // permits only one active swapchain per HWND.
+        drop(self.renderer.take());
+        let instance = native_wgpu_instance();
+        let surface = instance
+            .create_surface(self.window.clone())
+            .map_err(|e| e.to_string())?;
+        let mut candidate =
+            pollster::block_on(SceneRenderer::create_native(instance, surface, physical))?;
+        candidate.set_present_mode(requested_present_mode(self.present_mode));
+        candidate.set_grid(false);
+        candidate.set_gizmos(false);
+        candidate.set_camera(&camera_json)?;
+        candidate.set_logical_size([self.size[0] as f32, self.size[1] as f32])?;
+        self.resources.reconstruct_gpu(&mut candidate)?;
+        pollster::block_on(
+            candidate.prepare_scene_render_pipeline(self.runtime.engine().presentation_ref())?,
+        )?;
+        if !matches!(candidate.status(), engine_render::RenderStatus::Ready) {
+            return Err("Replacement GPU was lost during admission".into());
+        }
+        // No runtime, input, audio, UI capture or save object is replaced.
+        self.renderer.replace(candidate);
+        self.surface_size = physical;
+        self.ui_upload.invalidate();
+        self.last_ui_views_key = None;
+        self.pixel_fit_stale = true;
+        self.recovery_clock_reset = true;
+        Ok(())
+    }
+
+    pub(super) fn cached_ui_device(&self) -> engine_features::UiLayoutDevice {
+        PixelFit::device(
+            self.pixel_fit,
+            self.pinned_surface.unwrap_or(self.surface_size),
+            self.scale as f32,
+        )
+    }
+
+    pub(super) fn draw(&mut self) -> Result<()> {
+        if matches!(
+            self.renderer.status(),
+            engine_render::RenderStatus::Lost { .. }
+        ) {
+            self.recover_renderer()?;
+        }
+        let engine = self.runtime.engine();
+        let presentation = self
+            .runtime
+            .coop_presentation()
+            .unwrap_or(&self.presentation);
+        let ui_world_key = {
+            let world = engine.world();
+            let status = presentation.status();
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for word in [
+                self.runtime_ui_generation,
+                engine.tick(),
+                status.snaps,
+                world.presentation_epoch(),
+                world.presentation_reset_epoch(),
+            ] {
+                h = (h ^ word).wrapping_mul(0x1000_0000_01b3);
+            }
+            for byte in engine
+                .scene_revision()
+                .as_bytes()
+                .iter()
+                .chain(world.scene_id().as_bytes())
+            {
+                h = (h ^ u64::from(*byte)).wrapping_mul(0x1000_0000_01b3);
+            }
+            h
+        };
+        if self.last_validated_input_key != Some(ui_world_key) {
+            NativeInput::validate(engine.world())?;
+            self.last_validated_input_key = Some(ui_world_key);
+        }
+        let has_anchors = engine
+            .world()
+            .has_component_type::<engine_features::UiWorldAnchor>();
+        let sample = presentation.sample(engine, self.presentation_alpha, has_anchors)?;
+        let camera = presentation.camera(engine, self.presentation_alpha)?;
+        self.renderer.set_scene_camera(&sample.entities, camera);
+        let projections = if has_anchors {
+            world_ui_projections(&self.renderer, engine, sample.matrices.as_ref())?
+        } else {
+            Default::default()
+        };
+        let device = self.cached_ui_device();
+        let overlay_surface = device.surface;
+        self.ui.set_device(Some(device));
+        let frame = self.ui.render_with_projected_images_cached(
+            engine.world(),
+            self.size[0],
+            self.size[1],
+            &self.resources.ui_images,
+            &projections,
+            ui_world_key,
+        )?;
+        let ui_views_key = (frame.paint_key, (self.scale as f32).to_bits());
+        if self.last_ui_views_key != Some(ui_views_key) {
+            self.renderer
+                .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
+            self.last_ui_views_key = Some(ui_views_key);
+        }
+        let overlay = frame.surface_overlay(overlay_surface);
+        self.renderer
+            .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
+        self.perf_overlay.observe_presented_frame(Instant::now());
+        if self.perf_overlay.enabled {
+            let stats = self.renderer.frame_stats();
+            let ready = self.perf_hud.prepare_into(
+                overlay.size,
+                &self.perf_overlay,
+                engine.presentation_ref().len(),
+                Some(stats),
+                self.runtime.coop_stats(),
+                self.runtime.udp_coop_stats(),
+                self.hot_reloader.as_ref().map(SceneHotReloader::stats),
+            );
+            let hud_rect = ready.then(|| self.perf_hud.rect()).flatten();
+            let perf_ref = &self.perf_overlay;
+            let hud_ref = &self.perf_hud;
+            self.ui_upload.upload_with_hud(
+                &mut self.renderer,
+                overlay.size,
+                &overlay.rgba,
+                frame.paint_key,
+                hud_rect,
+                &mut self.perf_overlay_scratch,
+                |buf, rect| {
+                    if ready {
+                        hud_ref.stamp_into_region(buf, rect, overlay.size, perf_ref);
+                    }
+                },
+            )?;
+        } else {
+            if !self.perf_overlay_scratch.is_empty() {
+                self.perf_overlay_scratch = Vec::new();
+            }
+            self.ui_upload.upload_with_hud(
+                &mut self.renderer,
+                overlay.size,
+                &overlay.rgba,
+                frame.paint_key,
+                None,
+                &mut self.perf_overlay_scratch,
+                |_, _| {},
+            )?;
+        }
+        self.input.set_keyboard_captured(self.ui.input_captured());
+        self.renderer.set_presentation_tick(
+            engine.tick().saturating_sub(1),
+            if engine.tick() == 0 {
+                0.
+            } else {
+                self.presentation_alpha
+            },
+        )?;
+        self.renderer.set_presentation_time(
+            (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
+        )?;
+        match presentation.sprite_batches_bracket(engine, self.presentation_alpha)? {
+            Some(engine_runtime::presentation::SpriteBatchesBracket::Shared(batches)) => {
+                self.renderer.set_sprite_batches_shared(batches)?;
+            }
+            Some(engine_runtime::presentation::SpriteBatchesBracket::Interpolate {
+                previous,
+                current,
+                alpha,
+            }) => {
+                self.renderer
+                    .set_interpolated_sprite_batches_shared(previous, current, alpha)?;
+            }
+            None => {
+                self.renderer.clear_sprite_batches();
+            }
+        }
+        if !self
+            .renderer
+            .render_pipeline_ready(engine.presentation_ref())
+        {
+            pollster::block_on(
+                self.renderer
+                    .prepare_scene_render_pipeline(engine.presentation_ref())?,
+            )?;
+            self.pixel_fit_stale = true;
+        }
+        self.particle_trail_cache
+            .sync(engine.world(), ui_world_key)?;
+        let presented = self.renderer.frame_count();
+        let result = self.renderer.draw_entities_with_trails(
+            &sample.entities,
+            self.particle_trail_cache.particles(),
+            self.particle_trail_cache.trails(),
+        );
+        if pixel_fit_refresh_due(
+            self.pixel_fit_stale,
+            result.is_ok(),
+            presented,
+            self.renderer.frame_count(),
+        ) {
+            self.pixel_fit_stale = false;
+            self.pixel_fit = renderer_pixel_fit(&self.renderer);
+        }
+        if result.is_err()
+            && matches!(
+                self.renderer.status(),
+                engine_render::RenderStatus::Lost { .. }
+            )
+        {
+            self.recover_renderer()?;
+            return self.draw();
+        }
+        result
+    }
+}
