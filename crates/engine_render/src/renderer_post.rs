@@ -353,8 +353,10 @@ pub(super) fn hdr_enabled(config: &RenderPipeline, supported: bool) -> Result<bo
 }
 fn target_bytes([width, height]: [u32; 2], hdr: bool) -> u64 {
     let pixels = u64::from(width) * u64::from(height);
-    let bloom_pixels = u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2));
-    pixels * (if hdr { 8 } else { 4 } + 4 + 4 + 4 + 4) + bloom_pixels * if hdr { 16 } else { 8 }
+    let half_pixels = u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2));
+    // Half-res bloom_a/bloom_b plus half-res ssao_a/ssao_b (2 x Rgba8Unorm).
+    pixels * (if hdr { 8 } else { 4 } + 4 + 4 + 4 + 4)
+        + half_pixels * (if hdr { 16 } else { 8 } + 8)
 }
 /// Byte count and dimension check for an already validated configuration's key.
 pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Result<u64, String> {
@@ -453,6 +455,18 @@ fn target(
     let antialiased = texture(device, size, DISPLAY_FORMAT, "Antialiased view");
     let bloom_a = texture(device, half, format, "Bloom extraction/vertical blur");
     let bloom_b = texture(device, half, format, "Bloom horizontal blur");
+    let ssao_a = texture(
+        device,
+        half,
+        wgpu::TextureFormat::Rgba8Unorm,
+        "Half-res SSAO raw/vertical bilateral blur",
+    );
+    let ssao_b = texture(
+        device,
+        half,
+        wgpu::TextureFormat::Rgba8Unorm,
+        "Half-res SSAO horizontal bilateral blur",
+    );
     let soft_depth = texture(
         device,
         size,
@@ -480,6 +494,8 @@ fn target(
                 scene: effects.as_ref().map_or(&scene, |t| &t.ping[0]),
                 bloom_a: &bloom_a,
                 bloom_b: &bloom_b,
+                ssao_a: &ssao_a,
+                ssao_b: &ssao_b,
                 depth: &soft_depth,
                 tone: &tone,
                 antialiased: &antialiased,

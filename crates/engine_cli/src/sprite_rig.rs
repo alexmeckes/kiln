@@ -129,6 +129,7 @@ pub(super) fn prepare(
     let [x, y] = prepared.bone_positions[0];
     let rig = Rig {
         autoplay: None,
+        clips_asset: None,
         clips: BTreeMap::from([(
             "rest".into(),
             RigClip {

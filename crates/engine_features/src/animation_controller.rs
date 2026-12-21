@@ -321,11 +321,12 @@ fn validate_mapping(
     rig: &Rig,
     parameters: &AnimationParameters,
     joints: &BTreeSet<&str>,
+    defer_unhydrated_clips: bool,
 ) -> Result<(), String> {
     validate_animation_controller(controller)?;
     crate::animation_machine::validate_parameters(parameters)?;
     crate::rig::validate_rig(rig)?;
-    validate_bindings(controller, rig, parameters, joints)
+    validate_bindings(controller, rig, parameters, joints, defer_unhydrated_clips)
 }
 
 fn validate_bindings(
@@ -333,20 +334,33 @@ fn validate_bindings(
     rig: &Rig,
     parameters: &AnimationParameters,
     joints: &BTreeSet<&str>,
+    defer_unhydrated_clips: bool,
 ) -> Result<(), String> {
+    let skip_clips = defer_unhydrated_clips && crate::rig::rig_has_unhydrated_clips(rig);
     for graph in controller.graphs.values() {
-        crate::animation_blend::validate_mapping(graph, rig, parameters, joints)?;
+        crate::animation_blend::validate_mapping_with_options(
+            graph, rig, parameters, joints, skip_clips,
+        )?;
     }
     for node in controller.states.values() {
         let graph = &controller.graphs[&node.graph];
         match &node.events {
             AnimationEventPolicy::None => {}
             AnimationEventPolicy::Leaf { leaf: id } => {
-                leaf(graph, id, rig)?;
+                if !skip_clips {
+                    leaf(graph, id, rig)?;
+                } else if !matches!(graph.nodes.get(id), Some(BlendNode::Clip { .. })) {
+                    return Err(format!("Expected clip leaf {id}"));
+                }
             }
             AnimationEventPolicy::Sources { sources, .. } => {
                 for source in sources {
-                    leaf(graph, &source.leaf, rig)?;
+                    if !skip_clips {
+                        leaf(graph, &source.leaf, rig)?;
+                    } else if !matches!(graph.nodes.get(&source.leaf), Some(BlendNode::Clip { .. }))
+                    {
+                        return Err(format!("Expected clip leaf {}", source.leaf));
+                    }
                     if let Some(condition) = &source.condition {
                         crate::animation_machine::compare(condition, parameters)?;
                     }
@@ -354,6 +368,17 @@ fn validate_bindings(
             }
         }
         for group in &node.sync_groups {
+            if skip_clips {
+                if !matches!(graph.nodes.get(&group.leader), Some(BlendNode::Clip { .. })) {
+                    return Err(format!("Expected clip leaf {}", group.leader));
+                }
+                for follower in &group.followers {
+                    if !matches!(graph.nodes.get(follower), Some(BlendNode::Clip { .. })) {
+                        return Err(format!("Expected clip leaf {follower}"));
+                    }
+                }
+                continue;
+            }
             let leader = leaf(graph, &group.leader, rig)?;
             if !leader.looped {
                 return Err("Synchronization groups require looped clips".into());
@@ -381,7 +406,16 @@ fn validate_bindings(
         } = &transition.sync
         {
             let target = &controller.states[&transition.to];
-            leaf(&controller.graphs[&target.graph], target_leaf, rig)?;
+            if skip_clips {
+                if !matches!(
+                    controller.graphs[&target.graph].nodes.get(target_leaf),
+                    Some(BlendNode::Clip { .. })
+                ) {
+                    return Err(format!("Expected clip leaf {target_leaf}"));
+                }
+            } else {
+                leaf(&controller.graphs[&target.graph], target_leaf, rig)?;
+            }
             if target
                 .sync_groups
                 .iter()
@@ -391,7 +425,16 @@ fn validate_bindings(
             }
             for (name, node) in &controller.states {
                 if transition.from == "*" || transition.from == *name {
-                    leaf(&controller.graphs[&node.graph], source_leaf, rig)?;
+                    if skip_clips {
+                        if !matches!(
+                            controller.graphs[&node.graph].nodes.get(source_leaf),
+                            Some(BlendNode::Clip { .. })
+                        ) {
+                            return Err(format!("Expected clip leaf {source_leaf}"));
+                        }
+                    } else {
+                        leaf(&controller.graphs[&node.graph], source_leaf, rig)?;
+                    }
                 }
             }
         }
@@ -472,6 +515,7 @@ fn validate_scene(
                 }
             }
             let names = names.iter().map(String::as_str).collect();
+            let defer_unhydrated = !crate::rig::rig_raw_clips_explicitly_empty(context, id);
             // A live rig has already passed validate_rig in this scene pass.
             // On any error, preserve the full path and its secondary diagnostics.
             if let Some(checked) =
@@ -479,9 +523,9 @@ fn validate_scene(
             {
                 validate_animation_controller(&controller)?;
                 crate::animation_machine::validate_parameters(&params)?;
-                validate_bindings(&controller, checked, &params, &names)
+                validate_bindings(&controller, checked, &params, &names, defer_unhydrated)
             } else {
-                validate_mapping(&controller, &rig, &params, &names)
+                validate_mapping(&controller, &rig, &params, &names, defer_unhydrated)
             }
         })();
         if let Err(message) = result {

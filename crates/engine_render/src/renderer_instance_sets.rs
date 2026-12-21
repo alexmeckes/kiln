@@ -8,6 +8,7 @@ pub(super) type PartMaterial = (material::Values, MaterialKey, [f32; 3], f32, f3
 pub(super) struct CachedPart {
     pub buffer: wgpu::Buffer,
     pub geometry: Geometry,
+    pub cull_back: bool,
 }
 pub(super) struct CachedSet {
     pub table: String,
@@ -325,7 +326,7 @@ impl SceneRenderer {
                     .enumerate()
                     .filter(|(_, p)| p.node == Some(set.mesh_node as usize))
                 {
-                    let (features, _material, color, roughness, metallic) =
+                    let (features, material, color, roughness, metallic) =
                         self.instance_part_material(e, mesh_id, part)?;
                     if features.blended() {
                         return Err(error(
@@ -364,6 +365,7 @@ impl SceneRenderer {
                         value.normal[2][3] = record.palette_row as f32;
                         data.push(value);
                     }
+                    let cull_back = view_pass::batch_cull_back(&material, &data);
                     let buffer =
                         self.device
                             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -374,6 +376,7 @@ impl SceneRenderer {
                     cached.push(CachedPart {
                         buffer,
                         geometry: Geometry::Asset(mesh_id, index),
+                        cull_back,
                     });
                 }
                 self.instance_set_uploads += 1;
@@ -431,11 +434,14 @@ impl SceneRenderer {
                     let world_bounds = (!has_vertex_program).then(|| {
                         gpu_bounds::transform_aabb(cached.bounds.0, cached.bounds.1, entity_mat)
                     });
+                    let attached_material = self.attach_environment(material, e, selected_env)?;
+                    let cull_back = part.cull_back && attached_material.parameters[4] == 0;
                     batches.push(Batch {
                         skin: None,
-                        material: self.attach_environment(material, e, selected_env)?,
+                        material: attached_material,
                         material_slot: 0,
                         blended: false,
+                        cull_back,
                         geometry: part.geometry,
                         start: set.visible[0],
                         end,

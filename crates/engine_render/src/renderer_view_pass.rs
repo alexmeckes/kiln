@@ -17,6 +17,15 @@ struct OpaquePassContext<'a> {
     mode: CameraOpaquePass,
 }
 
+/// Returns true when every instance in an opaque batch is single-sided, non-cutout,
+/// positive-determinant, and non-LOD-fading so hardware backface culling and early-Z apply.
+pub(super) fn batch_cull_back(material: &MaterialKey, instances: &[Instance]) -> bool {
+    material.parameters[4] == 0
+        && instances
+            .iter()
+            .all(|inst| inst.material[3] == 0. && inst.normal[0][3] == 0.)
+}
+
 /// Compute a batch's conservative world AABB once per frame. For multi-instance
 /// dynamic batches, populate `instance_world_bounds[start..end]` (parallelized
 /// when `>= 1024` instances) so color, soft-depth, outline, and shadow passes
@@ -154,7 +163,8 @@ impl SceneRenderer {
         if range.is_empty() {
             return;
         }
-        if state.program != Some(batch.material.program) {
+        let use_culled = !batch.blended && !soft && weighted.is_none() && batch.cull_back;
+        if state.program != Some(batch.material.program) || state.cull_back != Some(use_culled) {
             if let Some(id) = batch.material.program {
                 let programs = self.programs.borrow();
                 let program = programs.programs.by_id(id).surface();
@@ -169,6 +179,8 @@ impl SceneRenderer {
                     &program.soft_depth
                 } else if batch.blended {
                     &pipelines.blend
+                } else if use_culled {
+                    &pipelines.opaque_culled
                 } else {
                     &pipelines.opaque
                 });
@@ -179,11 +191,14 @@ impl SceneRenderer {
                     &self.scene_pipelines().soft_depth
                 } else if batch.blended {
                     &self.scene_pipelines().blend
+                } else if use_culled {
+                    &self.scene_pipelines().opaque_culled
                 } else {
                     &self.scene_pipelines().opaque
                 });
             }
             state.program = Some(batch.material.program);
+            state.cull_back = Some(use_culled);
         }
         self.draw_geometry_batch_range_stateful(pass, batch, false, state, range);
     }
@@ -1736,6 +1751,7 @@ impl SceneRenderer {
                     &mut staging.containers.instance_world_bounds,
                 ))
             };
+            let cull_back = batch_cull_back(&material, &instances[start as usize..end as usize]);
             batches.push(Batch {
                 static_instances: None,
                 casts_shadow: true,
@@ -1744,6 +1760,7 @@ impl SceneRenderer {
                 material,
                 material_slot: 0,
                 blended: false,
+                cull_back,
                 geometry,
                 start,
                 end,
@@ -1814,6 +1831,7 @@ impl SceneRenderer {
                 material_slot: 0,
                 skin,
                 blended: true,
+                cull_back: false,
                 start,
                 end: start + 1,
             });
@@ -3110,6 +3128,7 @@ mod tests {
             },
             material_slot: 0,
             blended,
+            cull_back: !blended,
             geometry: Geometry::Cube,
             start: 0,
             end: 1,

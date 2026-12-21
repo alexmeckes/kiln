@@ -174,7 +174,6 @@ mod view_pass;
 /// CPU-only decoded data. Hosts may create these on background workers; GPU
 /// upload and cache publication remain on the renderer's owning thread.
 pub struct PreparedMesh {
-    linear_images: BTreeMap<usize, texture::Image>,
     bounds: Vec<(Vec3, Vec3)>,
     source_bytes: usize,
     parsed: glb::ImportedAsset,
@@ -185,11 +184,6 @@ impl PreparedMesh {
             return Err("Mesh source exceeds limit".into());
         }
         let parsed = glb::parse(bytes)?;
-        let linear_images = parsed
-            .images
-            .iter()
-            .map(|(id, image)| (*id, texture::linear_image(image)))
-            .collect();
         let bounds = parsed
             .primitives
             .iter()
@@ -198,14 +192,12 @@ impl PreparedMesh {
         Ok(Self {
             source_bytes: bytes.len(),
             parsed,
-            linear_images,
             bounds,
         })
     }
 }
 pub struct PreparedTexture {
     image: texture::Image,
-    linear: texture::Image,
     environment: environment::ImageLighting,
 }
 impl PreparedTexture {
@@ -219,7 +211,6 @@ impl PreparedTexture {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let image = texture::decode(bytes)?;
         Ok(Self {
-            linear: texture::linear_image(&image),
             environment: environment::analyze(&image),
             image,
         })
@@ -479,6 +470,9 @@ struct Batch {
     material: MaterialKey,
     material_slot: usize,
     blended: bool,
+    /// True when the entire batch is single-sided, non-cutout, positive-determinant,
+    /// and non-LOD-fading so it can use hardware backface culling + early-Z (`opaque_culled`).
+    cull_back: bool,
     geometry: Geometry,
     start: u32,
     end: u32,
@@ -506,6 +500,7 @@ struct ScenePipelines {
     /// The outline prepass with the extra normal target (crease lines).
     outline_normals: wgpu::RenderPipeline,
     opaque: wgpu::RenderPipeline,
+    opaque_culled: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
     particles: wgpu::RenderPipeline,
@@ -670,6 +665,7 @@ impl EntityPresence {
 #[derive(Default)]
 struct BatchPassState {
     program: Option<Option<ProgramId>>,
+    cull_back: Option<bool>,
     material_slot: Option<usize>,
     skin: Option<Option<usize>>,
     dynamic_instances_bound: bool,
@@ -1144,6 +1140,7 @@ pub struct SceneRenderer {
     post_passes: post::Passes,
     render_cache: Rc<RefCell<post::Cache>>,
     hdr_supported: bool,
+    view_formats_supported: bool,
     active_hdr: bool,
     active_accumulation: post::Accumulation,
     /// The LUT grade of the draw in progress, resolved once from its configuration.

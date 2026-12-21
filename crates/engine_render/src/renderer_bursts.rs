@@ -118,6 +118,10 @@ impl SceneRenderer {
                             instance_world_bounds,
                         ))
                     };
+                    let cull_back = view_pass::batch_cull_back(
+                        &material,
+                        &instances[start as usize..end as usize],
+                    );
                     batches.push(Batch {
                         static_instances: None,
                         casts_shadow: true,
@@ -126,6 +130,7 @@ impl SceneRenderer {
                         material,
                         material_slot: 0,
                         blended: false,
+                        cull_back,
                         geometry: Geometry::Asset(mesh_id, index),
                         start,
                         end,

@@ -2882,3 +2882,39 @@ fn wave48_arena_wgsl_contact_shadow_translates_to_wgsl_and_webgl2_glsl_es_300() 
     assert!(mesh.contains("pbr_occlusion *= mix(1.0, contact_factor, contact_strength);"));
     validate_shader(&mesh);
 }
+
+#[test]
+fn pr3_half_res_ssao_passes_and_early_z_opaque_culled_entry_translate_to_webgl2() {
+    // 1. Half-res SSAO + separable bilateral blur replaces the 5x inline compute_ssao loop.
+    assert!(!program_shader::TONE.contains("fn compute_ssao("));
+    assert!(program_shader::TONE.contains("fn ssao_raw_fragment("));
+    assert!(program_shader::TONE.contains("fn ssao_blur_horizontal("));
+    assert!(program_shader::TONE.contains("fn ssao_blur_vertical("));
+    assert!(program_shader::TONE.contains("fn sample_ssao_upsample("));
+    validate_shader(program_shader::TONE);
+
+    // 2. Opaque single-sided culled fragment entry has zero `discard` for hardware early-Z.
+    let mesh = program_shader::mesh(&program_shader::default_program());
+    let start = mesh
+        .find("fn _engine_fragment_opaque(")
+        .expect("_engine_fragment_opaque must exist");
+    let end = mesh[start..]
+        .find("\n@fragment")
+        .map_or(mesh.len(), |off| start + off);
+    let opaque_fn = &mesh[start..end];
+    assert!(
+        !opaque_fn.contains("discard"),
+        "_engine_fragment_opaque must not contain discard to preserve hardware early-Z"
+    );
+    let helper_start = mesh
+        .find("fn _engine_shade_surface(")
+        .expect("_engine_shade_surface must exist");
+    let helper_end = mesh[helper_start..]
+        .find("fn _engine_shade_mesh(")
+        .map_or(mesh.len(), |off| helper_start + off);
+    assert!(
+        !mesh[helper_start..helper_end].contains("discard"),
+        "_engine_shade_surface must not contain discard to preserve hardware early-Z"
+    );
+    validate_shader(&mesh);
+}

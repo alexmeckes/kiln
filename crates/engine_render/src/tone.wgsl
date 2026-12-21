@@ -15,6 +15,7 @@ struct ToneSettings {
 };
 @group(0) @binding(2) var<uniform> settings: ToneSettings;
 @group(0) @binding(3) var depth_image: texture_2d<f32>;
+@group(0) @binding(4) var ssao_image: texture_2d<f32>;
 // LUT strips (N*N by N, texel x = b*N + r, y = g, row 0 at the top), read as raw bytes.
 // The second strip is the first when the grade has none.
 @group(1) @binding(0) var lut_a: texture_2d<f32>;
@@ -110,59 +111,158 @@ fn sample_ssao_raw(
     }
     return clamp(1.0 - (occ * (1.0 / 6.0)) * intensity * 1.8, 0.0, 1.0);
 }
-fn compute_ssao(pixel: vec2<i32>) -> f32 {
-    let dims = vec2<i32>(textureDimensions(depth_image, 0));
-    if dims.x <= 1 || dims.y <= 1 {
-        return 1.0;
+fn unpack_packed_depth(packed: vec3<f32>) -> f32 {
+    return dot(packed, vec3<f32>(65536.0, 256.0, 1.0)) * (255.0 / 16777215.0);
+}
+@fragment fn ssao_raw_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
+    let full_dims = vec2<i32>(textureDimensions(depth_image, 0));
+    let half_pixel = vec2<i32>(floor(input.position.xy));
+    if full_dims.x <= 1 || full_dims.y <= 1 {
+        return vec4<f32>(1.0, 1.0, 1.0, 1.0);
     }
-    let d0 = unpack_depth(pixel, dims);
+    let fp = clamp(half_pixel * 2, vec2<i32>(0), full_dims - vec2<i32>(1));
+    let packed = textureLoad(depth_image, fp, 0).rgb;
+    let d0 = unpack_packed_depth(packed);
     if d0 >= 0.99998 {
-        return 1.0;
+        return vec4<f32>(1.0, packed);
     }
-    let inv_dims = vec2<f32>(1.0) / vec2<f32>(dims);
+    let inv_dims = vec2<f32>(1.0) / vec2<f32>(full_dims);
     let forward = settings.ssao_forward.xyz;
-    let p0 = reconstruct_world(pixel, d0, inv_dims);
-    let n0 = reconstruct_normal(pixel, dims, inv_dims, d0, p0, forward);
+    let p0 = reconstruct_world(fp, d0, inv_dims);
+    let n0 = reconstruct_normal(fp, full_dims, inv_dims, d0, p0, forward);
     if dot(n0, n0) < 0.5 {
-        return 1.0;
+        return vec4<f32>(1.0, packed);
     }
-    let ao0 = sample_ssao_raw(pixel, dims, inv_dims, p0, n0, forward);
-    var ao_sum = ao0 * 2.0;
+    let ao = sample_ssao_raw(fp, full_dims, inv_dims, p0, n0, forward);
+    return vec4<f32>(ao, packed);
+}
+fn ssao_bilateral_blur(half_pixel: vec2<i32>, axis: vec2<i32>) -> vec4<f32> {
+    let half_dims = vec2<i32>(textureDimensions(source_image, 0));
+    let full_dims = vec2<i32>(textureDimensions(depth_image, 0));
+    let clamped_hp = clamp(half_pixel, vec2<i32>(0), max(half_dims - vec2<i32>(1), vec2<i32>(0)));
+    let center = textureLoad(source_image, clamped_hp, 0);
+    if full_dims.x <= 1 || full_dims.y <= 1 {
+        return center;
+    }
+    let d0 = unpack_packed_depth(center.gba);
+    if d0 >= 0.99998 {
+        return center;
+    }
+    let inv_dims = vec2<f32>(1.0) / vec2<f32>(full_dims);
+    let forward = settings.ssao_forward.xyz;
+    let fp0 = clamp(clamped_hp * 2, vec2<i32>(0), full_dims - vec2<i32>(1));
+    let p0 = reconstruct_world(fp0, d0, inv_dims);
+    let n0 = reconstruct_normal(fp0, full_dims, inv_dims, d0, p0, forward);
+    if dot(n0, n0) < 0.5 {
+        return center;
+    }
+    var ao_sum = center.r * 2.0;
     var w_sum = 2.0;
     let sigma = max(settings.ssao.x * 0.2, 0.04);
-    let offsets = array<vec2<i32>, 4>(
-        vec2<i32>(1, 0),
-        vec2<i32>(-1, 0),
-        vec2<i32>(0, 1),
-        vec2<i32>(0, -1),
-    );
-    for (var tap = 0u; tap < 4u; tap += 1u) {
-        let np = pixel + offsets[tap];
-        if np.x < 0 || np.y < 0 || np.x >= dims.x || np.y >= dims.y {
+    for (var tap = -2; tap <= 2; tap += 1) {
+        if tap == 0 {
             continue;
         }
-        let dn = unpack_depth(np, dims);
+        let np = clamped_hp + axis * tap;
+        if np.x < 0 || np.y < 0 || np.x >= half_dims.x || np.y >= half_dims.y {
+            continue;
+        }
+        let neighbor = textureLoad(source_image, np, 0);
+        let dn = unpack_packed_depth(neighbor.gba);
         if dn >= 0.99998 {
             continue;
         }
-        let pn = reconstruct_world(np, dn, inv_dims);
+        let nfp = clamp(np * 2, vec2<i32>(0), full_dims - vec2<i32>(1));
+        let pn = reconstruct_world(nfp, dn, inv_dims);
         let plane_dist = abs(dot(pn - p0, n0));
         let view_dz = abs(dot(pn - p0, forward));
         let delta = max(plane_dist, view_dz * 0.5) / sigma;
         if delta >= 2.5 {
             continue;
         }
-        let nn = reconstruct_normal(np, dims, inv_dims, dn, pn, forward);
+        let nn = reconstruct_normal(nfp, full_dims, inv_dims, dn, pn, forward);
         if dot(nn, nn) < 0.5 {
             continue;
         }
-        let w = exp(-delta * delta) * smoothstep(0.2, 0.85, dot(n0, nn));
+        let spatial = select(1.0, 0.5, abs(tap) > 1);
+        let w = spatial * exp(-delta * delta) * smoothstep(0.2, 0.85, dot(n0, nn));
         if w > 0.001 {
-            ao_sum += sample_ssao_raw(np, dims, inv_dims, pn, nn, forward) * w;
+            ao_sum += neighbor.r * w;
             w_sum += w;
         }
     }
-    return clamp(ao_sum / w_sum, 0.0, 1.0);
+    return vec4<f32>(clamp(ao_sum / w_sum, 0.0, 1.0), center.gba);
+}
+@fragment fn ssao_blur_horizontal(input: FullscreenOutput) -> @location(0) vec4<f32> {
+    return ssao_bilateral_blur(vec2<i32>(floor(input.position.xy)), vec2<i32>(1, 0));
+}
+@fragment fn ssao_blur_vertical(input: FullscreenOutput) -> @location(0) vec4<f32> {
+    return ssao_bilateral_blur(vec2<i32>(floor(input.position.xy)), vec2<i32>(0, 1));
+}
+fn sample_ssao_upsample(pixel: vec2<i32>) -> f32 {
+    let full_dims = vec2<i32>(textureDimensions(depth_image, 0));
+    let half_dims = vec2<i32>(textureDimensions(ssao_image, 0));
+    if full_dims.x <= 1 || full_dims.y <= 1 || half_dims.x < 1 || half_dims.y < 1 {
+        return 1.0;
+    }
+    let d0 = unpack_depth(pixel, full_dims);
+    if d0 >= 0.99998 {
+        return 1.0;
+    }
+    let inv_dims = vec2<f32>(1.0) / vec2<f32>(full_dims);
+    let forward = settings.ssao_forward.xyz;
+    let p0 = reconstruct_world(pixel, d0, inv_dims);
+    let n0 = reconstruct_normal(pixel, full_dims, inv_dims, d0, p0, forward);
+    let has_normal = dot(n0, n0) >= 0.5;
+    let sigma = max(settings.ssao.x * 0.2, 0.04);
+    let hpos = vec2<f32>(pixel) * 0.5;
+    let base = vec2<i32>(floor(hpos));
+    let frac = hpos - vec2<f32>(base);
+    let offsets = array<vec2<i32>, 4>(
+        vec2<i32>(0, 0),
+        vec2<i32>(1, 0),
+        vec2<i32>(0, 1),
+        vec2<i32>(1, 1),
+    );
+    let bilerp = array<f32, 4>(
+        (1.0 - frac.x) * (1.0 - frac.y),
+        frac.x * (1.0 - frac.y),
+        (1.0 - frac.x) * frac.y,
+        frac.x * frac.y,
+    );
+    var ao_sum = 0.0;
+    var w_sum = 0.0;
+    var best_delta = 1e20;
+    var best_ao = 1.0;
+    for (var i = 0u; i < 4u; i += 1u) {
+        let hp = clamp(base + offsets[i], vec2<i32>(0), half_dims - vec2<i32>(1));
+        let sample = textureLoad(ssao_image, hp, 0);
+        let ds = unpack_packed_depth(sample.gba);
+        if ds >= 0.99998 {
+            continue;
+        }
+        let fp = clamp(hp * 2, vec2<i32>(0), full_dims - vec2<i32>(1));
+        let ps = reconstruct_world(fp, ds, inv_dims);
+        let view_dz = abs(dot(ps - p0, forward));
+        let plane_dist = select(view_dz, abs(dot(ps - p0, n0)), has_normal);
+        let delta = max(plane_dist, view_dz * 0.5) / sigma;
+        if delta < best_delta {
+            best_delta = delta;
+            best_ao = sample.r;
+        }
+        if delta < 2.5 {
+            let w = max(bilerp[i], 0.001) * exp(-delta * delta);
+            ao_sum += sample.r * w;
+            w_sum += w;
+        }
+    }
+    if w_sum > 0.0001 {
+        return clamp(ao_sum / w_sum, 0.0, 1.0);
+    }
+    if best_delta < 1e19 {
+        return best_ao;
+    }
+    return 1.0;
 }
 fn source(uv: vec2<f32>) -> vec3<f32> { return sample_image(source_image,uv).rgb; }
 fn cas_tap(pixel: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
@@ -281,7 +381,7 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
         color = cas_sharpen(vec2<i32>(floor(input.position.xy)), settings.ssao_eye.w);
     }
     if settings.ssao.w > 0.5 && settings.ssao.z > 0.0 {
-        color *= compute_ssao(vec2<i32>(floor(input.position.xy)));
+        color *= sample_ssao_upsample(vec2<i32>(floor(input.position.xy)));
     }
     if settings.feel.y > 0.0 {
         let centered = input.uv - vec2(0.5);

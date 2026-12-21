@@ -42,6 +42,7 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
     let mut instance_tables = BTreeMap::new();
     let mut instance_meshes = BTreeMap::new();
     let mut page_paths = BTreeMap::new();
+    let mut rig_paths = BTreeMap::new();
     let mut audio = NativeAudioAssets::default();
     let mut programs = Vec::new();
     let mut streams = Vec::new();
@@ -95,6 +96,10 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
             }
             "tile_chunk" => {
                 engine_features::parse_tile_chunk_page(&bytes)?;
+            }
+            "rig_clips" => {
+                engine_features::rig::parse_rig_clips_asset(&bytes)?;
+                rig_paths.insert(entry.asset_id.clone(), entry.path.clone());
             }
             "audio" => {
                 crate::capabilities::audio_bytes(&bytes)?;
@@ -202,10 +207,20 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
                 }
             }
         }
+        let mut preview_scene = scene.clone();
+        engine_features::rig::hydrate_scene_rig_clips(&mut preview_scene, |id| {
+            package
+                .read_payload(
+                    rig_paths
+                        .get(id)
+                        .ok_or_else(|| format!("Missing native rig clips asset {id}"))?,
+                )
+                .map(|bytes| bytes.to_vec())
+        })?;
         // Preview binds the same registered types but runs no gameplay startup.
         // Check dormant destination content without activating it or requiring
         // runtime-only session resources from a future world transition.
-        let preview = engine_runtime::Simulation::preview(scene.clone(), 1)?;
+        let preview = engine_runtime::Simulation::preview(preview_scene, 1)?;
         crate::native_ui::NativeUi::validate(preview.engine().world())?;
         crate::native_input::NativeInput::validate(preview.engine().world())?;
         audio.validate_scene(scene, 1. / 60.)?;

@@ -367,6 +367,7 @@ fn validate_asset_index(assets: &[CaptureAsset]) -> Result<()> {
                 | "terrain_page"
                 | "tile_chunk"
                 | "instance_table"
+                | "rig_clips"
         ) {
             return Err(format!("Unsupported offscreen asset kind: {}", asset.kind));
         }

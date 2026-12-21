@@ -27,18 +27,27 @@ impl PlayerRuntime {
     /// seed of the desktop run it must match).
     pub fn from_package_seeded(package: &VerifiedPackage, seed: u64) -> Result<Self> {
         let manifest = content_manifest(package)?;
+        let read_rig = |id: &str| {
+            package
+                .read_payload(&format!("assets/{id}.rig"))
+                .map(|bytes| bytes.to_vec())
+        };
         let runtime = if manifest["entry_kind"] == "world" {
-            let bundle: WorldBundle =
+            let mut bundle: WorldBundle =
                 serde_json::from_slice(package.file("world.json")?).map_err(|e| e.to_string())?;
+            for scene in bundle.scenes.values_mut() {
+                engine_features::rig::hydrate_scene_rig_clips(scene, read_rig)?;
+            }
             Self::World(Box::new(
                 WorldSession::new(bundle, seed).map_err(|e| e.to_string())?,
             ))
         } else {
-            Self::Scene(Box::new(Simulation::from_json(
+            let mut scene = engine_runtime::parse_scene(
                 std::str::from_utf8(package.file("scene.json")?).map_err(|e| e.to_string())?,
-                seed,
-                false,
-            )?))
+            )
+            .map_err(|d| serde_json::to_string(&d).unwrap_or_else(|_| "Invalid scene".into()))?;
+            engine_features::rig::hydrate_scene_rig_clips(&mut scene, read_rig)?;
+            Self::Scene(Box::new(Simulation::new(scene, seed)?))
         };
         runtime.check_catalog(&manifest)?;
         Ok(runtime)
@@ -58,10 +67,15 @@ impl PlayerRuntime {
             return Err("Progress restore supports scene packages only".into());
         }
         let preparation = progress::prepare(save.clone()).map_err(|e| e.to_string())?;
-        let scene = engine_runtime::parse_scene(
+        let mut scene = engine_runtime::parse_scene(
             std::str::from_utf8(package.file("scene.json")?).map_err(|e| e.to_string())?,
         )
         .map_err(|d| serde_json::to_string(&d).unwrap_or_else(|_| "Invalid scene".into()))?;
+        engine_features::rig::hydrate_scene_rig_clips(&mut scene, |id| {
+            package
+                .read_payload(&format!("assets/{id}.rig"))
+                .map(|bytes| bytes.to_vec())
+        })?;
         let simulation = progress::candidate_scene(scene, save, &preparation.preparation_hash)
             .map_err(|e| e.to_string())?;
         let runtime = Self::Scene(Box::new(simulation));

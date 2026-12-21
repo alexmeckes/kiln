@@ -96,8 +96,8 @@ mod validation;
 pub use registry::{
     ComponentRegistry, LiveComponentValidation, RuntimeComponentRegistration,
     SceneValidatorRegistrations, builtin_registry, default_registry, schema_catalog,
-    validate_required_field_asset_ref, validate_shape_color, validate_sprite_fields,
-    validate_sprite_texture_asset_ref, validate_transform_fields,
+    validate_optional_field_asset_ref, validate_required_field_asset_ref, validate_shape_color,
+    validate_sprite_fields, validate_sprite_texture_asset_ref, validate_transform_fields,
 };
 use registry::{ComponentSpec, LiveAssetRefValidator, SceneValidatorCallback};
 pub mod validation_helpers;

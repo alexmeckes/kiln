@@ -12,6 +12,7 @@ pub struct UploadProgress {
 struct ImageWork {
     key: usize,
     srgb: bool,
+    aliased: bool,
     image: texture::Image,
     texture: Option<wgpu::Texture>,
     level: usize,
@@ -47,29 +48,46 @@ pub(super) struct PendingUpload {
     output: Output,
 }
 impl PendingUpload {
-    fn image_work(key: usize, image: texture::Image, srgb: bool) -> Work {
+    fn image_work(key: usize, image: texture::Image, srgb: bool, aliased: bool) -> Work {
         Work::Image(ImageWork {
             key,
             srgb,
+            aliased,
             image,
             texture: None,
             level: 0,
             row: 0,
         })
     }
-    pub(super) fn texture(id: &str, metadata: String, prepared: PreparedTexture) -> Self {
-        let bytes = prepared.image.bytes() * 2;
+    pub(super) fn texture(
+        id: &str,
+        metadata: String,
+        prepared: PreparedTexture,
+        aliased: bool,
+    ) -> Self {
         let size = [
             prepared.image.levels[0].width,
             prepared.image.levels[0].height,
         ];
+        let (bytes, work) = if aliased {
+            (
+                prepared.image.bytes(),
+                VecDeque::from([Self::image_work(0, prepared.image, true, true)]),
+            )
+        } else {
+            let linear = texture::linear_image(&prepared.image);
+            (
+                prepared.image.bytes() * 2,
+                VecDeque::from([
+                    Self::image_work(0, prepared.image, true, false),
+                    Self::image_work(0, linear, false, false),
+                ]),
+            )
+        };
         Self {
             id: id.into(),
             metadata,
-            work: VecDeque::from([
-                Self::image_work(0, prepared.image, true),
-                Self::image_work(0, prepared.linear, false),
-            ]),
+            work,
             views: BTreeMap::new(),
             output: Output::Texture {
                 size,
@@ -83,17 +101,24 @@ impl PendingUpload {
         id: &str,
         metadata: String,
         parsed: glb::ImportedAsset,
-        mut linear: BTreeMap<usize, texture::Image>,
         bounds: Vec<(Vec3, Vec3)>,
         bytes: usize,
         resident_bytes: usize,
         texture_bytes: usize,
+        aliased: bool,
     ) -> Self {
-        let mut work = VecDeque::with_capacity(parsed.images.len() * 2 + parsed.primitives.len());
+        let mut work = VecDeque::with_capacity(
+            parsed.images.len() * if aliased { 1 } else { 2 } + parsed.primitives.len(),
+        );
         let primitive_count = parsed.primitives.len();
         for (key, image) in parsed.images {
-            work.push_back(Self::image_work(key, image, true));
-            work.push_back(Self::image_work(key, linear.remove(&key).unwrap(), false));
+            if aliased {
+                work.push_back(Self::image_work(key, image, true, true));
+            } else {
+                let linear = texture::linear_image(&image);
+                work.push_back(Self::image_work(key, image, true, false));
+                work.push_back(Self::image_work(key, linear, false, false));
+            }
         }
         for (source, bounds) in parsed.primitives.into_iter().zip(bounds) {
             work.push_back(Work::Mesh(Box::new(MeshWork {
@@ -133,10 +158,21 @@ impl PendingUpload {
         if done {
             match self.work.pop_front().unwrap() {
                 Work::Image(work) => {
-                    self.views.insert(
-                        (work.key, work.srgb),
-                        work.texture.unwrap().create_view(&Default::default()),
-                    );
+                    let tex = work.texture.unwrap();
+                    if work.aliased {
+                        self.views
+                            .insert((work.key, true), tex.create_view(&Default::default()));
+                        self.views.insert(
+                            (work.key, false),
+                            tex.create_view(&wgpu::TextureViewDescriptor {
+                                format: Some(wgpu::TextureFormat::Rgba8Unorm),
+                                ..Default::default()
+                            }),
+                        );
+                    } else {
+                        self.views
+                            .insert((work.key, work.srgb), tex.create_view(&Default::default()));
+                    }
                 }
                 Work::Mesh(work) => {
                     if let Output::Mesh { asset, .. } = &mut self.output {
@@ -242,6 +278,7 @@ impl ImageWork {
     fn step(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, budget: usize) -> (usize, bool) {
         let first = &self.image.levels[0];
         if self.texture.is_none() {
+            const ALIASED_VIEW_FORMATS: &[wgpu::TextureFormat] = &[wgpu::TextureFormat::Rgba8Unorm];
             self.texture = Some(device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Staged material image"),
                 size: wgpu::Extent3d {
@@ -258,7 +295,11 @@ impl ImageWork {
                     wgpu::TextureFormat::Rgba8Unorm
                 },
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
+                view_formats: if self.aliased {
+                    ALIASED_VIEW_FORMATS
+                } else {
+                    &[]
+                },
             }));
             return (0, false);
         }
