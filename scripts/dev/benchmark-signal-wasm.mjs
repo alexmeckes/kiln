@@ -7,7 +7,12 @@ import { createReadStream, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertLoadedApplicationIdentity } from '../browser/browser-runtime-identity.mjs';
-import { distribution, launchBrowser, staticServer, withTimeout } from '../browser/performance-browser.mjs';
+import {
+  distribution,
+  launchBrowser,
+  staticServer,
+  withTimeout,
+} from '../browser/performance-browser.mjs';
 import { compareNativeReplays } from './signal-native-replay.mjs';
 import {
   checkSignalPair,
