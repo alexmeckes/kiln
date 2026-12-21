@@ -1,0 +1,795 @@
+use super::{
+    DesktopHostStats, HotReloadStats, Options, PageLoader, PlayerRuntime, PresentModeOption,
+    SceneHotReloader, TraceMode, WindowMode, count_events_at_tick, data_dir,
+    dispatch_desktop_host_requests, hot_reload::write_hot_reload_hud_line, resources::Resources,
+    sprite_batch_texture_ids, ui_upload::DesktopUiUpload,
+};
+use crate::{
+    Result, SaveStore, VerifiedPackage,
+    native_audio::{NativeAudio, PreparedAudio},
+    native_gamepad::ControllerUi,
+    native_input::NativeInput,
+    native_ui::{NativeUi, PixelFit},
+};
+use engine_core::Engine;
+use engine_render::SceneRenderer;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tao::{
+    event::{DeviceEvent, ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ControlFlow, EventLoop},
+    window::{Fullscreen, Window, WindowBuilder},
+};
+
+mod host_loop;
+#[path = "../window_hud.rs"]
+mod hud;
+mod player_controls;
+mod player_resources;
+#[path = "../window_script.rs"]
+mod script;
+#[cfg(test)]
+use super::hot_reload::format_hot_reload_hud_line;
+use host_loop::*;
+#[cfg(test)]
+use hud::{
+    FrameTimePercentiles, PERF_HISTORY_LEN, PERF_SPARKLINE_GREEN, PERF_SPARKLINE_LEN,
+    PERF_SPARKLINE_RED, PERF_SPARKLINE_REF_LINE, PERF_SPARKLINE_YELLOW, format_coop_hud_line,
+    format_udp_coop_hud_lines, present_mode_short_tag, stamp_perf_overlay,
+};
+use hud::{PerfOverlay, PreparedPerfHud, frame_time_stats_json};
+#[cfg(test)]
+use script::parse_script_bytes;
+use script::{Operation, build_trace_entry, measured_json_size, read_script, write_report};
+const FIXED_DT: f64 = 1. / engine_core::TICK_HZ as f64;
+// A square at this logical size fits the overlay's 32 MiB budget. Physical
+// framebuffer dimensions remain independent, including Retina/HiDPI displays.
+const MAX_LOGICAL_WINDOW_SIDE: u32 = 2896;
+const MAX_TRACE_BYTES: usize = 32 * 1024 * 1024;
+
+// Tao's positive Y means away/up; DOM and UI scroll offsets increase downwards.
+// Normalize before both UI routing and gameplay mapping, once per event.
+fn logical_wheel(delta: MouseScrollDelta, scale: f64) -> [f32; 2] {
+    let value = match delta {
+        MouseScrollDelta::LineDelta(x, y) => [x * 24., -y * 24.],
+        MouseScrollDelta::PixelDelta(point) => {
+            [(point.x / scale) as f32, (-point.y / scale) as f32]
+        }
+        _ => [0.; 2],
+    };
+    value.map(|v| {
+        if v.is_finite() {
+            v.clamp(-10000., 10000.)
+        } else {
+            0.
+        }
+    })
+}
+
+fn accepts_window_event(scripted: bool, event: &WindowEvent<'_>) -> bool {
+    // A proof tape exclusively owns gameplay input. Ambient typing or pointer
+    // movement must not alter it; real window lifecycle and presentation remain
+    // authoritative even during scripted acceptance.
+    !scripted
+        || !matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::ReceivedImeText(..)
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorLeft { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EscapePriority {
+    CancelAdmission,
+    Resume,
+    Ui,
+}
+
+fn escape_priority(down: bool, repeat: bool, pending: bool, paused: bool) -> EscapePriority {
+    if down && !repeat {
+        if pending {
+            return EscapePriority::CancelAdmission;
+        }
+        if paused {
+            return EscapePriority::Resume;
+        }
+    }
+    EscapePriority::Ui
+}
+
+fn scene_binds_escape(world: &engine_core::EngineWorld) -> bool {
+    world.query::<engine_features::InputMap>().iter().any(|id| {
+        world
+            .get::<engine_features::InputMap>(id)
+            .is_some_and(|map| {
+                map.bindings.iter().any(|binding| {
+                    matches!(
+                        binding,
+                        engine_features::input::InputBinding::Keyboard { code, .. }
+                            if code == "Escape"
+                    )
+                })
+            })
+    })
+}
+
+fn native_wgpu_instance() -> wgpu::Instance {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    #[cfg(target_os = "windows")]
+    {
+        // Prefer DX12 for Windows native windows: Windows Vulkan swapchains can hit
+        // VK_ERROR_DEVICE_LOST during windowed presentation on AMD GPUs. WGPU_BACKEND
+        // still overrides this via with_env() when explicitly set.
+        descriptor.backends = wgpu::Backends::DX12;
+    }
+    wgpu::Instance::new(descriptor.with_env())
+}
+
+fn requested_present_mode(option: PresentModeOption) -> Option<wgpu::PresentMode> {
+    match option {
+        PresentModeOption::Fifo => Some(wgpu::PresentMode::Fifo),
+        PresentModeOption::Mailbox => Some(wgpu::PresentMode::Mailbox),
+        PresentModeOption::Immediate => Some(wgpu::PresentMode::Immediate),
+        PresentModeOption::Auto => None,
+    }
+}
+
+fn present_mode_label(mode: wgpu::PresentMode) -> &'static str {
+    match mode {
+        wgpu::PresentMode::Fifo => "fifo",
+        wgpu::PresentMode::FifoRelaxed => "fifo_relaxed",
+        wgpu::PresentMode::Mailbox => "mailbox",
+        wgpu::PresentMode::Immediate => "immediate",
+        wgpu::PresentMode::AutoVsync => "auto_vsync",
+        wgpu::PresentMode::AutoNoVsync => "auto_no_vsync",
+    }
+}
+
+struct PreparedDevices {
+    ui: NativeUi,
+    audio: PreparedAudio,
+}
+
+enum CameraPlacement {
+    Preserve,
+    FrameScene,
+}
+
+use crate::native_capture::world_ui_projections;
+
+/// Reusable presentation extraction cache for particles and trails keyed by world revision.
+/// Retaining this struct across frames reuses `ParticleExtractionScratch` scheduling state,
+/// `Vec<ParticleRenderInstance>` (including inner `String` capacities), and
+/// `Vec<TrailRenderStrip>` (including inner `emitter`/`texture`/`points` capacities) with
+/// zero steady-state heap reallocations.
+#[derive(Default)]
+pub(super) struct ParticleTrailCache {
+    world_key: Option<u64>,
+    particle_scratch: engine_features::ParticleExtractionScratch,
+    particles: Vec<engine_features::ParticleRenderInstance>,
+    trails: Vec<engine_features::TrailRenderStrip>,
+}
+
+impl ParticleTrailCache {
+    fn extract_into_buffers(&mut self, world: &engine_core::EngineWorld) -> Result<()> {
+        if world.has_component_type::<engine_features::ParticleEmitter>() {
+            engine_features::extract_particles_with_scratch(
+                world,
+                &mut self.particle_scratch,
+                &mut self.particles,
+            )?;
+        } else {
+            self.particles.clear();
+        }
+        if world.has_component_type::<engine_features::TrailEmitter>()
+            || world.has_component_type::<engine_features::TrailState>()
+            || world.has_component_type::<engine_features::ParticleEmitter>()
+        {
+            engine_features::extract_trails_into(world, &mut self.trails)?;
+        } else {
+            self.trails.clear();
+        }
+        Ok(())
+    }
+
+    /// Extract particles and trails into the retained buffers without caching a `world_key`,
+    /// so candidate admission/rejection always leaves the active loop ready to re-sync while
+    /// reusing allocated buffer capacity.
+    pub(super) fn extract_uncached(&mut self, world: &engine_core::EngineWorld) -> Result<()> {
+        self.world_key = None;
+        self.extract_into_buffers(world)
+    }
+
+    pub(super) fn sync(&mut self, world: &engine_core::EngineWorld, world_key: u64) -> Result<()> {
+        if self.world_key == Some(world_key) {
+            return Ok(());
+        }
+        self.world_key = None;
+        self.extract_into_buffers(world)?;
+        self.world_key = Some(world_key);
+        Ok(())
+    }
+
+    pub(super) fn clear_retaining_capacity(&mut self) {
+        self.world_key = None;
+        self.particles.clear();
+        self.trails.clear();
+    }
+
+    pub(super) fn particles(&self) -> &[engine_features::ParticleRenderInstance] {
+        &self.particles
+    }
+
+    pub(super) fn trails(&self) -> &[engine_features::TrailRenderStrip] {
+        &self.trails
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_devices(
+    renderer: &mut SceneRenderer,
+    audio: &NativeAudio,
+    images: &crate::native_ui::NativeUiImages,
+    engine: &Engine,
+    size: [u32; 2],
+    device: engine_features::UiLayoutDevice,
+    paused: bool,
+    particle_trail_cache: &mut ParticleTrailCache,
+) -> Result<PreparedDevices> {
+    NativeUi::validate(engine.world())?;
+    NativeInput::validate(engine.world())?;
+    let prepared_audio = audio.prepare(engine.world(), FIXED_DT, paused)?;
+    let missing: Vec<String> =
+        serde_json::from_str(&renderer.missing_assets(engine.presentation_ref()))
+            .map_err(|error| error.to_string())?;
+    let mut texture_ids = engine_features::particle_texture_ids(engine.world());
+    texture_ids.extend(engine_features::trail_texture_ids(engine.world()));
+    texture_ids.extend(engine_features::ui_texture_ids(engine.world()));
+    texture_ids.extend(sprite_batch_texture_ids(engine));
+    let textures: Vec<String> =
+        serde_json::from_str(&renderer.missing_textures(engine.presentation_ref(), texture_ids))
+            .map_err(|error| error.to_string())?;
+    if !missing.is_empty() || !textures.is_empty() {
+        return Err(format!(
+            "Unadmitted native assets: {missing:?}, textures {textures:?}"
+        ));
+    }
+    renderer.validate_particle_mesh_assets(&engine_features::particle_mesh_ids(engine.world()))?;
+    let mut ui = NativeUi::new();
+    ui.set_device(Some(device.clone()));
+    let previous_camera = renderer.camera_json();
+    renderer.set_scene_camera(
+        engine.presentation_ref(),
+        engine_features::follow_camera_view(engine.world())?,
+    );
+    let projected = world_ui_projections(renderer, engine, None);
+    renderer.set_camera(&previous_camera)?;
+    let projections = projected?;
+    let frame =
+        ui.render_with_projected_images(engine.world(), size[0], size[1], images, &projections)?;
+    pollster::block_on(renderer.prepare_scene_render_pipeline(engine.presentation_ref())?)?;
+
+    // A failed manual load must not leave the active game's device camera aimed
+    // at the rejected scene. The caller repaints its retained UI on rejection.
+    let previous_camera = renderer.camera_json();
+    let drawing = (|| {
+        renderer.set_ui_views(frame.layout.view_surfaces(device.scale)?)?;
+        let overlay = frame.surface_overlay(device.surface);
+        renderer.set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
+        renderer.set_ui_overlay(overlay.size[0], overlay.size[1], &overlay.rgba)?;
+        renderer.set_scene_camera(
+            engine.presentation_ref(),
+            engine_features::follow_camera_view(engine.world())?,
+        );
+        renderer.set_presentation_tick(engine.tick(), 0.)?;
+        renderer.set_presentation_time(
+            (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
+        )?;
+        if let Some(batches) = engine.sprite_batches() {
+            renderer.set_sprite_batches(batches.clone())?;
+        } else {
+            renderer.clear_sprite_batches();
+        }
+        particle_trail_cache.extract_uncached(engine.world())?;
+        renderer.draw_entities_with_trails(
+            engine.presentation_ref(),
+            particle_trail_cache.particles(),
+            particle_trail_cache.trails(),
+        )
+    })();
+    renderer.set_camera(&previous_camera)?;
+    drawing?;
+    Ok(PreparedDevices {
+        ui,
+        audio: prepared_audio,
+    })
+}
+
+enum PendingAdmission {
+    World(Box<engine_runtime::session::PreparedScene>),
+    Load(PlayerRuntime, bool),
+    HotReload(PlayerRuntime),
+    Active,
+    Pages {
+        candidate: Option<PlayerRuntime>,
+        guard: String,
+    },
+}
+
+struct PendingRecord {
+    operation: Value,
+    trace_override: Option<TraceMode>,
+    paths: Vec<String>,
+}
+
+/// Wraps `SceneRenderer` so `recover_renderer` can drop the lost swapchain surface
+/// before creating a replacement on platforms whose HWND permits only one swapchain
+/// (Windows DXGI/DX12), while keeping fallible exit reporting panic-free if recovery fails.
+struct RendererSlot(Option<SceneRenderer>);
+
+impl RendererSlot {
+    fn new(renderer: SceneRenderer) -> Self {
+        Self(Some(renderer))
+    }
+    fn as_ref(&self) -> Option<&SceneRenderer> {
+        self.0.as_ref()
+    }
+    fn take(&mut self) -> Option<SceneRenderer> {
+        self.0.take()
+    }
+    fn replace(&mut self, renderer: SceneRenderer) {
+        self.0 = Some(renderer);
+    }
+}
+
+impl std::ops::Deref for RendererSlot {
+    type Target = SceneRenderer;
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .as_ref()
+            .expect("active renderer is present during normal window operations")
+    }
+}
+
+impl std::ops::DerefMut for RendererSlot {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+            .as_mut()
+            .expect("active renderer is present during normal window operations")
+    }
+}
+
+struct Player {
+    resources: Resources,
+    pages: PageLoader,
+    page_suspended: bool,
+    pending: Option<PendingAdmission>,
+    pending_record: Option<PendingRecord>,
+    runtime: PlayerRuntime,
+    presentation: engine_runtime::presentation::PresentationHistory,
+    presentation_alpha: f32,
+    renderer: RendererSlot,
+    window: Arc<Window>,
+    present_mode: PresentModeOption,
+    game_owns_escape_flag: bool,
+    perf_overlay: PerfOverlay,
+    perf_hud: PreparedPerfHud,
+    perf_overlay_scratch: Vec<u8>,
+    runtime_ui_generation: u64,
+    particle_trail_cache: ParticleTrailCache,
+    last_validated_input_key: Option<u64>,
+    last_ui_views_key: Option<([u8; 32], u32)>,
+    surface_size: [u32; 2],
+    device_recoveries: u8,
+    recovery_clock_reset: bool,
+    audio: NativeAudio,
+    ui: NativeUi,
+    ui_upload: DesktopUiUpload,
+    input: NativeInput,
+    gamepads: crate::native_gamepad::NativeGamepads,
+    controller_ui: crate::native_gamepad::ControllerUi,
+    scripted_gamepads: engine_features::ControllerSlots,
+    scripted_connections: [Option<engine_features::ControllerConnection>; 8],
+    store: SaveStore,
+    app_id: String,
+    size: [u32; 2],
+    pointer: [f32; 2],
+    pointer_seen: bool,
+    pointer_motion_origin: Option<[f32; 2]>,
+    pointer_locked: bool,
+    scale: f64,
+    shift: [bool; 2],
+    alt: [bool; 2],
+    focused: bool,
+    visible: bool,
+    surface_available: bool,
+    // The pixel receipt feeding the UI grid device facts. The renderer has a fit only
+    // after a frame was drawn with the current pipeline and surface, so it is read
+    // again after the first drawn frame following creation, a resize, a scene swap, a
+    // pipeline prepare or a renderer replacement, not every frame.
+    pixel_fit: Option<PixelFit>,
+    pixel_fit_stale: bool,
+    // A scripted resize's pinned render surface (physical pixels); window resizes keep it.
+    pinned_surface: Option<[u32; 2]>,
+    // Factories may omit kernel player controls. Like the standalone browser,
+    // those applications pause the host loop without adding save authority.
+    host_paused: bool,
+    trace: Vec<Value>,
+    trace_mode: TraceMode,
+    trace_paths: Vec<String>,
+    capture_trace: bool,
+    strict_trace: bool,
+    trace_bytes: usize,
+    trace_truncated: bool,
+    physical_keys: u64,
+    physical_clicks: u64,
+    rejected_save_controls: u64,
+    last_save_error: Option<String>,
+    host_requests: DesktopHostStats,
+    hot_reloader: Option<SceneHotReloader>,
+}
+
+/// Device facts for grid scenes: the render surface (the window's, or a scripted pinned
+/// one) and scale, and the cached pixel receipt (`Player::pixel_fit`), never parsed per
+/// frame.
+fn ui_device(
+    window: &Window,
+    pinned: Option<[u32; 2]>,
+    fit: Option<PixelFit>,
+) -> engine_features::UiLayoutDevice {
+    PixelFit::device(
+        fit,
+        window_surface(window, pinned),
+        window.scale_factor() as f32,
+    )
+}
+
+/// The render surface in physical pixels: a scripted pinned surface, else the window's.
+fn window_surface(window: &Window, pinned: Option<[u32; 2]>) -> [u32; 2] {
+    pinned.unwrap_or_else(|| {
+        let size = window.inner_size();
+        [size.width.max(1), size.height.max(1)]
+    })
+}
+
+/// Whether a draw refreshes a stale pixel receipt. The renderer returns `Ok` without
+/// drawing when the surface is outdated, timed out or occluded, and records the
+/// active pipeline the receipt reads only on a drawn frame, so the fit is re-read
+/// only once `frame_count` advanced. A skipped draw keeps the flag for the next one.
+fn pixel_fit_refresh_due(stale: bool, ok: bool, frames_before: u32, frames_after: u32) -> bool {
+    stale && ok && frames_after != frames_before
+}
+
+/// The renderer's current pixel receipt. It has a fit only after a frame was drawn
+/// with the current pipeline and surface.
+fn renderer_pixel_fit(renderer: &SceneRenderer) -> Option<PixelFit> {
+    PixelFit::from_capabilities(&serde_json::from_str(&renderer.capabilities_json()).ok()?)
+}
+
+fn logical_size(width: u32, height: u32, scale: f64) -> Result<[u32; 2]> {
+    if !scale.is_finite() || scale <= 0. {
+        return Err("Invalid native display scale".into());
+    }
+    Ok([
+        (f64::from(width) / scale).round().max(1.) as u32,
+        (f64::from(height) / scale).round().max(1.) as u32,
+    ])
+}
+
+pub(super) fn run(
+    package: VerifiedPackage,
+    mut runtime: PlayerRuntime,
+    mut options: Options,
+) -> Result<()> {
+    if let Some(coop_config) = options.coop.take() {
+        runtime = runtime.into_coop(coop_config)?;
+    }
+    if let Some(udp_config) = options.udp_coop.take() {
+        runtime = runtime.into_udp_coop(udp_config)?;
+    }
+    let hot_reloader = match options.hot_reload.take() {
+        Some(config) => {
+            if !matches!(runtime, PlayerRuntime::Scene(_)) {
+                return Err(
+                    "Live scene hot-reload requires a single scene package (not World or Co-op)"
+                        .into(),
+                );
+            }
+            Some(SceneHotReloader::new(config)?)
+        }
+        None => None,
+    };
+    let config = package.config.clone();
+    let mut pages = PageLoader::new(package.clone())?;
+    if engine_features::needs_chunk_pages(runtime.engine().world())? {
+        let plan = engine_features::chunk_page_plan(runtime.engine())?;
+        pages.select(&plan)?;
+        loop {
+            pages.poll()?;
+            if let Some(delivery) = pages.delivery(&plan)? {
+                runtime = runtime.chunk_page_candidate(&plan, &delivery)?;
+                pages.cancel();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let save_root = options
+        .data_dir
+        .clone()
+        .unwrap_or(data_dir(&config.app_id)?);
+    let store = SaveStore::open(&save_root, &config.app_id)?;
+    let parsed_script = read_script(options.script.as_deref())?;
+    let trace_mode = options
+        .trace_mode
+        .or_else(|| parsed_script.as_ref().map(|script| script.trace))
+        .unwrap_or(TraceMode::Full);
+    let trace_paths = parsed_script
+        .as_ref()
+        .map(|script| script.paths.clone())
+        .unwrap_or_default();
+    let script = parsed_script.map(|script| script.operations);
+    let event_loop = EventLoop::new();
+    let title = config.app_name.clone();
+    let title_paused = runtime.paused();
+    let initial_game_owns_escape =
+        options.game_owns_escape || scene_binds_escape(runtime.engine().world());
+    let mut builder = WindowBuilder::new()
+        .with_title(window_title_for_controls(
+            &title,
+            title_paused,
+            initial_game_owns_escape,
+            None,
+        ))
+        .with_inner_size(tao::dpi::LogicalSize::new(
+            config.width.min(MAX_LOGICAL_WINDOW_SIDE),
+            config.height.min(MAX_LOGICAL_WINDOW_SIDE),
+        ))
+        .with_min_inner_size(tao::dpi::LogicalSize::new(1, 1));
+    match options.window_mode {
+        WindowMode::Windowed => {
+            builder = builder.with_max_inner_size(tao::dpi::LogicalSize::new(
+                MAX_LOGICAL_WINDOW_SIDE,
+                MAX_LOGICAL_WINDOW_SIDE,
+            ));
+        }
+        WindowMode::Fullscreen => {
+            builder = builder.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        WindowMode::Borderless => {
+            builder =
+                builder
+                    .with_decorations(false)
+                    .with_max_inner_size(tao::dpi::LogicalSize::new(
+                        MAX_LOGICAL_WINDOW_SIDE,
+                        MAX_LOGICAL_WINDOW_SIDE,
+                    ));
+        }
+    }
+    let window = Arc::new(
+        builder
+            .build(&event_loop)
+            .map_err(|error| error.to_string())?,
+    );
+    let surface_size = window.inner_size();
+    let scale = window.scale_factor();
+    let size = logical_size(surface_size.width, surface_size.height, scale)?;
+    let instance = native_wgpu_instance();
+    let surface = instance
+        .create_surface(window.clone())
+        .map_err(|error| error.to_string())?;
+    let mut renderer = pollster::block_on(SceneRenderer::create_native(
+        instance,
+        surface,
+        [surface_size.width.max(1), surface_size.height.max(1)],
+    ))?;
+    renderer.set_present_mode(requested_present_mode(options.present_mode));
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer.set_logical_size([size[0] as f32, size[1] as f32])?;
+    let mut audio = NativeAudio::open()?;
+    let mut resources = Resources::new(package)?;
+    resources.own_engine("active", runtime.engine(), &renderer)?;
+    resources.own_initial_audio("active", runtime.engine())?;
+    let mut startup_spins = 0u32;
+    loop {
+        resources.poll(&mut renderer, &mut audio)?;
+        if resources.ready("active")? {
+            break;
+        }
+        if startup_spins < 8 {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        startup_spins = startup_spins.saturating_add(1);
+    }
+    renderer.frame_scene(
+        runtime.engine().presentation_ref(),
+        engine_features::follow_camera_view(runtime.engine().world())?,
+    );
+    let initial_pixel_fit = renderer_pixel_fit(&renderer);
+    let mut particle_trail_cache = ParticleTrailCache::default();
+    let devices = prepare_devices(
+        &mut renderer,
+        &audio,
+        &resources.ui_images,
+        runtime.engine(),
+        size,
+        ui_device(&window, None, initial_pixel_fit),
+        runtime.paused(),
+        &mut particle_trail_cache,
+    )?;
+    let capture_trace = script.is_some() || options.report.is_some();
+    let strict_trace = script.is_some();
+    let mut player = Player {
+        resources,
+        pages,
+        page_suspended: false,
+        pending: None,
+        pending_record: None,
+        runtime,
+        presentation: Default::default(),
+        presentation_alpha: 1.,
+        renderer: RendererSlot::new(renderer),
+        window: window.clone(),
+        present_mode: options.present_mode,
+        game_owns_escape_flag: options.game_owns_escape,
+        perf_overlay: PerfOverlay {
+            enabled: options.fps_overlay,
+            ..Default::default()
+        },
+        perf_hud: PreparedPerfHud::default(),
+        perf_overlay_scratch: Vec::new(),
+        runtime_ui_generation: 0,
+        particle_trail_cache,
+        last_validated_input_key: None,
+        last_ui_views_key: None,
+        surface_size: window_surface(&window, None),
+        device_recoveries: 0,
+        recovery_clock_reset: false,
+        audio,
+        ui: NativeUi::new(),
+        ui_upload: DesktopUiUpload::default(),
+        input: NativeInput::default(),
+        gamepads: crate::native_gamepad::NativeGamepads::new()?,
+        controller_ui: Default::default(),
+        scripted_gamepads: Default::default(),
+        scripted_connections: [None; 8],
+        store,
+        app_id: config.app_id,
+        size,
+        pointer: [0.; 2],
+        pointer_seen: false,
+        pointer_motion_origin: None,
+        pointer_locked: false,
+        scale,
+        shift: [false; 2],
+        alt: [false; 2],
+        focused: true,
+        visible: true,
+        surface_available: true,
+        pixel_fit: initial_pixel_fit,
+        pixel_fit_stale: true,
+        pinned_surface: None,
+        host_paused: false,
+        trace: Vec::new(),
+        trace_mode,
+        trace_paths,
+        capture_trace,
+        strict_trace,
+        trace_bytes: 0,
+        trace_truncated: false,
+        physical_keys: 0,
+        physical_clicks: 0,
+        rejected_save_controls: 0,
+        last_save_error: None,
+        host_requests: DesktopHostStats::default(),
+        hot_reloader,
+    };
+    if let Some(preferences) = player.store.input_preferences()? {
+        player
+            .input
+            .rebind(player.runtime.engine().world(), preferences)?;
+    }
+    player.accept_devices(devices, CameraPlacement::Preserve)?;
+    player.draw()?;
+    player.warm_resources()?;
+    let now = Instant::now();
+    let mut host = HostLoop {
+        player,
+        options,
+        title,
+        title_paused,
+        title_error: None,
+        script,
+        script_index: 0,
+        completed_at: None,
+        // Let initial OS focus/scale events settle before injecting observations.
+        // The real event loop and renderer keep running during this warmup.
+        next_script: now + Duration::from_millis(250),
+        last: now,
+        start: now,
+        accumulator: Duration::ZERO,
+        frames: 0,
+        max_backlog_seconds: 0.,
+        cursor_grabbed: false,
+        pointer_lock_acquisitions: 0,
+        pointer_lock_releases: 0,
+        focus_scratch: FocusScratch::default(),
+    };
+    event_loop.run(move |event, _, control| {
+        let outcome = match event {
+            Event::WindowEvent { event, .. } => host.window_event(event, &window),
+            Event::MainEventsCleared => host.advance(&window),
+            Event::DeviceEvent {
+                event: DeviceEvent::MouseMotion { delta, .. },
+                ..
+            } if host.script.is_none() => host
+                .relative_motion([delta.0 as f32, delta.1 as f32])
+                .map(|_| false),
+            _ => Ok(false),
+        }
+        .and_then(|finished| {
+            host.sync_pointer_lock(&window)?;
+            Ok(finished)
+        });
+        host.refresh_title(&window);
+        match outcome {
+            Ok(false) => {
+                *control = desktop_control_flow(
+                    host.player.visible,
+                    host.player.paused(),
+                    host.player.runtime.is_coop(),
+                    host.script.is_some(),
+                    Instant::now(),
+                );
+            }
+            Ok(true) => *control = ControlFlow::ExitWithCode(host.finish(None)),
+            Err(error) => *control = ControlFlow::ExitWithCode(host.finish(Some(error))),
+        }
+    })
+}
+
+/// Adaptive native desktop event-loop pacing:
+/// - Active visible gameplay (or visible co-op): `ControlFlow::Poll` (zero OS sleep;
+///   `Fifo` paces cleanly on GPU vsync at 60/120/144/240 Hz while `Mailbox`/`Immediate`
+///   deliver low-latency frames).
+/// - Scripted acceptance harnesses: 8 ms timer preserves deterministic script timing.
+/// - Visible paused single-player: 16 ms (~60 Hz responsive UI with low CPU).
+/// - Hidden/minimized co-op: 8 ms keeps network sessions responsive.
+/// - Hidden/minimized single-player: 50 ms minimizes idle CPU usage.
+pub(super) fn desktop_control_flow(
+    visible: bool,
+    paused: bool,
+    coop: bool,
+    scripted: bool,
+    now: Instant,
+) -> ControlFlow {
+    if scripted {
+        ControlFlow::WaitUntil(now + Duration::from_millis(8))
+    } else if visible && (!paused || coop) {
+        ControlFlow::Poll
+    } else if visible {
+        ControlFlow::WaitUntil(now + Duration::from_millis(16))
+    } else if coop {
+        ControlFlow::WaitUntil(now + Duration::from_millis(8))
+    } else {
+        ControlFlow::WaitUntil(now + Duration::from_millis(50))
+    }
+}
+
+#[cfg(test)]
+#[path = "../window_tests.rs"]
+mod tests;
