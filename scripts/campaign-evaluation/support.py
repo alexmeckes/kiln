@@ -10,7 +10,7 @@ import subprocess
 import time
 
 SDK = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("agent_runner", SDK / "scripts/run-agent-evaluation.py")
+SPEC = importlib.util.spec_from_file_location("agent_runner", SDK / "scripts/dev/run-agent-evaluation.py")
 runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
 

@@ -64,8 +64,8 @@ the emitter entities. After a matching application build, install the presets
 through guarded public operations and verify active effects:
 
 ```sh
-python3 scripts/author-game-effects.py --project tactics-game
-node scripts/check-game-effects.mjs --game tactics --output test-results/tactics-effects
+python3 scripts/dev/author-game-effects.py --project tactics-game
+node scripts/verify/check-game-effects.mjs --game tactics --output test-results/tactics-effects
 ```
 
 Run from the SDK root and choose a fresh output directory. The check uses the
@@ -81,10 +81,10 @@ the scene; combat rules do not depend on atlas coordinates. Static scenes withou
 these templates remain supported.
 
 After regenerating older campaign content, run
-`python3 scripts/author-content2d.py --project tactics-game` from the SDK root
+`python3 scripts/dev/author-content2d.py --project tactics-game` from the SDK root
 with a current compiled project. It imports the original procedural atlas and
 installs all four templates in one guarded transaction.
 
-`node scripts/check-content2d-games.mjs --game tactics --output NEW_DIRECTORY`
+`node scripts/verify/check-content2d-games.mjs --game tactics --output NEW_DIRECTORY`
 compares complete native/Wasm walking, attack and campaign state, including exact
 saves during playback.

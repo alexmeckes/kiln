@@ -37,7 +37,7 @@ Kiln is engineered in safe, dependency-disciplined Rust (`#![forbid(unsafe_code)
   - *Rendering & culling*: Fused single-pass parallel `SpriteBatches2d` interpolation, bounded GPU staging (`reserve_bounded`) & tail mip coalescing, and hoisted `FrustumPlanes` + ortho `ViewClip` culling across 3D meshes, shadows, 2D sprites, decals, trails & particles (with `Inside` batch skips and pooled world AABBs).
 - **Lean, modular `opt-level = 3` builds**: Native exports default to `opt-level = 3`, thin LTO, single codegen unit, and stripped debuginfo (`kiln new --template game|3d-action|2d-horde|2d-tactics` & `kiln export --backend native`). Disable unused physics solvers in `engine.toml` (`physics2d = false` / `physics3d = false`) and strip unused decoders via Cargo features—`./scripts/build-web.sh --2d-webgpu` cuts `engine_web.wasm` by **`-37.0%`** raw (`29.49 → 18.58 MiB`) and **`-36.2%`** gzipped (`8.09 → 5.16 MiB`).
 - **Low-latency native desktop playback**: Automatic discrete GPU selection (`PowerPreference::HighPerformance`), 1-frame `Mailbox`/`Immediate` swapchain pacing with zero-sleep adaptive polling, 128-frame voice-outer block audio mixer & zero-alloc in-place Freeverb DSP, vectorized convex-mask scanline UI rasterization + bounded LRU glyph alpha-coverage cache (`<= 2 MiB`), full-width contiguous single-pass dirty-rect UI uploads, span-stamped zero-alloc F3 telemetry HUD (P50/P95/P99 & 1% low FPS), and parallel startup asset decoding.
-- **Automated release perf & agent-ergonomics gates**: `python scripts/check-perf-smoke.py --check-all-showcases --check-script-vm --check-canonical-hash --check-agent-ergonomics` gates core simulation, Script VM, canonical hashing, 2D/3D showcases, and zero-compile agent payload budgets (`scripts/check-agent-ergonomics.py`); `kiln doctor --perf-only`, guarded `kiln perf-fix`, MCP `kiln_perf_audit`, and Kiln Studio's live Perf/Health popover (`POST /api/perf-fix`, Scene Tree, Budget & Asset Audit) audit and auto-fix release profiles without compiling (all 5 reference games score `0` advisories).
+- **Automated release perf & agent-ergonomics gates**: `python scripts/verify/check-perf-smoke.py --check-all-showcases --check-script-vm --check-canonical-hash --check-agent-ergonomics` gates core simulation, Script VM, canonical hashing, 2D/3D showcases, and zero-compile agent payload budgets (`scripts/verify/check-agent-ergonomics.py`); `kiln doctor --perf-only`, guarded `kiln perf-fix`, MCP `kiln_perf_audit`, and Kiln Studio's live Perf/Health popover (`POST /api/perf-fix`, Scene Tree, Budget & Asset Audit) audit and auto-fix release profiles without compiling (all 5 reference games score `0` advisories).
 
 ### Verified Release Benchmarks (8-core x86_64)
 
@@ -81,7 +81,7 @@ Kiln turns game development into a structured, verifiable loop where coding agen
 | Authoring deterministic scripts | Validate syntax, events, and fuel limits with `kiln script-check` ([scripting guide](docs/scripting.md)). |
 | Choosing game systems | [Find a primitive](#choose-a-runtime-primitive), check [implementation status](docs/implementation-status.md), and [select plugins](docs/feature-bundles.md). |
 | Modifying Kiln itself | Read the [Project Constitution](CONSTITUTION.md) and [AGENTS.md](AGENTS.md), find owners in the [code map](docs/code-map.md#where-to-make-a-change), and follow [architecture](docs/architecture.md). |
-| Performance & budgets | [Collect a profile](docs/performance-api.md), run `python scripts/check-perf-smoke.py`, and compare with [published measurements](docs/performance.md). |
+| Performance & budgets | [Collect a profile](docs/performance-api.md), run `python scripts/verify/check-perf-smoke.py`, and compare with [published measurements](docs/performance.md). |
 
 ---
 
@@ -358,7 +358,7 @@ target/debug/kiln export --project . \
 
 - **Web**: Ships a standalone player, reachable scenes, referenced assets, payload hashes, `manifest.size_summary`, and optional `CREDITS.md` (no Studio or project APIs). Add `--shell ship` for the release shipping shell ([web shipping](docs/web-shipping.md)).
 - **Desktop & mobile**: Use flags from [the runtime table](#choose-a-runtime) with a stable `--app-id com.example.game`. Build desktop packages on the matching OS. See [desktop exports](docs/desktop-exports.md), [Steamworks packaging](docs/steamworks.md), [Android](docs/mobile-exports.md), and [iOS](docs/ios-exports.md).
-- **Measure exports & release budgets**: Run `python scripts/check-perf-smoke.py --check-neon-swarm --check-sky-citadel` for the engine release regression gate, or measure a web export with `node scripts/performance-player.mjs --export dist --name my-game --backend webgpu --output test-results/my-game-webgpu.json` (plus `--backend webgl`). See [performance evidence](docs/performance.md) and [composition scaling](docs/composition-scaling.md).
+- **Measure exports & release budgets**: Run `python scripts/verify/check-perf-smoke.py --check-neon-swarm --check-sky-citadel` for the engine release regression gate, or measure a web export with `node scripts/performance-player.mjs --export dist --name my-game --backend webgpu --output test-results/my-game-webgpu.json` (plus `--backend webgl`). See [performance evidence](docs/performance.md) and [composition scaling](docs/composition-scaling.md).
 
 ---
 

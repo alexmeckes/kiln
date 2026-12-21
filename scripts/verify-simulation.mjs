@@ -1,7 +1,7 @@
 // Exact final-state parity and serialized save continuation for declared scenarios.
 import assert from 'node:assert/strict';
 import { playtestStateHash } from '../web/playtest-recorder.js';
-import { expandScenarioInputs, scenarioInputAt } from './scenario-inputs.mjs';
+import { expandScenarioInputs, scenarioInputAt } from './dev/scenario-inputs.mjs';
 import { readFileSync, writeFileSync, mkdirSync, realpathSync, renameSync } from 'node:fs';
 import { basename, dirname, resolve, relative, isAbsolute, join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -13,16 +13,16 @@ import {
   nativeProofFailure,
   replayDivergence,
   same,
-} from './replay-diagnostics.mjs';
+} from './dev/replay-diagnostics.mjs';
 
-import { loadDeclaredTestEvidence, loadNativeEvidence } from './native-verification-evidence.mjs';
-import { planReplayBatches } from './replay-batches.mjs';
-import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
-import { snapshotWriter } from './verification-snapshots.mjs';
-import { checkReleaseOutput, openReleaseReplay, verifyReleaseScenario } from './release-replay.mjs';
-import { watchReplayInterrupts } from './replay-sources.mjs';
+import { loadDeclaredTestEvidence, loadNativeEvidence } from './dev/native-verification-evidence.mjs';
+import { planReplayBatches } from './dev/replay-batches.mjs';
+import { assertLoadedApplicationIdentity } from './browser/browser-runtime-identity.mjs';
+import { snapshotWriter } from './dev/verification-snapshots.mjs';
+import { checkReleaseOutput, openReleaseReplay, verifyReleaseScenario } from './dev/release-replay.mjs';
+import { watchReplayInterrupts } from './dev/replay-sources.mjs';
 
-export { commandFailure, mismatch, mismatchValue, same } from './replay-diagnostics.mjs';
+export { commandFailure, mismatch, mismatchValue, same } from './dev/replay-diagnostics.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const progress = (event) => console.error(JSON.stringify({ engine_progress: true, ...event }));

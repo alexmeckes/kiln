@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
-import { launchBrowser, staticServer } from '../../../scripts/performance-browser.mjs';
+import { launchBrowser, staticServer } from '../../../scripts/browser/performance-browser.mjs';
 
 const output = resolve(process.env.SKIN_TEST_OUTPUT || 'test-results/characters/gpu');
 await mkdir(output, { recursive: true });

@@ -1,5 +1,5 @@
 // Replays the native pixel-presentation fixture through the real Wasm renderer. Node
-// (scripts/check-pixel-presentation-browser.mjs) owns screenshots and the viewport;
+// (scripts/browser/check-pixel-presentation-browser.mjs) owns screenshots and the viewport;
 // this page owns the renderer, the simulation and the assertions, so pixel data never
 // crosses the process boundary. Cases live in /pixel-presentation/cases/.
 import init, { initialize, WasmSimulation, ArenaRenderer } from '/pkg/engine_web.js';

@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { replayCase, resolvedReplayRequest } from '../../../scripts/verify-simulation.mjs';
 
-import { expandScenarioInputs } from '../../../scripts/scenario-inputs.mjs';
+import { expandScenarioInputs } from '../../../scripts/dev/scenario-inputs.mjs';
 
 const [projectPath, buildPath] = process.argv.slice(2);
 assert(projectPath && buildPath, 'Usage: check-reward.mjs PROJECT DEV_BUILD_JSON');

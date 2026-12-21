@@ -275,7 +275,7 @@ class SignIosDev(unittest.TestCase):
         self.assertTrue(sign.profile_problems(other_team, 'com.engine.mobilefixture', sha1, None, now))
 
     def test_it_refuses_to_choose_for_the_developer(self):
-        done = subprocess.run([sys.executable, SCRIPTS / 'sign-ios-dev.py', '--app', 'Game.app'], capture_output=True, text=True)
+        done = subprocess.run([sys.executable, SCRIPTS / 'dev' / 'sign-ios-dev.py', '--app', 'Game.app'], capture_output=True, text=True)
         self.assertEqual(done.returncode, 2)
         self.assertIn('never chooses', done.stderr)
 
@@ -564,7 +564,7 @@ class AndroidDeviceFlow(unittest.TestCase):
             # build_storage.finish_proof refuses a project whose .engine is a symlink: its cleanup fails, the run's own steps do not
             (out / 'engine.toml').write_text('')
             (out / '.engine').symlink_to(root)
-        done = subprocess.run([sys.executable, SCRIPTS / 'check-mobile-player.py', '--output', out, '--adb', adb, '--serial', 'PHONE123', *extra],
+        done = subprocess.run([sys.executable, SCRIPTS / 'browser' / 'check-mobile-player.py', '--output', out, '--adb', adb, '--serial', 'PHONE123', *extra],
                               capture_output=True, text=True, env=env, timeout=180, cwd=SCRIPTS)
         return done, out, json.loads(state.read_text())
 
@@ -707,7 +707,7 @@ class IosDeviceFlow(unittest.TestCase):
         if broken_storage:
             (out / 'engine.toml').write_text('')
             (out / '.engine').symlink_to(root)  # build_storage.finish_proof refuses it: the cleanup fails, the run's steps do not
-        done = subprocess.run([sys.executable, SCRIPTS / 'check-ios-device.py', '--output', out, '--device', '00008140-001234567890001C'],
+        done = subprocess.run([sys.executable, SCRIPTS / 'verify' / 'check-ios-device.py', '--output', out, '--device', '00008140-001234567890001C'],
                               capture_output=True, text=True, env=env, timeout=120, cwd=SCRIPTS)
         return done, out, json.loads(state.read_text())
 
@@ -759,7 +759,7 @@ class IosDeviceFlow(unittest.TestCase):
         self.assertIn('cleanup failed', report['error'])
 
     def test_it_refuses_an_app_id_outside_the_allowlist(self):
-        done = subprocess.run([sys.executable, SCRIPTS / 'check-ios-device.py', '--output', '/nonexistent', '--device', 'x', '--app-id', 'com.apple.Preferences'],
+        done = subprocess.run([sys.executable, SCRIPTS / 'verify' / 'check-ios-device.py', '--output', '/nonexistent', '--device', 'x', '--app-id', 'com.apple.Preferences'],
                               capture_output=True, text=True, cwd=SCRIPTS)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('not an allowed fixture app id', done.stderr)

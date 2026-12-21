@@ -3359,7 +3359,7 @@ measurements across entity counts and hierarchy depths.
 To catch 2×–5×+ CPU or numeric regressions (or accidental breakage of
 modifier gating / state-hash parity) without running a multi-hour full-game
 comparison, run the zero-dependency cross-platform smoke gate
-[check-perf-smoke.py](../scripts/check-perf-smoke.py) in `[profile.release]`:
+[check-perf-smoke.py](../scripts/verify/check-perf-smoke.py) in `[profile.release]`:
 
 ```sh
 python3 scripts/check-perf-smoke.py

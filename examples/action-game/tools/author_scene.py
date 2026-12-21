@@ -21,8 +21,10 @@ from effects_content import install_effects
 ROOT = Path(__file__).resolve().parents[1]
 SDK = (ROOT / tomllib.loads((ROOT / "engine.toml").read_text())["engine_path"]).resolve()
 sys.path.insert(0, str(SDK / "scripts"))
+import pathlib as _kiln_pathlib, sys as _kiln_sys
+if str((_kiln_pathlib.Path(__file__).resolve().parents[3] / 'scripts' / 'dev')) not in _kiln_sys.path: _kiln_sys.path.insert(0, str(_kiln_pathlib.Path(__file__).resolve().parents[3] / 'scripts' / 'dev'))
 from example_ui_layout import compose
-spec = importlib.util.spec_from_file_location("agent_workflow", SDK / "scripts/check-agent-workflow.py")
+spec = importlib.util.spec_from_file_location("agent_workflow", SDK / "scripts/verify/check-agent-workflow.py")
 workflow = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(workflow)
 

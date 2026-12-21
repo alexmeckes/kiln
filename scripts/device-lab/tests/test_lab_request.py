@@ -3,7 +3,7 @@
 Run: python3 -m unittest discover -s scripts/device-lab/tests -p 'test_lab_request.py'
 
 Covers lab_request.py (schema checker, build, launch plans), launches and pull_report.py (against a
-fake adb and a fake xcrun whose device is a directory) and scripts/check-lab-report.py (against the report and frames.bin that crates/engine_desktop's
+fake adb and a fake xcrun whose device is a directory) and scripts/verify/check-lab-report.py (against the report and frames.bin that crates/engine_desktop's
 `lab_core` golden test writes, so the Rust writer and these checkers are tied together).
 """
 import contextlib
@@ -27,7 +27,7 @@ import lab_request as L  # noqa: E402
 import pull_report  # noqa: E402
 
 FIXTURES = HERE / 'fixtures'
-CHECK = SCRIPTS.parent / 'check-lab-report.py'
+CHECK = SCRIPTS.parent / 'verify' / 'check-lab-report.py'
 SHA = 'a' * 64
 # The request `build --mode play --duration-s 45 --run-id spk2-emu-play` writes; the Rust parser's test
 # (lab_core::tests::python_built_request_parses) reads the same string.

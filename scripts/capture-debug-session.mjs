@@ -8,14 +8,14 @@ import {
   verifyBuildPublication,
   stageVerifiedWeb,
   publicationSummary,
-} from './verify-build-publication.mjs';
+} from './verify/verify-build-publication.mjs';
 import {
   argumentsMap,
   boundedInteger,
   staticServer,
   launchBrowser,
   withTimeout,
-} from './performance-browser.mjs';
+} from './browser/performance-browser.mjs';
 
 const options = argumentsMap();
 if (!options.has('bundle') || !options.has('output'))

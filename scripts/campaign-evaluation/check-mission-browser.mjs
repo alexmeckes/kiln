@@ -1,19 +1,19 @@
 // Private development evaluator: observe the added mission through real Studio UI.
 // No builds, persisted edits, runtime state injection, or shared browser profile.
 import assert from 'node:assert/strict';
-import { assertLoadedApplicationIdentity } from '../browser-runtime-identity.mjs';
+import { assertLoadedApplicationIdentity } from '../browser/browser-runtime-identity.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { launchBrowser, withTimeout } from '../performance-browser.mjs';
+import { launchBrowser, withTimeout } from '../browser/performance-browser.mjs';
 import { measureButton, assertButtonGeometry } from './button-admission.mjs';
 import {
   installStreamObserver,
   assessStreamFailures,
   observeNetwork,
-} from '../browser-stream-evidence.mjs';
+} from '../browser/browser-stream-evidence.mjs';
 
 const { values: args } = parseArgs({
   options: {

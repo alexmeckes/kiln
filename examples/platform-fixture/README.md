@@ -2,7 +2,7 @@
 
 A small exportable game that registers `engine_platform` with a manifest of three analytics
 events (`heartbeat`, `milestone`, `burst`) on a tick cadence and one rewarded placement that credits a wallet.
-It exists for the web telemetry check (`scripts/check-ship-telemetry.mjs`, WEB-6) and is
+It exists for the web telemetry check (`scripts/browser/check-ship-telemetry.mjs`, WEB-6) and is
 reused by PS-8. Its `platform.toml` declares the web consent sheet and an example HTTPS endpoint.
 
 ```sh

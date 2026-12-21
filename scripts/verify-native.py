@@ -12,7 +12,9 @@ import platform
 import signal
 import sys
 
-spec = importlib.util.spec_from_file_location("desktop_acceptance", Path(__file__).with_name("check-desktop-export.py"))
+spec = importlib.util.spec_from_file_location(
+    "desktop_acceptance", Path(__file__).resolve().parent / "verify" / "check-desktop-export.py"
+)
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
 

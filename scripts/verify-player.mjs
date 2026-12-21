@@ -4,14 +4,14 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { checkLayout, uiPolicy } from './ui-checks.mjs';
+import { checkLayout, uiPolicy } from './dev/ui-checks.mjs';
 import {
   argumentsMap,
   boundedInteger,
   launchBrowser,
   staticServer,
   withTimeout,
-} from './performance-browser.mjs';
+} from './browser/performance-browser.mjs';
 
 const options = argumentsMap();
 if (!options.has('export') || !options.has('output'))

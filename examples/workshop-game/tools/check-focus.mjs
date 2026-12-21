@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { argumentsMap, launchBrowser } from '../../../scripts/performance-browser.mjs';
-import { checkLayout, uiPolicy } from '../../../scripts/ui-checks.mjs';
+import { argumentsMap, launchBrowser } from '../../../scripts/browser/performance-browser.mjs';
+import { checkLayout, uiPolicy } from '../../../scripts/dev/ui-checks.mjs';
 
 const STATE = 'workshop.state@1';
 const TARGET = '10000000-0000-4000-8000-000000000011';

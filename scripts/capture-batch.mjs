@@ -9,9 +9,9 @@ import {
   verifyBuildPublication,
   stageVerifiedWeb,
   publicationSummary,
-} from './verify-build-publication.mjs';
-import { argumentsMap, staticServer, launchBrowser } from './performance-browser.mjs';
-import { requireExactCaptureValue } from './compare-capture-state.mjs';
+} from './verify/verify-build-publication.mjs';
+import { argumentsMap, staticServer, launchBrowser } from './browser/performance-browser.mjs';
+import { requireExactCaptureValue } from './dev/compare-capture-state.mjs';
 
 const MIB = 1024 * 1024;
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -107,7 +107,7 @@ export async function runCaptureBatch({
   });
   const assets = await realpath(join(bundle.project_root, 'assets')).catch(() => null);
   const verifierBytes = await readFile(new URL('../web/debug-panel.js', import.meta.url));
-  const workerBytes = await readFile(new URL('./capture-batch-page.mjs', import.meta.url));
+  const workerBytes = await readFile(new URL('./browser/capture-batch-page.mjs', import.meta.url));
   const pageSource = `<!doctype html><meta charset="utf-8">
 <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#090f18}
 canvas{width:100%;height:100%;display:block}#ui{position:absolute;inset:0;pointer-events:none;overflow:hidden}

@@ -46,8 +46,8 @@ The emulator is the program's own `hk_pixel8` AVD (`$AVD`; Android 36, Pixel 8, 
 nohup python3 "$HL" run --label SPK-1 -- "$ANDROID_HOME/emulator/emulator" -avd "$AVD" -no-window -no-audio -no-boot-anim -no-snapshot-save > emulator.log 2>&1 &
 SERIAL=$(hk_wait_emulator)           # call again until it prints the serial
 python3 "$HL" run --device "$SERIAL" --device-only --label SPK-1 -- \
-  python3 scripts/check-mobile-player.py --output OUT --adb "$ADB" --serial "$SERIAL" [--touch-span-s 40] [--app-id ID]
-node scripts/check-mobile-replay.mjs OUT web/pkg
+  python3 scripts/browser/check-mobile-player.py --output OUT --adb "$ADB" --serial "$SERIAL" [--touch-span-s 40] [--app-id ID]
+node scripts/verify/check-mobile-replay.mjs OUT web/pkg
 "$ADB" -s "$SERIAL" emu kill         # only the one you started
 ```
 
@@ -78,11 +78,11 @@ The script still exits 1 for every failed or blocked run.
 ## iPhone (Personal Team, needs U-03)
 
 ```sh
-python3 scripts/sign-ios-dev.py --list                       # what the developer can choose from
-python3 scripts/sign-ios-dev.py --app OUT/export/Game.app --identity SHA1 --profile FILE.mobileprovision \
+python3 scripts/dev/sign-ios-dev.py --list                       # what the developer can choose from
+python3 scripts/dev/sign-ios-dev.py --app OUT/export/Game.app --identity SHA1 --profile FILE.mobileprovision \
   --output OUT/signed/Game.app --device UDID
 python3 "$HL" run --device UDID --device-only --label SPK-1 -- \
-  python3 scripts/check-ios-device.py --output OUT --device UDID [--touch assisted]
+  python3 scripts/verify/check-ios-device.py --output OUT --device UDID [--touch assisted]
 ```
 
 `OUT/export` is an `--ios-platform device` export. The touch step is `assisted` (you tap the left control
@@ -95,7 +95,7 @@ to press the control; no such runner is in the repository yet. Backgrounding lau
 
 ```sh
 python3 "$HL" run --device "$SIM_UDID" --label SPK-1 -- \
-  python3 scripts/ios-canary.py --output NEW --simulator "$SIM_UDID" \
+  python3 scripts/dev/ios-canary.py --output NEW --simulator "$SIM_UDID" \
   [--developer-dir /path/to/Xcode-26.x/Contents/Developer] [--device UDID --identity SHA1 --profile FILE]
 ```
 
