@@ -51,6 +51,14 @@ jobs:
         run: |
           python3 scripts/check-arena-isolation.py
           python3 scripts/check-arena-isolation.py --self-test
+      - name: Deterministic simulation math policy
+        run: |
+          python3 scripts/check-determinism-math.py
+          python3 scripts/check-determinism-math.py --self-test
+      - name: Unsafe code boundary policy
+        run: |
+          python3 scripts/check-unsafe-policy.py
+          python3 scripts/check-unsafe-policy.py --self-test
       - name: Handbook and documentation links
         run: |
           python3 scripts/check-docs.py
