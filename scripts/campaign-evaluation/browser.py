@@ -40,7 +40,7 @@ def main():
         if args.scope == "base":
             campaign = next(item["request"] for item in fixture["scenarios"] if item["id"] == "original-campaign")
             command = [
-                "node", str(SDK / "scripts/check-world-browser.mjs"),
+                "node", str(SDK / "scripts/browser/check-world-browser.mjs"),
                 "--project", str(project), "--export", str(exported),
                 "--output", str(output / "browser"), "--backend", "all",
                 "--scene", fixture["root_scene"], "--campaign", campaign["path"],

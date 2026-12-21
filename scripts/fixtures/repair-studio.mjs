@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { staticServer } from '../performance-browser.mjs';
+import { staticServer } from '../browser/performance-browser.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const scene = JSON.parse(await readFile(new URL('./repair-ui.scene.json', import.meta.url)));

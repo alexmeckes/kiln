@@ -241,7 +241,7 @@ It should be zero when the compiled inputs and native feature set stay the same.
 Check the assertion against the new value or compare the requested HUD pixels.
 A fresh executable hash by itself cannot show that the edit took effect.
 
-Run the [Workshop edit check](../scripts/check-workshop-edit-loop.py) on a fresh
+Run the [Workshop edit check](../scripts/verify/check-workshop-edit-loop.py) on a fresh
 output directory to measure the command from writing the edit through receiving
 the assertion or PNG.
 

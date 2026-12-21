@@ -363,7 +363,7 @@ each polled value against a complete snapshot at its save points.
 
 ## Diagnosing a failed game probe
 
-The [audio and sprite probes](../scripts/example-game-probe.mjs) use the
+The [audio and sprite probes](../scripts/dev/example-game-probe.mjs) use the
 selected native worker and load Wasm from the same verified publication.
 They require a current build. Use a new output directory for each run.
 

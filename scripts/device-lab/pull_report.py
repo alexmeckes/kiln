@@ -10,7 +10,7 @@ or must be empty: `report.json`, `frames.bin`, `full-report.json` and any pushed
 copies report.json with devicectl) until it says `"complete": true`; a report that is still
 incomplete after that is pulled anyway and the exit code is 1. Without it the report is pulled as
 it is, which is what a faulted run needs. The report is then checked against
-schemas/lab-report-1.json; the cross-field rules are scripts/check-lab-report.py.
+schemas/lab-report-1.json; the cross-field rules are scripts/verify/check-lab-report.py.
 
 `lab_request.py launch` clears the previous run's outputs (on an iPhone it leaves a placeholder
 report.json instead), so a pull right after a launch waits for the new run's report and never

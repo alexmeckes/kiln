@@ -17,6 +17,8 @@ import subprocess
 import sys
 import time
 
+import pathlib as _kiln_pathlib, sys as _kiln_sys
+if str((_kiln_pathlib.Path(__file__).resolve().parent / 'dev')) not in _kiln_sys.path: _kiln_sys.path.insert(0, str(_kiln_pathlib.Path(__file__).resolve().parent / 'dev'))
 from verify_resume import Receipts, ResumeError, atomic_json, run_lock
 from verification_sources import EXCLUDED, Failure, inventory, require_same
 from verification_diagnostics import checked_preview, checked_scenario_cause, MAX_CAUSES, scenario_rerun
@@ -478,7 +480,7 @@ class Runner:
         policy_path = args.output / "ui-policy.json"
         policy_input = args.output / "ui-policy-input.json"
         policy_input.write_text(json.dumps(args.ui_policy) + "\n", encoding="utf-8")
-        self.command("ui-policy", [args.node, ROOT / "scripts/ui-checks.mjs", policy_input], envelope=False)
+        self.command("ui-policy", [args.node, ROOT / "scripts/dev/ui-checks.mjs", policy_input], envelope=False)
         suite = self.engine("suite", "test-suite")
         if not suite.get("case_count"):
             raise Failure("empty_suite", "Declare at least one meaningful scenario in engine.toml tests")
@@ -488,7 +490,7 @@ class Runner:
         native_sources = inventory(args.project)
         native_output = args.output / "native-feedback"
         self.report["native_feedback_report"] = str(native_output / "report.json")
-        self.command("native-feedback", [sys.executable, ROOT / "scripts/verify-native-feedback.py",
+        self.command("native-feedback", [sys.executable, ROOT / "scripts/verify/verify-native-feedback.py",
                      "--project", args.project, "--engine", args.engine,
                      "--suite", args.output / "suite.json", "--output", native_output,
                      "--timeout", str(args.timeout)], envelope=False)
@@ -541,7 +543,7 @@ class Runner:
             raise Failure("suite_changed", "Declared tests changed while building; rerun after edits finish")
         self.report["development_build_id"] = build["build_id"]
         (args.output / "source-guard.json").write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
-        self.command("test", [args.node, ROOT / "scripts/verify-tests.mjs", "--project", args.project,
+        self.command("test", [args.node, ROOT / "scripts/verify/verify-tests.mjs", "--project", args.project,
                      "--engine", args.engine, "--build", args.output / "build.json",
                      "--suite", args.output / "suite.json", "--output", args.output / "test",
                      "--timeout-ms", str(min(args.timeout, 3600) * 1000), *evidence_args], envelope=False)
@@ -580,7 +582,7 @@ class Runner:
         self.accepted("test")
         self.stable("before-ui", build, sources)
         ui_output = args.output / "ui"
-        self.command("ui", [args.node, ROOT / "scripts/verify-ui.mjs", "--project", args.project,
+        self.command("ui", [args.node, ROOT / "scripts/verify/verify-ui.mjs", "--project", args.project,
                      "--engine", args.engine, "--discovery", args.output / "discovery.json",
                      "--output", ui_output, "--policy", policy_path,
                      "--timeout-ms", str(min(args.timeout, 3600) * 1000)], envelope=False)

@@ -9,8 +9,8 @@ A small game project for the mobile platform-services bridge (MH-09a). It instal
 It serves:
 
 - MobileCore's service bridge and the desktop embed driver's `services-mock` tape
-  (`scripts/check-mobile-embed.py --factory platform-mobile`, replayed in Wasm with
-  `scripts/check-mobile-replay.mjs`);
+  (`scripts/verify/check-mobile-embed.py --factory platform-mobile`, replayed in Wasm with
+  `scripts/verify/check-mobile-replay.mjs`);
 - the Kotlin shell smoke (`--package aab --channel lab`), where the template's empty module
   registry resolves **Watch ad** as `unsupported{platform}`.
 

@@ -4,7 +4,7 @@ import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { launchBrowser } from '../performance-browser.mjs';
+import { launchBrowser } from '../browser/performance-browser.mjs';
 import { measureButton, assertButtonGeometry } from './button-admission.mjs';
 const { values: args } = parseArgs({ options: { output: { type: 'string' } } });
 assert(args.output);

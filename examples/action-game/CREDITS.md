@@ -15,4 +15,4 @@ for this engine example. License text and source hashes are retained in the proj
 under `content/character`.
 
 The adaptive music stems and new cue effects are original procedural PCM sounds
-from this repository's `scripts/audio_assets.py`. They use no external recordings.
+from this repository's `scripts/dev/audio_assets.py`. They use no external recordings.

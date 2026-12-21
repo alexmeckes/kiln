@@ -77,7 +77,7 @@ const hostChecks = [
 
 for (const [index, check] of hostChecks.entries()) {
   console.log(`\nHost check ${index + 1}/${hostChecks.length}: ${check}`);
-  const script = fileURLToPath(new URL(check, import.meta.url));
+  const script = fileURLToPath(new URL(`host/${check}`, import.meta.url));
   const result = spawnSync(process.execPath, [script], { cwd: root, stdio: 'inherit' });
   if (result.error) {
     console.error(`Could not start ${check}: ${result.error.message}`);

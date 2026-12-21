@@ -13,7 +13,7 @@ shared. Switching composition changes the catalog and schedule, so use fresh
 exact-checkpoint slots for the selected build.
 
 To measure both configurations from the engine repository, run
-`python3 scripts/check-workshop-cold-profile.py --compare focused-composition --output NEW_DIRECTORY`.
+`python3 scripts/verify/check-workshop-cold-profile.py --compare focused-composition --output NEW_DIRECTORY`.
 It selects the feature in a private copy and compares every declared scenario
 and save observation. Pass `--baseline-first` with a second output directory
 to reverse the run order.

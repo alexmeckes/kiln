@@ -75,7 +75,7 @@ jobs:
             .tools
           key: desktop-downloads-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - run: npm ci
-      - run: node scripts/check-desktop-storage.mjs
+      - run: node scripts/host/check-desktop-storage.mjs
       - name: Package, request and persistence contracts
         run: cargo test -p engine_desktop --locked
       - name: Compile native window and device integration
@@ -87,7 +87,7 @@ jobs:
       - run: cargo build -p engine_cli --locked
       - run: ./scripts/build-web.sh
       - name: Native app save, exit, relaunch and exact restore
-        run: ${{ matrix.python }} scripts/check-desktop-export.py --output test-results/desktop
+        run: ${{ matrix.python }} scripts/verify/check-desktop-export.py --output test-results/desktop
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:

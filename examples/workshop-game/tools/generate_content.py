@@ -20,6 +20,8 @@ import wave
 ROOT = Path(__file__).resolve().parents[1]
 SDK = (ROOT / tomllib.loads((ROOT / "engine.toml").read_text())["engine_path"]).resolve()
 sys.path.insert(0, str(SDK / "scripts"))
+import pathlib as _kiln_pathlib, sys as _kiln_sys
+if str((_kiln_pathlib.Path(__file__).resolve().parents[3] / 'scripts' / 'dev')) not in _kiln_sys.path: _kiln_sys.path.insert(0, str(_kiln_pathlib.Path(__file__).resolve().parents[3] / 'scripts' / 'dev'))
 from example_ui_layout import compose
 PNG = '3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134'
 GLB = '775e4782601308d3727fa42c96802fefd184f1d64a4910381eb8dd3f8f2a6b79'

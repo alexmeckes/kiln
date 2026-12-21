@@ -5,6 +5,8 @@ import json
 import subprocess
 import sys
 
+import pathlib as _kiln_pathlib, sys as _kiln_sys
+if str((_kiln_pathlib.Path(__file__).resolve().parent / 'dev')) not in _kiln_sys.path: _kiln_sys.path.insert(0, str(_kiln_pathlib.Path(__file__).resolve().parent / 'dev'))
 import evidence_storage as storage
 
 

@@ -21,7 +21,7 @@ REQUIRED_CONTROLS = {
 }
 EXECUTABLE_PATHS = {
     "protocol": SDK / "docs/agent-campaign-evaluation.md",
-    "runner": SDK / "scripts/run-agent-evaluation.py",
+    "runner": SDK / "scripts/dev/run-agent-evaluation.py",
     "launcher": Path(__file__), "support": Path(__file__).with_name("support.py"),
     "scorer": Path(__file__).with_name("evaluate.mjs"),
     "score_wrapper": Path(__file__).with_name("score.py"),
@@ -30,16 +30,16 @@ EXECUTABLE_PATHS = {
     "specification": Path(__file__).with_name("specification.py"),
     "tape_recorder": Path(__file__).with_name("record-tapes.mjs"),
     "helper_tests": Path(__file__).with_name("test_helpers.py"),
-    "browser": SDK / "scripts/check-world-browser.mjs",
+    "browser": SDK / "scripts/browser/check-world-browser.mjs",
     "mission_browser": Path(__file__).with_name("check-mission-browser.mjs"),
     "button_admission": Path(__file__).with_name("button-admission.mjs"),
     "button_controls": Path(__file__).with_name("check-button-controls.mjs"),
-    "delivery_classifier": SDK / "scripts/browser-stream-evidence.mjs",
-    "delivery_controls": SDK / "scripts/check-world-host.mjs",
-    "browser_support": SDK / "scripts/performance-browser.mjs",
-    "runtime_identity": SDK / "scripts/browser-runtime-identity.mjs",
-    "observation_tests": SDK / "scripts/check-player-observation-contract.mjs",
-    "player_contract": SDK / "scripts/player-observation-contract.mjs",
+    "delivery_classifier": SDK / "scripts/browser/browser-stream-evidence.mjs",
+    "delivery_controls": SDK / "scripts/host/check-world-host.mjs",
+    "browser_support": SDK / "scripts/browser/performance-browser.mjs",
+    "runtime_identity": SDK / "scripts/browser/browser-runtime-identity.mjs",
+    "observation_tests": SDK / "scripts/host/check-player-observation-contract.mjs",
+    "player_contract": SDK / "scripts/browser/player-observation-contract.mjs",
     "package_lock": SDK / "package-lock.json",
 }
 REQUIRED_PINS = set(EXECUTABLE_PATHS)

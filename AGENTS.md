@@ -62,7 +62,7 @@ Rust and wasm-bindgen versions are pinned. Do not hand-edit generated `web/pkg`.
 for saves and compile shells for the actual host triple. Export must preserve the
 selected preview and release scene locks before shell compilation. Desktop runtime
 changes require `cargo clippy -p engine_desktop --features shell --all-targets
---locked -- -D warnings` and real native `scripts/check-desktop-export.py`
+--locked -- -D warnings` and real native `scripts/verify/check-desktop-export.py`
 acceptance on the affected OS; layout tests alone are not native execution evidence.
 
 `docs/native-player.md` defines `--backend native` and its explicit device bounds
@@ -71,7 +71,7 @@ Keep the selected game's factory, dependency features, locked versions and build
 profile intact. CPU content verification must not open devices. Admit complete
 candidate UI/audio/GPU state before publishing a load or world transition;
 device callbacks never change simulation state. Native changes also require
-native-feature Clippy and `scripts/check-native-player.py`; exact Wasm replay
+native-feature Clippy and `scripts/browser/check-native-player.py`; exact Wasm replay
 does not establish matching pixels, speaker output or another OS's support.
 
 `docs/mobile-exports.md` and `docs/ios-exports.md` define the shared mobile host.
@@ -81,7 +81,7 @@ resume admits devices before ticking. iOS retains its key window. Cross-build th
 actual platform, preserve the selected factory and distinguish unsigned device
 packages from phone execution. Shared loop changes require the affected target’s
 Clippy plus real touch/lifecycle/save checks on both mobile hosts; compare their
-complete recorded state with `scripts/check-mobile-replay.mjs`. The iOS XCTest
+complete recorded state with `scripts/verify/check-mobile-replay.mjs`. The iOS XCTest
 check owns and removes its temporary DerivedData; never erase a user's Simulator.
 
 ## Author through public operations
@@ -150,7 +150,7 @@ never repin changed live recipe sources on restart.
 
 Use `crates/engine_core/examples/support/motion.rs` as the minimal complete custom plugin. Register serializable typed data, validators, named actions and ordered systems. Components/resources participate in snapshots and checkpoints. Legacy system access metadata is advisory; opt-in checked callbacks use the restricted typed view described in `docs/system-access.md`. Plugins remain trusted Rust code. Returned system errors quarantine the runtime rather than rolling arbitrary writes back.
 
-Scenario assertions address generic state by JSON pointer. Check `result.passed`, not just transport `ok`. See `examples/physics.scenario.json` and `scripts/check-agent-workflow.py` for complete public-interface examples. For high-volume 2D rendering, UI, and host storage contracts, use `engine.sprite_batches@1`, `UiWorldAnchor.position`, `UiTextSpan.binding`, `UiImage.overlays`, and `host.save`/`host.write_document` where registered. To replay an already-built paired release directly without recompiling, run `node scripts/verify-simulation.mjs --current-release --project PROJECT --output NEW_DIR --gzip-snapshots`.
+Scenario assertions address generic state by JSON pointer. Check `result.passed`, not just transport `ok`. See `examples/physics.scenario.json` and `scripts/verify/check-agent-workflow.py` for complete public-interface examples. For high-volume 2D rendering, UI, and host storage contracts, use `engine.sprite_batches@1`, `UiWorldAnchor.position`, `UiTextSpan.binding`, `UiImage.overlays`, and `host.save`/`host.write_document` where registered. To replay an already-built paired release directly without recompiling, run `node scripts/verify-simulation.mjs --current-release --project PROJECT --output NEW_DIR --gzip-snapshots`.
 
 Choose checks from [the task-based code map](docs/code-map.md#where-to-make-a-change).
 Run the affected crate/test target first, then the relevant public workflow or
@@ -177,7 +177,7 @@ auto-discovered integration targets run with `--test target_name`. For example,
 | Terrain, sprites or platforms          | Feature/physics tests, CLI preparation tests when affected, and the relevant Engine Lab proof                  |
 | Browser/renderer/device behavior       | Host tests; renderer changes also need Wasm Clippy, shader tests and a real browser check of affected backends |
 | Desktop runtime                        | Native shell Clippy and actual OS acceptance described above                                                   |
-| Parallel passes or hot-path performance | Affected sequential-vs-parallel bit-exact parity tests, `wasm32` `cargo check`, and `python scripts/check-perf-smoke.py` |
+| Parallel passes or hot-path performance | Affected sequential-vs-parallel bit-exact parity tests, `wasm32` `cargo check`, and `python scripts/verify/check-perf-smoke.py` |
 
 The [scripts guide](scripts/README.md) states prerequisites and output effects.
 Bundled runtime conformance uses fresh `target/debug/kiln` (or `engine` alias) and `web/pkg`;
@@ -224,7 +224,7 @@ one Cargo target across independent games. Use focused crate/target checks befor
 broad workspace checks, and iteration verification before full export acceptance.
 
 Disposable proof owners must stop their child processes and call
-`scripts/build_storage.py::finish_proof` from `finally`, on success and failure.
+`scripts/dev/build_storage.py::finish_proof` from `finally`, on success and failure.
 Keep authored fixtures, logs, reports, saves and exports. Cache retention requires
 an explicit `--keep-build-cache` for a specific ongoing investigation. Report
 cleanup failures; do not silently claim artifacts were removed. Do not perform

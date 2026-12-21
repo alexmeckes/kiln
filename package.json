@@ -11,7 +11,7 @@
     "performance:player": "node scripts/performance-player.mjs",
     "capture:debug": "node scripts/capture-debug-session.mjs",
     "capture:batch": "node scripts/capture-batch.mjs",
-    "test:player": "node scripts/check-player.mjs"
+    "test:player": "node scripts/browser/check-player.mjs"
   },
   "devDependencies": {
     "playwright": "1.63.0",

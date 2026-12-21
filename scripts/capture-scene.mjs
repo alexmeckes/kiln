@@ -18,8 +18,8 @@ import { tmpdir } from 'node:os';
 import { resolve, dirname, join, sep, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { argumentsMap, staticServer, launchBrowser } from './performance-browser.mjs';
-import { requireExactCaptureState } from './compare-capture-state.mjs';
+import { argumentsMap, staticServer, launchBrowser } from './browser/performance-browser.mjs';
+import { requireExactCaptureState } from './dev/compare-capture-state.mjs';
 
 const execute = promisify(execFile);
 const SDK = fileURLToPath(new URL('../', import.meta.url));

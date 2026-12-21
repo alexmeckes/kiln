@@ -142,8 +142,8 @@ before transmission. Full regeneration also installs the same controller through
 Focused acceptance for the current controller:
 
 ```sh
-node scripts/check-signal-animation.mjs --output test-results/signal-animation --gzip-snapshots
-node scripts/check-animation-controller-browser.mjs --output test-results/signal-animation-browser --backend all --gzip-snapshots
+node scripts/verify/check-signal-animation.mjs --output test-results/signal-animation --gzip-snapshots
+node scripts/browser/check-animation-controller-browser.mjs --output test-results/signal-animation-browser --backend all --gzip-snapshots
 ```
 
 Use fresh output directories. The animation and navigation probes
@@ -189,9 +189,9 @@ intentional base scene regeneration to restore navigation components.
 The separate `scenes/navigation.scene.json` course stays outside the campaign graph.
 Keys **1**, **2**, **3** request a wall detour, a disconnected island and return home;
 **B** toggles a physical corridor barrier. Enable Studio's **Routes** overlay to
-inspect the planned route and progress. `node scripts/check-signal-navigation.mjs
+inspect the planned route and progress. `node scripts/verify/check-signal-navigation.mjs
 --output NEW_DIRECTORY --gzip-snapshots` from the SDK root checks complete native/Wasm snapshots
-and saved route continuation; `scripts/check-navigation-browser.mjs` exercises
+and saved route continuation; `scripts/browser/check-navigation-browser.mjs` exercises
 physical controls, both GPU backends and the shipped overlay. See
 [engine navigation contracts](../../docs/navigation.md) for bounds and exclusions.
 
@@ -208,8 +208,8 @@ gravity and explicit alpha/additive blending. Each emitter owns a bounded pool o
 regenerating the mission:
 
 ```sh
-python3 scripts/author-game-effects.py --project action-game
-node scripts/check-game-effects.mjs --game signal --output test-results/signal-effects
+python3 scripts/dev/author-game-effects.py --project action-game
+node scripts/verify/check-game-effects.mjs --game signal --output test-results/signal-effects
 ```
 
 Run those commands from the SDK root and use a fresh evidence directory. Authoring

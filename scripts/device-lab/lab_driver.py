@@ -292,7 +292,7 @@ class Device:
 
 def check_report(directory, mode):
     """`check-lab-report.py` on a pulled directory (no device): (passed, summary text)."""
-    result = subprocess.run([sys.executable, str(REPO / 'scripts/check-lab-report.py'), str(directory), '--expect-complete', '--expect-mode', mode],
+    result = subprocess.run([sys.executable, str(REPO / 'scripts/verify/check-lab-report.py'), str(directory), '--expect-complete', '--expect-mode', mode],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
     return result.returncode == 0, result.stdout.strip()
 

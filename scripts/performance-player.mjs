@@ -12,7 +12,7 @@ import {
   boundedInteger,
   distribution,
   withTimeout,
-} from './performance-browser.mjs';
+} from './browser/performance-browser.mjs';
 
 const options = argumentsMap();
 if (!options.has('export') || !options.has('name'))

@@ -108,7 +108,7 @@ full report alongside the exact resolved scene writes and before/after inputs.
 with exact binary64 number semantics; it does not hash sorted JSON text. It is
 independent of object-key serialization order and can be checked against the
 report extracted from the bundle using the independent JavaScript
-[`canonicalHash` helper](../scripts/character-evaluation-helpers.mjs).
+[`canonicalHash` helper](../scripts/dev/character-evaluation-helpers.mjs).
 
 Preparation establishes static validity. Run `evaluate`, or `job_start` followed
 by `job_status`, and check the candidate's `passed` result. Every pinned mandatory

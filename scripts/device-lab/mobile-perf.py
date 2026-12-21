@@ -62,7 +62,11 @@ SOAK_GRACE_S = 120
 TOUCH_RUN_S = 60
 TAP_PERIOD_S = 0.5
 CYCLE_S = 10
-CHECK_SCRIPTS = {'android': 'check-mobile-player.py', 'ios-sim': 'check-ios-player.py', 'ios-device': 'check-ios-device.py'}
+CHECK_SCRIPTS = {
+    'android': 'browser/check-mobile-player.py',
+    'ios-sim': 'browser/check-ios-player.py',
+    'ios-device': 'verify/check-ios-device.py',
+}
 
 
 class Context:
