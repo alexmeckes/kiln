@@ -224,6 +224,85 @@ pub(super) struct TextureAsset {
 pub(super) struct SkinBinding {
     pub(super) buffer: wgpu::Buffer,
     pub(super) group: wgpu::BindGroup,
+    pub(super) last_palette: Box<[[[f32; 4]; 4]; engine_assets::MAX_JOINTS]>,
+}
+
+/// Bounded per-buffer upload cache that skips `queue.write_buffer` when a frame's
+/// staged slice is byte-for-byte identical to the last upload into the same GPU buffer.
+pub(super) struct UploadCache<T> {
+    last: Vec<T>,
+}
+
+impl<T> Default for UploadCache<T> {
+    fn default() -> Self {
+        Self { last: Vec::new() }
+    }
+}
+
+impl<T: Pod> UploadCache<T> {
+    #[inline]
+    pub(super) fn invalidate(&mut self) {
+        self.last.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_for_test(&mut self, data: &[T], resized: bool) -> bool {
+        if resized {
+            self.last.clear();
+        }
+        if data.is_empty() {
+            return false;
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(data);
+        if bytes.len() <= staging::PER_BUFFER_LIMIT {
+            if !resized && bytemuck::cast_slice::<T, u8>(&self.last) == bytes {
+                return false;
+            }
+            self.last.clear();
+            self.last.extend_from_slice(data);
+            true
+        } else {
+            if self.last.capacity() * std::mem::size_of::<T>() > staging::PER_BUFFER_LIMIT {
+                self.last = Vec::new();
+            } else {
+                self.last.clear();
+            }
+            true
+        }
+    }
+
+    pub(super) fn write_if_changed(
+        &mut self,
+        queue: &wgpu::Queue,
+        buffer: &wgpu::Buffer,
+        data: &[T],
+        resized: bool,
+    ) -> bool {
+        if resized {
+            self.last.clear();
+        }
+        if data.is_empty() {
+            return false;
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(data);
+        if bytes.len() <= staging::PER_BUFFER_LIMIT {
+            if !resized && bytemuck::cast_slice::<T, u8>(&self.last) == bytes {
+                return false;
+            }
+            queue.write_buffer(buffer, 0, bytes);
+            self.last.clear();
+            self.last.extend_from_slice(data);
+            true
+        } else {
+            if self.last.capacity() * std::mem::size_of::<T>() > staging::PER_BUFFER_LIMIT {
+                self.last = Vec::new();
+            } else {
+                self.last.clear();
+            }
+            queue.write_buffer(buffer, 0, bytes);
+            true
+        }
+    }
 }
 #[derive(serde::Serialize)]
 pub(super) struct ViewReceipt {
@@ -444,6 +523,46 @@ pub(super) struct BatchPassState {
     pub(super) skin: Option<Option<usize>>,
     pub(super) dynamic_instances_bound: bool,
     pub(super) geometry: Option<Geometry>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TransparentPipelineKey {
+    Particles {
+        program: Option<ProgramId>,
+        additive: bool,
+    },
+    Trail {
+        program: Option<ProgramId>,
+        dimension: engine_features::TrailDimension,
+        additive: bool,
+    },
+    Mesh,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TransparentGroup1<'a> {
+    Shadow,
+    Texture { id: Option<&'a str>, linear: bool },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TransparentVertex0 {
+    Particles,
+    Trails,
+    Mesh,
+}
+
+/// Deduplicates pipeline, bind-group, and vertex-buffer binds across mixed
+/// transparent draws (particles, trails, and transparent meshes) in one pass.
+#[derive(Default)]
+pub(super) struct TransparentPassState<'a> {
+    pub(super) pipeline: Option<TransparentPipelineKey>,
+    pub(super) camera_bound: bool,
+    pub(super) group1: Option<TransparentGroup1<'a>>,
+    pub(super) material_slot: Option<usize>,
+    pub(super) soft_bound: bool,
+    pub(super) vertex0: Option<TransparentVertex0>,
+    pub(super) mesh_state: BatchPassState,
 }
 
 pub(super) type SpriteMaterialCacheKey = (

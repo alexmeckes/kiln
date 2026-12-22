@@ -28,7 +28,8 @@ impl SceneRenderer {
         exclude_view_textures: bool,
         pre_debug: Option<&debug::Frame>,
         presence: EntityPresence,
-    ) -> Result<(), RenderError> {
+        submit_now: bool,
+    ) -> Result<Option<wgpu::CommandEncoder>, RenderError> {
         // Every Result exit returns cleared, bounded storage to the renderer.
         // GPU writes copy these owned values; no borrowed scene data survives.
         let mut buffers = ViewScratch {
@@ -45,6 +46,7 @@ impl SceneRenderer {
             exclude_view_textures,
             pre_debug,
             presence,
+            submit_now,
             &mut buffers,
         );
         buffers.containers.recycle();
@@ -65,8 +67,9 @@ impl SceneRenderer {
         exclude_view_textures: bool,
         pre_debug: Option<&debug::Frame>,
         presence: EntityPresence,
+        submit_now: bool,
         staging: &mut ViewScratch,
-    ) -> Result<(), RenderError> {
+    ) -> Result<Option<wgpu::CommandEncoder>, RenderError> {
         #[cfg(feature = "allocation-tracing")]
         let mut work = crate::allocation_probe::Scope::new();
         // Use the exact padded/snapped projection used by this view's shaders.
@@ -154,7 +157,7 @@ impl SceneRenderer {
         };
         let view_camera = self.effective_camera();
         let view_aspect = self.aspect();
-        let view_projection = view_camera.matrix(view_aspect);
+        let view_projection = self.view_projection;
         let view_frustum = view_projection
             .to_cols_array()
             .iter()
@@ -358,17 +361,18 @@ impl SceneRenderer {
         self.trail_vertex_count = trail_scratch.vertices.len();
         self.culled_trails = trail_statistics.culled_strips as u32;
         self.trail_statistics = trail_statistics;
+        let mut trail_resized = false;
         if trail_scratch.vertices.len() > self.trail_capacity {
             self.trail_capacity = trail_scratch.vertices.len().next_power_of_two();
             self.trail_buffer = trails_gpu::vertex_buffer(&self.device, self.trail_capacity);
+            trail_resized = true;
         }
-        if !trail_scratch.vertices.is_empty() {
-            self.queue.write_buffer(
-                &self.trail_buffer,
-                0,
-                bytemuck::cast_slice(&trail_scratch.vertices),
-            );
-        }
+        self.trail_upload_cache.write_if_changed(
+            &self.queue,
+            &self.trail_buffer,
+            &trail_scratch.vertices,
+            trail_resized,
+        );
         self.particle_count = particle_instances.len();
         self.particle_culled = particle_frame.culled;
         self.culled_particles = particle_frame.frustum_culled as u32;
@@ -570,14 +574,18 @@ impl SceneRenderer {
         }
         self.mesh_instance_count = instances.len() + static_count;
         self.mesh_batch_count = batches.len();
+        let mut instance_resized = false;
         if instances.len() > self.instance_capacity {
             self.instance_capacity = instances.len().next_power_of_two();
             self.instance_buffer = instance_buffer(&self.device, self.instance_capacity);
+            instance_resized = true;
         }
-        if !instances.is_empty() {
-            self.queue
-                .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
-        }
+        self.instance_upload_cache.write_if_changed(
+            &self.queue,
+            &self.instance_buffer,
+            instances,
+            instance_resized,
+        );
         let shadow_plan = self.prepare_lighting_and_uniforms(
             entities,
             mesh_particles,
@@ -606,10 +614,8 @@ impl SceneRenderer {
         lines.extend_from_slice(&debug.depth);
         let debug_depth_end = lines.len() as u32;
         lines.extend_from_slice(&debug.overlay);
-        if !lines.is_empty() {
-            self.queue
-                .write_buffer(&self.line_buffer, 0, bytemuck::cast_slice(lines));
-        }
+        self.line_upload_cache
+            .write_if_changed(&self.queue, &self.line_buffer, lines, false);
         let line_counts = OverlayLineCounts {
             grid_count,
             editor_count,
@@ -634,12 +640,10 @@ impl SceneRenderer {
             target.size,
             self.soft_depth_projection(target.size),
         );
-        let camera = self.effective_camera();
-        let camera_frustum =
-            (!camera.flat_2d).then(|| gpu_bounds::FrustumPlanes::new(self.view_projection));
+        let camera_frustum = (!view_camera.flat_2d).then_some(view_frustum).flatten();
         let opaque_order = &mut staging.containers.opaque_order;
         if camera_frustum.is_some() {
-            order_opaque_batches_front_to_back(batches, camera.eye(), opaque_order);
+            order_opaque_batches_front_to_back(batches, view_camera.eye(), opaque_order);
         } else {
             opaque_order.clear();
             opaque_order.extend(
@@ -666,23 +670,6 @@ impl SceneRenderer {
                 cutout_batches: &cutout_batches,
             },
         );
-        let (opaque_front_to_back_draws, mut main_culled_draws, mut main_culled_instances) = self
-            .encode_lit_scene_pass(
-                &mut encoder,
-                &LitSceneContext {
-                    target,
-                    grid_count,
-                    batches,
-                    opaque_order,
-                    instances,
-                    instance_world_bounds: &staging.containers.instance_world_bounds,
-                    camera_frustum: camera_frustum.as_ref(),
-                    cutout_batches: &cutout_batches,
-                    cutout_materials: &staging.containers.cutout_materials,
-                    sprite_materials,
-                    sprite_material_slots: &staging.containers.sprite_material_slots,
-                },
-            );
         if presence.gpu_particles {
             self.compute_gpu_particles(&mut encoder, entities, &gpu_visible)?;
         } else {
@@ -700,17 +687,44 @@ impl SceneRenderer {
             sprite_material_slots: &staging.containers.sprite_material_slots,
             weighted,
         };
-        let (oit_cd, oit_ci) = self.encode_oit_passes(&mut encoder, &transparent_ctx);
-        main_culled_draws = main_culled_draws.saturating_add(oit_cd);
-        main_culled_instances = main_culled_instances.saturating_add(oit_ci);
-        let (sorted_cd, sorted_ci) = self.encode_sorted_transparent_and_xy_pass(
-            &mut encoder,
-            &transparent_ctx,
-            &mut xy_draws,
-            &staging.containers.xy_materials,
-        );
-        self.main_culled_draws = main_culled_draws.saturating_add(sorted_cd);
-        self.main_culled_instances = main_culled_instances.saturating_add(sorted_ci);
+        let can_merge_transparent = target.outline.is_none() && target.oit.is_none();
+        let (opaque_front_to_back_draws, mut main_culled_draws, mut main_culled_instances) = self
+            .encode_lit_scene_pass(
+                &mut encoder,
+                &LitSceneContext {
+                    target,
+                    grid_count,
+                    batches,
+                    opaque_order,
+                    instances,
+                    instance_world_bounds: &staging.containers.instance_world_bounds,
+                    camera_frustum: camera_frustum.as_ref(),
+                    cutout_batches: &cutout_batches,
+                    cutout_materials: &staging.containers.cutout_materials,
+                    sprite_materials,
+                    sprite_material_slots: &staging.containers.sprite_material_slots,
+                },
+                can_merge_transparent.then_some((
+                    &transparent_ctx,
+                    &mut xy_draws,
+                    staging.containers.xy_materials.as_slice(),
+                )),
+            );
+        if !can_merge_transparent {
+            let (oit_cd, oit_ci) = self.encode_oit_passes(&mut encoder, &transparent_ctx);
+            main_culled_draws = main_culled_draws.saturating_add(oit_cd);
+            main_culled_instances = main_culled_instances.saturating_add(oit_ci);
+            let (sorted_cd, sorted_ci) = self.encode_sorted_transparent_and_xy_pass(
+                &mut encoder,
+                &transparent_ctx,
+                &mut xy_draws,
+                &staging.containers.xy_materials,
+            );
+            main_culled_draws = main_culled_draws.saturating_add(sorted_cd);
+            main_culled_instances = main_culled_instances.saturating_add(sorted_ci);
+        }
+        self.main_culled_draws = main_culled_draws;
+        self.main_culled_instances = main_culled_instances;
         self.opaque_front_to_back_draws = opaque_front_to_back_draws;
         self.encode_post_and_overlay_passes(
             &mut encoder,
@@ -720,7 +734,11 @@ impl SceneRenderer {
             &staging.containers.post_material_slots,
             line_counts,
         );
-        self.queue.submit([encoder.finish()]);
-        Ok(())
+        if submit_now {
+            self.queue.submit([encoder.finish()]);
+            Ok(None)
+        } else {
+            Ok(Some(encoder))
+        }
     }
 }

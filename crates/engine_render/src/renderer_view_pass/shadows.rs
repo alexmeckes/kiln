@@ -149,8 +149,23 @@ impl SceneRenderer {
                 1. / self.shadow_size as f32,
             ],
         };
-        self.queue
-            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniforms));
+        let camera_unchanged = self
+            .camera_uniforms_uploaded
+            .as_deref()
+            .is_some_and(|prev| bytemuck::bytes_of(prev) == bytemuck::bytes_of(&uniforms));
+        if !camera_unchanged {
+            self.queue
+                .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniforms));
+            if let Some(cached) = self.camera_uniforms_uploaded.as_deref_mut() {
+                *cached = uniforms;
+            } else {
+                self.camera_uniforms_uploaded = Some(Box::new(uniforms));
+            }
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            {
+                self.camera_uniform_uploads += 1;
+            }
+        }
         if lighting2d_active {
             let lighting2d = lighting2d_scratch.expect("active lighting2d scratch");
             let unchanged = self
@@ -236,8 +251,19 @@ impl SceneRenderer {
             });
             let mut far_uniforms = plan.uniforms;
             far_uniforms.light_projection = plan.light_projection_far.to_cols_array_2d();
-            self.queue
-                .write_buffer(far_buffer, 0, bytemuck::bytes_of(&far_uniforms));
+            let far_unchanged = self
+                .far_shadow_uniforms_uploaded
+                .as_deref()
+                .is_some_and(|prev| bytemuck::bytes_of(prev) == bytemuck::bytes_of(&far_uniforms));
+            if !far_unchanged {
+                self.queue
+                    .write_buffer(far_buffer, 0, bytemuck::bytes_of(&far_uniforms));
+                if let Some(cached) = self.far_shadow_uniforms_uploaded.as_deref_mut() {
+                    *cached = far_uniforms;
+                } else {
+                    self.far_shadow_uniforms_uploaded = Some(Box::new(far_uniforms));
+                }
+            }
         }
         self.shadow_culled_draws = 0;
         self.shadow_culled_instances = 0;
@@ -347,6 +373,7 @@ impl SceneRenderer {
                         ],
                     });
                     self.local_shadow_uniforms.push((buffer, group));
+                    self.local_shadow_uniforms_uploaded.push(None);
                 }
                 for (index, projection) in plan
                     .local_plan
@@ -357,11 +384,26 @@ impl SceneRenderer {
                 {
                     let mut face_uniforms = plan.uniforms;
                     face_uniforms.light_projection = *projection;
-                    self.queue.write_buffer(
-                        &self.local_shadow_uniforms[index].0,
-                        0,
-                        bytemuck::bytes_of(&face_uniforms),
-                    );
+                    let face_unchanged = self.local_shadow_uniforms_uploaded[index]
+                        .as_deref()
+                        .is_some_and(|prev| {
+                            bytemuck::bytes_of(prev) == bytemuck::bytes_of(&face_uniforms)
+                        });
+                    if !face_unchanged {
+                        self.queue.write_buffer(
+                            &self.local_shadow_uniforms[index].0,
+                            0,
+                            bytemuck::bytes_of(&face_uniforms),
+                        );
+                        if let Some(cached) =
+                            self.local_shadow_uniforms_uploaded[index].as_deref_mut()
+                        {
+                            *cached = face_uniforms;
+                        } else {
+                            self.local_shadow_uniforms_uploaded[index] =
+                                Some(Box::new(face_uniforms));
+                        }
+                    }
                 }
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

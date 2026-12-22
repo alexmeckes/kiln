@@ -123,19 +123,6 @@ impl SceneRenderer {
         }
     }
 
-    fn draw_mesh_batch(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        batch: &Batch,
-        soft: bool,
-        weighted: Option<oit::Phase>,
-    ) {
-        let mut state = BatchPassState::default();
-        pass.set_bind_group(0, &self.camera_group, &[]);
-        pass.set_bind_group(1, &self.shadow_group, &[]);
-        self.draw_mesh_batch_stateful(pass, batch, soft, weighted, &mut state);
-    }
-
     fn draw_mesh_batch_stateful(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -514,8 +501,11 @@ impl SceneRenderer {
         let matrices: [[[f32; 4]; 4]; engine_assets::MAX_JOINTS] =
             std::array::from_fn(|i| palette[i].to_cols_array_2d());
         let data: &[u8] = bytemuck::cast_slice(&matrices);
-        if let Some(existing) = self.skin_pool.get(slot) {
-            self.queue.write_buffer(&existing.buffer, 0, data);
+        if let Some(existing) = self.skin_pool.get_mut(slot) {
+            if bytemuck::cast_slice::<_, u8>(&*existing.last_palette) != data {
+                self.queue.write_buffer(&existing.buffer, 0, data);
+                *existing.last_palette = matrices;
+            }
         } else {
             self.skin_pool
                 .push(skin_binding(&self.device, &self.skin_layout, palette));
@@ -659,104 +649,188 @@ impl SceneRenderer {
         }
         self.cmp_texture_key(a.toon_palette, b.toon_palette)
     }
-    pub(super) fn draw_trail_batch(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_trail_batch<'a>(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        chunk: &trails::Batch<'_>,
+        chunk: &trails::Batch<'a>,
         material: &MaterialKey,
         material_slot: usize,
         soft: &wgpu::BindGroup,
         weighted: Option<oit::Phase>,
+        state: &mut TransparentPassState<'a>,
     ) {
-        let pipelines = self.scene_pipelines();
-        let pipeline = match (chunk.dimension, chunk.additive) {
-            (engine_features::TrailDimension::Xy, false) => &pipelines.trails_xy,
-            (engine_features::TrailDimension::Xy, true) => &pipelines.additive_trails_xy,
-            (engine_features::TrailDimension::Billboard, false) => &pipelines.trails,
-            (engine_features::TrailDimension::Billboard, true) => &pipelines.additive_trails,
+        let pipeline_key = TransparentPipelineKey::Trail {
+            program: material.program,
+            dimension: chunk.dimension,
+            additive: chunk.additive,
         };
-        let texture = chunk.texture.map_or(&self.white_sprite, |id| {
-            &self.textures.get(id).unwrap().sprite_linear
-        });
-        pass.set_pipeline(if let Some(phase) = weighted {
-            self.oit.as_ref().unwrap().trails.get(phase)
-        } else {
-            pipeline
-        });
-        if let Some(id) = material.program {
-            let programs = self.programs.borrow();
-            let program = programs.programs.by_id(id).surface();
-            let color = if self.active_hdr {
-                program.hdr.as_ref().unwrap_or(&program.ldr)
+        if state.pipeline != Some(pipeline_key) {
+            if let Some(id) = material.program {
+                let programs = self.programs.borrow();
+                let program = programs.programs.by_id(id).surface();
+                let color = if self.active_hdr {
+                    program.hdr.as_ref().unwrap_or(&program.ldr)
+                } else {
+                    &program.ldr
+                };
+                let effects = &color.effects;
+                pass.set_pipeline(if let Some(phase) = weighted {
+                    program.effects_oit.as_ref().unwrap().trails.get(phase)
+                } else {
+                    match (chunk.dimension, chunk.additive) {
+                        (engine_features::TrailDimension::Xy, false) => &effects.trails_xy,
+                        (engine_features::TrailDimension::Xy, true) => &effects.additive_trails_xy,
+                        (engine_features::TrailDimension::Billboard, false) => &effects.trails,
+                        (engine_features::TrailDimension::Billboard, true) => {
+                            &effects.additive_trails
+                        }
+                    }
+                });
             } else {
-                &program.ldr
-            };
-            let effects = &color.effects;
-            pass.set_pipeline(if let Some(phase) = weighted {
-                program.effects_oit.as_ref().unwrap().trails.get(phase)
-            } else {
-                match (chunk.dimension, chunk.additive) {
-                    (engine_features::TrailDimension::Xy, false) => &effects.trails_xy,
-                    (engine_features::TrailDimension::Xy, true) => &effects.additive_trails_xy,
-                    (engine_features::TrailDimension::Billboard, false) => &effects.trails,
-                    (engine_features::TrailDimension::Billboard, true) => &effects.additive_trails,
-                }
-            });
+                let pipelines = self.scene_pipelines();
+                pass.set_pipeline(if let Some(phase) = weighted {
+                    self.oit.as_ref().unwrap().trails.get(phase)
+                } else {
+                    match (chunk.dimension, chunk.additive) {
+                        (engine_features::TrailDimension::Xy, false) => &pipelines.trails_xy,
+                        (engine_features::TrailDimension::Xy, true) => {
+                            &pipelines.additive_trails_xy
+                        }
+                        (engine_features::TrailDimension::Billboard, false) => &pipelines.trails,
+                        (engine_features::TrailDimension::Billboard, true) => {
+                            &pipelines.additive_trails
+                        }
+                    }
+                });
+            }
+            state.pipeline = Some(pipeline_key);
         }
-        pass.set_bind_group(0, &self.camera_group, &[]);
-        pass.set_bind_group(1, texture, &[]);
-        pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
-        pass.set_bind_group(3, soft, &[]);
-        pass.set_vertex_buffer(0, self.trail_buffer.slice(..));
+        if !state.camera_bound {
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            state.camera_bound = true;
+        }
+        let tex_key = TransparentGroup1::Texture {
+            id: chunk.texture,
+            linear: true,
+        };
+        if state.group1 != Some(tex_key) {
+            let texture = chunk.texture.map_or(&self.white_sprite, |id| {
+                &self.textures.get(id).unwrap().sprite_linear
+            });
+            pass.set_bind_group(1, texture, &[]);
+            state.group1 = Some(tex_key);
+        }
+        if state.material_slot != Some(material_slot) {
+            pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
+            state.material_slot = Some(material_slot);
+        }
+        if !state.soft_bound {
+            pass.set_bind_group(3, soft, &[]);
+            state.soft_bound = true;
+        }
+        if state.vertex0 != Some(TransparentVertex0::Trails) {
+            pass.set_vertex_buffer(0, self.trail_buffer.slice(..));
+            state.vertex0 = Some(TransparentVertex0::Trails);
+        }
         pass.draw(chunk.start..chunk.end, 0..1);
     }
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_transparent(
+    pub(super) fn draw_transparent<'a>(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        draw: &TransparentDraw<'_>,
+        draw: &TransparentDraw<'a>,
         batches: &[Batch],
         material: &MaterialKey,
         material_slot: usize,
         soft: &wgpu::BindGroup,
         weighted: Option<oit::Phase>,
+        state: &mut TransparentPassState<'a>,
     ) {
         match draw {
             TransparentDraw::Trail(batch) => {
-                self.draw_trail_batch(pass, batch, material, material_slot, soft, weighted)
+                self.draw_trail_batch(pass, batch, material, material_slot, soft, weighted, state)
             }
             TransparentDraw::Mesh(index) => {
-                self.draw_mesh_batch(pass, &batches[*index], false, weighted)
+                if state.pipeline != Some(TransparentPipelineKey::Mesh) {
+                    state.mesh_state = BatchPassState::default();
+                    state.pipeline = Some(TransparentPipelineKey::Mesh);
+                }
+                if !state.camera_bound {
+                    pass.set_bind_group(0, &self.camera_group, &[]);
+                    state.camera_bound = true;
+                }
+                if state.group1 != Some(TransparentGroup1::Shadow) {
+                    pass.set_bind_group(1, &self.shadow_group, &[]);
+                    state.group1 = Some(TransparentGroup1::Shadow);
+                }
+                self.draw_mesh_batch_stateful(
+                    pass,
+                    &batches[*index],
+                    false,
+                    weighted,
+                    &mut state.mesh_state,
+                );
+                state.material_slot = state.mesh_state.material_slot;
+                state.soft_bound = false;
+                state.vertex0 = Some(TransparentVertex0::Mesh);
             }
             TransparentDraw::Particles(batch) => {
-                pass.set_pipeline(if let Some(phase) = weighted {
-                    self.oit.as_ref().unwrap().particles.get(phase)
-                } else if batch.additive {
-                    &self.scene_pipelines().additive_particles
-                } else {
-                    &self.scene_pipelines().particles
-                });
-                if let Some(id) = material.program {
-                    let programs = self.programs.borrow();
-                    let program = programs.programs.by_id(id).surface();
-                    let color = if self.active_hdr {
-                        program.hdr.as_ref().unwrap_or(&program.ldr)
+                let pipeline_key = TransparentPipelineKey::Particles {
+                    program: material.program,
+                    additive: batch.additive,
+                };
+                if state.pipeline != Some(pipeline_key) {
+                    if let Some(id) = material.program {
+                        let programs = self.programs.borrow();
+                        let program = programs.programs.by_id(id).surface();
+                        let color = if self.active_hdr {
+                            program.hdr.as_ref().unwrap_or(&program.ldr)
+                        } else {
+                            &program.ldr
+                        };
+                        pass.set_pipeline(if let Some(phase) = weighted {
+                            program.effects_oit.as_ref().unwrap().particles.get(phase)
+                        } else if batch.additive {
+                            &color.effects.additive_particles
+                        } else {
+                            &color.effects.particles
+                        });
                     } else {
-                        &program.ldr
-                    };
-                    pass.set_pipeline(if let Some(phase) = weighted {
-                        program.effects_oit.as_ref().unwrap().particles.get(phase)
-                    } else if batch.additive {
-                        &color.effects.additive_particles
-                    } else {
-                        &color.effects.particles
-                    });
+                        pass.set_pipeline(if let Some(phase) = weighted {
+                            self.oit.as_ref().unwrap().particles.get(phase)
+                        } else if batch.additive {
+                            &self.scene_pipelines().additive_particles
+                        } else {
+                            &self.scene_pipelines().particles
+                        });
+                    }
+                    state.pipeline = Some(pipeline_key);
                 }
-                pass.set_bind_group(0, &self.camera_group, &[]);
-                pass.set_bind_group(1, self.quad_texture(batch), &[]);
-                pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
-                pass.set_bind_group(3, soft, &[]);
-                pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
+                if !state.camera_bound {
+                    pass.set_bind_group(0, &self.camera_group, &[]);
+                    state.camera_bound = true;
+                }
+                let tex_key = TransparentGroup1::Texture {
+                    id: batch.texture,
+                    linear: batch.linear,
+                };
+                if state.group1 != Some(tex_key) {
+                    pass.set_bind_group(1, self.quad_texture(batch), &[]);
+                    state.group1 = Some(tex_key);
+                }
+                if state.material_slot != Some(material_slot) {
+                    pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
+                    state.material_slot = Some(material_slot);
+                }
+                if !state.soft_bound {
+                    pass.set_bind_group(3, soft, &[]);
+                    state.soft_bound = true;
+                }
+                if state.vertex0 != Some(TransparentVertex0::Particles) {
+                    pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
+                    state.vertex0 = Some(TransparentVertex0::Particles);
+                }
                 pass.draw(0..6, batch.start..batch.end);
             }
         }

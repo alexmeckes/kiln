@@ -319,10 +319,11 @@ impl SceneRenderer {
         self.active_accumulation = prepared.key.accumulation;
         self.post_pass_count = 0;
         let mut view_receipt_count = 0usize;
-        let result: Result<(), RenderError> = (|| {
-            // draw_view submits before the next view writes shared camera,
-            // light and instance buffers. Encoding all views and submitting
-            // only once would let earlier views observe the final camera.
+        let result: Result<wgpu::CommandEncoder, RenderError> = (|| {
+            // Secondary views submit before the next view writes shared camera,
+            // light and instance buffers. The primary view draws last, so its
+            // command encoder carries straight into final composition and UI in
+            // one single queue submission.
             self.snapping_primary = false;
             for (view, target) in config.views.iter().zip(&prepared.views) {
                 self.camera = Camera::from_view_camera(&view.camera).map_err(error)?;
@@ -342,6 +343,7 @@ impl SceneRenderer {
                     exclude_view_textures,
                     view_debug,
                     presence,
+                    true,
                 )?;
                 if let Some(slot) = self.view_receipts.get_mut(view_receipt_count) {
                     if slot.id != view.id {
@@ -421,17 +423,20 @@ impl SceneRenderer {
             let primary_debug = (matches!(primary_entities, std::borrow::Cow::Borrowed(_))
                 || (frame_debug.depth.is_empty() && frame_debug.overlay.is_empty()))
             .then_some(&frame_debug);
-            self.draw_view(
-                &primary_entities,
-                particles,
-                trails,
-                &prepared.primary,
-                &config.post,
-                false,
-                primary_debug,
-                presence,
-            )?;
-            Ok(())
+            let encoder = self
+                .draw_view(
+                    &primary_entities,
+                    particles,
+                    trails,
+                    &prepared.primary,
+                    &config.post,
+                    false,
+                    primary_debug,
+                    presence,
+                    false,
+                )?
+                .expect("primary view returns open command encoder");
+            Ok(encoder)
         })();
         (
             self.light_direction,
@@ -472,7 +477,7 @@ impl SceneRenderer {
             self.view_textures.clear();
         }
         self.grade = None;
-        result?;
+        let mut encoder = result?;
         let frame = if let Some(surface) = &self.surface {
             Some(match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame)
@@ -509,11 +514,6 @@ impl SceneRenderer {
                 return Err(error("Browser renderer requires a surface"));
             }
         };
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Compose named views"),
-            });
         let surface = [self.config.width, self.config.height];
         if let Some(pixel) = &config.pixel {
             let linear_view = frame

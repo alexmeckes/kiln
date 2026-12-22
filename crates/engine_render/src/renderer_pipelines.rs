@@ -159,7 +159,11 @@ pub(super) fn skin_binding(
             resource: buffer.as_entire_binding(),
         }],
     });
-    SkinBinding { buffer, group }
+    SkinBinding {
+        buffer,
+        group,
+        last_palette: Box::new(matrices),
+    }
 }
 pub(super) fn geometry_pipeline(
     device: &wgpu::Device,
