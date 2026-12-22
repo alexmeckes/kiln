@@ -203,7 +203,7 @@ pub(crate) fn register(b: &mut EngineBuilder) -> Result<(), String> {
                     count += 1;
                     let result = (|| {
                         let v: Vehicle =
-                            serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+                            serde::Deserialize::deserialize(v).map_err(|e| e.to_string())?;
                         let body: RigidBody = serde_json::from_value(
                             e.components
                                 .get(RIGID_BODY)

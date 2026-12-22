@@ -100,14 +100,14 @@ pub fn validate_chunked_level_map(s: &ChunkedLevelMap) -> Result<(), String> {
             }
         }
     }
-    if serde_json::to_vec(s).map_err(|e| e.to_string())?.len() > 4 * 1024 * 1024 {
+    if crate::json_exceeds_limit(s, 4 * 1024 * 1024)? {
         return Err("Chunk source exceeds 4MiB".into());
     }
     Ok(())
 }
 pub fn chunk_source_hash(s: &ChunkedLevelMap) -> Result<String, String> {
     validate_chunked_level_map(s)?;
-    engine_core::canonical_hash(&serde_json::to_value(s).map_err(|e| e.to_string())?)
+    engine_core::canonical_hash(s)
 }
 fn distance(a: [i32; 2], b: [i32; 2]) -> u32 {
     a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1]))

@@ -267,21 +267,21 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     let mut total = 0;
     for (id, entity) in &scene.entities {
         if let Some(value) = entity.components.get(GRID_MAP)
-            && let Ok(map) = serde_json::from_value::<GridMap>(value.clone())
+            && let Ok(map) = <GridMap as serde::Deserialize>::deserialize(value)
         {
             total += map.costs.len();
         }
         let Some(value) = entity.components.get(GRID_OCCUPANT) else {
             continue;
         };
-        let Ok(occupant) = serde_json::from_value::<GridOccupant>(value.clone()) else {
+        let Ok(occupant) = <GridOccupant as serde::Deserialize>::deserialize(value) else {
             continue;
         };
         let map = scene
             .entities
             .get(&occupant.map)
             .and_then(|entity| entity.components.get(GRID_MAP))
-            .and_then(|value| serde_json::from_value::<GridMap>(value.clone()).ok());
+            .and_then(|value| <GridMap as serde::Deserialize>::deserialize(value).ok());
         if !map.as_ref().is_some_and(|map| map.walkable(occupant.cell)) {
             errors.push(Diagnostic::new(
                 "grid_occupant",

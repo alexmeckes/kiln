@@ -436,10 +436,8 @@ impl Resolver<'_> {
         resolved.dependencies.sort();
         resolved.dependencies.dedup();
         if resolved.provenance.len() > MAX_PREFAB_PROVENANCE_FIELDS
-            || serde_json::to_vec(&resolved)
+            || crate::json_exceeds_limit(&resolved, MAX_PREFAB_CLOSURE_BYTES)
                 .expect("Resolved prefab serializes")
-                .len()
-                > MAX_PREFAB_CLOSURE_BYTES
         {
             return Err(failure(
                 "prefab_provenance_capacity",
@@ -564,7 +562,7 @@ pub(super) fn validate_resolved_template(
         label: template.label.clone(),
         entities: template.entities.clone(),
     };
-    if serde_json::to_vec(&scene).expect("Scene serializes").len() > MAX_PREFAB_SOURCE_BYTES {
+    if crate::json_exceeds_limit(&scene, MAX_PREFAB_SOURCE_BYTES).expect("Scene serializes") {
         return Err(failure(
             "prefab_capacity",
             "/entities",

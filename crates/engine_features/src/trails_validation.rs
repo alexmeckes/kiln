@@ -244,10 +244,10 @@ pub(crate) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic>
                     "Trail owner requires Transform",
                 ));
             }
-            if let Ok(source) = serde_json::from_value::<TrailEmitter>(value.clone()) {
+            if let Ok(source) = <TrailEmitter as serde::Deserialize>::deserialize(value) {
                 capacity += u64::from(source.capacity);
                 if let Some(state) = entity.components.get(TRAIL_STATE)
-                    && let Ok(state) = serde_json::from_value::<TrailState>(state.clone())
+                    && let Ok(state) = <TrailState as serde::Deserialize>::deserialize(state)
                     && let Err(error) = validate_source_state(&source, &state)
                 {
                     errors.push(Diagnostic::new("trail_source_state", path(), error));

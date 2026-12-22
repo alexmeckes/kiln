@@ -33,12 +33,13 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             let mut errors = Vec::new();
             for (id, entity) in &scene.entities {
                 if let Some(value) = entity.components.get(WORLD_LAYER_ARCHIVE)
-                    && let Ok(policy) = serde_json::from_value::<WorldLayerArchive>(value.clone())
+                    && let Ok(policy) =
+                        <WorldLayerArchive as serde::Deserialize>::deserialize(value)
                 {
                     let layers = entity
                         .components
                         .get(SCENE_LAYERS)
-                        .and_then(|v| serde_json::from_value::<SceneLayers>(v.clone()).ok());
+                        .and_then(|v| <SceneLayers as serde::Deserialize>::deserialize(v).ok());
                     if layers
                         .as_ref()
                         .is_none_or(|s| policy.layers.iter().any(|id| !s.layers.contains_key(id)))

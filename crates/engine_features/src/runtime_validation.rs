@@ -510,15 +510,30 @@ pub(crate) fn declare_feature_scene_validator_reads(
         ]),
     )?;
 
+    // `engine.rig.scene@1` and `engine.animation_blend.scene@1` borrow live
+    // `Rig`, `Joint`, `AnimationBlendGraph`, and `AnimationParameters` directly
+    // via `ValidationContext::runtime_component` (falling back to JSON decode
+    // for authored scenes), avoiding per-tick JSON serialization of skeletons.
+    registry.declare_builtin_scene_validator_reads(
+        "engine.rig.scene@1",
+        &[],
+        &[],
+        Some(&[crate::rig::RIG, crate::rig::JOINT, crate::rig::RIG_STATE]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.animation_blend.scene@1",
+        &[],
+        &[],
+        Some(&[
+            crate::animation_blend::ANIMATION_BLEND_GRAPH,
+            crate::animation_blend::ANIMATION_BLEND_STATE,
+        ]),
+    )?;
+
     // Domain-gated validators: skipped completely when none of their domain
     // trigger components are present; conservatively preserve the full feature
     // read set whenever active so no transitive inspection can ever be missed.
     let gated: &[(&str, &[&str], &[&str])] = &[
-        (
-            "engine.rig.scene@1",
-            &[crate::rig::RIG, crate::rig::JOINT, crate::rig::RIG_STATE],
-            &[],
-        ),
         (
             "engine.two_bone_ik.scene@1",
             &[crate::ik::TWO_BONE_IK, crate::ik::TWO_BONE_IK_STATE],
@@ -554,15 +569,6 @@ pub(crate) fn declare_feature_scene_validator_reads(
             &[
                 crate::animation_machine::ANIMATION_MACHINE,
                 crate::animation_machine::ANIMATION_MACHINE_STATE,
-                crate::animation_machine::ANIMATION_PARAMETERS,
-            ],
-            &[],
-        ),
-        (
-            "engine.animation_blend.scene@1",
-            &[
-                crate::animation_blend::ANIMATION_BLEND_GRAPH,
-                crate::animation_blend::ANIMATION_BLEND_STATE,
             ],
             &[],
         ),

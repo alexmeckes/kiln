@@ -63,10 +63,19 @@ pub fn gpu_particle_source_hash(
     // Playback control does not change the analytical source or require restart.
     let mut source = source.clone();
     source.playing = true;
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&source).map_err(|e| e.to_string())?)
-    ))
+    struct HashWriter(Sha256);
+    impl std::io::Write for HashWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.update(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = HashWriter(Sha256::new());
+    serde_json::to_writer(&mut writer, &source).map_err(|e| e.to_string())?;
+    Ok(format!("{:x}", writer.0.finalize()))
 }
 fn validate_state(state: &GpuParticleState) -> Result<(), String> {
     state.0.validate()
@@ -77,9 +86,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (id, e) in &scene.entities {
         if let Some(value) = e.components.get(GPU_PARTICLE_EMITTER) {
-            if let Ok(source) = serde_json::from_value::<
-                engine_model::gpu_particles::GpuParticleEmitter,
-            >(value.clone())
+            if let Ok(source) = engine_model::gpu_particles::GpuParticleEmitter::deserialize(value)
             {
                 count += 1;
                 particles += u64::from(source.count);

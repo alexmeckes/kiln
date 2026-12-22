@@ -7,7 +7,7 @@ pub(super) fn validate_state(state: &Targets) -> Result<(), String> {
         || state.actors.len() > MAX_NAVIGATION_AGENTS
         || state.updates_this_tick > MAX_NAVIGATION_TARGET_UPDATES
         || state.cursor.as_ref().is_some_and(|id| !canonical_id(id))
-        || serde_json::to_vec(state).map_err(|e| e.to_string())?.len() > 512 * 1024
+        || crate::json_exceeds_limit(state, 512 * 1024)?
     {
         return Err("Invalid bounded navigation target state".into());
     }

@@ -214,7 +214,7 @@ pub(super) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
             )
             .map_err(|e| e.to_string())?;
             let state: TileAnimationState =
-                serde_json::from_value(state.clone()).map_err(|e| e.to_string())?;
+                serde::Deserialize::deserialize(state).map_err(|e| e.to_string())?;
             validate_pair(&map, &state)
         })();
         if let Err(error) = result {

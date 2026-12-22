@@ -141,7 +141,7 @@ pub(crate) fn validate_source<'a>(source: UiSource<'a>, ui_ids: &[&'a str]) -> R
             .entities
             .values()
             .filter_map(|e| e.components.get("engine.render_pipeline@1"))
-            .map(|v| serde_json::from_value(v.clone()).map_err(|e| e.to_string()))
+            .map(|v| serde::Deserialize::deserialize(v).map_err(|e| e.to_string()))
             .collect::<Result<_, _>>()?,
         UiSource::World(w) => w
             .query::<engine_core::RenderPipeline>()

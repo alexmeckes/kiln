@@ -696,7 +696,7 @@ fn validate_scene(scene: &engine_model::Scene) -> Vec<engine_model::Diagnostic> 
         };
         owners += 1;
         let check = (|| -> Result<(), String> {
-            let s: TerrainStream = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+            let s: TerrainStream = serde::Deserialize::deserialize(v).map_err(|e| e.to_string())?;
             s.validate()?;
             let transform: Transform = serde_json::from_value(
                 e.components

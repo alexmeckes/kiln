@@ -282,6 +282,493 @@ pub(super) fn evaluate_displacement(
     .map(|value| value.to_array())
 }
 
+pub(super) struct EvaluatedFlat {
+    pub poses: Vec<Transform>,
+    pub weights: BTreeMap<String, BTreeMap<String, f32>>,
+}
+
+/// Evaluate a blend graph directly against a flat sorted `FlatRigJoint` slice without
+/// allocating `joint_names: Vec<&str>` or intermediate `BTreeMap<String, Transform>`.
+pub(super) fn evaluate_flat_with_scratch(
+    graph: &AnimationBlendGraph,
+    rig: &Rig,
+    joints: &[crate::rig::FlatRigJoint],
+    state: &AnimationBlendState,
+    scratch: &mut BlendEvalScratch,
+) -> Result<EvaluatedFlat, String> {
+    let joint_count = joints.len();
+    scratch.rest_poses.clear();
+    scratch.rest_poses.reserve(joint_count);
+    for joint in joints {
+        scratch.rest_poses.push(joint.rest.clone());
+    }
+    scratch.pose_arena.clear();
+    scratch.pose_arena.reserve(graph.nodes.len() * joint_count);
+
+    struct Evaluator<'a, 's> {
+        graph: &'a AnimationBlendGraph,
+        rig: &'a Rig,
+        joints: &'a [crate::rig::FlatRigJoint],
+        joint_count: usize,
+        state: &'a AnimationBlendState,
+        scratch: &'s mut BlendEvalScratch,
+        slots: Vec<(&'a str, usize)>,
+        weights: BTreeMap<String, BTreeMap<String, f32>>,
+    }
+
+    #[inline]
+    fn slot_of(slots: &[(&str, usize)], id: &str) -> Option<usize> {
+        slots
+            .iter()
+            .find_map(|&(node_id, slot)| (node_id == id).then_some(slot))
+    }
+
+    impl<'a> Evaluator<'a, '_> {
+        fn node(&mut self, id: &'a str) -> Result<usize, String> {
+            if let Some(slot) = slot_of(&self.slots, id) {
+                return Ok(slot);
+            }
+            let node = &self.graph.nodes[id];
+            match node {
+                BlendNode::Clip { .. } => {}
+                BlendNode::Blend1d { samples, .. } => {
+                    for sample in samples {
+                        self.node(sample.node.as_str())?;
+                    }
+                }
+                BlendNode::Blend2d { samples, .. } => {
+                    for sample in samples {
+                        self.node(sample.node.as_str())?;
+                    }
+                }
+                BlendNode::Layer { base, overlay, .. } => {
+                    self.node(base.as_str())?;
+                    self.node(overlay.as_str())?;
+                }
+            }
+
+            let slot = self.slots.len();
+            let j = self.joint_count;
+            let slot_start = slot * j;
+            self.scratch
+                .pose_arena
+                .resize(slot_start + j, Transform::default());
+            let (evaluated, dst) = self.scratch.pose_arena.split_at_mut(slot_start);
+            let rest = &self.scratch.rest_poses;
+            let slots = &self.slots;
+
+            match node {
+                BlendNode::Clip { clip } => {
+                    dst.clone_from_slice(rest);
+                    crate::rig::apply_clip_tracks_into_slice_flat(
+                        self.joints,
+                        dst,
+                        &self.rig.clips[clip],
+                        self.state.clips[id].position_ticks,
+                    )?;
+                }
+                BlendNode::Blend1d { parameter, samples } => {
+                    let value = *self
+                        .state
+                        .sampled_parameters
+                        .get(parameter)
+                        .ok_or("Missing sampled blend parameter")?;
+                    let (left, right, t) = blend_selection(samples, value)?;
+                    let mut weights: BTreeMap<_, _> =
+                        samples.iter().map(|s| (s.node.clone(), 0.)).collect();
+                    let left_slot = slot_of(slots, left).unwrap();
+                    let left_slice = &evaluated[left_slot * j..(left_slot + 1) * j];
+                    if left == right {
+                        weights.insert(left.into(), 1.);
+                        dst.clone_from_slice(left_slice);
+                    } else {
+                        weights.insert(left.into(), 1. - t);
+                        weights.insert(right.into(), t);
+                        let right_slot = slot_of(slots, right).unwrap();
+                        let right_slice = &evaluated[right_slot * j..(right_slot + 1) * j];
+                        interpolate_into(dst, left_slice, right_slice, t);
+                    }
+                    self.weights.insert(id.into(), weights);
+                }
+                BlendNode::Blend2d {
+                    parameters,
+                    samples,
+                    triangles,
+                } => {
+                    let selection = blend_2d_selection(
+                        parameters,
+                        samples,
+                        triangles,
+                        &self.state.sampled_parameters,
+                    )?;
+                    let mut weights: BTreeMap<_, _> = samples
+                        .iter()
+                        .map(|sample| (sample.node.clone(), 0.))
+                        .collect();
+                    for (index, weight) in &selection.contributors {
+                        weights.insert(samples[*index].node.clone(), *weight);
+                    }
+                    let (first, mut total) = selection.contributors[0];
+                    let first_slot = slot_of(slots, &samples[first].node).unwrap();
+                    dst.clone_from_slice(&evaluated[first_slot * j..(first_slot + 1) * j]);
+                    for (index, weight) in &selection.contributors[1..] {
+                        let next = total + weight;
+                        let other_slot = slot_of(slots, &samples[*index].node).unwrap();
+                        let other_slice = &evaluated[other_slot * j..(other_slot + 1) * j];
+                        interpolate_in_place(dst, other_slice, weight / next);
+                        total = next;
+                    }
+                    self.weights.insert(id.into(), weights);
+                }
+                BlendNode::Layer {
+                    base,
+                    overlay,
+                    mask,
+                    weight,
+                    mode,
+                } => {
+                    let t = layer_weight(weight, &self.state.sampled_parameters)?;
+                    let base_slot = slot_of(slots, base).unwrap();
+                    let overlay_slot = slot_of(slots, overlay).unwrap();
+                    let base_slice = &evaluated[base_slot * j..(base_slot + 1) * j];
+                    let overlay_slice = &evaluated[overlay_slot * j..(overlay_slot + 1) * j];
+                    dst.clone_from_slice(base_slice);
+                    for name in mask {
+                        let idx = self
+                            .joints
+                            .binary_search_by(|j| j.name.as_str().cmp(name.as_str()))
+                            .map_err(|_| "Layer mask names missing joint")?;
+                        dst[idx] = match mode {
+                            BlendLayerMode::Override => {
+                                crate::rig::blend_pose(&dst[idx], &overlay_slice[idx], t)
+                            }
+                            BlendLayerMode::Additive => {
+                                additive_pose(&dst[idx], &overlay_slice[idx], &rest[idx], t)
+                            }
+                        };
+                    }
+                    let base_weight = match mode {
+                        BlendLayerMode::Override => 1. - t,
+                        BlendLayerMode::Additive => 1.,
+                    };
+                    self.weights.insert(
+                        id.into(),
+                        BTreeMap::from([(base.clone(), base_weight), (overlay.clone(), t)]),
+                    );
+                }
+            }
+
+            for transform in dst.iter() {
+                crate::rig::validate_pose(transform)?;
+            }
+            self.slots.push((id, slot));
+            Ok(slot)
+        }
+    }
+
+    let mut evaluator = Evaluator {
+        graph,
+        rig,
+        joints,
+        joint_count,
+        state,
+        scratch,
+        slots: Vec::with_capacity(graph.nodes.len()),
+        weights: BTreeMap::new(),
+    };
+    let root_slot = evaluator.node(&graph.root)?;
+    let root_slice =
+        &evaluator.scratch.pose_arena[root_slot * joint_count..(root_slot + 1) * joint_count];
+    Ok(EvaluatedFlat {
+        poses: root_slice.to_vec(),
+        weights: evaluator.weights,
+    })
+}
+
+/// Validate a live blend graph against its saved `state.weights` and world `Transform`s
+/// directly in `scratch.pose_arena`, eliminating `BTreeMap` allocations for both poses and weights.
+pub(super) fn validate_flat_with_scratch(
+    world: &EngineWorld,
+    id: &str,
+    graph: &AnimationBlendGraph,
+    rig: &Rig,
+    joints: &[crate::rig::FlatRigJoint],
+    state: &AnimationBlendState,
+    scratch: &mut BlendEvalScratch,
+) -> Result<(), String> {
+    let joint_count = joints.len();
+    scratch.rest_poses.clear();
+    scratch.rest_poses.reserve(joint_count);
+    for joint in joints {
+        scratch.rest_poses.push(joint.rest.clone());
+    }
+    scratch.pose_arena.clear();
+    scratch.pose_arena.reserve(graph.nodes.len() * joint_count);
+
+    struct Validator<'a, 's> {
+        graph: &'a AnimationBlendGraph,
+        rig: &'a Rig,
+        joints: &'a [crate::rig::FlatRigJoint],
+        joint_count: usize,
+        state: &'a AnimationBlendState,
+        scratch: &'s mut BlendEvalScratch,
+        slots: [(&'a str, usize); MAX_NODES],
+        slot_count: usize,
+        weight_nodes_checked: usize,
+    }
+
+    #[inline]
+    fn slot_of(slots: &[(&str, usize)], id: &str) -> Option<usize> {
+        slots
+            .iter()
+            .find_map(|&(node_id, slot)| (node_id == id).then_some(slot))
+    }
+
+    impl<'a> Validator<'a, '_> {
+        fn node(&mut self, id: &'a str) -> Result<usize, String> {
+            if let Some(slot) = slot_of(&self.slots[..self.slot_count], id) {
+                return Ok(slot);
+            }
+            let node = &self.graph.nodes[id];
+            match node {
+                BlendNode::Clip { .. } => {}
+                BlendNode::Blend1d { samples, .. } => {
+                    for sample in samples {
+                        self.node(sample.node.as_str())?;
+                    }
+                }
+                BlendNode::Blend2d { samples, .. } => {
+                    for sample in samples {
+                        self.node(sample.node.as_str())?;
+                    }
+                }
+                BlendNode::Layer { base, overlay, .. } => {
+                    self.node(base.as_str())?;
+                    self.node(overlay.as_str())?;
+                }
+            }
+
+            let slot = self.slot_count;
+            let j = self.joint_count;
+            let slot_start = slot * j;
+            self.scratch
+                .pose_arena
+                .resize(slot_start + j, Transform::default());
+            let (evaluated, dst) = self.scratch.pose_arena.split_at_mut(slot_start);
+            let rest = &self.scratch.rest_poses;
+            let slots = &self.slots[..self.slot_count];
+
+            match node {
+                BlendNode::Clip { clip } => {
+                    dst.clone_from_slice(rest);
+                    crate::rig::apply_clip_tracks_into_slice_flat(
+                        self.joints,
+                        dst,
+                        &self.rig.clips[clip],
+                        self.state.clips[id].position_ticks,
+                    )?;
+                }
+                BlendNode::Blend1d { parameter, samples } => {
+                    let value = *self
+                        .state
+                        .sampled_parameters
+                        .get(parameter)
+                        .ok_or("Missing sampled blend parameter")?;
+                    let (left, right, t) = blend_selection(samples, value)?;
+                    let saved = self
+                        .state
+                        .weights
+                        .get(id)
+                        .ok_or("Blend reported weights disagree with sampled parameters")?;
+                    if saved.len() != samples.len() {
+                        return Err(
+                            "Blend reported weights disagree with sampled parameters".into()
+                        );
+                    }
+                    let left_slot = slot_of(slots, left).unwrap();
+                    let left_slice = &evaluated[left_slot * j..(left_slot + 1) * j];
+                    if left == right {
+                        for s in samples {
+                            let expected = if s.node == left { 1.0 } else { 0.0 };
+                            if saved.get(&s.node) != Some(&expected) {
+                                return Err(
+                                    "Blend reported weights disagree with sampled parameters"
+                                        .into(),
+                                );
+                            }
+                        }
+                        dst.clone_from_slice(left_slice);
+                    } else {
+                        for s in samples {
+                            let expected = if s.node == left {
+                                1. - t
+                            } else if s.node == right {
+                                t
+                            } else {
+                                0.0
+                            };
+                            if saved.get(&s.node) != Some(&expected) {
+                                return Err(
+                                    "Blend reported weights disagree with sampled parameters"
+                                        .into(),
+                                );
+                            }
+                        }
+                        let right_slot = slot_of(slots, right).unwrap();
+                        let right_slice = &evaluated[right_slot * j..(right_slot + 1) * j];
+                        interpolate_into(dst, left_slice, right_slice, t);
+                    }
+                    self.weight_nodes_checked += 1;
+                }
+                BlendNode::Blend2d {
+                    parameters,
+                    samples,
+                    triangles,
+                } => {
+                    let selection = blend_2d_selection(
+                        parameters,
+                        samples,
+                        triangles,
+                        &self.state.sampled_parameters,
+                    )?;
+                    let saved = self
+                        .state
+                        .weights
+                        .get(id)
+                        .ok_or("Blend reported weights disagree with sampled parameters")?;
+                    if saved.len() != samples.len() {
+                        return Err(
+                            "Blend reported weights disagree with sampled parameters".into()
+                        );
+                    }
+                    for (idx, sample) in samples.iter().enumerate() {
+                        let expected = selection
+                            .contributors
+                            .iter()
+                            .find_map(|&(c_idx, w)| (c_idx == idx).then_some(w))
+                            .unwrap_or(0.0);
+                        if saved.get(&sample.node) != Some(&expected) {
+                            return Err(
+                                "Blend reported weights disagree with sampled parameters".into()
+                            );
+                        }
+                    }
+                    self.weight_nodes_checked += 1;
+                    let (first, mut total) = selection.contributors[0];
+                    let first_slot = slot_of(slots, &samples[first].node).unwrap();
+                    dst.clone_from_slice(&evaluated[first_slot * j..(first_slot + 1) * j]);
+                    for (index, weight) in &selection.contributors[1..] {
+                        let next = total + weight;
+                        let other_slot = slot_of(slots, &samples[*index].node).unwrap();
+                        let other_slice = &evaluated[other_slot * j..(other_slot + 1) * j];
+                        interpolate_in_place(dst, other_slice, weight / next);
+                        total = next;
+                    }
+                }
+                BlendNode::Layer {
+                    base,
+                    overlay,
+                    mask,
+                    weight,
+                    mode,
+                } => {
+                    let t = layer_weight(weight, &self.state.sampled_parameters)?;
+                    let base_slot = slot_of(slots, base).unwrap();
+                    let overlay_slot = slot_of(slots, overlay).unwrap();
+                    let base_slice = &evaluated[base_slot * j..(base_slot + 1) * j];
+                    let overlay_slice = &evaluated[overlay_slot * j..(overlay_slot + 1) * j];
+                    dst.clone_from_slice(base_slice);
+                    for name in mask {
+                        let idx = self
+                            .joints
+                            .binary_search_by(|j| j.name.as_str().cmp(name.as_str()))
+                            .map_err(|_| "Layer mask names missing joint")?;
+                        dst[idx] = match mode {
+                            BlendLayerMode::Override => {
+                                crate::rig::blend_pose(&dst[idx], &overlay_slice[idx], t)
+                            }
+                            BlendLayerMode::Additive => {
+                                additive_pose(&dst[idx], &overlay_slice[idx], &rest[idx], t)
+                            }
+                        };
+                    }
+                    let base_weight = match mode {
+                        BlendLayerMode::Override => 1. - t,
+                        BlendLayerMode::Additive => 1.,
+                    };
+                    let saved = self
+                        .state
+                        .weights
+                        .get(id)
+                        .ok_or("Blend reported weights disagree with sampled parameters")?;
+                    if saved.len() != 2
+                        || saved.get(base) != Some(&base_weight)
+                        || saved.get(overlay) != Some(&t)
+                    {
+                        return Err(
+                            "Blend reported weights disagree with sampled parameters".into()
+                        );
+                    }
+                    self.weight_nodes_checked += 1;
+                }
+            }
+
+            for transform in dst.iter() {
+                crate::rig::validate_pose(transform)?;
+            }
+            self.slots[self.slot_count] = (id, slot);
+            self.slot_count += 1;
+            Ok(slot)
+        }
+    }
+
+    let mut validator = Validator {
+        graph,
+        rig,
+        joints,
+        joint_count,
+        state,
+        scratch,
+        slots: [("", 0); MAX_NODES],
+        slot_count: 0,
+        weight_nodes_checked: 0,
+    };
+    let root_slot = validator.node(&graph.root)?;
+    if validator.weight_nodes_checked != state.weights.len() {
+        return Err("Blend reported weights disagree with sampled parameters".into());
+    }
+    let root_slice =
+        &validator.scratch.pose_arena[root_slot * joint_count..(root_slot + 1) * joint_count];
+    let has_root_motion = world.get::<crate::RootMotion>(id).is_some();
+    let has_ik = crate::ik::owns_rig(world, id);
+    if !has_root_motion && !has_ik {
+        for (joint, pose) in joints.iter().zip(root_slice.iter()) {
+            if world.get::<Transform>(&joint.entity_id) != Some(pose) {
+                return Err(
+                    "Blend joint pose disagrees with checkpointed clocks and sampled parameters"
+                        .into(),
+                );
+            }
+        }
+        return Ok(());
+    }
+    let mut poses: BTreeMap<String, Transform> = joints
+        .iter()
+        .zip(root_slice.iter())
+        .map(|(j, pose)| (j.name.clone(), pose.clone()))
+        .collect();
+    crate::root_motion::strip_pose(world, id, &mut poses)?;
+    crate::ik::validate_sample(world, id, &mut poses)?;
+    for (joint, (_, pose)) in joints.iter().zip(poses) {
+        if world.get::<Transform>(&joint.entity_id) != Some(&pose) {
+            return Err(
+                "Blend joint pose disagrees with checkpointed clocks and sampled parameters".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn evaluate(
     graph: &AnimationBlendGraph,
     rig: &Rig,

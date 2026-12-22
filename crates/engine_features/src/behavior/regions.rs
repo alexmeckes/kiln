@@ -153,7 +153,7 @@ pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
                 }
                 if let Some(v) = e.components.get(BEHAVIOR_REGIONS) {
                     count += 1;
-                    if let Ok(source) = serde_json::from_value::<BehaviorRegions>(v.clone())
+                    if let Ok(source) = <BehaviorRegions as serde::Deserialize>::deserialize(v)
                         && let Err(error) = scene_source(&registry, scene, id, &source)
                     {
                         errors.push(Diagnostic::new(

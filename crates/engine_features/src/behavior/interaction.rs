@@ -278,7 +278,7 @@ pub fn scene_interaction_pairs(
         .iter()
         .filter_map(|(id, entity)| {
             entity.components.get(BEHAVIOR).map(|value| {
-                serde_json::from_value::<Behavior>(value.clone())
+                <Behavior as serde::Deserialize>::deserialize(value)
                     .map(|source| (id.as_str(), source))
             })
         })

@@ -292,42 +292,51 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     validate_state(routes)?;
     // Validate authored wiring even when nobody is moving.
     let mut occupied = BTreeSet::new();
-    for id in world.query::<NavigationPassageRoute>() {
-        let source = world
-            .get::<NavigationPassage>(&id)
-            .ok_or("Binding requires passage component")?;
-        let binding = world.get::<NavigationPassageRoute>(&id).unwrap();
-        let mesh = world
-            .get::<NavigationMesh>(&source.mesh)
-            .ok_or("Binding mesh missing")?;
-        let owner = world.entity_lifetime(&id).unwrap();
-        if !routes.cache.get(&id).is_some_and(|(m, b)| {
-            m.as_ref() == mesh && b.source == *source && b.binding == *binding && b.owner == owner
-        }) {
-            resolve(owner, source.clone(), binding.clone(), mesh)?;
-        }
-        for p in &binding.portals {
-            if !occupied.insert((source.mesh.clone(), p.clone())) {
-                return Err("Duplicate passage portal binding".into());
+    if world.has_component_type::<NavigationPassageRoute>() {
+        for (view, binding) in world.iter_views_with::<NavigationPassageRoute>() {
+            let id = view.id();
+            let source = view
+                .get::<NavigationPassage>()
+                .ok_or("Binding requires passage component")?;
+            let mesh = world
+                .get::<NavigationMesh>(&source.mesh)
+                .ok_or("Binding mesh missing")?;
+            let owner = world.entity_lifetime(id).unwrap();
+            if !routes.cache.get(id).is_some_and(|(m, b)| {
+                m.as_ref() == mesh
+                    && b.source == *source
+                    && b.binding == *binding
+                    && b.owner == owner
+            }) {
+                resolve(owner, source.clone(), binding.clone(), mesh)?;
+            }
+            for p in &binding.portals {
+                if !occupied.insert((source.mesh.clone(), p.clone())) {
+                    return Err("Duplicate passage portal binding".into());
+                }
             }
         }
     }
-    let bound_meshes: BTreeSet<_> = occupied.iter().map(|(mesh, _)| mesh.clone()).collect();
-    for id in world.query::<NavigationAgent>() {
-        let a = world.get::<NavigationAgent>(&id).unwrap();
-        if bound_meshes.contains(&a.mesh)
-            && (a.traversal
-                || world
-                    .get::<NavigationAgentState>(&id)
-                    .is_some_and(|s| s.obstacles.iter().any(|o| o.carve)))
-        {
-            return Err("Route passage bindings require walking and stable portal topology; carving/traversal is unsupported".into());
+    if !occupied.is_empty() {
+        let bound_meshes: BTreeSet<_> = occupied.iter().map(|(mesh, _)| mesh.as_str()).collect();
+        if world.has_component_type::<NavigationAgent>() {
+            for (view, a) in world.iter_views_with::<NavigationAgent>() {
+                if bound_meshes.contains(a.mesh.as_str())
+                    && (a.traversal
+                        || view
+                            .get::<NavigationAgentState>()
+                            .is_some_and(|s| s.obstacles.iter().any(|o| o.carve)))
+                {
+                    return Err("Route passage bindings require walking and stable portal topology; carving/traversal is unsupported".into());
+                }
+            }
         }
-    }
-    for id in world.query::<NavigationObstacle>() {
-        let o = world.get::<NavigationObstacle>(&id).unwrap();
-        if bound_meshes.contains(&o.mesh) && o.enabled && o.carve {
-            return Err("Carving cannot change a route-bound mesh's portal topology".into());
+        if world.has_component_type::<NavigationObstacle>() {
+            for (_, o) in world.iter::<NavigationObstacle>() {
+                if bound_meshes.contains(o.mesh.as_str()) && o.enabled && o.carve {
+                    return Err("Carving cannot change a route-bound mesh's portal topology".into());
+                }
+            }
         }
     }
     for (id, p) in &world.resource::<Passages>().unwrap().requests {
@@ -341,17 +350,17 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             return Err("Automatic passage receipt has no logical owner".into());
         }
     }
-    for id in world.query::<NavigationAgentState>() {
-        if let Some(sample) = world
-            .get::<NavigationAgentState>(&id)
-            .and_then(|s| s.sample.as_ref())
-            && sample.route_passage_gates.is_some()
-            && !routes
-                .trips
-                .get(&id)
-                .is_some_and(|t| live(world, &t.actor) && t.sample_tick == Some(sample.tick))
-        {
-            return Err("Managed navigation sample has no logical trip".into());
+    if world.has_component_type::<NavigationAgentState>() {
+        for (id, state) in world.iter::<NavigationAgentState>() {
+            if let Some(sample) = state.sample.as_ref()
+                && sample.route_passage_gates.is_some()
+                && !routes
+                    .trips
+                    .get(id)
+                    .is_some_and(|t| live(world, &t.actor) && t.sample_tick == Some(sample.tick))
+            {
+                return Err("Managed navigation sample has no logical trip".into());
+            }
         }
     }
     for (id, t) in &routes.trips {

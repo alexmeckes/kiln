@@ -120,7 +120,7 @@ pub(super) fn validate_anchor(
         ));
     }
     if let Some(value) = entity.components.get(PREFAB_COMPOSITION)
-        && let Ok(composition) = serde_json::from_value::<PrefabCompositionLink>(value.clone())
+        && let Ok(composition) = <PrefabCompositionLink as serde::Deserialize>::deserialize(value)
         && entity
             .components
             .get(PREFAB_INSTANCE)

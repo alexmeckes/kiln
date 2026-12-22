@@ -135,7 +135,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     for (id, entity) in &scene.entities {
         if let Some(value) = entity.components.get(SPATIAL_PATH) {
             paths += 1;
-            if let Ok(path) = serde_json::from_value::<SpatialPath>(value.clone()) {
+            if let Ok(path) = <SpatialPath as serde::Deserialize>::deserialize(value) {
                 edges = edges.saturating_add(
                     path.points
                         .len()

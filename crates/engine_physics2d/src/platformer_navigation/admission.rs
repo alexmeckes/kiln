@@ -32,8 +32,9 @@ pub(super) fn pose(scene: &Scene, id: &str) -> Result<Transform, String> {
             .get(id)
             .ok_or("Platformer ancestor missing")?;
         if let Some(v) = entity.components.get("engine.transform3d@1") {
-            ancestors
-                .push(serde_json::from_value::<Transform>(v.clone()).map_err(|e| e.to_string())?);
+            ancestors.push(
+                <Transform as serde::Deserialize>::deserialize(v).map_err(|e| e.to_string())?,
+            );
         }
         parent = entity.parent.as_deref();
     }
@@ -62,13 +63,13 @@ pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             if let Some(value) = e.components.get(PLATFORMER_GRAPH2D) {
                 graphs += 1;
                 let graph: PlatformerGraph2d =
-                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                    serde::Deserialize::deserialize(value).map_err(|e| e.to_string())?;
                 surfaces::resolve(scene, &graph)?;
             }
             if let Some(value) = e.components.get(PLATFORMER_AGENT2D) {
                 agents += 1;
                 let a: PlatformerAgent2d =
-                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                    serde::Deserialize::deserialize(value).map_err(|e| e.to_string())?;
                 validate_agent(&a)?;
                 let graph: PlatformerGraph2d = component(scene, &a.graph, PLATFORMER_GRAPH2D)?;
                 let surfaces = surfaces::resolve(scene, &graph)?;

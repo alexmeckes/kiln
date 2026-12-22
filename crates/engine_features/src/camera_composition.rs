@@ -184,7 +184,7 @@ fn validate(s: &CameraCompositionState) -> Result<(), String> {
     {
         return Err("Camera composition capacity exceeded".into());
     }
-    if serde_json::to_vec(s).map_err(|e| e.to_string())?.len() > MAX_CAMERA_COMPOSITION_BYTES {
+    if crate::json_exceeds_limit(s, MAX_CAMERA_COMPOSITION_BYTES)? {
         return Err("Camera composition byte capacity exceeded".into());
     }
     if s.sampled_translation

@@ -163,7 +163,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         COLLIDER2D,
         CHARACTER_CONTROLLER2D,
         |value| {
-            serde_json::from_value::<RigidBody2d>(value.clone())
+            <RigidBody2d as serde::Deserialize>::deserialize(value)
                 .ok()
                 .map(|b| b.kind == crate::BodyKind2d::Dynamic)
         },

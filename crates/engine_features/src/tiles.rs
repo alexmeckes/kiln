@@ -397,7 +397,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
             continue;
         };
         count += 1;
-        let Ok(map) = serde_json::from_value::<LevelMap>(value.clone()) else {
+        let Ok(map) = <LevelMap as serde::Deserialize>::deserialize(value) else {
             continue;
         };
         let Ok(expected) = level_map_components(&map) else {

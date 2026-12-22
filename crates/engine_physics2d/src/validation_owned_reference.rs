@@ -133,7 +133,7 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                 }
                 if is_2d && let Some(value) = ancestor.components.get(TRANSFORM) {
                     let transform: Transform =
-                        serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                        serde::Deserialize::deserialize(value).map_err(|e| e.to_string())?;
                     geometry::validate_transform(&transform)?;
                     ancestry.push(transform);
                 }
@@ -176,7 +176,7 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                 serde_json::from_value(entity.components[RIGID_BODY2D].clone())
                     .map_err(|e| e.to_string())?;
             if let Some(value) = entity.components.get(crate::TILE_COLLIDER2D) {
-                let tile = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                let tile = serde::Deserialize::deserialize(value).map_err(|e| e.to_string())?;
                 crate::tiles::validate_geometry(&tile, &body, &collider, &pose)?;
             }
             let character = entity.components.get(crate::CHARACTER_CONTROLLER2D);
@@ -184,13 +184,13 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             let top_down: Option<crate::TopDownController2d> = entity
                 .components
                 .get(crate::TOP_DOWN_CONTROLLER2D)
-                .map(|value| serde_json::from_value(value.clone()))
+                .map(serde::Deserialize::deserialize)
                 .transpose()
                 .map_err(|error| error.to_string())?;
             let top_down_motor: Option<crate::TopDownMotor2d> = entity
                 .components
                 .get(crate::TOP_DOWN_MOTOR2D)
-                .map(|value| serde_json::from_value(value.clone()))
+                .map(serde::Deserialize::deserialize)
                 .transpose()
                 .map_err(|error| error.to_string())?;
             crate::top_down::validate_membership(
@@ -231,7 +231,7 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                 return Err("2D character controller and motor require each other".into());
             }
             if let Some(value) = character {
-                let config = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                let config = serde::Deserialize::deserialize(value).map_err(|e| e.to_string())?;
                 crate::character::validate_geometry(&config, &body, &collider, &pose)?;
             }
             Ok(())

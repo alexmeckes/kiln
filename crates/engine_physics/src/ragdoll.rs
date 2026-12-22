@@ -116,7 +116,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         };
         count += 1;
         let result: Result<(), String> = (|| {
-            let r: Ragdoll = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+            let r: Ragdoll = serde::Deserialize::deserialize(v).map_err(|e| e.to_string())?;
             validate(&r)?;
             let rig: Rig = serde_json::from_value(
                 e.components
@@ -170,7 +170,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                 .filter_map(|(j, e)| {
                     e.components
                         .get(JOINT)
-                        .and_then(|v| serde_json::from_value::<Joint>(v.clone()).ok())
+                        .and_then(|v| <Joint as serde::Deserialize>::deserialize(v).ok())
                         .filter(|j| j.rig == *id)
                         .map(|_| j)
                 })
@@ -226,7 +226,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
             for (jid, entity) in &scene.entities {
                 if let Some(v) = entity.components.get(PHYSICS_JOINT) {
                     let j: PhysicsJoint =
-                        serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+                        serde::Deserialize::deserialize(v).map_err(|e| e.to_string())?;
                     let touches = bodies.contains(&j.body_a) || bodies.contains(&j.body_b);
                     if touches
                         && (!bodies.contains(&j.body_a)

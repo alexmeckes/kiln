@@ -57,6 +57,50 @@ fn cap_vec_2d<T>(vec: &mut Vec<T>, cap: usize) {
     }
 }
 
+struct PublishUpdate2d {
+    id: String,
+    transform: Option<Transform>,
+    velocity: Option<([f32; 2], f32)>,
+}
+
+#[inline]
+fn is_valid_transform_fast_2d(t: &Transform) -> bool {
+    let [tx, ty, tz] = t.translation.map(f64::from);
+    let [sx, sy, sz] = t.scale.map(f64::from);
+    let [rx, ry, rz, rw] = t.rotation.map(f64::from);
+    let norm_sq = ((rx * rx + ry * ry) + rz * rz) + rw * rw;
+    (-100_000.0..=100_000.0).contains(&tx)
+        && (-100_000.0..=100_000.0).contains(&ty)
+        && (-100_000.0..=100_000.0).contains(&tz)
+        && (0.001..=1000.0).contains(&sx)
+        && (0.001..=1000.0).contains(&sy)
+        && (0.001..=1000.0).contains(&sz)
+        && (norm_sq - 1.0).abs() <= 0.001
+}
+
+#[inline]
+fn push_publish_update_2d(
+    updates: &mut Vec<PublishUpdate2d>,
+    count: &mut usize,
+    id: &str,
+    transform: Option<Transform>,
+    velocity: Option<([f32; 2], f32)>,
+) {
+    if let Some(slot) = updates.get_mut(*count) {
+        slot.id.clear();
+        slot.id.push_str(id);
+        slot.transform = transform;
+        slot.velocity = velocity;
+    } else {
+        updates.push(PublishUpdate2d {
+            id: id.to_owned(),
+            transform,
+            velocity,
+        });
+    }
+    *count += 1;
+}
+
 #[derive(Default)]
 struct SimulationScratch2d {
     reconcile_rebuilds: Vec<RebuildBody>,
@@ -64,7 +108,7 @@ struct SimulationScratch2d {
     reconcile_removed: Vec<String>,
     motor_updates: Vec<(String, Option<CharacterMotor2d>)>,
     top_down_motor_updates: Vec<(String, Option<TopDownMotor2d>)>,
-    publish_updates: Vec<(String, Option<Transform>, Option<RigidBody2d>)>,
+    publish_updates: Vec<PublishUpdate2d>,
     step_events: Vec<(&'static str, (String, String))>,
     activation_changes: Vec<(String, bool)>,
 }
@@ -675,7 +719,7 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
         });
     motor_updates.clear();
     top_down_motor_updates.clear();
-    updates.clear();
+    let mut update_count = 0usize;
     let mut any_motor_links = false;
     {
         let has_motor = world.has_component_type::<CharacterMotor2d>();
@@ -747,11 +791,13 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
                 link.config.angular_velocity = next_angular_velocity;
             }
             if transform_changed || body_changed {
-                updates.push((
-                    id.clone(),
+                push_publish_update_2d(
+                    &mut updates,
+                    &mut update_count,
+                    id,
                     transform_changed.then(|| link.last_local.clone()),
-                    body_changed.then(|| link.config.clone()),
-                ));
+                    body_changed.then_some((next_velocity, next_angular_velocity)),
+                );
             }
         }
         // Flush teleports to collider world poses even before the first collision pass.
@@ -762,27 +808,62 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
         state.invalidate_query_cache();
     }
     let result: Result<(), String> = (|| {
-        for (id, transform, body) in updates.drain(..) {
-            if let Some(transform) = transform
-                && world
-                    .get::<Transform>(&id)
-                    .is_none_or(|current| !same_transform(current, &transform))
-            {
-                world.insert(&id, transform)?;
+        for slot in &mut updates[..update_count] {
+            if let Some(transform) = slot.transform.take() {
+                if let Some(current) = world.get::<Transform>(&slot.id) {
+                    if !same_transform(current, &transform) {
+                        if is_valid_transform_fast_2d(&transform) {
+                            *world.get_mut::<Transform>(&slot.id).unwrap() = transform;
+                        } else {
+                            world.insert(&slot.id, transform)?;
+                        }
+                    }
+                } else {
+                    world.insert(&slot.id, transform)?;
+                }
             }
-            if let Some(body) = body
-                && world
-                    .get::<RigidBody2d>(&id)
-                    .is_none_or(|current| !same_rigid_body(current, &body))
-            {
-                world.insert(&id, body)?;
+            if let Some((velocity, angular_velocity)) = slot.velocity.take() {
+                if let Some(current) = world.get::<RigidBody2d>(&slot.id) {
+                    let vel_differs = !same_float_bits(current.velocity[0], velocity[0])
+                        || !same_float_bits(current.velocity[1], velocity[1])
+                        || !same_float_bits(current.angular_velocity, angular_velocity);
+                    if vel_differs {
+                        let valid_vel = crate::types::bounded(velocity[0], -1000., 1000.)
+                            && crate::types::bounded(velocity[1], -1000., 1000.)
+                            && crate::types::bounded(angular_velocity, -1000., 1000.)
+                            && (!current.lock_rotation || angular_velocity == 0.)
+                            && (current.kind != BodyKind2d::Fixed
+                                || (velocity == [0.; 2] && angular_velocity == 0.));
+                        if valid_vel && crate::types::validate_body(current).is_ok() {
+                            let body = world.get_mut::<RigidBody2d>(&slot.id).unwrap();
+                            body.velocity = velocity;
+                            body.angular_velocity = angular_velocity;
+                        } else {
+                            let mut next = current.clone();
+                            next.velocity = velocity;
+                            next.angular_velocity = angular_velocity;
+                            world.insert(&slot.id, next)?;
+                        }
+                    }
+                } else if let Some(body) = world
+                    .resource::<PhysicsState>()
+                    .and_then(|s| s.links.get(&slot.id))
+                    .map(|l| l.config.clone())
+                {
+                    world.insert(&slot.id, body)?;
+                }
             }
         }
         Ok(())
     })();
     cap_vec_2d(&mut motor_updates, MAX_SCRATCH_CAP_2D);
     cap_vec_2d(&mut top_down_motor_updates, MAX_SCRATCH_CAP_2D);
-    cap_vec_2d(&mut updates, MAX_SCRATCH_CAP_2D);
+    if updates.len() > MAX_SCRATCH_CAP_2D {
+        updates.truncate(MAX_SCRATCH_CAP_2D);
+    }
+    if updates.capacity() > MAX_SCRATCH_CAP_2D {
+        updates.shrink_to(MAX_SCRATCH_CAP_2D);
+    }
     SIMULATION_SCRATCH_2D.with(|cell| {
         if let Ok(mut s) = cell.try_borrow_mut() {
             s.motor_updates = motor_updates;

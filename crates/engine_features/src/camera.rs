@@ -334,7 +334,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         let Some(camera) = entity
             .components
             .get(FOLLOW_CAMERA)
-            .and_then(|v| serde_json::from_value::<FollowCamera>(v.clone()).ok())
+            .and_then(|v| <FollowCamera as serde::Deserialize>::deserialize(v).ok())
         else {
             continue;
         };
@@ -443,9 +443,12 @@ pub fn follow_camera_view(world: &EngineWorld) -> Result<Option<FollowCameraView
     base_follow_camera_view(world)
 }
 pub fn base_follow_camera_view(world: &EngineWorld) -> Result<Option<FollowCameraView>, String> {
-    for id in world.query::<FollowCamera>() {
-        if world.get::<FollowCamera>(&id).unwrap().enabled {
-            return follow_camera_view_for_entity(world, &id);
+    if !world.has_component_type::<FollowCamera>() {
+        return Ok(None);
+    }
+    for (id, camera) in world.iter::<FollowCamera>() {
+        if camera.enabled {
+            return follow_camera_view_for_entity(world, id);
         }
     }
     Ok(None)
@@ -493,8 +496,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if !world.has_component_type::<FollowCamera>() {
         return Ok(());
     }
-    for id in world.query::<FollowCamera>() {
-        let camera = world.get::<FollowCamera>(&id).unwrap();
+    for (view, camera) in world.iter_views_with::<FollowCamera>() {
         if camera.obstruction.is_some()
             && world
                 .resource_json("engine.physics.camera_backend@1")
@@ -513,7 +515,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 return Err(format!("Follow camera action {action} is not registered"));
             }
         }
-        if let Some(state) = world.get::<FollowCameraState>(&id)
+        if let Some(state) = view.get::<FollowCameraState>()
             && !(camera.min_pitch..=camera.max_pitch).contains(&state.pitch)
         {
             return Err("Saved camera pitch is outside its authored limits".into());
