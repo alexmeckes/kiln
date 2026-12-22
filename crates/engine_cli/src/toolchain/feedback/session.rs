@@ -206,7 +206,7 @@ impl Session {
         } else {
             self.artifact = None;
             self.resident = Resident::default();
-            let build = native_build::prepare_with_guard(project, None, guard, purpose)?;
+            let build = native_build::prepare_with_guard(project.root(), None, guard, purpose)?;
             (build._selection, build.artifact, purpose)
         };
         let result = execute_build(

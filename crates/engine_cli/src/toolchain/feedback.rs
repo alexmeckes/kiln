@@ -391,7 +391,7 @@ fn run_cases(
         super::native_build::NativeUse::Feedback
     };
     let build = super::native_build::prepare_with_guard(
-        project,
+        project.root(),
         None,
         super::guard_build_selection(project.root())?,
         purpose,

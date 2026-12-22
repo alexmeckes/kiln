@@ -11,7 +11,7 @@ use crate::{
     scenario::{PreparedScenario, ScenarioRequest},
     store::{atomic_write_new, read_bounded},
     toolchain::{
-        ManifestRuntime, TestOptions,
+        TestOptions,
         feedback::{FeedbackCapture, FeedbackCase, compact_passing_cases},
     },
 };
@@ -33,34 +33,9 @@ pub struct ScriptedNewArgs {
     pub dim_3d: bool,
 }
 
-const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const MAX_FAILURE_SUMMARY_ROWS: usize = 16;
 
-/// Returns `true` if `root/engine.toml` exists and declares `runtime = "scripted"`.
-/// Never panics or triggers compilation.
-pub fn is_scripted_project(root: &Path) -> bool {
-    let manifest_path = root.join("engine.toml");
-    let Ok(bytes) = read_bounded(&manifest_path, MAX_MANIFEST_BYTES) else {
-        return false;
-    };
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return false;
-    };
-    let Ok(doc) = toml::from_str::<toml::Value>(text) else {
-        return false;
-    };
-    doc.get("runtime")
-        .and_then(toml::Value::as_str)
-        .is_some_and(|rt| rt == "scripted")
-}
-
-/// Inspect `runtime` field from a parsed `engine.toml` TOML document (defaults to `Rust`).
-pub(crate) fn manifest_runtime_from_toml(doc: &toml::Value) -> ManifestRuntime {
-    match doc.get("runtime").and_then(toml::Value::as_str) {
-        Some("scripted") => ManifestRuntime::Scripted,
-        _ => ManifestRuntime::Rust,
-    }
-}
+pub use engine_cli_core::is_scripted_project;
 
 /// Execute `kiln feedback` / `kiln feedback --batch` directly in-process for a
 /// `runtime = "scripted"` project with zero `cargo build` or subprocess spawn.

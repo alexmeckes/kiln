@@ -11,11 +11,11 @@ mod mesh_lod;
 mod terrain_assets;
 #[cfg(feature = "full-cli")]
 mod tile_assets;
+#[cfg(feature = "full-cli")]
+pub use engine_cli_inspect::asset_audit;
 pub use entry::feedback_entry_with_application;
 #[cfg(feature = "full-cli")]
 pub use entry::{authoring_entry_with_application, main_entry, main_entry_with_application};
-#[cfg(feature = "full-cli")]
-pub mod asset_audit;
 #[cfg(feature = "full-cli")]
 pub mod asset_pipeline;
 #[cfg(feature = "full-cli")]
@@ -27,7 +27,7 @@ mod authoring;
 #[cfg(feature = "full-cli")]
 pub mod behavior;
 #[cfg(feature = "full-cli")]
-pub mod budget;
+pub use engine_cli_inspect::budget;
 #[cfg(feature = "full-cli")]
 pub mod changes;
 #[cfg(feature = "full-cli")]
@@ -51,9 +51,9 @@ pub mod effects;
 #[cfg(feature = "full-cli")]
 pub mod export;
 #[cfg(feature = "full-cli")]
-pub mod find;
+pub use engine_cli_inspect::find;
 #[cfg(feature = "full-cli")]
-pub mod health;
+pub use engine_cli_inspect::health;
 #[cfg(feature = "full-cli")]
 pub mod image_diff;
 #[cfg(feature = "full-cli")]
@@ -71,7 +71,7 @@ pub mod network_native;
 #[cfg(feature = "full-cli")]
 mod network_proxy;
 #[cfg(feature = "full-cli")]
-pub mod perf_fix;
+pub use engine_cli_inspect::perf_fix;
 #[cfg(feature = "full-cli")]
 pub mod platform;
 #[cfg(feature = "full-cli")]
@@ -93,7 +93,7 @@ pub mod scenario;
 #[cfg(feature = "full-cli")]
 pub mod scene_diff;
 #[cfg(feature = "full-cli")]
-pub mod scene_tree;
+pub use engine_cli_inspect::scene_tree;
 #[cfg(feature = "full-cli")]
 pub mod schema;
 #[cfg(feature = "full-cli")]
@@ -125,11 +125,11 @@ pub mod transaction;
 #[cfg(feature = "full-cli")]
 pub mod ui;
 #[cfg(feature = "full-cli")]
-pub mod validate_scenes;
+pub use engine_cli_inspect::validate_scenes;
 #[cfg(feature = "full-cli")]
 pub mod verification;
 #[cfg(feature = "full-cli")]
-pub mod verify_package;
+pub use engine_cli_package::verify_package;
 #[cfg(feature = "full-cli")]
 pub mod why;
 pub mod world;
@@ -140,10 +140,11 @@ use clap::{Parser, Subcommand};
 use engine_legacy::sample_scene;
 #[cfg(feature = "full-cli")]
 use engine_runtime::{InputFrame, Simulation};
-use serde::Serialize;
+#[cfg(feature = "full-cli")]
 use serde_json::{Value, json};
 #[cfg(feature = "full-cli")]
 use std::fs;
+#[cfg(feature = "full-cli")]
 use std::path::Path;
 #[cfg(feature = "full-cli")]
 use std::path::PathBuf;
@@ -954,34 +955,7 @@ pub enum Command {
     },
 }
 
-#[derive(Debug, Serialize)]
-pub struct CliError {
-    pub code: String,
-    pub message: String,
-    pub details: Value,
-}
-
-impl CliError {
-    pub fn new(code: &str, message: impl Into<String>, details: Value) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            details,
-        }
-    }
-
-    pub fn io(path: &Path, error: std::io::Error) -> Self {
-        Self::new("io_error", error.to_string(), json!({ "path": path }))
-    }
-}
-
-impl std::fmt::Display for CliError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}: {}", self.code, self.message)
-    }
-}
-
-impl std::error::Error for CliError {}
+pub use engine_cli_core::CliError;
 
 #[cfg(feature = "full-cli")]
 pub fn execute(cli: Cli) -> Result<Value, CliError> {
@@ -2361,18 +2335,7 @@ pub(crate) fn request_deserialization_error_with_tool(
     CliError::new(code, error.to_string(), details)
 }
 
-fn serialization_error(error: serde_json::Error) -> CliError {
-    CliError::new("serialization_error", error.to_string(), Value::Null)
-}
-
-fn wire_value(value: &impl Serialize) -> Result<Value, CliError> {
-    let bytes = serde_json::to_vec(value).map_err(serialization_error)?;
-    serde_json::from_slice(&bytes).map_err(serialization_error)
-}
-
-fn runtime_error(error: String) -> CliError {
-    CliError::new("simulation_error", error, Value::Null)
-}
+pub(crate) use engine_cli_core::{runtime_error, serialization_error, wire_value};
 
 #[cfg(all(test, feature = "full-cli"))]
 mod replay_release_tests {

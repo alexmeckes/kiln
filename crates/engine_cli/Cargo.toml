@@ -19,6 +19,11 @@ required-features = ["full-cli"]
 [features]
 platform-mock = ["dep:engine_platform", "dep:engine_platform_host"]
 full-cli = [
+    "engine_cli_core/clap",
+    "engine_cli_core/toml",
+    "engine_cli_toolchain/full",
+    "dep:engine_cli_inspect",
+    "dep:engine_cli_package",
     "dep:clap",
     "dep:engine_assets",
     "dep:engine_desktop",
@@ -49,6 +54,10 @@ engine_physics = { workspace = true, optional = true }
 engine_physics2d = { workspace = true, optional = true }
 glam = { workspace = true, optional = true }
 engine_desktop = { workspace = true, default-features = false, features = ["capabilities"], optional = true }
+engine_cli_core = { workspace = true, default-features = false }
+engine_cli_inspect = { workspace = true, optional = true }
+engine_cli_package = { workspace = true, optional = true }
+engine_cli_toolchain = { workspace = true, default-features = false }
 engine_core = { path = "../engine_core" }
 engine_features = { path = "../engine_features", default-features = false }
 engine_model = { path = "../engine_model" }

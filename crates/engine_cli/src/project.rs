@@ -13,12 +13,12 @@ use package::Destination;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_PROJECT_FILES: usize = 10_000;
-pub const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
+pub use engine_cli_core::MAX_EXPORT_BYTES;
 const ASSET_EXTENSIONS: [&str; 14] = [
     "glb",
     "png",
@@ -1905,63 +1905,7 @@ pub fn validate_glb(bytes: &[u8]) -> Result<(), CliError> {
     Ok(())
 }
 
-pub fn confined_path(
-    root: &Path,
-    relative: &str,
-    allow_missing: bool,
-) -> Result<PathBuf, CliError> {
-    let path = Path::new(relative);
-    if relative.is_empty()
-        || relative.contains('\\')
-        || path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return Err(CliError::new(
-            "path_outside_project",
-            "Use a relative path without dot, parent, or absolute components",
-            json!({"path":relative}),
-        ));
-    }
-    let mut full = root.to_path_buf();
-    for part in path.components() {
-        let Component::Normal(name) = part else {
-            unreachable!()
-        };
-        if name.to_string_lossy().starts_with('.') {
-            return Err(CliError::new(
-                "reserved_path",
-                "Hidden project paths are not exposed",
-                json!({"path":relative}),
-            ));
-        }
-        full.push(name);
-        match fs::symlink_metadata(&full) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(CliError::new(
-                    "path_outside_project",
-                    "Symlink paths are not exposed by project services",
-                    json!({"path":relative}),
-                ));
-            }
-            Ok(_) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && allow_missing => (),
-            Err(e) => return Err(CliError::io(&full, e)),
-        }
-    }
-    if !allow_missing {
-        let canonical = fs::canonicalize(&full).map_err(|e| CliError::io(&full, e))?;
-        if !canonical.starts_with(root) {
-            return Err(CliError::new(
-                "path_outside_project",
-                "Resolved path escapes its root",
-                json!({"path":relative}),
-            ));
-        }
-        return Ok(canonical);
-    }
-    Ok(full)
-}
+pub use engine_cli_core::confined_path;
 
 fn ensure_parents(root: &Path, path: &Path) -> Result<(), CliError> {
     let parent = path
@@ -1995,11 +1939,7 @@ fn ensure_parents(root: &Path, path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-pub(crate) fn is_scene_path(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n == "scene.json" || n.ends_with(".scene.json"))
-}
+pub(crate) use engine_cli_core::{is_scene_path, relative_string};
 fn require_scene_extension(relative: &str) -> Result<(), CliError> {
     if is_scene_path(Path::new(relative)) {
         Ok(())
@@ -2010,19 +1950,6 @@ fn require_scene_extension(relative: &str) -> Result<(), CliError> {
             json!({"path":relative}),
         ))
     }
-}
-pub(crate) fn relative_string(root: &Path, path: &Path) -> Result<String, CliError> {
-    path.strip_prefix(root)
-        .ok()
-        .and_then(|p| p.to_str())
-        .map(|s| s.replace('\\', "/"))
-        .ok_or_else(|| {
-            CliError::new(
-                "invalid_path",
-                "Project path must be Unicode and inside its root",
-                json!({"path":path}),
-            )
-        })
 }
 
 pub(crate) fn collect_files(

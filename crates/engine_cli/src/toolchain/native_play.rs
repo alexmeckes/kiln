@@ -57,7 +57,7 @@ pub(crate) fn native_play_build(
     let waiting = PhaseProgress::start("build_lock");
     let selection = guard_build_selection(project.root())?;
     drop(waiting);
-    let prepared = native_build::prepare_profile(&project, profile, selection)?;
+    let prepared = native_build::prepare_profile(project.root(), profile, selection)?;
     let native_build::PreparedNativeBuild {
         _selection: selection,
         artifact,

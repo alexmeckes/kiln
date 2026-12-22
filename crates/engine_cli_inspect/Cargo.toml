@@ -1,0 +1,20 @@
+[package]
+name = "engine_cli_inspect"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+engine_cli_core = { workspace = true, features = ["clap", "toml"] }
+engine_core.workspace = true
+engine_features = { path = "../engine_features", default-features = false }
+engine_model.workspace = true
+engine_runtime = { path = "../engine_runtime", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+toml = "0.9"
+
+[dev-dependencies]
+engine_assets.workspace = true
+tempfile.workspace = true
