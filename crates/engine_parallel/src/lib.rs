@@ -966,20 +966,33 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn panic_propagates_after_joining_all_workers_and_pool_recovers() {
+        let sibling_started = AtomicBool::new(false);
         let sibling_finished = AtomicBool::new(false);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             for_each_chunk(8, 1, |range| {
                 if range.start == 0 {
+                    // Wait briefly for a sibling worker to begin chunk 1 before panicking so
+                    // chunk 0 does not abort the pool before chunk 1 is ever claimed on
+                    // busy 2-core CI runners.
+                    if worker_count() > 1 {
+                        for _ in 0..200 {
+                            if sibling_started.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                    }
                     panic!("deliberate pool test panic");
                 }
                 if range.start == 1 {
+                    sibling_started.store(true, Ordering::SeqCst);
                     std::thread::sleep(std::time::Duration::from_millis(20));
                     sibling_finished.store(true, Ordering::SeqCst);
                 }
             });
         }));
         assert!(result.is_err());
-        if worker_count() > 1 {
+        if sibling_started.load(Ordering::SeqCst) {
             assert!(
                 sibling_finished.load(Ordering::SeqCst),
                 "sibling worker must finish before panic unwinds"
