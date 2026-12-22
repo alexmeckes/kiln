@@ -1152,6 +1152,14 @@ impl Engine {
         ) else {
             return Ok(());
         };
+        if trace.is_none()
+            && profiler.is_none()
+            && watch.is_none()
+            && causal.is_none()
+            && !system.is_active(&self.world, context.as_ref())
+        {
+            return Ok(());
+        }
         let sampling = watch_budget.as_ref().is_none_or(|budget| budget.sampling());
         if let Some(c) = causal.as_deref_mut() {
             c.prepare_boundary(&mut self.world);
@@ -1290,10 +1298,19 @@ impl Engine {
             domain_before,
             gameplay_context,
         ) else {
-            self.wave_scratch.outputs[system_idx].clear_and_cap();
+            if !self.wave_scratch.outputs[system_idx].is_empty() {
+                self.wave_scratch.outputs[system_idx].clear_and_cap();
+            }
             self.wave_scratch.pending_results[system_idx] = Some(Ok(()));
             return Ok(());
         };
+        if !system.is_active(&self.world, context.as_ref()) {
+            if !self.wave_scratch.outputs[system_idx].is_empty() {
+                self.wave_scratch.outputs[system_idx].clear_and_cap();
+            }
+            self.wave_scratch.pending_results[system_idx] = Some(Ok(()));
+            return Ok(());
+        }
         let run_result = self.systems[system_idx].invoke_parallel_into(
             &self.world,
             context.as_ref(),
@@ -1331,7 +1348,7 @@ impl Engine {
                 domain_before,
                 gameplay_context,
             ) {
-                Some(context) => {
+                Some(context) if system.is_active(&self.world, context.as_ref()) => {
                     let override_context = match context {
                         std::borrow::Cow::Borrowed(_) => None,
                         std::borrow::Cow::Owned(ctx) => Some(ctx),
@@ -1344,8 +1361,10 @@ impl Engine {
                         output,
                     });
                 }
-                None => {
-                    self.wave_scratch.outputs[system_idx].clear_and_cap();
+                _ => {
+                    if !self.wave_scratch.outputs[system_idx].is_empty() {
+                        self.wave_scratch.outputs[system_idx].clear_and_cap();
+                    }
                     self.wave_scratch.pending_results[system_idx] = Some(Ok(()));
                 }
             }

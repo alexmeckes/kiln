@@ -203,13 +203,14 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
 }
 
 pub(crate) fn install(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.add_parallel_write_system(
+    builder.add_parallel_write_system_when(
         SystemDescriptor::new("features.camera_shake2d")
             .reads(engine_core::system_access::ENTITIES)
             .reads(CAMERA_SHAKE2D)
             .reads("engine.camera2d@1")
             .writes(CAMERA_SHAKE2D)
             .writes("engine.camera2d@1"),
+        |w, _| w.has_component_type::<CameraShake2d>(),
         update_parallel,
     )?;
     Ok(())

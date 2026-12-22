@@ -48,6 +48,8 @@ pub mod navigation_shared;
 pub mod navigation_smoothing;
 #[path = "navigation_targets.rs"]
 pub mod navigation_targets;
+#[path = "parallel_waves_multi_subsystem.rs"]
+pub mod parallel_waves_multi_subsystem;
 #[path = "particle_collisions.rs"]
 pub mod particle_collisions;
 #[path = "physical_characters.rs"]

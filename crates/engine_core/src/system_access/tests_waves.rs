@@ -588,3 +588,126 @@ fn wave45_pooled_parallel_wave_buffers_reuse_parity_and_bounded_caps() {
     assert!(capped.1 <= MAX_PARALLEL_COMMANDS_CAP);
     assert!(capped.2 <= MAX_PARALLEL_EVENTS_CAP);
 }
+
+#[test]
+fn dormant_parallel_systems_skip_pool_dispatch_and_summary_counts_parallel_systems() {
+    const SCENE_ID: &str = "e9000000-0000-4000-8000-000000000000";
+    const ENT: &str = "e9000000-0000-4000-8000-000000000001";
+    const COMP_A: &str = "test.dorm_a@1";
+    const COMP_B: &str = "test.dorm_b@1";
+    const COMP_C: &str = "test.dorm_c@1";
+
+    #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct CompA(i32);
+    #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct CompB(i32);
+    #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct CompC(i32);
+
+    let build = |with_b: bool, parallel_enabled: bool| -> Engine {
+        let mut components = BTreeMap::from([
+            (engine_model::TRANSFORM.into(), json!(Transform::default())),
+            (COMP_A.into(), json!(CompA(1))),
+        ]);
+        if with_b {
+            components.insert(COMP_B.into(), json!(CompB(10)));
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Dormancy skip test".into(),
+            entities: BTreeMap::from([(
+                ENT.into(),
+                EntityDef {
+                    label: "Node".into(),
+                    parent: None,
+                    components,
+                },
+            )]),
+        };
+        let mut b = EngineBuilder::new().with_parallel_systems(parallel_enabled);
+        b.register_component::<CompA>(COMP_A, json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<CompB>(COMP_B, json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<CompC>(COMP_C, json!({}), |_| Ok(()))
+            .unwrap();
+        b.add_parallel_write_system_when(
+            SystemDescriptor::new("p_a").writes(COMP_A),
+            |w, _| w.has_component_type::<CompA>(),
+            |w, _, out| {
+                let updates: Vec<(String, CompA)> = w
+                    .iter::<CompA>()?
+                    .map(|(id, a)| (id.to_owned(), CompA(a.0 + 1)))
+                    .collect();
+                out.set_components(updates)
+            },
+        )
+        .unwrap();
+        b.add_parallel_write_system_when(
+            SystemDescriptor::new("p_b").writes(COMP_B),
+            |w, _| w.has_component_type::<CompB>(),
+            |w, _, out| {
+                let updates: Vec<(String, CompB)> = w
+                    .iter::<CompB>()?
+                    .map(|(id, b)| (id.to_owned(), CompB(b.0 + 2)))
+                    .collect();
+                out.set_components(updates)
+            },
+        )
+        .unwrap();
+        b.add_parallel_write_system_when(
+            SystemDescriptor::new("p_c").writes(COMP_C),
+            |w, _| w.has_component_type::<CompC>(),
+            |w, _, out| {
+                let updates: Vec<(String, CompC)> = w
+                    .iter::<CompC>()?
+                    .map(|(id, c)| (id.to_owned(), CompC(c.0 + 3)))
+                    .collect();
+                out.set_components(updates)
+            },
+        )
+        .unwrap();
+        b.build(scene, 7).unwrap()
+    };
+
+    // Only CompA exists -> static wave has 3 systems (parallel_systems=3), but only 1 is active,
+    // so untraced execution runs inline with ZERO thread-pool wakes (`parallel_waves_run == 0`).
+    let mut one_active_par = build(false, true);
+    let mut one_active_seq = build(false, false);
+    let summary = one_active_par.tick_stage_summary();
+    assert_eq!(summary.total_systems, 3);
+    assert_eq!(summary.total_waves, 1);
+    assert_eq!(summary.parallel_waves, 1);
+    assert_eq!(summary.parallel_systems, 3);
+    assert_eq!(summary.max_wave_width, 3);
+
+    for _ in 0..4 {
+        one_active_par.step(InputState::default()).unwrap();
+        one_active_seq.step(InputState::default()).unwrap();
+        assert_eq!(
+            one_active_par.state_hash().unwrap(),
+            one_active_seq.state_hash().unwrap()
+        );
+        let stats = one_active_par.parallel_wave_stats();
+        assert_eq!(stats.parallel_waves_run, 0);
+        assert_eq!(stats.systems_run_in_parallel, 0);
+    }
+
+    // Both CompA and CompB exist -> 2 active systems dispatch in parallel (CompC stays skipped).
+    let mut two_active_par = build(true, true);
+    let mut two_active_seq = build(true, false);
+    for _ in 0..4 {
+        two_active_par.step(InputState::default()).unwrap();
+        two_active_seq.step(InputState::default()).unwrap();
+        assert_eq!(
+            two_active_par.state_hash().unwrap(),
+            two_active_seq.state_hash().unwrap()
+        );
+        if parallel::worker_count() > 1 {
+            let stats = two_active_par.parallel_wave_stats();
+            assert_eq!(stats.parallel_waves_run, 1);
+            assert_eq!(stats.systems_run_in_parallel, 2);
+        }
+    }
+}

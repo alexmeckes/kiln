@@ -430,6 +430,79 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     }
     Ok(())
 }
+fn desired_target_read(
+    world: &engine_core::ReadWorld<'_>,
+    camera: &FollowCamera,
+) -> Result<Option<Vec3>, String> {
+    if !world.contains(&camera.target)? {
+        return Ok(None);
+    }
+    let target = world
+        .world_matrix(&camera.target)?
+        .transform_point3(Vec3::ZERO)
+        + Vec3::from_array(camera.offset);
+    if !target.is_finite() || target.abs().max_element() > 100000000. {
+        return Err("Follow camera target exceeds world bounds".into());
+    }
+    Ok(Some(target))
+}
+fn initial_state_read(
+    world: &engine_core::ReadWorld<'_>,
+    camera: &FollowCamera,
+) -> Result<FollowCameraState, String> {
+    Ok(FollowCameraState {
+        target_position: desired_target_read(world, camera)?
+            .ok_or("Camera has no live target or saved follow state")?
+            .to_array(),
+        yaw: wrap_yaw(camera.yaw),
+        pitch: camera.pitch,
+    })
+}
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<FollowCamera>() {
+        return Ok(());
+    }
+    let mut updates: Vec<(String, FollowCameraState)> = Vec::new();
+    for (id, camera) in world.iter::<FollowCamera>()? {
+        let (mut state, mut dirty) = match world.get::<FollowCameraState>(id)? {
+            Some(existing) => (existing.clone(), false),
+            None => (initial_state_read(world, camera)?, true),
+        };
+        if !camera.enabled && !crate::camera_composition::selected_camera_provider_read(world, id)?
+        {
+            if dirty {
+                updates.push((id.to_owned(), state));
+            }
+            continue;
+        }
+        let desired = desired_target_read(world, camera)?;
+        // When the target is despawned, hold the complete last view, including orbit.
+        if let Some(desired) = desired {
+            state.target_position = Vec3::from_array(state.target_position)
+                .lerp(desired, camera.follow_factor)
+                .to_array();
+            if let Some(action) = &camera.yaw_action {
+                state.yaw = wrap_yaw(state.yaw + context.input.action(action) * camera.orbit_speed);
+            }
+            if let Some(action) = &camera.pitch_action {
+                state.pitch = (state.pitch + context.input.action(action) * camera.orbit_speed)
+                    .clamp(camera.min_pitch, camera.max_pitch);
+            }
+            dirty = true;
+        }
+        if dirty {
+            updates.push((id.to_owned(), state));
+        }
+    }
+    if !updates.is_empty() {
+        out.set_components(updates)?;
+    }
+    Ok(())
+}
 /// Resolve the enabled camera for rendering or camera-relative game controls.
 /// This reads the same checkpointed state on native and Wasm. It does not tick.
 pub fn follow_camera_view(world: &EngineWorld) -> Result<Option<FollowCameraView>, String> {
@@ -481,6 +554,58 @@ pub fn follow_camera_view_for_entity(
         distance: if camera.obstruction.is_some() {
             world
                 .get::<CameraObstructionState>(id)
+                .map_or(camera.distance, |state| state.distance)
+        } else {
+            camera.distance
+        },
+        fov_y: camera.fov_y,
+        projection: camera.projection,
+        ortho_height: camera.ortho_height,
+        near: camera.near,
+        far: camera.far,
+    }))
+}
+pub fn base_follow_camera_view_read(
+    world: &engine_core::ReadWorld<'_>,
+) -> Result<Option<FollowCameraView>, String> {
+    if !world.has_component_type::<FollowCamera>() {
+        return Ok(None);
+    }
+    for (id, camera) in world.iter::<FollowCamera>()? {
+        if camera.enabled {
+            return follow_camera_view_for_entity_read(world, id);
+        }
+    }
+    Ok(None)
+}
+pub fn follow_camera_view_for_entity_read(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+) -> Result<Option<FollowCameraView>, String> {
+    let Some(camera) = world.get::<FollowCamera>(id)? else {
+        return Ok(None);
+    };
+    let state = match world.get::<FollowCameraState>(id)? {
+        Some(state) => state.clone(),
+        None => initial_state_read(world, camera)?,
+    };
+    let mut target = state.target_position;
+    if world.has_component_type::<crate::CameraShake3d>()
+        && let Some(shake) = world.get::<crate::CameraShake3d>(id)?
+        && shake.active
+        && shake.last_offset != [0.0, 0.0, 0.0]
+    {
+        target[0] += shake.last_offset[0];
+        target[1] += shake.last_offset[1];
+        target[2] += shake.last_offset[2];
+    }
+    Ok(Some(FollowCameraView {
+        target,
+        yaw: state.yaw,
+        pitch: state.pitch,
+        distance: if camera.obstruction.is_some() {
+            world
+                .get::<CameraObstructionState>(id)?
                 .map_or(camera.distance, |state| state.distance)
         } else {
             camera.distance

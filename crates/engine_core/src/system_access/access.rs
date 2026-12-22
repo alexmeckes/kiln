@@ -102,6 +102,26 @@ impl ReadWorld<'_> {
         Ok(self.world.resource::<T>())
     }
 
+    pub fn contains(&self, id: &str) -> Result<bool, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self.world.contains(id))
+    }
+
+    pub fn is_resource_registered<T: 'static>(&self) -> bool {
+        self.world
+            .registry
+            .resource_names_by_type
+            .contains_key(&TypeId::of::<T>())
+    }
+
+    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.world.extension::<T>()
+    }
+
+    pub fn scene_id(&self) -> &str {
+        self.world.scene_id()
+    }
+
     pub fn ids(&self) -> Result<Vec<String>, String> {
         self.permit_cap(CAP_ENTITIES, ENTITIES)?;
         Ok(self.world.ids())

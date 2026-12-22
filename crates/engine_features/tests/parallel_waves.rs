@@ -197,12 +197,16 @@ fn builtin_features_plugin_executes_live_parallel_waves_bit_identically() {
 
     let summary = parallel.tick_stage_summary();
     assert!(
-        summary.parallel_waves >= 2,
-        "Expected at least 2 multi-system parallel waves in FeaturesPlugin, got {summary:?}"
+        summary.parallel_waves >= 4,
+        "Expected at least 4 multi-system parallel waves in FeaturesPlugin, got {summary:?}"
     );
     assert!(
-        summary.max_wave_width >= 3,
-        "Expected at least one 3-wide parallel wave (tile_animation + camera_shake2d + camera_shake3d), got {summary:?}"
+        summary.parallel_systems >= 12,
+        "Expected at least 12 built-in systems in multi-system parallel waves, got {summary:?}"
+    );
+    assert!(
+        summary.max_wave_width >= 5,
+        "Expected at least one 5-wide parallel wave (background + camera_shake2d + camera_shake3d + morph_animation + paths), got {summary:?}"
     );
     assert!(
         summary.waves.iter().any(|w| {
@@ -214,11 +218,30 @@ fn builtin_features_plugin_executes_live_parallel_waves_bit_identically() {
     );
     assert!(
         summary.waves.iter().any(|w| {
-            w.systems.contains(&"features.camera_shake2d".to_string())
+            w.systems.contains(&"background.update".to_string())
+                && w.systems.contains(&"features.camera_shake2d".to_string())
                 && w.systems.contains(&"features.camera_shake3d".to_string())
                 && w.systems.contains(&"features.morph_animation".to_string())
+                && w.systems.contains(&"features.paths".to_string())
         }),
-        "Expected camera_shake2d + camera_shake3d + morph_animation in one 3-wide wave: {:?}",
+        "Expected background + camera_shake2d + camera_shake3d + morph_animation + paths in one 5-wide wave: {:?}",
+        summary.waves
+    );
+    assert!(
+        summary.waves.iter().any(|w| {
+            w.systems.contains(&"features.motion_warp".to_string())
+                && w.systems.contains(&"features.sprite_animation".to_string())
+                && w.systems.contains(&"features.tile_animation".to_string())
+        }),
+        "Expected motion_warp + sprite_animation + tile_animation in one 3-wide wave: {:?}",
+        summary.waves
+    );
+    assert!(
+        summary.waves.iter().any(|w| {
+            w.systems.contains(&"features.gpu_particles".to_string())
+                && w.systems.contains(&"features.trails".to_string())
+        }),
+        "Expected gpu_particles + trails in one parallel wave: {:?}",
         summary.waves
     );
 

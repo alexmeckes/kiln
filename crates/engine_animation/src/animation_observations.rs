@@ -317,6 +317,72 @@ pub fn record(
     Ok(())
 }
 
+/// Pure in-place mirror of [`begin_frame`] for parallel write systems staging
+/// `AnimationObservations` mutations into `ParallelWriteBuffer`. Returns `true`
+/// when `obs` was modified.
+pub(crate) fn begin_frame_in_place(
+    obs: &mut AnimationObservations,
+    producer: AnimationProducer,
+    tick: u64,
+    source_hash: &str,
+) -> bool {
+    if let Some(stream) = obs.streams.get_mut(&producer) {
+        if stream.frames.last().is_some_and(|frame| frame.tick == tick) {
+            return false;
+        }
+        if stream
+            .frames
+            .last()
+            .is_some_and(|frame| tick.saturating_sub(frame.tick) > 1)
+        {
+            stream.frames.clear();
+        } else if stream.frames.len() == 2 {
+            stream.frames.remove(0);
+        }
+        stream.frames.push(AnimationObservationFrame {
+            tick,
+            occurrences: Vec::new(),
+        });
+        return true;
+    }
+    obs.streams.insert(
+        producer,
+        AnimationObservationStream {
+            source_hash: source_hash.to_owned(),
+            frames: vec![AnimationObservationFrame {
+                tick,
+                occurrences: Vec::new(),
+            }],
+        },
+    );
+    true
+}
+
+/// Pure in-place mirror of [`record`] for parallel write systems.
+pub(crate) fn record_in_place(
+    obs: &mut AnimationObservations,
+    producer: AnimationProducer,
+    tick: u64,
+    source_hash: &str,
+    occurrence: AnimationOccurrence,
+) -> Result<(), String> {
+    begin_frame_in_place(obs, producer, tick, source_hash);
+    let frame = obs
+        .streams
+        .get_mut(&producer)
+        .unwrap()
+        .frames
+        .last_mut()
+        .unwrap();
+    if let Err(index) = frame.occurrences.binary_search(&occurrence) {
+        if frame.occurrences.len() == MAX_ANIMATION_OCCURRENCES {
+            return Err("Animation observation frame exceeds 256 distinct occurrences".into());
+        }
+        frame.occurrences.insert(index, occurrence);
+    }
+    Ok(())
+}
+
 #[doc(hidden)]
 pub fn adopt_sprite_source(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     let hash = crate::sprite_animation_source_hash(

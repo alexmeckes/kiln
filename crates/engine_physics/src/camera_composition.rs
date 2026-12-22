@@ -2,14 +2,14 @@
 //! This is a fixed-budget presentation resolver, not a path planner/depenetrator.
 use crate::{
     ConvexShape3d, OverlapQuery3d, PhysicsState, QueryFilter3d, ShapeCastQuery3d, ShapeHit3d,
-    ShapeQuery3d, overlap, shape_cast,
+    ShapeQuery3d,
 };
 use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
 use engine_features::{
     CAMERA_COMPOSITION, CAMERA_COMPOSITION_OBSTRUCTION, CameraCompositionObstructionConfig,
     CameraCompositionObstructionHit, CameraCompositionObstructionReceipt,
-    CameraCompositionObstructionState, camera_composition_cut, camera_view_at_eye, camera_view_eye,
-    validate_camera_composition_obstruction_state,
+    CameraCompositionObstructionState, camera_composition_cut_read, camera_view_at_eye,
+    camera_view_eye, validate_camera_composition_obstruction_state,
 };
 use glam::Vec3;
 
@@ -52,18 +52,26 @@ impl Plugin for PhysicsCameraCompositionPlugin {
             "maximum_bytes":engine_features::MAX_CAMERA_COMPOSITION_OBSTRUCTION_BYTES,
             "api":["configure_camera_composition_obstruction","camera_composition_obstruction_observation"]
         }), CameraCompositionObstructionContract)?;
-        b.add_system(
+        b.add_parallel_write_system_when(
             SystemDescriptor::new("physics.camera_composition_obstruction")
                 .after("physics.step")
                 .after("physics.camera_obstruction")
                 .after("features.camera_composition")
+                .reads(engine_core::system_access::ENTITIES)
                 .reads(CAMERA_COMPOSITION)
                 .reads(crate::PHYSICS_STATE)
                 .reads(engine_features::FOLLOW_CAMERA)
                 .reads(engine_features::FOLLOW_CAMERA_STATE)
+                .reads(engine_features::CAMERA_SHAKE3D)
                 .reads(engine_features::CAMERA_OBSTRUCTION_STATE)
+                .reads("engine.transform3d@1")
                 .writes(CAMERA_COMPOSITION_OBSTRUCTION),
-            update,
+            |w, ctx| {
+                ctx.dt > 0.
+                    && w.resource::<CameraCompositionObstructionState>()
+                        .is_none_or(|s| s.config.is_some() || s.receipt.is_some())
+            },
+            update_parallel,
         )?;
         b.add_restore_validator(validate_world);
         Ok(())
@@ -81,34 +89,39 @@ fn validate_world(w: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
-fn query(w: &EngineWorld, c: &CameraCompositionObstructionConfig, eye: [f32; 3]) -> ShapeQuery3d {
-    ShapeQuery3d {
+fn query_read(
+    w: &engine_core::ReadWorld<'_>,
+    c: &CameraCompositionObstructionConfig,
+    eye: [f32; 3],
+) -> Result<ShapeQuery3d, String> {
+    let mut excluded_entities = Vec::new();
+    for id in &c.exclude {
+        if w.contains(id)? {
+            excluded_entities.push(id.clone());
+        }
+    }
+    Ok(ShapeQuery3d {
         shape: ConvexShape3d::Sphere { radius: c.radius },
         position: eye,
         filter: QueryFilter3d {
-            excluded_entities: c
-                .exclude
-                .iter()
-                .filter(|id| w.contains(id))
-                .cloned()
-                .collect(),
+            excluded_entities,
             ..Default::default()
         },
         ..Default::default()
-    }
+    })
 }
-fn cast(
-    w: &EngineWorld,
+fn cast_read(
+    w: &engine_core::ReadWorld<'_>,
     c: &CameraCompositionObstructionConfig,
     from: [f32; 3],
     to: [f32; 3],
 ) -> Result<Option<ShapeHit3d>, String> {
     let delta = Vec3::from_array(to) - Vec3::from_array(from);
     let distance = delta.length();
-    shape_cast(
+    crate::queries::shape_cast_read(
         w,
         &ShapeCastQuery3d {
-            query: query(w, c, from),
+            query: query_read(w, c, from)?,
             direction: if distance > 0. {
                 (delta / distance).to_array()
             } else {
@@ -138,34 +151,38 @@ fn safe_distance(
     let minimum = c.min_distance.min(distance);
     (safe.max(minimum).min(distance), safe < minimum)
 }
-fn update(w: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+fn update_parallel(
+    w: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
     if context.dt <= 0. {
         return Ok(());
     }
     let state = w
-        .resource::<CameraCompositionObstructionState>()
+        .resource::<CameraCompositionObstructionState>()?
         .ok_or("Final camera state missing")?;
     let Some(config) = state.config.clone() else {
         if state.receipt.is_some() {
-            w.resource_mut::<CameraCompositionObstructionState>()
-                .unwrap()
-                .receipt = None;
+            let mut next = state.clone();
+            next.receipt = None;
+            out.set_resource(next)?;
         }
         return Ok(());
     };
-    if w.resource::<PhysicsState>().is_none() {
+    if w.resource::<PhysicsState>()?.is_none() {
         return Err("PhysicsCameraCompositionPlugin requires PhysicsPlugin".into());
     }
     // Read the requested output directly: follow_camera_view already prefers our
     // prior receipt and must never feed that correction back into composition.
-    let requested = engine_features::composed_camera_view(w)
+    let requested = engine_features::composed_camera_view_read(w)?
         .cloned()
-        .or(engine_features::base_follow_camera_view(w)?);
+        .or(engine_features::base_follow_camera_view_read(w)?);
     let Some(requested) = requested else {
         if state.receipt.is_some() {
-            w.resource_mut::<CameraCompositionObstructionState>()
-                .unwrap()
-                .receipt = None;
+            let mut next = state.clone();
+            next.receipt = None;
+            out.set_resource(next)?;
         }
         return Ok(());
     };
@@ -180,14 +197,14 @@ fn update(w: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
             "Final camera obstruction requires target and eye within +/-100000 world meters".into(),
         );
     }
-    let cut = camera_composition_cut(w);
+    let cut = camera_composition_cut_read(w)?;
     let previous = state.receipt.as_ref().filter(|r| {
         r.cut == cut
             && r.sampled_config == config
             && r.requested_view.projection == requested.projection
     });
     let previous_eye = previous.map(|r| r.resolved_eye);
-    let sightline = cast(w, &config, requested.target, requested_eye)?;
+    let sightline = cast_read(w, &config, requested.target, requested_eye)?;
     let (mut distance, mut minimum_limited) =
         safe_distance(&sightline, requested.distance, &config);
     let mut recovery_limited = false;
@@ -205,7 +222,7 @@ fn update(w: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     if let Some(from) = previous_eye {
         let candidate = camera_view_eye(&resolved);
         temporal_candidate_eye = Some(candidate);
-        temporal = cast(w, &config, from, candidate)?;
+        temporal = cast_read(w, &config, from, candidate)?;
         if let Some(h) = &temporal {
             // A moving obstacle can engulf the old eye. The old position is no
             // longer a safe fallback; permit the sightline solution to escape.
@@ -225,21 +242,21 @@ fn update(w: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     }
     // The temporal clamp can leave the original sightline. Recheck that line
     // once, then report any remaining conflict instead of iterating indefinitely.
-    let final_line = cast(w, &config, resolved.target, camera_view_eye(&resolved))?;
+    let final_line = cast_read(w, &config, resolved.target, camera_view_eye(&resolved))?;
     let (distance, limited) = safe_distance(&final_line, resolved.distance, &config);
     minimum_limited |= limited;
     resolved.distance = distance;
     let resolved_eye = camera_view_eye(&resolved);
-    let sightline_unresolved = cast(w, &config, resolved.target, resolved_eye)?.is_some();
+    let sightline_unresolved = cast_read(w, &config, resolved.target, resolved_eye)?.is_some();
     let temporal_unresolved = if let Some(from) = previous_eye {
-        cast(w, &config, from, resolved_eye)?.is_some()
+        cast_read(w, &config, from, resolved_eye)?.is_some()
     } else {
         false
     };
-    let overlaps = overlap(
+    let overlaps = crate::queries::overlap_read(
         w,
         &OverlapQuery3d {
-            query: query(w, &config, resolved_eye),
+            query: query_read(w, &config, resolved_eye)?,
             limit: 64,
         },
     )?;
@@ -267,7 +284,5 @@ fn update(w: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         receipt: Some(receipt),
     };
     validate_camera_composition_obstruction_state(&candidate)?;
-    *w.resource_mut::<CameraCompositionObstructionState>()
-        .unwrap() = candidate;
-    Ok(())
+    out.set_resource(candidate)
 }

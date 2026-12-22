@@ -117,19 +117,21 @@ pub(super) fn source_dependency(
 }
 
 pub(super) fn install_systems(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.add_parallel_write_system(
+    builder.add_parallel_write_system_when(
         SystemDescriptor::new("features.audio")
             .reads(engine_core::system_access::ENTITIES)
             .reads(AUDIO_SOURCE)
             .writes(AUDIO_STATE),
+        |w, _| w.has_component_type::<AudioSource>(),
         engine_audio::__audio_internal::audio_update_parallel,
     )?;
-    builder.add_parallel_write_system(
+    builder.add_parallel_write_system_when(
         SystemDescriptor::new("features.audio_mixer")
             .reads(engine_core::system_access::ENTITIES)
             .reads(AUDIO_MIXER)
             .writes(AUDIO_MIXER_STATE)
             .writes("engine.audio_source_cache@1"),
+        |w, _| w.has_component_type::<AudioMixer>(),
         engine_audio::__audio_internal::mixer_update_parallel,
     )?;
     Ok(())
