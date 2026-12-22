@@ -5,7 +5,12 @@ use std::{
     fs,
     io::Write,
     path::Path,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
     time::{Duration, Instant},
 };
 use tao::{
@@ -23,6 +28,7 @@ pub fn run(package: VerifiedPackage, options: Options) -> Result<()> {
     };
     let server = serve(package, &data_dir)?;
     let event_loop = EventLoop::new();
+    let event_proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title(&config.app_name)
         .with_inner_size(tao::dpi::LogicalSize::new(config.width, config.height))
@@ -38,7 +44,7 @@ pub fn run(package: VerifiedPackage, options: Options) -> Result<()> {
     );
     let permitted_page = server.player_url.split('?').next().unwrap_or("").to_owned();
     let navigation_page = permitted_page.clone();
-    let (sender, receiver) = mpsc::sync_channel::<String>(8);
+    let (sender, receiver) = mpsc::sync_channel::<String>(64);
     let mut builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_initialization_script(initialization)
         .with_navigation_handler(move |url| url.split('?').next() == Some(navigation_page.as_str()))
@@ -52,19 +58,45 @@ pub fn run(package: VerifiedPackage, options: Options) -> Result<()> {
         .clone()
         .unwrap_or_else(|| "ready".into());
     let mut player_url = server.player_url.clone();
+    let deadline = Instant::now() + Duration::from_secs(75);
+    let smoke_done = Arc::new(AtomicBool::new(false));
     if options.smoke_report.is_some() {
         player_url.push_str("&measure=1");
         let script = include_str!("smoke.js").replace(
             "__SMOKE_PHASE__",
             &serde_json::to_string(&phase).expect("phase JSON"),
         );
+        let ipc_proxy = event_proxy.clone();
         builder = builder
             .with_initialization_script(script)
             .with_ipc_handler(move |request| {
-                if request.uri().to_string().split('?').next() == Some(permitted_page.as_str())
+                let source = request.uri().to_string();
+                if source.split('?').next() == Some(permitted_page.as_str())
                     && request.body().len() <= 16 * 1024 * 1024
                 {
                     let _ = sender.try_send(request.body().clone());
+                    let _ = ipc_proxy.send_event(());
+                } else {
+                    eprintln!(
+                        "Ignored smoke IPC from {source} ({} bytes)",
+                        request.body().len()
+                    );
+                }
+            });
+        // On Windows headless/compositor-less hosts, tao's ControlFlow::WaitUntil relies
+        // on WM_PAINT to re-arm its timer thread. Explicitly wake the loop via UserEvent
+        // so both IPC completion and the 75s deadline are observed deterministically.
+        let watchdog_done = smoke_done.clone();
+        let watchdog_proxy = event_proxy;
+        let watchdog_end = deadline + Duration::from_secs(5);
+        let _ = thread::Builder::new()
+            .name("smoke-watchdog".into())
+            .spawn(move || {
+                while !watchdog_done.load(Ordering::Relaxed) && Instant::now() <= watchdog_end {
+                    thread::sleep(Duration::from_millis(100));
+                    if watchdog_proxy.send_event(()).is_err() {
+                        break;
+                    }
                 }
             });
     }
@@ -72,17 +104,18 @@ pub fn run(package: VerifiedPackage, options: Options) -> Result<()> {
         .with_url(&player_url)
         .build(&window)
         .map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(75);
     let mut report_written = false;
     let mut last_progress = None;
     event_loop.run(move |event, _, control_flow| {
         // These values own the device/HTTP lifetimes for exactly this window.
         let _keep_alive = (&server, &context, &window, &webview);
-        *control_flow = if options.smoke_report.is_some() {
-            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100))
-        } else {
-            ControlFlow::Wait
-        };
+        if !report_written {
+            *control_flow = if options.smoke_report.is_some() {
+                ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100))
+            } else {
+                ControlFlow::Wait
+            };
+        }
         if let Some(path) = &options.smoke_report
             && !report_written
         {
@@ -102,8 +135,14 @@ pub fn run(package: VerifiedPackage, options: Options) -> Result<()> {
                     eprintln!("Smoke report failed: {error}");
                 }
                 report_written = true;
+                smoke_done.store(true, Ordering::Relaxed);
                 let exit_code = if passed && written.is_ok() { 0 } else { 1 };
                 *control_flow = ControlFlow::ExitWithCode(exit_code);
+                // On Windows headless runners without WM_PAINT, tao's runner remains in
+                // HandlingMainEvents and delays breaking out of GetMessageW even after
+                // ControlFlow::ExitWithCode. The report and saves are already synced to disk.
+                #[cfg(target_os = "windows")]
+                std::process::exit(exit_code);
             }
         }
         match event {
@@ -152,7 +191,7 @@ fn poll_smoke(
     app_id: &str,
     last_progress: &mut Option<Value>,
 ) -> Option<Value> {
-    for text in receiver.try_iter().take(8) {
+    for text in receiver.try_iter().take(64) {
         let mut report = match serde_json::from_str::<Value>(&text) {
             Ok(report) => report,
             Err(error) => {
