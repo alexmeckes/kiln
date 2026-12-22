@@ -64,7 +64,7 @@ export async function staticServer(
         if (!file.startsWith(containment + sep))
           throw new Error('Path is outside the served directory');
         const metadata = await stat(file);
-        if (!metadata.isFile() || metadata.size > 128 * 1024 * 1024)
+        if (!metadata.isFile() || metadata.size > 512 * 1024 * 1024)
           throw new Error('Unsupported static file');
         bytes = await readFile(file);
         if (verifyAssetHashes && asset) {
