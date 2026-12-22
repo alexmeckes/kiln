@@ -9,6 +9,7 @@
 mod animation;
 pub mod audio;
 pub mod material_program;
+pub mod moldpack;
 pub mod parallel;
 pub mod resource_loading;
 pub use material_program::*;
@@ -42,7 +43,7 @@ pub const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_NODES: usize = 2048;
 pub const MAX_DEPTH: usize = 64;
 pub const MAX_SKINS: usize = 32;
-pub const MAX_JOINTS: usize = 64;
+pub const MAX_JOINTS: usize = 256;
 pub const MAX_PRIMITIVES: usize = 2048;
 pub const MAX_VERTICES: usize = 500_000;
 pub const MAX_MORPH_TARGETS: usize = 32;

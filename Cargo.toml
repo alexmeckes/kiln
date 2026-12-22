@@ -32,6 +32,7 @@ game_arena = { path = "crates/game_arena" }
 engine_runtime = { path = "crates/engine_runtime", default-features = false }
 engine_render = { path = "crates/engine_render", default-features = false }
 engine_desktop = { path = "crates/engine_desktop", default-features = false }
+mold-runtime = { path = "../mold/crates/mold-runtime", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10.9"

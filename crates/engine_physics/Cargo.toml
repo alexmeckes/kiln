@@ -10,6 +10,7 @@ publish.workspace = true
 engine_features = { path = "../engine_features", default-features = false }
 engine_core.workspace = true
 engine_model.workspace = true
+mold-runtime.workspace = true
 glam.workspace = true
 bevy_ecs.workspace = true
 serde.workspace = true

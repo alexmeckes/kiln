@@ -108,6 +108,8 @@ pub use convex::{
     MAX_CONVEX_VERTICES,
 };
 mod audio;
+pub mod moldpack;
+pub use moldpack::{StaticWorldBvh, pack_colliders_to_compound, pack_colliders_to_prepared};
 mod joints;
 mod joints_backend;
 mod navigation;

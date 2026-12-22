@@ -18,6 +18,13 @@ struct ImageWork {
     level: usize,
     row: u32,
 }
+struct CompressedImageWork {
+    key: usize,
+    aliased: bool,
+    ktx2: engine_assets::moldpack::Ktx2Texture,
+    texture: Option<wgpu::Texture>,
+    level: usize,
+}
 struct MeshWork {
     source: Option<glb::ImportedPrimitive>,
     mesh: Option<Mesh>,
@@ -27,6 +34,7 @@ struct MeshWork {
 }
 enum Work {
     Image(ImageWork),
+    CompressedImage(CompressedImageWork),
     Mesh(Box<MeshWork>),
 }
 enum Output {
@@ -59,32 +67,64 @@ impl PendingUpload {
             row: 0,
         })
     }
+    fn compressed_image_work(
+        key: usize,
+        ktx2: engine_assets::moldpack::Ktx2Texture,
+        aliased: bool,
+    ) -> Work {
+        Work::CompressedImage(CompressedImageWork {
+            key,
+            aliased,
+            ktx2,
+            texture: None,
+            level: 0,
+        })
+    }
     pub(super) fn texture(
         id: &str,
         metadata: String,
         prepared: PreparedTexture,
         aliased: bool,
-    ) -> Self {
-        let size = [
-            prepared.image.levels[0].width,
-            prepared.image.levels[0].height,
-        ];
-        let (bytes, work) = if aliased {
-            (
-                prepared.image.bytes(),
-                VecDeque::from([Self::image_work(0, prepared.image, true, true)]),
-            )
-        } else {
-            let linear = texture::linear_image(&prepared.image);
-            (
-                prepared.image.bytes() * 2,
-                VecDeque::from([
-                    Self::image_work(0, prepared.image, true, false),
-                    Self::image_work(0, linear, false, false),
-                ]),
-            )
+        bc_textures_supported: bool,
+    ) -> Result<Self, String> {
+        let (width, height) = prepared.texture.dimensions();
+        let size = [width, height];
+        let (bytes, work) = match prepared.texture {
+            texture::DecodedTexture::Compressed(ktx2)
+                if bc_textures_supported && ktx2.is_block_aligned() =>
+            {
+                let bytes = ktx2.gpu_bytes();
+                let view_aliased = aliased && ktx2.format.is_srgb();
+                (
+                    bytes,
+                    VecDeque::from([Self::compressed_image_work(0, ktx2, view_aliased)]),
+                )
+            }
+            other => {
+                let image = match other {
+                    texture::DecodedTexture::Rgba(img) => img,
+                    texture::DecodedTexture::Compressed(ktx2) => {
+                        texture::ktx2_to_rgba_image(&ktx2)?
+                    }
+                };
+                if aliased {
+                    (
+                        image.bytes(),
+                        VecDeque::from([Self::image_work(0, image, true, true)]),
+                    )
+                } else {
+                    let linear = texture::linear_image(&image);
+                    (
+                        image.bytes() * 2,
+                        VecDeque::from([
+                            Self::image_work(0, image, true, false),
+                            Self::image_work(0, linear, false, false),
+                        ]),
+                    )
+                }
+            }
         };
-        Self {
+        Ok(Self {
             id: id.into(),
             metadata,
             work,
@@ -94,7 +134,7 @@ impl PendingUpload {
                 environment: prepared.environment,
                 bytes,
             },
-        }
+        })
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn mesh(
@@ -106,9 +146,11 @@ impl PendingUpload {
         resident_bytes: usize,
         texture_bytes: usize,
         aliased: bool,
-    ) -> Self {
+        bc_textures_supported: bool,
+    ) -> Result<Self, String> {
         let mut work = VecDeque::with_capacity(
-            parsed.images.len() * if aliased { 1 } else { 2 } + parsed.primitives.len(),
+            (parsed.images.len() + parsed.compressed_images.len()) * if aliased { 1 } else { 2 }
+                + parsed.primitives.len(),
         );
         let primitive_count = parsed.primitives.len();
         for (key, image) in parsed.images {
@@ -120,6 +162,21 @@ impl PendingUpload {
                 work.push_back(Self::image_work(key, linear, false, false));
             }
         }
+        for (key, ktx2) in parsed.compressed_images {
+            if bc_textures_supported && ktx2.is_block_aligned() {
+                let view_aliased = aliased && ktx2.format.is_srgb();
+                work.push_back(Self::compressed_image_work(key, ktx2, view_aliased));
+            } else {
+                let image = texture::ktx2_to_rgba_image(&ktx2)?;
+                if aliased {
+                    work.push_back(Self::image_work(key, image, true, true));
+                } else {
+                    let linear = texture::linear_image(&image);
+                    work.push_back(Self::image_work(key, image, true, false));
+                    work.push_back(Self::image_work(key, linear, false, false));
+                }
+            }
+        }
         for (source, bounds) in parsed.primitives.into_iter().zip(bounds) {
             work.push_back(Work::Mesh(Box::new(MeshWork {
                 source: Some(source),
@@ -129,7 +186,7 @@ impl PendingUpload {
                 indices: false,
             })));
         }
-        Self {
+        Ok(Self {
             id: id.into(),
             metadata,
             work,
@@ -148,11 +205,12 @@ impl PendingUpload {
                     textures: BTreeMap::new(),
                 },
             },
-        }
+        })
     }
     fn step(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, budget: usize) -> usize {
         let (bytes, done) = match self.work.front_mut().unwrap() {
             Work::Image(work) => work.step(device, queue, budget),
+            Work::CompressedImage(work) => work.step(device, queue, budget),
             Work::Mesh(work) => work.step(device, queue, budget),
         };
         if done {
@@ -173,6 +231,20 @@ impl PendingUpload {
                         self.views
                             .insert((work.key, work.srgb), tex.create_view(&Default::default()));
                     }
+                }
+                Work::CompressedImage(work) => {
+                    let tex = work.texture.unwrap();
+                    let primary = tex.create_view(&Default::default());
+                    let linear = if work.aliased {
+                        tex.create_view(&wgpu::TextureViewDescriptor {
+                            format: Some(wgpu::TextureFormat::Bc1RgbaUnorm),
+                            ..Default::default()
+                        })
+                    } else {
+                        primary.clone()
+                    };
+                    self.views.insert((work.key, true), primary);
+                    self.views.insert((work.key, false), linear);
                 }
                 Work::Mesh(work) => {
                     if let Output::Mesh { asset, .. } = &mut self.output {
@@ -352,6 +424,64 @@ impl ImageWork {
         let done = self.level == self.image.levels.len();
         if done {
             self.image.levels = Vec::new();
+        }
+        (total_bytes, done)
+    }
+}
+impl CompressedImageWork {
+    fn step(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, budget: usize) -> (usize, bool) {
+        if self.texture.is_none() {
+            let format = texture_gpu::wgpu_compressed_format(self.ktx2.format);
+            let view_formats = texture_gpu::compressed_view_formats(self.ktx2.format, self.aliased);
+            self.texture = Some(device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Staged compressed KTX2 BCn image"),
+                size: wgpu::Extent3d {
+                    width: self.ktx2.width,
+                    height: self.ktx2.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: self.ktx2.levels.len() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats,
+            }));
+            return (0, false);
+        }
+        let mut total_bytes = 0usize;
+        while self.level < self.ktx2.levels.len() {
+            let mip = &self.ktx2.levels[self.level];
+            let mip_bytes = mip.data.len();
+            if total_bytes > 0 && total_bytes + mip_bytes > budget {
+                break;
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: self.texture.as_ref().unwrap(),
+                    mip_level: self.level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &mip.data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(mip.bytes_per_row),
+                    rows_per_image: Some(mip.blocks_y),
+                },
+                wgpu::Extent3d {
+                    width: mip.blocks_x * 4,
+                    height: mip.blocks_y * 4,
+                    depth_or_array_layers: 1,
+                },
+            );
+            total_bytes += mip_bytes;
+            self.ktx2.levels[self.level].data = Vec::new();
+            self.level += 1;
+        }
+        let done = self.level == self.ktx2.levels.len();
+        if done {
+            self.ktx2.levels = Vec::new();
         }
         (total_bytes, done)
     }

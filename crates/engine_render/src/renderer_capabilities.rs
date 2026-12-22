@@ -5,6 +5,7 @@ impl SceneRenderer {
     pub fn capabilities_json(&self) -> String {
         const _: () = assert!(engine_model::MAX_DEBUG_SEGMENTS == 4096);
         const _: () = assert!(engine_model::DEBUG_CIRCLE_SEGMENTS == 32);
+        const _: () = assert!(engine_assets::MAX_JOINTS == 256);
         const _: () = assert!(skin::MAX_SKIN_BINDINGS == 512);
         const _: () = assert!(skin::MAX_DEFORMED_VERTICES == 2_000_000);
         const _: () = assert!(local_shadows::MAX_FACES == 12);
@@ -39,7 +40,7 @@ impl SceneRenderer {
 
         const CAPABILITIES_STATIC_JSON: &str = r#"{
             "debug_draw":{"component":"engine.debug_draw@1","max_segments":4096,"circle_segments":32,"lifetime":"explicit replacement/clear/destruction","picking":false,"depth_test":true},
-            "skinning":{"gpu":true,"influences":4,"joints_per_skin":64,"passes":["color","shadow"],"palette":"immutable per-draw uniform buffer","normal_transform":"inverse-transpose of blended skin linear transform, then mesh inverse-transpose","minimum_absolute_blend_determinant":1e-12,"max_palette_bindings":512,"max_deformed_vertices":2000000,"last_draws":0,"last_vertices":0,"picking":"CPU deformed triangles","bounds":"CPU deformed vertices"},
+            "skinning":{"gpu":true,"influences":4,"joints_per_skin":256,"passes":["color","shadow"],"palette":"immutable per-draw uniform buffer","normal_transform":"inverse-transpose of blended skin linear transform, then mesh inverse-transpose","minimum_absolute_blend_determinant":1e-12,"max_palette_bindings":512,"max_deformed_vertices":2000000,"last_draws":0,"last_vertices":0,"picking":"CPU deformed triangles","bounds":"CPU deformed vertices"},
             "morphs":{"max_targets":32,"last_vertices":0,"last_uploads":0,"last_upload_bytes":0,"max_deformed_vertices":2000000,"order":"mesh-local morph before skinning","passes":["color","directional_shadow","local_shadow","bounds","picking"],"upload":"immutable per-actor CPU-deformed vertices"},
             "local_shadows":{"supported":true,"max_faces":12,"active_faces":0,"point_faces":6,"spot_faces":1,"rect_faces":4,"rect_samples":4,"atlas_size":0,"face_size":0,"filter":"four-tap comparison PCF; clamped per-face","caster_alpha":"opaque and mask only"},
             "environment_lighting":{"draws":null,"max_probes":8,"diffuse":"nine image-derived SH coefficients","reflection":"16 GGX importance samples with mip filtering","probes":"static sphere selected at owner origin by priority/distance/UUID","lightmaps":"explicit sRGB irradiance replaces diffuse ambient"},

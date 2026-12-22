@@ -428,11 +428,19 @@ impl SceneRenderer {
         );
         let max_dimension = limits.max_texture_dimension_2d;
         let max_storage_buffers = limits.max_storage_buffers_per_shader_stage;
+        let bc_textures_supported = adapter
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        let required_features = if bc_textures_supported {
+            wgpu::Features::TEXTURE_COMPRESSION_BC
+        } else {
+            wgpu::Features::empty()
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Scene renderer"),
                 required_limits: limits,
-                required_features: wgpu::Features::empty(),
+                required_features,
                 ..Default::default()
             })
             .await
@@ -622,12 +630,18 @@ impl SceneRenderer {
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(4096),
+                    min_binding_size: wgpu::BufferSize::new(
+                        (engine_assets::MAX_JOINTS * 64) as u64,
+                    ),
                 },
                 count: None,
             }],
         });
-        let identity_skin = skin_binding(&device, &skin_layout, &[Mat4::IDENTITY; 64]);
+        let identity_skin = skin_binding(
+            &device,
+            &skin_layout,
+            &[Mat4::IDENTITY; engine_assets::MAX_JOINTS],
+        );
         let texture_layout = texture_gpu::layout(&device);
         let soft_layout = soft_particles::layout(&device);
         let white_image = texture::from_rgba(1, 1, vec![255; 4]);
@@ -827,7 +841,8 @@ impl SceneRenderer {
             "selection":"deformed ray/triangle mesh picking + world bounds and axis gizmo",
             "mesh_limitations":["UV0/UV1 PNG/JPEG maps and KHR_texture_transform; no general material extensions","default sorted transparency; opt-in bounded weighted OIT is approximate, without exact refraction","point/spot/rect shadows bounded to twelve atlas faces; blend surfaces do not cast shadows","geometric picking ignores alpha pixels","skinned singular blends rejected"],
             "textures":{
-                "formats":["PNG 8-bit","JPEG 8-bit"],
+                "formats":["PNG 8-bit","JPEG 8-bit","KTX2 BC1/BC4/BC5"],
+                "bc_compression":bc_textures_supported,
                 "color_space":"sRGB color/emissive and linear normal/metallic-roughness",
                 "view_format_aliasing":view_formats_supported,
                 "mipmaps":"role-specific linear-light color or linear data box filtering", "external_sampler":"repeat / trilinear",
@@ -939,6 +954,7 @@ impl SceneRenderer {
             render_cache,
             hdr_supported,
             view_formats_supported,
+            bc_textures_supported,
             active_hdr: hdr_supported,
             active_accumulation: if hdr_supported {
                 post::Accumulation::Rgba16Float

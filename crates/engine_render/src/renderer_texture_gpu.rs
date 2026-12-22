@@ -1,4 +1,82 @@
 use super::texture::{Image, Sampler, Wrap};
+use engine_assets::moldpack::{CompressedTextureFormat, Ktx2Texture};
+
+pub(super) fn wgpu_compressed_format(format: CompressedTextureFormat) -> wgpu::TextureFormat {
+    match format {
+        CompressedTextureFormat::Bc1RgbaUnormSrgb => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+        CompressedTextureFormat::Bc1RgbaUnorm => wgpu::TextureFormat::Bc1RgbaUnorm,
+        CompressedTextureFormat::Bc4RUnorm => wgpu::TextureFormat::Bc4RUnorm,
+        CompressedTextureFormat::Bc5RgUnorm => wgpu::TextureFormat::Bc5RgUnorm,
+    }
+}
+
+pub(super) fn compressed_view_formats(
+    format: CompressedTextureFormat,
+    view_formats_supported: bool,
+) -> &'static [wgpu::TextureFormat] {
+    const BC1_ALIASED: &[wgpu::TextureFormat] = &[wgpu::TextureFormat::Bc1RgbaUnorm];
+    if view_formats_supported && matches!(format, CompressedTextureFormat::Bc1RgbaUnormSrgb) {
+        BC1_ALIASED
+    } else {
+        &[]
+    }
+}
+
+#[allow(dead_code)]
+pub(super) fn upload_compressed(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    ktx2: &Ktx2Texture,
+    view_formats_supported: bool,
+) -> (wgpu::TextureView, wgpu::TextureView) {
+    let format = wgpu_compressed_format(ktx2.format);
+    let view_formats = compressed_view_formats(ktx2.format, view_formats_supported);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Compressed KTX2 BCn material texture"),
+        size: wgpu::Extent3d {
+            width: ktx2.width,
+            height: ktx2.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: ktx2.levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats,
+    });
+    for (level, mip) in ktx2.levels.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &mip.data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(mip.bytes_per_row),
+                rows_per_image: Some(mip.blocks_y),
+            },
+            wgpu::Extent3d {
+                width: mip.blocks_x * 4,
+                height: mip.blocks_y * 4,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    let primary = texture.create_view(&Default::default());
+    let linear = if !view_formats.is_empty() {
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(wgpu::TextureFormat::Bc1RgbaUnorm),
+            ..Default::default()
+        })
+    } else {
+        primary.clone()
+    };
+    (primary, linear)
+}
 
 pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
