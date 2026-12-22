@@ -27,9 +27,35 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const COMPILED_CACHE_CAPACITY: usize = 256;
+
+static CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static GLOBAL_TL_HITS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct ThreadLocalScriptCache {
+    generation: u64,
+    cache: CompiledScriptCache,
+}
+
+impl ThreadLocalScriptCache {
+    #[inline]
+    fn sync_generation(&mut self) {
+        let current_gen = CACHE_GENERATION.load(Ordering::Relaxed);
+        if self.generation != current_gen {
+            self.cache.clear();
+            self.generation = current_gen;
+        }
+    }
+}
+
+thread_local! {
+    static TL_SCRIPT_CACHE: RefCell<ThreadLocalScriptCache> =
+        RefCell::new(ThreadLocalScriptCache::default());
+}
 
 #[derive(Clone)]
 struct CachedScript {
@@ -180,13 +206,19 @@ fn cache_lock() -> &'static Mutex<CompiledScriptCache> {
 /// Inspect current process-local compiled script AST cache counters.
 pub fn compiled_script_cache_stats() -> ScriptCacheStats {
     let guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-    guard.stats()
+    let mut stats = guard.stats();
+    stats.hits = stats
+        .hits
+        .saturating_add(GLOBAL_TL_HITS.load(Ordering::Relaxed));
+    stats
 }
 
 /// Clear the process-local compiled script AST cache (useful for isolated tests).
 pub fn clear_compiled_script_cache() {
     let mut guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
     guard.clear();
+    GLOBAL_TL_HITS.store(0, Ordering::Relaxed);
+    CACHE_GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -195,19 +227,31 @@ pub(crate) fn cached_program_ptr(entity_id: &str) -> Option<usize> {
     guard.cached_ptr(entity_id)
 }
 
-fn get_or_compile_script(entity_id: &str, source: &str) -> Result<Arc<Program>, String> {
+fn get_or_compile_script_global(
+    entity_id: &str,
+    source: &str,
+) -> Result<(Arc<str>, Arc<Program>), String> {
     {
         let mut guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(program) = guard.lookup_hit(entity_id, source) {
-            return Ok(program);
+        let next_clock = guard.clock.wrapping_add(1);
+        if let Some(entry) = guard.entries.get_mut(entity_id)
+            && entry.source.len() == source.len()
+            && entry.source.as_ref() == source
+        {
+            entry.last_used = next_clock;
+            let src = Arc::clone(&entry.source);
+            let program = Arc::clone(&entry.program);
+            guard.clock = next_clock;
+            guard.hits += 1;
+            return Ok((src, program));
         }
     }
 
     let program = Arc::new(parse_program(source).map_err(|err| err.to_string())?);
     let owned_source: Arc<str> = Arc::from(source);
     let mut guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-    guard.insert_compiled(entity_id, owned_source, &program);
-    Ok(program)
+    guard.insert_compiled(entity_id, Arc::clone(&owned_source), &program);
+    Ok((owned_source, program))
 }
 
 #[inline]
@@ -270,15 +314,37 @@ fn validate_script_component_metadata(component: &ScriptComponent) -> Result<(),
 /// parameter bounds, and compile-time syntax parsing with `line:col` diagnostics.
 pub fn validate_script_component(component: &ScriptComponent) -> Result<(), String> {
     validate_script_component_metadata(component)?;
+    if TL_SCRIPT_CACHE
+        .try_with(|cell| {
+            let mut tl = cell.borrow_mut();
+            tl.sync_generation();
+            tl.cache.is_known_valid_source(&component.source)
+        })
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
     {
         let guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_known_valid_source(&component.source) {
+            let owned: Arc<str> = Arc::from(component.source.as_str());
+            let _ = TL_SCRIPT_CACHE.try_with(|cell| {
+                let mut tl = cell.borrow_mut();
+                tl.sync_generation();
+                tl.cache.record_valid_source(owned);
+            });
             return Ok(());
         }
     }
     parse_program(&component.source).map_err(|err| err.to_string())?;
+    let owned: Arc<str> = Arc::from(component.source.as_str());
     let mut guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-    guard.record_valid_source(Arc::from(component.source.as_str()));
+    guard.record_valid_source(Arc::clone(&owned));
+    let _ = TL_SCRIPT_CACHE.try_with(|cell| {
+        let mut tl = cell.borrow_mut();
+        tl.sync_generation();
+        tl.cache.record_valid_source(owned);
+    });
     Ok(())
 }
 
@@ -549,19 +615,38 @@ impl Plugin for ScriptPlugin {
 fn validate_scripts_world(world: &EngineWorld) -> Result<(), String> {
     if world.has_component_type::<ScriptComponent>() {
         let mut count = 0usize;
-        let cache = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-        for (id, script) in world.iter::<ScriptComponent>() {
-            count += 1;
-            if count > MAX_SCRIPT_ENTITIES {
-                return Err(format!(
-                    "Scene exceeds maximum of {MAX_SCRIPT_ENTITIES} entities with {SCRIPT}"
-                ));
+        let mut uncached: Vec<(&str, &str)> = Vec::new();
+        let _ = TL_SCRIPT_CACHE.try_with(|cell| {
+            let mut tl = cell.borrow_mut();
+            tl.sync_generation();
+            for (id, script) in world.iter::<ScriptComponent>() {
+                count += 1;
+                if count > MAX_SCRIPT_ENTITIES {
+                    return;
+                }
+                if !tl.cache.has_valid_cached_source(id, &script.source)
+                    && !tl.cache.is_known_valid_source(&script.source)
+                {
+                    uncached.push((id, script.source.as_str()));
+                }
             }
+        });
+        if count > MAX_SCRIPT_ENTITIES {
+            return Err(format!(
+                "Scene exceeds maximum of {MAX_SCRIPT_ENTITIES} entities with {SCRIPT}"
+            ));
+        }
+        for (_, script) in world.iter::<ScriptComponent>() {
             validate_script_component_metadata(script)?;
-            if !cache.has_valid_cached_source(id, &script.source)
-                && !cache.is_known_valid_source(&script.source)
-            {
-                parse_program(&script.source).map_err(|err| err.to_string())?;
+        }
+        if !uncached.is_empty() {
+            let cache = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
+            for (id, source) in uncached {
+                if !cache.has_valid_cached_source(id, source)
+                    && !cache.is_known_valid_source(source)
+                {
+                    parse_program(source).map_err(|err| err.to_string())?;
+                }
             }
         }
     }
@@ -575,7 +660,7 @@ struct WorldScriptHost<'a> {
     world: &'a mut EngineWorld,
     tick: &'a TickContext,
     entity_id: &'a str,
-    params: &'a BTreeMap<String, ScriptValue>,
+    params: &'a [(String, ScriptValue)],
     active_signals: &'a [String],
     label_index: &'a RefCell<Option<BTreeMap<String, Vec<String>>>>,
     state: &'a mut ScriptState,
@@ -1186,7 +1271,10 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn get_param(&self, key: &str) -> Option<ScriptValue> {
-        self.params.get(key).cloned()
+        self.params
+            .iter()
+            .find(|(k, _)| k.as_str() == key)
+            .map(|(_, v)| v.clone())
     }
 
     fn action_pressed(&self, name: &str) -> bool {
@@ -1365,16 +1453,24 @@ impl ScriptHost for WorldScriptHost<'_> {
         let has_ui_element = self.world.has_component_type::<UiElement>()
             && self.world.get::<UiElement>(entity_id).is_some();
         if self.world.has_component_type::<UiText>()
-            && let Some(mut ui_text) = self.world.get::<UiText>(entity_id).cloned()
+            && let Some(existing) = self.world.get::<UiText>(entity_id)
         {
-            if let Some(first) = ui_text.spans.first_mut() {
-                first.text.clear();
-                first.text.push_str(text);
-                first.binding = None;
-                ui_text.spans.truncate(1);
-                self.world.insert(entity_id, ui_text)?;
-                updated = true;
+            if let Some(first) = existing.spans.first() {
+                if existing.spans.len() == 1 && first.binding.is_none() && first.text == text {
+                    updated = true;
+                } else {
+                    let mut ui_text = existing.clone();
+                    if let Some(first_mut) = ui_text.spans.first_mut() {
+                        first_mut.text.clear();
+                        first_mut.text.push_str(text);
+                        first_mut.binding = None;
+                        ui_text.spans.truncate(1);
+                        self.world.insert(entity_id, ui_text)?;
+                        updated = true;
+                    }
+                }
             } else if !has_ui_element {
+                let mut ui_text = existing.clone();
                 ui_text.spans.push(UiTextSpan {
                     text: text.to_owned(),
                     binding: None,
@@ -1388,14 +1484,18 @@ impl ScriptHost for WorldScriptHost<'_> {
                 updated = true;
             }
         }
-        if has_ui_element && let Some(mut element) = self.world.get::<UiElement>(entity_id).cloned()
-        {
-            element.text.clear();
-            element.text.push_str(text);
-            self.world.insert(entity_id, element)?;
+        if has_ui_element && let Some(existing) = self.world.get::<UiElement>(entity_id) {
+            if existing.text != text {
+                let mut element = existing.clone();
+                element.text.clear();
+                element.text.push_str(text);
+                self.world.insert(entity_id, element)?;
+            }
             if self.world.has_component_type::<UiState>()
-                && let Some(mut state) = self.world.get::<UiState>(entity_id).cloned()
+                && let Some(existing_state) = self.world.get::<UiState>(entity_id)
+                && existing_state.text != text
             {
+                let mut state = existing_state.clone();
                 state.text.clear();
                 state.text.push_str(text);
                 self.world.insert(entity_id, state)?;
@@ -1613,6 +1713,7 @@ struct ScriptStepScratch {
     entity_ids: Vec<String>,
     compiled: Vec<Option<(Arc<Program>, u32)>>,
     ran_flags: Vec<bool>,
+    params_scratch: Vec<(String, ScriptValue)>,
     eval_scratch: EvalScratch,
 }
 
@@ -1625,6 +1726,10 @@ impl ScriptStepScratch {
         self.ran_flags.clear();
         if self.ran_flags.capacity() > MAX_SCRIPT_SCRATCH_ENTITIES_CAP {
             self.ran_flags.shrink_to_fit();
+        }
+        self.params_scratch.clear();
+        if self.params_scratch.capacity() > MAX_SCRIPT_PARAMS * 2 {
+            self.params_scratch.shrink_to_fit();
         }
         if self.entity_ids.len() > MAX_SCRIPT_SCRATCH_ENTITIES_CAP {
             self.entity_ids.truncate(MAX_SCRIPT_SCRATCH_ENTITIES_CAP);
@@ -1738,36 +1843,17 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
             state.signals.extend(promoted);
             let active_signals = std::mem::take(&mut state.signals);
 
-            // Resolve cached compiled programs under a single mutex lock for the whole
-            // batch, falling back to unlocked parsing only on cold misses.
+            // Resolve cached compiled programs from the zero-contention thread-local cache,
+            // falling back to the shared global cache / parser only on cold misses.
             let entity_count = scratch.entity_ids.len();
-            scratch.compiled.clear();
-            scratch.compiled.reserve(entity_count);
             scratch.ran_flags.clear();
             scratch.ran_flags.resize(entity_count, false);
-            if entity_count > 0 {
-                let mut guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-                for entity_id in &scratch.entity_ids {
-                    if (!has_activation || world.is_entity_active(entity_id))
-                        && let Some(component) = world.get::<ScriptComponent>(entity_id)
-                        && component.enabled
-                        && let Some(program) = guard.lookup_hit(entity_id, &component.source)
-                    {
-                        let fuel_limit =
-                            component.fuel_limit.clamp(MIN_SCRIPT_FUEL, MAX_SCRIPT_FUEL);
-                        scratch.compiled.push(Some((program, fuel_limit)));
-                    } else {
-                        scratch.compiled.push(None);
-                    }
-                }
-            }
 
-            static EMPTY_PARAMS: OnceLock<BTreeMap<String, ScriptValue>> = OnceLock::new();
-            let empty_params = EMPTY_PARAMS.get_or_init(BTreeMap::new);
             let label_index: RefCell<Option<BTreeMap<String, Vec<String>>>> = RefCell::new(None);
 
             let prev_fuel_len = state.last_fuel_used.len();
             let mut updated_existing_fuel = 0usize;
+            let mut tl_hits = 0u64;
 
             for idx in 0..entity_count {
                 let entity_id = scratch.entity_ids[idx].as_str();
@@ -1776,29 +1862,43 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                 {
                     continue;
                 }
-                let (program, fuel_limit, owned_params) = {
+                scratch.params_scratch.clear();
+                let (program, fuel_limit) = {
                     let Some(component) = world.get::<ScriptComponent>(entity_id) else {
                         continue;
                     };
                     if !component.enabled {
                         continue;
                     }
-                    let (program, fuel_limit) = if let Some(hit) = scratch.compiled[idx].take() {
+                    let program = if let Some(hit) = TL_SCRIPT_CACHE
+                        .try_with(|cell| {
+                            let mut tl = cell.borrow_mut();
+                            tl.sync_generation();
+                            tl.cache.lookup_hit(entity_id, &component.source)
+                        })
+                        .ok()
+                        .flatten()
+                    {
+                        tl_hits += 1;
                         hit
                     } else {
-                        let program = get_or_compile_script(entity_id, &component.source)?;
-                        let fuel_limit =
-                            component.fuel_limit.clamp(MIN_SCRIPT_FUEL, MAX_SCRIPT_FUEL);
-                        (program, fuel_limit)
+                        let (owned_source, compiled) =
+                            get_or_compile_script_global(entity_id, &component.source)?;
+                        let _ = TL_SCRIPT_CACHE.try_with(|cell| {
+                            let mut tl = cell.borrow_mut();
+                            tl.sync_generation();
+                            tl.cache.insert_compiled(entity_id, owned_source, &compiled);
+                        });
+                        compiled
                     };
-                    let owned_params = if component.params.is_empty() {
-                        None
-                    } else {
-                        Some(component.params.clone())
-                    };
-                    (program, fuel_limit, owned_params)
+                    let fuel_limit = component.fuel_limit.clamp(MIN_SCRIPT_FUEL, MAX_SCRIPT_FUEL);
+                    if program.compiled.uses_params && !component.params.is_empty() {
+                        for (k, v) in &component.params {
+                            scratch.params_scratch.push((k.clone(), v.clone()));
+                        }
+                    }
+                    (program, fuel_limit)
                 };
-                let params = owned_params.as_ref().unwrap_or(empty_params);
                 scratch.ran_flags[idx] = true;
                 let causal_snapshot = world.is_causal_recording().then(|| {
                     super::causal::ScriptEntitySnapshot::capture(world, &state, entity_id)
@@ -1808,7 +1908,7 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                     world,
                     tick,
                     entity_id,
-                    params,
+                    params: scratch.params_scratch.as_slice(),
                     active_signals: &active_signals,
                     label_index: &label_index,
                     state: &mut state,
@@ -1863,6 +1963,10 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                     );
                     world.record_script_execution(record);
                 }
+            }
+
+            if tl_hits > 0 {
+                GLOBAL_TL_HITS.fetch_add(tl_hits, Ordering::Relaxed);
             }
 
             // Remove stale `last_fuel_used` entries only when a previously active script did

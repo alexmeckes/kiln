@@ -7,6 +7,7 @@
 //! for steady-state 60 Hz ticks and live `--hot-reload` editing.
 
 mod causal;
+mod compiler;
 pub mod eval;
 pub mod host;
 pub mod parser;

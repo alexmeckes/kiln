@@ -3130,3 +3130,234 @@ fn scripted_gameplay_primitives_inputs_rng_spawn_visibility_and_checkpoint_parit
     assert!((0.0..1.0).contains(&r0));
     assert!((10.0..=20.0).contains(&r1));
 }
+
+#[test]
+fn compiled_slots_builtin_shadowing_literal_strings_and_multithread_cache_invalidation() {
+    // 1. User function shadowing a builtin name takes precedence over BuiltinId.
+    let shadow_src = r#"
+fn sin(x) {
+    return x * 10;
+}
+let a = sin(3);
+let neg_i = -42;
+let neg_f = -1.5;
+let not_b = !false;
+let s = "hello";
+let s2 = s + "_" + str(a) + "_" + str(not_b) + "_" + str(null);
+set_var("a", a);
+set_var("neg_i", neg_i);
+set_var("neg_f", neg_f);
+set_var("s2", s2);
+"#;
+    let prog = parse_program(shadow_src).unwrap();
+    let mut host = MockHost::default();
+    let mut scratch = EvalScratch::with_capacity(16, 4, 8);
+    let out =
+        evaluate_program_with_scratch(&prog, &mut host, DEFAULT_SCRIPT_FUEL, &mut scratch).unwrap();
+    assert!(out.fuel_used > 0);
+    assert_eq!(host.vars["a"], ScriptValue::Int(30));
+    assert_eq!(host.vars["neg_i"], ScriptValue::Int(-42));
+    assert_eq!(host.vars["neg_f"], ScriptValue::Float(-1.5));
+    assert_eq!(
+        host.vars["s2"],
+        ScriptValue::Str("hello_30_true_null".into())
+    );
+
+    // 2. Reading outer binding before shadowing in the same block (`let x = x + 1`).
+    let init_shadow_src = r#"
+let x = 5;
+if true {
+    let x = x + 10;
+    set_var("inner", x);
+}
+set_var("outer", x);
+"#;
+    let prog2 = parse_program(init_shadow_src).unwrap();
+    let mut host2 = MockHost::default();
+    evaluate_program_with_scratch(&prog2, &mut host2, DEFAULT_SCRIPT_FUEL, &mut scratch).unwrap();
+    assert_eq!(host2.vars["inner"], ScriptValue::Int(15));
+    assert_eq!(host2.vars["outer"], ScriptValue::Int(5));
+
+    // 3. Multi-threaded cache execution + `clear_compiled_script_cache()` invalidation parity.
+    const MT_ENT: &str = "e9900000-0000-4000-8000-000000000001";
+    let scene = build_script_scene(vec![(
+        MT_ENT,
+        script_entity(
+            "Worker",
+            [0.0; 3],
+            ScriptComponent {
+                enabled: true,
+                source:
+                    "let c = get_var(\"c\", 0) + 1; set_var(\"c\", c); set_global(\"k\", \"ok\");"
+                        .into(),
+                fuel_limit: DEFAULT_SCRIPT_FUEL,
+                params: BTreeMap::from([("p".into(), ScriptValue::Int(7))]),
+            },
+        ),
+    )]);
+    let hashes: Vec<String> = std::thread::scope(|scope| {
+        (0..4)
+            .map(|_| {
+                let s = scene.clone();
+                scope.spawn(move || {
+                    let mut eng = build_engine(s).unwrap();
+                    eng.advance(10, InputState::default()).unwrap();
+                    eng.checkpoint().unwrap().checksum
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect()
+    });
+    for h in &hashes[1..] {
+        assert_eq!(h, &hashes[0]);
+    }
+    clear_compiled_script_cache();
+    let mut after_clear = build_engine(scene).unwrap();
+    after_clear.advance(10, InputState::default()).unwrap();
+    assert_eq!(after_clear.checkpoint().unwrap().checksum, hashes[0]);
+}
+
+#[test]
+#[ignore]
+fn bench_script_vm_real_games_1000_ticks() {
+    use std::path::Path;
+    use std::time::Instant;
+
+    fn load_script_only_scene(rel_path: &str) -> Scene {
+        let full = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(rel_path);
+        let raw = std::fs::read_to_string(&full).expect("read example scene");
+        let mut scene: Scene = serde_json::from_str(&raw).expect("parse example scene");
+        for entity in scene.entities.values_mut() {
+            entity.components.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "engine.transform3d@1"
+                        | "engine.shape@1"
+                        | "engine.material@1"
+                        | "engine.light@1"
+                        | "engine.presentation@1"
+                        | "engine.activation@1"
+                        | "engine.script@1"
+                )
+            });
+        }
+        scene
+    }
+
+    fn build_bench_engine(scene: Scene, seed: u64) -> engine_core::Engine {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(ScriptPlugin).unwrap();
+        for name in ["move_right", "move_left", "move_up", "move_down", "dash"] {
+            builder.register_action(name, name, 0.0, 1.0).unwrap();
+        }
+        builder.build(scene, seed).unwrap()
+    }
+
+    fn scripted_input(tick: usize) -> InputState {
+        let mut actions = BTreeMap::new();
+        match (tick / 60) % 4 {
+            0 => {
+                actions.insert("move_right".into(), 1.0);
+                actions.insert("move_up".into(), 1.0);
+            }
+            1 => {
+                actions.insert("move_left".into(), 1.0);
+            }
+            2 => {
+                actions.insert("move_down".into(), 1.0);
+            }
+            _ => {
+                actions.insert("move_right".into(), 1.0);
+            }
+        }
+        if tick % 45 == 10 {
+            actions.insert("dash".into(), 1.0);
+        }
+        InputState {
+            actions,
+            ..Default::default()
+        }
+    }
+
+    const TICKS: usize = 1_000;
+    let inputs: Vec<InputState> = (0..TICKS).map(scripted_input).collect();
+
+    for (name, rel_path) in [
+        ("ember-vault", "examples/ember-vault/scenes/main.scene.json"),
+        (
+            "scripted-arcade",
+            "examples/scripted-arcade/scenes/main.scene.json",
+        ),
+    ] {
+        let scene = load_script_only_scene(rel_path);
+        // Warmup run (populates compiled script cache)
+        {
+            let mut warm = build_bench_engine(scene.clone(), 42);
+            for input in inputs.iter().take(60) {
+                warm.step(input.clone()).unwrap();
+            }
+        }
+        // Measured 1,000-tick run (3 iterations, report best/median)
+        let mut run_ms = Vec::new();
+        let mut final_hash = String::new();
+        for _ in 0..3 {
+            let mut engine = build_bench_engine(scene.clone(), 42);
+            let t0 = Instant::now();
+            for input in &inputs {
+                engine.step(input.clone()).unwrap();
+            }
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+            let state = engine.world().resource::<ScriptState>().unwrap();
+            assert!(
+                state.last_errors.is_empty(),
+                "{name} script errors: {:?}",
+                state.last_errors
+            );
+            let hash = engine.checkpoint().unwrap().checksum;
+            if final_hash.is_empty() {
+                final_hash = hash;
+            } else {
+                assert_eq!(final_hash, hash, "{name} determinism mismatch");
+            }
+            run_ms.push(elapsed_ms);
+        }
+        run_ms.sort_by(f64::total_cmp);
+        let median_ms = run_ms[1];
+        let ticks_per_sec = (TICKS as f64) / (median_ms / 1_000.0);
+        println!(
+            "BENCH {name}: ticks={TICKS} median_ms={median_ms:.2} ticks_per_sec={ticks_per_sec:.1} hash={final_hash}"
+        );
+    }
+
+    // 8-thread parallel ember-vault throughput (models multi-threaded `kiln playtest`)
+    let ember_scene = load_script_only_scene("examples/ember-vault/scenes/main.scene.json");
+    let threads = 8usize;
+    let per_thread_ticks = 500usize;
+    let t0 = Instant::now();
+    let hashes: Vec<String> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(threads);
+        for tid in 0..threads {
+            let scene_ref = &ember_scene;
+            let inputs_ref = &inputs;
+            handles.push(scope.spawn(move || {
+                let mut engine = build_bench_engine(scene_ref.clone(), 100 + tid as u64);
+                for input in inputs_ref.iter().take(per_thread_ticks) {
+                    engine.step(input.clone()).unwrap();
+                }
+                engine.checkpoint().unwrap().checksum
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mt_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+    let mt_ticks_per_sec = ((threads * per_thread_ticks) as f64) / (mt_ms / 1_000.0);
+    println!(
+        "BENCH ember-vault-8t: total_ticks={} wall_ms={mt_ms:.2} agg_ticks_per_sec={mt_ticks_per_sec:.1} hash0={}",
+        threads * per_thread_ticks,
+        hashes[0]
+    );
+}
