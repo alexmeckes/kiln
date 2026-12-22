@@ -612,3 +612,309 @@ fn cli_and_mcp_kiln_playtest_and_engine_alias_work_end_to_end() {
         alias_resp["result"]["structuredContent"]
     );
 }
+
+#[test]
+fn zero_config_playtest_on_scripted_arcade_detects_pointers_actions_and_skill_spread() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let project_dir = repo_root.join("examples/scripted-arcade");
+    let project = crate::project::Project::open(&project_dir).unwrap();
+
+    // Zero manual pointers, actions, player, goals, hazards, or plane — everything auto-detected.
+    let req = PlaytestRequest {
+        policy: BotPolicyKind::Compare,
+        runs: 3,
+        max_ticks: 240,
+        seed: 1,
+        ..Default::default()
+    };
+    let val = run_project_playtest(&project, req.clone()).unwrap();
+    let report: ComparePlaytestReport = serde_json::from_value(val.clone()).unwrap();
+
+    assert_eq!(report.scene, "scenes/main.scene.json");
+    assert_eq!(report.runs_per_policy, 3);
+
+    let noop = &report.policies["noop"];
+    let random = &report.policies["random"];
+    let explore = &report.policies["explore"];
+    let goal_seek = &report.policies["goal_seek"];
+
+    for p in [noop, random, explore, goal_seek] {
+        assert_eq!(
+            p.actions_used,
+            vec!["dash", "move_down", "move_left", "move_right", "move_up"]
+        );
+        assert_eq!(
+            p.player_entity.as_deref(),
+            Some("60000000-0000-4000-8000-000000000010")
+        );
+        assert_eq!(
+            p.win_pointer.as_deref(),
+            Some("/resources/engine.script_state@1/globals/status")
+        );
+        assert_eq!(
+            p.loss_pointer.as_deref(),
+            Some("/resources/engine.script_state@1/globals/status")
+        );
+        assert_eq!(
+            p.score_pointer.as_deref(),
+            Some("/resources/engine.script_state@1/globals/score")
+        );
+        assert_eq!(p.spatial.plane, "xz");
+        assert_eq!(p.outcomes.faults, 0);
+    }
+
+    assert_eq!(noop.outcomes.wins, 0);
+    assert_eq!(noop.outcomes.timeouts, 3);
+    assert!(
+        goal_seek.outcomes.win_rate > random.outcomes.win_rate,
+        "expected goal_seek ({}) > random ({})",
+        goal_seek.outcomes.win_rate,
+        random.outcomes.win_rate
+    );
+    assert!(
+        goal_seek.outcomes.wins >= 2,
+        "goal_seek wins: {:?}",
+        goal_seek.outcomes
+    );
+    assert!(goal_seek.spatial.unreachable_areas.is_empty());
+    assert!(report.skill_spread.purposeful_outperforms_random);
+    assert!(report.skill_spread.goal_seek_vs_random_win_delta.unwrap() > 0.0);
+
+    // Parallel vs serial determinism on the scripted runtime.
+    let mut serial_req = req;
+    serial_req.runs = 2;
+    serial_req.max_ticks = 60;
+    let mut parallel_req = serial_req.clone();
+    parallel_req.serial = false;
+    serial_req.serial = true;
+
+    let mut p_val = run_project_playtest(&project, parallel_req).unwrap();
+    let mut s_val = run_project_playtest(&project, serial_req).unwrap();
+    for v in [&mut p_val, &mut s_val] {
+        v.as_object_mut().unwrap().remove("execution_mode");
+        v.as_object_mut().unwrap().remove("workers_used");
+        if let Some(policies) = v
+            .get_mut("policies")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            for pol in policies.values_mut() {
+                pol.as_object_mut().unwrap().remove("execution_mode");
+                pol.as_object_mut().unwrap().remove("workers_used");
+            }
+        }
+    }
+    assert_eq!(
+        serde_json::to_string(&p_val).unwrap(),
+        serde_json::to_string(&s_val).unwrap()
+    );
+}
+
+#[test]
+fn zero_config_playtest_detects_scripted_won_lost_hp_and_score_globals() {
+    // 1. Boolean `won` / `lost` + numeric `score` globals.
+    let make_scripted_scene = |script_source: &str| {
+        let mut entities = BTreeMap::new();
+        let mut cam = make_entity("Camera2D", [0.0, 0.0, 0.0]);
+        cam.components.insert(
+            "engine.camera2d@1".into(),
+            json!({ "height": 10.0, "minimum_width": 12.0, "viewport_insets": [0, 0, 0, 0] }),
+        );
+        cam.components.insert(
+            "engine.input_map@1".into(),
+            json!({
+                "bindings": [
+                    { "action": "move_left", "code": "KeyA", "kind": "keyboard", "value": 1 },
+                    { "action": "move_right", "code": "KeyD", "kind": "keyboard", "value": 1 }
+                ]
+            }),
+        );
+        entities.insert("20000000-0000-4000-8000-000000000001".into(), cam);
+
+        let mut player = make_entity("Hero", [0.0, 0.0, 0.0]);
+        player.components.insert(
+            "engine.presentation@1".into(),
+            json!({ "active": true, "role": "player" }),
+        );
+        player.components.insert(
+            "engine.script@1".into(),
+            json!({
+                "enabled": true,
+                "fuel_limit": 2048,
+                "params": {},
+                "source": script_source
+            }),
+        );
+        entities.insert("20000000-0000-4000-8000-000000000010".into(), player);
+
+        let mut goal = make_entity("Relic", [2.5, 0.0, 0.0]);
+        goal.components.insert(
+            "engine.presentation@1".into(),
+            json!({ "active": true, "role": "collectible" }),
+        );
+        entities.insert("20000000-0000-4000-8000-000000000020".into(), goal);
+
+        Scene {
+            schema_version: 1,
+            id: "20000000-0000-4000-8000-000000000000".into(),
+            label: "Scripted Globals Fixture".into(),
+            entities,
+        }
+    };
+
+    let bool_scene = make_scripted_scene(
+        r#"
+if tick() == 0 {
+  game_set("won", false);
+  game_set("lost", false);
+  game_set("score", 0);
+}
+let mx = input_axis("move_left", "move_right");
+if input_pressed("unbound_debug_hotkey") {
+  game_add("score", 1);
+}
+move_by(mx * 0.25, 0.0);
+if get_pos_x() >= 2.0 {
+  game_set("score", 250);
+  game_set("won", true);
+} else if tick() >= 15 && get_pos_x() <= 0.01 {
+  game_set("lost", true);
+}
+"#,
+    );
+
+    let win_report: PolicyPlaytestReport = serde_json::from_value(
+        run_scene_playtest_with_factory(
+            "scenes/bool.scene.json",
+            &bool_scene,
+            PlaytestRequest {
+                policy: BotPolicyKind::GoalSeek,
+                runs: 4,
+                max_ticks: 60,
+                seed: 1,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        win_report.win_pointer.as_deref(),
+        Some("/resources/engine.script_state@1/globals/won")
+    );
+    assert_eq!(
+        win_report.loss_pointer.as_deref(),
+        Some("/resources/engine.script_state@1/globals/lost")
+    );
+    assert_eq!(
+        win_report.score_pointer.as_deref(),
+        Some("/resources/engine.script_state@1/globals/score")
+    );
+    assert_eq!(win_report.spatial.plane, "xy");
+    assert_eq!(win_report.actions_used, vec!["move_left", "move_right"]);
+    assert_eq!(win_report.outcomes.faults, 0);
+    assert_eq!(win_report.outcomes.wins, 4);
+    assert_eq!(win_report.score_stats.as_ref().unwrap().mean, 250.0);
+
+    let loss_report: PolicyPlaytestReport = serde_json::from_value(
+        run_scene_playtest_with_factory(
+            "scenes/bool.scene.json",
+            &bool_scene,
+            PlaytestRequest {
+                policy: BotPolicyKind::Noop,
+                runs: 4,
+                max_ticks: 60,
+                seed: 1,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(loss_report.outcomes.losses, 4);
+
+    // 2. Numeric `won` (0/1) + vital `hp` dropping to 0 (no `status` or `lost`).
+    let hp_scene = make_scripted_scene(
+        r#"
+if tick() == 0 {
+  game_set("won", 0);
+  game_set("hp", 3);
+  game_set("score", 10);
+}
+let mx = input_axis("move_left", "move_right");
+if input_pressed("unbound_debug_hotkey") {
+  game_add("score", 1);
+}
+move_by(mx * 0.25, 0.0);
+if get_pos_x() >= 2.0 {
+  game_set("score", 500);
+  game_set("won", 1);
+} else if tick() >= 10 {
+  game_add("hp", -1);
+}
+"#,
+    );
+    let hp_loss: PolicyPlaytestReport = serde_json::from_value(
+        run_scene_playtest_with_factory(
+            "scenes/hp.scene.json",
+            &hp_scene,
+            PlaytestRequest {
+                policy: BotPolicyKind::Noop,
+                runs: 3,
+                max_ticks: 40,
+                seed: 1,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        hp_loss.win_pointer.as_deref(),
+        Some("/resources/engine.script_state@1/globals/won")
+    );
+    assert_eq!(
+        hp_loss.loss_pointer.as_deref(),
+        Some("/resources/engine.script_state@1/globals/hp")
+    );
+    assert_eq!(hp_loss.outcomes.losses, 3);
+    assert_eq!(hp_loss.outcomes.wins, 0);
+}
+
+#[test]
+fn zero_config_playtest_on_scaffolded_scripted_2d_and_3d_projects() {
+    for (is_3d, expected_plane) in [(false, "xy"), (true, "xz")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp
+            .path()
+            .join(if is_3d { "starter-3d" } else { "starter-2d" });
+        crate::scripted_runtime::scaffold_scripted(&dir, is_3d).unwrap();
+        let project = crate::project::Project::open(&dir).unwrap();
+        let val = run_project_playtest(
+            &project,
+            PlaytestRequest {
+                policy: BotPolicyKind::GoalSeek,
+                runs: 4,
+                max_ticks: 120,
+                seed: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let report: PolicyPlaytestReport = serde_json::from_value(val).unwrap();
+        assert_eq!(report.scene, "scenes/main.scene.json");
+        assert_eq!(report.spatial.plane, expected_plane);
+        assert_eq!(
+            report.outcomes.wins, 4,
+            "is_3d={is_3d}: {:?}",
+            report.outcomes
+        );
+        assert_eq!(report.outcomes.faults, 0);
+        assert_eq!(report.score_stats.as_ref().unwrap().mean, 100.0);
+    }
+}

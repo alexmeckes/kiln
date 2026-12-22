@@ -274,7 +274,7 @@ fn sample_goal_seek_input(
         }
     }
 
-    // Compute attraction + hazard repulsion.
+    // Compute attraction + smooth potential-field hazard repulsion with tangential sidestep.
     let mut steer = [0.0f32, 0.0f32];
     let near_goal = if let Some((gp, dist)) = nearest_goal {
         if dist > 1e-4 {
@@ -285,6 +285,7 @@ fn sample_goal_seek_input(
     } else {
         return sample_explore_input(engine, config, visits, rng);
     };
+    let goal_dir = steer;
 
     let mut near_hazard = false;
     for hid in &config.hazard_entities {
@@ -304,9 +305,21 @@ fn sample_goal_seek_input(
         if dist < DEFAULT_HAZARD_AVOID_RADIUS {
             near_hazard = true;
             let safe_d = dist.max(0.25);
-            let strength = (DEFAULT_HAZARD_AVOID_RADIUS / safe_d) * 1.4;
-            steer[0] += (dx / safe_d) * strength;
-            steer[1] += (dy / safe_d) * strength;
+            let away = [dx / safe_d, dy / safe_d];
+            let closeness = (1.0 - dist / DEFAULT_HAZARD_AVOID_RADIUS).clamp(0.0, 1.0);
+            let repel = closeness * closeness * 3.2 + closeness * 0.6;
+            // Choose the perpendicular tangent aligned with the goal to curve around obstacles
+            // instead of chattering head-on against the repulsion boundary.
+            let tangent_a = [-away[1], away[0]];
+            let dot = tangent_a[0] * goal_dir[0] + tangent_a[1] * goal_dir[1];
+            let tangent = if dot >= 0.0 {
+                tangent_a
+            } else {
+                [-tangent_a[0], -tangent_a[1]]
+            };
+            let slide = closeness * 1.1;
+            steer[0] += away[0] * repel + tangent[0] * slide;
+            steer[1] += away[1] * repel + tangent[1] * slide;
         }
     }
 
@@ -372,13 +385,25 @@ fn steer_vector_to_input(
                 mapped_movement = true;
             }
             "move_up" | "cursor_up" | "up" | "forward" => {
-                if dir[1] > 0.25 {
+                // On 2D XY, up is +Y; on 3D XZ, up/forward is -Z (screen north).
+                let active = if config.plane == SpatialPlane::Xy {
+                    dir[1] > 0.25
+                } else {
+                    dir[1] < -0.25
+                };
+                if active {
                     map.insert(action.name.clone(), action.maximum);
                 }
                 mapped_movement = true;
             }
             "move_down" | "cursor_down" | "down" | "backward" => {
-                if dir[1] < -0.25 {
+                // On 2D XY, down is -Y; on 3D XZ, down/backward is +Z (screen south).
+                let active = if config.plane == SpatialPlane::Xy {
+                    dir[1] < -0.25
+                } else {
+                    dir[1] > 0.25
+                };
+                if active {
                     map.insert(action.name.clone(), action.maximum);
                 }
                 mapped_movement = true;
