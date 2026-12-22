@@ -4,7 +4,8 @@
 //! depth limits (`MAX_AST_DEPTH`) so malformed or adversarial scripts fail cleanly
 //! during scene validation.
 
-use super::compiler::{CompiledProgram, compile_program};
+use super::bytecode::{BytecodeProgram, compile_bytecode};
+use super::compiler::compile_program;
 use super::{MAX_AST_DEPTH, MAX_SAFE_INT, MAX_SCRIPT_SOURCE_BYTES, MAX_SCRIPT_STRING_BYTES};
 use std::fmt;
 
@@ -40,7 +41,7 @@ impl std::error::Error for ParseError {}
 pub struct Program {
     pub functions: Vec<FnDef>,
     pub statements: Vec<Stmt>,
-    pub(crate) compiled: CompiledProgram,
+    pub(crate) bytecode: BytecodeProgram,
 }
 
 impl PartialEq for Program {
@@ -801,10 +802,11 @@ impl Parser {
             }
         }
         let compiled = compile_program(&functions, &statements);
+        let bytecode = compile_bytecode(&compiled);
         Ok(Program {
             functions,
             statements,
-            compiled,
+            bytecode,
         })
     }
 
