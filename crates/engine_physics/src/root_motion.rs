@@ -294,7 +294,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         };
         let result = (|| -> Result<(), String> {
             let binding: CharacterRootMotion =
-                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                serde::Deserialize::deserialize(value).map_err(|e| e.to_string())?;
             if !rigs.insert(binding.rig.clone()) {
                 return Err("A root-motion rig can drive only one character".into());
             }
@@ -329,7 +329,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                     transform: node
                         .components
                         .get("engine.transform3d@1")
-                        .map(|v| serde_json::from_value(v.clone()).map_err(|e| e.to_string()))
+                        .map(|v| serde::Deserialize::deserialize(v).map_err(|e| e.to_string()))
                         .transpose()?,
                 })
             })?;
@@ -376,6 +376,9 @@ fn current_frame(
 }
 
 fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<CharacterRootMotion>() {
+        return Ok(());
+    }
     for id in world.query::<CharacterRootMotion>() {
         let binding = world.get::<CharacterRootMotion>(&id).unwrap().clone();
         current_frame(world, &id, &binding)?;
@@ -392,6 +395,9 @@ fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
 }
 
 fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<CharacterRootMotion>() {
+        return Ok(());
+    }
     let mut prepared = Vec::new();
     let mut rigs = BTreeSet::new();
     for id in world.query::<CharacterRootMotion>() {
@@ -453,52 +459,61 @@ fn validate_restored(world: &EngineWorld) -> Result<(), String> {
 }
 
 fn validate_completed(world: &EngineWorld, sampled_tick: Option<u64>) -> Result<(), String> {
+    let has_root = world.has_component_type::<CharacterRootMotion>();
+    let has_state = world.has_component_type::<CharacterRootMotionState>();
+    if !has_root && !has_state {
+        return Ok(());
+    }
     let mut rigs = BTreeSet::new();
-    for id in world.query::<CharacterRootMotion>() {
-        let binding = world.get::<CharacterRootMotion>(&id).unwrap();
-        current_frame(world, &id, binding)?;
-        if !rigs.insert(&binding.rig) {
-            return Err("Root-motion rig has multiple character consumers".into());
-        }
-        let state = world
-            .get::<CharacterRootMotionState>(&id)
-            .ok_or("Missing character root-motion state; bind before the bridge update")?;
-        validate_state(state)?;
-        if state.rig != binding.rig || state.admitted_tick > world.tick() {
-            return Err("Character root-motion state binding changed".into());
-        }
-        let receipt = world.get::<CharacterMotion>(&id).unwrap().receipt.as_ref();
-        match (&state.sample, receipt) {
-            (None, None)
-                if world.tick() == state.admitted_tick
-                    && sampled_tick.is_none_or(|tick| tick < state.admitted_tick) => {}
-            (Some(sample), Some(receipt)) => {
-                let output = world
-                    .get::<RootMotionState>(&binding.rig)
-                    .ok_or("Missing sampled root motion")?;
-                let (local_delta, delta_yaw) =
-                    engine_features::resolved_root_motion_intent(world, &binding.rig)?;
-                if Some(sample.tick) != sampled_tick
-                    || sample.tick != receipt.tick
-                    || output.sampled_tick != sample.tick
-                    || local_delta != sample.local_delta
-                    || delta_yaw != sample.delta_yaw
-                    || receipt.requested_displacement != sample.requested_displacement
-                    || receipt.delta_yaw != sample.delta_yaw
-                {
-                    return Err("Character animation sample disagrees with current root motion or physics receipt".into());
-                }
+    if has_root {
+        for (view, binding) in world.iter_views_with::<CharacterRootMotion>() {
+            let id = view.id();
+            current_frame(world, id, binding)?;
+            if !rigs.insert(&binding.rig) {
+                return Err("Root-motion rig has multiple character consumers".into());
             }
-            _ => {
-                return Err(
-                    "Character root-motion sample and physics receipt are incomplete".into(),
-                );
+            let state = view
+                .get::<CharacterRootMotionState>()
+                .ok_or("Missing character root-motion state; bind before the bridge update")?;
+            validate_state(state)?;
+            if state.rig != binding.rig || state.admitted_tick > world.tick() {
+                return Err("Character root-motion state binding changed".into());
+            }
+            let receipt = view.get::<CharacterMotion>().unwrap().receipt.as_ref();
+            match (&state.sample, receipt) {
+                (None, None)
+                    if world.tick() == state.admitted_tick
+                        && sampled_tick.is_none_or(|tick| tick < state.admitted_tick) => {}
+                (Some(sample), Some(receipt)) => {
+                    let output = world
+                        .get::<RootMotionState>(&binding.rig)
+                        .ok_or("Missing sampled root motion")?;
+                    let (local_delta, delta_yaw) =
+                        engine_features::resolved_root_motion_intent(world, &binding.rig)?;
+                    if Some(sample.tick) != sampled_tick
+                        || sample.tick != receipt.tick
+                        || output.sampled_tick != sample.tick
+                        || local_delta != sample.local_delta
+                        || delta_yaw != sample.delta_yaw
+                        || receipt.requested_displacement != sample.requested_displacement
+                        || receipt.delta_yaw != sample.delta_yaw
+                    {
+                        return Err("Character animation sample disagrees with current root motion or physics receipt".into());
+                    }
+                }
+                _ => {
+                    return Err(
+                        "Character root-motion sample and physics receipt are incomplete".into(),
+                    );
+                }
             }
         }
     }
-    for id in world.query::<CharacterRootMotionState>() {
-        if world.get::<CharacterRootMotion>(&id).is_none() {
-            return Err("Orphaned character root-motion state".into());
+    if has_state {
+        for (view, _) in world.iter_views_with::<CharacterRootMotionState>() {
+            if view.get::<CharacterRootMotion>().is_none() {
+                return Err("Orphaned character root-motion state".into());
+            }
         }
     }
     Ok(())

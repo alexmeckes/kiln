@@ -290,9 +290,7 @@ impl RuntimeJob for NavigationDestinationFieldJob {
     type Progress = NavigationDestinationFieldProgress;
     type Output = NavigationDestinationField;
     fn reserved_bytes(input: &Self::Input) -> Result<usize, String> {
-        Ok(serde_json::to_vec(input).map_err(|e| e.to_string())?.len()
-            + input.graph.nodes.len() * 112
-            + 8192)
+        Ok(crate::json_byte_len(input)? + input.graph.nodes.len() * 112 + 8192)
     }
     fn validate_input(input: &Self::Input) -> Result<(), String> {
         validation::input(input)

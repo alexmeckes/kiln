@@ -183,7 +183,7 @@ impl BehaviorRegistry {
                 continue;
             };
             count += 1;
-            let Ok(source) = serde_json::from_value::<Behavior>(value.clone()) else {
+            let Ok(source) = <Behavior as serde::Deserialize>::deserialize(value) else {
                 continue;
             };
             if let Err(error) = self.validate_source(scene, id, &source, &source.parameters) {
@@ -358,7 +358,7 @@ impl BehaviorRegistry {
     }
 }
 fn decode<P: DeserializeOwned>(args: &Value) -> Result<P, String> {
-    serde_json::from_value(args.clone())
+    serde::Deserialize::deserialize(args)
         .map_err(|error| format!("Behavior argument decoding: {error}"))
 }
 fn arguments(

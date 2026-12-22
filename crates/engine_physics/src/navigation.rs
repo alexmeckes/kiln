@@ -429,7 +429,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         if obstacle_count>MAX_NAVIGATION_OBSTACLES { diagnostics.push(engine_model::Diagnostic::new("navigation_obstacle_capacity","/entities","At most128 navigation obstacles")); }
         for (id,entity) in &scene.entities {
             let Some(value)=entity.components.get(NAV_AGENT) else {continue}; count+=1;
-            let Ok(agent)=serde_json::from_value::<NavigationAgent>(value.clone()) else {continue};
+            let Ok(agent)=<NavigationAgent as serde::Deserialize>::deserialize(value) else {continue};
             if !scene.entities.get(&agent.mesh).is_some_and(|e| e.components.contains_key(NAVIGATION_MESH)) {
                 diagnostics.push(engine_model::Diagnostic::new("navigation_mesh_reference",format!("/entities/{id}/components/{NAV_AGENT}/mesh"),"Navigation mesh entity is missing its navigation component"));
             }

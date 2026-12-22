@@ -63,7 +63,7 @@ pub(super) fn validate(
     if descriptor.component == "engine.transform3d@1"
         && let Some(value) = components.get(crate::TRANSFORM_CONSTRAINT)
     {
-        let constraint: crate::TransformConstraint = serde_json::from_value(value.clone())
+        let constraint: crate::TransformConstraint = serde::Deserialize::deserialize(value)
             .map_err(|_| "Invalid transform constraint owner")?;
         if paths
             .iter()

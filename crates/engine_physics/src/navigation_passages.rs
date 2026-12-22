@@ -189,7 +189,7 @@ fn validate_source(source: &NavigationPassage) -> Result<(), String> {
 fn validate_state(state: &Passages) -> Result<(), String> {
     if state.pools.len() > MAX_NAVIGATION_PASSAGES
         || state.requests.len() > MAX_NAVIGATION_AGENTS
-        || serde_json::to_vec(state).map_err(|e| e.to_string())?.len() > 1024 * 1024
+        || crate::json_exceeds_limit(state, 1024 * 1024)?
     {
         return Err("Passage state exceeds 16 pools, 128 requests or 1 MiB".into());
     }
@@ -323,7 +323,8 @@ impl Plugin for PhysicsNavigationPassagesPlugin {
                         continue;
                     };
                     count += 1;
-                    if let Ok(passage) = serde_json::from_value::<NavigationPassage>(value.clone())
+                    if let Ok(passage) =
+                        <NavigationPassage as serde::Deserialize>::deserialize(value)
                         && !scene
                             .entities
                             .get(&passage.mesh)

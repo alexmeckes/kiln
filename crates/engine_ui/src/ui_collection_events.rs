@@ -103,7 +103,7 @@ pub(crate) fn begin_frame(world: &mut EngineWorld, context: &TickContext) {
 pub(crate) fn admit(world: &mut EngineWorld, message: &InputMessage) {
     let result = (|| -> Result<UiCollectionActivation, String> {
         let activation: UiCollectionActivation =
-            serde_json::from_value(message.payload.clone()).map_err(|e| e.to_string())?;
+            serde::Deserialize::deserialize(&message.payload).map_err(|e| e.to_string())?;
         validate_activation(&activation)?;
         let widget = world
             .get::<UiWidget>(&message.entity)

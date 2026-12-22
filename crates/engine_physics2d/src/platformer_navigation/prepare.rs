@@ -288,7 +288,7 @@ pub fn prepare_platformer2d(
         let policy: Option<CharacterPlatform2d> = e
             .components
             .get(crate::CHARACTER_PLATFORM2D)
-            .map(|v| serde_json::from_value(v.clone()).map_err(|e| e.to_string()))
+            .map(|v| serde::Deserialize::deserialize(v).map_err(|e| e.to_string()))
             .transpose()?;
         surfaces.push(Surface {
             entity: id.clone(),

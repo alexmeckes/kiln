@@ -99,6 +99,9 @@ fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     if world.resource::<PhysicsState>().is_none() {
         return Err("PhysicsCameraPlugin requires PhysicsPlugin".into());
     }
+    if !world.has_component_type::<FollowCamera>() {
+        return Ok(());
+    }
     for id in world.query::<FollowCamera>() {
         if let Some(resolved) = resolve(world, &id)? {
             world.insert(&id, resolved)?;
@@ -107,14 +110,18 @@ fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     Ok(())
 }
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<FollowCamera>() {
+    if !world.has_component_type::<FollowCamera>() {
+        return Ok(());
+    }
+    for (view, _) in world.iter_views_with::<FollowCamera>() {
         // Absence is a coherent pending state for a camera/configuration added
         // after this tick's bridge system. The view uses authored distance until
         // the next update. Existing derived state must still agree exactly.
-        let Some(saved) = world.get::<CameraObstructionState>(&id) else {
+        let Some(saved) = view.get::<CameraObstructionState>() else {
             continue;
         };
-        if let Some(expected) = resolve(world, &id)?
+        let id = view.id();
+        if let Some(expected) = resolve(world, id)?
             && saved != &expected
         {
             return Err(format!(

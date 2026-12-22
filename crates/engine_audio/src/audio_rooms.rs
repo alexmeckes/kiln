@@ -94,21 +94,22 @@ pub(super) fn scene_check(scene: &Scene) -> Result<(), String> {
     }
     for (id, e) in rooms {
         let room: AudioRoom =
-            serde_json::from_value(e.components[AUDIO_ROOM].clone()).map_err(|e| e.to_string())?;
+            AudioRoom::deserialize(&e.components[AUDIO_ROOM]).map_err(|e| e.to_string())?;
         frame(&room, super::environment::source_matrix(scene, id)?)?;
     }
     Ok(())
 }
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    let rooms = world.query::<AudioRoom>();
-    if rooms.len() > 16 {
-        return Err("At most16 audio rooms".into());
+    if !world.has_component_type::<AudioRoom>() {
+        return Ok(());
     }
-    for id in rooms {
-        frame(
-            world.get::<AudioRoom>(&id).unwrap(),
-            world.world_matrix(&id)?,
-        )?;
+    let mut count = 0usize;
+    for (id, room) in world.iter::<AudioRoom>() {
+        count += 1;
+        if count > 16 {
+            return Err("At most16 audio rooms".into());
+        }
+        frame(room, world.world_matrix(id)?)?;
     }
     Ok(())
 }
@@ -121,11 +122,12 @@ pub(super) fn project(world: &EngineWorld, mix: &mut AudioMixFrame) -> Result<()
     };
     let eye = Vec3::from_array(listener.eye);
     let mut rooms = Vec::new();
-    for id in world.query::<AudioRoom>() {
-        let room = world.get::<AudioRoom>(&id).unwrap();
-        if room.enabled {
-            let matrix = world.world_matrix(&id)?;
-            rooms.push((id.clone(), room, matrix, frame(room, matrix)?));
+    if world.has_component_type::<AudioRoom>() {
+        for (id, room) in world.iter::<AudioRoom>() {
+            if room.enabled {
+                let matrix = world.world_matrix(id)?;
+                rooms.push((id.to_owned(), room, matrix, frame(room, matrix)?));
+            }
         }
     }
     rooms.sort_by(|a, b| b.1.priority.cmp(&a.1.priority).then(a.0.cmp(&b.0)));

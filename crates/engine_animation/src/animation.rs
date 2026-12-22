@@ -142,6 +142,9 @@ fn invalid_key_preserves_diagnostic_priority() {
 }
 
 pub(crate) fn validate_markers(markers: &[AnimationMarker], duration: u32) -> Result<(), String> {
+    if markers.is_empty() {
+        return Ok(());
+    }
     if markers.len() > 128 {
         return Err("Animation exceeds 128 markers".into());
     }
@@ -167,6 +170,69 @@ pub fn validate_animation_state(state: &AnimationState) -> Result<(), String> {
 pub(crate) fn sample(track: &AnimationTrack, tick: u32) -> Vec<f32> {
     sample_keyframes(track.property, &track.keys, tick)
 }
+#[inline]
+pub(crate) fn sample_keyframes_into_transform(
+    property: AnimationProperty,
+    keys: &[Keyframe],
+    tick: u32,
+    pose: &mut Transform,
+) -> Result<(), String> {
+    let end = keys.partition_point(|k| k.tick <= tick);
+    if end == keys.len() {
+        let value = &keys.last().unwrap().value;
+        match property {
+            AnimationProperty::Translation => pose.translation = [value[0], value[1], value[2]],
+            AnimationProperty::Rotation => {
+                pose.rotation = [value[0], value[1], value[2], value[3]];
+            }
+            AnimationProperty::Scale => pose.scale = [value[0], value[1], value[2]],
+            _ => return Err("Rig clips only animate transforms".into()),
+        }
+        return Ok(());
+    }
+    if end == 0 {
+        let value = &keys[0].value;
+        match property {
+            AnimationProperty::Translation => pose.translation = [value[0], value[1], value[2]],
+            AnimationProperty::Rotation => {
+                pose.rotation = [value[0], value[1], value[2], value[3]];
+            }
+            AnimationProperty::Scale => pose.scale = [value[0], value[1], value[2]],
+            _ => return Err("Rig clips only animate transforms".into()),
+        }
+        return Ok(());
+    }
+    let (a, b) = (&keys[end - 1], &keys[end]);
+    let factor = (tick - a.tick) as f32 / (b.tick - a.tick) as f32;
+    match property {
+        AnimationProperty::Translation => {
+            pose.translation = [
+                a.value[0] + (b.value[0] - a.value[0]) * factor,
+                a.value[1] + (b.value[1] - a.value[1]) * factor,
+                a.value[2] + (b.value[2] - a.value[2]) * factor,
+            ];
+        }
+        AnimationProperty::Rotation => {
+            let qa = Quat::from_array([a.value[0], a.value[1], a.value[2], a.value[3]]);
+            let mut qb = Quat::from_array([b.value[0], b.value[1], b.value[2], b.value[3]]);
+            if qa.dot(qb) < 0. {
+                qb = -qb;
+            }
+            // Normalized linear interpolation avoids platform trigonometric differences.
+            pose.rotation = (qa + (qb - qa) * factor).normalize().to_array();
+        }
+        AnimationProperty::Scale => {
+            pose.scale = [
+                a.value[0] + (b.value[0] - a.value[0]) * factor,
+                a.value[1] + (b.value[1] - a.value[1]) * factor,
+                a.value[2] + (b.value[2] - a.value[2]) * factor,
+            ];
+        }
+        _ => return Err("Rig clips only animate transforms".into()),
+    }
+    Ok(())
+}
+
 pub(crate) fn sample_keyframes(
     property: AnimationProperty,
     keys: &[Keyframe],
@@ -384,7 +450,15 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
                 .map(|marker| marker.name.clone())
                 .collect()
         };
-        world.insert(&id, state)?;
+        if state.position_ticks <= 216000 && state.cycles <= engine_core::MAX_TICK {
+            if let Some(current) = world.get_mut::<AnimationState>(&id) {
+                *current = state;
+            } else {
+                world.insert(&id, state)?;
+            }
+        } else {
+            world.insert(&id, state)?;
+        }
         sample_animation(world, &id)?;
         for name in crossed_markers {
             world.emit("animation.marker", &id, None, &name);

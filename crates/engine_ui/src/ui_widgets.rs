@@ -242,6 +242,37 @@ pub fn validate_widget_value(
     }
 }
 
+fn json_exceeds_limit<T: Serialize>(value: &T, limit: usize) -> Result<bool, String> {
+    struct ByteLimit {
+        written: usize,
+        limit: usize,
+        exceeded: bool,
+    }
+    impl std::io::Write for ByteLimit {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.written = self.written.saturating_add(buf.len());
+            if self.written > self.limit {
+                self.exceeded = true;
+                return Err(std::io::Error::other("json byte limit exceeded"));
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = ByteLimit {
+        written: 0,
+        limit,
+        exceeded: false,
+    };
+    match serde_json::to_writer(&mut counter, value) {
+        Ok(()) => Ok(false),
+        Err(_) if counter.exceeded => Ok(true),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 pub fn validate_ui_widget_state(state: &UiWidgetState) -> Result<(), String> {
     if state.revision > engine_core::MAX_TICK
         || (state.revision > 0 && state.last_edit.is_none())
@@ -250,10 +281,7 @@ pub fn validate_ui_widget_state(state: &UiWidgetState) -> Result<(), String> {
                 .last_edit
                 .as_ref()
                 .is_some_and(|receipt| receipt.accepted))
-        || serde_json::to_vec(&state.value)
-            .map_err(|e| e.to_string())?
-            .len()
-            > 16384
+        || json_exceeds_limit(&state.value, 16384)?
         || state.last_edit.as_ref().is_some_and(|r| {
             r.tick > engine_core::MAX_TICK
                 || r.reason.as_ref().is_some_and(|reason| reason.len() > 512)

@@ -256,7 +256,7 @@ impl SequenceTargetAdapter {
                     .get(&component)
                     .ok_or("Sequence target component is missing")?;
                 let mut candidate: T =
-                    serde_json::from_value(source.clone()).map_err(|e| e.to_string())?;
+                    serde::Deserialize::deserialize(source).map_err(|e| e.to_string())?;
                 let current = read(&candidate, target.parameter.as_deref())?;
                 if let Some(value) = value {
                     write(&mut candidate, target.parameter.as_deref(), value)?;

@@ -655,6 +655,13 @@ pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result
     Ok(())
 }
 pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<PlatformerAgent2d>()
+        && world
+            .resource::<Ownership>()
+            .is_some_and(|o| o.owners.is_empty())
+    {
+        return Ok(());
+    }
     let owners: BTreeSet<_> = world.query::<PlatformerAgent2d>().into_iter().collect();
     if world
         .resource::<Ownership>()
@@ -695,6 +702,15 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
 /// Called inside physics, after every possible pre-physics game writer and before
 /// solver reconciliation. A separate scheduled guard could run too early.
 pub(crate) fn validate_submission(world: &EngineWorld, tick: u64) -> Result<(), String> {
+    if !world.has_component_type::<PlatformerAgent2d>() {
+        return match world.resource::<Ownership>() {
+            None => Ok(()),
+            Some(ownership) if ownership.owners.is_empty() => Ok(()),
+            Some(_) => {
+                Err("Platformer membership changed after submission; use explicit release".into())
+            }
+        };
+    }
     let agents: BTreeSet<_> = world.query::<PlatformerAgent2d>().into_iter().collect();
     let Some(ownership) = world.resource::<Ownership>() else {
         return if agents.is_empty() {

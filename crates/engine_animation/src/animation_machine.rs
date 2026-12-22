@@ -202,6 +202,44 @@ fn validate_mapping(
     }
     Ok(())
 }
+const SAFE_WIRE_F64: f64 = 9_007_199_254_740_991.0;
+
+pub(crate) fn parameters_runtime_eligible(params: &AnimationParameters) -> bool {
+    params.values.values().all(|value| match value {
+        AnimationParameter::Bool(_) | AnimationParameter::Text(_) => true,
+        AnimationParameter::Number(n) => n.is_finite() && n.abs() <= SAFE_WIRE_F64,
+    })
+}
+
+pub(crate) enum ValidationParameters<'a> {
+    Live(&'a AnimationParameters),
+    Decoded(std::rc::Rc<AnimationParameters>),
+}
+
+impl std::ops::Deref for ValidationParameters<'_> {
+    type Target = AnimationParameters;
+
+    fn deref(&self) -> &AnimationParameters {
+        match self {
+            Self::Live(params) => params,
+            Self::Decoded(params) => params,
+        }
+    }
+}
+
+pub(crate) fn validation_parameters<'a>(
+    context: &'a ValidationContext<'_>,
+    id: &str,
+) -> Result<Option<ValidationParameters<'a>>, String> {
+    if let Some(params) = context.runtime_component::<AnimationParameters>(id, ANIMATION_PARAMETERS)
+    {
+        return Ok(Some(ValidationParameters::Live(params)));
+    }
+    Ok(context
+        .decode::<AnimationParameters>(id, ANIMATION_PARAMETERS)?
+        .map(ValidationParameters::Decoded))
+}
+
 fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
     let scene = context.scene();
     let mut diagnostics = Vec::new();
@@ -213,10 +251,7 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
         else {
             continue;
         };
-        let parameters = context
-            .decode::<AnimationParameters>(id, ANIMATION_PARAMETERS)
-            .ok()
-            .flatten();
+        let parameters = validation_parameters(context, id).ok().flatten();
         let rig = crate::rig::validation_rig(context, id).ok().flatten();
         if let (Some(parameters), Some(rig)) = (parameters, rig) {
             let skip_unhydrated = crate::rig::rig_has_unhydrated_clips(&rig)
@@ -237,6 +272,11 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "description":"Explicit checkpointed gameplay inputs to clip selection. Game systems write these before features.animation_machine.",
         "fields":{"values":{"type":"object","maximum_properties":64,"values":"bool, finite number magnitude<=1e12, or string<=128 bytes"}}
     }), validate_parameters)?;
+    builder.enable_runtime_component_validation::<AnimationParameters>(
+        ANIMATION_PARAMETERS,
+        parameters_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<AnimationParameters>(ANIMATION_PARAMETERS)?;
     builder.register_component::<AnimationMachine>(ANIMATION_MACHINE, json!({
         "requires":[crate::RIG, ANIMATION_PARAMETERS],
         "description":"Selects one matching transition per tick: greatest priority first, then authored index. from=* matches any state. Empty conditions are unconditional. Matching the current state preserves playback; entering another state restarts its clip and crossfades. The machine owns Rig playback selection.",

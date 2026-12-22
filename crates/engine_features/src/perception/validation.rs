@@ -237,7 +237,7 @@ fn scene_matrix(scene: &engine_model::Scene, id: &str) -> Result<Mat4, String> {
         let t: engine_core::Transform = entity
             .components
             .get(engine_model::TRANSFORM)
-            .map(|v| serde_json::from_value(v.clone()))
+            .map(serde::Deserialize::deserialize)
             .transpose()
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
@@ -261,7 +261,7 @@ pub(super) fn scene(scene: &engine_model::Scene) -> Result<(), String> {
         if let Some(v) = e.components.get(PERCEPTION) {
             sensors += 1;
             let source: Perception =
-                serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+                serde::Deserialize::deserialize(v).map_err(|e| e.to_string())?;
             self::source(&source)?;
             frame(scene_matrix(scene, id)?, &source)?;
         }

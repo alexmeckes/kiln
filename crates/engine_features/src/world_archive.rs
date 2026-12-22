@@ -35,10 +35,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             let mut errors = Vec::new();
             for (id, entity) in &scene.entities {
                 if let Some(value) = entity.components.get(WORLD_ARCHIVE)
-                    && let Ok(source) = serde_json::from_value::<WorldArchive>(value.clone())
+                    && let Ok(source) = <WorldArchive as serde::Deserialize>::deserialize(value)
                 {
                     let world = entity.components.get(WORLD).and_then(|value| {
-                        serde_json::from_value::<WorldDefinition>(value.clone()).ok()
+                        <WorldDefinition as serde::Deserialize>::deserialize(value).ok()
                     });
                     if world.as_ref().is_none_or(|world| {
                         source

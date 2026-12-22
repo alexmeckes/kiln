@@ -225,7 +225,7 @@ fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
                 .and_then(|entity| entity.components.get(AUDIO_MIXER))
                 .ok_or("Sequence audio cue requires a mixer on its target entity")?;
             let mixer: AudioMixer =
-                serde_json::from_value(source.clone()).map_err(|e| e.to_string())?;
+                serde::Deserialize::deserialize(source).map_err(|e| e.to_string())?;
             let sound = mixer
                 .cues
                 .get(cue)
@@ -241,7 +241,8 @@ fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
                 .get(entity_id)
                 .and_then(|entity| entity.components.get(PARTICLE_EMITTER))
                 .ok_or("Sequence particle cue requires an emitter on its target entity")?;
-            serde_json::from_value::<ParticleEmitter>(source.clone()).map_err(|e| e.to_string())?;
+            <ParticleEmitter as serde::Deserialize>::deserialize(source)
+                .map_err(|e| e.to_string())?;
             Ok(())
         }
         SequenceCueKind::GpuParticles { entity_id, .. } => {
@@ -254,7 +255,7 @@ fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
                 })
                 .ok_or("Sequence GPU cue requires an emitter on its target entity")?;
             let source: engine_model::gpu_particles::GpuParticleEmitter =
-                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                serde::Deserialize::deserialize(value).map_err(|e| e.to_string())?;
             source.validate()?;
             if source.emission.is_none() {
                 return Err("Sequence GPU cues require finite emission".into());
@@ -268,7 +269,7 @@ fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
                 .and_then(|entity| entity.components.get(TRAIL_EMITTER))
                 .ok_or("Sequence trail cue requires an emitter on its target entity")?;
             let source: TrailEmitter =
-                serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+                serde::Deserialize::deserialize(value).map_err(|error| error.to_string())?;
             crate::validate_trail_emitter(&source)
         }
     }
@@ -290,14 +291,14 @@ pub(crate) fn validate_scene(scene: &Scene, targets: &SequenceTargetRegistry) ->
             continue;
         };
         count += 1;
-        let Ok(source) = serde_json::from_value::<Sequence>(value.clone()) else {
+        let Ok(source) = <Sequence as serde::Deserialize>::deserialize(value) else {
             continue;
         };
         if validate_sequence(&source).is_err() {
             continue;
         }
         if let Some(value) = entity.components.get(SEQUENCE_STATE)
-            && let Ok(state) = serde_json::from_value::<SequenceState>(value.clone())
+            && let Ok(state) = <SequenceState as serde::Deserialize>::deserialize(value)
             && let Err(error) = validate_source_state(&source, &state)
         {
             errors.push(Diagnostic::new(

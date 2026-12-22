@@ -332,7 +332,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 };
                 let result = (|| -> Result<(), String> {
                     let surface: FootPlantSurface =
-                        serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                        serde::Deserialize::deserialize(value).map_err(|e| e.to_string())?;
                     let ik: TwoBoneIk = serde_json::from_value(
                         e.components
                             .get(TWO_BONE_IK)

@@ -13,10 +13,8 @@ pub fn expand_resolved_prefab(
     registry: &ComponentRegistry,
 ) -> Result<ComposedPrefabExpansion, Vec<Diagnostic>> {
     if resolved.provenance.len() > MAX_PREFAB_PROVENANCE_FIELDS
-        || serde_json::to_vec(resolved)
-            .map_err(|error| failure("invalid_prefab_resolution", "", error.to_string()))?
-            .len()
-            > MAX_PREFAB_CLOSURE_BYTES
+        || crate::json_exceeds_limit(resolved, MAX_PREFAB_CLOSURE_BYTES)
+            .map_err(|error| failure("invalid_prefab_resolution", "", error))?
     {
         return Err(failure(
             "prefab_provenance_capacity",
@@ -175,7 +173,7 @@ fn replace_instance(
     let metadata: Option<PrefabCompositionLink> = anchor
         .components
         .get(PREFAB_COMPOSITION)
-        .map(|value| serde_json::from_value(value.clone()))
+        .map(serde::Deserialize::deserialize)
         .transpose()
         .map_err(|error| failure("invalid_prefab_composition", "/entities", error.to_string()))?;
     if link.instance_id != instance_id

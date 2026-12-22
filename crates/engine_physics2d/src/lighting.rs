@@ -78,7 +78,7 @@ fn expanded(scene: &Scene) -> Result<Scene, String> {
             return Err("Collider shadow and explicit polygon cannot own the same entity".into());
         }
         let config: ColliderOccluder2d =
-            serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            serde::Deserialize::deserialize(value).map_err(|e| e.to_string())?;
         let collider: Collider2d = serde_json::from_value(
             entity
                 .components

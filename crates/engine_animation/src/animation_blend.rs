@@ -1,7 +1,9 @@
 //! Authored bounded pose graphs. All leaf clocks are checkpointed and advance once
 //! per fixed tick, even when invisible. Graphs deliberately emit no rig markers:
 //! local blend weights do not establish a unique gameplay-event contribution.
-use crate::{AnimationParameter, AnimationParameters, Joint, Rig, RigState};
+#[cfg(test)]
+use crate::Joint;
+use crate::{AnimationParameter, AnimationParameters, Rig, RigState};
 use engine_core::{Component, EngineBuilder, EngineWorld, MAX_TICK, TickContext, Transform};
 use engine_model::{Diagnostic, ValidationContext};
 use serde::{Deserialize, Serialize};
@@ -114,14 +116,75 @@ pub struct AnimationBlendState {
 fn valid_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 96 && !s.chars().any(char::is_control)
 }
-fn children(node: &BlendNode) -> Vec<&str> {
+const SAFE_WIRE_F32_LIMIT: f32 = 9_007_199_254_740_992.0_f32;
+const SAFE_WIRE_F64_LIMIT: f64 = 9_007_199_254_740_991.0;
+const SAFE_WIRE_U64_LIMIT: u64 = 9_007_199_254_740_991;
+const MAX_BLEND_SCRATCH_CAP: usize = 32;
+
+std::thread_local! {
+    static BLEND_EVAL_SCRATCH: std::cell::RefCell<eval::BlendEvalScratch> =
+        std::cell::RefCell::new(eval::BlendEvalScratch::default());
+    static BLEND_GRAPH_IDS_SCRATCH: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn graph_runtime_eligible(graph: &AnimationBlendGraph) -> bool {
+    graph.nodes.values().all(|node| match node {
+        BlendNode::Clip { .. } => true,
+        BlendNode::Blend1d { samples, .. } => samples
+            .iter()
+            .all(|s| s.position.abs() < SAFE_WIRE_F32_LIMIT),
+        BlendNode::Blend2d { samples, .. } => samples.iter().all(|s| {
+            s.position[0].abs() < SAFE_WIRE_F32_LIMIT && s.position[1].abs() < SAFE_WIRE_F32_LIMIT
+        }),
+        BlendNode::Layer { weight, .. } => match weight {
+            BlendWeight::Constant { value } => value.abs() < SAFE_WIRE_F32_LIMIT,
+            BlendWeight::Parameter { .. } => true,
+        },
+    })
+}
+
+fn blend_state_runtime_eligible(state: &AnimationBlendState) -> bool {
+    state.sampled_tick <= SAFE_WIRE_U64_LIMIT
+        && state
+            .clips
+            .values()
+            .all(|c| c.cycles <= SAFE_WIRE_U64_LIMIT)
+        && state
+            .sampled_parameters
+            .values()
+            .all(|v| v.is_finite() && v.abs() <= SAFE_WIRE_F64_LIMIT)
+        && state
+            .weights
+            .values()
+            .all(|m| m.values().all(|w| w.abs() < SAFE_WIRE_F32_LIMIT))
+}
+
+fn for_each_child<'a, E>(
+    node: &'a BlendNode,
+    mut f: impl FnMut(&'a str) -> Result<(), E>,
+) -> Result<(), E> {
     match node {
-        BlendNode::Clip { .. } => vec![],
-        BlendNode::Blend1d { samples, .. } => samples.iter().map(|s| s.node.as_str()).collect(),
-        BlendNode::Blend2d { samples, .. } => samples.iter().map(|s| s.node.as_str()).collect(),
-        BlendNode::Layer { base, overlay, .. } => vec![base, overlay],
+        BlendNode::Clip { .. } => Ok(()),
+        BlendNode::Blend1d { samples, .. } => {
+            for s in samples {
+                f(s.node.as_str())?;
+            }
+            Ok(())
+        }
+        BlendNode::Blend2d { samples, .. } => {
+            for s in samples {
+                f(s.node.as_str())?;
+            }
+            Ok(())
+        }
+        BlendNode::Layer { base, overlay, .. } => {
+            f(base.as_str())?;
+            f(overlay.as_str())
+        }
     }
 }
+
 /// Validate graph shape without a scene. Mapping validation additionally resolves
 /// clip names, typed parameters, controller ownership and exact joint masks.
 pub fn validate_blend_graph(graph: &AnimationBlendGraph) -> Result<(), String> {
@@ -132,6 +195,19 @@ pub fn validate_blend_graph(graph: &AnimationBlendGraph) -> Result<(), String> {
         return Err("Blend graph requires 1..64 nodes and an existing root".into());
     }
     let mut leaves = 0;
+    let mut param_buf = [""; 65];
+    let mut param_count = 0usize;
+    fn record_param<'a>(buf: &mut [&'a str; 65], count: &mut usize, p: &'a str) -> bool {
+        if buf[..*count].contains(&p) {
+            return true;
+        }
+        if *count >= 64 {
+            return false;
+        }
+        buf[*count] = p;
+        *count += 1;
+        true
+    }
     for (id, node) in &graph.nodes {
         if !valid_name(id) {
             return Err("Invalid blend node name".into());
@@ -144,16 +220,24 @@ pub fn validate_blend_graph(graph: &AnimationBlendGraph) -> Result<(), String> {
                 }
             }
             BlendNode::Blend1d { parameter, samples } => {
-                let unique: BTreeSet<_> = samples.iter().map(|s| &s.node).collect();
+                let dup = samples
+                    .iter()
+                    .enumerate()
+                    .any(|(i, s)| samples[..i].iter().any(|o| o.node == s.node));
                 if !valid_name(parameter)
                     || !(2..=16).contains(&samples.len())
-                    || unique.len() != samples.len()
+                    || dup
                     || samples
                         .iter()
                         .any(|s| !s.position.is_finite() || s.position.abs() > 1e6)
                     || samples.windows(2).any(|p| p[0].position >= p[1].position)
                 {
                     return Err("1D blends require a named numeric parameter and 2..16 distinct children at strictly ascending finite positions within ±1000000".into());
+                }
+                if !record_param(&mut param_buf, &mut param_count, parameter.as_str()) {
+                    return Err(
+                        "Blend graph references more than 64 distinct numeric parameters".into(),
+                    );
                 }
             }
             BlendNode::Blend2d {
@@ -166,6 +250,13 @@ pub fn validate_blend_graph(graph: &AnimationBlendGraph) -> Result<(), String> {
                     return Err("2D blends require two distinct named numeric parameters".into());
                 }
                 space::validate(samples, triangles)?;
+                if !record_param(&mut param_buf, &mut param_count, parameters[0].as_str())
+                    || !record_param(&mut param_buf, &mut param_count, parameters[1].as_str())
+                {
+                    return Err(
+                        "Blend graph references more than 64 distinct numeric parameters".into(),
+                    );
+                }
             }
             BlendNode::Layer {
                 base,
@@ -174,11 +265,14 @@ pub fn validate_blend_graph(graph: &AnimationBlendGraph) -> Result<(), String> {
                 weight,
                 ..
             } => {
-                let unique: BTreeSet<_> = mask.iter().collect();
+                let dup = mask
+                    .iter()
+                    .enumerate()
+                    .any(|(i, m)| mask[..i].iter().any(|o| o == m));
                 if base == overlay
                     || mask.is_empty()
                     || mask.len() > 128
-                    || unique.len() != mask.len()
+                    || dup
                     || mask.iter().any(|n| !valid_name(n))
                 {
                     return Err("Layers require distinct base/overlay nodes and 1..128 unique explicit joint names".into());
@@ -189,57 +283,202 @@ pub fn validate_blend_graph(graph: &AnimationBlendGraph) -> Result<(), String> {
                     {
                         return Err("Constant layer weight must be finite within [0,1]".into());
                     }
-                    BlendWeight::Parameter { parameter } if !valid_name(parameter) => {
-                        return Err("Invalid layer parameter name".into());
+                    BlendWeight::Parameter { parameter } => {
+                        if !valid_name(parameter) {
+                            return Err("Invalid layer parameter name".into());
+                        }
+                        if !record_param(&mut param_buf, &mut param_count, parameter.as_str()) {
+                            return Err(
+                                "Blend graph references more than 64 distinct numeric parameters"
+                                    .into(),
+                            );
+                        }
                     }
                     _ => {}
                 }
             }
         }
-        if children(node)
-            .iter()
-            .any(|id| !graph.nodes.contains_key(*id))
-        {
-            return Err("Blend graph references a missing node".into());
-        }
-    }
-    if parameter_names(graph).len() > 64 {
-        return Err("Blend graph references more than 64 distinct numeric parameters".into());
+        for_each_child(node, |child| -> Result<(), String> {
+            if !graph.nodes.contains_key(child) {
+                Err("Blend graph references a missing node".into())
+            } else {
+                Ok(())
+            }
+        })?;
     }
     if leaves == 0 || leaves > MAX_LEAVES {
         return Err("Blend graph requires 1..32 clip leaves".into());
     }
-    // Memoize subtree depth. Counting only first visits misses a long second path
-    // into a shared DAG subtree; enumerating all paths can be exponential.
-    fn visit<'a>(
-        id: &'a str,
+    // Memoize subtree depth using fixed stack arrays (graph has <= MAX_NODES=64, depth <= MAX_DEPTH=16).
+    struct Dfs<'a> {
         graph: &'a AnimationBlendGraph,
-        stack: &mut BTreeSet<&'a str>,
-        depths: &mut BTreeMap<&'a str, usize>,
-    ) -> Result<usize, String> {
-        if let Some(depth) = depths.get(id) {
-            return Ok(*depth);
-        }
-        if !stack.insert(id) {
-            return Err("Blend graph must be acyclic".into());
-        }
-        let mut depth = 1;
-        for child in children(&graph.nodes[id]) {
-            depth = depth.max(1 + visit(child, graph, stack, depths)?);
-        }
-        if depth > MAX_DEPTH {
-            return Err("Blend graph depth exceeds 16 nodes".into());
-        }
-        stack.remove(id);
-        depths.insert(id, depth);
-        Ok(depth)
+        stack: [&'a str; MAX_DEPTH + 1],
+        stack_len: usize,
+        depths: [(&'a str, usize); MAX_NODES],
+        depths_len: usize,
     }
-    let mut depths = BTreeMap::new();
-    visit(&graph.root, graph, &mut BTreeSet::new(), &mut depths)?;
-    if depths.len() != graph.nodes.len() {
+    impl<'a> Dfs<'a> {
+        fn visit(&mut self, id: &'a str) -> Result<usize, String> {
+            for &(k, d) in &self.depths[..self.depths_len] {
+                if k == id {
+                    return Ok(d);
+                }
+            }
+            if self.stack[..self.stack_len].contains(&id) {
+                return Err("Blend graph must be acyclic".into());
+            }
+            if self.stack_len >= MAX_DEPTH {
+                return Err("Blend graph depth exceeds 16 nodes".into());
+            }
+            self.stack[self.stack_len] = id;
+            self.stack_len += 1;
+            let mut depth = 1usize;
+            for_each_child(&self.graph.nodes[id], |child| {
+                depth = depth.max(1 + self.visit(child)?);
+                Ok::<(), String>(())
+            })?;
+            if depth > MAX_DEPTH {
+                return Err("Blend graph depth exceeds 16 nodes".into());
+            }
+            self.stack_len -= 1;
+            self.depths[self.depths_len] = (id, depth);
+            self.depths_len += 1;
+            Ok(depth)
+        }
+    }
+    let mut dfs = Dfs {
+        graph,
+        stack: [""; MAX_DEPTH + 1],
+        stack_len: 0,
+        depths: [("", 0); MAX_NODES],
+        depths_len: 0,
+    };
+    dfs.visit(&graph.root)?;
+    if dfs.depths_len != graph.nodes.len() {
         return Err("Every blend node must be reachable from the root".into());
     }
     Ok(())
+}
+
+fn parameter_names_match(graph: &AnimationBlendGraph, sampled: &BTreeMap<String, f64>) -> bool {
+    let mut seen = [""; 64];
+    let mut seen_count = 0usize;
+    for node in graph.nodes.values() {
+        match node {
+            BlendNode::Blend1d { parameter, .. }
+            | BlendNode::Layer {
+                weight: BlendWeight::Parameter { parameter },
+                ..
+            } => {
+                if !sampled.contains_key(parameter) {
+                    return false;
+                }
+                if !seen[..seen_count].contains(&parameter.as_str()) {
+                    if seen_count >= 64 {
+                        return false;
+                    }
+                    seen[seen_count] = parameter.as_str();
+                    seen_count += 1;
+                }
+            }
+            BlendNode::Blend2d { parameters, .. } => {
+                for parameter in parameters {
+                    if !sampled.contains_key(parameter) {
+                        return false;
+                    }
+                    if !seen[..seen_count].contains(&parameter.as_str()) {
+                        if seen_count >= 64 {
+                            return false;
+                        }
+                        seen[seen_count] = parameter.as_str();
+                        seen_count += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    seen_count == sampled.len()
+}
+
+fn validate_mapping_and_sample_parameters_flat(
+    graph: &AnimationBlendGraph,
+    rig: &Rig,
+    values: &AnimationParameters,
+    joints: &[crate::rig::FlatRigJoint],
+) -> Result<BTreeMap<String, f64>, String> {
+    if rig.autoplay.is_some() {
+        return Err("Blend graph owns playback; Rig.autoplay must be null".into());
+    }
+    let mut sampled = BTreeMap::new();
+    for node in graph.nodes.values() {
+        match node {
+            BlendNode::Clip { clip } if !rig.clips.contains_key(clip) => {
+                return Err(format!("Blend leaf references missing rig clip {clip}"));
+            }
+            BlendNode::Layer { mask, weight, .. } => {
+                if mask.iter().any(|n| {
+                    joints
+                        .binary_search_by(|j| j.name.as_str().cmp(n.as_str()))
+                        .is_err()
+                }) {
+                    return Err("Blend mask names a missing rig joint".into());
+                }
+                if let BlendWeight::Parameter { parameter } = weight
+                    && !sampled.contains_key(parameter)
+                {
+                    match values.values.get(parameter) {
+                        Some(AnimationParameter::Number(value))
+                            if value.is_finite() && value.abs() <= 1e12 =>
+                        {
+                            sampled.insert(parameter.clone(), *value);
+                        }
+                        _ => {
+                            return Err(format!(
+                                "Blend parameter {parameter} must be a finite Number within ±1e12"
+                            ));
+                        }
+                    }
+                }
+            }
+            BlendNode::Blend1d { parameter, .. } => {
+                if !sampled.contains_key(parameter) {
+                    match values.values.get(parameter) {
+                        Some(AnimationParameter::Number(value))
+                            if value.is_finite() && value.abs() <= 1e12 =>
+                        {
+                            sampled.insert(parameter.clone(), *value);
+                        }
+                        _ => {
+                            return Err(format!(
+                                "Blend parameter {parameter} must be a finite Number within ±1e12"
+                            ));
+                        }
+                    }
+                }
+            }
+            BlendNode::Blend2d { parameters, .. } => {
+                for parameter in parameters {
+                    if !sampled.contains_key(parameter) {
+                        match values.values.get(parameter) {
+                            Some(AnimationParameter::Number(value))
+                                if value.is_finite() && value.abs() <= 1e12 =>
+                            {
+                                sampled.insert(parameter.clone(), *value);
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "Blend parameter {parameter} must be a finite Number within ±1e12"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(sampled)
 }
 fn parameter_names(graph: &AnimationBlendGraph) -> BTreeSet<&str> {
     let mut names = BTreeSet::new();
@@ -337,16 +576,41 @@ fn validate_state(state: &AnimationBlendState) -> Result<(), String> {
     }
     Ok(())
 }
+enum ValidationGraph<'a> {
+    Live(&'a AnimationBlendGraph),
+    Decoded(std::rc::Rc<AnimationBlendGraph>),
+}
+
+impl std::ops::Deref for ValidationGraph<'_> {
+    type Target = AnimationBlendGraph;
+
+    fn deref(&self) -> &AnimationBlendGraph {
+        match self {
+            Self::Live(graph) => graph,
+            Self::Decoded(graph) => graph,
+        }
+    }
+}
+
+fn validation_graph<'a>(
+    context: &'a ValidationContext<'_>,
+    id: &str,
+) -> Result<Option<ValidationGraph<'a>>, String> {
+    if let Some(graph) = context.runtime_component::<AnimationBlendGraph>(id, ANIMATION_BLEND_GRAPH)
+    {
+        return Ok(Some(ValidationGraph::Live(graph)));
+    }
+    Ok(context
+        .decode::<AnimationBlendGraph>(id, ANIMATION_BLEND_GRAPH)?
+        .map(ValidationGraph::Decoded))
+}
+
 fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let mut joints_by_rig: Option<BTreeMap<String, BTreeSet<String>>> = None;
-    let empty_names = BTreeSet::new();
+    let empty_names: BTreeSet<String> = BTreeSet::new();
     for (id, entity) in &context.scene().entities {
-        let Some(graph) = context
-            .decode::<AnimationBlendGraph>(id, ANIMATION_BLEND_GRAPH)
-            .ok()
-            .flatten()
-        else {
+        let Some(graph) = validation_graph(context, id).ok().flatten() else {
             continue;
         };
         let result = (|| {
@@ -364,33 +628,36 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
                 );
             }
             let rig = crate::rig::validation_rig(context, id)?.ok_or("Blend graph requires Rig")?;
-            let values = context
-                .decode::<AnimationParameters>(id, crate::ANIMATION_PARAMETERS)?
+            let values = crate::animation_machine::validation_parameters(context, id)?
                 .ok_or("Blend graph requires AnimationParameters")?;
-            let names = joints_by_rig
-                .get_or_insert_with(|| {
-                    let mut grouped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-                    for joint_id in context.scene().entities.keys() {
-                        if let Ok(Some(joint)) = context.decode::<Joint>(joint_id, crate::JOINT) {
-                            grouped
-                                .entry(joint.rig.clone())
-                                .or_default()
-                                .insert(joint.name.clone());
+            let needs_joint_names = graph
+                .nodes
+                .values()
+                .any(|node| matches!(node, BlendNode::Layer { .. }));
+            let names_owned = if needs_joint_names {
+                joints_by_rig
+                    .get_or_insert_with(|| {
+                        let mut grouped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                        for joint_id in context.scene().entities.keys() {
+                            if let Ok(Some(joint)) = crate::rig::validation_joint(context, joint_id)
+                            {
+                                grouped
+                                    .entry(joint.rig.clone())
+                                    .or_default()
+                                    .insert(joint.name.clone());
+                            }
                         }
-                    }
-                    grouped
-                })
-                .get(id)
-                .unwrap_or(&empty_names);
+                        grouped
+                    })
+                    .get(id)
+                    .unwrap_or(&empty_names)
+            } else {
+                &empty_names
+            };
+            let names: BTreeSet<&str> = names_owned.iter().map(String::as_str).collect();
             let skip_unhydrated = crate::rig::rig_has_unhydrated_clips(&rig)
                 && !crate::rig::rig_raw_clips_explicitly_empty(context, id);
-            validate_mapping_with_options(
-                &graph,
-                &rig,
-                &values,
-                &names.iter().map(String::as_str).collect(),
-                skip_unhydrated,
-            )
+            validate_mapping_with_options(&graph, &rig, &values, &names, skip_unhydrated)
         })();
         if let Err(message) = result {
             errors.push(Diagnostic::new(
@@ -499,6 +766,16 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         }),
         validate_state,
     )?;
+    builder.enable_runtime_component_validation::<AnimationBlendGraph>(
+        ANIMATION_BLEND_GRAPH,
+        graph_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<AnimationBlendGraph>(ANIMATION_BLEND_GRAPH)?;
+    builder.enable_runtime_component_validation::<AnimationBlendState>(
+        ANIMATION_BLEND_STATE,
+        blend_state_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<AnimationBlendState>(ANIMATION_BLEND_STATE)?;
     let registry = builder.model_registry_mut();
     registry.cache_component_decode::<AnimationBlendGraph>(ANIMATION_BLEND_GRAPH)?;
     // AnimationMachine uses these typed values too; cache registration is idempotent.
@@ -622,21 +899,6 @@ fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     }
     if world.get::<AnimationBlendState>(id).is_none() {
         reset_blend_graph(world, id)?;
-    }
-    Ok(())
-}
-fn ensure_state_with_joints(
-    world: &mut EngineWorld,
-    id: &str,
-    joints: &crate::rig::RigJoints,
-    scratch: &mut eval::BlendEvalScratch,
-) -> Result<(), String> {
-    if crate::animation_controller::owns(world, id) {
-        return Err("Use controller helpers for controller-owned playback".into());
-    }
-    if world.get::<AnimationBlendState>(id).is_none() {
-        let state = initial_state(world, id)?;
-        commit_sample_with_joints(world, id, state, None, joints, scratch)?;
     }
     Ok(())
 }
@@ -809,38 +1071,222 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     update_graphs_with_mode(world, true)
 }
 
+fn ensure_state_with_flat_joints(
+    world: &mut EngineWorld,
+    id: &str,
+    joints: &[crate::rig::FlatRigJoint],
+    scratch: &mut eval::BlendEvalScratch,
+) -> Result<(), String> {
+    if crate::animation_controller::owns(world, id) {
+        return Err("Use controller helpers for controller-owned playback".into());
+    }
+    if world.get::<AnimationBlendState>(id).is_none() {
+        let state = initial_state(world, id)?;
+        commit_sample_with_flat_joints(world, id, state, None, joints, scratch)?;
+    }
+    Ok(())
+}
+
+fn commit_sample_with_flat_joints(
+    world: &mut EngineWorld,
+    id: &str,
+    mut state: AnimationBlendState,
+    previous_clips: Option<&BTreeMap<String, BlendClipState>>,
+    joints: &[crate::rig::FlatRigJoint],
+    scratch: &mut eval::BlendEvalScratch,
+) -> Result<(), String> {
+    let graph = world
+        .get::<AnimationBlendGraph>(id)
+        .ok_or("Entity has no blend graph")?;
+    if world.get::<RigState>(id).is_some() || world.get::<crate::AnimationMachine>(id).is_some() {
+        return Err("Blend graph has conflicting playback authority".into());
+    }
+    let rig = world.get::<Rig>(id).ok_or("Blend graph requires Rig")?;
+    crate::rig::validate_rig(rig)?;
+    let values = world
+        .get::<AnimationParameters>(id)
+        .ok_or("Blend graph requires AnimationParameters")?;
+    for joint in joints {
+        crate::rig::validate_pose(&joint.rest)?;
+    }
+    validate_blend_graph(graph)?;
+    state.sampled_parameters =
+        validate_mapping_and_sample_parameters_flat(graph, rig, values, joints)?;
+    validate_clocks(graph, rig, &state)?;
+    let evaluated = eval::evaluate_flat_with_scratch(graph, rig, joints, &state, scratch)?;
+    commit_evaluated_flat(world, id, state, evaluated, previous_clips, joints)
+}
+
+fn commit_evaluated_flat(
+    world: &mut EngineWorld,
+    id: &str,
+    mut state: AnimationBlendState,
+    evaluated: eval::EvaluatedFlat,
+    previous_clips: Option<&BTreeMap<String, BlendClipState>>,
+    joints: &[crate::rig::FlatRigJoint],
+) -> Result<(), String> {
+    state.weights = evaluated.weights;
+    state.sampled_tick = world.tick();
+    validate_state(&state)?;
+    let has_root_motion = world.get::<crate::RootMotion>(id).is_some();
+    let has_ik = crate::ik::owns_rig(world, id);
+    if !has_root_motion && !has_ik {
+        for joint in joints {
+            if world.get::<Transform>(&joint.entity_id).is_none() {
+                return Err("Blend joint has no Transform".into());
+            }
+        }
+        if let Some(current) = world.get_mut::<AnimationBlendState>(id) {
+            *current = state;
+        } else {
+            world.insert(id, state)?;
+        }
+        for (joint, pose) in joints.iter().zip(evaluated.poses) {
+            *world.get_mut::<Transform>(&joint.entity_id).unwrap() = pose;
+        }
+        return Ok(());
+    }
+    let mut pose_map: BTreeMap<String, Transform> = joints
+        .iter()
+        .zip(evaluated.poses)
+        .map(|(j, pose)| (j.name.clone(), pose))
+        .collect();
+    let root_motion =
+        crate::root_motion::prepare_sample(world, id, &state, previous_clips, &mut pose_map)?;
+    let modifiers = crate::ik::prepare_sample(world, id, &mut pose_map)?;
+    for joint in joints {
+        if world.get::<Transform>(&joint.entity_id).is_none() {
+            return Err("Blend joint has no Transform".into());
+        }
+    }
+    modifiers.commit(world)?;
+    if let Some(current) = world.get_mut::<AnimationBlendState>(id) {
+        *current = state;
+    } else {
+        world.insert(id, state)?;
+    }
+    if let Some(output) = root_motion {
+        world.insert(id, output)?;
+    }
+    for (joint, (_, pose)) in joints.iter().zip(pose_map) {
+        *world.get_mut::<Transform>(&joint.entity_id).unwrap() = pose;
+    }
+    Ok(())
+}
+
 fn update_graphs_with_mode(world: &mut EngineWorld, parallel: bool) -> Result<(), String> {
     if !world.has_component_type::<AnimationBlendGraph>() {
         return Ok(());
     }
-    let graph_ids = world.query::<AnimationBlendGraph>();
-    if graph_ids.is_empty() {
+    let mut graph_ids = BLEND_GRAPH_IDS_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default()
+    });
+    let mut graph_count = 0usize;
+    for (id, _) in world.iter::<AnimationBlendGraph>() {
+        if let Some(slot) = graph_ids.get_mut(graph_count) {
+            slot.clear();
+            slot.push_str(id);
+        } else {
+            graph_ids.push(id.to_owned());
+        }
+        graph_count += 1;
+    }
+    if graph_count == 0 {
+        if graph_ids.len() > MAX_BLEND_SCRATCH_CAP {
+            graph_ids.truncate(MAX_BLEND_SCRATCH_CAP);
+            graph_ids.shrink_to(MAX_BLEND_SCRATCH_CAP);
+        }
+        BLEND_GRAPH_IDS_SCRATCH.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = graph_ids;
+            }
+        });
         return Ok(());
     }
-    let by_rig = crate::rig::joints_by_rig(world);
-    let empty_joints = crate::rig::RigJoints::new();
-    let use_parallel = parallel
-        && graph_ids.len() >= PARALLEL_BLEND_THRESHOLD
-        && crate::parallel::worker_count() > 1;
-    let mut scratch = eval::BlendEvalScratch::default();
-    if !use_parallel {
-        for id in graph_ids {
-            let rig_joints = by_rig.get(&id).unwrap_or(&empty_joints);
-            ensure_state_with_joints(world, &id, rig_joints, &mut scratch)?;
+    let flat_joints = crate::rig::take_flat_rig_joints(world);
+    let mut scratch = BLEND_EVAL_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default()
+    });
+    let result = (|| -> Result<(), String> {
+        let active_ids = &graph_ids[..graph_count];
+        let use_parallel = parallel
+            && graph_count >= PARALLEL_BLEND_THRESHOLD
+            && crate::parallel::worker_count() > 1;
+        if !use_parallel {
+            for id in active_ids {
+                let rig_joints = flat_joints.joints_for(id);
+                ensure_state_with_flat_joints(world, id, rig_joints, &mut scratch)?;
+                {
+                    let state = world.get::<AnimationBlendState>(id).unwrap();
+                    if !state.playing || !world.is_entity_active(id) {
+                        crate::root_motion::clear_output(world, id)?;
+                        continue;
+                    }
+                }
+                let mut state = world.get::<AnimationBlendState>(id).unwrap().clone();
+                let previous_clips = world
+                    .get::<crate::RootMotion>(id)
+                    .is_some()
+                    .then(|| state.clips.clone());
+                let rig = world.get::<Rig>(id).ok_or("Blend graph requires Rig")?;
+                validate_clocks(world.get::<AnimationBlendGraph>(id).unwrap(), rig, &state)?;
+                for clock in state.clips.values_mut() {
+                    let clip = &rig.clips[&clock.clip];
+                    let next = clock.position_ticks + 1;
+                    if clip.looped && next >= clip.duration_ticks {
+                        clock.position_ticks = 0;
+                        clock.cycles = clock
+                            .cycles
+                            .checked_add(1)
+                            .filter(|c| *c <= MAX_TICK)
+                            .ok_or("Blend cycle limit")?;
+                    } else {
+                        clock.position_ticks = next.min(clip.duration_ticks);
+                    }
+                }
+                commit_sample_with_flat_joints(
+                    world,
+                    id,
+                    state,
+                    previous_clips.as_ref(),
+                    rig_joints,
+                    &mut scratch,
+                )?;
+            }
+            return Ok(());
+        }
+
+        // Phase 1: sequential initialization, validation, clock advancement, and parameter sampling.
+        let mut pending = Vec::with_capacity(graph_count);
+        for id in active_ids {
+            let rig_joints = flat_joints.joints_for(id);
+            ensure_state_with_flat_joints(world, id, rig_joints, &mut scratch)?;
             {
-                let state = world.get::<AnimationBlendState>(&id).unwrap();
-                if !state.playing || !world.is_entity_active(&id) {
-                    crate::root_motion::clear_output(world, &id)?;
+                let state = world.get::<AnimationBlendState>(id).unwrap();
+                if !state.playing || !world.is_entity_active(id) {
+                    crate::root_motion::clear_output(world, id)?;
                     continue;
                 }
             }
-            let mut state = world.get::<AnimationBlendState>(&id).unwrap().clone();
+            let mut state = world.get::<AnimationBlendState>(id).unwrap().clone();
             let previous_clips = world
-                .get::<crate::RootMotion>(&id)
+                .get::<crate::RootMotion>(id)
                 .is_some()
                 .then(|| state.clips.clone());
-            let rig = world.get::<Rig>(&id).ok_or("Blend graph requires Rig")?;
-            validate_clocks(world.get::<AnimationBlendGraph>(&id).unwrap(), rig, &state)?;
+            let graph = world
+                .get::<AnimationBlendGraph>(id)
+                .ok_or("Entity has no blend graph")?;
+            if world.get::<RigState>(id).is_some()
+                || world.get::<crate::AnimationMachine>(id).is_some()
+            {
+                return Err("Blend graph has conflicting playback authority".into());
+            }
+            let rig = world.get::<Rig>(id).ok_or("Blend graph requires Rig")?;
+            validate_clocks(graph, rig, &state)?;
             for clock in state.clips.values_mut() {
                 let clip = &rig.clips[&clock.clip];
                 let next = clock.position_ticks + 1;
@@ -855,143 +1301,124 @@ fn update_graphs_with_mode(world: &mut EngineWorld, parallel: bool) -> Result<()
                     clock.position_ticks = next.min(clip.duration_ticks);
                 }
             }
-            commit_sample_with_joints(
-                world,
-                &id,
+            crate::rig::validate_rig(rig)?;
+            let values = world
+                .get::<AnimationParameters>(id)
+                .ok_or("Blend graph requires AnimationParameters")?;
+            for joint in rig_joints {
+                crate::rig::validate_pose(&joint.rest)?;
+            }
+            validate_blend_graph(graph)?;
+            state.sampled_parameters =
+                validate_mapping_and_sample_parameters_flat(graph, rig, values, rig_joints)?;
+            validate_clocks(graph, rig, &state)?;
+            pending.push(PendingBlendStep {
+                id: id.clone(),
                 state,
-                previous_clips.as_ref(),
-                rig_joints,
-                &mut scratch,
-            )?;
+                previous_clips,
+            });
         }
-        return Ok(());
-    }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        if pending.len() < PARALLEL_BLEND_THRESHOLD {
+            for step in pending {
+                let rig_joints = flat_joints.joints_for(&step.id);
+                let graph = world.get::<AnimationBlendGraph>(&step.id).unwrap();
+                let rig = world.get::<Rig>(&step.id).unwrap();
+                let evaluated = eval::evaluate_flat_with_scratch(
+                    graph,
+                    rig,
+                    rig_joints,
+                    &step.state,
+                    &mut scratch,
+                )?;
+                commit_evaluated_flat(
+                    world,
+                    &step.id,
+                    step.state,
+                    evaluated,
+                    step.previous_clips.as_ref(),
+                    rig_joints,
+                )?;
+            }
+            return Ok(());
+        }
 
-    // Phase 1: sequential initialization, validation, clock advancement, and parameter sampling.
-    let mut pending = Vec::with_capacity(graph_ids.len());
-    for id in graph_ids {
-        let rig_joints = by_rig.get(&id).unwrap_or(&empty_joints);
-        ensure_state_with_joints(world, &id, rig_joints, &mut scratch)?;
+        // Phase 2: evaluate independent blend graphs concurrently into disjoint output slots.
+        let mut evaluated: Vec<Option<eval::EvaluatedFlat>> =
+            (0..pending.len()).map(|_| None).collect();
         {
-            let state = world.get::<AnimationBlendState>(&id).unwrap();
-            if !state.playing || !world.is_entity_active(&id) {
-                crate::root_motion::clear_output(world, &id)?;
-                continue;
+            let mut inputs = Vec::with_capacity(pending.len());
+            for step in &pending {
+                let graph = world
+                    .get::<AnimationBlendGraph>(&step.id)
+                    .ok_or("Entity has no blend graph")?;
+                let rig = world
+                    .get::<Rig>(&step.id)
+                    .ok_or("Blend graph requires Rig")?;
+                let rig_joints = flat_joints.joints_for(&step.id);
+                inputs.push((graph, rig, rig_joints));
             }
+            crate::parallel::try_for_each_chunk_mut(&mut evaluated, 2, |start, out_chunk| {
+                let mut chunk_scratch = BLEND_EVAL_SCRATCH.with(|cell| {
+                    cell.try_borrow_mut()
+                        .map(|mut s| std::mem::take(&mut *s))
+                        .unwrap_or_default()
+                });
+                let chunk_res = (|| {
+                    for (offset, slot) in out_chunk.iter_mut().enumerate() {
+                        let idx = start + offset;
+                        let (graph, rig, rig_joints) = inputs[idx];
+                        *slot = Some(eval::evaluate_flat_with_scratch(
+                            graph,
+                            rig,
+                            rig_joints,
+                            &pending[idx].state,
+                            &mut chunk_scratch,
+                        )?);
+                    }
+                    Ok::<(), String>(())
+                })();
+                BLEND_EVAL_SCRATCH.with(|cell| {
+                    if let Ok(mut s) = cell.try_borrow_mut() {
+                        *s = chunk_scratch;
+                    }
+                });
+                chunk_res
+            })?;
         }
-        let mut state = world.get::<AnimationBlendState>(&id).unwrap().clone();
-        let previous_clips = world
-            .get::<crate::RootMotion>(&id)
-            .is_some()
-            .then(|| state.clips.clone());
-        let graph = world
-            .get::<AnimationBlendGraph>(&id)
-            .ok_or("Entity has no blend graph")?;
-        if world.get::<RigState>(&id).is_some()
-            || world.get::<crate::AnimationMachine>(&id).is_some()
-        {
-            return Err("Blend graph has conflicting playback authority".into());
-        }
-        let rig = world.get::<Rig>(&id).ok_or("Blend graph requires Rig")?;
-        validate_clocks(graph, rig, &state)?;
-        for clock in state.clips.values_mut() {
-            let clip = &rig.clips[&clock.clip];
-            let next = clock.position_ticks + 1;
-            if clip.looped && next >= clip.duration_ticks {
-                clock.position_ticks = 0;
-                clock.cycles = clock
-                    .cycles
-                    .checked_add(1)
-                    .filter(|c| *c <= MAX_TICK)
-                    .ok_or("Blend cycle limit")?;
-            } else {
-                clock.position_ticks = next.min(clip.duration_ticks);
-            }
-        }
-        crate::rig::validate_rig(rig)?;
-        let values = world
-            .get::<AnimationParameters>(&id)
-            .ok_or("Blend graph requires AnimationParameters")?;
-        for (_, rest) in rig_joints.values() {
-            crate::rig::validate_pose(rest)?;
-        }
-        let names = rig_joints.keys().map(String::as_str).collect();
-        validate_blend_graph(graph)?;
-        validate_mapping(graph, rig, values, &names)?;
-        validate_clocks(graph, rig, &state)?;
-        state.sampled_parameters = parameters(graph, values)?;
-        pending.push(PendingBlendStep {
-            id,
-            state,
-            previous_clips,
-        });
-    }
-    if pending.is_empty() {
-        return Ok(());
-    }
-    if pending.len() < PARALLEL_BLEND_THRESHOLD {
-        for step in pending {
-            let rig_joints = by_rig.get(&step.id).unwrap_or(&empty_joints);
-            let graph = world.get::<AnimationBlendGraph>(&step.id).unwrap();
-            let rig = world.get::<Rig>(&step.id).unwrap();
-            let evaluated =
-                eval::evaluate_with_scratch(graph, rig, rig_joints, &step.state, &mut scratch)?;
-            commit_evaluated_with_joints(
+
+        // Phase 3: sequential root motion, IK, and world writes in ascending UUID order.
+        for (step, eval_opt) in pending.into_iter().zip(evaluated) {
+            let rig_joints = flat_joints.joints_for(&step.id);
+            commit_evaluated_flat(
                 world,
                 &step.id,
                 step.state,
-                evaluated,
+                eval_opt.expect("evaluated blend graph"),
                 step.previous_clips.as_ref(),
                 rig_joints,
             )?;
         }
-        return Ok(());
-    }
-
-    // Phase 2: evaluate independent blend graphs concurrently into disjoint output slots.
-    let mut evaluated: Vec<Option<eval::Evaluated>> = (0..pending.len()).map(|_| None).collect();
-    {
-        let mut inputs = Vec::with_capacity(pending.len());
-        for step in &pending {
-            let graph = world
-                .get::<AnimationBlendGraph>(&step.id)
-                .ok_or("Entity has no blend graph")?;
-            let rig = world
-                .get::<Rig>(&step.id)
-                .ok_or("Blend graph requires Rig")?;
-            let rig_joints = by_rig.get(&step.id).unwrap_or(&empty_joints);
-            inputs.push((graph, rig, rig_joints));
+        Ok(())
+    })();
+    crate::rig::return_flat_rig_joints(flat_joints);
+    BLEND_EVAL_SCRATCH.with(|cell| {
+        if let Ok(mut s) = cell.try_borrow_mut() {
+            *s = scratch;
         }
-        crate::parallel::try_for_each_chunk_mut(&mut evaluated, 2, |start, out_chunk| {
-            let mut chunk_scratch = eval::BlendEvalScratch::default();
-            for (offset, slot) in out_chunk.iter_mut().enumerate() {
-                let idx = start + offset;
-                let (graph, rig, rig_joints) = inputs[idx];
-                *slot = Some(eval::evaluate_with_scratch(
-                    graph,
-                    rig,
-                    rig_joints,
-                    &pending[idx].state,
-                    &mut chunk_scratch,
-                )?);
-            }
-            Ok::<(), String>(())
-        })?;
+    });
+    if graph_ids.len() > MAX_BLEND_SCRATCH_CAP {
+        graph_ids.truncate(MAX_BLEND_SCRATCH_CAP);
+        graph_ids.shrink_to(MAX_BLEND_SCRATCH_CAP);
     }
-
-    // Phase 3: sequential root motion, IK, and world writes in ascending UUID order.
-    for (step, eval_opt) in pending.into_iter().zip(evaluated) {
-        let rig_joints = by_rig.get(&step.id).unwrap_or(&empty_joints);
-        commit_evaluated_with_joints(
-            world,
-            &step.id,
-            step.state,
-            eval_opt.expect("evaluated blend graph"),
-            step.previous_clips.as_ref(),
-            rig_joints,
-        )?;
-    }
-    Ok(())
+    BLEND_GRAPH_IDS_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = graph_ids;
+        }
+    });
+    result
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if !world.has_component_type::<AnimationBlendState>()
@@ -1006,51 +1433,49 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             return Err("Blend state has no graph/controller authority".into());
         }
     }
-    let mut by_rig: Option<BTreeMap<String, crate::rig::RigJoints>> = None;
-    let empty_joints = crate::rig::RigJoints::new();
-    let mut scratch = eval::BlendEvalScratch::default();
-    for (id, graph) in world.iter::<AnimationBlendGraph>() {
-        if world.get::<RigState>(id).is_some() || world.get::<crate::AnimationMachine>(id).is_some()
-        {
-            return Err("Blend graph has conflicting playback authority".into());
-        }
-        // A graph spawned after this system is a valid pending initialization.
-        let Some(state) = world.get::<AnimationBlendState>(id) else {
-            continue;
-        };
-        validate_state(state)?;
-        let rig = world.get::<Rig>(id).ok_or("Blend graph requires Rig")?;
-        validate_clocks(graph, rig, state)?;
-        if state.sampled_tick > world.tick()
-            || parameter_names(graph)
-                != state
-                    .sampled_parameters
-                    .keys()
-                    .map(String::as_str)
-                    .collect()
-        {
-            return Err("Blend observation has invalid sample tick or parameter keys".into());
-        }
-        let joints = by_rig
-            .get_or_insert_with(|| crate::rig::joints_by_rig(world))
-            .get(id)
-            .unwrap_or(&empty_joints);
-        let mut evaluated = eval::evaluate_with_scratch(graph, rig, joints, state, &mut scratch)?;
-        crate::root_motion::strip_pose(world, id, &mut evaluated.poses)?;
-        crate::ik::validate_sample(world, id, &mut evaluated.poses)?;
-        if evaluated.weights != state.weights {
-            return Err("Blend reported weights disagree with sampled parameters".into());
-        }
-        for (name, pose) in evaluated.poses {
-            if world.get::<Transform>(&joints[&name].0) != Some(&pose) {
-                return Err(
-                    "Blend joint pose disagrees with checkpointed clocks and sampled parameters"
-                        .into(),
-                );
-            }
-        }
+    if !world.has_component_type::<AnimationBlendGraph>() {
+        return Ok(());
     }
-    Ok(())
+    let mut flat_joints: Option<crate::rig::FlatRigJoints> = None;
+    let mut scratch = BLEND_EVAL_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default()
+    });
+    let result = (|| -> Result<(), String> {
+        for (view, graph) in world.iter_views_with::<AnimationBlendGraph>() {
+            let id = view.id();
+            if view.get::<RigState>().is_some() || view.get::<crate::AnimationMachine>().is_some() {
+                return Err("Blend graph has conflicting playback authority".into());
+            }
+            // A graph spawned after this system is a valid pending initialization.
+            let Some(state) = view.get::<AnimationBlendState>() else {
+                continue;
+            };
+            validate_state(state)?;
+            let rig = view.get::<Rig>().ok_or("Blend graph requires Rig")?;
+            validate_clocks(graph, rig, state)?;
+            if state.sampled_tick > world.tick()
+                || !parameter_names_match(graph, &state.sampled_parameters)
+            {
+                return Err("Blend observation has invalid sample tick or parameter keys".into());
+            }
+            let joints = flat_joints
+                .get_or_insert_with(|| crate::rig::take_flat_rig_joints(world))
+                .joints_for(id);
+            eval::validate_flat_with_scratch(world, id, graph, rig, joints, state, &mut scratch)?;
+        }
+        Ok(())
+    })();
+    if let Some(flat) = flat_joints {
+        crate::rig::return_flat_rig_joints(flat);
+    }
+    BLEND_EVAL_SCRATCH.with(|cell| {
+        if let Ok(mut s) = cell.try_borrow_mut() {
+            *s = scratch;
+        }
+    });
+    result
 }
 
 /// Sample an explicit graph through the same evaluator as standalone playback.

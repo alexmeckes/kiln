@@ -8,7 +8,7 @@ pub(super) fn name(value: &str) -> bool {
     !value.is_empty() && value.len() <= 96 && !value.chars().any(char::is_control)
 }
 fn compute_behavior_source_hash(source: &Behavior) -> Result<String, String> {
-    engine_core::canonical_hash(&serde_json::to_value(source).map_err(|error| error.to_string())?)
+    engine_core::canonical_hash(source)
 }
 pub fn behavior_source_hash(source: &Behavior) -> Result<String, String> {
     BEHAVIOR_SOURCE_HASH_CACHE.get_or_compute(

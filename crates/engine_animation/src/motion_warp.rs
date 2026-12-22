@@ -269,10 +269,14 @@ pub fn resolved_root_motion_intent(
     }
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
-    if world.query::<MotionWarp>().len() > 16 {
+    if !world.has_component_type::<MotionWarp>() {
+        return Ok(());
+    }
+    let ids = world.query::<MotionWarp>();
+    if ids.len() > 16 {
         return Err("At most16 motion-warp rigs per scene".into());
     }
-    for id in world.query::<MotionWarp>() {
+    for id in ids {
         if world.get::<MotionWarpState>(&id).is_none() {
             sample_motion_warp(world, &id)?;
         }
@@ -293,29 +297,41 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    if world.query::<MotionWarp>().len() > 16 {
-        return Err("At most16 motion-warp rigs per scene".into());
+    let has_warp = world.has_component_type::<MotionWarp>();
+    let has_state = world.has_component_type::<MotionWarpState>();
+    if !has_warp && !has_state {
+        return Ok(());
     }
-    for id in world.query::<MotionWarp>() {
-        let d = world.get::<MotionWarp>(&id).unwrap();
-        definition(d)?;
-        target_frame(world, &id, &d.target)?;
-        frame(world.world_matrix(&id)?.to_cols_array_2d())?;
-        let s = world
-            .get::<MotionWarpState>(&id)
-            .ok_or("Missing sampled warp state")?;
-        if s.sampled_tick > world.tick()
-            || (s.sampled.generation == d.generation && s.sampled != *d)
-        {
-            return Err(
-                "Warp definition changed without a new generation or invalid future clock".into(),
-            );
+    if has_warp {
+        let mut count = 0usize;
+        for (view, d) in world.iter_views_with::<MotionWarp>() {
+            count += 1;
+            if count > 16 {
+                return Err("At most16 motion-warp rigs per scene".into());
+            }
+            let id = view.id();
+            definition(d)?;
+            target_frame(world, id, &d.target)?;
+            frame(world.world_matrix(id)?.to_cols_array_2d())?;
+            let s = view
+                .get::<MotionWarpState>()
+                .ok_or("Missing sampled warp state")?;
+            if s.sampled_tick > world.tick()
+                || (s.sampled.generation == d.generation && s.sampled != *d)
+            {
+                return Err(
+                    "Warp definition changed without a new generation or invalid future clock"
+                        .into(),
+                );
+            }
+            resolved_root_motion_intent(world, id)?;
         }
-        resolved_root_motion_intent(world, &id)?;
     }
-    for id in world.query::<MotionWarpState>() {
-        if world.get::<MotionWarp>(&id).is_none() {
-            return Err("Orphan warp state".into());
+    if has_state {
+        for (view, _) in world.iter_views_with::<MotionWarpState>() {
+            if view.get::<MotionWarp>().is_none() {
+                return Err("Orphan warp state".into());
+            }
         }
     }
     Ok(())

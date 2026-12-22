@@ -374,9 +374,7 @@ pub(in crate::navigation) fn observation(
     Ok(o)
 }
 fn validate_state(r: &Routes) -> Result<(), String> {
-    if r.trips.len() > MAX_NAVIGATION_AGENTS
-        || serde_json::to_vec(r).map_err(|e| e.to_string())?.len() > 2 * 1024 * 1024
-    {
+    if r.trips.len() > MAX_NAVIGATION_AGENTS || crate::json_exceeds_limit(r, 2 * 1024 * 1024)? {
         return Err("Route passage state exceeds 128 actors or 2 MiB".into());
     }
     for (id, t) in &r.trips {
@@ -424,7 +422,7 @@ fn authored_binding(
     value: &serde_json::Value,
 ) -> Result<BoundSource, String> {
     let entity = &scene.entities[id];
-    let binding = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    let binding = serde::Deserialize::deserialize(value).map_err(|error| error.to_string())?;
     let source: NavigationPassage = serde_json::from_value(
         entity
             .components
@@ -490,12 +488,12 @@ fn validate_scene(scene: &engine_model::Scene) -> Vec<engine_model::Diagnostic> 
         let traversal = entity
             .components
             .get(NAV_AGENT)
-            .and_then(|value| serde_json::from_value::<NavigationAgent>(value.clone()).ok())
+            .and_then(|value| <NavigationAgent as serde::Deserialize>::deserialize(value).ok())
             .is_some_and(|agent| meshes.contains(&agent.mesh) && agent.traversal);
         let carving = entity
             .components
             .get(NAVIGATION_OBSTACLE)
-            .and_then(|value| serde_json::from_value::<NavigationObstacle>(value.clone()).ok())
+            .and_then(|value| <NavigationObstacle as serde::Deserialize>::deserialize(value).ok())
             .is_some_and(|obstacle| {
                 meshes.contains(&obstacle.mesh) && obstacle.enabled && obstacle.carve
             });
