@@ -1,12 +1,410 @@
 //! Resolve the project's physics choice without overriding game feature flags.
 use super::{BuildSettings, Manifest, cargo::CargoPhase};
 use crate::{CliError, store::read_bounded};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    fs,
+    path::{Path, PathBuf},
     process::Command,
 };
+
+pub(super) const OPTIONAL_WASM_FEATURES: &[&str] = &[
+    "compressed-audio",
+    "gltf-3d",
+    "shader-compiler",
+    "text-shaping",
+];
+
+const MAX_SCAN_FILES: usize = 2048;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub(super) struct WasmFeatureSelection {
+    /// Optional `engine_web` capabilities detected from project scenes and assets.
+    pub detected: Vec<String>,
+    /// Optional `engine_web` capabilities explicitly listed in `app_web/Cargo.toml`.
+    pub explicit: Vec<String>,
+    /// Optional `engine_web` features passed on the Cargo command line (`engine_web/<feat>`).
+    pub auto_enabled: Vec<String>,
+    /// Effective enabled optional `engine_web` features (union of `explicit` and `auto_enabled`,
+    /// or all optional features when `app_web` keeps `engine_web` default features enabled).
+    pub enabled: Vec<String>,
+    /// Optional `engine_web` features omitted from this Wasm build.
+    pub pruned: Vec<String>,
+    /// Whether `app_web/Cargo.toml` sets `default-features = false` on `engine_web`.
+    pub app_web_prunable: bool,
+    /// Human-readable evidence strings explaining why each feature was detected.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reasons: BTreeMap<String, Vec<String>>,
+}
+
+impl WasmFeatureSelection {
+    /// Cargo `--features` argument payload (`engine_web/a,engine_web/b`) for auto-enabled
+    /// scene-driven capabilities, or `None` when none need to be added on the command line.
+    pub(super) fn cargo_feature_arg(&self) -> Option<String> {
+        if self.auto_enabled.is_empty() {
+            return None;
+        }
+        Some(
+            self.auto_enabled
+                .iter()
+                .map(|feat| format!("engine_web/{feat}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+    }
+}
+
+/// Inspect authored scenes (`entry_scene`, `scenes/**/*.scene.json`, root `*.scene.json`),
+/// `assets/`, and `app_web/Cargo.toml` to determine which optional `engine_web` features
+/// (`compressed-audio`, `gltf-3d`, `shader-compiler`, `text-shaping`) are needed.
+pub(super) fn detect_wasm_features(
+    root: &Path,
+    manifest: &Manifest,
+) -> Result<WasmFeatureSelection, CliError> {
+    let mut reasons: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut record = |feature: &str, reason: String| {
+        let set = reasons.entry(feature.to_owned()).or_default();
+        if set.len() < 8 {
+            set.insert(reason);
+        }
+    };
+
+    // 1. Scan `assets/` for glTF meshes, compressed audio, custom shaders, and vector fonts.
+    let assets_dir = root.join("assets");
+    if assets_dir.is_dir() {
+        let mut asset_files = Vec::new();
+        collect_files_bounded(&assets_dir, &mut asset_files, MAX_SCAN_FILES);
+        for path in asset_files {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let file_name_lower = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let ext_lower = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            if matches!(ext_lower.as_str(), "glb" | "gltf") {
+                record("gltf-3d", format!("asset:{rel}"));
+            } else if matches!(
+                ext_lower.as_str(),
+                "mp3" | "aac" | "m4a" | "ogg" | "oga" | "flac" | "opus"
+            ) {
+                record("compressed-audio", format!("asset:{rel}"));
+            } else if file_name_lower.ends_with(".program.json")
+                || file_name_lower.ends_with(".shader.json")
+                || ext_lower == "wgsl"
+            {
+                record("shader-compiler", format!("asset:{rel}"));
+            } else if matches!(ext_lower.as_str(), "ttf" | "otf" | "woff" | "woff2") {
+                record("text-shaping", format!("asset:{rel}"));
+            }
+        }
+    }
+
+    // 2. Scan authored scenes (`entry_scene`, `scenes/**/*.scene.json`, root `*.scene.json`).
+    let scene_paths = collect_scene_paths(root, manifest);
+    for scene_path in scene_paths {
+        let Ok(bytes) = read_bounded(&scene_path, super::MAX_SOURCE_BYTES) else {
+            continue;
+        };
+        let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let rel = scene_path
+            .strip_prefix(root)
+            .unwrap_or(&scene_path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        inspect_scene_value(&doc, &rel, &mut record);
+    }
+
+    // 3. Inspect `app_web/Cargo.toml` so explicit features are always preserved and
+    // non-prunable manifests (keeping default features on `engine_web`) are reported accurately.
+    let (app_web_prunable, explicit_set) = inspect_app_web_manifest(root);
+
+    let detected: Vec<String> = OPTIONAL_WASM_FEATURES
+        .iter()
+        .filter(|feat| reasons.contains_key(**feat))
+        .map(|feat| (*feat).to_owned())
+        .collect();
+    let explicit: Vec<String> = OPTIONAL_WASM_FEATURES
+        .iter()
+        .filter(|feat| explicit_set.contains(**feat))
+        .map(|feat| (*feat).to_owned())
+        .collect();
+
+    let mut auto_enabled = Vec::new();
+    let mut enabled_set = BTreeSet::new();
+    if !app_web_prunable {
+        for feat in OPTIONAL_WASM_FEATURES {
+            enabled_set.insert((*feat).to_owned());
+        }
+    } else {
+        for feat in &explicit {
+            enabled_set.insert(feat.clone());
+        }
+        for feat in &detected {
+            if !enabled_set.contains(feat)
+                && supports_feature(&manifest.engine_path, "engine_web", feat)?
+            {
+                auto_enabled.push(feat.clone());
+                enabled_set.insert(feat.clone());
+            }
+        }
+    }
+
+    let enabled: Vec<String> = OPTIONAL_WASM_FEATURES
+        .iter()
+        .filter(|feat| enabled_set.contains(**feat))
+        .map(|feat| (*feat).to_owned())
+        .collect();
+    let pruned: Vec<String> = OPTIONAL_WASM_FEATURES
+        .iter()
+        .filter(|feat| !enabled_set.contains(**feat))
+        .map(|feat| (*feat).to_owned())
+        .collect();
+    let reasons_out = reasons
+        .into_iter()
+        .map(|(k, v)| (k, v.into_iter().collect()))
+        .collect();
+
+    Ok(WasmFeatureSelection {
+        detected,
+        explicit,
+        auto_enabled,
+        enabled,
+        pruned,
+        app_web_prunable,
+        reasons: reasons_out,
+    })
+}
+
+fn collect_files_bounded(dir: &Path, out: &mut Vec<PathBuf>, limit: usize) {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        if out.len() >= limit {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&current) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with('.') {
+                    return None;
+                }
+                let kind = entry.file_type().ok()?;
+                if kind.is_symlink() {
+                    return None;
+                }
+                Some(entry.path())
+            })
+            .collect();
+        children.sort();
+        for child in children {
+            if out.len() >= limit {
+                break;
+            }
+            if child.is_dir() {
+                stack.push(child);
+            } else if child.is_file() {
+                out.push(child);
+            }
+        }
+    }
+    out.sort();
+}
+
+fn collect_scene_paths(root: &Path, manifest: &Manifest) -> Vec<PathBuf> {
+    let mut set = BTreeSet::new();
+    if !manifest.entry_scene.is_empty() {
+        let entry = root.join(&manifest.entry_scene);
+        if entry.is_file() {
+            set.insert(entry);
+        }
+    }
+    let scenes_dir = root.join("scenes");
+    if scenes_dir.is_dir() {
+        let mut files = Vec::new();
+        collect_files_bounded(&scenes_dir, &mut files, MAX_SCAN_FILES);
+        for file in files {
+            if file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".scene.json") || n == "scene.json")
+            {
+                set.insert(file);
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".scene.json") || n == "scene.json")
+            {
+                set.insert(path);
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+fn inspect_scene_value(doc: &Value, scene_rel: &str, record: &mut impl FnMut(&str, String)) {
+    let Some(entities) = doc.get("entities").and_then(Value::as_object) else {
+        return;
+    };
+    for entity in entities.values() {
+        let Some(components) = entity.get("components").and_then(Value::as_object) else {
+            continue;
+        };
+        for (comp_name, comp_val) in components {
+            match comp_name.as_str() {
+                "engine.mesh_asset@1"
+                | "engine.mesh@1"
+                | "engine.mesh_lod@1"
+                | "engine.skin@1"
+                | "engine.morph@1" => {
+                    record("gltf-3d", format!("scene:{scene_rel}:{comp_name}"));
+                }
+                "engine.material_program@1" => {
+                    record("shader-compiler", format!("scene:{scene_rel}:{comp_name}"));
+                }
+                "engine.material@1" if comp_val.get("program").is_some_and(|v| !v.is_null()) => {
+                    record(
+                        "shader-compiler",
+                        format!("scene:{scene_rel}:material.program"),
+                    );
+                }
+                "engine.render_pipeline@1" if has_material_program_field(comp_val) => {
+                    record(
+                        "shader-compiler",
+                        format!("scene:{scene_rel}:render_pipeline.program"),
+                    );
+                }
+                "engine.ui_font@1" | "engine.ui_locale@1" | "engine.ui_localized@1" => {
+                    record("text-shaping", format!("scene:{scene_rel}:{comp_name}"));
+                }
+                "engine.ui_text@1" if ui_text_needs_shaping(comp_val) => {
+                    record("text-shaping", format!("scene:{scene_rel}:ui_text"));
+                }
+                _ => {}
+            }
+            if has_mesh_asset_reference(comp_val) {
+                record(
+                    "gltf-3d",
+                    format!("scene:{scene_rel}:{comp_name}.mesh_asset"),
+                );
+            }
+        }
+    }
+}
+
+fn has_mesh_asset_reference(val: &Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if obj.get("mesh_asset").is_some_and(|v| !v.is_null()) {
+        return true;
+    }
+    if let Some(mesh_str) = obj.get("mesh").and_then(Value::as_str) {
+        let lower = mesh_str.to_ascii_lowercase();
+        if lower.ends_with(".glb")
+            || lower.ends_with(".gltf")
+            || (mesh_str.len() == 64 && mesh_str.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_material_program_field(val: &Value) -> bool {
+    match val {
+        Value::Object(map) => {
+            if map.get("material_program").is_some_and(|v| !v.is_null())
+                || map.get("program").is_some_and(|v| v.is_string())
+            {
+                return true;
+            }
+            map.values().any(has_material_program_field)
+        }
+        Value::Array(items) => items.iter().any(has_material_program_field),
+        _ => false,
+    }
+}
+
+fn ui_text_needs_shaping(val: &Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if obj
+        .get("text")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_ascii())
+    {
+        return true;
+    }
+    if obj
+        .get("font")
+        .and_then(Value::as_str)
+        .is_some_and(|f| !f.trim().is_empty() && !f.eq_ignore_ascii_case("builtin"))
+    {
+        return true;
+    }
+    if obj
+        .get("direction")
+        .and_then(Value::as_str)
+        .is_some_and(|d| d.eq_ignore_ascii_case("rtl") || d.eq_ignore_ascii_case("auto"))
+    {
+        return true;
+    }
+    false
+}
+
+fn inspect_app_web_manifest(root: &Path) -> (bool, BTreeSet<String>) {
+    let path = root.join("app_web/Cargo.toml");
+    let Ok(bytes) = read_bounded(&path, super::MAX_SOURCE_BYTES) else {
+        return (false, BTreeSet::new());
+    };
+    let Ok(source) = std::str::from_utf8(&bytes) else {
+        return (false, BTreeSet::new());
+    };
+    let Ok(cargo) = toml::from_str::<toml::Value>(source) else {
+        return (false, BTreeSet::new());
+    };
+    let Some(dep) = cargo.get("dependencies").and_then(|d| d.get("engine_web")) else {
+        return (false, BTreeSet::new());
+    };
+    let default_features = dep
+        .get("default-features")
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(true);
+    let mut explicit = BTreeSet::new();
+    if let Some(features) = dep.get("features").and_then(toml::Value::as_array) {
+        for item in features {
+            if let Some(name) = item.as_str() {
+                explicit.insert(name.to_owned());
+            }
+        }
+    }
+    (!default_features, explicit)
+}
 
 pub(super) fn supports_feature(sdk: &Path, package: &str, feature: &str) -> Result<bool, CliError> {
     // Frozen SDKs used by comparison tools predate some optional features. Their
@@ -547,5 +945,180 @@ mod tests {
         graph["packages"][0]["name"] = json!("unselected_tool");
         validate(off_2d, &graph).unwrap();
         validate(off_3d, &graph).unwrap();
+    }
+
+    #[test]
+    fn scene_driven_wasm_feature_pruning_detects_and_prunes_accurately() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let sdk = root.join("sdk");
+        let web_crate = sdk.join("crates/engine_web");
+        fs::create_dir_all(&web_crate).unwrap();
+        fs::write(
+            web_crate.join("Cargo.toml"),
+            "[features]\nphysics2d=[]\nphysics3d=[]\ncompressed-audio=[]\ngltf-3d=[]\nshader-compiler=[]\ntext-shaping=[]\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("app_web")).unwrap();
+        fs::write(
+            root.join("app_web/Cargo.toml"),
+            "[package]\nname='engine_project_web'\n[dependencies]\nengine_web={path='../sdk/crates/engine_web',default-features=false,features=['webgpu','webgl']}\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("scenes")).unwrap();
+        fs::create_dir_all(root.join("assets")).unwrap();
+        // Pure procedural ASCII scene + wav audio -> ALL 4 optional features pruned!
+        fs::write(root.join("assets/jump.wav"), b"RIFF\x00\x00\x00\x00WAVE").unwrap();
+        fs::write(
+            root.join("scenes/main.scene.json"),
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "id": "10000000-0000-4000-8000-000000000001",
+                "label": "Minimal",
+                "entities": {
+                    "10000000-0000-4000-8000-000000000002": {
+                        "label": "HUD",
+                        "components": {
+                            "engine.ui_text@1": { "text": "SCORE: 100" }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let manifest = Manifest {
+            format_version: 1,
+            runtime: Default::default(),
+            name: "minimal".into(),
+            entry_scene: "scenes/main.scene.json".into(),
+            game_crate: "game".into(),
+            engine_path: sdk.clone(),
+            engine_git: None,
+            tests: vec![],
+            build: Default::default(),
+        };
+        let sel = detect_wasm_features(root, &manifest).unwrap();
+        assert!(sel.app_web_prunable);
+        assert!(sel.detected.is_empty());
+        assert!(sel.auto_enabled.is_empty());
+        assert!(sel.enabled.is_empty());
+        assert_eq!(
+            sel.pruned,
+            vec![
+                "compressed-audio",
+                "gltf-3d",
+                "shader-compiler",
+                "text-shaping"
+            ]
+        );
+        assert_eq!(sel.cargo_feature_arg(), None);
+
+        // Add `.glb`, `.ogg`, `.program.json`, and non-ASCII UI text -> all 4 auto-enabled!
+        fs::write(root.join("assets/hero.glb"), b"glTF").unwrap();
+        fs::write(root.join("assets/music.ogg"), b"OggS").unwrap();
+        fs::create_dir_all(root.join("assets/shaders")).unwrap();
+        fs::write(root.join("assets/shaders/glow.program.json"), b"{}").unwrap();
+        fs::write(
+            root.join("scenes/main.scene.json"),
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "id": "10000000-0000-4000-8000-000000000001",
+                "label": "Full",
+                "entities": {
+                    "10000000-0000-4000-8000-000000000002": {
+                        "label": "HUD",
+                        "components": {
+                            "engine.ui_text@1": { "text": "スコア: 100" }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let full = detect_wasm_features(root, &manifest).unwrap();
+        assert_eq!(
+            full.detected,
+            vec![
+                "compressed-audio",
+                "gltf-3d",
+                "shader-compiler",
+                "text-shaping"
+            ]
+        );
+        assert_eq!(full.auto_enabled, full.detected);
+        assert!(full.pruned.is_empty());
+        assert_eq!(
+            full.cargo_feature_arg().as_deref(),
+            Some(
+                "engine_web/compressed-audio,engine_web/gltf-3d,engine_web/shader-compiler,engine_web/text-shaping"
+            )
+        );
+
+        // Explicit `gltf-3d` in app_web/Cargo.toml is preserved even if `.glb` is removed,
+        // and not duplicated in `auto_enabled`.
+        fs::remove_file(root.join("assets/hero.glb")).unwrap();
+        fs::write(
+            root.join("app_web/Cargo.toml"),
+            "[package]\nname='engine_project_web'\n[dependencies]\nengine_web={path='../sdk/crates/engine_web',default-features=false,features=['webgpu','webgl','gltf-3d']}\n",
+        )
+        .unwrap();
+        let mixed = detect_wasm_features(root, &manifest).unwrap();
+        assert_eq!(mixed.explicit, vec!["gltf-3d"]);
+        assert!(!mixed.auto_enabled.contains(&"gltf-3d".to_owned()));
+        assert!(mixed.enabled.contains(&"gltf-3d".to_owned()));
+    }
+
+    #[test]
+    fn real_repo_examples_prune_unused_optional_wasm_features() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (example, expected_enabled, expected_pruned) in [
+            (
+                "sky-citadel",
+                &[][..],
+                &[
+                    "compressed-audio",
+                    "gltf-3d",
+                    "shader-compiler",
+                    "text-shaping",
+                ][..],
+            ),
+            (
+                "tactics-game",
+                &[][..],
+                &[
+                    "compressed-audio",
+                    "gltf-3d",
+                    "shader-compiler",
+                    "text-shaping",
+                ][..],
+            ),
+            (
+                "neon-swarm",
+                &["shader-compiler"][..],
+                &["compressed-audio", "gltf-3d", "text-shaping"][..],
+            ),
+            (
+                "action-game",
+                &["gltf-3d"][..],
+                &["compressed-audio", "shader-compiler", "text-shaping"][..],
+            ),
+            (
+                "workshop-game",
+                &["gltf-3d"][..],
+                &["compressed-audio", "shader-compiler", "text-shaping"][..],
+            ),
+        ] {
+            let root = repo_root.join("examples").join(example);
+            let (canonical_root, manifest) = super::super::manifest(&root).unwrap();
+            let sel = detect_wasm_features(&canonical_root, &manifest).unwrap();
+            assert!(
+                sel.app_web_prunable,
+                "{example}: expected app_web default-features=false"
+            );
+            assert_eq!(sel.enabled, expected_enabled, "{example}: enabled mismatch");
+            assert_eq!(sel.pruned, expected_pruned, "{example}: pruned mismatch");
+        }
     }
 }

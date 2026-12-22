@@ -2,6 +2,7 @@
 pub mod feedback;
 #[allow(dead_code, unused_imports)]
 mod identity;
+pub(super) mod mini_toml;
 #[allow(dead_code)]
 mod settings;
 mod source_inputs;
@@ -99,8 +100,8 @@ pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
     let file = confined_path(&root, "engine.toml", false)?;
     let text = String::from_utf8(read_bounded(&file, MAX_SOURCE_BYTES)?)
         .map_err(|e| CliError::new("invalid_manifest", e.to_string(), json!({})))?;
-    let mut manifest: Manifest = toml::from_str(&text)
-        .map_err(|e| CliError::new("invalid_manifest", e.to_string(), json!({"path": file})))?;
+    let mut manifest: Manifest = mini_toml::parse_manifest(&text)
+        .map_err(|e| CliError::new("invalid_manifest", e, json!({"path": file})))?;
     if manifest.format_version != 1 || manifest.name.is_empty() || manifest.tests.len() > 128 {
         return Err(CliError::new(
             "invalid_manifest",
@@ -167,17 +168,14 @@ fn artifact_path(root: &Path, path: Option<PathBuf>, kind: &str) -> Result<PathB
 }
 
 mod prerequisites {
+    use super::mini_toml;
     use std::sync::OnceLock;
 
     pub(crate) fn rust_channel() -> &'static str {
         static CHANNEL: OnceLock<String> = OnceLock::new();
         CHANNEL.get_or_init(|| {
-            let pin: toml::Value = toml::from_str(include_str!("../../../../rust-toolchain.toml"))
-                .expect("SDK toolchain pin must be valid TOML");
-            pin["toolchain"]["channel"]
-                .as_str()
-                .expect("SDK toolchain channel")
-                .to_owned()
+            mini_toml::parse_rust_channel(include_str!("../../../../rust-toolchain.toml"))
+                .expect("SDK toolchain pin must be valid TOML with [toolchain].channel")
         })
     }
 }

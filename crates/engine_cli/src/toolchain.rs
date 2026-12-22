@@ -13,8 +13,11 @@ pub mod operation_session;
 pub(crate) mod web_play;
 pub(crate) use android::{build_android_player, features as android_features, package_android_apk};
 mod identity;
+#[cfg(test)]
+mod mini_toml;
 mod physics_selection;
 mod settings;
+mod wasm_opt;
 pub use settings::BuildSettings;
 mod ios;
 pub(crate) use ios::{build_ios_player, package_ios_app};
@@ -534,10 +537,21 @@ fn build_profile_inner(
     let _build_guard = guard_build_selection(&root)?;
     drop(waiting);
     fs::create_dir_all(root.join(".engine/builds")).map_err(|e| CliError::io(&root, e))?;
+    let wasm_features = if native_only {
+        None
+    } else {
+        Some(physics_selection::detect_wasm_features(&root, &manifest)?)
+    };
     let resolving = PhaseProgress::start("dependency_resolution");
     let mut metadata_command = cargo::project_metadata(&root);
     manifest.build.apply(&mut metadata_command);
     physics_selection::metadata_features(&manifest, &mut metadata_command)?;
+    if let Some(arg) = wasm_features
+        .as_ref()
+        .and_then(physics_selection::WasmFeatureSelection::cargo_feature_arg)
+    {
+        metadata_command.args(["--features", &arg]);
+    }
     let metadata = metadata_command
         .output()
         .map_err(|e| prerequisites::start_error("cargo_metadata", &metadata_command, e))?;
@@ -576,9 +590,23 @@ fn build_profile_inner(
     }
     .ok()
     .filter(|_| previous["provenance"]["format_version"] == 2);
+    let wasm_features_missing_required = wasm_features.as_ref().is_some_and(|sel| {
+        previous
+            .get("wasm_features")
+            .and_then(|wf| wf.get("enabled"))
+            .and_then(Value::as_array)
+            .is_some_and(|prev_enabled| {
+                sel.enabled.iter().any(|feat| {
+                    !prev_enabled
+                        .iter()
+                        .any(|p| p.as_str() == Some(feat.as_str()))
+                })
+            })
+    });
     let historical = if previous["status"] == "ready"
         && previous["source_hash"] == observed.inputs.source_hash
         && reusable.is_some()
+        && !wasm_features_missing_required
     {
         None
     } else if native_only {
@@ -590,6 +618,8 @@ fn build_profile_inner(
             false,
         )
         .map(|(status, _)| status)
+    } else if wasm_features_missing_required {
+        None
     } else {
         find_historical_publication(
             &root,
@@ -602,6 +632,7 @@ fn build_profile_inner(
     if let Some(matched) = if previous["status"] == "ready"
         && previous["source_hash"] == observed.inputs.source_hash
         && reusable.is_some()
+        && !wasm_features_missing_required
     {
         Some((previous.clone(), false))
     } else {
@@ -623,6 +654,15 @@ fn build_profile_inner(
             json!({"native_cargo":0,"wasm_cargo":0,"bindgen_and_staging":0});
         // Stored Cargo reports describe the original compile, not this reuse.
         current["cargo_output"] = json!({"native":null,"wasm":null});
+        if let Some(sel) = &wasm_features {
+            current["wasm_features"] = serde_json::to_value(sel).unwrap();
+        }
+        current["wasm_opt"] = serde_json::to_value(if is_native_only {
+            wasm_opt::WasmOptReport::skipped_native_only()
+        } else {
+            wasm_opt::WasmOptReport::skipped_reused()
+        })
+        .unwrap();
         let (seed_reason, plan_reason) = if from_history {
             (
                 "verified_historical_publication_reused",
@@ -657,12 +697,30 @@ fn build_profile_inner(
             .expect("plan reasons")
             .push(json!("retained_payload_unverified"));
     }
+    if wasm_features_missing_required && !native_only {
+        plan["wasm"] = json!(true);
+        plan["web"] = json!(true);
+        plan["reason"]
+            .as_array_mut()
+            .expect("plan reasons")
+            .push(json!("wasm_features_changed"));
+    }
     if native_only {
         plan["wasm"] = json!(false);
         plan["web"] = json!(false);
     }
     let compile_native = reusable.is_none() || plan["native"] == true;
     let compile_wasm = !native_only && (reusable.is_none() || plan["wasm"] == true);
+    if let Some(sel) = &wasm_features {
+        emit(json!({
+            "phase": "wasm_features",
+            "detected": sel.detected,
+            "auto_enabled": sel.auto_enabled,
+            "enabled": sel.enabled,
+            "pruned": sel.pruned,
+            "app_web_prunable": sel.app_web_prunable,
+        }));
+    }
     emit(
         json!({"phase":"build_plan","profile":profile,"status":"planned","plan":plan,
         "invalidation":input_changes(&root, &previous, &inputs)?}),
@@ -706,9 +764,24 @@ fn build_profile_inner(
             {
                 native_args.extend(["--features", "engine_cli/full-cli"]);
             }
+            let wasm_extra_features = wasm_features
+                .as_ref()
+                .and_then(physics_selection::WasmFeatureSelection::cargo_feature_arg);
+            let mut wasm_args = vec![
+                "build",
+                "--locked",
+                "-p",
+                "engine_project_web",
+                "--target",
+                "wasm32-unknown-unknown",
+            ];
+            if let Some(extra) = wasm_extra_features.as_deref() {
+                wasm_args.extend(["--features", extra]);
+            }
             let (
                 wasm_artifacts,
                 wasm_ms,
+                wasm_opt_report,
                 native_artifacts,
                 native_ms,
                 native_artifact,
@@ -728,14 +801,7 @@ fn build_profile_inner(
                         let mut local_diags = Vec::new();
                         let build_res = cargo::run_cargo_with_jobs(
                             &root,
-                            &[
-                                "build",
-                                "--locked",
-                                "-p",
-                                "engine_project_web",
-                                "--target",
-                                "wasm32-unknown-unknown",
-                            ],
+                            &wasm_args,
                             cargo::FactoryEnvironment::wasm(&inputs),
                             &mut local_diags,
                             profile,
@@ -764,7 +830,13 @@ fn build_profile_inner(
                         if let Err(err) = bindgen_package(&manifest, &wasm, &web, profile) {
                             return Ok(Err((false, err)));
                         }
-                        Ok(Ok((wasm_artifacts, wasm_ms)))
+                        let opt_report = wasm_opt::optimize_wasm(
+                            &web.join("pkg/engine_web_bg.wasm"),
+                            &manifest.engine_path,
+                            profile,
+                        );
+                        emit(json!({"phase": "wasm_opt", "report": opt_report}));
+                        Ok(Ok((wasm_artifacts, wasm_ms, opt_report)))
                     },
                     || {
                         let native_started = Instant::now();
@@ -793,8 +865,8 @@ fn build_profile_inner(
                 // Preserve error precedence: a Wasm compile failure reports before a native
                 // failure (matching serial Wasm-then-Native ordering), while a native
                 // failure takes precedence over a later bindgen/staging error.
-                let (wasm_artifacts, wasm_ms) = match wasm_res {
-                    Ok(Ok(pair)) => pair,
+                let (wasm_artifacts, wasm_ms, wasm_opt_report) = match wasm_res {
+                    Ok(Ok(triple)) => triple,
                     Ok(Err((true, wasm_err))) => return Err(wasm_err),
                     Ok(Err((false, stage_err))) => {
                         let _ = native_res?;
@@ -809,6 +881,7 @@ fn build_profile_inner(
                 (
                     wasm_artifacts,
                     wasm_ms,
+                    wasm_opt_report,
                     native_artifacts,
                     native_ms,
                     native_artifact,
@@ -821,14 +894,7 @@ fn build_profile_inner(
                     // authoring provenance must not force unrelated Wasm compilation.
                     run_cargo(
                         &root,
-                        &[
-                            "build",
-                            "--locked",
-                            "-p",
-                            "engine_project_web",
-                            "--target",
-                            "wasm32-unknown-unknown",
-                        ],
+                        &wasm_args,
                         cargo::FactoryEnvironment::wasm(&inputs),
                         &mut diagnostics,
                         profile,
@@ -848,6 +914,11 @@ fn build_profile_inner(
                     copy_tree(&manifest.engine_path.join("web"), &web)?;
                     drop(copy_progress);
                 }
+                let wasm_opt_slot = std::sync::Mutex::new(if native_only {
+                    wasm_opt::WasmOptReport::skipped_native_only()
+                } else {
+                    wasm_opt::WasmOptReport::skipped_reused()
+                });
                 let native_build = packaging::with_native(
                     || {
                         if native_only {
@@ -857,6 +928,13 @@ fn build_profile_inner(
                         if compile_wasm {
                             let wasm = artifact_path(&root, wasm_artifacts.wasm.clone(), "wasm")?;
                             bindgen_package(&manifest, &wasm, &web, profile)?;
+                            let opt_report = wasm_opt::optimize_wasm(
+                                &web.join("pkg/engine_web_bg.wasm"),
+                                &manifest.engine_path,
+                                profile,
+                            );
+                            emit(json!({"phase": "wasm_opt", "report": opt_report}));
+                            *wasm_opt_slot.lock().unwrap_or_else(|e| e.into_inner()) = opt_report;
                         } else {
                             publication::copy_package(
                                 &reusable
@@ -904,9 +982,13 @@ fn build_profile_inner(
                     },
                 )?;
                 let (native_artifacts, native_ms, native_artifact, capabilities) = native_build;
+                let wasm_opt_report = wasm_opt_slot
+                    .into_inner()
+                    .unwrap_or_else(|e| e.into_inner());
                 (
                     wasm_artifacts,
                     wasm_ms,
+                    wasm_opt_report,
                     native_artifacts,
                     native_ms,
                     native_artifact,
@@ -1013,6 +1095,8 @@ fn build_profile_inner(
                 "build_cache_seed":build_cache_seed,
                 "cargo_output":{"native":native_artifacts.report.summary(),"wasm":wasm_artifacts.report.summary()},
                 "artifact_actions":artifact_actions,
+                "wasm_features":wasm_features,
+                "wasm_opt":wasm_opt_report,
                 "last_build_plan":plan,"build_changes":input_changes(&root, &previous, &inputs)?,"build_reused":false,
                 "status":"ready","native_only":native_only,"profile":profile,"build_settings":inputs.build_settings,"caller_job_limit_overridden":std::env::var_os("CARGO_BUILD_JOBS").is_some(),"build_id":build_id,"source_hash":inputs.source_hash,
                 "identities":inputs.identities,"current_identities":inputs.identities,"current_source_hash":inputs.source_hash,
