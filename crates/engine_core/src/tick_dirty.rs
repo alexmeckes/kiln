@@ -57,7 +57,7 @@ pub(crate) struct TickDirty {
     boundary: Tick,
     world_swapped: bool,
     structural: BTreeSet<String>,
-    touched: Vec<TypeId>,
+    touched: Vec<usize>,
     cache: ArchetypeCodecCache,
     dirty_scratch: Vec<DirtyEntry>,
     dirty_codecs: Vec<bool>,
@@ -90,9 +90,9 @@ impl TickDirty {
         self.structural.extend(ids);
         self.cache.order_valid = false;
     }
-    pub(crate) fn touch_resource(&mut self, ty: TypeId) {
-        if !self.touched.contains(&ty) {
-            self.touched.push(ty);
+    pub(crate) fn touch_resource(&mut self, slot: usize) {
+        if !self.touched.contains(&slot) {
+            self.touched.push(slot);
         }
     }
 }
@@ -282,10 +282,10 @@ impl EngineWorld {
 
     /// O(1) zero-allocation check for whether a registered resource name was touched this step.
     pub(crate) fn is_resource_touched_by_name(&self, name: &str) -> bool {
-        let Some(binding) = self.registry.resources.get(name) else {
+        let Some(&slot) = self.registry.resource_indices_by_name.get(name) else {
             return false;
         };
-        self.tick_dirty.world_swapped || self.tick_dirty.touched.contains(&binding.ty)
+        self.tick_dirty.world_swapped || self.tick_dirty.touched.contains(&slot)
     }
 
     /// Borrow the already-computed step dirty `(entity, entity_pos, component TypeId, name)`
@@ -402,15 +402,23 @@ impl EngineWorld {
         self.tick_dirty.structural.iter().map(String::as_str)
     }
 
+    /// Dense resource slot indices touched since the previous boundary (unsorted).
+    #[inline]
+    pub(crate) fn touched_resource_slots(&self) -> &[usize] {
+        &self.tick_dirty.touched
+    }
+
     /// Registered resources mutably borrowed or replaced since the previous boundary (all of
     /// them after a world swap), in registry name order.
+    #[cfg(test)]
     pub(crate) fn touched_resources(&self) -> impl Iterator<Item = &str> {
         let all = self.tick_dirty.world_swapped;
         self.registry
             .resources
-            .iter()
-            .filter(move |(_, binding)| all || self.tick_dirty.touched.contains(&binding.ty))
-            .map(|(name, _)| name.as_str())
+            .keys()
+            .enumerate()
+            .filter(move |(slot, _)| all || self.tick_dirty.touched.contains(slot))
+            .map(|(_, name)| name.as_str())
     }
 
     pub(crate) fn world_swapped(&self) -> bool {
@@ -602,11 +610,13 @@ impl EngineWorld {
             }
         }
         if self.tick_dirty.world_swapped || !self.tick_dirty.touched.is_empty() {
-            for name in self.touched_resources() {
-                report.resources.push(name.to_owned());
-                let binding = &self.registry.resources[name];
-                (binding.validate)(self.resources[name].as_ref())
-                    .map_err(|e| format!("Resource {name}: {e}"))?;
+            let all = self.tick_dirty.world_swapped;
+            for (slot, (name, binding)) in self.registry.resources.iter().enumerate() {
+                if all || self.tick_dirty.touched.contains(&slot) {
+                    report.resources.push(name.to_owned());
+                    (binding.validate)(self.resources[slot].as_ref())
+                        .map_err(|e| format!("Resource {name}: {e}"))?;
+                }
             }
         }
         Ok(())

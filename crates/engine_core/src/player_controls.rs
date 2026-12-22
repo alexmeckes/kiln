@@ -117,15 +117,24 @@ impl Engine {
         }
         Ok(())
     }
+    #[inline]
+    pub(crate) fn pause_action_name(&self) -> Option<&str> {
+        self.world()
+            .extension::<Controls>()
+            .map(|controls| controls.action.as_str())
+    }
     pub(crate) fn admit_player_input(&mut self, input: &mut InputState) -> Result<bool, String> {
         let Some(controls) = self.player_controls() else {
             return Ok(true);
         };
         let pressed = input.action(&controls.pause_action) > 0.;
-        if pressed && !self.world.resource::<PauseLatch>().unwrap().held {
+        let was_held = self.world.resource::<PauseLatch>().unwrap().held;
+        if pressed && !was_held {
             self.set_player_paused(!controls.paused)?;
         }
-        self.world.resource_mut::<PauseLatch>().unwrap().held = pressed;
+        if was_held != pressed {
+            self.world.resource_mut::<PauseLatch>().unwrap().held = pressed;
+        }
         input.actions.remove(&controls.pause_action);
         Ok(!self.player_controls().unwrap().paused)
     }

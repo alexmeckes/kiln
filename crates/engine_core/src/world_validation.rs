@@ -1426,10 +1426,14 @@ impl EngineWorld {
     pub(crate) fn checked_resources(
         &self,
     ) -> impl ExactSizeIterator<Item = Result<(&str, Value), String>> {
-        self.registry.resources.iter().map(|(name, binding)| {
-            let value = binding.encode_checked(name, self.resources[name].as_ref())?;
-            Ok((name.as_str(), value))
-        })
+        self.registry
+            .resources
+            .iter()
+            .zip(&self.resources)
+            .map(|((name, binding), resource)| {
+                let value = binding.encode_checked(name, resource.as_ref())?;
+                Ok((name.as_str(), value))
+            })
     }
     pub(crate) fn resource_values(&self) -> Result<BTreeMap<String, Value>, String> {
         self.checked_resources()
@@ -1505,8 +1509,8 @@ impl EngineWorld {
             }
         })?;
         observe_world_stage(&mut profiler, "resources", || {
-            for (name, binding) in &self.registry.resources {
-                (binding.validate)(self.resources[name].as_ref())
+            for ((name, binding), resource) in self.registry.resources.iter().zip(&self.resources) {
+                (binding.validate)(resource.as_ref())
                     .map_err(|e| format!("Resource {name}: {e}"))?;
             }
             Ok(())

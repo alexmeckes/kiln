@@ -275,10 +275,10 @@ pub fn read_snapshot_pointer(world: &EngineWorld, pointer: &str) -> Result<Optio
             let Some(binding) = world.registry.resources.get(res_name) else {
                 return Ok(None);
             };
-            let Some(resource) = world.resources.get(res_name) else {
+            let Some(resource) = world.resource_by_name(res_name) else {
                 return Ok(None);
             };
-            let encoded = (binding.encode)(resource.as_ref())?;
+            let encoded = (binding.encode)(resource)?;
             let sub = join_subpointer(&segments[2..]);
             Ok(encoded.pointer(&sub).cloned())
         }
@@ -515,10 +515,8 @@ impl StateBaseline {
 
 fn snapshot_resources(world: &EngineWorld) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
-    for (name, binding) in &world.registry.resources {
-        if let Some(res) = world.resources.get(name)
-            && let Ok(val) = (binding.encode)(res.as_ref())
-        {
+    for ((name, binding), res) in world.registry.resources.iter().zip(&world.resources) {
+        if let Ok(val) = (binding.encode)(res.as_ref()) {
             out.insert(name.clone(), val);
         }
     }

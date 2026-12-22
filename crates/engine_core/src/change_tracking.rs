@@ -328,15 +328,15 @@ impl EngineWorld {
         if !self.change_tracking_enabled {
             return None;
         }
-        self.resources.get(CHANGE_TRACKING)?.downcast_ref()
+        self.resource_by_name(CHANGE_TRACKING)?.downcast_ref()
     }
     fn change_tracking_mut(&mut self) -> Option<&mut ChangeTracking> {
         if !self.change_tracking_enabled {
             return None;
         }
-        self.tick_dirty
-            .touch_resource(TypeId::of::<ChangeTracking>());
-        self.resources.get_mut(CHANGE_TRACKING)?.downcast_mut()
+        let slot = self.resource_slot_by_name(CHANGE_TRACKING)?;
+        self.tick_dirty.touch_resource(slot);
+        self.resources.get_mut(slot)?.downcast_mut()
     }
     pub fn change_revision(&self) -> Result<u64, ChangeReadError> {
         Ok(self
@@ -437,8 +437,8 @@ impl EngineWorld {
     }
     pub(crate) fn record_resource_change(&mut self, name: &str) {
         // Every internal resource replacement reports here (validation dirty set).
-        if let Some(binding) = self.registry.resources.get(name) {
-            self.tick_dirty.touch_resource(binding.ty);
+        if let Some(slot) = self.resource_slot_by_name(name) {
+            self.tick_dirty.touch_resource(slot);
         }
         if name == CHANGE_TRACKING || !self.change_tracking_enabled {
             return;

@@ -227,6 +227,9 @@ pub(crate) struct Registry {
     // ordered name maps; a Rust type can have exactly one registered name.
     pub(crate) component_names_by_type: BTreeMap<TypeId, String>,
     pub(crate) resource_names_by_type: BTreeMap<TypeId, String>,
+    /// O(1) dense slot indices parallel to `resources` (populated in `EngineBuilder::prepare_engine`).
+    pub(crate) resource_indices_by_type: FastMap<TypeId, usize>,
+    pub(crate) resource_indices_by_name: FastMap<String, usize>,
     pub(crate) actions: BTreeMap<String, ActionDescriptor>,
     pub(crate) presentation_modifiers: BTreeMap<String, on_demand_presentation::ScopedModifier>,
     pub(crate) progress: Option<progress::ProgressContract>,
