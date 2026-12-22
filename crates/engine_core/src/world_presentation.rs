@@ -42,16 +42,18 @@ impl EngineWorld {
         const PARALLEL_PRESENTATION_MIN_CHUNK: usize = 64;
 
         if self.entities.len() >= PARALLEL_PRESENTATION_THRESHOLD && parallel::worker_count() > 1 {
-            let entries: Vec<(&String, &EntityMeta)> = self.entities.iter().collect();
+            let handles = self.entities.ordered_handles();
             let chunks: Vec<Result<Vec<RenderEntity>, String>> =
-                parallel::map_chunks(entries.len(), PARALLEL_PRESENTATION_MIN_CHUNK, |range| {
+                parallel::map_chunks(handles.len(), PARALLEL_PRESENTATION_MIN_CHUNK, |range| {
                     let mut rows = Vec::with_capacity(range.len());
-                    for &(id, meta) in &entries[range] {
+                    for &handle in &handles[range] {
+                        let id = self.entities.id_by_handle_live(handle);
+                        let meta = self.entities.meta_by_handle_live(handle);
                         rows.push(self.presentation_row(id, meta)?);
                     }
                     Ok(rows)
                 });
-            let mut out = Vec::with_capacity(entries.len());
+            let mut out = Vec::with_capacity(handles.len());
             for chunk in chunks {
                 out.extend(chunk?);
             }
@@ -127,7 +129,7 @@ impl EngineWorld {
                 let id = self
                     .ecs
                     .get::<typed_queries::RuntimeEntityId>(entity)
-                    .map(|r| r.0.as_ref())
+                    .map(|r| r.id.as_ref())
                     .unwrap_or("<unknown>");
                 return Err(format!("Entity {id} has a non-finite world matrix"));
             }
@@ -161,7 +163,7 @@ impl EngineWorld {
             let id = self
                 .ecs
                 .get::<typed_queries::RuntimeEntityId>(entity)
-                .map(|r| r.0.as_ref())
+                .map(|r| r.id.as_ref())
                 .unwrap_or("<unknown>");
             return Err(format!("Entity {id} has a non-finite world matrix"));
         }
@@ -170,7 +172,7 @@ impl EngineWorld {
             let id = self
                 .ecs
                 .get::<typed_queries::RuntimeEntityId>(entity)
-                .map(|r| r.0.as_ref())
+                .map(|r| r.id.as_ref())
                 .unwrap_or("<unknown>");
             return Err(format!("Entity {id} has a non-finite world transform"));
         }

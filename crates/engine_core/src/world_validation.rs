@@ -190,18 +190,15 @@ impl EngineWorld {
         };
         let mut codecs = SceneCodecs::with_scratch(self, projection, codecs_scratch);
         if self.entities.len() >= PARALLEL_PROJECTION_THRESHOLD && parallel::worker_count() > 1 {
-            let entries: Vec<(&String, &EntityMeta)> =
+            let entries: Vec<(&str, &EntityMeta)> =
                 self.entities.iter().filter(|(id, _)| !skip(id)).collect();
             if entries.len() >= PARALLEL_PROJECTION_THRESHOLD {
                 codecs.precompute_all_archetypes();
                 let ecs = &self.ecs;
                 let codecs_ref = &codecs;
                 if MATERIALIZE {
-                    type ProjectedRow<'w> = (
-                        &'w String,
-                        EntityDef,
-                        Vec<(&'w String, &'w (dyn Any + Sync))>,
-                    );
+                    type ProjectedRow<'w> =
+                        (&'w str, EntityDef, Vec<(&'w String, &'w (dyn Any + Sync))>);
                     let chunks: Vec<Result<Vec<ProjectedRow<'_>>, String>> = parallel::map_chunks(
                         entries.len(),
                         PARALLEL_PROJECTION_MIN_CHUNK,
@@ -239,7 +236,7 @@ impl EngineWorld {
                     );
                     for chunk in chunks {
                         for (id, entity_def, live_slots) in chunk? {
-                            entities.insert(id.clone(), entity_def);
+                            entities.insert(id.to_owned(), entity_def);
                             for (name, value) in live_slots {
                                 live.insert_sync(id, name, value);
                             }
@@ -300,7 +297,7 @@ impl EngineWorld {
             }
             if MATERIALIZE {
                 entities.insert(
-                    id.clone(),
+                    id.to_owned(),
                     EntityDef {
                         label: meta.label.clone(),
                         parent: meta.parent.clone(),
@@ -369,7 +366,7 @@ impl EngineWorld {
                             .ecs
                             .get::<typed_queries::RuntimeEntityId>(ent)
                             .expect("Live entity has RuntimeEntityId")
-                            .0
+                            .id
                             .as_ref();
                         diagnostics.push(engine_model::Diagnostic::new(
                             "hierarchy_cycle",
@@ -406,9 +403,7 @@ impl EngineWorld {
             if skip(parent_id) {
                 return None;
             }
-            self.entities
-                .get_key_value(parent_id)
-                .map(|(key, p_meta)| (key.as_str(), p_meta))
+            self.entities.get_key_value(parent_id)
         };
         for (start_id, start_meta) in &self.entities {
             if skip(start_id)
@@ -420,7 +415,7 @@ impl EngineWorld {
             scratch.hierarchy_chain_vec.clear();
             scratch.hierarchy_chain_set.clear();
             let mut use_set = false;
-            let mut current = Some((start_id.as_str(), start_meta));
+            let mut current = Some((start_id, start_meta));
             while let Some((id, meta)) = current {
                 let ent = meta.entity;
                 if scratch.hierarchy_finished.contains(&ent) {
@@ -597,7 +592,7 @@ impl EngineWorld {
             if self.entities.len() >= PARALLEL_LIVE_VALIDATION_THRESHOLD
                 && parallel::worker_count() > 1
             {
-                let entries: Vec<(&String, &EntityMeta)> =
+                let entries: Vec<(&str, &EntityMeta)> =
                     self.entities.iter().filter(|(id, _)| !skip(id)).collect();
                 if entries.len() >= PARALLEL_LIVE_VALIDATION_THRESHOLD {
                     for archetype in self.ecs.archetypes().iter() {
@@ -629,7 +624,7 @@ impl EngineWorld {
                     }
 
                     let ecs = &self.ecs;
-                    let entity_index = &self.entity_index;
+                    let entities_ref = &self.entities;
                     let model = &self.registry.model;
                     let scene_id = &self.scene_id;
                     let arch_ranges_ref = &scratch.arch_ranges;
@@ -683,7 +678,7 @@ impl EngineWorld {
                                     let before_parent = chunk_diags.len();
                                     engine_model::validate_id(parent, "", &mut chunk_diags);
                                     let missing_parent =
-                                        !entity_index.contains_key(parent) || skip_ref(parent);
+                                        !entities_ref.contains_key(parent) || skip_ref(parent);
                                     if chunk_diags.len() > before_parent || missing_parent {
                                         ensure_entity_path(&mut path, id, meta.canonical_uuid);
                                         let parent_path = format!("{path}/parent");
@@ -998,7 +993,7 @@ impl EngineWorld {
                     ensure_entity_path(&mut path, id, false);
                     engine_model::validate_id(id, &path, &mut diagnostics);
                 }
-                if id == &self.scene_id {
+                if id == self.scene_id {
                     ensure_entity_path(&mut path, id, meta.canonical_uuid);
                     diagnostics.push(engine_model::Diagnostic::new(
                         "duplicate_id",
@@ -1027,7 +1022,7 @@ impl EngineWorld {
                     any_parent = true;
                     let before_parent = diagnostics.len();
                     engine_model::validate_id(parent, "", &mut diagnostics);
-                    let missing_parent = !self.entity_index.contains_key(parent) || skip(parent);
+                    let missing_parent = !self.entities.contains_key(parent) || skip(parent);
                     if diagnostics.len() > before_parent || missing_parent {
                         ensure_entity_path(&mut path, id, meta.canonical_uuid);
                         let parent_path = format!("{path}/parent");

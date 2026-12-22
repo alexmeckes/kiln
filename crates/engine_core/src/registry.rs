@@ -14,12 +14,17 @@ use std::{
     sync::Arc,
 };
 
+pub(crate) type SnapshotColumnFn = fn(&EcsWorld, &[Entity]) -> Option<Box<dyn Any + Send + Sync>>;
+
 #[derive(Clone)]
 pub(crate) struct ComponentBinding {
     pub(crate) ty: TypeId,
     pub(crate) normalize: fn(Value) -> Result<Value, String>,
     pub(crate) insert: fn(&mut EcsWorld, Entity, Value) -> Result<(), String>,
     pub(crate) copy: fn(&EcsWorld, Entity, &mut EcsWorld, Entity),
+    pub(crate) snapshot_column: SnapshotColumnFn,
+    pub(crate) restore_column_in_place: fn(&dyn Any, &mut EcsWorld, &[Entity]),
+    pub(crate) restore_column_insert: fn(&dyn Any, &mut EcsWorld, &[Entity]),
     pub(crate) encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
     pub(crate) encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
     pub(crate) check_wire: fn(&EcsWorld, Entity, &str) -> Result<(), String>,
@@ -310,6 +315,14 @@ impl std::hash::Hasher for FastStrHasher {
     fn write_u64(&mut self, i: u64) {
         const K: u64 = 0x517c_c1b7_2722_0a95;
         self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(K);
+    }
+    #[inline]
+    fn write_u128(&mut self, i: u128) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let lo = i as u64;
+        let hi = (i >> 64) as u64;
+        let h = (self.0.rotate_left(5) ^ lo).wrapping_mul(K);
+        self.0 = (h.rotate_left(5) ^ hi).wrapping_mul(K);
     }
     #[inline]
     fn write_usize(&mut self, i: usize) {

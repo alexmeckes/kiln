@@ -17,7 +17,7 @@ impl EngineWorld {
         if entities.is_empty() {
             return Ok(());
         }
-        if entities.keys().any(|id| self.entity_index.contains_key(id)) {
+        if entities.keys().any(|id| self.entities.contains_key(id)) {
             return Err("Entity ID already exists".into());
         }
         let entities = if self.validate_spawn_candidate(&entities)? {
@@ -53,11 +53,10 @@ impl EngineWorld {
         } else {
             Some(self.next_generation()?)
         };
-        let mut inserted = Vec::with_capacity(entities.len());
+        let mut inserted: Vec<String> = Vec::with_capacity(entities.len());
         for (id, definition) in entities {
             if let Err(error) = self.insert_entity(&id, definition) {
                 for id in inserted {
-                    self.entity_index.remove(&id);
                     if let Some(meta) = self.entities.remove(&id) {
                         self.ecs.despawn(meta.entity);
                     }
@@ -67,6 +66,7 @@ impl EngineWorld {
             inserted.push(id);
         }
         if let Some(generation) = generation {
+            self.bump_topology_token();
             self.attach_hierarchy(inserted.iter().cloned());
             self.record_spawn(&inserted, generation);
             for id in &inserted {
@@ -145,7 +145,7 @@ impl EngineWorld {
             if let Some(parent) = &def.parent {
                 any_incoming_parent = true;
                 if !engine_model::is_canonical_uuid(parent)
-                    || (!self.entity_index.contains_key(parent) && !incoming.contains_key(parent))
+                    || (!self.entities.contains_key(parent) && !incoming.contains_key(parent))
                 {
                     return Ok(false);
                 }
@@ -232,10 +232,10 @@ impl EngineWorld {
         self.detach_hierarchy(removed.iter().cloned());
         self.record_despawn(removed);
         for id in removed {
-            self.entity_index.remove(id);
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
         }
+        self.bump_topology_token();
         self.commit_relationship_deletion(relationship_deletion);
         self.mark_presentation_structure_change(removed.iter().cloned());
         Ok(true)
@@ -311,9 +311,9 @@ impl EngineWorld {
             self.record_entity_removed(id);
             self.detach_hierarchy_one(id);
             self.record_despawn_one(id);
-            self.entity_index.remove(id);
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
+            self.bump_topology_token();
             self.commit_relationship_deletion(relationship_deletion);
             let owned = id.to_owned();
             self.mark_presentation_structure_change([owned.clone()]);
@@ -327,10 +327,10 @@ impl EngineWorld {
         self.detach_hierarchy(removed.iter().cloned());
         self.record_despawn(&removed);
         for id in &removed {
-            self.entity_index.remove(id);
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
         }
+        self.bump_topology_token();
         self.commit_relationship_deletion(relationship_deletion);
         // Presentation versions only cover live ids; the dirty set also keeps despawned ids.
         self.mark_presentation_structure_change(removed.iter().cloned());
@@ -338,7 +338,7 @@ impl EngineWorld {
     }
     /// Reparent while retaining the local transform. Reject dangling references and cycles.
     pub fn set_parent(&mut self, id: &str, parent: Option<&str>) -> Result<(), String> {
-        if !self.entity_index.contains_key(id) {
+        if !self.entities.contains_key(id) {
             return Err("Unknown entity".into());
         }
         let fast_valid = {
@@ -382,6 +382,7 @@ impl EngineWorld {
         if self.parent(id) != parent {
             self.detach_hierarchy_one(id);
             self.entities.get_mut(id).unwrap().parent = parent.map(str::to_owned);
+            self.bump_topology_token();
             self.attach_hierarchy([id.to_owned()]);
             self.record_entity_change(id, change_tracking::ChangeKind::ParentChanged);
             self.invalidate_world_transform(id);

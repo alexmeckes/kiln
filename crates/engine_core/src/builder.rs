@@ -407,6 +407,9 @@ impl EngineBuilder {
                         .entity_mut(to)
                         .insert(source.get::<T>(from).expect("Prepared component").clone());
                 },
+                snapshot_column: fast_snapshot::snapshot_column_typed::<T>,
+                restore_column_in_place: fast_snapshot::restore_column_in_place_typed::<T>,
+                restore_column_insert: fast_snapshot::restore_column_insert_typed::<T>,
                 normalize: |value| {
                     let value: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
                     serde_json::to_value(value).map_err(|e| e.to_string())

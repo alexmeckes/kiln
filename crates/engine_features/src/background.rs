@@ -415,7 +415,7 @@ pub(crate) fn install(builder: &mut EngineBuilder) -> Result<(), String> {
         SystemDescriptor::new("background.update")
             .before("features.behavior")
             .reads(crate::SESSION_CONTEXT)
-            .reads(crate::SCENE_LAYERS)
+            .reads(crate::LAYER_STATE)
             .writes(BACKGROUND_STATE),
         is_active,
         update_parallel,

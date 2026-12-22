@@ -8,7 +8,10 @@ use bevy_ecs::{
 use std::marker::PhantomData;
 
 #[derive(Component)]
-pub(crate) struct RuntimeEntityId(pub(crate) Arc<str>);
+pub(crate) struct RuntimeEntityId {
+    pub(crate) id: Arc<str>,
+    pub(crate) uuid: Option<u128>,
+}
 
 mod sealed {
     pub trait Data {}
@@ -194,7 +197,7 @@ pub struct TypedQuery<Q: QueryTuple, F: QueryExclusions = ()> {
     compiled: Option<Compiled<Q, F>>,
     source: Option<Arc<()>>,
     ecs_id: Option<WorldId>,
-    scratch: Vec<Entity>,
+    scratch: Vec<(Entity, Option<u128>)>,
     access: Vec<QueryAccess>,
     data_access_count: usize,
 }
@@ -266,7 +269,7 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
                 .as_mut()
                 .unwrap()
                 .iter(&world.ecs)
-                .map(|(entity, _, _)| entity),
+                .map(|(entity, identity, _)| (entity, identity.uuid)),
         );
         let report = QueryReport {
             candidates_visited: self.scratch.len(),
@@ -330,7 +333,13 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
                 candidates.insert(meta.entity);
             }
         }
-        self.scratch.extend(candidates);
+        self.scratch.extend(candidates.into_iter().map(|entity| {
+            let uuid = world
+                .ecs
+                .get::<RuntimeEntityId>(entity)
+                .and_then(|r| r.uuid);
+            (entity, uuid)
+        }));
         let report = QueryReport {
             candidates_visited: self.scratch.len(),
             cache_rebuilds,
@@ -345,14 +354,20 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
         mut report: QueryReport,
         mut callback: impl for<'w> FnMut(&str, Q::Item<'w>) -> Result<(), String>,
     ) -> Result<QueryReport, String> {
-        self.scratch.sort_unstable_by(|a, b| {
-            world
-                .ecs
-                .get::<RuntimeEntityId>(*a)
-                .unwrap()
-                .0
-                .cmp(&world.ecs.get::<RuntimeEntityId>(*b).unwrap().0)
-        });
+        if !world.entities.has_custom_ids() {
+            self.scratch
+                .sort_unstable_by_key(|&(_, uuid)| uuid.unwrap_or(u128::MAX));
+        } else {
+            self.scratch.sort_unstable_by(|a, b| match (a.1, b.1) {
+                (Some(ua), Some(ub)) => ua.cmp(&ub),
+                _ => world
+                    .ecs
+                    .get::<RuntimeEntityId>(a.0)
+                    .unwrap()
+                    .id
+                    .cmp(&world.ecs.get::<RuntimeEntityId>(b.0).unwrap().id),
+            });
+        }
         let compiled = self.compiled.as_mut().unwrap();
         let track = world.change_tracking_enabled();
         let hierarchy_empty = world.hierarchy_cache_is_empty();
@@ -360,13 +375,13 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
             .access
             .iter()
             .any(|a| a.write && (track || (a.hierarchy && !hierarchy_empty)));
-        for &entity in &self.scratch {
+        for &(entity, _) in &self.scratch {
             if need_mark {
                 // Membership preflight is read-only; rejected candidates create no write records.
                 if compiled.get(&world.ecs, entity).is_err() {
                     continue;
                 }
-                let id = world.ecs.get::<RuntimeEntityId>(entity).unwrap().0.clone();
+                let id = world.ecs.get::<RuntimeEntityId>(entity).unwrap().id.clone();
                 for a in &self.access {
                     if a.write {
                         (a.mark)(world, entity, &id);
@@ -376,7 +391,7 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
             let Ok((_, identity, row)) = compiled.get_mut(&mut world.ecs, entity) else {
                 continue;
             };
-            callback(&identity.0, Q::project(row))?;
+            callback(&identity.id, Q::project(row))?;
             report.rows_visited += 1;
         }
         Ok(report)

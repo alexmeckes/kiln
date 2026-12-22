@@ -55,7 +55,7 @@ impl EngineWorld {
                 continue;
             }
             if let Some(root) = &query.subtree {
-                let mut current = Some(id.as_str());
+                let mut current = Some(id);
                 let mut found = false;
                 while let Some(node) = current {
                     if node == root {
@@ -71,7 +71,7 @@ impl EngineWorld {
             if result.len() == MAX_QUERY_RESULTS {
                 return Err("Runtime query exceeds 512 matches; narrow its filters".into());
             }
-            result.push(id.clone());
+            result.push(id.to_owned());
         }
         Ok(result)
     }

@@ -108,7 +108,7 @@ impl LastStepRecord {
             };
         }
         let mut changed_entities: Vec<String> = if self.world_swapped {
-            world.entities.keys().cloned().collect()
+            world.entities.keys().map(str::to_owned).collect()
         } else {
             let boundary = bevy_ecs::change_detection::Tick::new(self.boundary);
             let this_run = bevy_ecs::change_detection::Tick::new(self.this_run);
@@ -129,7 +129,7 @@ impl LastStepRecord {
                             .is_some_and(|ticks| ticks.is_changed(boundary, this_run))
                 });
                 if changed {
-                    out.push(id.clone());
+                    out.push(id.to_owned());
                 }
             }
             out

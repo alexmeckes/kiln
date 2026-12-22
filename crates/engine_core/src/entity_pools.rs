@@ -73,17 +73,20 @@ impl PreparedSlot {
     fn insert_members(&self, world: &mut EngineWorld) -> Vec<String> {
         let mut ids = Vec::with_capacity(self.members.len());
         for member in &self.members {
+            let id_arc: Arc<str> = Arc::from(member.id.as_str());
+            let uuid = crate::entity_table::parse_canonical_uuid(&member.id);
             let entity = world
                 .ecs
-                .spawn(typed_queries::RuntimeEntityId(Arc::from(
-                    member.id.as_str(),
-                )))
+                .spawn(typed_queries::RuntimeEntityId {
+                    id: Arc::clone(&id_arc),
+                    uuid,
+                })
                 .id();
             for &copy in &member.copies {
                 copy(&self.ecs, member.source, &mut world.ecs, entity);
             }
             world.entities.insert(
-                member.id.clone(),
+                id_arc,
                 EntityMeta {
                     entity,
                     label: member.label.clone(),
@@ -92,8 +95,10 @@ impl PreparedSlot {
                     label_valid: member.label_valid,
                 },
             );
-            world.entity_index.insert(member.id.clone(), entity);
             ids.push(member.id.clone());
+        }
+        if !ids.is_empty() {
+            world.bump_topology_token();
         }
         ids
     }
