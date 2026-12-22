@@ -476,6 +476,223 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     }
     Ok(())
 }
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    _: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<AnimationClip>() {
+        return Ok(());
+    }
+    let mut state_updates: Vec<(String, AnimationState)> = Vec::new();
+    let mut transform_updates: Vec<(String, Transform)> = Vec::new();
+    let mut material_updates: Vec<(String, Material)> = Vec::new();
+    let mut shape_updates: Vec<(String, Shape)> = Vec::new();
+
+    fn sample_into(
+        world: &engine_core::ReadWorld<'_>,
+        id: &str,
+        clip: &AnimationClip,
+        position: u32,
+        local_transform: &mut Option<Transform>,
+        local_material: &mut Option<Material>,
+        local_shape: &mut Option<Shape>,
+    ) -> Result<(), String> {
+        if position > clip.duration_ticks {
+            return Err("Animation position exceeds clip duration".into());
+        }
+        for track in &clip.tracks {
+            let value = sample(track, position);
+            match track.property {
+                AnimationProperty::Translation => {
+                    let t = match local_transform {
+                        Some(t) => t,
+                        None => local_transform.insert(
+                            world
+                                .get::<Transform>(id)?
+                                .ok_or("Translation animation requires transform")?
+                                .clone(),
+                        ),
+                    };
+                    t.translation = value.try_into().unwrap();
+                }
+                AnimationProperty::Rotation => {
+                    let t = match local_transform {
+                        Some(t) => t,
+                        None => local_transform.insert(
+                            world
+                                .get::<Transform>(id)?
+                                .ok_or("Rotation animation requires transform")?
+                                .clone(),
+                        ),
+                    };
+                    t.rotation = value.try_into().unwrap();
+                }
+                AnimationProperty::Scale => {
+                    let t = match local_transform {
+                        Some(t) => t,
+                        None => local_transform.insert(
+                            world
+                                .get::<Transform>(id)?
+                                .ok_or("Scale animation requires transform")?
+                                .clone(),
+                        ),
+                    };
+                    t.scale = value.try_into().unwrap();
+                }
+                AnimationProperty::Color => {
+                    let color: [f32; 3] = value.try_into().unwrap();
+                    if let Some(m) = local_material {
+                        m.color = color;
+                    } else if let Some(material) = world.get::<Material>(id)? {
+                        let mut m = material.clone();
+                        m.color = color;
+                        *local_material = Some(m);
+                    } else {
+                        let s = match local_shape {
+                            Some(s) => s,
+                            None => local_shape.insert(
+                                world
+                                    .get::<Shape>(id)?
+                                    .ok_or("Color animation requires material or shape")?
+                                    .clone(),
+                            ),
+                        };
+                        s.color = color;
+                    }
+                }
+                AnimationProperty::Roughness => {
+                    let m = match local_material {
+                        Some(m) => m,
+                        None => local_material.insert(
+                            world
+                                .get::<Material>(id)?
+                                .ok_or("Roughness animation requires material")?
+                                .clone(),
+                        ),
+                    };
+                    m.roughness = value[0];
+                }
+                AnimationProperty::Metallic => {
+                    let m = match local_material {
+                        Some(m) => m,
+                        None => local_material.insert(
+                            world
+                                .get::<Material>(id)?
+                                .ok_or("Metallic animation requires material")?
+                                .clone(),
+                        ),
+                    };
+                    m.metallic = value[0];
+                }
+            }
+        }
+        Ok(())
+    }
+
+    for (id, clip) in world.iter::<AnimationClip>()? {
+        let mut local_transform: Option<Transform> = None;
+        let mut local_material: Option<Material> = None;
+        let mut local_shape: Option<Shape> = None;
+        let (mut state, mut state_dirty) = match world.get::<AnimationState>(id)? {
+            Some(existing) => (existing.clone(), false),
+            None => {
+                let initial = AnimationState {
+                    playing: clip.autoplay,
+                    ..Default::default()
+                };
+                sample_into(
+                    world,
+                    id,
+                    clip,
+                    initial.position_ticks,
+                    &mut local_transform,
+                    &mut local_material,
+                    &mut local_shape,
+                )?;
+                (initial, true)
+            }
+        };
+
+        if state.playing && world.is_entity_active(id)? {
+            let duration = clip.duration_ticks;
+            let old = state.position_ticks;
+            let next = old + 1;
+            let wrapped = clip.looped && next >= duration;
+            if wrapped {
+                state.position_ticks = next % duration;
+                state.cycles = state
+                    .cycles
+                    .checked_add(1)
+                    .ok_or("Animation cycle counter overflow")?;
+            } else {
+                state.position_ticks = next.min(duration);
+                if next >= duration {
+                    state.playing = false;
+                }
+            }
+            validate_animation_state(&state)?;
+            let position = state.position_ticks;
+            sample_into(
+                world,
+                id,
+                clip,
+                position,
+                &mut local_transform,
+                &mut local_material,
+                &mut local_shape,
+            )?;
+            if !clip.markers.is_empty() {
+                for marker in &clip.markers {
+                    if (marker.tick > old && marker.tick <= next.min(duration))
+                        || (wrapped && marker.tick <= position)
+                    {
+                        out.emit("animation.marker", id, None, &marker.name);
+                    }
+                }
+            }
+            if wrapped {
+                out.emit("animation.looped", id, None, "Animation loop completed");
+            } else if next >= duration {
+                out.emit(
+                    "animation.finished",
+                    id,
+                    None,
+                    "Animation reached its final keyframe",
+                );
+            }
+            state_dirty = true;
+        }
+
+        if state_dirty {
+            state_updates.push((id.to_owned(), state));
+        }
+        if let Some(t) = local_transform {
+            transform_updates.push((id.to_owned(), t));
+        }
+        if let Some(m) = local_material {
+            material_updates.push((id.to_owned(), m));
+        }
+        if let Some(s) = local_shape {
+            shape_updates.push((id.to_owned(), s));
+        }
+    }
+
+    if !state_updates.is_empty() {
+        out.set_components(state_updates)?;
+    }
+    if !transform_updates.is_empty() {
+        out.set_components(transform_updates)?;
+    }
+    if !material_updates.is_empty() {
+        out.set_components(material_updates)?;
+    }
+    if !shape_updates.is_empty() {
+        out.set_components(shape_updates)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if !world.has_component_type::<AnimationClip>() {
         return Ok(());

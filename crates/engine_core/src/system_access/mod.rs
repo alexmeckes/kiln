@@ -41,13 +41,17 @@ pub type ParallelSystemFn =
 /// deferred commands, and events are committed in strict registration order after the wave joins.
 pub type ParallelWriteSystemFn =
     fn(&ReadWorld<'_>, &TickContext, &mut ParallelWriteBuffer<'_>) -> Result<(), String>;
+/// Fast-path dormancy predicate evaluated on the main thread before dispatching a parallel
+/// system into a worker-pool wave. Returning `false` skips dispatch when the system is
+/// guaranteed to be a no-op for the current world and tick context (untraced fast path only).
+pub type SystemActiveCheckFn = fn(&EngineWorld, &TickContext) -> bool;
 
 #[derive(Clone, Copy)]
 pub(crate) enum SystemRunner {
     Trusted(SystemFn),
     Checked(CheckedSystemFn),
-    Parallel(ParallelSystemFn),
-    ParallelWrite(ParallelWriteSystemFn),
+    Parallel(ParallelSystemFn, Option<SystemActiveCheckFn>),
+    ParallelWrite(ParallelWriteSystemFn, Option<SystemActiveCheckFn>),
 }
 
 /// Host-only execution summary for the most recent step's system waves.
@@ -221,6 +225,11 @@ pub(crate) struct ParallelOutput {
 }
 
 impl ParallelOutput {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.writes.is_empty() && self.commands.is_empty()
+    }
+
     pub(crate) fn apply_writes(&mut self, world: &mut EngineWorld) -> Result<(), String> {
         for write in self.writes.drain(..) {
             write(world)?;
@@ -344,6 +353,25 @@ impl<'a> ParallelWriteBuffer<'a> {
         let entity_id = id.into();
         self.writes.push(Box::new(move |world: &mut EngineWorld| {
             world.insert(&entity_id, value)
+        }));
+        Ok(())
+    }
+
+    /// Stage a batch of typed component inserts/updates in one checked closure, avoiding
+    /// per-entity permission lookups and per-entity heap boxes on multi-entity systems.
+    pub fn set_components<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        entries: Vec<(String, T)>,
+    ) -> Result<(), String> {
+        self.permit_component_write::<T>()?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.writes.push(Box::new(move |world: &mut EngineWorld| {
+            for (entity_id, value) in entries {
+                world.insert(&entity_id, value)?;
+            }
+            Ok(())
         }));
         Ok(())
     }

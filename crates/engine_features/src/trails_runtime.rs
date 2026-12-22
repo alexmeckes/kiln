@@ -235,3 +235,118 @@ fn sample(
     state.break_pending = false;
     Ok(())
 }
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    _: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<TrailEmitter>() && !world.has_component_type::<TrailState>() {
+        return Ok(());
+    }
+    validation::validate_world_read(world)?;
+    let mut updates: Vec<(String, TrailState)> = Vec::new();
+    for (id, source) in world.iter::<TrailEmitter>()? {
+        let (mut state, mut dirty) = match world.get::<TrailState>(id)? {
+            Some(existing) => (existing.clone(), false),
+            None => (initial_state(source, 0, world.tick())?, true),
+        };
+        if !world.is_entity_active(id)? {
+            if !state.break_pending {
+                state.break_pending = true;
+                dirty = true;
+            }
+            if dirty {
+                updates.push((id.to_owned(), state));
+            }
+            continue;
+        }
+        if !state.playing {
+            if dirty {
+                updates.push((id.to_owned(), state));
+            }
+            continue;
+        }
+        state.elapsed_ticks = advance_clock(state.elapsed_ticks)?;
+        let expired = state
+            .points
+            .iter()
+            .take_while(|point| {
+                state.elapsed_ticks - point.born_elapsed_tick >= u64::from(source.lifetime_ticks)
+            })
+            .count();
+        state.points.drain(..expired);
+        state.expired += expired as u64;
+        if state.emitting {
+            let birth_emission_tick = state.emission_ticks;
+            let due = birth_emission_tick.is_multiple_of(u64::from(source.sample_interval_ticks));
+            state.emission_ticks = advance_clock(state.emission_ticks)?;
+            if due {
+                state.sample_attempts = advance_clock(state.sample_attempts)?;
+                sample_read(world, id, source, &mut state, birth_emission_tick)?;
+            }
+        }
+        validate_trail_state(&state)?;
+        updates.push((id.to_owned(), state));
+    }
+    if !updates.is_empty() {
+        out.set_components(updates)?;
+    }
+    Ok(())
+}
+
+fn sample_read(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+    source: &TrailEmitter,
+    state: &mut TrailState,
+    emission_tick: u64,
+) -> Result<(), String> {
+    let (owner, target) = validation::frames_read(world, id, source)?;
+    let point = target.transform_point3(Vec3::from_array(source.sample_offset));
+    let distance = state
+        .points
+        .last()
+        .map(|last| presentation::position(source, last, owner).map(|last| point.distance(last)))
+        .transpose()?;
+    let starts_strip =
+        state.break_pending || distance.is_none_or(|distance| distance > source.break_distance);
+    if !starts_strip
+        && distance.is_some_and(|distance| distance == 0. || distance < source.min_distance)
+    {
+        state.skipped += 1;
+        return Ok(());
+    }
+    let serial = state.next_serial;
+    let next_serial = serial
+        .checked_add(1)
+        .ok_or("Trail point serial exhausted")?;
+    let strip_serial = if starts_strip {
+        serial
+    } else {
+        state.points.last().unwrap().strip_serial
+    };
+    let position = match source.space {
+        TrailSpace::World => point,
+        TrailSpace::Local => owner.inverse().transform_point3(point),
+    };
+    if !validation::bounded(&position.to_array(), 10000000.) {
+        return Err("Trail sample exceeds storage bounds".into());
+    }
+    if state.points.len() == source.capacity as usize {
+        state.points.remove(0);
+        state.trimmed += 1;
+    }
+    state.points.push(TrailPoint {
+        serial,
+        strip_serial,
+        born_tick: world.tick(),
+        born_elapsed_tick: state.elapsed_ticks,
+        born_emission_tick: emission_tick,
+        position: position.to_array(),
+    });
+    state.next_serial = next_serial;
+    state.recorded += 1;
+    state.break_pending = false;
+    Ok(())
+}

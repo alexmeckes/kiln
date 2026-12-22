@@ -50,6 +50,8 @@ impl Plugin for PhysicsCameraPlugin {
         let mut obstruction = SystemDescriptor::new("physics.camera_obstruction")
             .after("physics.step")
             .after("features.follow_camera")
+            .reads(engine_core::system_access::ENTITIES)
+            .reads(crate::PHYSICS_STATE)
             .reads(FOLLOW_CAMERA)
             .reads(FOLLOW_CAMERA_STATE)
             .writes(CAMERA_OBSTRUCTION_STATE);
@@ -59,7 +61,11 @@ impl Plugin for PhysicsCameraPlugin {
         {
             obstruction = obstruction.before("features.camera_composition");
         }
-        builder.add_system(obstruction, update)?;
+        builder.add_parallel_write_system_when(
+            obstruction,
+            |w, _| w.resource::<PhysicsState>().is_none() || w.has_component_type::<FollowCamera>(),
+            update_parallel,
+        )?;
         builder.add_restore_validator(validate_world);
         Ok(())
     }
@@ -106,6 +112,61 @@ fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
         if let Some(resolved) = resolve(world, &id)? {
             world.insert(&id, resolved)?;
         }
+    }
+    Ok(())
+}
+fn resolve_read(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+) -> Result<Option<CameraObstructionState>, String> {
+    let camera = world
+        .get::<FollowCamera>(id)?
+        .ok_or("Camera definition is missing")?;
+    let Some(config) = &camera.obstruction else {
+        return Ok(None);
+    };
+    let state = world
+        .get::<FollowCameraState>(id)?
+        .ok_or("Camera follow state is missing")?;
+    let direction =
+        Quat::from_rotation_y(state.yaw) * Quat::from_rotation_x(-state.pitch) * Vec3::Z;
+    let hit = crate::queries::sphere_cast_read(
+        world,
+        state.target_position,
+        direction.to_array(),
+        camera.distance,
+        config.radius,
+        &config.exclude,
+    )?;
+    let safe = hit
+        .as_ref()
+        .map(|hit| (hit.distance - config.margin).max(0.))
+        .unwrap_or(camera.distance);
+    Ok(Some(CameraObstructionState {
+        distance: safe.max(config.min_distance).min(camera.distance),
+        hit: hit.map(|hit| hit.entity_id),
+        minimum_limited: safe < config.min_distance,
+    }))
+}
+fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    _: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if world.resource::<PhysicsState>()?.is_none() {
+        return Err("PhysicsCameraPlugin requires PhysicsPlugin".into());
+    }
+    if !world.has_component_type::<FollowCamera>() {
+        return Ok(());
+    }
+    let mut updates = Vec::new();
+    for (id, _) in world.iter::<FollowCamera>()? {
+        if let Some(resolved) = resolve_read(world, id)? {
+            updates.push((id.to_owned(), resolved));
+        }
+    }
+    if !updates.is_empty() {
+        out.set_components(updates)?;
     }
     Ok(())
 }

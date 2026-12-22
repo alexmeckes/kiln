@@ -34,13 +34,15 @@ impl Plugin for FeaturesPlugin {
             initialize,
         )?;
         let physics = builder.has_tick_system("physics.step");
-        builder.add_system(
+        builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.paths")
+                .reads(engine_core::system_access::ENTITIES)
                 .reads(SPATIAL_PATH)
                 .reads(PATH_FOLLOWER)
                 .writes(PATH_FOLLOWER_STATE)
                 .writes("engine.path_cache@1"),
-            paths::update,
+            paths::is_active,
+            paths::update_parallel,
         )?;
         builder.add_system(
             SystemDescriptor::new("features.path_transform")
@@ -84,11 +86,12 @@ impl Plugin for FeaturesPlugin {
             sequencing = sequencing.before("physics2d.step");
         }
         builder.add_system(sequencing, sequence::update)?;
-        builder.add_parallel_write_system(
+        builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.morph_animation")
                 .reads(MORPH_ANIMATION)
                 .writes(MORPH_ANIMATION_STATE)
                 .writes(engine_core::MORPH_WEIGHTS),
+            |w, _| w.has_component_type::<MorphAnimation>(),
             engine_animation::__animation_internal::morph_animation_update_parallel,
         )?;
         builder.add_system(
@@ -140,25 +143,33 @@ impl Plugin for FeaturesPlugin {
                 .writes("engine.transform3d@1"),
             engine_animation::__animation_internal::rig_update,
         )?;
-        builder.add_system(
+        builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.motion_warp")
                 .after("features.rig")
                 .after("features.animation_blend")
+                .reads(engine_core::system_access::ENTITIES)
                 .reads(MOTION_WARP)
                 .reads(ROOT_MOTION_STATE)
                 .reads("engine.transform3d@1")
+                .reads(JOINT)
                 .writes(MOTION_WARP_STATE),
-            engine_animation::__animation_internal::motion_warp_update,
+            |w, _| w.has_component_type::<MotionWarp>(),
+            engine_animation::__animation_internal::motion_warp_update_parallel,
         )?;
         let mut camera = SystemDescriptor::new("features.follow_camera")
             .after("features.rig")
+            .reads(engine_core::system_access::ENTITIES)
             .reads(FOLLOW_CAMERA)
             .reads("engine.transform3d@1")
             .writes(FOLLOW_CAMERA_STATE);
         if physics {
             camera = camera.after("physics.step");
         }
-        builder.add_system(camera, camera::update)?;
+        builder.add_parallel_write_system_when(
+            camera,
+            |w, _| w.has_component_type::<FollowCamera>(),
+            camera::update_parallel,
+        )?;
         let mut constraints = SystemDescriptor::new("features.transform_constraints")
             .after("features.animation")
             .after("features.animation_blend")
@@ -192,13 +203,17 @@ impl Plugin for FeaturesPlugin {
             particles = particles.after("physics2d.step");
         }
         builder.add_system(particles, particles::update)?;
-        builder.add_parallel_write_system(
+        builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.gpu_particles")
                 .after("features.particles")
                 .reads(engine_core::system_access::ENTITIES)
                 .reads(engine_model::gpu_particles::GPU_PARTICLE_EMITTER)
                 .reads("engine.transform3d@1")
                 .writes(engine_model::gpu_particles::GPU_PARTICLE_STATE),
+            |w, _| {
+                w.has_component_type::<gpu_particles::GpuParticleEmitter>()
+                    || w.has_component_type::<gpu_particles::GpuParticleState>()
+            },
             gpu_particles::update_parallel,
         )?;
         // Trail history observes completed pose and movement. Reciprocal edges
@@ -207,26 +222,37 @@ impl Plugin for FeaturesPlugin {
             .after("features.rig")
             .after("features.animation_blend")
             .after("features.sequence")
+            .reads(engine_core::system_access::ENTITIES)
             .reads(TRAIL_EMITTER)
             .reads("engine.transform3d@1")
+            .reads(PARTICLE_EMITTER)
             .writes(TRAIL_STATE);
         for step in ["physics.step", "physics2d.step"] {
             if builder.has_tick_system(step) {
                 trails = trails.after(step);
             }
         }
-        builder.add_system(trails, trails::update)?;
-        builder.add_system(
+        builder.add_parallel_write_system_when(
+            trails,
+            |w, _| w.has_component_type::<TrailEmitter>() || w.has_component_type::<TrailState>(),
+            trails::update_parallel,
+        )?;
+        builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.sprite_animation")
+                .reads(engine_core::system_access::ENTITIES)
                 .writes(ANIMATION_OBSERVATIONS)
                 .reads(SPRITE_ANIMATION)
                 .writes(SPRITE_ANIMATION_STATE),
-            engine_animation::__animation_internal::sprite_animation_update,
+            |w, _| w.has_component_type::<SpriteAnimation>(),
+            engine_animation::__animation_internal::sprite_animation_update_parallel,
         )?;
-        builder.add_parallel_write_system(
+        builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.tile_animation")
                 .reads(LEVEL_MAP)
                 .writes(TILE_ANIMATION_STATE),
+            |w, _| {
+                w.has_component_type::<LevelMap>() || w.has_component_type::<TileAnimationState>()
+            },
             tile_animation::update_parallel,
         )?;
         camera_shake2d::install(builder)?;

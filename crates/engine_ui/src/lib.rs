@@ -164,6 +164,16 @@ pub mod __ui_internal {
     pub fn ui_locale_update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
         crate::ui_locale::update(world, ctx)
     }
+    pub fn ui_locale_is_active(world: &EngineWorld, ctx: &TickContext) -> bool {
+        crate::ui_locale::is_active(world, ctx)
+    }
+    pub fn ui_locale_update_parallel(
+        world: &engine_core::ReadWorld<'_>,
+        ctx: &TickContext,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        crate::ui_locale::update_parallel(world, ctx, out)
+    }
     pub fn ui_locale_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::ui_locale::validate_world(world)
     }

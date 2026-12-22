@@ -408,6 +408,94 @@ pub fn sphere_cast(
     }))
 }
 
+fn validate_shape_exclusions_read(
+    world: &engine_core::ReadWorld<'_>,
+    query: &ShapeQuery3d,
+) -> Result<(), String> {
+    if query.filter.excluded_entities.len() > MAX_QUERY_EXCLUSIONS3D
+        || query
+            .filter
+            .excluded_entities
+            .iter()
+            .any(|id| !world.contains(id).unwrap_or(false))
+    {
+        return Err(
+            "3D shape queries require world position within +/-100000, unit XYZW rotation and at most 64 existing entity exclusions"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn shape_cast_read(
+    world: &engine_core::ReadWorld<'_>,
+    query: &ShapeCastQuery3d,
+) -> Result<Option<ShapeHit3d>, String> {
+    let direction = Vector::from_array(query.direction);
+    if !direction.is_finite()
+        || !direction.length_squared().is_finite()
+        || direction.length_squared() < 1e-12
+        || !bounded(query.max_distance, 0., 100000.)
+    {
+        return Err(
+            "3D shape cast requires nonzero finite direction and distance 0..100000".into(),
+        );
+    }
+    validate_shape_exclusions_read(world, &query.query)?;
+    let scene = QueryScene::from_read_world(world)?;
+    scene.shape_cast_with_geometry_unchecked(query, None)
+}
+
+pub(crate) fn overlap_read(
+    world: &engine_core::ReadWorld<'_>,
+    query: &OverlapQuery3d,
+) -> Result<OverlapResult3d, String> {
+    if !(1..=MAX_OVERLAP_RESULTS3D).contains(&query.limit) {
+        return Err("3D overlap result limit must be 1..256".into());
+    }
+    validate_shape_exclusions_read(world, &query.query)?;
+    let scene = QueryScene::from_read_world(world)?;
+    scene.overlap_unchecked(query)
+}
+
+pub(crate) fn sphere_cast_read(
+    world: &engine_core::ReadWorld<'_>,
+    origin: [f32; 3],
+    direction: [f32; 3],
+    max_distance: f32,
+    radius: f32,
+    excluded_ids: &[String],
+) -> Result<Option<SphereHit>, String> {
+    if excluded_ids.len() > MAX_QUERY_EXCLUSIONS3D {
+        return Err("Sphere cast supports at most 64 exclusions".into());
+    }
+    let mut excluded = Vec::new();
+    for id in excluded_ids {
+        if world.contains(id)? {
+            excluded.push(id.clone());
+        }
+    }
+    let query = ShapeCastQuery3d {
+        query: ShapeQuery3d {
+            shape: ConvexShape3d::Sphere { radius },
+            position: origin,
+            filter: QueryFilter3d {
+                excluded_entities: excluded,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        direction,
+        max_distance,
+    };
+    Ok(shape_cast_read(world, &query)?.map(|hit| SphereHit {
+        entity_id: hit.entity_id,
+        distance: hit.distance,
+        point: hit.point,
+        normal: hit.normal,
+    }))
+}
+
 #[derive(Clone, Copy)]
 struct IndexedCollider3d {
     id_start: u32,
@@ -521,6 +609,16 @@ impl<'a> QueryScene<'a> {
     pub fn from_world(world: &'a EngineWorld) -> Result<Self, String> {
         let state = world
             .resource::<PhysicsState>()
+            .ok_or("Physics3dPlugin is not installed")?;
+        Ok(Self {
+            colliders: &state.world.colliders,
+            index: state.query_index(),
+        })
+    }
+
+    pub(crate) fn from_read_world(world: &'a engine_core::ReadWorld<'_>) -> Result<Self, String> {
+        let state = world
+            .resource::<PhysicsState>()?
             .ok_or("Physics3dPlugin is not installed")?;
         Ok(Self {
             colliders: &state.world.colliders,

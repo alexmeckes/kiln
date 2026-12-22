@@ -242,20 +242,52 @@ fn reconcile(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     *world.resource_mut::<BackgroundState>().unwrap() = state;
     Ok(())
 }
-fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    if world
+fn is_active(world: &EngineWorld, _: &TickContext) -> bool {
+    world
         .resource::<BackgroundState>()
-        .ok_or("Missing background state")?
-        .world_id
-        .is_empty()
-    {
+        .is_none_or(|state| !state.world_id.is_empty())
+}
+fn membership_read(
+    world: &engine_core::ReadWorld<'_>,
+    state: &mut BackgroundState,
+) -> Result<(), String> {
+    let context = world
+        .resource::<SessionContext>()?
+        .ok_or("Missing session context")?;
+    let layers = world
+        .resource::<SceneLayerState>()?
+        .ok_or("Missing layer state")?;
+    if context.world_id != state.world_id {
+        return Err("Background models require their owning world session".into());
+    }
+    let models = world
+        .extension::<BackgroundModels>()
+        .ok_or("Missing background models")?;
+    for (id, record) in &mut state.regions {
+        let loaded = id == &context.scene_id || layers.loaded.contains(id);
+        if loaded && !record.loaded {
+            flush(models, &state.source.regions[id], record)?;
+        }
+        record.loaded = loaded;
+    }
+    Ok(())
+}
+fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    let retained = world
+        .resource::<BackgroundState>()?
+        .ok_or("Missing background state")?;
+    if retained.world_id.is_empty() {
         return Ok(());
     }
-    let mut state = world.resource::<BackgroundState>().unwrap().clone();
+    let mut state = retained.clone();
     if state.completed_tick != Some(context.tick) {
         return Err("Background model clock differs from continuous session clock".into());
     }
-    membership(world, &mut state)?;
+    membership_read(world, &mut state)?;
     let models = world
         .extension::<BackgroundModels>()
         .ok_or("Missing background models")?;
@@ -269,8 +301,7 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
     }
     state.completed_tick = Some(context.tick + 1);
     validate_state(&state)?;
-    *world.resource_mut::<BackgroundState>().unwrap() = state;
-    Ok(())
+    out.set_resource(state)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let state = world
@@ -380,11 +411,14 @@ pub(crate) fn install(builder: &mut EngineBuilder) -> Result<(), String> {
             .writes(BACKGROUND_STATE),
         reconcile,
     )?;
-    builder.add_system(
+    builder.add_parallel_write_system_when(
         SystemDescriptor::new("background.update")
             .before("features.behavior")
+            .reads(crate::SESSION_CONTEXT)
+            .reads(crate::SCENE_LAYERS)
             .writes(BACKGROUND_STATE),
-        update,
+        is_active,
+        update_parallel,
     )?;
     builder.add_restore_validator(validate_world);
     Ok(())

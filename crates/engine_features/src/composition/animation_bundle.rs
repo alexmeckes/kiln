@@ -103,16 +103,19 @@ pub(super) fn register_types(builder: &mut EngineBuilder) -> Result<(), String> 
 
 pub(super) fn install_system(builder: &mut EngineBuilder, physics: bool) -> Result<(), String> {
     let mut animation = SystemDescriptor::new("features.animation")
+        .reads(engine_core::system_access::ENTITIES)
         .reads(ANIMATION)
         .writes(ANIMATION_STATE)
         .writes("engine.transform3d@1")
-        .writes("engine.material@1");
+        .writes("engine.material@1")
+        .writes("engine.shape@1");
     if physics {
         animation = animation.before("physics.step");
     }
-    builder.add_system(
+    builder.add_parallel_write_system_when(
         animation,
-        engine_animation::__animation_internal::animation_update,
+        |w, _| w.has_component_type::<AnimationClip>(),
+        engine_animation::__animation_internal::animation_update_parallel,
     )?;
     Ok(())
 }

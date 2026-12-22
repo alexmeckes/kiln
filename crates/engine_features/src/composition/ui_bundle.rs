@@ -108,12 +108,14 @@ pub(super) fn install_systems(builder: &mut EngineBuilder) -> Result<(), String>
             .writes(UI_WIDGET_STATE),
         engine_ui::__ui_internal::ui_widgets_update,
     )?;
-    builder.add_system(
+    builder.add_parallel_write_system_when(
         SystemDescriptor::new("features.ui_locale")
             .before("features.ui")
             .reads(UI_LOCALE)
+            .reads(UI_LOCALIZED)
             .writes(UI_LOCALE_STATE),
-        engine_ui::__ui_internal::ui_locale_update,
+        engine_ui::__ui_internal::ui_locale_is_active,
+        engine_ui::__ui_internal::ui_locale_update_parallel,
     )?;
     builder.add_system(
         SystemDescriptor::new("features.ui")
