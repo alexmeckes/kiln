@@ -1,5 +1,6 @@
 // Complete state comparison uses the same authored scene and input tapes in both runtimes.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -12,9 +13,19 @@ const { initSync, WasmSimulation } = await import(
   pathToFileURL(resolve(status.web, 'pkg/engine_web.js'))
 );
 initSync({ module: readFileSync(resolve(status.web, 'pkg/engine_web_bg.wasm')) });
-const source = JSON.stringify(
-  JSON.parse(readFileSync(resolve(project, 'scenes/main.scene.json'), 'utf8')),
-);
+const parsedScene = JSON.parse(readFileSync(resolve(project, 'scenes/main.scene.json'), 'utf8'));
+for (const entity of Object.values(parsedScene.entities || {})) {
+  const rig = entity?.components?.['engine.rig@1'];
+  if (rig && rig.clips == null && typeof rig.clips_asset === 'string') {
+    const bytes = readFileSync(resolve(project, 'assets', `${rig.clips_asset}.rig`));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), rig.clips_asset);
+    const asset = JSON.parse(bytes.toString('utf8'));
+    assert.equal(asset.format, 'engine-rig-clips');
+    assert.equal(asset.version, 1);
+    rig.clips = asset.clips;
+  }
+}
+const source = JSON.stringify(parsedScene);
 const hashes = [];
 for (const name of ['traversal', 'combat', 'mission', 'defeat', 'restart']) {
   const requestPath = resolve(project, `tests/${name}.scenario.json`);

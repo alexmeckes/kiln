@@ -436,3 +436,62 @@ fn parallel_scene_validation_matches_sequential_exact_diagnostics_and_order() {
     assert_eq!(sequential_live.len(), 4);
     assert_eq!(parallel_live, sequential_live);
 }
+
+#[test]
+fn scene_revision_is_invariant_to_hydrated_external_rig_clips() {
+    let rig_id = "c0000000-0000-4000-8000-000000000001";
+    let asset_id = "7fbd68057aa738ba9e3e65997a387a4bedb8a9b0654e14f98626a2e52230ef6c";
+    let unhydrated = Scene {
+        schema_version: 1,
+        id: "c0000000-0000-4000-8000-000000000000".into(),
+        label: "Rig revision parity".into(),
+        entities: BTreeMap::from([(
+            rig_id.into(),
+            EntityDef {
+                label: "Rig".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    "engine.rig@1".into(),
+                    json!({"autoplay": "idle", "clips_asset": asset_id}),
+                )]),
+            },
+        )]),
+    };
+    let mut hydrated = unhydrated.clone();
+    hydrated
+        .entities
+        .get_mut(rig_id)
+        .unwrap()
+        .components
+        .get_mut("engine.rig@1")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert(
+            "clips".into(),
+            json!({"idle": {"duration_ticks": 10, "looped": true, "tracks": []}}),
+        );
+    assert_eq!(unhydrated.revision(), hydrated.revision());
+    assert!(unhydrated.dehydrated_for_revision().is_none());
+    assert!(hydrated.dehydrated_for_revision().is_some());
+
+    // Inline rigs (without clips_asset) still include clips in their revision.
+    let inline = Scene {
+        schema_version: 1,
+        id: unhydrated.id.clone(),
+        label: unhydrated.label.clone(),
+        entities: BTreeMap::from([(
+            rig_id.into(),
+            EntityDef {
+                label: "Rig".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    "engine.rig@1".into(),
+                    json!({"autoplay": "idle", "clips": {"idle": {"duration_ticks": 10, "looped": true, "tracks": []}}}),
+                )]),
+            },
+        )]),
+    };
+    assert!(inline.dehydrated_for_revision().is_none());
+    assert_ne!(inline.revision(), unhydrated.revision());
+}

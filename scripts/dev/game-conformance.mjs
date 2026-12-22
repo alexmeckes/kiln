@@ -12,6 +12,7 @@ import { assertLoadedApplicationIdentity } from '../browser/browser-runtime-iden
 import { componentReader, snapshotWriter } from './verification-snapshots.mjs';
 import { initVerifiedBindings, verifySelectedBuild } from '../verify/verify-build-publication.mjs';
 import { nativeProofFailure, same } from './replay-diagnostics.mjs';
+import { hydrateRigClipsJson } from './rig-clips.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -257,7 +258,8 @@ export async function runSceneCheck({ format, scene, scope }, exercise) {
 
   const { build, WasmSimulation } = await loadGamePublication(project);
   const sourcePath = resolve(project, scene);
-  const source = readFileSync(sourcePath, 'utf8');
+  const rawSource = readFileSync(sourcePath, 'utf8');
+  const source = hydrateRigClipsJson(rawSource, resolve(project, 'assets'));
   const tape = [];
   const readers = [];
   const report = {
@@ -266,7 +268,7 @@ export async function runSceneCheck({ format, scene, scope }, exercise) {
     passed: false,
     build_id: build.build_id,
     source_hash: build.source_hash,
-    scene_sha256: hash(source),
+    scene_sha256: hash(rawSource),
     seed: 17,
     scope,
     snapshot_storage: snapshots.stats,

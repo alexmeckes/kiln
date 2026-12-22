@@ -576,7 +576,13 @@ fn start(
                 &project.scene_path(relative)?,
                 crate::store::MAX_DOCUMENT_BYTES,
             )?;
-            let scene = serde_json::from_slice(&bytes).map_err(crate::serialization_error)?;
+            let scene = match serde_json::from_slice::<engine_model::Scene>(&bytes) {
+                Ok(mut parsed) => {
+                    project.hydrate_scene_rigs(&mut parsed)?;
+                    crate::wire_value(&parsed)?
+                }
+                Err(_) => serde_json::from_slice(&bytes).map_err(crate::serialization_error)?,
+            };
             (scene, digest(&bytes), None, Value::Null)
         };
     let (executable, build_id, web_root) = if crate::toolchain::has_manifest(project.root()) {

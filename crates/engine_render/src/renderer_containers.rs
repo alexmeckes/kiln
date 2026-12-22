@@ -7,10 +7,10 @@ pub(super) struct Vertex {
     pub(super) position: [f32; 3],
     pub(super) normal: [f32; 3],
     pub(super) uv: [f32; 2],
+    pub(super) uv1: [f32; 2],
     pub(super) joints: [u16; 4],
     pub(super) weights: [f32; 4],
     pub(super) tangent: [f32; 4],
-    pub(super) uv1: [f32; 2],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

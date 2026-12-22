@@ -14,6 +14,7 @@ import {
   updateMeshStreaming,
   verifyWorldPayload,
   verifyWorldIdentity,
+  hydrateRigClips,
   loadRenderAssets,
   readBounded,
   pixelDeviceFacts,
@@ -1183,50 +1184,6 @@ async function mountShipShell() {
   window.addEventListener('pagehide', () => persistence.flush('pagehide'));
 }
 
-async function hydrateRigClips(parsed) {
-  const sceneList =
-    parsed && parsed.format === 'engine-world' && parsed.scenes && typeof parsed.scenes === 'object'
-      ? Object.values(parsed.scenes)
-      : parsed && parsed.entities && typeof parsed.entities === 'object'
-        ? [parsed]
-        : [];
-  const rigs = [];
-  const ids = new Set();
-  for (const s of sceneList) {
-    if (!s || !s.entities || typeof s.entities !== 'object') continue;
-    for (const entity of Object.values(s.entities)) {
-      const rig = entity?.components?.['engine.rig@1'];
-      if (
-        rig &&
-        typeof rig === 'object' &&
-        rig.clips == null &&
-        typeof rig.clips_asset === 'string'
-      ) {
-        rigs.push(rig);
-        ids.add(rig.clips_asset);
-      }
-    }
-  }
-  if (ids.size === 0) return;
-  const cache = new Map();
-  await Promise.all(
-    [...ids].map(async (id) => {
-      if (!/^[0-9a-f]{64}$/.test(id)) throw new Error(`Invalid rig clips_asset id: ${id}`);
-      const response = await fetch(`./assets/${id}.rig`);
-      if (!response.ok) throw new Error(`Exported rig clips asset ${id} is missing`);
-      const bytes = await readBounded(response, 16 * 1024 * 1024);
-      const asset = JSON.parse(new TextDecoder().decode(bytes));
-      if (!asset || asset.format !== 'engine-rig-clips' || asset.version !== 1 || !asset.clips) {
-        throw new Error(`Invalid rig clips asset ${id}`);
-      }
-      cache.set(id, asset.clips);
-    }),
-  );
-  for (const rig of rigs) {
-    rig.clips = cache.get(rig.clips_asset);
-  }
-}
-
 async function boot() {
   if (shell === 'ship') {
     await mountShipShell();
@@ -1253,7 +1210,7 @@ async function boot() {
     const bytes = await readBounded(response, 64 * 1024 * 1024);
     if (description.entry_kind === 'world') await verifyWorldPayload(bytes, description);
     const parsed = JSON.parse(new TextDecoder().decode(bytes));
-    await hydrateRigClips(parsed);
+    await hydrateRigClips(parsed, (id) => `./assets/${id}.rig`);
     return parsed;
   });
   wasm = await imported.default();

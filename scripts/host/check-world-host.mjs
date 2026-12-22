@@ -8,6 +8,7 @@ import { assessStreamFailures } from '../browser/browser-stream-evidence.mjs';
 import {
   RuntimeGeneration,
   admitPreparedScene,
+  hydrateRigClips,
   recoverableTransition,
   sessionStatus,
   verifyWorldPayload,
@@ -362,6 +363,8 @@ function scenarioFixture({ world = true, revisionConflict = false } = {}) {
     $,
     structuredClone,
     WasmSimulation: Simulation,
+    hydrateRigClips,
+    runtimeAssetUrl: (id) => `/assets/${id}`,
     sessionStatus,
     state: { connected: true, path: 'scenes/hub.scene.json', revision: 'document-a', scene },
     pretty: JSON.stringify,

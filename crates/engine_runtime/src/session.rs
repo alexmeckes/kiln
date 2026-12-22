@@ -84,7 +84,20 @@ impl WorldBundle {
     }
 
     pub fn revision(&self) -> Result<String, String> {
-        canonical_hash(self)
+        let needs_dehydration = self
+            .scenes
+            .values()
+            .any(|scene| scene.dehydrated_for_revision().is_some());
+        if !needs_dehydration {
+            return canonical_hash(self);
+        }
+        let mut dehydrated = self.clone();
+        for scene in dehydrated.scenes.values_mut() {
+            if let Some(clean) = scene.dehydrated_for_revision() {
+                *scene = clean;
+            }
+        }
+        canonical_hash(&dehydrated)
     }
 
     pub fn validate(&self) -> Result<WorldDefinition, String> {
