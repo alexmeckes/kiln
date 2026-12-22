@@ -1,4 +1,4 @@
-//! Fuel-bounded, deterministic AST evaluator and `libm` math builtins for `engine.script@1`.
+//! Fuel-bounded, deterministic VM evaluator and `libm` math builtins for `engine.script@1`.
 //!
 //! Every statement, loop iteration, operator, and call consumes fuel so adversarial
 //! or buggy scripts (including infinite `while true {}` loops) halt deterministically
@@ -11,10 +11,125 @@ mod builtins_math;
 mod builtins_world;
 mod expr;
 
-use super::parser::{FnDef, Program, Span};
+use super::compiler::CompiledProgram;
+use super::parser::{Program, Span};
 use super::{MAX_CALL_DEPTH, MAX_SAFE_INT, ScriptValue, canonical_f64, is_finite_wire_f64};
-use std::collections::HashMap;
 use std::fmt;
+
+/// Internal zero-allocation VM value representation.
+///
+/// String literals from [`CompiledProgram::strings`] travel as `u32` pool indices
+/// (`LitStr`) and static strings (`"null"`, `"true"`, `"false"`) travel as `StaticStr`,
+/// eliminating per-tick heap `String` allocations when passing keys to builtins such as
+/// `get_global`, `set_global`, `get_var`, `set_var`, and `action_pressed`.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum VmValue {
+    #[default]
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    LitStr(u32),
+    StaticStr(&'static str),
+    OwnedStr(String),
+    Vec2([f64; 2]),
+    Vec3([f64; 3]),
+}
+
+impl VmValue {
+    #[inline]
+    pub(crate) fn from_script(value: ScriptValue) -> Self {
+        match value {
+            ScriptValue::Null => Self::Null,
+            ScriptValue::Bool(b) => Self::Bool(b),
+            ScriptValue::Int(i) => Self::Int(i),
+            ScriptValue::Float(f) => Self::Float(f),
+            ScriptValue::Str(s) => Self::OwnedStr(s),
+            ScriptValue::Vec2(v) => Self::Vec2(v),
+            ScriptValue::Vec3(v) => Self::Vec3(v),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn into_script(self, strings: &[Box<str>]) -> ScriptValue {
+        match self {
+            Self::Null => ScriptValue::Null,
+            Self::Bool(b) => ScriptValue::Bool(b),
+            Self::Int(i) => ScriptValue::Int(i),
+            Self::Float(f) => ScriptValue::Float(f),
+            Self::LitStr(idx) => ScriptValue::Str(strings[idx as usize].to_string()),
+            Self::StaticStr(s) => ScriptValue::Str(s.to_owned()),
+            Self::OwnedStr(s) => ScriptValue::Str(s),
+            Self::Vec2(v) => ScriptValue::Vec2(v),
+            Self::Vec3(v) => ScriptValue::Vec3(v),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn to_script_canonical(&self, strings: &[Box<str>]) -> ScriptValue {
+        match self {
+            Self::Null => ScriptValue::Null,
+            Self::Bool(b) => ScriptValue::Bool(*b),
+            Self::Int(i) => ScriptValue::Int(*i),
+            Self::Float(f) => ScriptValue::Float(canonical_f64(*f)),
+            Self::LitStr(idx) => ScriptValue::Str(strings[*idx as usize].to_string()),
+            Self::StaticStr(s) => ScriptValue::Str((*s).to_owned()),
+            Self::OwnedStr(s) => ScriptValue::Str(s.clone()),
+            Self::Vec2([x, y]) => ScriptValue::Vec2([canonical_f64(*x), canonical_f64(*y)]),
+            Self::Vec3([x, y, z]) => {
+                ScriptValue::Vec3([canonical_f64(*x), canonical_f64(*y), canonical_f64(*z)])
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn type_name(&self) -> &'static str {
+        match self {
+            Self::Null => "null",
+            Self::Bool(_) => "bool",
+            Self::Int(_) => "int",
+            Self::Float(_) => "float",
+            Self::LitStr(_) | Self::StaticStr(_) | Self::OwnedStr(_) => "str",
+            Self::Vec2(_) => "vec2",
+            Self::Vec3(_) => "vec3",
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_f64(&self) -> Option<f64> {
+        match *self {
+            Self::Int(i) => Some(i as f64),
+            Self::Float(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_i64(&self) -> Option<i64> {
+        match *self {
+            Self::Int(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_bool(&self) -> Option<bool> {
+        match *self {
+            Self::Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_str<'s>(&'s self, strings: &'s [Box<str>]) -> Option<&'s str> {
+        match self {
+            Self::LitStr(idx) => Some(&strings[*idx as usize]),
+            Self::StaticStr(s) => Some(s),
+            Self::OwnedStr(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+}
 
 /// Deterministic runtime error returned when a script halts abnormally.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +140,8 @@ pub struct EvalError {
 }
 
 impl EvalError {
+    #[cold]
+    #[inline(never)]
     pub fn new(code: &'static str, message: impl Into<String>, span: Option<Span>) -> Self {
         Self {
             code,
@@ -33,6 +150,8 @@ impl EvalError {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn fuel_exhausted(span: Option<Span>) -> Self {
         Self::new(
             "script_fuel_exhausted",
@@ -41,6 +160,8 @@ impl EvalError {
         )
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn call_depth(span: Option<Span>) -> Self {
         Self::new(
             "script_call_depth_exceeded",
@@ -49,14 +170,20 @@ impl EvalError {
         )
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn div_by_zero(span: Option<Span>) -> Self {
         Self::new("script_div_by_zero", "division or modulo by zero", span)
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn non_finite(message: impl Into<String>, span: Option<Span>) -> Self {
         Self::new("script_non_finite", message, span)
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn int_overflow(span: Option<Span>) -> Self {
         Self::new(
             "script_int_overflow",
@@ -65,10 +192,14 @@ impl EvalError {
         )
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn type_error(message: impl Into<String>, span: Option<Span>) -> Self {
         Self::new("script_type_error", message, span)
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn arity_error(name: &str, expected: &str, got: usize, span: Option<Span>) -> Self {
         Self::new(
             "script_arity_error",
@@ -77,6 +208,8 @@ impl EvalError {
         )
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn host_error(message: impl Into<String>, span: Option<Span>) -> Self {
         Self::new("script_host_error", message, span)
     }
@@ -238,28 +371,25 @@ pub trait ScriptHost {
     fn despawn_self(&mut self);
 }
 
-const INLINE_LOCAL_CAPACITY: usize = 64;
-const FN_LINEAR_THRESHOLD: usize = 8;
-
 /// Reusable scratch storage for [`evaluate_program_with_scratch`].
 ///
 /// Retaining one `EvalScratch` across entities or ticks eliminates per-block
-/// `BTreeMap` allocations, per-variable `String` key copies, and per-call argument
-/// `Vec` allocations during script execution.
+/// allocations, per-variable `String` key copies, and per-call argument `Vec`
+/// allocations during script execution.
 #[derive(Clone, Debug, Default)]
 pub struct EvalScratch {
-    var_values: Vec<ScriptValue>,
-    scope_marks: Vec<usize>,
-    arg_stack: Vec<ScriptValue>,
+    pub(super) var_values: Vec<VmValue>,
+    pub(super) arg_stack: Vec<VmValue>,
+    pub(super) key_buf: String,
 }
 
 impl EvalScratch {
     /// Create an [`EvalScratch`] with pre-sized buffers for steady-state execution.
-    pub fn with_capacity(vars: usize, scopes: usize, args: usize) -> Self {
+    pub fn with_capacity(vars: usize, _scopes: usize, args: usize) -> Self {
         Self {
             var_values: Vec::with_capacity(vars),
-            scope_marks: Vec::with_capacity(scopes),
             arg_stack: Vec::with_capacity(args),
+            key_buf: String::new(),
         }
     }
 
@@ -267,114 +397,33 @@ impl EvalScratch {
     #[inline]
     pub fn clear(&mut self) {
         self.var_values.clear();
-        self.scope_marks.clear();
         self.arg_stack.clear();
+        self.key_buf.clear();
     }
 
     /// Clear transient entries and shrink oversized transient capacities back to bounded caps.
     pub(crate) fn clear_and_cap(&mut self) {
         const MAX_VAR_CAP: usize = 256;
-        const MAX_SCOPE_CAP: usize = 128;
         const MAX_ARG_CAP: usize = 128;
+        const MAX_KEY_CAP: usize = 128;
         self.clear();
         if self.var_values.capacity() > MAX_VAR_CAP {
             self.var_values.shrink_to_fit();
         }
-        if self.scope_marks.capacity() > MAX_SCOPE_CAP {
-            self.scope_marks.shrink_to_fit();
-        }
         if self.arg_stack.capacity() > MAX_ARG_CAP {
             self.arg_stack.shrink_to_fit();
+        }
+        if self.key_buf.capacity() > MAX_KEY_CAP {
+            self.key_buf.shrink_to_fit();
         }
     }
 
     pub(crate) fn capacities(&self) -> (usize, usize, usize) {
         (
             self.var_values.capacity(),
-            self.scope_marks.capacity(),
+            self.key_buf.capacity(),
             self.arg_stack.capacity(),
         )
-    }
-}
-
-/// Zero-allocation stack of borrowed variable names for up to 64 live locals
-/// (spills transparently to a heap `Vec` for deeper recursion or larger frames).
-struct InlineStrStack<'a> {
-    inline: [&'a str; INLINE_LOCAL_CAPACITY],
-    len: usize,
-    overflow: Vec<&'a str>,
-}
-
-impl<'a> InlineStrStack<'a> {
-    #[inline]
-    fn new() -> Self {
-        Self {
-            inline: [""; INLINE_LOCAL_CAPACITY],
-            len: 0,
-            overflow: Vec::new(),
-        }
-    }
-
-    #[inline]
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    #[inline]
-    fn push(&mut self, name: &'a str) {
-        if self.len < INLINE_LOCAL_CAPACITY {
-            self.inline[self.len] = name;
-        } else {
-            self.overflow.push(name);
-        }
-        self.len += 1;
-    }
-
-    #[inline]
-    fn get(&self, idx: usize) -> &'a str {
-        if idx < INLINE_LOCAL_CAPACITY {
-            self.inline[idx]
-        } else {
-            self.overflow[idx - INLINE_LOCAL_CAPACITY]
-        }
-    }
-
-    #[inline]
-    fn truncate(&mut self, new_len: usize) {
-        if new_len < self.len {
-            if self.len > INLINE_LOCAL_CAPACITY {
-                self.overflow
-                    .truncate(new_len.saturating_sub(INLINE_LOCAL_CAPACITY));
-            }
-            self.len = new_len;
-        }
-    }
-}
-
-enum FnLookup<'a> {
-    Linear(&'a [FnDef]),
-    Map(HashMap<&'a str, &'a FnDef>),
-}
-
-impl<'a> FnLookup<'a> {
-    fn new(functions: &'a [FnDef]) -> Self {
-        if functions.len() <= FN_LINEAR_THRESHOLD {
-            Self::Linear(functions)
-        } else {
-            let mut map = HashMap::with_capacity(functions.len());
-            for func in functions {
-                map.insert(func.name.as_str(), func);
-            }
-            Self::Map(map)
-        }
-    }
-
-    #[inline]
-    fn get(&self, name: &str) -> Option<&'a FnDef> {
-        match self {
-            Self::Linear(slice) => slice.iter().rev().find(|f| f.name == name),
-            Self::Map(map) => map.get(name).copied(),
-        }
     }
 }
 
@@ -382,12 +431,11 @@ enum Flow {
     None,
     Break(Span),
     Continue(Span),
-    Return(ScriptValue),
+    Return(VmValue),
 }
 
 struct Evaluator<'a, 'b, H: ScriptHost> {
-    functions: FnLookup<'a>,
-    var_names: InlineStrStack<'a>,
+    program: &'a CompiledProgram,
     scratch: &'b mut EvalScratch,
     call_frame_base: usize,
     host: &'a mut H,
@@ -400,15 +448,16 @@ struct Evaluator<'a, 'b, H: ScriptHost> {
 
 impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
     fn new(
-        program: &'a Program,
+        program: &'a CompiledProgram,
         host: &'a mut H,
         fuel_limit: u32,
         scratch: &'b mut EvalScratch,
     ) -> Self {
-        scratch.scope_marks.push(0);
+        scratch
+            .var_values
+            .resize(program.top_slot_count as usize, VmValue::Null);
         Self {
-            functions: FnLookup::new(&program.functions),
-            var_names: InlineStrStack::new(),
+            program,
             scratch,
             call_frame_base: 0,
             host,
@@ -456,68 +505,18 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
     }
 
     #[inline]
-    fn push_scope(&mut self) {
-        self.scratch.scope_marks.push(self.var_names.len());
+    fn set_slot(&mut self, slot: u16, value: VmValue) {
+        self.scratch.var_values[self.call_frame_base + slot as usize] = value;
     }
 
     #[inline]
-    fn pop_scope(&mut self) {
-        if let Some(mark) = self.scratch.scope_marks.pop() {
-            self.var_names.truncate(mark);
-            self.scratch.var_values.truncate(mark);
-        }
-    }
-
-    #[inline]
-    fn define_var(&mut self, name: &'a str, value: ScriptValue) {
-        let block_base = self
-            .scratch
-            .scope_marks
-            .last()
-            .copied()
-            .unwrap_or(self.call_frame_base);
-        for idx in (block_base..self.var_names.len()).rev() {
-            if self.var_names.get(idx) == name {
-                self.scratch.var_values[idx] = value;
-                return;
-            }
-        }
-        self.var_names.push(name);
-        self.scratch.var_values.push(value);
-    }
-
-    #[inline]
-    fn assign_var(&mut self, name: &str, value: ScriptValue, span: Span) -> Result<(), EvalError> {
-        for idx in (self.call_frame_base..self.var_names.len()).rev() {
-            if self.var_names.get(idx) == name {
-                self.scratch.var_values[idx] = value;
-                return Ok(());
-            }
-        }
-        Err(EvalError::new(
-            "script_unknown_ident",
-            format!("cannot assign to undeclared variable '{name}'"),
-            Some(span),
-        ))
-    }
-
-    #[inline]
-    fn lookup_var(&self, name: &str, span: Span) -> Result<ScriptValue, EvalError> {
-        for idx in (self.call_frame_base..self.var_names.len()).rev() {
-            if self.var_names.get(idx) == name {
-                return Ok(self.scratch.var_values[idx].clone());
-            }
-        }
-        Err(EvalError::new(
-            "script_unknown_ident",
-            format!("unknown variable '{name}'"),
-            Some(span),
-        ))
+    fn get_slot(&self, slot: u16) -> VmValue {
+        self.scratch.var_values[self.call_frame_base + slot as usize].clone()
     }
 }
 
 /// Evaluate a parsed [`Program`] with strict fuel budgeting against `host`, reusing
-/// `scratch` storage for lexical scopes and call arguments.
+/// `scratch` storage for lexical slots and call arguments.
 ///
 /// Top-level statements execute in declaration order. If a script defines a zero-argument
 /// `fn on_tick()` and has no top-level statements, `on_tick()` is invoked automatically.
@@ -529,22 +528,20 @@ pub fn evaluate_program_with_scratch<H: ScriptHost>(
     scratch: &mut EvalScratch,
 ) -> Result<EvalOutcome, (EvalError, u32)> {
     scratch.clear();
-    let mut eval = Evaluator::new(program, host, fuel_limit, scratch);
-    let outcome = if program.statements.is_empty() {
-        if let Some(on_tick) = eval.functions.get("on_tick") {
-            if on_tick.params.is_empty() {
-                let arg_base = eval.scratch.arg_stack.len();
-                eval.call_user_fn(on_tick, arg_base, on_tick.span)
-            } else {
-                Ok(ScriptValue::Null)
-            }
+    let compiled = &program.compiled;
+    let mut eval = Evaluator::new(compiled, host, fuel_limit, scratch);
+    let outcome = if compiled.statements.is_empty() {
+        if let Some(fn_idx) = compiled.on_tick_fn {
+            let func = &compiled.functions[fn_idx as usize];
+            let arg_base = eval.scratch.arg_stack.len();
+            eval.call_user_fn(func, arg_base, func.span)
         } else {
-            Ok(ScriptValue::Null)
+            Ok(VmValue::Null)
         }
     } else {
-        match eval.exec_stmts(&program.statements) {
+        match eval.exec_stmts(&compiled.statements) {
             Ok(Flow::Return(val)) => Ok(val),
-            Ok(Flow::None) => Ok(ScriptValue::Null),
+            Ok(Flow::None) => Ok(VmValue::Null),
             Ok(Flow::Break(s) | Flow::Continue(s)) => Err(EvalError::new(
                 "script_control_flow",
                 "break/continue outside loop",
@@ -556,7 +553,10 @@ pub fn evaluate_program_with_scratch<H: ScriptHost>(
     let fuel_used = eval.fuel_used();
     eval.scratch.clear();
     match outcome {
-        Ok(value) => Ok(EvalOutcome { value, fuel_used }),
+        Ok(value) => Ok(EvalOutcome {
+            value: value.into_script(&compiled.strings),
+            fuel_used,
+        }),
         Err(err) => Err((err, fuel_used)),
     }
 }
