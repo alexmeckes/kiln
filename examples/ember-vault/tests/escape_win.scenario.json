@@ -1,0 +1,28 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 470,
+  "seed": 19,
+  "checkpoint_at": 220,
+  "actions": [
+    { "actions": { "move_right": 1.0, "dash": 1.0 }, "hold": 2 },
+    { "actions": { "move_right": 1.0 }, "hold": 43 },
+    { "actions": { "move_up": 1.0, "dash": 1.0 }, "hold": 2 },
+    { "actions": { "move_up": 1.0 }, "hold": 107 },
+    { "actions": { "move_left": 1.0, "dash": 1.0 }, "hold": 2 },
+    { "actions": { "move_left": 1.0 }, "hold": 106 },
+    { "actions": { "move_down": 1.0, "dash": 1.0 }, "hold": 2 },
+    { "actions": { "move_down": 1.0 }, "hold": 66 },
+    { "actions": { "move_right": 1.0, "dash": 1.0 }, "hold": 2 },
+    { "actions": { "move_right": 1.0 }, "hold": 46 },
+    { "actions": { "move_up": 1.0, "dash": 1.0 }, "hold": 2 },
+    { "actions": { "move_up": 1.0 }, "hold": 90 }
+  ],
+  "assertions": [
+    { "op": "eq", "path": "/resources/engine.script_state@1/globals/won", "value": true },
+    { "op": "eq", "path": "/resources/engine.script_state@1/globals/lost", "value": false },
+    { "op": "eq", "path": "/resources/engine.script_state@1/globals/relics", "value": 5 },
+    { "op": "eq", "path": "/resources/engine.script_state@1/globals/exit_unlocked", "value": true },
+    { "op": "gte", "path": "/resources/engine.script_state@1/globals/score", "value": 1500 },
+    { "op": "eq", "path": "/resources/engine.script_state@1/last_errors", "value": [] }
+  ]
+}
