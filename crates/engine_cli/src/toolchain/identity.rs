@@ -3,6 +3,8 @@
 //! Exclusion is deliberately narrow: unknown code is simulation code. Cargo
 //! edges and literal Rust includes can promote excluded inputs back into that
 //! domain; unsupported source generators disable every exclusion.
+#[cfg(not(feature = "full-cli"))]
+use super::mini_toml as toml;
 use super::{
     BINDGEN_VERSION, BuildProfile, MAX_SOURCE_BYTES, Manifest, cargo_config_inputs, source_files,
 };

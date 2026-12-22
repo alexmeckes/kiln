@@ -29,6 +29,7 @@ full-cli = [
     "dep:rustix",
     "dep:tempfile",
     "dep:tiny_http",
+    "dep:toml",
     "platform-mock",
     "engine_features/text-shaping",
     "engine_runtime/text-shaping",
@@ -61,7 +62,7 @@ uuid = { workspace = true, features = ["v4"] }
 tiny_http = { path = "../vendor/tiny_http-0.12.0", version = "=0.12.0", optional = true }
 form_urlencoded = { version = "1.2", optional = true }
 percent-encoding = { version = "2.3", optional = true }
-toml = "0.9"
+toml = { version = "0.9", optional = true }
 tempfile = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
