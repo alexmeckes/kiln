@@ -10,11 +10,295 @@ use crate::CliError;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
+    fs,
     io::Read,
     path::{Path, PathBuf},
     process::{ChildStderr, Command as Process, Stdio},
     thread::JoinHandle,
 };
+
+pub(super) const ISOLATED_BUILD_DIR_ENV: &str = "ENGINE_ISOLATED_BUILD_DIR";
+pub(super) const DISABLE_FAST_LINKER_ENV: &str = "ENGINE_DISABLE_FAST_LINKER";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum BuildDirResolution {
+    SharedSdk(PathBuf),
+    ProjectPrivate(PathBuf),
+}
+
+impl BuildDirResolution {
+    pub(super) fn path(&self) -> &Path {
+        match self {
+            Self::SharedSdk(path) | Self::ProjectPrivate(path) => path,
+        }
+    }
+}
+
+fn env_flag_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    let Some(raw) = value.and_then(|v| v.to_str()) else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("0")
+        && !trimmed.eq_ignore_ascii_case("false")
+        && !trimmed.eq_ignore_ascii_case("no")
+        && !trimmed.eq_ignore_ascii_case("off")
+}
+
+fn is_symlink_or_non_dir(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_type().is_symlink() || !meta.is_dir(),
+        Err(_) => false,
+    }
+}
+
+fn ensure_writable_dir(dir: &Path) -> Option<PathBuf> {
+    // Reject symlinks on the directory itself or its immediate `.engine-cache` parent.
+    if is_symlink_or_non_dir(dir) {
+        return None;
+    }
+    if let Some(parent) = dir.parent()
+        && is_symlink_or_non_dir(parent)
+    {
+        return None;
+    }
+    if fs::create_dir_all(dir).is_err() {
+        return None;
+    }
+    if is_symlink_or_non_dir(dir) {
+        return None;
+    }
+    let probe = dir.join(".kiln-cache-dir");
+    if fs::symlink_metadata(&probe).is_ok_and(|m| m.file_type().is_symlink()) {
+        return None;
+    }
+    let writable = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&probe)
+        .is_ok();
+    if !writable {
+        return None;
+    }
+    fs::canonicalize(dir).ok()
+}
+
+fn os_cache_root_from(
+    xdg_cache_home: Option<&Path>,
+    home: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(xdg) = xdg_cache_home.filter(|p| !p.as_os_str().is_empty() && p.is_absolute()) {
+        return Some(xdg.join("kiln/build-cache"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = local_app_data;
+        home.filter(|p| !p.as_os_str().is_empty())
+            .map(|h| h.join("Library/Caches/kiln/build-cache"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        local_app_data
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|d| d.join("kiln").join("build-cache"))
+            .or_else(|| {
+                home.filter(|p| !p.as_os_str().is_empty())
+                    .map(|h| h.join(".cache").join("kiln").join("build-cache"))
+            })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = local_app_data;
+        home.filter(|p| !p.as_os_str().is_empty())
+            .map(|h| h.join(".cache/kiln/build-cache"))
+    }
+}
+
+fn os_cache_build_dir(canonical_sdk: &Path, cache_root: &Path) -> PathBuf {
+    let sdk_hash = crate::store::digest(canonical_sdk.to_string_lossy().as_bytes());
+    cache_root.join(&sdk_hash[..16])
+}
+
+fn resolve_build_dir_with(
+    root: &Path,
+    sdk: Option<&Path>,
+    isolated: bool,
+    os_cache_root: Option<&Path>,
+) -> BuildDirResolution {
+    let private = target_directory(root);
+    if isolated {
+        return BuildDirResolution::ProjectPrivate(private);
+    }
+    let Some(sdk) = sdk.filter(|p| !p.as_os_str().is_empty()) else {
+        return BuildDirResolution::ProjectPrivate(private);
+    };
+    let Ok(canonical_sdk) = fs::canonicalize(sdk) else {
+        return BuildDirResolution::ProjectPrivate(private);
+    };
+    if let Ok(canonical_root) = fs::canonicalize(root)
+        && canonical_sdk == canonical_root
+    {
+        return BuildDirResolution::ProjectPrivate(private);
+    }
+    if let Some(dir) = ensure_writable_dir(&canonical_sdk.join(".engine-cache/build")) {
+        return BuildDirResolution::SharedSdk(dir);
+    }
+    if let Some(cache_root) = os_cache_root
+        && let Some(dir) = ensure_writable_dir(&os_cache_build_dir(&canonical_sdk, cache_root))
+    {
+        return BuildDirResolution::SharedSdk(dir);
+    }
+    BuildDirResolution::ProjectPrivate(private)
+}
+
+/// Resolve the Cargo `build.build-dir` for `root`.
+///
+/// Final project binaries always stay under `<root>/.engine/target` (`--target-dir`).
+/// Intermediate crates (`deps/`, `build/`, `.fingerprint/`) share an SDK-scoped cache
+/// (`<sdk>/.engine-cache/build`, or OS cache dir keyed by SDK hash) so multiple games
+/// against the same SDK reuse compiled engine and third-party crates without recompiling
+/// `serde_core` or proc-macros. Set `ENGINE_ISOLATED_BUILD_DIR=1` to opt out.
+pub(super) fn resolve_build_dir(root: &Path) -> BuildDirResolution {
+    let isolated = env_flag_enabled(std::env::var_os(ISOLATED_BUILD_DIR_ENV).as_deref())
+        || std::env::var_os(super::cache_seed::SOURCE_VARIABLE).is_some();
+    if isolated || !super::has_manifest(root) {
+        return BuildDirResolution::ProjectPrivate(target_directory(root));
+    }
+    let sdk = super::manifest(root)
+        .ok()
+        .map(|(_, m)| m.engine_path)
+        .filter(|p| !p.as_os_str().is_empty());
+    let xdg = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let os_cache = os_cache_root_from(xdg.as_deref(), home.as_deref(), local_app_data.as_deref());
+    resolve_build_dir_with(root, sdk.as_deref(), isolated, os_cache.as_deref())
+}
+
+fn build_dir_config_arg(resolution: &BuildDirResolution) -> String {
+    let raw = match resolution {
+        BuildDirResolution::SharedSdk(path) => path.to_string_lossy().into_owned(),
+        BuildDirResolution::ProjectPrivate(_) => ".engine/target".to_owned(),
+    };
+    format!("build.build-dir={}", toml::Value::String(raw))
+}
+
+fn cargo_config_has_custom_linker(root: &Path) -> bool {
+    let mut locations: Vec<PathBuf> = root.ancestors().map(|dir| dir.join(".cargo")).collect();
+    if let Some(home) = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))
+    {
+        locations.push(home);
+    }
+    for dir in locations {
+        for name in ["config", "config.toml"] {
+            let file = dir.join(name);
+            let Ok(text) = fs::read_to_string(&file) else {
+                continue;
+            };
+            if text.contains("rustflags") || text.contains("linker") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn env_has_custom_linker<I, K, V>(vars: I) -> bool
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<str>,
+{
+    vars.into_iter().any(|(k, _)| {
+        let key = k.as_ref();
+        key == "RUSTFLAGS"
+            || key == "CARGO_ENCODED_RUSTFLAGS"
+            || (key.starts_with("CARGO_TARGET_")
+                && (key.ends_with("_RUSTFLAGS") || key.ends_with("_LINKER")))
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn fast_linker_config_arg(
+    host_triple: &str,
+    linker_name: &str,
+    phase: CargoPhase,
+    disabled: bool,
+    custom_linker_configured: bool,
+) -> Option<String> {
+    if disabled || custom_linker_configured || matches!(phase, CargoPhase::WasmBuild) {
+        return None;
+    }
+    if host_triple.is_empty() || !matches!(linker_name, "mold" | "lld") {
+        return None;
+    }
+    Some(format!(
+        "target.{host_triple}.rustflags=[\"-C\",\"link-arg=-fuse-ld={linker_name}\"]"
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_host_triple() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("x86_64-unknown-linux-gnu"),
+        "aarch64" => Some("aarch64-unknown-linux-gnu"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_fast_linker() -> Option<&'static str> {
+    static DETECTED: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *DETECTED.get_or_init(|| {
+        for (binary, flag) in [("mold", "mold"), ("ld.lld", "lld"), ("lld", "lld")] {
+            let on_path = std::env::var_os("PATH").is_some_and(|paths| {
+                std::env::split_paths(&paths).any(|dir| dir.join(binary).is_file())
+            });
+            if !on_path {
+                continue;
+            }
+            let supported = Process::new("cc")
+                .args([&format!("-fuse-ld={flag}"), "-Wl,--version"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            if supported {
+                return Some(flag);
+            }
+        }
+        None
+    })
+}
+
+fn apply_fast_linker(command: &mut Process, root: &Path, phase: CargoPhase) {
+    #[cfg(target_os = "linux")]
+    {
+        let disabled = env_flag_enabled(std::env::var_os(DISABLE_FAST_LINKER_ENV).as_deref());
+        let custom =
+            env_has_custom_linker(std::env::vars()) || cargo_config_has_custom_linker(root);
+        if let (Some(triple), Some(linker)) = (linux_host_triple(), detect_linux_fast_linker())
+            && let Some(cfg) = fast_linker_config_arg(triple, linker, phase, disabled, custom)
+        {
+            command.args(["--config", &cfg]);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (
+            command,
+            root,
+            phase,
+            cargo_config_has_custom_linker,
+            env_has_custom_linker::<std::iter::Empty<(&str, &str)>, &str, &str>,
+        );
+    }
+}
 
 const CAPTURE_BYTES: usize = 128 * 1024;
 const MAX_LINE_BYTES: usize = 256 * 1024;
@@ -179,14 +463,19 @@ pub(super) fn target_dir(command: &mut Process, directory: &Path) {
 }
 
 /// The pinned Cargo supports a separate build directory for fingerprints,
-/// dependency libraries and incremental state. Project builds and package
-/// cleanup must agree on both directories, even with a caller's Cargo config.
+/// dependency libraries and incremental state. Project builds keep final
+/// executables in `.engine/target` (`--target-dir`) while sharing intermediate
+/// crates across games in an SDK-scoped `build.build-dir` unless opted out.
 pub(super) fn project_target_dir(command: &mut Process, root: &Path) {
+    let resolution = resolve_build_dir(root);
+    let build_dir_arg = build_dir_config_arg(&resolution);
     target_dir(command, &target_directory(root));
     command
         .current_dir(root)
-        .args(["--config", r#"build.build-dir=".engine/target""#])
-        .env_remove("CARGO_BUILD_BUILD_DIR");
+        .args(["--config", &build_dir_arg])
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env_remove(ISOLATED_BUILD_DIR_ENV)
+        .env_remove(DISABLE_FAST_LINKER_ENV);
 }
 
 /// Metadata can cache a rustc version probe even though it compiles nothing.
@@ -200,6 +489,8 @@ pub(super) fn project_metadata(root: &Path) -> Process {
         .args(["--config", r#"build.build-dir=".engine""#])
         .env_remove("CARGO_BUILD_BUILD_DIR")
         .env_remove(super::cache_seed::SOURCE_VARIABLE)
+        .env_remove(ISOLATED_BUILD_DIR_ENV)
+        .env_remove(DISABLE_FAST_LINKER_ENV)
         .current_dir(root);
     command
 }
@@ -248,6 +539,7 @@ pub(super) fn run_cargo(
         .env("ENGINE_PROJECT_AUTHORING_ID", bindings.authoring)
         .envs(profile.environment());
     super::BuildSettings::for_project(root)?.apply(&mut command);
+    apply_fast_linker(&mut command, root, phase);
     use super::cli_source_stamp::{CLI, RENDERER};
     let wasm = matches!(phase, CargoPhase::WasmBuild);
     let cli_stamp = bindings
@@ -296,9 +588,12 @@ fn run_command_with_reader(
     start_stderr: impl FnOnce(ChildStderr) -> std::io::Result<JoinHandle<CapturedOutput>>,
 ) -> Result<CargoArtifacts, CliError> {
     let _progress = PhaseProgress::start(phase.name());
-    // This hint controls orchestration only. It must not become an undeclared
-    // option_env!/build-script input to otherwise identical compiled factories.
-    command.env_remove(super::cache_seed::SOURCE_VARIABLE);
+    // Orchestration hints must not become undeclared option_env!/build-script
+    // inputs to otherwise identical compiled factories.
+    command
+        .env_remove(super::cache_seed::SOURCE_VARIABLE)
+        .env_remove(ISOLATED_BUILD_DIR_ENV)
+        .env_remove(DISABLE_FAST_LINKER_ENV);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -891,5 +1186,223 @@ mod tests {
         let pid = error.details["pid"].as_u64().unwrap().to_string();
         let alive = Process::new("kill").args(["-0", &pid]).output().unwrap();
         assert!(!alive.status.success(), "owned child {pid} was not reaped");
+    }
+
+    #[test]
+    fn shared_sdk_build_dir_uses_sdk_cache_falls_back_to_os_cache_and_honors_isolation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sdk = tmp.path().join("sdk");
+        let project = tmp.path().join("game_a");
+        let os_cache = tmp.path().join("os_cache");
+        fs::create_dir_all(&sdk).unwrap();
+        fs::create_dir_all(&project).unwrap();
+
+        // 1. Writable SDK checkout uses `<sdk>/.engine-cache/build`.
+        let shared = resolve_build_dir_with(&project, Some(&sdk), false, Some(&os_cache));
+        assert_eq!(
+            shared,
+            BuildDirResolution::SharedSdk(
+                fs::canonicalize(sdk.join(".engine-cache/build")).unwrap()
+            )
+        );
+        assert!(build_dir_config_arg(&shared).starts_with("build.build-dir="));
+
+        // 2. Explicit isolation opts out back to project-private `.engine/target`.
+        let isolated = resolve_build_dir_with(&project, Some(&sdk), true, Some(&os_cache));
+        assert_eq!(
+            isolated,
+            BuildDirResolution::ProjectPrivate(target_directory(&project))
+        );
+        assert_eq!(
+            build_dir_config_arg(&isolated),
+            r#"build.build-dir=".engine/target""#
+        );
+
+        // 3. Self-referential SDK (`sdk == project`) stays project-private.
+        let self_sdk = resolve_build_dir_with(&project, Some(&project), false, Some(&os_cache));
+        assert_eq!(
+            self_sdk,
+            BuildDirResolution::ProjectPrivate(target_directory(&project))
+        );
+
+        // 4. Unwritable/non-directory `.engine-cache` falls back to OS cache dir keyed by SDK hash.
+        let ro_sdk = tmp.path().join("ro_sdk");
+        fs::create_dir_all(&ro_sdk).unwrap();
+        fs::write(ro_sdk.join(".engine-cache"), b"not-a-directory").unwrap();
+        let fallback = resolve_build_dir_with(&project, Some(&ro_sdk), false, Some(&os_cache));
+        let canonical_ro_sdk = fs::canonicalize(&ro_sdk).unwrap();
+        let expected_os_dir =
+            fs::canonicalize(os_cache_build_dir(&canonical_ro_sdk, &os_cache)).unwrap();
+        assert_eq!(fallback, BuildDirResolution::SharedSdk(expected_os_dir));
+
+        // 5. If both SDK cache and OS cache are unavailable, falls back to `.engine/target`.
+        let blocked_cache = tmp.path().join("blocked_cache");
+        fs::write(&blocked_cache, b"file-blocks-dir").unwrap();
+        let last_resort =
+            resolve_build_dir_with(&project, Some(&ro_sdk), false, Some(&blocked_cache));
+        assert_eq!(
+            last_resort,
+            BuildDirResolution::ProjectPrivate(target_directory(&project))
+        );
+    }
+
+    #[test]
+    fn shared_sdk_build_dir_shares_intermediates_while_keeping_project_targets_isolated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sdk = tmp.path().join("sdk");
+        fs::create_dir_all(sdk.join("crates/shared_dep/src")).unwrap();
+        fs::write(
+            sdk.join("crates/shared_dep/Cargo.toml"),
+            "[package]\nname = \"shared_dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(
+            sdk.join("crates/shared_dep/src/lib.rs"),
+            "pub fn answer() -> u32 { 42 }\n",
+        )
+        .unwrap();
+
+        let make_game = |name: &str, extra: u32| {
+            let root = tmp.path().join(name);
+            fs::create_dir_all(root.join("game/src")).unwrap();
+            fs::write(root.join("scene.json"), "{}").unwrap();
+            fs::write(
+                root.join("engine.toml"),
+                format!(
+                    "format_version = 1\nname = {name:?}\nentry_scene = \"scene.json\"\ngame_crate = \"game\"\nengine_path = {:?}\n",
+                    sdk.to_str().unwrap()
+                ),
+            )
+            .unwrap();
+            fs::write(
+                root.join("Cargo.toml"),
+                "[workspace]\nmembers = [\"game\"]\nresolver = \"2\"\n",
+            )
+            .unwrap();
+            fs::write(
+                root.join("game/Cargo.toml"),
+                format!(
+                    "[package]\nname = \"game\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nshared_dep = {{ path = {:?} }}\n",
+                    sdk.join("crates/shared_dep").to_str().unwrap()
+                ),
+            )
+            .unwrap();
+            fs::write(
+                root.join("game/src/main.rs"),
+                format!("fn main() {{ println!(\"{{}}\", shared_dep::answer() + {extra}); }}\n"),
+            )
+            .unwrap();
+            root
+        };
+
+        let game_a = make_game("game_a", 1);
+        let game_b = make_game("game_b", 2);
+        let build = |root: &Path| {
+            let mut cmd = Process::new("cargo");
+            cmd.arg(super::super::prerequisites::rust_selector()).args([
+                "build",
+                "--offline",
+                "-p",
+                "game",
+                "--message-format=json",
+            ]);
+            project_target_dir(&mut cmd, root);
+            run_command(cmd, &mut Vec::new(), CargoPhase::NativeBuild).unwrap()
+        };
+
+        let first = build(&game_a);
+        assert!(first.report.messages.compiled_artifacts >= 2);
+        let second = build(&game_b);
+        // `shared_dep` is reused fresh from `<sdk>/.engine-cache/build`; only `game` compiles.
+        assert!(
+            second.report.messages.fresh_artifacts >= 1,
+            "expected shared_dep cache hit: {:?}",
+            second.report.messages
+        );
+        assert!(sdk.join(".engine-cache/build/debug/deps").is_dir());
+        assert!(
+            target_directory(&game_a).join("debug/game").is_file()
+                || target_directory(&game_a).join("debug/game.exe").is_file()
+        );
+        assert!(
+            target_directory(&game_b).join("debug/game").is_file()
+                || target_directory(&game_b).join("debug/game.exe").is_file()
+        );
+    }
+
+    #[test]
+    fn fast_linker_config_honors_custom_flags_wasm_and_opt_out() {
+        assert_eq!(
+            fast_linker_config_arg(
+                "x86_64-unknown-linux-gnu",
+                "mold",
+                CargoPhase::NativeBuild,
+                false,
+                false
+            )
+            .as_deref(),
+            Some("target.x86_64-unknown-linux-gnu.rustflags=[\"-C\",\"link-arg=-fuse-ld=mold\"]")
+        );
+        assert_eq!(
+            fast_linker_config_arg(
+                "aarch64-unknown-linux-gnu",
+                "lld",
+                CargoPhase::RustTests,
+                false,
+                false
+            )
+            .as_deref(),
+            Some("target.aarch64-unknown-linux-gnu.rustflags=[\"-C\",\"link-arg=-fuse-ld=lld\"]")
+        );
+        // Never applied to Wasm, when opted out, or when custom linker/rustflags are set.
+        assert!(
+            fast_linker_config_arg(
+                "x86_64-unknown-linux-gnu",
+                "lld",
+                CargoPhase::WasmBuild,
+                false,
+                false
+            )
+            .is_none()
+        );
+        assert!(
+            fast_linker_config_arg(
+                "x86_64-unknown-linux-gnu",
+                "lld",
+                CargoPhase::NativeBuild,
+                true,
+                false
+            )
+            .is_none()
+        );
+        assert!(
+            fast_linker_config_arg(
+                "x86_64-unknown-linux-gnu",
+                "lld",
+                CargoPhase::NativeBuild,
+                false,
+                true
+            )
+            .is_none()
+        );
+        assert!(env_has_custom_linker([(
+            "RUSTFLAGS",
+            "-C target-cpu=native"
+        )]));
+        assert!(env_has_custom_linker([(
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+            "clang"
+        )]));
+        assert!(!env_has_custom_linker([("PATH", "/usr/bin")]));
+
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!cargo_config_has_custom_linker(tmp.path()));
+        fs::create_dir(tmp.path().join(".cargo")).unwrap();
+        fs::write(
+            tmp.path().join(".cargo/config.toml"),
+            "[target.x86_64-unknown-linux-gnu]\nlinker = \"clang\"\n",
+        )
+        .unwrap();
+        assert!(cargo_config_has_custom_linker(tmp.path()));
     }
 }

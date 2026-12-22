@@ -59,26 +59,23 @@ impl PackageStamp {
             command.env_remove(self.variable);
             return Ok(());
         };
-        let mut target = super::target_directory(root);
+        let resolution = super::cargo::resolve_build_dir(root);
+        let build_root = resolution.path().to_path_buf();
+        let mut relative_deps = std::path::PathBuf::new();
         if let Some(triple) = triple {
-            target.push(triple);
+            relative_deps.push(triple);
         }
-        let deps = target
-            .join(match profile {
-                BuildProfile::Dev => "debug",
-                BuildProfile::Release => "release",
-            })
-            .join("deps");
+        relative_deps.push(match profile {
+            BuildProfile::Dev => "debug",
+            BuildProfile::Release => "release",
+        });
+        relative_deps.push("deps");
+        let deps = build_root.join(&relative_deps);
         if self.needs_migration(&deps)? {
             // Cargo's package-scoped clean handles fingerprints, incremental units
-            // and dependents. Limit cleanup to this project's ordinary private target.
-            if fs::canonicalize(&deps).map_err(|e| CliError::io(&deps, e))? != deps {
-                return Err(CliError::new(
-                    "unsafe_build_cache",
-                    "The project compiler cache resolves outside its expected path",
-                    serde_json::json!({"path":deps}),
-                ));
-            }
+            // and dependents. Confine cleanup strictly to the resolved build-dir
+            // (project-private target or shared SDK build cache) with no symlinks.
+            validate_cleanable_deps_dir(&build_root, &relative_deps)?;
             let mut clean = Command::new("cargo");
             clean.arg(super::prerequisites::rust_selector()).args([
                 "clean",
@@ -99,12 +96,12 @@ impl PackageStamp {
                 .stderr(std::process::Stdio::inherit())
                 .stdout(std::process::Stdio::null())
                 .status()
-                .map_err(|e| CliError::io(&target, e))?;
+                .map_err(|e| CliError::io(&build_root, e))?;
             if !status.success() {
                 return Err(CliError::new(
                     "cli_cache_migration",
                     "Cargo could not retire the unstamped SDK dependency",
-                    serde_json::json!({"target":target,"exit_code":status.code()}),
+                    serde_json::json!({"target":build_root,"exit_code":status.code()}),
                 ));
             }
         }
@@ -162,6 +159,35 @@ impl PackageStamp {
         }
         Ok(false)
     }
+}
+
+fn validate_cleanable_deps_dir(build_root: &Path, relative_deps: &Path) -> Result<(), CliError> {
+    let deps = build_root.join(relative_deps);
+    let reject = || {
+        CliError::new(
+            "unsafe_build_cache",
+            "The project compiler cache resolves outside its expected path",
+            serde_json::json!({"path":deps}),
+        )
+    };
+    let root_meta = fs::symlink_metadata(build_root).map_err(|e| CliError::io(build_root, e))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err(reject());
+    }
+    let mut cursor = build_root.to_path_buf();
+    for component in relative_deps.components() {
+        cursor.push(component);
+        let meta = fs::symlink_metadata(&cursor).map_err(|e| CliError::io(&cursor, e))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(reject());
+        }
+    }
+    let canonical_root = fs::canonicalize(build_root).map_err(|e| CliError::io(build_root, e))?;
+    let canonical_deps = fs::canonicalize(&deps).map_err(|e| CliError::io(&deps, e))?;
+    if canonical_deps != canonical_root.join(relative_deps) {
+        return Err(reject());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -247,6 +273,30 @@ mod tests {
             )
             .unwrap();
             assert!(!CLI.needs_migration(deps).unwrap());
+        }
+    }
+
+    #[test]
+    fn cleanable_deps_validation_accepts_shared_build_dir_and_rejects_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared_root = tmp.path().join("sdk/.engine-cache/build");
+        let rel = Path::new("debug/deps");
+        fs::create_dir_all(shared_root.join(rel)).unwrap();
+        validate_cleanable_deps_dir(&shared_root, rel).unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = tmp.path().join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            let linked_root = tmp.path().join("linked_build");
+            fs::create_dir_all(linked_root.join("debug")).unwrap();
+            std::os::unix::fs::symlink(&outside, linked_root.join("debug/deps")).unwrap();
+            assert_eq!(
+                validate_cleanable_deps_dir(&linked_root, rel)
+                    .unwrap_err()
+                    .code,
+                "unsafe_build_cache"
+            );
         }
     }
 }
