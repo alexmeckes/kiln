@@ -353,6 +353,10 @@ pub(super) struct ViewReceipt {
 }
 pub(super) struct Batch {
     pub(super) static_instances: Option<wgpu::Buffer>,
+    /// Monotonic identifier for `static_instances` (`0` for dynamic batches).
+    pub(super) static_buffer_id: u64,
+    /// Precomputed GPU storage buffer of per-instance world AABBs for large static `InstanceSet`s.
+    pub(super) static_bounds: Option<wgpu::Buffer>,
     pub(super) casts_shadow: bool,
     /// Conservative world AABB `(min, max)` for main-camera and shadow frustum culling.
     /// `None` for skinned, morphed, or vertex-deformed batches (never culled).
@@ -549,6 +553,14 @@ impl EntityPresence {
     }
 }
 
+/// Which vertex buffer is currently bound to slot 1 (instance transforms/materials).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InstanceBufferSource {
+    Dynamic,
+    Static(u64),
+    GpuCulled,
+}
+
 /// Deduplicates redundant pipeline, bind-group, and buffer binds within one render pass.
 #[derive(Default)]
 pub(super) struct BatchPassState {
@@ -556,7 +568,7 @@ pub(super) struct BatchPassState {
     pub(super) cull_back: Option<bool>,
     pub(super) material_slot: Option<usize>,
     pub(super) skin: Option<Option<usize>>,
-    pub(super) dynamic_instances_bound: bool,
+    pub(super) instance_source: Option<InstanceBufferSource>,
     pub(super) geometry: Option<Geometry>,
 }
 
@@ -791,6 +803,8 @@ pub(super) struct ViewContainers {
     pub(super) visible_opaque: Vec<(usize, bool)>,
     pub(super) visible_shadow_batches: Vec<(usize, bool)>,
     pub(super) visible_instances: Vec<u32>,
+    pub(super) bundle_ops: Vec<render_bundle::BundleDrawOp>,
+    pub(super) bundle_op_batches: Vec<usize>,
     pub(super) bounds_spans: Vec<BoundsSpan>,
     pub(super) batches: Vec<Batch>,
     pub(super) sprite_materials: Vec<MaterialKey>,
@@ -847,6 +861,18 @@ impl ViewContainers {
             > staging::PER_BUFFER_LIMIT
         {
             self.visible_instances = Vec::new();
+        }
+        self.bundle_ops.clear();
+        if self.bundle_ops.capacity() * std::mem::size_of::<render_bundle::BundleDrawOp>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.bundle_ops = Vec::new();
+        }
+        self.bundle_op_batches.clear();
+        if self.bundle_op_batches.capacity() * std::mem::size_of::<usize>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.bundle_op_batches = Vec::new();
         }
         self.bounds_spans.clear();
         if self.bounds_spans.capacity() * std::mem::size_of::<BoundsSpan>()

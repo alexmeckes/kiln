@@ -664,6 +664,8 @@ mod tests {
     fn make_batch(start: u32, end: u32, bounds: Option<(Vec3, Vec3)>, casts_shadow: bool) -> Batch {
         Batch {
             static_instances: None,
+            static_buffer_id: 0,
+            static_bounds: None,
             casts_shadow,
             world_bounds: bounds,
             skin: None,

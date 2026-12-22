@@ -408,6 +408,14 @@ impl SceneRenderer {
         self.materials.clear();
         self.skin_pool.clear();
         self.morph_pool.clear();
+        self.skin_pool_generation = self.skin_pool_generation.wrapping_add(1);
+        self.morph_pool_generation = self.morph_pool_generation.wrapping_add(1);
+        self.geometry_generation = self.geometry_generation.wrapping_add(1);
+        self.instance_set_generation = self.instance_set_generation.wrapping_add(1);
+        self.opaque_bundles.invalidate();
+        if let Some(culler) = &mut self.gpu_cull {
+            culler.invalidate_cached_dispatch();
+        }
         let mut programs = self.programs.borrow_mut();
         programs.epoch = programs.epoch.wrapping_add(1);
         // Pending reservations remain until their owned futures settle, even after cancellation.
@@ -435,6 +443,7 @@ impl SceneRenderer {
     pub fn remove_texture(&mut self, asset_id: &str) {
         self.materials.clear();
         self.textures.remove(asset_id);
+        self.opaque_bundles.invalidate();
     }
     pub fn missing_textures(
         &self,
@@ -531,6 +540,12 @@ impl SceneRenderer {
         self.instance_sets.retain(|_, c| c.mesh != asset_id);
         self.materials.clear();
         self.assets.remove(asset_id);
+        self.geometry_generation = self.geometry_generation.wrapping_add(1);
+        self.instance_set_generation = self.instance_set_generation.wrapping_add(1);
+        self.opaque_bundles.invalidate();
+        if let Some(culler) = &mut self.gpu_cull {
+            culler.invalidate_cached_dispatch();
+        }
     }
     /// Validate dormant authored mesh effects too, before a future burst can reveal an unsupported asset.
     pub fn validate_particle_mesh_assets(&self, ids: &[String]) -> Result<(), RenderError> {
@@ -765,6 +780,8 @@ impl SceneRenderer {
             drop(cache);
             self.config.width = width;
             self.config.height = height;
+            self.surface_generation = self.surface_generation.wrapping_add(1);
+            self.opaque_bundles.invalidate();
             self.active_view_size = self.primary_resolution().internal;
             if let Some(surface) = &self.surface {
                 surface.configure(&self.device, &self.config);
@@ -1545,6 +1562,7 @@ impl SceneRenderer {
                 })
                 .collect();
             self.terrain_meshes.insert(key, meshes);
+            self.geometry_generation = self.geometry_generation.wrapping_add(1);
         }
         Ok(sources.into_keys().collect())
     }

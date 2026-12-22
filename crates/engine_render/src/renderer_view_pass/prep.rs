@@ -664,6 +664,7 @@ impl SceneRenderer {
                 .sum();
             if excess_bytes > 4 * 1024 * 1024 || self.morph_pool.len() > morph_uploads.max(16) {
                 self.morph_pool.truncate(morph_uploads);
+                self.morph_pool_generation = self.morph_pool_generation.wrapping_add(1);
             }
         }
         Ok(())
@@ -745,6 +746,8 @@ impl SceneRenderer {
                 batch_cull_back(&material, &buffers.instances[start as usize..end as usize]);
             buffers.batches.push(Batch {
                 static_instances: None,
+                static_buffer_id: 0,
+                static_bounds: None,
                 casts_shadow: true,
                 world_bounds,
                 skin,
@@ -938,6 +941,8 @@ impl SceneRenderer {
                     let batch_idx = buffers.batches.len();
                     buffers.batches.push(Batch {
                         static_instances: None,
+                        static_buffer_id: 0,
+                        static_bounds: None,
                         casts_shadow: true,
                         world_bounds: inst_bounds,
                         geometry,

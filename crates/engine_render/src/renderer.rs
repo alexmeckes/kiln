@@ -41,6 +41,8 @@ mod effects;
 mod glb;
 #[path = "renderer_gpu_bounds.rs"]
 mod gpu_bounds;
+#[path = "renderer_gpu_cull.rs"]
+mod gpu_cull;
 #[path = "renderer_gpu_particles.rs"]
 mod gpu_particles;
 #[path = "renderer_gpu_particles_shader.rs"]
@@ -91,6 +93,8 @@ mod procedural;
 mod program_gpu;
 #[path = "renderer_program_shader.rs"]
 mod program_shader;
+#[path = "renderer_render_bundle.rs"]
+mod render_bundle;
 #[path = "renderer_soft_particles.rs"]
 mod soft_particles;
 #[path = "renderer_stability.rs"]
@@ -459,6 +463,18 @@ pub struct SceneRenderer {
     particle_scratch: particle_scratch::Pool,
     view_containers: ViewContainers,
     scene_bvh: bvh::SceneBvh,
+    gpu_cull_caps: gpu_cull::GpuCullCapabilities,
+    gpu_cull: Option<gpu_cull::GpuCuller>,
+    opaque_bundles: render_bundle::OpaqueBundleCache,
+    surface_generation: u64,
+    shadow_group_generation: u64,
+    instance_buffer_generation: u64,
+    instance_data_revision: u64,
+    skin_pool_generation: u64,
+    morph_pool_generation: u64,
+    geometry_generation: u64,
+    instance_set_generation: u64,
+    next_static_buffer_id: u64,
     prepared_transforms: Vec<PreparedTransform>,
     prepared_transforms_key: Option<(usize, usize)>,
     frame_local_shadow: Option<FrameLocalShadowKey>,
@@ -674,6 +690,50 @@ impl SceneRenderer {
     /// 3D instances culled by main-camera frustum culling on the last primary frame.
     pub fn main_culled_instances(&self) -> u32 {
         self.main_culled_instances
+    }
+
+    /// Enable or disable cached `wgpu::RenderBundle` recording for opaque camera passes.
+    pub fn set_render_bundles_enabled(&mut self, enabled: bool) {
+        if self.opaque_bundles.enabled != enabled {
+            self.opaque_bundles.enabled = enabled;
+            self.opaque_bundles.invalidate();
+        }
+    }
+
+    /// Enable or disable GPU compute frustum culling when supported by the adapter.
+    pub fn set_gpu_culling_enabled(&mut self, enabled: bool) {
+        if let Some(culler) = &mut self.gpu_cull
+            && culler.enabled != enabled
+        {
+            culler.enabled = enabled;
+            culler.invalidate_cached_dispatch();
+            self.opaque_bundles.invalidate();
+        }
+    }
+
+    /// Whether the active adapter/device supports GPU compute frustum culling + `draw_indexed_indirect`.
+    pub fn gpu_culling_supported(&self) -> bool {
+        self.gpu_cull_caps.supported
+    }
+
+    /// Cumulative opaque `wgpu::RenderBundle` cache hits across views.
+    pub fn render_bundle_hits(&self) -> u64 {
+        self.opaque_bundles.hits
+    }
+
+    /// Cumulative opaque `wgpu::RenderBundle` cache misses (rebuilds) across views.
+    pub fn render_bundle_misses(&self) -> u64 {
+        self.opaque_bundles.misses
+    }
+
+    /// Cumulative opaque `wgpu::RenderBundle` explicit cache invalidations.
+    pub fn render_bundle_invalidations(&self) -> u64 {
+        self.opaque_bundles.invalidations
+    }
+
+    /// Cumulative GPU compute frustum-culling pass dispatches.
+    pub fn gpu_cull_dispatches(&self) -> u64 {
+        self.gpu_cull.as_ref().map_or(0, |c| c.dispatches)
     }
 
     /// Opaque 3D batches drawn in front-to-back Early-Z order on the last primary frame.

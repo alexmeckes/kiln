@@ -426,13 +426,24 @@ impl SceneRenderer {
             &adapter_limits,
             gpu_particles_supported,
         );
+        let gpu_cull_caps = gpu_cull::GpuCullCapabilities::detect(
+            info.backend,
+            &downlevel,
+            adapter.features(),
+            &limits,
+        );
+        let required_features = if gpu_cull_caps.supported {
+            wgpu::Features::INDIRECT_FIRST_INSTANCE
+        } else {
+            wgpu::Features::empty()
+        };
         let max_dimension = limits.max_texture_dimension_2d;
         let max_storage_buffers = limits.max_storage_buffers_per_shader_stage;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Scene renderer"),
                 required_limits: limits,
-                required_features: wgpu::Features::empty(),
+                required_features,
                 ..Default::default()
             })
             .await
@@ -800,8 +811,11 @@ impl SceneRenderer {
                 0.,
             )
         });
+        let gpu_cull = gpu_cull_caps
+            .supported
+            .then(|| gpu_cull::GpuCuller::new(&device));
         let instance_capacity = 256;
-        let instance_buffer = instance_buffer(&device, instance_capacity);
+        let instance_buffer = instance_buffer(&device, instance_capacity, gpu_cull.is_some());
         let line_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Editor world lines"),
             size: (4096 + 2 * engine_model::MAX_DEBUG_SEGMENTS) as u64
@@ -1015,6 +1029,18 @@ impl SceneRenderer {
             particle_scratch: particle_scratch::Pool::default(),
             view_containers: ViewContainers::default(),
             scene_bvh: bvh::SceneBvh::default(),
+            gpu_cull_caps,
+            gpu_cull,
+            opaque_bundles: render_bundle::OpaqueBundleCache::default(),
+            surface_generation: 0,
+            shadow_group_generation: 0,
+            instance_buffer_generation: 1,
+            instance_data_revision: 0,
+            skin_pool_generation: 0,
+            morph_pool_generation: 0,
+            geometry_generation: 0,
+            instance_set_generation: 0,
+            next_static_buffer_id: 0,
             prepared_transforms: Vec::new(),
             prepared_transforms_key: None,
             frame_local_shadow: None,

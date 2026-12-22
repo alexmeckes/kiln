@@ -117,6 +117,9 @@ pub(super) enum FrustumContainment {
     Inside,
 }
 
+/// Packed `f32` frustum plane tuple `(plane, abs_plane_xyz, abs_sum)` for GPU compute culling.
+pub(super) type RawGpuPlane = ([f32; 4], [f32; 3], [f32; 4]);
+
 #[derive(Clone, Copy)]
 pub(super) struct FrustumPlanes {
     finite: bool,
@@ -173,6 +176,19 @@ impl FrustumPlanes {
     /// frusta always return `true` so uncertain math can never drop a caster.
     pub(super) fn intersects_aabb(&self, min: glam::Vec3, max: glam::Vec3) -> bool {
         self.classify_aabb(min, max) != FrustumContainment::Outside
+    }
+
+    /// Export the 6 frustum planes in `f32` for GPU compute frustum culling.
+    pub(super) fn gpu_planes(&self) -> (bool, [RawGpuPlane; 6]) {
+        let planes = std::array::from_fn(|i| {
+            let (plane, abs_plane, abs_sum) = self.planes[i];
+            (
+                plane.as_vec4().to_array(),
+                abs_plane.as_vec3().to_array(),
+                abs_sum.as_vec4().to_array(),
+            )
+        });
+        (self.finite, planes)
     }
 }
 
