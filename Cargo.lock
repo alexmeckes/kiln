@@ -1322,6 +1322,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_dylib"
+version = "0.1.0"
+dependencies = [
+ "engine_core",
+ "engine_features",
+ "engine_model",
+ "engine_runtime",
+]
+
+[[package]]
 name = "engine_features"
 version = "0.1.0"
 dependencies = [

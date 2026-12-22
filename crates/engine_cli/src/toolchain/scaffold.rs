@@ -121,6 +121,8 @@ pub struct ScaffoldOptions {
     pub sdk_path: Option<PathBuf>,
     /// Portable Git repository URL for Kiln crates instead of a local SDK path.
     pub sdk_git: Option<String>,
+    /// Omit `app_web/` and Wasm dependencies to scaffold a pure-native desktop Rust project.
+    pub native_only: bool,
 }
 
 fn portable_slash_path(path: &Path) -> String {
@@ -258,6 +260,12 @@ pub fn scaffold_with_options(
     let root = fs::canonicalize(path).map_err(|e| CliError::io(path, e))?;
     let display_root = display_path(&root);
 
+    let sdk_has_lock = match (&explicit_sdk, &default_sdk) {
+        (Some((_, resolved)), _) => resolved.join("Cargo.lock").is_file(),
+        (_, Some(resolved)) => resolved.join("Cargo.lock").is_file(),
+        _ => false,
+    };
+
     let sdk_ref = if let Some(url) = sdk_git {
         SdkRef::Git { url }
     } else if let Some((_raw, resolved)) = explicit_sdk {
@@ -333,7 +341,15 @@ pub fn scaffold_with_options(
             format!("{name} = {{ {inner}, {extra} }}")
         }
     };
-    let workspace = include_str!("../../templates/workspace.toml");
+    let workspace_raw = include_str!("../../templates/workspace.toml");
+    let workspace = if options.native_only {
+        workspace_raw.replace(
+            "members = [\"game\", \"app_native\", \"app_web\"]",
+            "members = [\"game\", \"app_native\"]",
+        )
+    } else {
+        workspace_raw.to_owned()
+    };
     let package = |name: &str| {
         format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")
     };
@@ -396,10 +412,9 @@ game = {{ path = "../game" }}
     let mut files = BTreeMap::from([
         ("README.md", "# Game project\n\nRun `kiln feedback --project . --request tests/advance.scenario.json` for the first gameplay assertion, or play natively with live scene hot-reload via `kiln play --project . --hot-reload`. Build the native/Wasm pair with `kiln build --project . --profile dev` when you need Kiln Studio (`kiln dev --project .`) or cross-runtime verification.\n\nEdit a single scene field safely with `kiln set --project . --entity <UUID-or-label> --component <kind> --pointer </field> --value <json>`, and run the instant 5-pillar zero-compile health gate with `kiln health --project . --compact`.\n\nImport source art with `kiln asset-import --project . --path sources/asset.png`; use `result.asset_id` in components. `kiln sprites --project . --request REQUEST.json` supports guarded pixel-based setup.\n\nAfter edits finish, run `kiln verify --project . --output .engine/evidence/acceptance-01` (use a fresh output directory each time). This builds, tests, checks authored/live UI, compares native/Wasm simulation and save continuation, exports, and checks WebGL/WebGPU. Requires Python 3.9+, Node 22+, the SDK npm dependencies and Chromium.\n\nFor development, add `--mode iteration` to run dev build/tests/authored UI/native-Wasm parity/save checks without release export or a browser. Reports mark skipped coverage and `full_acceptance:false`. Full mode remains the default and requires both backends for full acceptance.\n\nOptional `verification.json` selects a project browser hook and UI viewports/explicit allowances. See the SDK's `docs/guides/game-verification.md`, `docs/reference/sprites.md`, and `docs/guides/agent-quickstart.md`. The default browser check proves startup; write a project hook to exercise gameplay.\n".into()),
         ("engine.toml", toml::to_string_pretty(&manifest).unwrap()),
-        ("Cargo.toml", workspace.into()),
+        ("Cargo.toml", workspace),
         ("game/Cargo.toml", game),
         ("app_native/Cargo.toml", native),
-        ("app_web/Cargo.toml", web),
         ("game/src/lib.rs", game_lib_rs),
         (
             "app_native/src/main.rs",
@@ -414,16 +429,19 @@ game = {{ path = "../game" }}
             include_str!("../../templates/authoring.rs").into(),
         ),
         (
-            "app_web/src/lib.rs",
-            include_str!("../../templates/web.rs").into(),
-        ),
-        (
             "rust-toolchain.toml",
             include_str!("../../../../rust-toolchain.toml").into(),
         ),
         (".gitignore", "/target/\n/.engine/\n/exports/\n".into()),
     ]);
-    if write_local_lock {
+    if !options.native_only {
+        files.insert("app_web/Cargo.toml", web);
+        files.insert(
+            "app_web/src/lib.rs",
+            include_str!("../../templates/web.rs").into(),
+        );
+    }
+    if write_local_lock && !options.native_only {
         // Resolved from the SDK pins for these three workspace members. Native
         // feedback uses --locked even on the first request.
         files.insert(
@@ -445,8 +463,38 @@ game = {{ path = "../game" }}
         fs::create_dir_all(target.parent().unwrap()).map_err(|e| CliError::io(&target, e))?;
         atomic_write_new(&target, text.as_bytes())?;
     }
+    if options.native_only && write_local_lock && sdk_has_lock {
+        // Seed from the SDK-pinned template lockfile first so transitive versions
+        // (e.g. `wasm-bindgen = 0.2.129`) match the SDK exactly when `desktop.rs`
+        // adds `engine_desktop`/`engine_render`, then let `cargo metadata --offline`
+        // prune the omitted `app_web` member so `--locked` succeeds immediately.
+        let lock_path = root.join("Cargo.lock");
+        atomic_write_new(
+            &lock_path,
+            include_str!("../../templates/game.Cargo.lock").as_bytes(),
+        )?;
+        let status = std::process::Command::new("cargo")
+            .args([
+                prerequisites::rust_selector(),
+                "metadata",
+                "--offline",
+                "--format-version",
+                "1",
+                "--config",
+                r#"build.build-dir=".engine""#,
+            ])
+            .env_remove("CARGO_BUILD_BUILD_DIR")
+            .current_dir(&root)
+            .output();
+        let _ = fs::remove_dir_all(root.join(".engine"));
+        if let Ok(output) = status
+            && !output.status.success()
+        {
+            let _ = fs::remove_file(&lock_path);
+        }
+    }
     Ok(
-        json!({"project":display_root,"template":template.name(),"manifest":manifest,"next":"kiln feedback --project <path> --request <path>/tests/advance.scenario.json","verify":"kiln verify --project <path> --output <path>/.engine/evidence/acceptance-01","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
+        json!({"project":display_root,"template":template.name(),"native_only":options.native_only,"manifest":manifest,"next":"kiln feedback --project <path> --request <path>/tests/advance.scenario.json","verify":"kiln verify --project <path> --output <path>/.engine/evidence/acceptance-01","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
     )
 }
 
@@ -927,6 +975,7 @@ mod tests {
             ScaffoldOptions {
                 sdk_path: Some(fake_sdk.clone()),
                 sdk_git: None,
+                native_only: false,
             },
         )
         .unwrap();
@@ -954,6 +1003,7 @@ mod tests {
             ScaffoldOptions {
                 sdk_path: None,
                 sdk_git: Some(git_url.into()),
+                native_only: false,
             },
         )
         .unwrap();
@@ -969,5 +1019,71 @@ mod tests {
         assert!(parsed_git_manifest.engine_path.is_dir());
         let health = crate::health::build_project_health(&git_project, 10).unwrap();
         assert_eq!(health["passed"], true, "{health}");
+    }
+
+    #[test]
+    fn scaffold_native_only_omits_app_web_and_resolves_locked_without_wasm() {
+        let base = tempfile::tempdir().unwrap();
+        let project = base.path().join("pure-native-game");
+        let receipt = scaffold_with_options(
+            &project,
+            ScaffoldTemplate::Action3d,
+            ScaffoldOptions {
+                sdk_path: None,
+                sdk_git: None,
+                native_only: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(receipt["native_only"], true);
+        assert!(!project.join("app_web").exists());
+        let workspace_toml = fs::read_to_string(project.join("Cargo.toml")).unwrap();
+        assert!(workspace_toml.contains(r#"members = ["game", "app_native"]"#));
+        assert!(!workspace_toml.contains("app_web"));
+        assert!(project.join("Cargo.lock").is_file());
+        let lock = fs::read_to_string(project.join("Cargo.lock")).unwrap();
+        assert!(!lock.contains("name = \"engine_project_web\""));
+        assert!(!lock.contains("name = \"engine_web\""));
+        assert!(lock.contains("name = \"engine_project_native\""));
+        // Pure-native project resolves cleanly with `cargo metadata --locked --offline`.
+        let status = std::process::Command::new("cargo")
+            .args([
+                prerequisites::rust_selector(),
+                "metadata",
+                "--locked",
+                "--offline",
+                "--format-version",
+                "1",
+            ])
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        // Native desktop player wrapper generation succeeds without `app_web/`.
+        let (_, manifest) = super::manifest(&project).unwrap();
+        let wrapper = super::desktop::native_wrapper_manifest(&project, &manifest.engine_path)
+            .expect("native wrapper manifest for pure-native project");
+        assert!(wrapper.contains("engine_desktop"));
+        assert!(!wrapper.contains("engine_web"));
+
+        // CLI flag `--native-only` parses cleanly on `kiln new`.
+        use clap::Parser;
+        let parsed = crate::Cli::try_parse_from([
+            "kiln",
+            "new",
+            "my-desktop-game",
+            "--template",
+            "3d-action",
+            "--native-only",
+        ])
+        .unwrap();
+        let crate::Command::New { native_only, .. } = parsed.command else {
+            panic!("expected New command");
+        };
+        assert!(native_only);
     }
 }

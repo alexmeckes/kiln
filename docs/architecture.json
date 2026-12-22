@@ -163,6 +163,17 @@
         "bundled-arena"
       ]
     },
+    "engine_dylib": {
+      "role": "composition",
+      "normal": [
+        "engine_core",
+        "engine_features",
+        "engine_model",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": []
+    },
     "engine_cli": {
       "role": "authoring",
       "normal": [

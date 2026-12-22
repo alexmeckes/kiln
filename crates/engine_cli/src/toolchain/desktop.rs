@@ -52,8 +52,9 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
         .arg("--target")
         .arg(&host)
         .current_dir(&sdk);
-    super::cargo::target_dir(&mut command, &target);
+    super::cargo::desktop_target_dir(&mut command, project, &sdk, &target);
     settings.apply(&mut command);
+    super::cargo::apply_fast_linker(&mut command, project, CargoPhase::DesktopBuild);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
     let source_hash = fingerprint(&sdk, &host, super::BuildSettings::for_project(project)?)?;
@@ -198,18 +199,19 @@ fn fingerprint(sdk: &Path, host: &str, settings: super::BuildSettings) -> Result
 fn compiler_environment(settings: super::BuildSettings) -> BTreeMap<String, String> {
     let mut environment: BTreeMap<_, _> = std::env::vars()
         .filter(|(name, _)| {
-            name.starts_with("CARGO_PROFILE_")
-                || name.starts_with("CARGO_BUILD_")
-                || name.starts_with("CARGO_TARGET_")
-                || [
-                    "RUSTFLAGS",
-                    "CARGO_ENCODED_RUSTFLAGS",
-                    "RUSTC_WRAPPER",
-                    "RUSTC_WORKSPACE_WRAPPER",
-                    "CARGO_INCREMENTAL",
-                    "MACOSX_DEPLOYMENT_TARGET",
-                ]
-                .contains(&name.as_str())
+            name != "CARGO_BUILD_BUILD_DIR"
+                && (name.starts_with("CARGO_PROFILE_")
+                    || name.starts_with("CARGO_BUILD_")
+                    || name.starts_with("CARGO_TARGET_")
+                    || [
+                        "RUSTFLAGS",
+                        "CARGO_ENCODED_RUSTFLAGS",
+                        "RUSTC_WRAPPER",
+                        "RUSTC_WORKSPACE_WRAPPER",
+                        "CARGO_INCREMENTAL",
+                        "MACOSX_DEPLOYMENT_TARGET",
+                    ]
+                    .contains(&name.as_str()))
         })
         .collect();
     environment.insert(
@@ -826,8 +828,10 @@ pub(crate) fn build_native_player(
         .env("ENGINE_PROJECT_BUILD_ID", identity)
         .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity)
         .envs(profile.environment());
-    super::cargo::target_dir(&mut command, &target);
+    super::cargo::desktop_target_dir(&mut command, project, sdk, &target);
     settings.apply(&mut command);
+    super::cargo::apply_fast_linker(&mut command, project, CargoPhase::DesktopBuild);
+    super::cargo::apply_dev_codegen_backend(&mut command, profile, CargoPhase::DesktopBuild);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
     let executable = artifacts.desktop.ok_or_else(|| {
