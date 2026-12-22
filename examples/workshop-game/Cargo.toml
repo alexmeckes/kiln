@@ -5,7 +5,7 @@ resolver = "3"
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 strip = "debuginfo"
 
 [profile.wasm-release]
@@ -16,4 +16,21 @@ codegen-units = 1
 strip = "symbols"
 
 [profile.dev.package."*"]
+opt-level = 0
+debug = false
+incremental = false
+
+[profile.dev.package.rapier3d]
+opt-level = 1
+
+[profile.dev.package.parry3d]
+opt-level = 1
+
+[profile.dev.package.nalgebra]
+opt-level = 1
+
+[profile.dev.package.glam]
+opt-level = 1
+
+[profile.dev.package.simba]
 opt-level = 1

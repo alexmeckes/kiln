@@ -33,12 +33,14 @@ precedence over an in-flight refresh.
 
 ## Stable project build settings
 
-Engine-managed builds default to two Cargo jobs. Set the project's limit once in
-`engine.toml`; integers from 1 through 64 are accepted:
+Engine-managed builds default to automatic host parallelism
+(`std::thread::available_parallelism()`, clamped to 1 through 64) while keeping
+build identities deterministic across machines with different core counts. To pin
+a project-wide limit in `engine.toml`, set an integer from 1 through 64:
 
 ```toml
 [build]
-jobs = 2
+jobs = 4
 ```
 
 ### Omit 2D physics from a 3D game
@@ -104,16 +106,19 @@ caller values do not change freshness. `build_settings.jobs` reports the effecti
 limit; `caller_job_limit_overridden` reports whether that caller variable was set.
 Direct `cargo` commands remain outside this engine policy.
 
-The orchestrator sets the Cargo process environment and a `build.jobs` command-line
-configuration override. Explicit Cargo `[env]` declarations can still set a
-build script's environment; those configuration files remain fingerprinted. Unless
-`ENGINE_BUILD_JOBS` is set, the actual job limit stays pinned to the project
-setting. Cargo documents the [configuration precedence](https://doc.rust-lang.org/cargo/reference/config.html#command-line-overrides).
-The project's jobs remain part of identity because build scripts can observe
-execution settings (`CARGO_BUILD_JOBS`).
-Changing the project setting conservatively invalidates native and Wasm builds;
-other compiler flags, profile settings, Cargo configuration and dependency locks
-remain guarded. This is not a hermetic compiler environment.
+The orchestrator sets `CARGO_BUILD_JOBS` to the canonical project identity value
+(the explicit `[build].jobs` limit if pinned, otherwise `"2"`) and passes a
+`build.jobs` command-line configuration override for actual scheduling
+(`ENGINE_BUILD_JOBS` if set, else explicit `[build].jobs`, else host
+`available_parallelism()` clamped to `1..=64`). Explicit Cargo `[env]` declarations
+can still set a build script's environment; those configuration files remain
+fingerprinted. Cargo documents the [configuration precedence](https://doc.rust-lang.org/cargo/reference/config.html#command-line-overrides).
+An explicit `[build].jobs` value remains part of identity because build scripts can
+observe `CARGO_BUILD_JOBS`; omitting it keeps identities invariant across machines
+with different core counts. Changing an explicit project setting conservatively
+invalidates native and Wasm builds; other compiler flags, profile settings, Cargo
+configuration and dependency locks remain guarded. This is not a hermetic compiler
+environment.
 
 `ENGINE_BUILD_JOBS=N` (an integer from 1 through 64) in the engine process
 environment runs every engine-managed Cargo child of that command with `N` jobs

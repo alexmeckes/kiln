@@ -101,12 +101,12 @@ impl ScaffoldTemplate {
     fn build_settings(self) -> BuildSettings {
         match self {
             Self::Action3d => BuildSettings {
-                jobs: 2,
+                jobs: None,
                 physics2d: false,
                 physics3d: true,
             },
             Self::Game | Self::Horde2d | Self::Tactics2d => BuildSettings {
-                jobs: 2,
+                jobs: None,
                 physics2d: true,
                 physics3d: false,
             },

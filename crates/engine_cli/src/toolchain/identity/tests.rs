@@ -193,7 +193,7 @@ fn caller_jobs_do_not_change_identity_but_project_jobs_and_compiler_flags_do() {
             .collect(),
         boundary: Default::default(),
         settings: super::super::BuildSettings {
-            jobs: 3,
+            jobs: Some(3),
             ..Default::default()
         },
     };
