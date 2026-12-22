@@ -302,7 +302,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
         _ => None,
     };
     let build = super::native_build::prepare_with_guard(
-        project,
+        project.root(),
         original_context
             .as_ref()
             .map(|context| context.source_hash.as_str()),

@@ -1,0 +1,32 @@
+[package]
+name = "engine_cli_toolchain"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+full = [
+    "engine_cli_core/clap",
+    "engine_cli_core/toml",
+    "dep:clap",
+    "dep:fs2",
+    "dep:tempfile",
+    "dep:toml",
+    "dep:uuid",
+]
+
+[dependencies]
+clap = { workspace = true, optional = true }
+engine_cli_core = { workspace = true, default-features = false }
+fs2 = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile = { workspace = true, optional = true }
+toml = { version = "0.9", optional = true }
+uuid = { workspace = true, features = ["v4"], optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+toml = "0.9"

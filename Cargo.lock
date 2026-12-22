@@ -1243,6 +1243,10 @@ dependencies = [
  "bevy_ecs",
  "clap",
  "engine_assets",
+ "engine_cli_core",
+ "engine_cli_inspect",
+ "engine_cli_package",
+ "engine_cli_toolchain",
  "engine_core",
  "engine_desktop",
  "engine_features",
@@ -1263,6 +1267,65 @@ dependencies = [
  "sha2",
  "tempfile",
  "tiny_http",
+ "toml 0.9.12+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
+name = "engine_cli_core"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml 0.9.12+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
+name = "engine_cli_inspect"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "engine_assets",
+ "engine_cli_core",
+ "engine_core",
+ "engine_features",
+ "engine_model",
+ "engine_runtime",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "engine_cli_package"
+version = "0.1.0"
+dependencies = [
+ "engine_cli_core",
+ "engine_desktop",
+ "engine_platform_host",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "engine_cli_toolchain"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "engine_cli_core",
+ "fs2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "uuid",
 ]

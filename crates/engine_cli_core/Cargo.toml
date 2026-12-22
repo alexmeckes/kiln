@@ -1,0 +1,22 @@
+[package]
+name = "engine_cli_core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+clap = ["dep:clap"]
+toml = ["dep:toml"]
+
+[dependencies]
+clap = { workspace = true, optional = true }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
+toml = { version = "0.9", optional = true }
+uuid = { workspace = true, features = ["v4"] }
+
+# Match engine_cli's native Apple Silicon SHA-256 acceleration.
+[target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
+sha2 = { workspace = true, features = ["asm"] }

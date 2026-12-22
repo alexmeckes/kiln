@@ -1,146 +1,24 @@
 //! Minimal toolchain surface for slim `engine-feedback-worker` builds (`not(feature = "full-cli")`).
 pub mod feedback;
-#[allow(dead_code, unused_imports)]
-mod identity;
-pub(super) mod mini_toml;
-#[allow(dead_code)]
-mod settings;
-mod source_inputs;
 
-pub use settings::BuildSettings;
-use source_inputs::{
+#[allow(unused_imports)]
+use engine_cli_toolchain::source_inputs::{
     cargo_config_inputs, check_source_count, manifest_input, source_file_key, source_files,
     visit_source_files, walk_source_files,
 };
-
-use crate::{
-    CliError,
-    project::confined_path,
-    store::{digest, read_bounded},
+pub use engine_cli_toolchain::{
+    BuildProfile, BuildSettings, Manifest, ManifestRuntime, has_manifest, identity, manifest,
+    mini_toml,
 };
-use serde::{Deserialize, Serialize};
+
+use crate::CliError;
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
 
-const BINDGEN_VERSION: &str = "0.2.129";
-const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BuildProfile {
-    Dev,
-    #[default]
-    Release,
-}
-
-impl BuildProfile {
-    fn environment(self) -> BTreeMap<&'static str, &'static str> {
-        match self {
-            Self::Dev => BTreeMap::from([
-                ("CARGO_PROFILE_DEV_DEBUG", "0"),
-                ("CARGO_PROFILE_DEV_OPT_LEVEL", "0"),
-                ("CARGO_PROFILE_DEV_LTO", "false"),
-                ("CARGO_PROFILE_DEV_INCREMENTAL", "true"),
-                ("CARGO_PROFILE_DEV_CODEGEN_UNITS", "256"),
-                ("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO", "off"),
-            ]),
-            Self::Release => BTreeMap::new(),
-        }
-    }
-}
-
-fn is_empty_path(path: &Path) -> bool {
-    path.as_os_str().is_empty()
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ManifestRuntime {
-    #[default]
-    Rust,
-    Scripted,
-}
-
-impl ManifestRuntime {
-    pub fn is_rust(&self) -> bool {
-        *self == Self::Rust
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Manifest {
-    pub format_version: u32,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "ManifestRuntime::is_rust")]
-    pub runtime: ManifestRuntime,
-    pub entry_scene: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub game_crate: String,
-    #[serde(default, skip_serializing_if = "is_empty_path")]
-    pub engine_path: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub engine_git: Option<String>,
-    #[serde(default)]
-    pub tests: Vec<String>,
-    #[serde(default)]
-    pub build: BuildSettings,
-}
-
-pub fn has_manifest(root: &Path) -> bool {
-    root.join("engine.toml").is_file()
-}
-
-pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
-    let root = fs::canonicalize(root).map_err(|e| CliError::io(root, e))?;
-    let file = confined_path(&root, "engine.toml", false)?;
-    let text = String::from_utf8(read_bounded(&file, MAX_SOURCE_BYTES)?)
-        .map_err(|e| CliError::new("invalid_manifest", e.to_string(), json!({})))?;
-    let mut manifest: Manifest = mini_toml::parse_manifest(&text)
-        .map_err(|e| CliError::new("invalid_manifest", e, json!({"path": file})))?;
-    if manifest.format_version != 1 || manifest.name.is_empty() || manifest.tests.len() > 128 {
-        return Err(CliError::new(
-            "invalid_manifest",
-            "Expected format_version 1, a name, and at most 128 test scenarios",
-            json!({}),
-        ));
-    }
-    manifest.build.validate()?;
-    manifest_input(&root, "entry_scene", &manifest.entry_scene)?;
-    if manifest.runtime == ManifestRuntime::Scripted {
-        for (index, test) in manifest.tests.iter().enumerate() {
-            manifest_input(&root, &format!("tests[{index}]"), test)?;
-        }
-        return Ok((root, manifest));
-    }
-    manifest_input(&root, "game_crate", &manifest.game_crate)?;
-    if manifest.game_crate != "game" {
-        return Err(CliError::new(
-            "invalid_manifest",
-            "This toolchain requires the game crate at game/ with package name game",
-            json!({"game_crate": manifest.game_crate}),
-        ));
-    }
-    for (index, test) in manifest.tests.iter().enumerate() {
-        manifest_input(&root, &format!("tests[{index}]"), test)?;
-    }
-    let sdk = if manifest.engine_path.as_os_str().is_empty() {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .to_path_buf()
-    } else if manifest.engine_path.is_absolute() {
-        manifest.engine_path.clone()
-    } else {
-        root.join(&manifest.engine_path)
-    };
-    manifest.engine_path = fs::canonicalize(&sdk).map_err(|e| CliError::io(&sdk, e))?;
-    Ok((root, manifest))
-}
-
+#[allow(dead_code)]
 fn artifact_path(root: &Path, path: Option<PathBuf>, kind: &str) -> Result<PathBuf, CliError> {
     let path = path.ok_or_else(|| {
         CliError::new(
@@ -167,16 +45,10 @@ fn artifact_path(root: &Path, path: Option<PathBuf>, kind: &str) -> Result<PathB
     Ok(path)
 }
 
+#[allow(dead_code)]
 mod prerequisites {
-    use super::mini_toml;
-    use std::sync::OnceLock;
-
     pub(crate) fn rust_channel() -> &'static str {
-        static CHANNEL: OnceLock<String> = OnceLock::new();
-        CHANNEL.get_or_init(|| {
-            mini_toml::parse_rust_channel(include_str!("../../../../rust-toolchain.toml"))
-                .expect("SDK toolchain pin must be valid TOML with [toolchain].channel")
-        })
+        engine_cli_toolchain::prerequisites::rust_channel()
     }
 }
 
