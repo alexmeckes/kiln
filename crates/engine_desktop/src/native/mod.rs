@@ -2,6 +2,7 @@
 mod admission;
 pub mod coop;
 pub mod hot_reload;
+pub mod interpolation;
 #[cfg(feature = "native")]
 mod offscreen;
 mod pages;
@@ -10,6 +11,12 @@ mod resources;
 pub mod udp_coop;
 pub use coop::{CoopJoinConfig, CoopStats, CoopTransport, NativeCoopSession};
 pub use hot_reload::{HotReloadConfig, HotReloadStats, SceneHotReloader};
+pub use interpolation::{
+    DEFAULT_CAMERA_TELEPORT_THRESHOLD, DEFAULT_TELEPORT_DISTANCE_THRESHOLD,
+    DesktopVisualInterpolator, InterpolationConfig, InterpolationTelemetry, VisualCamera,
+    VisualTransform, compute_alpha, interpolate_camera_view, interpolate_transform, lerp_vec3,
+    slerp_quat,
+};
 pub use pages::PageLoader;
 pub use udp_coop::{
     DEFAULT_ROLLBACK_WINDOW, NativeUdpCoopSession, UdpCoopEndpoint, UdpCoopJoinConfig, UdpCoopStats,
@@ -81,6 +88,9 @@ pub struct Options {
     pub present_mode: PresentModeOption,
     pub trace_mode: Option<TraceMode>,
     pub fps_overlay: bool,
+    /// Lock visual presentation to exact fixed-step tick boundaries (`alpha = 1.0`),
+    /// disabling high-refresh sub-tick visual interpolation for deterministic capture.
+    pub fixed_step_only: bool,
     pub coop: Option<CoopJoinConfig>,
     pub udp_coop: Option<UdpCoopJoinConfig>,
     pub hot_reload: Option<HotReloadConfig>,
@@ -163,6 +173,7 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
                 });
             }
             "--fps-overlay" => options.fps_overlay = true,
+            "--fixed-step-only" => options.fixed_step_only = true,
             "--coop-join" => {
                 if coop_join.is_some() {
                     return Err("Duplicate --coop-join argument".into());
@@ -639,6 +650,10 @@ mod tests {
         let immediate = parse(&["--present-mode", "immediate", "--trace", "none"]).unwrap();
         assert_eq!(immediate.present_mode, PresentModeOption::Immediate);
         assert_eq!(immediate.trace_mode, Some(TraceMode::None));
+        assert!(!immediate.fixed_step_only);
+
+        let fixed = parse(&["--fixed-step-only"]).unwrap();
+        assert!(fixed.fixed_step_only);
     }
 
     #[test]

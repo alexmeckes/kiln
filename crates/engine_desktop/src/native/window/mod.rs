@@ -1,8 +1,9 @@
 use super::{
-    DesktopHostStats, HotReloadStats, Options, PageLoader, PlayerRuntime, PresentModeOption,
-    SceneHotReloader, TraceMode, WindowMode, count_events_at_tick, data_dir,
-    dispatch_desktop_host_requests, hot_reload::write_hot_reload_hud_line, resources::Resources,
-    sprite_batch_texture_ids, ui_upload::DesktopUiUpload,
+    DesktopHostStats, DesktopVisualInterpolator, HotReloadStats, InterpolationConfig, Options,
+    PageLoader, PlayerRuntime, PresentModeOption, SceneHotReloader, TraceMode, WindowMode,
+    compute_alpha, count_events_at_tick, data_dir, dispatch_desktop_host_requests,
+    hot_reload::write_hot_reload_hud_line, resources::Resources, sprite_batch_texture_ids,
+    ui_upload::DesktopUiUpload,
 };
 use crate::{
     Result, SaveStore, VerifiedPackage,
@@ -378,6 +379,7 @@ struct Player {
     pending_record: Option<PendingRecord>,
     runtime: PlayerRuntime,
     presentation: engine_runtime::presentation::PresentationHistory,
+    interpolator: DesktopVisualInterpolator,
     presentation_alpha: f32,
     renderer: RendererSlot,
     window: Arc<Window>,
@@ -633,6 +635,7 @@ pub(super) fn run(
     )?;
     let capture_trace = script.is_some() || options.report.is_some();
     let strict_trace = script.is_some();
+    let fixed_step_only = options.fixed_step_only || script.is_some();
     let mut player = Player {
         resources,
         pages,
@@ -641,6 +644,10 @@ pub(super) fn run(
         pending_record: None,
         runtime,
         presentation: Default::default(),
+        interpolator: DesktopVisualInterpolator::new(InterpolationConfig {
+            fixed_step_only,
+            ..Default::default()
+        }),
         presentation_alpha: 1.,
         renderer: RendererSlot::new(renderer),
         window: window.clone(),

@@ -1,6 +1,341 @@
 //! Z-ordered UI node, collection cell, text, focus, and drag-feedback pixel rasterization.
 use super::*;
 
+fn union_f32_rect(a: Option<[f32; 4]>, b: [f32; 4]) -> Option<[f32; 4]> {
+    if !(b[0].is_finite()
+        && b[1].is_finite()
+        && b[2].is_finite()
+        && b[3].is_finite()
+        && b[2] > 0.
+        && b[3] > 0.)
+    {
+        return a;
+    }
+    Some(match a {
+        None => b,
+        Some(a) => {
+            let x0 = a[0].min(b[0]);
+            let y0 = a[1].min(b[1]);
+            let x1 = (a[0] + a[2]).max(b[0] + b[2]);
+            let y1 = (a[1] + a[3]).max(b[1] + b[3]);
+            [x0, y0, (x1 - x0).max(0.), (y1 - y0).max(0.)]
+        }
+    })
+}
+
+fn intersect_f32_rect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
+    let x0 = a[0].max(b[0]);
+    let y0 = a[1].max(b[1]);
+    let x1 = (a[0] + a[2]).min(b[0] + b[2]);
+    let y1 = (a[1] + a[3]).min(b[1] + b[3]);
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
+fn layout_rect_to_raster_bounds(
+    rect: [f32; 4],
+    raster: Raster<'_>,
+    [raster_width, raster_height]: [u32; 2],
+) -> Option<[u32; 4]> {
+    if raster_width == 0 || raster_height == 0 {
+        return None;
+    }
+    let r = raster.rect(rect);
+    if !(r[0].is_finite()
+        && r[1].is_finite()
+        && r[2].is_finite()
+        && r[3].is_finite()
+        && r[2] > 0.
+        && r[3] > 0.)
+    {
+        return None;
+    }
+    // 2px raster safety margin covers subpixel rounding, outline anti-aliasing, and snapped edges.
+    let x0 = (r[0].floor() as i64 - 2).clamp(0, i64::from(raster_width)) as u32;
+    let y0 = (r[1].floor() as i64 - 2).clamp(0, i64::from(raster_height)) as u32;
+    let x1 = ((r[0] + r[2]).ceil() as i64 + 2).clamp(i64::from(x0), i64::from(raster_width)) as u32;
+    let y1 =
+        ((r[1] + r[3]).ceil() as i64 + 2).clamp(i64::from(y0), i64::from(raster_height)) as u32;
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
+#[inline]
+pub(super) fn rects_intersect_u32(a: [u32; 4], b: [u32; 4]) -> bool {
+    a[0] < b[0].saturating_add(b[2])
+        && b[0] < a[0].saturating_add(a[2])
+        && a[1] < b[1].saturating_add(b[3])
+        && b[1] < a[1].saturating_add(a[3])
+}
+
+#[inline]
+fn union_u32_rect(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    let x0 = a[0].min(b[0]);
+    let y0 = a[1].min(b[1]);
+    let x1 = a[0].saturating_add(a[2]).max(b[0].saturating_add(b[2]));
+    let y1 = a[1].saturating_add(a[3]).max(b[1].saturating_add(b[3]));
+    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+}
+
+/// Coalesce dirty raster rectangles into at most `max_rects` disjoint rectangles.
+/// Overlapping rectangles or pairs whose union wastes <= 25% area are merged immediately.
+pub(super) fn coalesce_raster_dirty_rects(
+    raw: &[[u32; 4]],
+    [width, height]: [u32; 2],
+    max_rects: usize,
+) -> Vec<[u32; 4]> {
+    let mut rects: Vec<[u32; 4]> = Vec::with_capacity(raw.len());
+    for &[rx, ry, rw, rh] in raw {
+        let x0 = rx.min(width);
+        let y0 = ry.min(height);
+        let x1 = rx.saturating_add(rw).min(width);
+        let y1 = ry.saturating_add(rh).min(height);
+        if x1 > x0 && y1 > y0 {
+            rects.push([x0, y0, x1 - x0, y1 - y0]);
+        }
+    }
+    let area = |r: [u32; 4]| u64::from(r[2]) * u64::from(r[3]);
+    let mut merged = true;
+    while merged {
+        merged = false;
+        'outer: for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let u = union_u32_rect(rects[i], rects[j]);
+                let overlap = rects_intersect_u32(rects[i], rects[j]);
+                let sum = area(rects[i]) + area(rects[j]);
+                if overlap || area(u) * 4 <= sum * 5 {
+                    rects[i] = u;
+                    rects.swap_remove(j);
+                    merged = true;
+                    break 'outer;
+                }
+            }
+        }
+    }
+    let cap = max_rects.max(1);
+    while rects.len() > cap {
+        let mut best_pair = (0usize, 1usize);
+        let mut best_waste = u64::MAX;
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let u = union_u32_rect(rects[i], rects[j]);
+                let waste = area(u).saturating_sub(area(rects[i]) + area(rects[j]));
+                if waste < best_waste {
+                    best_waste = waste;
+                    best_pair = (i, j);
+                }
+            }
+        }
+        let (i, j) = best_pair;
+        rects[i] = union_u32_rect(rects[i], rects[j]);
+        rects.swap_remove(j);
+        // Merging could make the new union overlap a third rect; re-merge overlaps so output stays disjoint.
+        let mut fix_overlap = true;
+        while fix_overlap {
+            fix_overlap = false;
+            'overlap: for a in 0..rects.len() {
+                for b in (a + 1)..rects.len() {
+                    if rects_intersect_u32(rects[a], rects[b]) {
+                        rects[a] = union_u32_rect(rects[a], rects[b]);
+                        rects.swap_remove(b);
+                        fix_overlap = true;
+                        break 'overlap;
+                    }
+                }
+            }
+        }
+    }
+    rects.sort_unstable_by_key(|r| (r[1], r[0]));
+    rects
+}
+
+/// Conservative raster-pixel bounding box covering every pixel `node` can write or clear.
+pub(super) fn node_paint_bounds_raster(
+    id: &str,
+    node: &Node,
+    nodes: &BTreeMap<String, Node>,
+    focused: Option<&str>,
+    raster: Raster<'_>,
+    raster_size: [u32; 2],
+) -> Option<[u32; 4]> {
+    if !node.resolved.visible {
+        return None;
+    }
+    let paint_clip = node.resolved.paint_clip.unwrap_or(node.resolved.clip);
+    let clip_union = union_f32_rect(union_f32_rect(None, node.resolved.clip), paint_clip)?;
+
+    // Collection widgets may render arbitrary presentation sub-items clipped to their container.
+    if !node.collection_cells.is_empty() {
+        return layout_rect_to_raster_bounds(clip_union, raster, raster_size);
+    }
+
+    let inherited = stylized::inherited_offset(node, nodes);
+    let base_rect = stylized::face_rect(node.resolved.rect, None, inherited);
+    let face_rect = stylized::face_rect(node.resolved.rect, node.paint.as_ref(), inherited);
+
+    let mut geom = None;
+    geom = union_f32_rect(geom, node.resolved.rect);
+    geom = union_f32_rect(geom, base_rect);
+    geom = union_f32_rect(geom, face_rect);
+
+    if let Some(image) = &node.resolved.image {
+        for layer in std::iter::once(image).chain(image.overlays.iter()) {
+            for quad in &layer.quads {
+                geom = union_f32_rect(
+                    geom,
+                    [
+                        base_rect[0] + quad.rect[0],
+                        base_rect[1] + quad.rect[1],
+                        quad.rect[2],
+                        quad.rect[3],
+                    ],
+                );
+            }
+        }
+    }
+    if let Some(progress) = &node.resolved.progress {
+        let [x, y, w, h] = progress.rect;
+        geom = union_f32_rect(
+            geom,
+            [node.resolved.rect[0] + x, node.resolved.rect[1] + y, w, h],
+        );
+    }
+    if let Some(face_image) = node.paint.as_ref().and_then(|p| p.face_image.as_ref())
+        && face_rect[2] > 0.
+        && face_rect[3] > 0.
+    {
+        let resolved = face_image.resolve([face_rect[2], face_rect[3]]);
+        for layer in std::iter::once(&resolved).chain(resolved.overlays.iter()) {
+            for quad in &layer.quads {
+                geom = union_f32_rect(
+                    geom,
+                    [
+                        face_rect[0] + quad.rect[0],
+                        face_rect[1] + quad.rect[1],
+                        quad.rect[2],
+                        quad.rect[3],
+                    ],
+                );
+            }
+        }
+    }
+
+    let own_offset = node
+        .paint
+        .as_ref()
+        .and_then(|p| p.face_offset)
+        .unwrap_or([0.; 2]);
+    let origin = [base_rect[0] + own_offset[0], base_rect[1] + own_offset[1]];
+
+    let mut text_effect_pad_x = 0.0f32;
+    let mut text_effect_pad_y = 0.0f32;
+    if let Some(paint) = &node.paint {
+        if let Some(outline) = &paint.text_outline {
+            for [ox, oy] in outline.offsets() {
+                text_effect_pad_x = text_effect_pad_x.max(ox.unsigned_abs() as f32);
+                text_effect_pad_y = text_effect_pad_y.max(oy.unsigned_abs() as f32);
+            }
+        }
+        if let Some(shadow) = &paint.text_shadow {
+            text_effect_pad_x += shadow.offset[0].unsigned_abs() as f32;
+            text_effect_pad_y += shadow.offset[1].unsigned_abs() as f32;
+        }
+    }
+
+    let mut text_bounds = None;
+    if node.text.size[0] > 0. || node.text.size[1] > 0. {
+        let pad = node.ui.font_size.max(12.) * 0.75 + 4.;
+        text_bounds = union_f32_rect(
+            text_bounds,
+            [
+                origin[0] - pad - text_effect_pad_x,
+                origin[1] - pad - text_effect_pad_y,
+                node.text.size[0] + (pad + text_effect_pad_x) * 2.,
+                node.text.size[1] + (pad + text_effect_pad_y) * 2.,
+            ],
+        );
+    }
+    for fragment in &node.text.fragments {
+        let pad = fragment.font_size.max(12.) * 0.75 + 4.;
+        text_bounds = union_f32_rect(
+            text_bounds,
+            [
+                origin[0] + fragment.position[0] - pad - text_effect_pad_x,
+                origin[1] + fragment.position[1] - pad - text_effect_pad_y,
+                fragment.size[0] + (pad + text_effect_pad_x) * 2.,
+                fragment.size[1] + (pad + text_effect_pad_y) * 2.,
+            ],
+        );
+    }
+    if let Some(bitmap) = &node.text.bitmap {
+        let bscale = f32::from(bitmap.scale);
+        for g in &bitmap.glyphs {
+            text_bounds = union_f32_rect(
+                text_bounds,
+                [
+                    origin[0] + g.position[0] - 2. - text_effect_pad_x,
+                    origin[1] + g.position[1] - 2. - text_effect_pad_y,
+                    g.source[2] as f32 * bscale + 4. + text_effect_pad_x * 2.,
+                    g.source[3] as f32 * bscale + 4. + text_effect_pad_y * 2.,
+                ],
+            );
+        }
+    }
+    if let Some(shaped) = &node.text.shaped {
+        let glyph_pad = node.ui.font_size.max(16.) * 2.5 + 8.;
+        for g in &shaped.glyphs {
+            text_bounds = union_f32_rect(
+                text_bounds,
+                [
+                    origin[0] + g.position[0] - glyph_pad - text_effect_pad_x,
+                    origin[1] + g.position[1] - glyph_pad - text_effect_pad_y,
+                    (glyph_pad + text_effect_pad_x) * 2.,
+                    (glyph_pad + text_effect_pad_y) * 2.,
+                ],
+            );
+        }
+        for d in &shaped.decorations {
+            text_bounds = union_f32_rect(
+                text_bounds,
+                [
+                    origin[0] + d.rect[0] - text_effect_pad_x,
+                    origin[1] + d.rect[1] - text_effect_pad_y,
+                    d.rect[2] + text_effect_pad_x * 2.,
+                    d.rect[3] + text_effect_pad_y * 2.,
+                ],
+            );
+        }
+    }
+    if let Some(tb) = text_bounds {
+        geom = union_f32_rect(geom, tb);
+    }
+    if focused == Some(id) {
+        let focus_rect = [
+            origin[0] - 4.,
+            origin[1] - 4.,
+            node.resolved.rect[2].max(node.text.size[0]) + 8.,
+            node.resolved.rect[3].max(node.text.size[1]) + 8.,
+        ];
+        geom = union_f32_rect(geom, focus_rect);
+    }
+
+    let clipped = intersect_f32_rect(geom?, clip_union)?;
+    layout_rect_to_raster_bounds(clipped, raster, raster_size)
+}
+
+pub(super) fn drag_feedback_bounds_raster(
+    feedback: &engine_features::UiDragFeedback,
+    [width, height]: [u32; 2],
+    raster: Raster<'_>,
+    raster_size: [u32; 2],
+) -> Option<[u32; 4]> {
+    let screen = [0., 0., width as f32, height as f32];
+    let mut geom = union_f32_rect(None, feedback.ghost);
+    if let Some(target) = &feedback.target {
+        geom = union_f32_rect(geom, target.marker);
+    }
+    let clipped = intersect_f32_rect(geom?, screen)?;
+    layout_rect_to_raster_bounds(clipped, raster, raster_size)
+}
+
 impl NativeUi {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_frame_pixels(
@@ -12,6 +347,7 @@ impl NativeUi {
         raster_scale: f32,
         options: &RasterOptions,
         pixels: &mut [u8],
+        dirty_clip: Option<[u32; 4]>,
     ) -> Result<(), String> {
         enum PaintOrder<'a> {
             Direct(std::collections::btree_map::Iter<'a, String, Node>),
@@ -38,20 +374,37 @@ impl NativeUi {
             vec.sort_by_key(|(id, node)| (node.resolved.z_index, *id));
             PaintOrder::Sorted(vec.into_iter())
         };
+        let raster = Raster {
+            scale: raster_scale,
+            options,
+        };
         let mut canvas = Canvas {
             masks: &[],
             width: raster_width,
             height: raster_height,
             pixels,
-            raster: Raster {
-                scale: raster_scale,
-                options,
-            },
+            raster,
+            dirty_clip,
         };
         for (id, node) in ordered {
             canvas.masks = &node.resolved.clip_masks;
             if !node.resolved.visible {
                 continue;
+            }
+            if let Some(dirty) = dirty_clip {
+                let Some(bounds) = node_paint_bounds_raster(
+                    id,
+                    node,
+                    &self.nodes,
+                    self.focused.as_deref(),
+                    raster,
+                    [raster_width, raster_height],
+                ) else {
+                    continue;
+                };
+                if !rects_intersect_u32(bounds, dirty) {
+                    continue;
+                }
             }
             let inherited = stylized::inherited_offset(node, &self.nodes);
             let base_rect = stylized::face_rect(node.resolved.rect, None, inherited);
@@ -297,18 +650,30 @@ impl NativeUi {
             }
         }
         if let Some(feedback) = &self.drag.feedback {
-            canvas.masks = &[];
-            let clip = [0., 0., width as f32, height as f32];
-            if let Some(target) = &feedback.target {
-                canvas.rect(target.marker, clip, [0.2, 0.9, 0.6, 0.6]);
+            let should_paint = dirty_clip.is_none_or(|dirty| {
+                drag_feedback_bounds_raster(
+                    feedback,
+                    [width, height],
+                    raster,
+                    [raster_width, raster_height],
+                )
+                .is_some_and(|bounds| rects_intersect_u32(bounds, dirty))
+            });
+            if should_paint {
+                canvas.masks = &[];
+                let clip = [0., 0., width as f32, height as f32];
+                if let Some(target) = &feedback.target {
+                    canvas.rect(target.marker, clip, [0.2, 0.9, 0.6, 0.6]);
+                }
+                canvas.rect(feedback.ghost, clip, [0.06, 0.1, 0.16, 0.95]);
+                let text =
+                    measure_ui_text(&UiText::default(), &feedback.caption, 14., [1.; 4], 232.)?;
+                canvas.text(
+                    &text,
+                    [feedback.ghost[0] + 4., feedback.ghost[1] + 4.],
+                    feedback.ghost,
+                )?;
             }
-            canvas.rect(feedback.ghost, clip, [0.06, 0.1, 0.16, 0.95]);
-            let text = measure_ui_text(&UiText::default(), &feedback.caption, 14., [1.; 4], 232.)?;
-            canvas.text(
-                &text,
-                [feedback.ghost[0] + 4., feedback.ghost[1] + 4.],
-                feedback.ghost,
-            )?;
         }
         Ok(())
     }

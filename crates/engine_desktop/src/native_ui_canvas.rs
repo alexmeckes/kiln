@@ -7,6 +7,9 @@ pub(super) struct Canvas<'a> {
     pub(super) pixels: &'a mut [u8],
     pub(super) masks: &'a [engine_features::UiResolvedMask],
     pub(super) raster: Raster<'a>,
+    /// Optional raster-pixel scissor `[x, y, w, h]` restricting pixel writes to a dirty region
+    /// without altering layout/clip/subpixel coverage or UV coordinates.
+    pub(super) dirty_clip: Option<[u32; 4]>,
 }
 
 type OutlineScratch = (Vec<f32>, Vec<(f32, i32)>, Vec<([f32; 2], [f32; 2])>);
@@ -553,6 +556,33 @@ pub(super) fn clear_rgba_buffer(pixels: &mut [u8]) {
         });
     } else {
         pixels.fill(0);
+    }
+}
+
+/// Zero-clear only the raster-pixel sub-rectangle `[x, y, w, h]` inside a `width`-wide RGBA8 buffer.
+pub(super) fn clear_rgba_rect(pixels: &mut [u8], width: u32, rect: [u32; 4]) {
+    let [rx, ry, rw, rh] = rect;
+    if width == 0 || rw == 0 || rh == 0 {
+        return;
+    }
+    let row_stride = width as usize * 4;
+    let total_rows = pixels.len() / row_stride;
+    let y0 = (ry as usize).min(total_rows);
+    let y1 = (ry.saturating_add(rh) as usize).min(total_rows);
+    let x0 = (rx as usize).min(width as usize);
+    let x1 = (rx.saturating_add(rw) as usize).min(width as usize);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    if x0 == 0 && x1 == width as usize {
+        clear_rgba_buffer(&mut pixels[y0 * row_stride..y1 * row_stride]);
+        return;
+    }
+    let byte_x0 = x0 * 4;
+    let byte_x1 = x1 * 4;
+    for y in y0..y1 {
+        let row = &mut pixels[y * row_stride..(y + 1) * row_stride];
+        row[byte_x0..byte_x1].fill(0);
     }
 }
 
@@ -1131,6 +1161,20 @@ pub(super) fn blit_quad_band(
 }
 
 impl Canvas<'_> {
+    #[inline]
+    fn clip_pixel_bounds(&self, bounds: [u32; 4]) -> [u32; 4] {
+        let [mut x, mut y, mut ex, mut ey] = bounds;
+        if let Some([dx, dy, dw, dh]) = self.dirty_clip {
+            let dex = dx.saturating_add(dw).min(self.width);
+            let dey = dy.saturating_add(dh).min(self.height);
+            x = x.max(dx);
+            y = y.max(dy);
+            ex = ex.min(dex);
+            ey = ey.min(dey);
+        }
+        [x, y, ex.max(x), ey.max(y)]
+    }
+
     pub(super) fn clear_region(&mut self, rect: [f32; 4], clip: [f32; 4]) {
         if self.width == 0
             || self.height == 0
@@ -1139,18 +1183,20 @@ impl Canvas<'_> {
             return;
         }
         let (rect, clip) = (self.raster.rect(rect), self.raster.rect(clip));
-        let left = rect[0].max(clip[0]).max(0.).floor() as u32;
-        let top = rect[1].max(clip[1]).max(0.).floor() as u32;
-        let right = (rect[0] + rect[2])
+        let raw_left = rect[0].max(clip[0]).max(0.).floor() as u32;
+        let raw_top = rect[1].max(clip[1]).max(0.).floor() as u32;
+        let raw_right = (rect[0] + rect[2])
             .min(clip[0] + clip[2])
             .min(self.width as f32)
             .max(0.)
             .ceil() as u32;
-        let bottom = (rect[1] + rect[3])
+        let raw_bottom = (rect[1] + rect[3])
             .min(clip[1] + clip[3])
             .min(self.height as f32)
             .max(0.)
             .ceil() as u32;
+        let [left, top, right, bottom] =
+            self.clip_pixel_bounds([raw_left, raw_top, raw_right, raw_bottom]);
         if left >= right || top >= bottom {
             return;
         }
@@ -1225,7 +1271,7 @@ impl Canvas<'_> {
         if !(x1 > x0 && y1 > y0) {
             return;
         }
-        let [x, y, end_x, end_y] = self.bounds(rect, clip);
+        let [x, y, end_x, end_y] = self.clip_pixel_bounds(self.bounds(rect, clip));
         if x >= end_x || y >= end_y {
             return;
         }
@@ -1349,7 +1395,7 @@ impl Canvas<'_> {
         if !(x1 > x0 && y1 > y0) {
             return;
         }
-        let [x, y, ex, ey] = self.bounds(rect, clip_raster);
+        let [x, y, ex, ey] = self.clip_pixel_bounds(self.bounds(rect, clip_raster));
         if x >= ex || y >= ey {
             return;
         }
@@ -1425,13 +1471,19 @@ impl Canvas<'_> {
             .max(0.)
             .ceil() as i32;
 
-        let x0 = gx0.max(cx0).max(0);
-        let y0 = gy0.max(cy0).max(0);
-        let x1 = gx1.min(cx1).min(self.width as i32);
-        let y1 = gy1.min(cy1).min(self.height as i32);
-        if x0 >= x1 || y0 >= y1 {
+        let raw_x0 = gx0.max(cx0).max(0);
+        let raw_y0 = gy0.max(cy0).max(0);
+        let raw_x1 = gx1.min(cx1).min(self.width as i32);
+        let raw_y1 = gy1.min(cy1).min(self.height as i32);
+        if raw_x0 >= raw_x1 || raw_y0 >= raw_y1 {
             return;
         }
+        let [ux0, uy0, ux1, uy1] =
+            self.clip_pixel_bounds([raw_x0 as u32, raw_y0 as u32, raw_x1 as u32, raw_y1 as u32]);
+        if ux0 >= ux1 || uy0 >= uy1 {
+            return;
+        }
+        let (x0, y0, x1, y1) = (ux0 as i32, uy0 as i32, ux1 as i32, uy1 as i32);
 
         let unmasked = self.masks.is_empty();
         let row_stride = self.width as usize * 4;
@@ -1731,7 +1783,7 @@ impl Canvas<'_> {
         let [ax, ay] = anchor;
         let clip = self.raster.rect(clip);
         let [min, max] = outline.bounds;
-        let [x, y, end_x, end_y] = self.bounds(
+        let [x, y, end_x, end_y] = self.clip_pixel_bounds(self.bounds(
             [
                 min[0] + ax as f32,
                 min[1] + ay as f32,
@@ -1739,7 +1791,7 @@ impl Canvas<'_> {
                 max[1] - min[1],
             ],
             clip,
-        );
+        ));
         let span = (end_x - x) as usize;
         if span == 0 || end_y <= y {
             return;

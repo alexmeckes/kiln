@@ -1002,6 +1002,7 @@ fn parallel_canvas_rasterization_matches_sequential_bit_exact() {
                 scale: 1.0,
                 options: &options,
             },
+            dirty_clip: None,
         };
         canvas.rect(rect, clip, color);
 
@@ -1044,6 +1045,7 @@ fn parallel_canvas_rasterization_matches_sequential_bit_exact() {
                 scale: 1.0,
                 options: &options,
             },
+            dirty_clip: None,
         };
         canvas.clear_region(rect, clip);
 
@@ -1110,6 +1112,7 @@ fn parallel_canvas_rasterization_matches_sequential_bit_exact() {
                 scale: 1.0,
                 options: &options,
             },
+            dirty_clip: None,
         };
         canvas.blit_quad(&image, source, rect, tint, clip, linear, solid);
 
