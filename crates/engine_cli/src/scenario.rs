@@ -1437,9 +1437,12 @@ fn evaluate_assertion_values(
 
 #[path = "scenario_pointers.rs"]
 mod pointers;
+#[cfg(feature = "full-cli")]
+pub(crate) use pointers::is_targeted_pointer;
+#[cfg(feature = "full-cli")]
 pub use pointers::request_schema;
 use pointers::valid_escapes;
-pub(crate) use pointers::{is_targeted_pointer, read_engine_pointer, read_session_pointer};
+pub(crate) use pointers::{read_engine_pointer, read_session_pointer};
 
 // Match the engine's browser-compatible JSON identity: 1 and 1.0 (also
 // nested values and signed zero) are equal without introducing an epsilon.

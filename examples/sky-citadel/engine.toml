@@ -10,3 +10,4 @@ tests = [
 
 [build]
 physics2d = false
+physics3d = false

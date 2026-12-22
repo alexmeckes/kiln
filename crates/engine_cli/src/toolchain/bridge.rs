@@ -498,7 +498,8 @@ fn test_project_scope(
     if manifest.runtime == ManifestRuntime::Scripted {
         return crate::scripted_runtime::run_test_suite(&root, options);
     }
-    let native_host = physics_selection::supports_physics2d(&manifest.engine_path, "engine_cli")?;
+    let native_host =
+        physics_selection::supports_feature(&manifest.engine_path, "engine_cli", "physics2d")?;
     if let RustTestScope::IntegrationTarget(target) = scope {
         test_suite::check_rust_target(&root, target, native_host)?;
     }
@@ -515,8 +516,11 @@ fn test_project_scope(
     let mut arguments = vec!["test", "--locked", "-p", "game"];
     if native_host {
         // Select the wrapper too so the game tests see its runtime feature
-        // union, including an enabled physics2d feature from the host.
+        // union, including enabled physics features from the host.
         arguments.extend(["-p", "engine_project_native"]);
+        if physics_selection::supports_feature(&manifest.engine_path, "engine_cli", "full-cli")? {
+            arguments.extend(["--features", "engine_cli/full-cli"]);
+        }
     }
     if let RustTestScope::IntegrationTarget(target) = scope {
         arguments.extend(["--test", target]);

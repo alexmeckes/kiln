@@ -40,13 +40,29 @@ fn notice(row: &Value) -> Value {
 }
 
 pub(super) fn publish(directory: &Path, index: usize, row: &Value) -> io::Result<()> {
-    let mut partial = tempfile::NamedTempFile::new_in(directory)?;
-    let mut writer = BufWriter::new(partial.as_file_mut());
-    serde_json::to_writer(&mut writer, &notice(row))?;
-    writer.flush()?;
-    drop(writer);
-    partial.persist_noclobber(directory.join(format!("{index}.json")))?;
-    Ok(())
+    let temp = directory.join(format!(".case-{index}-{}.tmp", uuid::Uuid::new_v4()));
+    let write_result = (|| -> io::Result<()> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer(&mut writer, &notice(row))?;
+        writer.flush()?;
+        let final_path = directory.join(format!("{index}.json"));
+        match std::fs::hard_link(&temp, &final_path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&temp);
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+            Err(_) => std::fs::rename(&temp, &final_path),
+        }
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    write_result
 }
 
 #[cfg(test)]

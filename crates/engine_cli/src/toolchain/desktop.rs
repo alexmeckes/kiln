@@ -390,29 +390,35 @@ pub(super) fn native_wrapper_manifest(project: &Path, sdk: &Path) -> Result<Stri
     // Retain the native application's entire dependency feature union, not only
     // its direct game dependency. For example another dependency may enable a
     // feature used by a gameplay library without changing its catalog schema.
+    let settings = super::BuildSettings::for_project(project)?;
     let mut host_features = vec![toml::Value::String("native".into())];
-    if super::BuildSettings::for_project(project)?.physics2d
-        && super::physics_selection::supports_physics2d(sdk, "engine_desktop")?
-    {
-        host_features.push(toml::Value::String("physics2d".into()));
-        if dependencies.contains_key("engine_cli")
-            && super::physics_selection::supports_physics2d(sdk, "engine_cli")?
+    for (enabled, feature_name) in [
+        (settings.physics3d, "physics3d"),
+        (settings.physics2d, "physics2d"),
+    ] {
+        if enabled
+            && super::physics_selection::supports_feature(sdk, "engine_desktop", feature_name)?
         {
-            // Engine-managed native builds request this host feature on Cargo's
-            // command line. Carry that selection into the standalone wrapper.
-            let features = wrapper
-                .entry("features")
-                .or_insert_with(|| toml::Value::Table(Default::default()))
-                .as_table_mut()
-                .ok_or_else(|| native_contract("Invalid feature table"))?;
-            let defaults = features
-                .entry("default")
-                .or_insert_with(|| toml::Value::Array(Vec::new()))
-                .as_array_mut()
-                .ok_or_else(|| native_contract("Invalid default features"))?;
-            let feature = toml::Value::String("engine_cli/physics2d".into());
-            if !defaults.contains(&feature) {
-                defaults.push(feature);
+            host_features.push(toml::Value::String(feature_name.into()));
+            if dependencies.contains_key("engine_cli")
+                && super::physics_selection::supports_feature(sdk, "engine_cli", feature_name)?
+            {
+                // Engine-managed native builds request this host feature on Cargo's
+                // command line. Carry that selection into the standalone wrapper.
+                let features = wrapper
+                    .entry("features")
+                    .or_insert_with(|| toml::Value::Table(Default::default()))
+                    .as_table_mut()
+                    .ok_or_else(|| native_contract("Invalid feature table"))?;
+                let defaults = features
+                    .entry("default")
+                    .or_insert_with(|| toml::Value::Array(Vec::new()))
+                    .as_array_mut()
+                    .ok_or_else(|| native_contract("Invalid default features"))?;
+                let feature = toml::Value::String(format!("engine_cli/{feature_name}"));
+                if !defaults.contains(&feature) {
+                    defaults.push(feature);
+                }
             }
         }
     }
@@ -1085,6 +1091,40 @@ other = { path = "../helper", package = "helper" }
         assert_eq!(
             value["features"]["default"],
             toml::Value::Array(vec!["game/extra".into()])
+        );
+    }
+
+    #[test]
+    fn native_and_mobile_wrappers_honor_physics3d_selection() {
+        let project = native_project();
+        let root = fs::canonicalize(project.path()).unwrap();
+        fs::write(
+            root.join("crates/engine_desktop/Cargo.toml"),
+            "[features]\nphysics3d=[]\nphysics2d=[]\n",
+        )
+        .unwrap();
+        fs::write(root.join("scene.json"), "{}").unwrap();
+        fs::write(
+            root.join("engine.toml"),
+            "format_version=1\nname='2D'\nentry_scene='scene.json'\ngame_crate='game'\nengine_path='.'\n[build]\nphysics3d=false\n",
+        )
+        .unwrap();
+        let value: toml::Value =
+            toml::from_str(&native_wrapper_manifest(&root, &root).unwrap()).unwrap();
+        assert_eq!(
+            value["dependencies"]["engine_desktop"]["features"],
+            toml::Value::Array(vec!["native".into(), "physics2d".into()])
+        );
+        fs::write(
+            root.join("engine.toml"),
+            "format_version=1\nname='3D'\nentry_scene='scene.json'\ngame_crate='game'\nengine_path='.'\n[build]\nphysics2d=false\n",
+        )
+        .unwrap();
+        let value: toml::Value =
+            toml::from_str(&native_wrapper_manifest(&root, &root).unwrap()).unwrap();
+        assert_eq!(
+            value["dependencies"]["engine_desktop"]["features"],
+            toml::Value::Array(vec!["native".into(), "physics3d".into()])
         );
     }
 

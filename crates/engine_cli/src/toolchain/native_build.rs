@@ -159,6 +159,19 @@ pub(super) fn prepare_with_guard(
     let mut diagnostics = Vec::new();
     let mut arguments = vec!["build", "--locked", "-p", "engine_project_native"];
     let example = compact_example(&graph, purpose);
+    let slim_feedback = purpose == NativeUse::Feedback
+        && example == Some("engine_project")
+        && wrapper_has_full_cli_feature(&graph);
+    let needs_legacy_full_cli = !slim_feedback
+        && !wrapper_has_full_cli_feature(&graph)
+        && super::physics_selection::supports_feature(
+            &manifest.engine_path,
+            "engine_cli",
+            "full-cli",
+        )?;
+    if slim_feedback {
+        arguments.push("--no-default-features");
+    }
     if let Some(name) = example {
         arguments.extend([
             "--example",
@@ -168,6 +181,9 @@ pub(super) fn prepare_with_guard(
         ]);
     }
     drop(graph);
+    if needs_legacy_full_cli {
+        arguments.extend(["--features", "engine_cli/full-cli"]);
+    }
     if purpose == NativeUse::Capture {
         arguments.extend(["--features", "engine_cli/native-capture"]);
     }
@@ -219,6 +235,25 @@ struct PublishedNative {
     sha256: String,
 }
 
+/// Returns `true` when `engine_project_native` declares an explicit `full-cli`
+/// feature gating `src/main.rs` and `src/authoring.rs`, allowing feedback
+/// workers to compile with `--no-default-features` and skip heavy CLI crates.
+pub(super) fn wrapper_has_full_cli_feature(graph: &Value) -> bool {
+    let Some(packages) = graph["packages"].as_array() else {
+        return false;
+    };
+    let Some(members) = graph["workspace_members"].as_array() else {
+        return false;
+    };
+    packages.iter().any(|package| {
+        package["name"] == "engine_project_native"
+            && members.contains(&package["id"])
+            && package["features"]
+                .as_object()
+                .is_some_and(|features| features.contains_key("full-cli"))
+    })
+}
+
 /// A gated example leaves the normal binary, default features and publication
 /// intact. Cargo includes dev dependencies in example builds, so use the normal
 /// wrapper if the example could introduce another dependency or feature.
@@ -243,10 +278,17 @@ pub(super) fn compact_example(graph: &Value, purpose: NativeUse) -> Option<&'sta
                     .is_some_and(|deps| deps.iter().all(|dep| dep["kind"] != "dev"))
                 && package["targets"].as_array().is_some_and(|targets| {
                     targets.iter().any(|target| {
+                        let req = &target["required-features"];
+                        let valid_req = if name == "engine_authoring" {
+                            *req == json!(["engine-feedback-worker"])
+                                || *req == json!(["full-cli", "engine-feedback-worker"])
+                        } else {
+                            *req == json!(["engine-feedback-worker"])
+                        };
                         target["name"] == name
                             && target["kind"] == json!(["example"])
                             && target["crate_types"] == json!(["bin"])
-                            && target["required-features"] == json!(["engine-feedback-worker"])
+                            && valid_req
                     })
                 })
         })
@@ -442,6 +484,33 @@ mod tests {
         assert_eq!(
             compact_example(&authoring, NativeUse::Play(BuildProfile::Dev)),
             None
+        );
+        assert!(!wrapper_has_full_cli_feature(&graph));
+        let slim = json!({
+            "workspace_members": ["wrapper"],
+            "packages": [{
+                "id": "wrapper", "name": "engine_project_native", "dependencies": [],
+                "features": {
+                    "default": ["full-cli"],
+                    "full-cli": ["engine_cli/full-cli"],
+                    "engine-feedback-worker": []
+                },
+                "targets": [
+                    {"name": "engine_project", "kind": ["example"], "crate_types": ["bin"],
+                     "required-features": ["engine-feedback-worker"]},
+                    {"name": "engine_authoring", "kind": ["example"], "crate_types": ["bin"],
+                     "required-features": ["full-cli", "engine-feedback-worker"]}
+                ]
+            }]
+        });
+        assert!(wrapper_has_full_cli_feature(&slim));
+        assert_eq!(
+            compact_example(&slim, NativeUse::Feedback),
+            Some("engine_project")
+        );
+        assert_eq!(
+            compact_example(&slim, NativeUse::Authoring),
+            Some("engine_authoring")
         );
         for (pointer, value) in [
             ("/workspace_members", json!([])),
