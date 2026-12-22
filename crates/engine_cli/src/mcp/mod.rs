@@ -119,6 +119,18 @@ fn registry() -> &'static ToolRegistry {
                 }
             }
         }
+        // Ergonomic shorthand aliases matching CLI subcommand names without inflating tools/list.
+        for (alias, canonical) in [
+            ("context", "kiln_project_context"),
+            ("health", "kiln_project_health"),
+            ("find", "kiln_find_entities"),
+            ("budget", "kiln_scene_budget"),
+        ] {
+            if let Some(&idx) = index.get(canonical) {
+                index.entry(format!("kiln_{alias}")).or_insert(idx);
+                index.entry(format!("engine_{alias}")).or_insert(idx);
+            }
+        }
         tool_names.sort_unstable();
         ToolRegistry {
             definitions,
@@ -184,7 +196,7 @@ pub struct McpAdapter {
 }
 
 impl McpAdapter {
-    /// Create an MCP adapter with the default Core 15-tool compact surface (`<10 KiB`).
+    /// Create an MCP adapter with the default Core 18-tool compact surface (`<12 KiB`).
     pub fn new(project: &Path, web: &Path) -> Result<Self, CliError> {
         Self::new_with_surface(project, web, true, false)
     }
@@ -346,7 +358,7 @@ impl McpAdapter {
         }
         self.initialized = true;
         let instructions = if self.compact_schemas && !self.all_tools {
-            "Core MCP surface is active (default, 18 tools <12 KiB; Compact tool schemas are active (default)): call kiln_discover {\"request\":{\"operation\":\"list\",\"kind\":\"operation\"}} to discover all 70+ domain tools, or launch `kiln mcp --all-tools` to list them all in tools/list. Every kiln_* and legacy engine_* tool remains directly callable via tools/call even when omitted from the default Core list. Use kiln_see for visual inspection, kiln_playtest for parallel bot playtesting, kiln_why for retroactive causal debugging, and kiln_set for ergonomic single-field scene edits. Tools are confined to the selected local project."
+            "Core MCP surface is active (default: 18 tools, <12 KiB, compact schemas): call kiln_discover {\"request\":{\"operation\":\"list\",\"kind\":\"operation\"}} to discover all 70+ domain tools, or launch `kiln mcp --all-tools` to list them all in tools/list. Every kiln_* and legacy engine_* tool (plus shorthand aliases kiln_context, kiln_health, kiln_find, kiln_budget) remains directly callable via tools/call even when omitted from the default Core list. Use kiln_see for visual inspection, kiln_playtest for parallel bot playtesting, kiln_why for retroactive causal debugging, and kiln_set for ergonomic single-field scene edits. Tools are confined to the selected local project."
         } else if self.compact_schemas {
             "Compact tool schemas are active (default): call kiln_discover {\"request\":{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"<op>\"}} to fetch full request schemas on demand (legacy engine_* tool aliases are also supported). Start with compact kiln_discover summaries, use kiln_set for ergonomic single-field scene edits, or inspect source scenes and preserve original document/catalog guards and complete query read sets for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
         } else {

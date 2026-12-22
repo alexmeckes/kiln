@@ -97,7 +97,7 @@ pub struct McpArgs {
     pub project: PathBuf,
     #[arg(long, default_value = "web")]
     pub web: PathBuf,
-    /// List every MCP tool (67+ tools) on `tools/list` instead of the default 15-tool Core surface.
+    /// List every MCP tool (70+ tools) on `tools/list` instead of the default 18-tool Core surface.
     #[arg(long)]
     pub all_tools: bool,
     /// Serve compact tool schemas (default behavior; kept for backwards compatibility).
@@ -106,6 +106,102 @@ pub struct McpArgs {
     /// Serve full, uncompacted JSON schemas for every MCP tool on `tools/list`.
     #[arg(long, conflicts_with = "compact_schemas")]
     pub full_schemas: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ReplayReleaseArgs {
+    #[arg(long, default_value = ".")]
+    pub project: PathBuf,
+    /// Fresh output directory outside the project or under .engine/evidence/ or test-results/.
+    #[arg(long)]
+    pub output: Option<PathBuf>,
+    /// Write gzip-compressed snapshot artifacts instead of raw JSON.
+    #[arg(long)]
+    pub gzip_snapshots: bool,
+    /// Node executable used to run scripts/verify-simulation.mjs.
+    #[arg(long, default_value = "node")]
+    pub node: String,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct VerifyPackageArgs {
+    /// The export output directory (holds `export-manifest.json` or `manifest.json`).
+    #[arg(long)]
+    pub package: PathBuf,
+    /// Fail unless the package was built for this channel (lab or internal).
+    #[arg(long, value_enum)]
+    pub expect_channel: Option<export::ReleaseChannel>,
+    /// Optional explicit target check (`web`, `windows`, `macos`, `linux`, `android`).
+    #[arg(long, value_enum)]
+    pub target: Option<export::ExportTarget>,
+    /// Require a valid `steam_appid.txt` for a Steam-targeted desktop package.
+    #[arg(long)]
+    pub require_steam: bool,
+    /// Require `steam_appid.txt` matching this exact positive numeric Steam AppID.
+    #[arg(long)]
+    pub steam_appid: Option<u32>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct NetworkServeArgs {
+    #[arg(long, default_value = ".")]
+    pub project: PathBuf,
+    #[arg(long)]
+    pub scene: String,
+    #[arg(long, default_value_t = 4198)]
+    pub port: u16,
+    #[arg(long, default_value = "web")]
+    pub web: PathBuf,
+    #[arg(long)]
+    pub tickets: PathBuf,
+    #[arg(long)]
+    pub view: Option<PathBuf>,
+    /// Private HTTPS reverse-proxy configuration (origin and bridge token).
+    #[arg(long)]
+    pub proxy: Option<PathBuf>,
+    /// Optional native desktop co-op TCP bind address (loopback or LAN IP:PORT).
+    #[arg(long)]
+    pub native_bind: Option<String>,
+    /// Optional native fast-action UDP bind address (loopback or LAN IP:PORT).
+    #[arg(long)]
+    pub udp_bind: Option<String>,
+    /// Optional RFC 6455 WebSocket ENGF v1 bind address (loopback or LAN IP:PORT).
+    #[arg(long)]
+    pub ws_bind: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct CloudProgressServeArgs {
+    #[arg(long)]
+    pub store: PathBuf,
+    #[arg(long)]
+    pub credentials: PathBuf,
+    #[arg(long, default_value_t = 4199)]
+    pub port: u16,
+    #[arg(long)]
+    pub proxy: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ImageDiffArgs {
+    /// Baseline PNG file path.
+    #[arg(long)]
+    pub from: PathBuf,
+    /// Candidate PNG file path.
+    #[arg(long)]
+    pub to: PathBuf,
+    /// Per-channel tolerance (`0..=255`, default `0`).
+    #[arg(long, default_value_t = 0)]
+    pub channel_tolerance: u8,
+    /// Optional maximum differing pixel percentage (`0.0..=100.0`) still treated as matched.
+    #[arg(long)]
+    pub max_diff_percent: Option<f64>,
+    /// Optional output path to write an RGBA diff heatmap PNG.
+    #[arg(long)]
+    pub heatmap: Option<PathBuf>,
+    /// Emit single-line compact JSON output.
+    #[arg(long)]
+    pub compact: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -127,39 +223,11 @@ pub enum Command {
     /// Verify a web or native macOS project; full mode exports and checks its player.
     Verify(verification::VerifyArgs),
     /// Replay the currently selected release build across native and Wasm without rebuilding.
-    ReplayRelease {
-        #[arg(long, default_value = ".")]
-        project: PathBuf,
-        /// Fresh output directory outside the project or under .engine/evidence/ or test-results/.
-        #[arg(long)]
-        output: Option<PathBuf>,
-        /// Write gzip-compressed snapshot artifacts instead of raw JSON.
-        #[arg(long)]
-        gzip_snapshots: bool,
-        /// Node executable used to run scripts/verify-simulation.mjs.
-        #[arg(long, default_value = "node")]
-        node: String,
-    },
+    ReplayRelease(Box<ReplayReleaseArgs>),
     /// Statically check an exported web, mobile, or desktop package; exits 1 when any check fails.
-    VerifyPackage {
-        /// The export output directory (holds `export-manifest.json` or `manifest.json`).
-        #[arg(long)]
-        package: PathBuf,
-        /// Fail unless the package was built for this channel (lab or internal).
-        #[arg(long, value_enum)]
-        expect_channel: Option<export::ReleaseChannel>,
-        /// Optional explicit target check (`web`, `windows`, `macos`, `linux`, `android`).
-        #[arg(long, value_enum)]
-        target: Option<export::ExportTarget>,
-        /// Require a valid `steam_appid.txt` for a Steam-targeted desktop package.
-        #[arg(long)]
-        require_steam: bool,
-        /// Require `steam_appid.txt` matching this exact positive numeric Steam AppID.
-        #[arg(long)]
-        steam_appid: Option<u32>,
-    },
-    /// One online Gradle build of the Android template that fills `~/.gradle` for the
-    /// offline `engine export --package aab` (developer-approved setup I-7).
+    VerifyPackage(Box<VerifyPackageArgs>),
+    /// One online Gradle build of the Android template that fills `~/.gradle` for
+    /// offline `kiln export --package aab`.
     AndroidGradleWarmup,
     /// Observe every declared regression scenario without building or running gameplay.
     TestSuite {
@@ -168,6 +236,9 @@ pub enum Command {
         /// Also include the read-only build-status report under `build` in the same reply.
         #[arg(long)]
         with_build: bool,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
     /// Prepare, evaluate and publish a guarded scene change against fixed scenarios.
     Change {
@@ -182,6 +253,9 @@ pub enum Command {
         project: PathBuf,
         #[arg(long, alias = "request-json")]
         request: PathBuf,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
     /// Compile the native dev application for discovery, inspection, guarded UI batches or scene edits.
     NativeAuthoring {
@@ -373,7 +447,7 @@ pub enum Command {
     },
     /// List the capabilities implemented by this local CLI.
     Capabilities,
-    /// Expose project tools through MCP 2025-11-25 stdio (Core 15-tool surface <10 KiB by default).
+    /// Expose project tools through MCP 2025-11-25 stdio (Core 18-tool surface <12 KiB by default).
     Mcp(Box<McpArgs>),
     /// Discover scenes, imported assets, and supported project operations.
     Project {
@@ -382,45 +456,14 @@ pub enum Command {
         /// Return a compact read-only bootstrap summary (build status, scenes with entity counts, test suite, counts) without capabilities schemas or implicit builds.
         #[arg(long)]
         summary: bool,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
     /// Run an authoritative loopback multiplayer session with per-peer invitations.
-    NetworkServe {
-        #[arg(long, default_value = ".")]
-        project: PathBuf,
-        #[arg(long)]
-        scene: String,
-        #[arg(long, default_value_t = 4198)]
-        port: u16,
-        #[arg(long, default_value = "web")]
-        web: PathBuf,
-        #[arg(long)]
-        tickets: PathBuf,
-        #[arg(long)]
-        view: Option<PathBuf>,
-        /// Private HTTPS reverse-proxy configuration (origin and bridge token).
-        #[arg(long)]
-        proxy: Option<PathBuf>,
-        /// Optional native desktop co-op TCP bind address (loopback or LAN IP:PORT).
-        #[arg(long)]
-        native_bind: Option<String>,
-        /// Optional native fast-action UDP bind address (loopback or LAN IP:PORT).
-        #[arg(long)]
-        udp_bind: Option<String>,
-        /// Optional RFC 6455 WebSocket ENGF v1 bind address (loopback or LAN IP:PORT).
-        #[arg(long)]
-        ws_bind: Option<String>,
-    },
+    NetworkServe(Box<NetworkServeArgs>),
     /// Serve authenticated durable progress slots (optional HTTPS proxy ingress).
-    CloudProgressServe {
-        #[arg(long)]
-        store: PathBuf,
-        #[arg(long)]
-        credentials: PathBuf,
-        #[arg(long, default_value_t = 4199)]
-        port: u16,
-        #[arg(long)]
-        proxy: Option<PathBuf>,
-    },
+    CloudProgressServe(Box<CloudProgressServeArgs>),
     /// Serve the project API and browser editor on loopback.
     Serve {
         #[arg(long, default_value = ".")]
@@ -459,6 +502,9 @@ pub enum Command {
         /// Portable Git repository URL for Kiln crates instead of a local SDK path.
         #[arg(long, conflicts_with = "sdk_path")]
         sdk_git: Option<String>,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
     /// Discover or mutate reusable prefab sources and instances.
     Prefab {
@@ -490,6 +536,9 @@ pub enum Command {
     BuildStatus {
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
     /// Play in a native desktop window (or --target web), without Studio.
     Play(play::PlayOptions),
@@ -509,26 +558,7 @@ pub enum Command {
         compact: bool,
     },
     /// Compare two PNG images for visual regression testing with optional diff heatmap output.
-    ImageDiff {
-        /// Baseline PNG file path.
-        #[arg(long)]
-        from: PathBuf,
-        /// Candidate PNG file path.
-        #[arg(long)]
-        to: PathBuf,
-        /// Per-channel tolerance (`0..=255`, default `0`).
-        #[arg(long, default_value_t = 0)]
-        channel_tolerance: u8,
-        /// Optional maximum differing pixel percentage (`0.0..=100.0`) still treated as matched.
-        #[arg(long)]
-        max_diff_percent: Option<f64>,
-        /// Optional output path to write an RGBA diff heatmap PNG.
-        #[arg(long)]
-        heatmap: Option<PathBuf>,
-        /// Emit single-line compact JSON output.
-        #[arg(long)]
-        compact: bool,
-    },
+    ImageDiff(Box<ImageDiffArgs>),
     /// Validate and optionally fuel-profile `engine.script@1` scripts without booting a game.
     ScriptCheck {
         /// Optional project directory used to confine relative `--file` / `--scene` paths.
@@ -720,6 +750,9 @@ pub enum Command {
         /// Return only the specified entity UUIDs (repeatable or comma-separated).
         #[arg(long = "entity-id", value_delimiter = ',')]
         entity_ids: Vec<String>,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
     /// Run fixed-tick native simulation. Inputs are a JSON array of frames.
     Simulate {
@@ -745,8 +778,11 @@ pub enum Command {
         project: PathBuf,
         #[arg(long, alias = "request-json")]
         request: PathBuf,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
-    /// Compile only the native dev application and check scenarios; never publishes a paired build.
+    /// Run a scenario against a scripted project (zero-compile) or native dev build; never publishes a paired build.
     Feedback {
         #[arg(long, default_value = ".")]
         project: PathBuf,
@@ -767,6 +803,9 @@ pub enum Command {
         /// Validation policy of every case: full (default) or periodic:N (scene scenarios; N in 1..=600).
         #[arg(long)]
         validation: Option<String>,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
     /// Check successive scene edits. Send one feedback request per stdin line; close stdin to finish.
     FeedbackSession {
@@ -809,6 +848,9 @@ pub enum Command {
         /// Validate guards, operations, schemas and assets without writing the scene or journal.
         #[arg(long)]
         dry_run: bool,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
     /// Create a new transaction restoring a transaction's previous bytes.
     Undo {
@@ -871,25 +913,19 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             Ok(json!({"assets": project::Project::open(&project)?.assets()?}))
         }
         Command::Verify(args) => verification::run(args),
-        Command::ReplayRelease {
-            project,
-            output,
-            gzip_snapshots,
-            node,
-        } => run_replay_release(&project, output.as_deref(), gzip_snapshots, &node),
-        Command::VerifyPackage {
-            package,
-            expect_channel,
-            target,
-            require_steam,
-            steam_appid,
-        } => verify_package::verify_with_options(
-            &package,
-            expect_channel,
-            target,
+        Command::ReplayRelease(args) => run_replay_release(
+            &args.project,
+            args.output.as_deref(),
+            args.gzip_snapshots,
+            &args.node,
+        ),
+        Command::VerifyPackage(args) => verify_package::verify_with_options(
+            &args.package,
+            args.expect_channel,
+            args.target,
             verify_package::SteamVerifyOptions {
-                require_steam,
-                expected_app_id: steam_appid,
+                require_steam: args.require_steam,
+                expected_app_id: args.steam_appid,
             },
         ),
         Command::AndroidGradleWarmup => export::android_gradle_warmup(),
@@ -897,6 +933,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::TestSuite {
             project,
             with_build,
+            compact: _,
         } => {
             let project = project::Project::open(&project)?;
             let mut suite = project.verification_suite()?;
@@ -905,16 +942,24 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             }
             Ok(suite)
         }
-        Command::Change { project, request } => {
-            project::Project::open(&project)?.change(changes::ChangeRequest::from_json(
-                &read_request_bytes(&request, changes::MAX_REQUEST_BYTES as u64)?,
-            )?)
-        }
-        Command::Discover { project, request } => {
-            project::Project::open(&project)?.discover(discovery::DiscoveryRequest::from_json(
-                &read_request_bytes(&request, discovery::MAX_REQUEST_BYTES as u64)?,
-            )?)
-        }
+        Command::Change { project, request } => project::Project::open(&project)?.change(
+            changes::ChangeRequest::from_json(&read_request_bytes_for_project(
+                &project,
+                &request,
+                changes::MAX_REQUEST_BYTES as u64,
+            )?)?,
+        ),
+        Command::Discover {
+            project,
+            request,
+            compact: _,
+        } => project::Project::open(&project)?.discover(discovery::DiscoveryRequest::from_json(
+            &read_request_bytes_for_project(
+                &project,
+                &request,
+                discovery::MAX_REQUEST_BYTES as u64,
+            )?,
+        )?),
         Command::NativeAuthoring { project, request } => project::Project::open(&project)?
             .native_authoring(
                 toolchain::native_authoring::NativeAuthoringRequest::from_json(
@@ -1179,12 +1224,17 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 ]);
             Ok(value)
         }
-        Command::Scenario { project, request } => {
-            let request =
-                serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
-                    .map_err(|error| {
-                        request_deserialization_error("invalid_request", "scenario", error)
-                    })?;
+        Command::Scenario {
+            project,
+            request,
+            compact: _,
+        } => {
+            let request = serde_json::from_slice(&read_request_bytes_for_project(
+                &project,
+                &request,
+                MAX_DOCUMENT_BYTES,
+            )?)
+            .map_err(|error| request_deserialization_error("invalid_request", "scenario", error))?;
             project::Project::open(&project)?.scenario(request)
         }
         Command::Feedback {
@@ -1195,6 +1245,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             captures,
             capture_ui,
             validation,
+            compact: _,
         } => {
             let validation = validation
                 .map(|text| {
@@ -1202,7 +1253,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                         .map_err(|error| CliError::new("invalid_request", error, json!({})))
                 })
                 .transpose()?;
-            let bytes = read_request_bytes(&request, MAX_DOCUMENT_BYTES)?;
+            let bytes = read_request_bytes_for_project(&project, &request, MAX_DOCUMENT_BYTES)?;
             if batch {
                 if captures.is_some() {
                     return Err(CliError::new(
@@ -1226,9 +1277,12 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             let captures = if let Some(directory) = capture_ui {
                 toolchain::feedback::FeedbackCapture::for_ui(&scenario.ui_observations, &directory)?
             } else if let Some(path) = captures {
-                serde_json::from_slice(&read_request_bytes(&path, MAX_DOCUMENT_BYTES)?).map_err(
-                    |error| CliError::new("invalid_request", error.to_string(), json!({})),
-                )?
+                serde_json::from_slice(&read_request_bytes_for_project(
+                    &project,
+                    &path,
+                    MAX_DOCUMENT_BYTES,
+                )?)
+                .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?
             } else {
                 Vec::new()
             };
@@ -1267,7 +1321,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     })?;
             project::Project::open(&project)?.profile_input(request)
         }
-        Command::Project { project, summary } => {
+        Command::Project {
+            project,
+            summary,
+            compact: _,
+        } => {
             let project = project::Project::open(&project)?;
             if summary {
                 project.describe_summary()
@@ -1356,35 +1414,24 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             )?;
             Ok(Value::Null)
         }
-        Command::NetworkServe {
-            project,
-            scene,
-            port,
-            web,
-            tickets,
-            view,
-            proxy,
-            native_bind,
-            udp_bind,
-            ws_bind,
-        } => network::serve_project_with_all_transports(
-            &project,
-            &scene,
-            &web,
-            port,
-            &tickets,
-            view.as_deref(),
-            proxy.as_deref(),
-            native_bind.as_deref(),
-            udp_bind.as_deref(),
-            ws_bind.as_deref(),
+        Command::NetworkServe(args) => network::serve_project_with_all_transports(
+            &args.project,
+            &args.scene,
+            &args.web,
+            args.port,
+            &args.tickets,
+            args.view.as_deref(),
+            args.proxy.as_deref(),
+            args.native_bind.as_deref(),
+            args.udp_bind.as_deref(),
+            args.ws_bind.as_deref(),
         ),
-        Command::CloudProgressServe {
-            store,
-            credentials,
-            port,
-            proxy,
-        } => cloud_progress::serve(&store, &credentials, port, proxy.as_deref()),
+        Command::CloudProgressServe(args) => cloud_progress::serve(
+            &args.store,
+            &args.credentials,
+            args.port,
+            args.proxy.as_deref(),
+        ),
         Command::Serve {
             project,
             port,
@@ -1428,27 +1475,23 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 toolchain::build_with_profile(&project, profile)
             }
         }
-        Command::BuildStatus { project } => toolchain::status(&project),
+        Command::BuildStatus {
+            project,
+            compact: _,
+        } => toolchain::status(&project),
         Command::SceneDiff {
             from,
             to,
             max_changes,
             compact: _,
         } => scene_diff::diff_files(&from, &to, scene_diff::SceneDiffOptions { max_changes }),
-        Command::ImageDiff {
-            from,
-            to,
-            channel_tolerance,
-            max_diff_percent,
-            heatmap,
-            compact: _,
-        } => image_diff::diff_files(
-            &from,
-            &to,
+        Command::ImageDiff(args) => image_diff::diff_files(
+            &args.from,
+            &args.to,
             image_diff::ImageDiffOptions {
-                channel_tolerance,
-                max_diff_percent,
-                heatmap,
+                channel_tolerance: args.channel_tolerance,
+                max_diff_percent: args.max_diff_percent,
+                heatmap: args.heatmap,
             },
         ),
         Command::ScriptCheck {
@@ -1554,6 +1597,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             scripted_args,
             sdk_path,
             sdk_git,
+            compact: _,
         } => {
             if scripted_args.scripted {
                 return scripted_runtime::scaffold_scripted(&path, scripted_args.dim_3d);
@@ -1614,6 +1658,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             source_only,
             summary,
             entity_ids,
+            compact: _,
         } => {
             if entity_ids.len() > 256 {
                 return Err(CliError::new(
@@ -1634,6 +1679,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             source_only,
             summary,
             entity_ids,
+            compact: _,
         } => {
             if entity_ids.len() > 256 {
                 return Err(CliError::new(
@@ -1771,22 +1817,24 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             project,
             request,
             dry_run,
+            compact: _,
         } => {
-            let mut request: store::ApplyRequest = serde_json::from_slice(&read_request_bytes(
-                &request,
-                MAX_DOCUMENT_BYTES,
-            )?)
-            .map_err(|error| {
-                CliError::new(
-                    "invalid_request",
-                    error.to_string(),
-                    json!({
-                        "path": request,
-                        "operation": "apply",
-                        "discover": {"operation": "get", "kind": "operation", "name": "apply"}
-                    }),
-                )
-            })?;
+            let bytes = match project.as_deref() {
+                Some(root) => read_request_bytes_for_project(root, &request, MAX_DOCUMENT_BYTES)?,
+                None => read_request_bytes(&request, MAX_DOCUMENT_BYTES)?,
+            };
+            let mut request: store::ApplyRequest =
+                serde_json::from_slice(&bytes).map_err(|error| {
+                    CliError::new(
+                        "invalid_request",
+                        error.to_string(),
+                        json!({
+                            "path": request,
+                            "operation": "apply",
+                            "discover": {"operation": "get", "kind": "operation", "name": "apply"}
+                        }),
+                    )
+                })?;
             if dry_run {
                 request.params.dry_run = true;
             }
@@ -1886,6 +1934,26 @@ fn inspect_scene(scene: &Path, include_runtime: bool) -> Result<Value, CliError>
         SceneInspection::read(&store, store.scene_path())?
     };
     Ok(inspection.finish(include_runtime))
+}
+
+fn read_request_bytes_for_project(
+    project: &Path,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, CliError> {
+    if path.is_relative()
+        && path != Path::new("-")
+        && !path.exists()
+        && !path
+            .to_str()
+            .is_some_and(|s| s.trim_start().starts_with(['{', '[']))
+    {
+        let candidate = project.join(path);
+        if candidate.is_file() {
+            return read_bounded(&candidate, max_bytes);
+        }
+    }
+    read_request_bytes(path, max_bytes)
 }
 
 fn read_request_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, CliError> {
@@ -2218,15 +2286,10 @@ mod replay_release_tests {
         ])
         .unwrap();
         match parsed.command {
-            Command::ReplayRelease {
-                output,
-                gzip_snapshots,
-                node,
-                ..
-            } => {
-                assert_eq!(output, Some(PathBuf::from(".engine/evidence/r1")));
-                assert!(gzip_snapshots);
-                assert_eq!(node, "node");
+            Command::ReplayRelease(args) => {
+                assert_eq!(args.output, Some(PathBuf::from(".engine/evidence/r1")));
+                assert!(args.gzip_snapshots);
+                assert_eq!(args.node, "node");
             }
             other => panic!("unexpected command: {other:?}"),
         }

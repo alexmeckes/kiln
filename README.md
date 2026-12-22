@@ -37,7 +37,7 @@ Scaffold a **zero-compile scripted game** (`runtime = "scripted"`, zero `.rs`, z
 target/debug/kiln new ../my-scripted-game --scripted
 target/debug/kiln health --project ../my-scripted-game --compact
 target/debug/kiln see --project examples/scripted-arcade --tick 30 --software --compact
-target/debug/kiln feedback --project examples/scripted-arcade --request examples/scripted-arcade/tests/playthrough.scenario.json
+target/debug/kiln feedback --project examples/scripted-arcade --request tests/playthrough.scenario.json --compact
 ```
 
 ### Create an independent game
@@ -97,8 +97,8 @@ target/debug/kiln why --project examples/scripted-arcade --scenario tests/playth
 
 | Core Tool (CLI / MCP) | What It Solves |
 | --- | --- |
-| `kiln context` / `kiln_project_context` | One-shot zero-compile project snapshot (manifest, scenes, bounded entities, perf readiness). |
-| `kiln health` / `kiln_project_health` | 5-pillar zero-compile gate (scene schemas, all-scenes scripts, assets, budgets & perf). |
+| `kiln context` / `kiln_project_context` | One-shot zero-compile project snapshot (manifest, scenes, bounded entities, perf readiness; MCP shorthand `kiln_context`). |
+| `kiln health` / `kiln_project_health` | 5-pillar zero-compile gate (scene schemas, all-scenes scripts, assets, budgets & perf; MCP shorthand `kiln_health`). |
 | `kiln see` / `kiln_see` | Structured 2D/3D framing report, HUD overlap warnings, `image_health` 4×4 grid & PNG capture (with automatic software `wgpu` fallback). |
 | `kiln set` / `kiln_set` | Guarded single-field edit via automatic revision inspect + atomic `apply` (supports `--dry-run`). |
 | `kiln playtest` / `kiln_playtest` | Parallel deterministic bot runs measuring pacing, reachability, action entropy, skill spread & outlier seeds. |

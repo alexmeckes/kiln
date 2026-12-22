@@ -717,6 +717,7 @@ fn cli_and_project_inspect_share_runtime_catalog_and_composition_diagnostics() {
                 source_only: false,
                 summary: false,
                 entity_ids: Vec::new(),
+                compact: false,
             },
         })
         .unwrap();
