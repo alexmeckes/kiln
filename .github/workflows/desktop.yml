@@ -15,7 +15,8 @@ on:
       - 'package-lock.json'
       - 'examples/arena.scene.json'
       - 'scripts/build-web.sh'
-      - 'scripts/check-desktop*'
+      - 'scripts/verify/check-desktop*'
+      - 'scripts/host/check-desktop*'
       - '.github/workflows/desktop.yml'
   pull_request:
     paths:
@@ -29,7 +30,8 @@ on:
       - 'package-lock.json'
       - 'examples/arena.scene.json'
       - 'scripts/build-web.sh'
-      - 'scripts/check-desktop*'
+      - 'scripts/verify/check-desktop*'
+      - 'scripts/host/check-desktop*'
       - '.github/workflows/desktop.yml'
 
 permissions:

@@ -3,11 +3,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { argumentsMap, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
+import {
+  assessStreamFailures,
+  installStreamObserver,
+  observeNetwork,
+} from './browser-stream-evidence.mjs';
 import { checkCollisionCourse } from './lab-collision-browser.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -165,9 +170,20 @@ const routes = new Map([
     { body: bytes, type: 'application/json' },
   ]),
 ]);
+const assetDir = resolve(project, 'assets');
+const expectedPaths = {};
+for (const name of await readdir(assetDir)) {
+  const match = name.match(/^([0-9a-f]{64})(?:\.(?:glb|png|jpg|wav))?$/);
+  if (!match) continue;
+  const bytes = await readFile(resolve(assetDir, name));
+  assert.equal(hash(bytes), match[1], `Lab asset ${name} hash mismatch`);
+  const pin = { bytes: bytes.byteLength, sha256: match[1] };
+  expectedPaths[`/assets/${match[1]}`] = pin;
+  expectedPaths[`/assets/${name}`] = pin;
+}
 const server = await staticServer(build.web, {
   routes,
-  assets: resolve(project, 'assets'),
+  assets: assetDir,
   compression: false,
   verifyAssetHashes: true,
 });
@@ -186,13 +202,14 @@ const report = {
   software_forced: options.has('software'),
   runs: [],
 };
+const screenshotTimeout = options.has('software') ? 120000 : 30000;
 let browser;
 async function retain(page, run, label, observation) {
   const stem = `${run.scene}-${run.backend}-${label}`;
   const state = resolve(output, `${stem}.json`),
     screenshot = resolve(output, `${stem}.png`);
   await writeFile(state, JSON.stringify(observation, null, 2) + '\n');
-  await page.screenshot({ path: screenshot, timeout: 30000 });
+  await page.screenshot({ path: screenshot, timeout: screenshotTimeout });
   run.captures.push({
     label,
     state,
@@ -236,9 +253,12 @@ try {
       page.on('requestfailed', (request) =>
         (tearingDown ? run.teardown_events : run.request_failures).push({
           url: request.url(),
+          failure: request.failure(),
           error: request.failure(),
         }),
       );
+      const streams = await installStreamObserver(page, expectedPaths);
+      const network = await observeNetwork(page);
       try {
         await page.goto(`${server.url}/__lab.html?scene=${scene}&backend=${selected}`, {
           waitUntil: 'networkidle',
@@ -737,7 +757,15 @@ try {
         );
         assert.deepEqual(await page.evaluate(() => window.hostErrors), []);
         assert.deepEqual(run.errors, []);
-        assert.deepEqual(run.request_failures, []);
+        const records = await streams.capture();
+        run.transport = assessStreamFailures({
+          events: network,
+          records,
+          expectedPaths,
+          failures: run.request_failures,
+          origin: new URL(server.url).origin,
+        });
+        assert.deepEqual(run.transport.unexplained, []);
         run.passed = true;
       } catch (error) {
         run.failure = String(error.stack || error);
