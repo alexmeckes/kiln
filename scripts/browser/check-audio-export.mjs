@@ -152,14 +152,13 @@ try {
   );
 
   await page.locator('#canvas').focus();
-  const key = game === 'tactics' ? 'q' : 'Space';
   // Watch on rAF and click #pause synchronously in the same animation frame an
-  // effect voice appears, so short cues (e.g. 6-tick UI cues under software
-  // WebGL) never expire across Playwright IPC round-trips before pausing.
+  // effect voice appears, so cues never expire across Playwright IPC
+  // round-trips before pausing.
   const capturedEffect = page.evaluate(
     () =>
       new Promise((resolve, reject) => {
-        const deadline = performance.now() + 15000;
+        const deadline = performance.now() + 25000;
         const poll = () => {
           const state = window.enginePlayer.snapshot();
           const active = state.active || state;
@@ -184,7 +183,7 @@ try {
       }),
   );
   let effectFound = false;
-  capturedEffect.then(
+  const settledEffect = capturedEffect.then(
     () => {
       effectFound = true;
     },
@@ -192,27 +191,56 @@ try {
       effectFound = true;
     },
   );
-  let keyHeld = false;
+  let heldKey = null;
+  const waitTickOrDone = async (before) => {
+    if (effectFound) return;
+    await Promise.race([
+      settledEffect,
+      page
+        .waitForFunction(
+          ({ before }) => {
+            const progress = window.enginePlayer.progress();
+            return progress.tick > before || !progress.controls.running;
+          },
+          { before },
+          { timeout: 10000 },
+        )
+        .catch(() => {}),
+    ]);
+  };
+  const tapKey = async (key) => {
+    if (effectFound) return;
+    const beforeDown = await page.evaluate(() => window.enginePlayer.progress().tick);
+    await page.keyboard.down(key);
+    heldKey = key;
+    await waitTickOrDone(beforeDown);
+    await page.keyboard.up(key);
+    heldKey = null;
+    if (!effectFound) {
+      const beforeUp = await page.evaluate(() => window.enginePlayer.progress().tick);
+      await waitTickOrDone(beforeUp);
+    }
+  };
   try {
     if (game === 'tactics') {
-      // Rising-edge tactical inputs need distinct keydown edges when slow frames
-      // advance multiple ticks per rAF.
+      // Slow software WebGL frames can step up to the 6-tick catch-up cap in
+      // one rAF, which expires the 6-tick UI blip within the same draw call.
+      // Drive rising-edge tactical movement (ArrowUp + Space) to trigger the
+      // 8-tick step cue, synchronizing each edge with simulation ticks.
+      const sequence = ['ArrowUp', 'Space', 'ArrowUp', 'Space', 'r'];
+      let step = 0;
       while (!effectFound) {
-        await page.keyboard.down(key);
-        keyHeld = true;
-        await page.waitForTimeout(80);
-        await page.keyboard.up(key);
-        keyHeld = false;
-        if (!effectFound) await page.waitForTimeout(80);
+        await tapKey(sequence[step % sequence.length]);
+        step++;
       }
     } else {
-      await page.keyboard.down(key);
-      keyHeld = true;
+      await page.keyboard.down('Space');
+      heldKey = 'Space';
     }
     await capturedEffect;
     await pause(page);
   } finally {
-    if (keyHeld) await page.keyboard.up(key);
+    if (heldKey) await page.keyboard.up(heldKey);
   }
   const saved = await state(page);
   const mixer = mixerOf(saved);
