@@ -68,7 +68,8 @@ pub struct EngineWorld {
     /// O(1) point-lookup index kept strictly in sync with `entities`; never iterated for
     /// deterministic output (ordered traversal always uses `entities`).
     pub(crate) entity_index: FastMap<String, Entity>,
-    pub(crate) resources: BTreeMap<String, Box<dyn Any + Send + Sync>>,
+    /// Dense resource storage parallel to `registry.resources` in canonical key order.
+    pub(crate) resources: Vec<Box<dyn Any + Send + Sync>>,
     pub(crate) registry: Arc<Registry>,
     pub(crate) scene_id: String,
     pub(crate) scene_label: String,
@@ -131,11 +132,7 @@ impl EngineWorld {
                 scene.entities.len(),
                 FastStrBuildHasher,
             ),
-            resources: registry
-                .resources
-                .iter()
-                .map(|(name, b)| (name.clone(), (b.initial)()))
-                .collect(),
+            resources: registry.resources.values().map(|b| (b.initial)()).collect(),
             registry,
             scene_id: scene.id,
             scene_label: scene.label,
@@ -277,8 +274,9 @@ impl EngineWorld {
         let resources = self
             .registry
             .resources
-            .iter()
-            .map(|(name, binding)| (name.clone(), (binding.clone)(self.resources[name].as_ref())))
+            .values()
+            .zip(&self.resources)
+            .map(|(binding, value)| (binding.clone)(value.as_ref()))
             .collect();
         let mut cloned = Self {
             derived_identity: Arc::new(()),
@@ -356,7 +354,7 @@ impl EngineWorld {
             ecs,
             entities,
             entity_index,
-            resources: BTreeMap::new(),
+            resources: Vec::new(),
             registry: self.registry.clone(),
             scene_id: self.scene_id.clone(),
             scene_label: self.scene_label.clone(),
@@ -717,6 +715,31 @@ impl EngineWorld {
         Ok(results)
     }
 
+    #[inline]
+    pub(crate) fn resource_slot_by_name(&self, name: &str) -> Option<usize> {
+        self.registry.resource_indices_by_name.get(name).copied()
+    }
+
+    #[inline]
+    pub(crate) fn resource_by_name(&self, name: &str) -> Option<&dyn Any> {
+        let slot = self.resource_slot_by_name(name)?;
+        self.resources
+            .get(slot)
+            .map(|value| value.as_ref() as &dyn Any)
+    }
+
+    #[inline]
+    pub(crate) fn replace_resource_by_name(
+        &mut self,
+        name: &str,
+        value: Box<dyn Any + Send + Sync>,
+    ) -> Option<Box<dyn Any + Send + Sync>> {
+        let slot = self.resource_slot_by_name(name)?;
+        self.resources
+            .get_mut(slot)
+            .map(|existing| std::mem::replace(existing, value))
+    }
+
     fn resource_binding(&self, name: &str) -> Result<(&ResourceBinding, &dyn Any), String> {
         let binding = self
             .registry
@@ -724,10 +747,9 @@ impl EngineWorld {
             .get(name)
             .ok_or_else(|| format!("Unknown resource {name}"))?;
         let resource = self
-            .resources
-            .get(name)
+            .resource_by_name(name)
             .ok_or_else(|| format!("Missing resource {name}"))?;
-        Ok((binding, resource.as_ref()))
+        Ok((binding, resource))
     }
 
     /// Serialize one registered resource for local use without checking its wire format.
@@ -752,9 +774,10 @@ impl EngineWorld {
         self.registry
             .resources
             .iter()
-            .filter(|(_, binding)| binding.scope == scope)
-            .map(|(name, binding)| {
-                let resource = self.resources[name].as_ref();
+            .zip(&self.resources)
+            .filter(|((_, binding), _)| binding.scope == scope)
+            .map(|((name, binding), resource)| {
+                let resource = resource.as_ref();
                 (binding.validate)(resource)
                     .map_err(|error| format!("Resource {name}: {error}"))?;
                 let value = binding.encode_checked(name, resource)?;
@@ -765,25 +788,26 @@ impl EngineWorld {
     pub fn has_action(&self, name: &str) -> bool {
         self.registry.actions.contains_key(name)
     }
+    #[inline]
     pub fn resource<T: 'static>(&self) -> Option<&T> {
-        let name = self
+        let &slot = self
             .registry
-            .resource_names_by_type
+            .resource_indices_by_type
             .get(&TypeId::of::<T>())?;
-        self.resources.get(name)?.downcast_ref()
+        self.resources.get(slot)?.downcast_ref()
     }
+    #[inline]
     pub fn resource_mut<T: 'static>(&mut self) -> Option<&mut T> {
-        let name = self
+        let &slot = self
             .registry
-            .resource_names_by_type
+            .resource_indices_by_type
             .get(&TypeId::of::<T>())?;
-        self.tick_dirty.touch_resource(TypeId::of::<T>());
+        self.tick_dirty.touch_resource(slot);
         if self.change_tracking_enabled() {
-            let name = name.clone();
+            let name = self.registry.resource_names_by_type[&TypeId::of::<T>()].clone();
             self.record_resource_change(&name);
-            return self.resources.get_mut(&name)?.downcast_mut();
         }
-        self.resources.get_mut(name)?.downcast_mut()
+        self.resources.get_mut(slot)?.downcast_mut()
     }
     pub fn tick(&self) -> u64 {
         self.tick
@@ -820,17 +844,20 @@ impl EngineWorld {
         input.released_since(self.previous_actions(), name)
     }
     pub(crate) fn record_previous_actions(&mut self, actions: &BTreeMap<String, f32>) {
-        let next: BTreeMap<String, f32> = actions
-            .iter()
-            .filter(|(_, value)| **value != 0.)
-            .map(|(name, value)| (name.clone(), *value))
-            .collect();
+        // Zero-allocation steady-state check: held/noop ticks match existing non-zero actions.
+        let matches_existing = |current: &BTreeMap<String, f32>| {
+            current
+                .iter()
+                .eq(actions.iter().filter(|(_, value)| **value != 0.))
+        };
         if let Some(saved) = self.resource::<PreviousActions>() {
-            if saved.actions != next {
-                self.resource_mut::<PreviousActions>().unwrap().actions = next;
+            if matches_existing(&saved.actions) {
+                return;
             }
-        } else {
-            self.previous_actions = next;
+            let target = &mut self.resource_mut::<PreviousActions>().unwrap().actions;
+            sync_nonzero_actions(target, actions);
+        } else if !matches_existing(&self.previous_actions) {
+            sync_nonzero_actions(&mut self.previous_actions, actions);
         }
     }
     pub fn insert<T: Component<Mutability = Mutable> + Serialize>(
@@ -943,5 +970,18 @@ impl EngineWorld {
     }
     pub fn events(&self) -> &[GameEvent] {
         &self.events
+    }
+}
+
+fn sync_nonzero_actions(target: &mut BTreeMap<String, f32>, actions: &BTreeMap<String, f32>) {
+    target.retain(|name, _| actions.get(name).is_some_and(|v| *v != 0.));
+    for (name, &value) in actions {
+        if value != 0. {
+            if let Some(slot) = target.get_mut(name) {
+                *slot = value;
+            } else {
+                target.insert(name.clone(), value);
+            }
+        }
     }
 }

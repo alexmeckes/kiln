@@ -231,8 +231,8 @@ fn write_checkpoint(
     write_scene_with_fallback(tuple.encoder, engine.world(), scene)?;
     let resources = &engine.world().registry.resources;
     tuple.encoder.write_object_header(resources.len());
-    for (name, binding) in resources {
-        let resource = engine.world().resources[name].as_ref();
+    for ((name, binding), boxed) in resources.iter().zip(&engine.world().resources) {
+        let resource = boxed.as_ref();
         if let Some(fast) = &binding.hash
             && (fast.eligible)(resource)
         {
@@ -304,8 +304,8 @@ fn write_state(encoder: &mut CanonicalEncoder, engine: &Engine) -> Result<(), Ca
     write_scene(tuple.encoder, engine.world())?;
     let resources = &engine.world().registry.resources;
     tuple.encoder.write_object_header(resources.len());
-    for (name, binding) in resources {
-        let resource = engine.world().resources[name].as_ref();
+    for ((name, binding), boxed) in resources.iter().zip(&engine.world().resources) {
+        let resource = boxed.as_ref();
         if let Some(fast) = &binding.hash
             && (fast.eligible)(resource)
         {

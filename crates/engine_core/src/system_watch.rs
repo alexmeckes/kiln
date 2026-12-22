@@ -188,9 +188,8 @@ pub(crate) fn sample(world: &EngineWorld, config: &SystemWatchConfig) -> Vec<Sam
                 }
                 SystemWatchSelector::Resource { resource, pointer } => {
                     let encoded = world
-                        .resources
-                        .get(resource)
-                        .map(|value| (world.registry.resources[resource].encode)(value.as_ref()))
+                        .resource_by_name(resource)
+                        .map(|value| (world.registry.resources[resource].encode)(value))
                         .transpose();
                     (encoded, pointer, None)
                 }

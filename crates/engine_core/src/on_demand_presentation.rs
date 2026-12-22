@@ -35,6 +35,10 @@ pub enum PresentationMode {
     DirtyRows,
     /// Rebuild every row at every step (the legacy path; a reference and kill switch).
     PerTick,
+    /// Skip all per-step presentation maintenance (zero dirty-row, matrix, or modifier work)
+    /// for headless batch simulation. Switching back to `DirtyRows` or `PerTick` rebuilds
+    /// presentation rows on the next step.
+    Disabled,
 }
 
 /// What a presentation modifier's output depends on. Given at registration, never part of
@@ -627,6 +631,12 @@ enum Commit {
 }
 
 impl OnDemandPresentation {
+    pub(crate) fn with_mode(mode: PresentationMode) -> Self {
+        Self {
+            mode,
+            ..Self::default()
+        }
+    }
     pub(crate) fn published(&self) -> &[RenderEntity] {
         &self.published
     }
@@ -634,11 +644,24 @@ impl OnDemandPresentation {
         self.mode
     }
     /// Switching to `DirtyRows` makes the next step rebuild every row; the published list is
-    /// unchanged until then.
+    /// unchanged until then. Switching to `Disabled` drops cached presentation state so
+    /// headless stepping performs zero presentation work.
     pub(crate) fn set_mode(&mut self, mode: PresentationMode) {
         self.mode = mode;
-        if mode == PresentationMode::PerTick {
-            self.rows = None;
+        match mode {
+            PresentationMode::DirtyRows => {}
+            PresentationMode::PerTick => {
+                self.rows = None;
+            }
+            PresentationMode::Disabled => {
+                self.published.clear();
+                self.rows = None;
+                self.scratch.clear_and_cap(0);
+                self.dirty_rows_last_step = 0;
+                self.transform_patched_last_step = 0;
+                self.full_rebuilt_last_step = 0;
+                self.modifiers_run_last_step = 0;
+            }
         }
     }
     #[cfg(test)]
@@ -696,6 +719,9 @@ impl OnDemandPresentation {
         reason: FullPresentationReason,
     ) -> Result<Self, String> {
         let mut next = self.clone_settings();
+        if next.mode == PresentationMode::Disabled {
+            return Ok(next);
+        }
         next.rebuild(world, reason)?;
         Ok(next)
     }
@@ -781,6 +807,9 @@ impl OnDemandPresentation {
     /// The step tail's presentation phase. On error nothing changes: the published list
     /// stays the last good list, and the caller quarantines the step.
     pub(crate) fn step(&mut self, world: &mut EngineWorld) -> Result<(), String> {
+        if self.mode == PresentationMode::Disabled {
+            return Ok(());
+        }
         if self.mode == PresentationMode::PerTick {
             return self.rebuild(world, FullPresentationReason::PerTick);
         }

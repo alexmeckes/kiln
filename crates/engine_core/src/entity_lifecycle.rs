@@ -134,11 +134,7 @@ impl EngineWorld {
     /// spawned incarnations are tracked.
     #[inline]
     pub(crate) fn entity_generation_live(&self, id: &str) -> u64 {
-        let lifecycle = self
-            .resources
-            .get(ENTITY_LIFECYCLE)
-            .and_then(|value| value.downcast_ref::<EntityLifecycle>())
-            .unwrap();
+        let lifecycle = self.resource::<EntityLifecycle>().unwrap();
         if lifecycle.generations.is_empty() {
             return 0;
         }

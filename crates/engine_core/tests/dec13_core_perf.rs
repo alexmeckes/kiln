@@ -747,3 +747,219 @@ fn fast_builtin_validators_catch_all_edge_faults_and_two_pointer_lifecycle_passe
     let err_periodic = periodic.step(InputState::default()).unwrap_err();
     assert!(err_periodic.contains("pixel sprites need nearest filtering"));
 }
+
+#[test]
+fn presentation_disabled_skips_publication_and_preserves_exact_state_hash_and_restore() {
+    use engine_core::{PresentationMode, ValidationPolicy};
+
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_system(SystemDescriptor::new("move_all"), move_all_sprites)
+        .unwrap();
+    let mut entities = BTreeMap::new();
+    for i in 1..=24 {
+        entities.insert(uuid(i), sprite_entity(i as f32, None));
+    }
+    let scene = Scene {
+        schema_version: 1,
+        id: uuid(111_201),
+        label: "Disabled presentation parity".into(),
+        entities,
+    };
+
+    let mut headless_builder = builder.clone();
+    headless_builder.set_presentation_mode(PresentationMode::Disabled);
+    let mut headless = headless_builder.build(scene.clone(), 42).unwrap();
+    headless
+        .set_validation_policy(ValidationPolicy::Periodic { every: 300 })
+        .unwrap();
+    let mut normal = builder.build(scene, 42).unwrap();
+
+    assert_eq!(headless.presentation_mode(), PresentationMode::Disabled);
+    assert!(headless.presentation_ref().is_empty());
+    assert_eq!(headless.state_hash().unwrap(), normal.state_hash().unwrap());
+
+    headless.advance(16, InputState::default()).unwrap();
+    normal.advance(16, InputState::default()).unwrap();
+
+    assert!(headless.presentation_ref().is_empty());
+    let receipt = headless.presentation_receipt();
+    assert_eq!(receipt.rows, 0);
+    assert_eq!(receipt.dirty_rows_last_step, 0);
+    assert_eq!(receipt.transform_patched_last_step, 0);
+    assert_eq!(receipt.full_rebuilt_last_step, 0);
+    assert_eq!(headless.state_hash().unwrap(), normal.state_hash().unwrap());
+
+    // Re-enabling DirtyRows must immediately rebuild the full presentation matching `normal`.
+    headless.set_presentation_mode(PresentationMode::DirtyRows);
+    headless.step(InputState::default()).unwrap();
+    normal.step(InputState::default()).unwrap();
+    assert_eq!(headless.presentation_ref(), normal.presentation_ref());
+    assert_eq!(headless.state_hash().unwrap(), normal.state_hash().unwrap());
+}
+
+#[test]
+fn zero_clone_advance_and_step_reusing_input_match_step_deterministically() {
+    fn move_from_input(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+        let dx = ctx.input.action("move_x");
+        let boost = if world.action_pressed(&ctx.input, "dash") {
+            2.0
+        } else {
+            1.0
+        };
+        if let Some(tr) = world.get_mut::<Transform>(&uuid(1)) {
+            tr.translation[0] += dx * boost;
+        }
+        Ok(())
+    }
+
+    let mut builder = EngineBuilder::new();
+    builder
+        .register_action("move_x", "Move X", -1.0, 1.0)
+        .unwrap();
+    builder.register_action("dash", "Dash", 0.0, 1.0).unwrap();
+    builder.enable_action_edges().unwrap();
+    builder
+        .add_system(SystemDescriptor::new("move_from_input"), move_from_input)
+        .unwrap();
+    let scene = Scene {
+        schema_version: 1,
+        id: uuid(111_202),
+        label: "Zero-clone advance parity".into(),
+        entities: BTreeMap::from([(uuid(1), sprite_entity(0.0, None))]),
+    };
+
+    let mut via_advance = builder.clone().build(scene.clone(), 99).unwrap();
+    let mut via_reuse = builder.clone().build(scene.clone(), 99).unwrap();
+    let mut via_step = builder.build(scene, 99).unwrap();
+
+    let mut held = InputState::default();
+    held.actions.insert("move_x".into(), 0.75);
+    held.actions.insert("dash".into(), 1.0);
+
+    via_advance.advance(12, held.clone()).unwrap();
+    let mut reuse_buf = held.clone();
+    for _ in 0..12 {
+        via_reuse.step_reusing_input(&mut reuse_buf).unwrap();
+    }
+    assert_eq!(reuse_buf.actions, held.actions);
+    for _ in 0..12 {
+        via_step.step(held.clone()).unwrap();
+    }
+    assert_eq!(
+        via_advance.state_hash().unwrap(),
+        via_step.state_hash().unwrap()
+    );
+    assert_eq!(
+        via_reuse.state_hash().unwrap(),
+        via_step.state_hash().unwrap()
+    );
+
+    // Transition actions back to zero and verify previous_actions clears identically.
+    let mut idle = InputState::default();
+    via_advance.advance(4, idle.clone()).unwrap();
+    for _ in 0..4 {
+        via_reuse.step_reusing_input(&mut idle).unwrap();
+        via_step.step(InputState::default()).unwrap();
+    }
+    assert_eq!(
+        via_advance.state_hash().unwrap(),
+        via_step.state_hash().unwrap()
+    );
+    assert_eq!(
+        via_reuse.state_hash().unwrap(),
+        via_step.state_hash().unwrap()
+    );
+    assert!(
+        via_reuse
+            .world()
+            .resource::<engine_core::PreviousActions>()
+            .unwrap()
+            .actions
+            .is_empty()
+    );
+}
+
+#[test]
+#[ignore = "manual release benchmark for Engine::advance throughput"]
+fn bench_engine_advance_throughput() {
+    use engine_core::{PresentationMode, ValidationPolicy};
+    use std::time::Instant;
+
+    fn move_entities(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+        let dx = ctx.input.action("move_x") * 0.25;
+        let mut q = engine_core::typed_queries::TypedQuery::<(
+            engine_core::typed_queries::Write<Transform>,
+        )>::new();
+        q.for_each(world, |_id, (tr,)| {
+            tr.translation[0] += dx;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    let mut builder = EngineBuilder::new();
+    builder
+        .register_action("move_x", "Move X", -1.0, 1.0)
+        .unwrap();
+    builder
+        .register_action("move_y", "Move Y", -1.0, 1.0)
+        .unwrap();
+    builder.register_action("dash", "Dash", 0.0, 1.0).unwrap();
+    builder.enable_action_edges().unwrap();
+    builder
+        .add_system(SystemDescriptor::new("move_entities"), move_entities)
+        .unwrap();
+
+    let mut entities = BTreeMap::new();
+    for i in 1..=64 {
+        entities.insert(uuid(i), sprite_entity(i as f32, None));
+    }
+    let scene = Scene {
+        schema_version: 1,
+        id: uuid(111_203),
+        label: "Advance throughput bench".into(),
+        entities,
+    };
+
+    let mut input = InputState::default();
+    input.actions.insert("move_x".into(), 1.0);
+    input.actions.insert("move_y".into(), -0.5);
+    input.actions.insert("dash".into(), 1.0);
+
+    let total_ticks: u32 = 20_000;
+    let chunk: u32 = 1000;
+
+    // Mode 1: Default DirtyRows + Full validation (baseline mode)
+    let mut e_default = builder.clone().build(scene.clone(), 7).unwrap();
+    let t0 = Instant::now();
+    for _ in 0..(total_ticks / chunk) {
+        e_default.advance(chunk, input.clone()).unwrap();
+    }
+    let dt_default = t0.elapsed().as_secs_f64();
+    let hash_default = e_default.state_hash().unwrap();
+
+    // Mode 2: Headless Disabled presentation + Periodic(300) validation
+    let mut b_headless = builder.clone();
+    b_headless.set_presentation_mode(PresentationMode::Disabled);
+    let mut e_headless = b_headless.build(scene, 7).unwrap();
+    e_headless
+        .set_validation_policy(ValidationPolicy::Periodic { every: 300 })
+        .unwrap();
+    let t1 = Instant::now();
+    for _ in 0..(total_ticks / chunk) {
+        e_headless.advance(chunk, input.clone()).unwrap();
+    }
+    let dt_headless = t1.elapsed().as_secs_f64();
+    let hash_headless = e_headless.state_hash().unwrap();
+
+    assert_eq!(hash_default, hash_headless);
+    println!(
+        "bench_engine_advance_throughput (64 sprites, {total_ticks} ticks): default={:.0} ticks/s ({:.3}s), headless_disabled={:.0} ticks/s ({:.3}s), hash={}",
+        f64::from(total_ticks) / dt_default,
+        dt_default,
+        f64::from(total_ticks) / dt_headless,
+        dt_headless,
+        hash_default
+    );
+}

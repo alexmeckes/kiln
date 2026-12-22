@@ -3,7 +3,8 @@
 
 use super::cli::{ActionWeightSpec, PlaytestRequest, SpatialPlane, TargetPointSpec};
 use crate::CliError;
-use engine_core::{Engine, Transform};
+use engine_core::validation_policy::RELEASE_VALIDATION_EVERY;
+use engine_core::{Engine, PresentationMode, Transform, ValidationPolicy};
 use engine_model::Scene;
 use engine_runtime::{ApplicationFactory, Simulation};
 use serde_json::{Value, json};
@@ -37,6 +38,22 @@ pub(super) struct ReachTarget {
     pub(super) radius: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LossPointerKind {
+    Vital,
+    Flag,
+    Other,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct WeightedCandidate {
+    pub(super) name: String,
+    pub(super) weight: f64,
+    pub(super) value: Option<f32>,
+    pub(super) hold_ticks: Option<u32>,
+    pub(super) action_index: Option<usize>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct ResolvedConfig {
     pub(super) scene_path: String,
@@ -47,6 +64,7 @@ pub(super) struct ResolvedConfig {
     pub(super) cell_size: f32,
     pub(super) plane: SpatialPlane,
     pub(super) actions: Vec<ActionSpec>,
+    pub(super) secondary_action_indices: Vec<usize>,
     pub(super) player_entity: Option<String>,
     pub(super) goal_entities: Vec<String>,
     pub(super) hazard_entities: Vec<String>,
@@ -55,9 +73,13 @@ pub(super) struct ResolvedConfig {
     pub(super) win_pointer: Option<String>,
     pub(super) win_value: Option<Value>,
     pub(super) loss_pointer: Option<String>,
+    pub(super) loss_pointer_kind: LossPointerKind,
     pub(super) loss_value: Option<Value>,
     pub(super) score_pointer: Option<String>,
+    pub(super) disable_presentation: bool,
     pub(super) weights: BTreeMap<String, ActionWeightSpec>,
+    pub(super) weighted_candidates: Vec<WeightedCandidate>,
+    pub(super) weighted_total: f64,
     pub(super) serial: bool,
 }
 
@@ -108,6 +130,80 @@ pub(super) fn build_simulation(
     };
     sim.engine_mut().set_parallel_systems(false);
     Ok(sim)
+}
+
+pub(super) fn build_episode_simulation(
+    scene: &Scene,
+    seed: u64,
+    factory: Option<ApplicationFactory>,
+    disable_presentation: bool,
+) -> Result<Simulation, String> {
+    let mut sim = match factory {
+        Some(f) => {
+            let mut builder = f()?;
+            if disable_presentation {
+                builder.set_presentation_mode(PresentationMode::Disabled);
+            }
+            Simulation::from_builder(builder, scene.clone(), seed)?
+        }
+        None => {
+            let mut sim = Simulation::new(scene.clone(), seed)?;
+            if disable_presentation {
+                sim.engine_mut()
+                    .set_presentation_mode(PresentationMode::Disabled);
+            }
+            sim
+        }
+    };
+    sim.engine_mut().set_parallel_systems(false);
+    sim.engine_mut()
+        .set_validation_policy(ValidationPolicy::Periodic {
+            every: RELEASE_VALIDATION_EVERY,
+        })?;
+    Ok(sim)
+}
+
+fn classify_loss_pointer(pointer: Option<&str>) -> LossPointerKind {
+    let Some(pointer) = pointer else {
+        return LossPointerKind::Other;
+    };
+    let lower = pointer.to_ascii_lowercase();
+    if lower.ends_with("/hp")
+        || lower.ends_with("/health")
+        || lower.ends_with("/player_health")
+        || lower.ends_with("/lives")
+        || lower.ends_with("/shields")
+        || lower.ends_with("/player_shields")
+    {
+        LossPointerKind::Vital
+    } else if lower.ends_with("/lost")
+        || lower.ends_with("/defeated")
+        || lower.ends_with("/game_over")
+        || lower.ends_with("/dead")
+        || lower.ends_with("/fallen")
+    {
+        LossPointerKind::Flag
+    } else {
+        LossPointerKind::Other
+    }
+}
+
+fn is_secondary_action_name(name: &str) -> bool {
+    !matches!(
+        name,
+        "move_x"
+            | "move_y"
+            | "move_z"
+            | "move_left"
+            | "move_right"
+            | "move_up"
+            | "move_down"
+            | "cursor_left"
+            | "cursor_right"
+            | "cursor_up"
+            | "cursor_down"
+            | "orbit"
+    )
 }
 
 pub(super) fn resolve_config(
@@ -266,6 +362,36 @@ pub(super) fn resolve_config(
     let win_pointer = request.win_pointer.clone().or(auto_win);
     let loss_pointer = request.loss_pointer.clone().or(auto_loss);
     let score_pointer = request.score_pointer.clone().or(auto_score);
+    let loss_pointer_kind = classify_loss_pointer(loss_pointer.as_deref());
+    let disable_presentation = ![
+        win_pointer.as_deref(),
+        loss_pointer.as_deref(),
+        score_pointer.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|ptr| ptr.starts_with("/presentation"));
+    let secondary_action_indices: Vec<usize> = actions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, action)| is_secondary_action_name(action.name.as_str()).then_some(idx))
+        .collect();
+    let mut weighted_candidates = Vec::new();
+    let mut weighted_total = 0.0f64;
+    for (name, spec) in &request.weights {
+        let weight = f64::from(spec.weight());
+        if weight > 0.0 {
+            let action_index = actions.iter().position(|a| a.name == *name);
+            weighted_candidates.push(WeightedCandidate {
+                name: name.clone(),
+                weight,
+                value: spec.value(),
+                hold_ticks: spec.hold_ticks(),
+                action_index,
+            });
+            weighted_total += weight;
+        }
+    }
 
     Ok(ResolvedConfig {
         scene_path: scene_path.to_owned(),
@@ -276,6 +402,7 @@ pub(super) fn resolve_config(
         cell_size: request.cell_size,
         plane,
         actions,
+        secondary_action_indices,
         player_entity,
         goal_entities,
         hazard_entities,
@@ -284,9 +411,13 @@ pub(super) fn resolve_config(
         win_pointer,
         win_value: request.win_value.clone(),
         loss_pointer,
+        loss_pointer_kind,
         loss_value: request.loss_value.clone(),
         score_pointer,
+        disable_presentation,
         weights: request.weights.clone(),
+        weighted_candidates,
+        weighted_total,
         serial: request.serial,
     })
 }
