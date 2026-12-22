@@ -366,7 +366,9 @@ impl Project {
         ) {
             return result;
         }
-        self.apply_local(relative, request)
+        let _guard = self.authored_guard()?;
+        SceneStore::open(&self.scene_path(relative)?)?
+            .apply_with_validator(request, |scene| self.validate_assets(scene))
     }
 
     pub(crate) fn apply_local(

@@ -321,7 +321,27 @@ fn assert_profile_transports(
     stream.read_to_string(&mut output).unwrap();
     assert!(worker.join().unwrap());
     assert!(output.starts_with("HTTP/1.1 200"), "{output}");
-    let http: Value = serde_json::from_str(output.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let (headers, body) = output.split_once("\r\n\r\n").unwrap();
+    let body = if headers
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        let mut rest = body;
+        let mut decoded = String::new();
+        loop {
+            let (size, data) = rest.split_once("\r\n").unwrap();
+            let count = usize::from_str_radix(size.split(';').next().unwrap(), 16).unwrap();
+            if count == 0 {
+                break;
+            }
+            decoded.push_str(&data[..count]);
+            rest = &data[count + 2..];
+        }
+        decoded
+    } else {
+        body.to_owned()
+    };
+    let http: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(http["ok"], true);
     assert_eq!(http["result"]["passed"], false);
     assert_eq!(
