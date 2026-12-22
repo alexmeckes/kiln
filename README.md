@@ -134,7 +134,8 @@ All example projects live under `examples/` and keep gameplay policy cleanly sep
 
 | Project | Dim | Highlights |
 | --- | --- | --- |
-| [**Prism Dash**](examples/scripted-arcade/README.md) | 3D | **Zero-compile scripted arcade game** (`runtime = "scripted"`, zero `.rs` / `Cargo.toml`): dash-and-collect, patrolling hazards, spark spawns, HUD, instant `feedback`/`see`/`playtest`/`why`. |
+| [**Ember Vault**](examples/ember-vault/README.md) | 3D | **Zero-compile 3D scripted flagship** (`runtime = "scripted"`, zero `.rs` / `Cargo.toml`): obsidian vault relic-heist with dash i-frames, 3 hazard archetypes (Sentinel, Pulse Beacon, Stalker), combo scoring, 7 procedural WAV SFX cues + Freeverb mixer, AgX + SSAO + bloom, and standalone web/native export. |
+| [**Prism Dash**](examples/scripted-arcade/README.md) | 3D | Compact zero-compile scripted arcade starter (`runtime = "scripted"`, zero `.rs` / `Cargo.toml`): dash-and-collect, patrolling hazards, spark spawns, HUD, instant `feedback`/`see`/`playtest`/`why`. |
 | [**Neon Swarm**](examples/neon-swarm/README.md) | 2D | 2,048-unit `SpriteBatches2d` horde-survival showcase with `SpatialHash2d`, 4-wide parallel ECS waves, custom WGSL sprite shaders, camera shake & Freeverb SFX. |
 | [**Sky Citadel**](examples/sky-citadel/README.md) | 3D | 3D action vertical slice: `AgX` + LUT presets, sky dome with clouds/stars, 2-cascade PCF shadows, bilateral SSAO, height fog, clearcoat/rim PBR & `engine.script@1` beacons. |
 | [**Kinetic Workshop**](examples/workshop-game/README.md) | 3D | Physics sandbox, imported assets, timed Focus ability, and [interactive UI](docs/guides/interactive-ui.md) with saved modal state. |
