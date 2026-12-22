@@ -1045,6 +1045,9 @@ impl SceneRenderer {
         entity: &RenderEntity,
         selected: Option<environment::Selection<'_>>,
     ) -> Result<MaterialKey, RenderError> {
+        if entity.view_texture.is_none() && selected.is_none() && entity.lightmap.is_none() {
+            return Ok(key);
+        }
         if let Some(binding) = &entity.view_texture {
             let slot = self
                 .view_textures
@@ -1432,6 +1435,15 @@ impl SceneRenderer {
         e: &RenderEntity,
         material_name: Option<&str>,
     ) -> Result<(material::Values, MaterialKey), RenderError> {
+        if e.material_features.is_none()
+            && e.color_texture.is_none()
+            && e.surface.is_none()
+            && e.terrain.is_none()
+        {
+            let values = material::Values::default();
+            let parameters = values.parameters(false);
+            return Ok((values, MaterialKey::new([TextureKey::White; 5], parameters)));
+        }
         let features = e.material_features.as_deref();
         let values = features
             .map(|f| material::Values::authored_at(f, self.presentation_time))

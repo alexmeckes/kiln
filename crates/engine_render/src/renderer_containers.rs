@@ -150,7 +150,7 @@ pub(super) struct GpuTexture {
     pub(super) linear: wgpu::TextureView,
     pub(super) sampler: wgpu::Sampler,
 }
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Eq, PartialOrd, Ord)]
 pub(super) struct MaterialKey {
     pub(super) textures: [TextureKey; 5],
     pub(super) parameters: [u32; 52],
@@ -163,6 +163,41 @@ pub(super) struct MaterialKey {
     pub(super) environment_parameters: [u32; 52],
     pub(super) toon_parameters: [u32; toon::PARAMETER_COUNT],
     pub(super) toon_palette: TextureKey,
+}
+impl PartialEq for MaterialKey {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        if self.program != other.program
+            || self.textures != other.textures
+            || self.environment_texture != other.environment_texture
+            || self.lightmap_texture != other.lightmap_texture
+            || self.toon_palette != other.toon_palette
+            || self.parameters != other.parameters
+            || self.program_textures != other.program_textures
+            || self.program_data != other.program_data
+        {
+            return false;
+        }
+        let has_prog = self.program.is_some()
+            || self.program_parameters[32] != 0
+            || other.program_parameters[32] != 0;
+        if has_prog && self.program_parameters != other.program_parameters {
+            return false;
+        }
+        if (self.environment_texture != TextureKey::White
+            || self.lightmap_texture != TextureKey::White)
+            && self.environment_parameters != other.environment_parameters
+        {
+            return false;
+        }
+        if (self.parameters[toon::SHADING_LANE] == 2f32.to_bits()
+            || self.toon_palette != TextureKey::White)
+            && self.toon_parameters != other.toon_parameters
+        {
+            return false;
+        }
+        true
+    }
 }
 impl std::hash::Hash for MaterialKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -591,9 +626,35 @@ impl GroupSpan {
 /// Replaces per-group `Vec<Instance>` heap allocations with three contiguous reusable buffers
 /// bounded by `staging::PER_BUFFER_LIMIT`, eliminating both cold per-group allocations and any
 /// fixed group-count truncation cliff on scenes with >256 distinct material/mesh groups.
+/// Same-frame cache of extracted punctual lights and local shadow projections across views
+/// sharing an immutable `&[RenderEntity]` slice.
+#[derive(Clone)]
+pub(super) struct FrameLightsCache {
+    pub(super) entities_ptr: usize,
+    pub(super) entities_len: usize,
+    pub(super) lights: [lighting::LightUniform; lighting::MAX_LIGHTS],
+    pub(super) light_count: usize,
+    pub(super) local_plan: local_shadows::Plan,
+}
+
+/// Same-frame key for reusing the camera-independent local shadow atlas across views
+/// sharing the exact same immutable entity slice and local light projections.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct FrameLocalShadowKey {
+    pub(super) entities_ptr: usize,
+    pub(super) entities_len: usize,
+    pub(super) exclude_view_textures: bool,
+    pub(super) faces: usize,
+    pub(super) projections: [[[u32; 4]; 4]; local_shadows::MAX_FACES],
+    pub(super) presentation_time_bits: u32,
+    pub(super) culled_draws: u32,
+    pub(super) culled_instances: u32,
+}
+
 #[derive(Default)]
 pub(super) struct GroupListPool {
     pub(super) instances: Vec<Instance>,
+    pub(super) bounds: Vec<Option<(Vec3, Vec3)>>,
     pub(super) next: Vec<u32>,
     pub(super) spans: Vec<GroupSpan>,
 }
@@ -603,12 +664,18 @@ impl GroupListPool {
         self.instances.len()
     }
 
-    pub(super) fn push(&mut self, slot: usize, instance: Instance) {
+    pub(super) fn push(
+        &mut self,
+        slot: usize,
+        instance: Instance,
+        world_bounds: Option<(Vec3, Vec3)>,
+    ) {
         if slot >= self.spans.len() {
             self.spans.resize(slot + 1, GroupSpan::EMPTY);
         }
         let idx = self.instances.len() as u32;
         self.instances.push(instance);
+        self.bounds.push(world_bounds);
         self.next.push(u32::MAX);
         let span = &mut self.spans[slot];
         if span.len == 0 {
@@ -622,29 +689,68 @@ impl GroupListPool {
         }
     }
 
-    pub(super) fn extend_into(&self, slot: usize, out: &mut Vec<Instance>) {
-        let Some(&span) = self.spans.get(slot) else {
-            return;
-        };
+    pub(super) fn extend_into(
+        &self,
+        slot: usize,
+        out: &mut Vec<Instance>,
+        out_bounds: &mut Vec<(Vec3, Vec3)>,
+        collect_bounds: bool,
+    ) -> Option<(Vec3, Vec3)> {
+        let &span = self.spans.get(slot)?;
         if span.len == 0 {
-            return;
+            return None;
         }
+        let mut bmin = Vec3::splat(f32::INFINITY);
+        let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+        let mut all_precomputed = collect_bounds;
         if span.tail - span.head + 1 == span.len {
-            out.extend_from_slice(&self.instances[span.head as usize..=span.tail as usize]);
+            let range = span.head as usize..=span.tail as usize;
+            out.extend_from_slice(&self.instances[range.clone()]);
+            if collect_bounds {
+                for b in &self.bounds[range] {
+                    if let Some((imin, imax)) = *b {
+                        out_bounds.push((imin, imax));
+                        bmin = bmin.min(imin);
+                        bmax = bmax.max(imax);
+                    } else {
+                        all_precomputed = false;
+                        break;
+                    }
+                }
+            }
         } else {
             out.reserve(span.len as usize);
             let mut cur = span.head;
             while cur != u32::MAX {
-                out.push(self.instances[cur as usize]);
-                cur = self.next[cur as usize];
+                let idx = cur as usize;
+                out.push(self.instances[idx]);
+                if all_precomputed {
+                    if let Some((imin, imax)) = self.bounds[idx] {
+                        out_bounds.push((imin, imax));
+                        bmin = bmin.min(imin);
+                        bmax = bmax.max(imax);
+                    } else {
+                        all_precomputed = false;
+                    }
+                }
+                cur = self.next[idx];
             }
         }
+        if !all_precomputed && collect_bounds {
+            // Leave out_bounds ready for the caller's fallback bounds pass.
+            return None;
+        }
+        all_precomputed.then_some((bmin, bmax))
     }
 
     pub(super) fn recycle(&mut self, limit_bytes: usize) {
         self.instances.clear();
         if self.instances.capacity() * std::mem::size_of::<Instance>() > limit_bytes {
             self.instances = Vec::new();
+        }
+        self.bounds.clear();
+        if self.bounds.capacity() * std::mem::size_of::<Option<(Vec3, Vec3)>>() > limit_bytes {
+            self.bounds = Vec::new();
         }
         self.next.clear();
         if self.next.capacity() * std::mem::size_of::<u32>() > limit_bytes {
@@ -657,13 +763,35 @@ impl GroupListPool {
     }
 }
 
+/// Parallel-precomputed world transform, packed GPU instance, and optional primitive world AABB
+/// for a single `RenderEntity`.
+#[derive(Clone, Copy)]
+pub(super) struct PreparedTransform {
+    pub(super) world: Mat4,
+    pub(super) instance: Instance,
+    pub(super) world_bounds: Option<(Vec3, Vec3)>,
+}
+
+/// Bounds-computation work item mapping a dynamic opaque batch to its instance slice and local AABB.
+#[derive(Clone, Copy)]
+pub(super) struct BoundsSpan {
+    pub(super) batch_idx: usize,
+    pub(super) start: u32,
+    pub(super) end: u32,
+    pub(super) local_min: Vec3,
+    pub(super) local_max: Vec3,
+}
+
 #[derive(Default)]
 pub(super) struct ViewContainers {
     pub(super) group_map: FastMap<GroupKey, usize>,
     pub(super) group_keys: Vec<GroupKey>,
     pub(super) group_lists: GroupListPool,
     pub(super) group_order: Vec<usize>,
-    pub(super) opaque_order: Vec<usize>,
+    pub(super) visible_opaque: Vec<(usize, bool)>,
+    pub(super) visible_shadow_batches: Vec<(usize, bool)>,
+    pub(super) visible_instances: Vec<u32>,
+    pub(super) bounds_spans: Vec<BoundsSpan>,
     pub(super) batches: Vec<Batch>,
     pub(super) sprite_materials: Vec<MaterialKey>,
     pub(super) sprite_material_used: Vec<bool>,
@@ -702,9 +830,29 @@ impl ViewContainers {
         self.group_keys.clear();
         self.group_lists.recycle(staging::PER_BUFFER_LIMIT);
         self.group_order.clear();
-        self.opaque_order.clear();
-        if self.opaque_order.capacity() * std::mem::size_of::<usize>() > staging::PER_BUFFER_LIMIT {
-            self.opaque_order = Vec::new();
+        self.visible_opaque.clear();
+        if self.visible_opaque.capacity() * std::mem::size_of::<(usize, bool)>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.visible_opaque = Vec::new();
+        }
+        self.visible_shadow_batches.clear();
+        if self.visible_shadow_batches.capacity() * std::mem::size_of::<(usize, bool)>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.visible_shadow_batches = Vec::new();
+        }
+        self.visible_instances.clear();
+        if self.visible_instances.capacity() * std::mem::size_of::<u32>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.visible_instances = Vec::new();
+        }
+        self.bounds_spans.clear();
+        if self.bounds_spans.capacity() * std::mem::size_of::<BoundsSpan>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.bounds_spans = Vec::new();
         }
         self.batches.clear();
         self.sprite_materials.clear();
