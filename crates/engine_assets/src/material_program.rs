@@ -3,7 +3,7 @@
 mod compiler;
 mod source;
 
-pub use compiler::CompiledMaterialProgram;
+pub use compiler::{CompiledMaterialProgram, default_surface_program_wgsl};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -461,6 +461,23 @@ mod parameter_tests {
             program.resolve_parameters(&invalid)
         );
     }
+
+    #[test]
+    fn default_surface_program_wgsl_matches_compiler_output_exactly() {
+        let compiled = MaterialProgram {
+            domain: ProgramDomain::Surface,
+            format: MATERIAL_PROGRAM_FORMAT.into(),
+            version: 1,
+            label: String::new(),
+            parameters: Default::default(),
+            textures: Default::default(),
+            vertex: None,
+            source: "fn material_effect(input: MaterialInput) -> MaterialOutput { return material_default(input); }".into(),
+        }
+        .compile()
+        .expect("default surface program compiles");
+        assert_eq!(default_surface_program_wgsl(), compiled.wgsl);
+    }
 }
 
 #[cfg(all(test, not(feature = "shader-compiler")))]
@@ -495,5 +512,13 @@ mod disabled_compiler_tests {
             sprite_err[0].message,
             "Shader compiler is disabled in this build"
         );
+    }
+
+    #[test]
+    fn default_surface_program_wgsl_works_without_shader_compiler() {
+        let wgsl = default_surface_program_wgsl();
+        assert!(wgsl.contains("fn vertex_effect("));
+        assert!(wgsl.contains("fn material_effect("));
+        assert!(wgsl.contains("const _engine_vertex_radius: f32 = 0.0;"));
     }
 }
