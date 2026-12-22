@@ -30,7 +30,7 @@ SCENE=scenes/main.scene.json
 ```
 
 Build a missing CLI with `cargo build -p engine_cli --locked -j2`. Pass `--compact`
-(before any subcommand, or after subcommands that support it like `context`, `scene-diff`, `set`, `health`, `find`, `schema`), `--compact-json` (anywhere), or `ENGINE_CLI_COMPACT=1`
+(before any subcommand, or after Core subcommands including `new`, `context`, `health`, `find`, `schema`, `inspect`, `set`, `see`, `playtest`, `why`, `feedback`, `scenario`, `discover`, `apply`, `scene-diff`, `project`, `test-suite`, `build-status`), `--compact-json` (anywhere), or `ENGINE_CLI_COMPACT=1`
 for single-line JSON output. For instant (`<10 ms`) AI onboarding, run
 `kiln context --project "$PROJECT" --compact` (optional `--scene <REL_PATH>`
 override and `--max-entities N`, default `64`; also MCP `kiln_project_context`
@@ -46,12 +46,12 @@ when you only need one slice. On `inspect`, pass `--summary` for guards plus a
 compact entity directory, or `--entity-id UUID` to filter specific entities. The
 commands above inspect the project without compiling the game or running startup.
 
-*(Note: MCP exposes canonical `kiln_*` tool names in `tools/list`; all legacy `engine_*` tool names remain accepted as aliases.)*
+*(Note: MCP exposes canonical `kiln_*` tool names in `tools/list`; shorthand aliases `kiln_context`, `kiln_health`, `kiln_find`, and `kiln_budget` plus all legacy `engine_*` tool names remain accepted on `tools/call`.)*
 
 | Read this result | Use it for |
 | --- | --- |
 | `build-status` → `invalidation`, `rebuild_plan` | See which inputs changed and whether the next operation needs a build. |
-| `test-suite` → `cases[].path` | Pick a declared scenario that exercises the edit. Scenario request paths passed to the CLI resolve from the shell's working directory. |
+| `test-suite` → `cases[].path` | Pick a declared scenario that exercises the edit. Relative `--request` paths resolve from the current working directory first and fall back to `--project`. |
 | `inspect` → `document_revision`, `validation_catalog`, `registry_validation.status` | Observe authored values and stable entity UUIDs. A stale or missing build returns a source revision with a null catalog. Build and inspect again before preparing a guarded edit; reconsider any source changes. |
 
 For native feedback you can go straight to the scenario. For fast native-only

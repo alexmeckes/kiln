@@ -320,16 +320,30 @@ pub(crate) fn suggest_names<'a>(
         if cl.starts_with(&q) || c_core.starts_with(&q) {
             let dist = levenshtein(&q, &cl);
             scored.push((0, dist, candidate.len(), candidate));
-        } else if cl.contains(&q) || (q.len() >= 3 && q.contains(c_core) && c_core.len() >= 3) {
-            let dist = levenshtein(&q, &cl);
+        } else if cl.contains(&q)
+            || (q_core.len() >= 3 && c_core.contains(q_core))
+            || (q.len() >= 3 && q.contains(c_core) && c_core.len() >= 3)
+        {
+            let dist = levenshtein(q_core, c_core);
             scored.push((1, dist, candidate.len(), candidate));
         } else {
             let full_dist = levenshtein(&q, &cl);
             let core_dist = levenshtein(q_core, c_core);
-            if full_dist <= max_dist {
-                scored.push((2, full_dist, candidate.len(), candidate));
+            let seg_dist = c_core
+                .split('_')
+                .filter(|seg| seg.len() >= 3)
+                .map(|seg| levenshtein(q_core, seg))
+                .min();
+            let seg_max = (q_core.chars().count() / 3).clamp(1, 2);
+            if let Some(d) = seg_dist
+                && q_core.len() >= 4
+                && d <= seg_max
+            {
+                scored.push((2, d, candidate.len(), candidate));
+            } else if full_dist <= max_dist {
+                scored.push((3, full_dist, candidate.len(), candidate));
             } else if core_dist <= core_max_dist {
-                scored.push((3, core_dist, candidate.len(), candidate));
+                scored.push((4, core_dist, candidate.len(), candidate));
             }
         }
     }

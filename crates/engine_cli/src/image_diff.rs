@@ -602,7 +602,7 @@ mod tests {
             "--compact",
         ])
         .unwrap();
-        assert!(matches!(cli.command, Command::ImageDiff { .. }));
+        assert!(matches!(cli.command, Command::ImageDiff(_)));
         let result = crate::execute(cli).unwrap();
         assert_eq!(result["matched"], false);
         assert_eq!(result["changed_pixels"], 16);

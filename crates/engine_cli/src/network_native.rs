@@ -1453,10 +1453,10 @@ mod tests {
             "127.0.0.1:7777",
         ])
         .unwrap();
-        let Command::NetworkServe { native_bind, .. } = cli.command else {
+        let Command::NetworkServe(args) = cli.command else {
             panic!("expected NetworkServe command");
         };
-        assert_eq!(native_bind.as_deref(), Some("127.0.0.1:7777"));
+        assert_eq!(args.native_bind.as_deref(), Some("127.0.0.1:7777"));
 
         let bad_serve = Cli::try_parse_from([
             "engine",
@@ -1604,16 +1604,11 @@ mod tests {
             "127.0.0.1:7779",
         ])
         .unwrap();
-        let Command::NetworkServe {
-            native_bind,
-            udp_bind,
-            ..
-        } = cli.command
-        else {
+        let Command::NetworkServe(args) = cli.command else {
             panic!("expected NetworkServe command");
         };
-        assert!(native_bind.is_none());
-        assert_eq!(udp_bind.as_deref(), Some("127.0.0.1:7779"));
+        assert!(args.native_bind.is_none());
+        assert_eq!(args.udp_bind.as_deref(), Some("127.0.0.1:7779"));
 
         let bad_udp = Cli::try_parse_from([
             "engine",
@@ -1751,18 +1746,12 @@ mod tests {
             "127.0.0.1:7781",
         ])
         .unwrap();
-        let Command::NetworkServe {
-            native_bind,
-            udp_bind,
-            ws_bind,
-            ..
-        } = cli.command
-        else {
+        let Command::NetworkServe(args) = cli.command else {
             panic!("expected NetworkServe command");
         };
-        assert!(native_bind.is_none());
-        assert!(udp_bind.is_none());
-        assert_eq!(ws_bind.as_deref(), Some("127.0.0.1:7781"));
+        assert!(args.native_bind.is_none());
+        assert!(args.udp_bind.is_none());
+        assert_eq!(args.ws_bind.as_deref(), Some("127.0.0.1:7781"));
 
         let bad_ws = Cli::try_parse_from([
             "kiln",

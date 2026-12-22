@@ -142,3 +142,57 @@ fn compact_tool_definitions_stay_under_30_kib_budget() {
         "expected compact MCP tool list < 30 KiB, got {bytes} B"
     );
 }
+
+#[test]
+fn shorthand_aliases_and_suffix_typo_suggestions_work() {
+    let (_dir, mut adapter) = ready_adapter(true);
+
+    // Ergonomic shorthand aliases execute cleanly without inflating tools/list.
+    for alias in [
+        "kiln_context",
+        "engine_context",
+        "kiln_health",
+        "engine_health",
+        "kiln_find",
+        "kiln_budget",
+    ] {
+        let resp = adapter
+            .handle(json!({
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "tools/call",
+                "params": {"name": alias, "arguments": {}}
+            }))
+            .unwrap();
+        assert!(
+            resp.get("error").is_none(),
+            "expected shorthand alias '{alias}' to resolve without JSON-RPC error: {resp}"
+        );
+        assert_eq!(
+            resp["result"]["isError"], false,
+            "expected shorthand alias '{alias}' to succeed: {resp}"
+        );
+    }
+
+    // Suffix typos rank the true canonical tool first instead of unrelated short tools.
+    for (typo, expected) in [
+        ("kiln_contxt", "kiln_project_context"),
+        ("kiln_helth", "kiln_project_health"),
+    ] {
+        let resp = adapter
+            .handle(json!({
+                "jsonrpc": "2.0",
+                "id": 31,
+                "method": "tools/call",
+                "params": {"name": typo, "arguments": {}}
+            }))
+            .unwrap();
+        assert_eq!(resp["error"]["code"], -32602);
+        let suggestions = resp["error"]["data"]["suggestions"].as_array().unwrap();
+        assert_eq!(
+            suggestions.first().and_then(Value::as_str),
+            Some(expected),
+            "expected '{expected}' first for typo '{typo}', got {suggestions:?}"
+        );
+    }
+}

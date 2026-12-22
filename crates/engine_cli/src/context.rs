@@ -1,4 +1,4 @@
-//! One-shot, zero-compile project onboarding context snapshot (`kiln context` / MCP `engine_project_context`).
+//! One-shot, zero-compile project onboarding context snapshot (`kiln context` / MCP `kiln_project_context`).
 //!
 //! Designed for AI coding agents and rapid human orientation: reads `engine.toml`,
 //! summarizes the bounded entry scene entity/script inventory, runs the instant
@@ -96,6 +96,16 @@ pub fn build_project_context_with_options(
     let performance_readiness = performance::audit(&root);
 
     let project_display = project_root.to_string_lossy().replace('\\', "/");
+    let feedback_cmd = if let Some(first_test) = manifest.tests.first() {
+        format!("kiln feedback --project {project_display} --request {first_test} --compact")
+    } else {
+        let feedback_scene = selected_scene_path
+            .as_deref()
+            .unwrap_or("scenes/main.scene.json");
+        format!(
+            "kiln feedback --project {project_display} --request-json '{{\"path\":\"{feedback_scene}\",\"ticks\":60,\"assertions\":[{{\"path\":\"/tick\",\"op\":\"eq\",\"value\":60}}]}}' --compact"
+        )
+    };
     let script_check_cmd = match selected_scene_path.as_deref() {
         Some(scene_rel) => format!(
             "kiln script-check --project {project_display} --scene {scene_rel} --dry-run-ticks 60 --compact"
@@ -124,7 +134,10 @@ pub fn build_project_context_with_options(
         "entry_scene": entry_scene,
         "performance_readiness": performance_readiness,
         "commands": {
-            "feedback": format!("kiln feedback --project {project_display} --request-json '{{\"ticks\":60}}'"),
+            "health": format!("kiln health --project {project_display} --compact"),
+            "see": format!("kiln see --project {project_display} --compact"),
+            "playtest": format!("kiln playtest --project {project_display} --runs 20 --policy compare --compact"),
+            "feedback": feedback_cmd,
             "play": format!("kiln play --project {project_display}"),
             "script_check": script_check_cmd,
             "doctor_perf": format!("kiln doctor --project {project_display} --perf-only --compact"),
@@ -555,11 +568,73 @@ mod tests {
                 .unwrap()
                 .contains("--perf-only")
         );
+        assert!(
+            ctx["commands"]["feedback"]
+                .as_str()
+                .unwrap()
+                .contains("--request tests/citadel_patrol.scenario.json"),
+            "expected feedback command to use declared test: {}",
+            ctx["commands"]["feedback"]
+        );
+        assert!(
+            ctx["commands"]["health"]
+                .as_str()
+                .unwrap()
+                .contains("kiln health")
+        );
+        assert!(
+            ctx["commands"]["see"]
+                .as_str()
+                .unwrap()
+                .contains("kiln see")
+        );
+        assert!(
+            ctx["commands"]["playtest"]
+                .as_str()
+                .unwrap()
+                .contains("kiln playtest")
+        );
 
         // Default limit (64) returns all 5 entities without truncation.
         let full = build_project_context(dir.path()).unwrap();
         assert_eq!(full["entry_scene"]["truncated"], false);
         assert_eq!(full["entry_scene"]["entities"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn context_feedback_command_includes_scene_path_when_no_tests_declared() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("scenes")).unwrap();
+        fs::write(
+            dir.path().join("engine.toml"),
+            "format_version = 1\nname = \"NoTests\"\nentry_scene = \"scenes/arena.scene.json\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("scenes/arena.scene.json"),
+            r#"{"schema_version":1,"entities":{}}"#,
+        )
+        .unwrap();
+        let ctx = build_project_context(dir.path()).unwrap();
+        let fb = ctx["commands"]["feedback"].as_str().unwrap();
+        assert!(
+            fb.contains(r#""path":"scenes/arena.scene.json""#),
+            "expected valid ScenarioRequest JSON with path when no tests exist: {fb}"
+        );
+        let json_start = fb
+            .find("--request-json '")
+            .expect("expected --request-json in fallback feedback command")
+            + "--request-json '".len();
+        let json_end = fb[json_start..]
+            .find('\'')
+            .expect("expected closing quote for --request-json")
+            + json_start;
+        let req: crate::scenario::ScenarioRequest = serde_json::from_str(&fb[json_start..json_end])
+            .expect("fallback feedback --request-json must deserialize as ScenarioRequest");
+        assert_eq!(req.path, "scenes/arena.scene.json");
+        assert_eq!(req.ticks, 60);
+        crate::scenario::validate_assertions(&req.assertions)
+            .expect("fallback feedback --request-json must pass assertion validation");
     }
 
     #[test]
