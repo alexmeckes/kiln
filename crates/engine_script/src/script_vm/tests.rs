@@ -3361,3 +3361,154 @@ fn bench_script_vm_real_games_1000_ticks() {
         hashes[0]
     );
 }
+
+#[test]
+fn bytecode_vm_op_size_nested_loops_short_circuit_fused_spans_and_on_tick_depth() {
+    // 1) Bytecode instruction size stays compact (<= 8 bytes) and Copy.
+    assert!(
+        std::mem::size_of::<super::bytecode::Op>() <= 8,
+        "bytecode::Op grew beyond 8 bytes: {}",
+        std::mem::size_of::<super::bytecode::Op>()
+    );
+
+    // 2) Nested for/while loops with break, continue, and early return inside doubly-nested
+    //    for loops unwind `for_stack` and `call_frames` cleanly across reused `EvalScratch`.
+    let nested_src = r#"
+fn search_pair(limit, target) {
+    let found = -1;
+    for i in 0..limit {
+        for j in 0..=limit {
+            if j == 1 {
+                continue;
+            }
+            if i * 10 + j == target {
+                return i * 100 + j;
+            }
+            if j == 4 {
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+let w = 0;
+let sum = 0;
+for outer in 0..4 {
+    let k = 0;
+    while k < 5 {
+        k = k + 1;
+        if k == 2 {
+            continue;
+        }
+        if k == 4 {
+            break;
+        }
+        sum = sum + outer * 10 + k;
+    }
+    w = w + 1;
+}
+let hit = search_pair(6, 23);
+let miss = search_pair(6, 99);
+set_var("hit", hit);
+set_var("miss", miss);
+set_var("sum", sum);
+set_var("w", w);
+return hit + sum;
+"#;
+    let nested_prog = parse_program(nested_src).unwrap();
+    let mut scratch = EvalScratch::with_capacity(16, 8, 16);
+    for _ in 0..3 {
+        let mut host = MockHost::default();
+        let out = evaluate_program_with_scratch(
+            &nested_prog,
+            &mut host,
+            DEFAULT_SCRIPT_FUEL,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(host.vars.get("hit"), Some(&ScriptValue::Int(203)));
+        assert_eq!(host.vars.get("miss"), Some(&ScriptValue::Int(-1)));
+        // outer in 0..4, k in {1, 3}: per outer = 2*(outer*10) + 4 = 20*outer + 4
+        // sum = 4 + 24 + 44 + 64 = 136
+        assert_eq!(host.vars.get("sum"), Some(&ScriptValue::Int(136)));
+        assert_eq!(host.vars.get("w"), Some(&ScriptValue::Int(4)));
+        assert_eq!(out.value, ScriptValue::Int(339));
+    }
+
+    // 3) Short-circuit `&&` / `||` preserve exact fuel accounting and exact error spans.
+    let sc_and_skip = parse_program("let ok = false && (1 / 0 == 0); return ok;").unwrap();
+    let mut host = MockHost::default();
+    let out_and = evaluate_program(&sc_and_skip, &mut host, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert_eq!(out_and.value, ScriptValue::Bool(false));
+
+    let sc_or_skip = parse_program("let ok = true || (1 / 0 == 0); return ok;").unwrap();
+    let out_or = evaluate_program(&sc_or_skip, &mut host, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert_eq!(out_or.value, ScriptValue::Bool(true));
+    assert_eq!(out_and.fuel_used, out_or.fuel_used);
+
+    let sc_bad_lhs = parse_program("let x = 123 && true;").unwrap();
+    let (err_lhs, _) = evaluate_program(&sc_bad_lhs, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err_lhs.code, "script_type_error");
+    assert_eq!(err_lhs.span.map(|s| (s.line, s.col)), Some((1, 9)));
+
+    let sc_bad_rhs = parse_program("let x = true && 456;").unwrap();
+    let (err_rhs, _) = evaluate_program(&sc_bad_rhs, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err_rhs.code, "script_type_error");
+    assert_eq!(err_rhs.span.map(|s| (s.line, s.col)), Some((1, 17)));
+
+    // 4) Fused multi-fuel super-instructions report exact per-step fuel-exhaustion spans.
+    // Line 1: `let a = 1.0;` (1 fuel)
+    // Line 2: `let b = 2.0;` (1 fuel)
+    // Line 3: `let c = a + b;` (StoreBinSlots: fuel 0=stmt(3:1), 1=op(3:11), 2=a(3:9), 3=b(3:13))
+    let fused_src = "let a = 1.0;\nlet b = 2.0;\nlet c = a + b;\n";
+    let fused_prog = parse_program(fused_src).unwrap();
+    for (budget, expected_line) in [(2, 3), (3, 3), (4, 3), (5, 3)] {
+        let (err, used) = evaluate_program(&fused_prog, &mut host, budget).unwrap_err();
+        assert_eq!(err.code, "script_fuel_exhausted");
+        assert_eq!(used, budget);
+        assert_eq!(err.span.map(|s| s.line), Some(expected_line));
+    }
+    let ok_fused = evaluate_program(&fused_prog, &mut host, 6).unwrap();
+    assert_eq!(ok_fused.fuel_used, 6);
+
+    // 5) Fused direct-slot user calls (2-arg & 3-arg), field-slot reads, and Copy OwnedStr arena.
+    let super_src = r#"
+fn add2(x, y) { return x + y; }
+fn mad3(x, y, z) { return x * y + z; }
+let a = 2.5;
+let b = 4.0;
+let c = 1.5;
+let r2 = add2(a, b);
+let r3 = mad3(a, b, c);
+let p = vec3(r2, r3, a);
+let tag = entity_id() + ":" + str(r2) + ":" + str(p.x);
+set_var("tag", tag);
+return p.x + p.y + p.z;
+"#;
+    let super_prog = parse_program(super_src).unwrap();
+    let mut host = MockHost::default();
+    let out =
+        evaluate_program_with_scratch(&super_prog, &mut host, DEFAULT_SCRIPT_FUEL, &mut scratch)
+            .unwrap();
+    assert_eq!(out.value, ScriptValue::Float(6.5 + 11.5 + 2.5));
+    assert_eq!(
+        host.vars.get("tag"),
+        Some(&ScriptValue::Str(format!("{}:6.5:6.5", host.entity_id())))
+    );
+
+    // 6) Auto-invoked `fn on_tick()` honors exact MAX_CALL_DEPTH (starting at call_depth = 1).
+    let deep_on_tick = r#"
+fn recurse(n) {
+    if n <= 0 { return 0; }
+    return recurse(n - 1);
+}
+fn on_tick() {
+    return recurse(64);
+}
+"#;
+    let deep_prog = parse_program(deep_on_tick).unwrap();
+    let (err, used) = evaluate_program(&deep_prog, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_call_depth_exceeded");
+    assert!(used > 0);
+}

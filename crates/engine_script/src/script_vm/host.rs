@@ -1892,7 +1892,7 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                         compiled
                     };
                     let fuel_limit = component.fuel_limit.clamp(MIN_SCRIPT_FUEL, MAX_SCRIPT_FUEL);
-                    if program.compiled.uses_params && !component.params.is_empty() {
+                    if program.bytecode.uses_params && !component.params.is_empty() {
                         for (k, v) in &component.params {
                             scratch.params_scratch.push((k.clone(), v.clone()));
                         }

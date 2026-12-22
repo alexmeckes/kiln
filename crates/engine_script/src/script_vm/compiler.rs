@@ -594,11 +594,6 @@ pub(crate) struct CompiledProgram {
 
 impl CompiledProgram {
     #[inline]
-    pub(crate) fn str_at(&self, idx: u32) -> &str {
-        &self.strings[idx as usize]
-    }
-
-    #[inline]
     pub(crate) fn expr_span(&self, id: ExprId) -> Span {
         self.expr_spans[id.0 as usize]
     }
