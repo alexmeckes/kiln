@@ -1,0 +1,20 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 125,
+  "seed": 11,
+  "checkpoint_at": 60,
+  "actions": [
+    { "actions": { "move_left": 1.0 }, "hold": 20 },
+    { "actions": { "move_up": 1.0 }, "hold": 42 },
+    { "actions": {}, "hold": 32 },
+    { "actions": { "move_right": 1.0, "dash": 1.0 }, "hold": 2 },
+    { "actions": { "move_right": 1.0 }, "hold": 29 }
+  ],
+  "assertions": [
+    { "op": "eq", "path": "/resources/engine.script_state@1/globals/hp", "value": 3 },
+    { "op": "eq", "path": "/resources/engine.script_state@1/globals/lost", "value": false },
+    { "op": "eq", "path": "/resources/engine.script_state@1/globals/dash_count", "value": 1 },
+    { "op": "gte", "path": "/resources/engine.script_state@1/globals/sparks_spawned", "value": 2 },
+    { "op": "eq", "path": "/resources/engine.script_state@1/last_errors", "value": [] }
+  ]
+}

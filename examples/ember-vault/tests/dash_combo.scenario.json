@@ -1,0 +1,24 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 160,
+  "seed": 42,
+  "checkpoint_at": 60,
+  "actions": [
+    { "actions": { "move_right": 1.0, "dash": 1.0 }, "hold": 2 },
+    { "actions": { "move_right": 1.0 }, "hold": 42 },
+    { "actions": { "move_up": 1.0 }, "hold": 10 },
+    { "actions": { "move_up": 1.0, "dash": 1.0 }, "hold": 2 },
+    { "actions": { "move_up": 1.0 }, "hold": 18 },
+    { "actions": { "move_left": 1.0, "dash": 1.0 }, "hold": 2 },
+    { "actions": { "move_left": 1.0 }, "hold": 48 },
+    { "actions": { "move_up": 1.0 }, "hold": 24 }
+  ],
+  "assertions": [
+    { "op": "gte", "path": "/resources/engine.script_state@1/globals/relics", "value": 2 },
+    { "op": "gte", "path": "/resources/engine.script_state@1/globals/combo", "value": 2 },
+    { "op": "gte", "path": "/resources/engine.script_state@1/globals/score", "value": 300 },
+    { "op": "gte", "path": "/resources/engine.script_state@1/globals/dash_count", "value": 2 },
+    { "op": "gte", "path": "/resources/engine.script_state@1/globals/sparks_spawned", "value": 3 },
+    { "op": "eq", "path": "/resources/engine.script_state@1/last_errors", "value": [] }
+  ]
+}

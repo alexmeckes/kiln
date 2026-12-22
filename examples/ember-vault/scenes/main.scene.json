@@ -1,0 +1,2658 @@
+{
+  "schema_version": 1,
+  "id": "70000000-0000-4000-8000-000000000000",
+  "label": "Ember Vault",
+  "entities": {
+    "70000000-0000-4000-8000-000000000001": {
+      "label": "Vault_Director",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "engine.follow_camera@1": {
+          "target": "70000000-0000-4000-8000-00000000000a",
+          "distance": 18.8,
+          "pitch": 0.74,
+          "yaw": 0.0,
+          "offset": [
+            0.0,
+            0.65,
+            -1.6
+          ],
+          "follow_factor": 0.16,
+          "enabled": true
+        },
+        "engine.camera_shake3d@1": {
+          "active": true,
+          "decay": 2.6,
+          "frequency": 26.0,
+          "max_angle": 0.024,
+          "max_offset": [
+            0.32,
+            0.24,
+            0.2
+          ],
+          "seed": 23,
+          "trauma": 0.0
+        },
+        "engine.input_map@1": {
+          "bindings": [
+            {
+              "action": "move_left",
+              "code": "KeyA",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "move_left",
+              "code": "ArrowLeft",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "move_right",
+              "code": "KeyD",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "move_right",
+              "code": "ArrowRight",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "move_up",
+              "code": "KeyW",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "move_up",
+              "code": "ArrowUp",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "move_down",
+              "code": "KeyS",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "move_down",
+              "code": "ArrowDown",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "dash",
+              "code": "Space",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "dash",
+              "code": "ShiftLeft",
+              "kind": "keyboard",
+              "value": 1
+            }
+          ]
+        },
+        "engine.render_pipeline@1": {
+          "environment": {
+            "ambient": [
+              0.12,
+              0.11,
+              0.16
+            ],
+            "clear_color": [
+              0.04,
+              0.03,
+              0.05
+            ],
+            "exposure": 1.08,
+            "fog": {
+              "base_height": -0.5,
+              "height_falloff": 0.22,
+              "sun_scatter": 0.45
+            },
+            "fog_color": [
+              0.11,
+              0.07,
+              0.09
+            ],
+            "fog_density": 0.013,
+            "hemisphere_ambient": 0.3,
+            "ibl_specular": 0.95,
+            "light_color": [
+              1.85,
+              1.75,
+              2.15
+            ],
+            "light_direction": [
+              -0.36,
+              0.86,
+              0.35
+            ],
+            "shadow": {
+              "bounds": {
+                "center": [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                "radius": 18.0
+              },
+              "cascade_blend": 0.1,
+              "cascade_split": 0.35,
+              "cascades": 2,
+              "map_size": 1024,
+              "pcf_radius": 2.0,
+              "snap": true
+            },
+            "shadows": true,
+            "sky": {
+              "cloud_coverage": 0.25,
+              "cloud_density": 0.55,
+              "cloud_speed": 0.06,
+              "enabled": true,
+              "ground_color": [
+                0.05,
+                0.04,
+                0.06
+              ],
+              "horizon_color": [
+                0.22,
+                0.11,
+                0.09
+              ],
+              "sun_disc_intensity": 2.6,
+              "sun_disc_size": 1.3,
+              "zenith_color": [
+                0.05,
+                0.04,
+                0.09
+              ]
+            },
+            "specular_aa": 0.75
+          },
+          "hdr": "auto",
+          "post": {
+            "bloom": {
+              "enabled": true,
+              "knee": 0.38,
+              "radius": 3.2,
+              "strength": 0.42,
+              "threshold": 0.95
+            },
+            "contrast": 1.08,
+            "dither": true,
+            "exposure": 1.04,
+            "fxaa": true,
+            "lut_preset": "cinematic_warm",
+            "saturation": 1.12,
+            "sharpen": 0.18,
+            "ssao": {
+              "bias": 0.025,
+              "enabled": true,
+              "intensity": 1.25,
+              "radius": 0.75
+            },
+            "tint": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "tone_mapping": "agx",
+            "vignette": 0.26
+          },
+          "transparency": "sorted",
+          "views": []
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000002": {
+      "label": "Vault_Floor",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            -0.35,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            20.4,
+            0.5,
+            20.4
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.11,
+            0.1,
+            0.12
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.11,
+            0.1,
+            0.12
+          ],
+          "metallic": 0.18,
+          "roughness": 0.8,
+          "emissive": [
+            0.01,
+            0.008,
+            0.012
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000003": {
+      "label": "Floor_Spine",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            -0.09,
+            -0.5
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.6,
+            0.04,
+            15.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.3,
+            0.19,
+            0.12
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.3,
+            0.19,
+            0.12
+          ],
+          "metallic": 0.55,
+          "roughness": 0.38,
+          "emissive": [
+            0.24,
+            0.11,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000004": {
+      "label": "Floor_Crossbar",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            -0.09,
+            -1.8
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            15.4,
+            0.04,
+            1.2
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.3,
+            0.16,
+            0.12
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.3,
+            0.16,
+            0.12
+          ],
+          "metallic": 0.52,
+          "roughness": 0.42,
+          "emissive": [
+            0.22,
+            0.08,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000005": {
+      "label": "Wall_South",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            0.85,
+            9.7
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            20.2,
+            1.9,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.16,
+            0.14,
+            0.16
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.16,
+            0.14,
+            0.16
+          ],
+          "metallic": 0.22,
+          "roughness": 0.72,
+          "emissive": [
+            0.018,
+            0.012,
+            0.015
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000006": {
+      "label": "Wall_East",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            9.7,
+            0.85,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.8,
+            1.9,
+            20.2
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.16,
+            0.14,
+            0.16
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.16,
+            0.14,
+            0.16
+          ],
+          "metallic": 0.22,
+          "roughness": 0.72,
+          "emissive": [
+            0.018,
+            0.012,
+            0.015
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000007": {
+      "label": "Wall_West",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -9.7,
+            0.85,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.8,
+            1.9,
+            20.2
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.16,
+            0.14,
+            0.16
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.16,
+            0.14,
+            0.16
+          ],
+          "metallic": 0.22,
+          "roughness": 0.72,
+          "emissive": [
+            0.018,
+            0.012,
+            0.015
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000008": {
+      "label": "Wall_North_Left",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -6.0,
+            0.85,
+            -9.7
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            8.2,
+            1.9,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.16,
+            0.14,
+            0.16
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.16,
+            0.14,
+            0.16
+          ],
+          "metallic": 0.22,
+          "roughness": 0.72,
+          "emissive": [
+            0.018,
+            0.012,
+            0.015
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000009": {
+      "label": "Wall_North_Right",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            6.0,
+            0.85,
+            -9.7
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            8.2,
+            1.9,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.16,
+            0.14,
+            0.16
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.16,
+            0.14,
+            0.16
+          ],
+          "metallic": 0.22,
+          "roughness": 0.72,
+          "emissive": [
+            0.018,
+            0.012,
+            0.015
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000032": {
+      "label": "Arch_Column_L",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -2.15,
+            1.45,
+            -9.4
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.75,
+            3.1,
+            0.95
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.42,
+            0.29,
+            0.17
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.42,
+            0.29,
+            0.17
+          ],
+          "metallic": 0.62,
+          "roughness": 0.34,
+          "emissive": [
+            0.16,
+            0.08,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000033": {
+      "label": "Arch_Column_R",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            2.15,
+            1.45,
+            -9.4
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.75,
+            3.1,
+            0.95
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.42,
+            0.29,
+            0.17
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.42,
+            0.29,
+            0.17
+          ],
+          "metallic": 0.62,
+          "roughness": 0.34,
+          "emissive": [
+            0.16,
+            0.08,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000034": {
+      "label": "Arch_Lintel",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            2.85,
+            -9.4
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            5.4,
+            0.65,
+            1.05
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.45,
+            0.31,
+            0.18
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.45,
+            0.31,
+            0.18
+          ],
+          "metallic": 0.66,
+          "roughness": 0.3,
+          "emissive": [
+            0.24,
+            0.12,
+            0.04
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000035": {
+      "label": "ExitGate",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            0.85,
+            -8.8
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            3.6,
+            1.55,
+            0.35
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.92,
+            0.24,
+            0.18
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.92,
+            0.24,
+            0.18
+          ],
+          "emissive": [
+            1.6,
+            0.28,
+            0.12
+          ],
+          "metallic": 0.4,
+          "roughness": 0.25
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "goal"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 1024,
+          "params": {},
+          "source": "let unlocked = game_get(\"exit_unlocked\", false);\nlet t = tick() * dt() * 3.0;\nif unlocked {\n  let pulse = 1.0 + 0.18 * sin(t * 2.0);\n  set_scale(3.6, 0.28, 0.9);\n  set_pos(0.0, 0.14, -8.55);\n  set_color(0.22, 0.95, 0.58);\n  set_emissive(0.35 * pulse, 2.6 * pulse, 1.35 * pulse);\n} else {\n  let pulse = 0.85 + 0.15 * sin(t);\n  set_scale(3.6, 1.55, 0.35);\n  set_pos(0.0, 0.85, -8.8);\n  set_color(0.92, 0.24, 0.18);\n  set_emissive(1.6 * pulse, 0.28 * pulse, 0.12);\n}\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-00000000003c": {
+      "label": "Pillar_SW",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -4.2,
+            1.15,
+            4.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.8,
+            2.4,
+            1.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ],
+          "metallic": 0.3,
+          "roughness": 0.56,
+          "emissive": [
+            0.025,
+            0.015,
+            0.014
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-00000000003d": {
+      "label": "Pillar_SE",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            4.2,
+            1.15,
+            4.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.8,
+            2.4,
+            1.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ],
+          "metallic": 0.3,
+          "roughness": 0.56,
+          "emissive": [
+            0.025,
+            0.015,
+            0.014
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-00000000003e": {
+      "label": "Pillar_CenterW",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -3.8,
+            1.2,
+            0.25
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.8,
+            2.5,
+            1.9
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ],
+          "metallic": 0.3,
+          "roughness": 0.56,
+          "emissive": [
+            0.025,
+            0.015,
+            0.014
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-00000000003f": {
+      "label": "Pillar_CenterE",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            3.8,
+            1.2,
+            0.25
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.8,
+            2.5,
+            1.9
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ],
+          "metallic": 0.3,
+          "roughness": 0.56,
+          "emissive": [
+            0.025,
+            0.015,
+            0.014
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000040": {
+      "label": "Pillar_NW",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -4.8,
+            1.15,
+            -5.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            2.2,
+            2.4,
+            1.6
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ],
+          "metallic": 0.3,
+          "roughness": 0.56,
+          "emissive": [
+            0.025,
+            0.015,
+            0.014
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000041": {
+      "label": "Pillar_NE",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            4.8,
+            1.15,
+            -5.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            2.2,
+            2.4,
+            1.6
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.2,
+            0.17,
+            0.19
+          ],
+          "metallic": 0.3,
+          "roughness": 0.56,
+          "emissive": [
+            0.025,
+            0.015,
+            0.014
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000046": {
+      "label": "Light_South_Brazier",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            2.8,
+            6.5
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.3,
+            0.3,
+            0.3
+          ]
+        },
+        "engine.light@1": {
+          "kind": "point",
+          "color": [
+            1.0,
+            0.62,
+            0.28
+          ],
+          "intensity": 16.0,
+          "range": 14.0,
+          "cast_shadows": false,
+          "enabled": true
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000047": {
+      "label": "Light_West_Wing",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -6.5,
+            2.6,
+            -1.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.3,
+            0.3,
+            0.3
+          ]
+        },
+        "engine.light@1": {
+          "kind": "point",
+          "color": [
+            1.0,
+            0.54,
+            0.22
+          ],
+          "intensity": 15.0,
+          "range": 13.0,
+          "cast_shadows": false,
+          "enabled": true
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000048": {
+      "label": "Light_East_Wing",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            6.5,
+            2.6,
+            -1.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.3,
+            0.3,
+            0.3
+          ]
+        },
+        "engine.light@1": {
+          "kind": "point",
+          "color": [
+            1.0,
+            0.54,
+            0.22
+          ],
+          "intensity": 15.0,
+          "range": 13.0,
+          "cast_shadows": false,
+          "enabled": true
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000049": {
+      "label": "Light_North_Arch",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            3.0,
+            -8.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.3,
+            0.3,
+            0.3
+          ]
+        },
+        "engine.light@1": {
+          "kind": "point",
+          "color": [
+            0.45,
+            0.95,
+            0.72
+          ],
+          "intensity": 16.0,
+          "range": 14.0,
+          "cast_shadows": false,
+          "enabled": true
+        }
+      }
+    },
+    "70000000-0000-4000-8000-00000000000a": {
+      "label": "Vault_Runner",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            0.55,
+            6.8
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.82,
+            0.95,
+            0.82
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "capsule",
+          "color": [
+            0.22,
+            0.92,
+            1.0
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.22,
+            0.92,
+            1.0
+          ],
+          "emissive": [
+            0.25,
+            0.95,
+            1.45
+          ],
+          "metallic": 0.3,
+          "roughness": 0.25,
+          "clearcoat": 0.7,
+          "rim": 0.65
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "player"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 8192,
+          "params": {
+            "speed": 6.8,
+            "dash_mult": 2.65,
+            "arena_bound": 8.85
+          },
+          "source": "fn push_from_pillar(px, pz, cx, cz, hx, hz, rad) {\n  let near_x = clamp(px, cx - hx, cx + hx);\n  let near_z = clamp(pz, cz - hz, cz + hz);\n  let dx = px - near_x;\n  let dz = pz - near_z;\n  let d2 = dx * dx + dz * dz;\n  if d2 < rad * rad {\n    if d2 > 0.000001 {\n      let d = sqrt(d2);\n      let push = rad - d;\n      return vec2(px + (dx / d) * push, pz + (dz / d) * push);\n    }\n    let ox = hx + rad - abs(px - cx);\n    let oz = hz + rad - abs(pz - cz);\n    if ox < oz {\n      if px < cx {\n        return vec2(cx - hx - rad, pz);\n      }\n      return vec2(cx + hx + rad, pz);\n    }\n    if pz < cz {\n      return vec2(px, cz - hz - rad);\n    }\n    return vec2(px, cz + hz + rad);\n  }\n  return vec2(px, pz);\n}\n\nfn spawn_spark(sx, sy, sz, r, g, b, sz_s) {\n  let slot = get_var_or(\"spark_slot\", 0);\n  let key = \"spark_id_\" + str(slot);\n  let old_id = get_var_or(key, null);\n  if old_id != null {\n    despawn_entity(old_id);\n  }\n  let id = spawn_primitive(\"sphere\", sx, sy, sz, \"Spark\", r, g, b, sz_s, sz_s, sz_s);\n  set_var(key, id);\n  set_var(\"spark_slot\", (slot + 1) % 6);\n  game_add(\"sparks_spawned\", 1);\n}\n\nif tick() == 0 {\n  game_set(\"won\", false);\n  game_set(\"lost\", false);\n  game_set(\"status\", \"playing\");\n  game_set(\"score\", 0);\n  game_set(\"hp\", 3);\n  game_set(\"relics\", 0);\n  game_set(\"relics_target\", 5);\n  game_set(\"combo\", 0);\n  game_set(\"exit_unlocked\", false);\n  game_set(\"dash_count\", 0);\n  game_set(\"sparks_spawned\", 0);\n  game_set(\"beacon_active\", false);\n  game_set(\"stalker_state\", 0);\n  set_var(\"dash_ticks\", 0);\n  set_var(\"dash_cd\", 0);\n  set_var(\"iframe_ticks\", 0);\n  set_var(\"invuln_ticks\", 0);\n  set_var(\"combo_timer\", 0);\n  set_var(\"spark_slot\", 0);\n}\n\ngame_set(\"tick\", tick());\nlet won = game_get(\"won\", false);\nlet lost = game_get(\"lost\", false);\n\nif !won && !lost {\n  let dash_ticks = get_var_or(\"dash_ticks\", 0);\n  let dash_cd = get_var_or(\"dash_cd\", 0);\n  let iframe_ticks = get_var_or(\"iframe_ticks\", 0);\n  let invuln_ticks = get_var_or(\"invuln_ticks\", 0);\n  let combo_timer = get_var_or(\"combo_timer\", 0);\n\n  if dash_cd > 0 {\n    dash_cd = dash_cd - 1;\n  }\n  if iframe_ticks > 0 {\n    iframe_ticks = iframe_ticks - 1;\n  }\n  if invuln_ticks > 0 {\n    invuln_ticks = invuln_ticks - 1;\n  }\n  if combo_timer > 0 {\n    combo_timer = combo_timer - 1;\n    if combo_timer == 0 {\n      game_set(\"combo\", 0);\n    }\n  }\n\n  let mx = input_axis(\"move_left\", \"move_right\");\n  let mz = input_axis(\"move_up\", \"move_down\");\n  let len_sq = mx * mx + mz * mz;\n  if len_sq > 1.0 {\n    let inv = 1.0 / sqrt(len_sq);\n    mx = mx * inv;\n    mz = mz * inv;\n  }\n\n  if input_pressed(\"dash\") && dash_cd == 0 {\n    dash_ticks = 7;\n    dash_cd = 32;\n    iframe_ticks = 11;\n    game_add(\"dash_count\", 1);\n    trigger_camera_shake(0.18);\n    emit_event(\"dash\", tick());\n    spawn_spark(get_pos_x(), 0.55, get_pos_z(), 0.3, 0.95, 1.0, 0.28);\n  }\n\n  let speed = get_param(\"speed\", 6.8);\n  let mult = 1.0;\n  if dash_ticks > 0 {\n    mult = get_param(\"dash_mult\", 2.65);\n    dash_ticks = dash_ticks - 1;\n    set_emissive(0.75, 2.4, 2.8);\n    if dash_ticks == 3 {\n      spawn_spark(get_pos_x(), 0.5, get_pos_z(), 1.0, 0.72, 0.22, 0.22);\n    }\n  } else if invuln_ticks > 0 {\n    if (invuln_ticks % 6) < 3 {\n      set_emissive(2.6, 0.28, 0.25);\n    } else {\n      set_emissive(0.2, 0.85, 1.25);\n    }\n  } else {\n    set_emissive(0.25, 0.95, 1.45);\n  }\n\n  let px = get_pos_x() + mx * speed * mult * dt();\n  let pz = get_pos_z() + mz * speed * mult * dt();\n  let bound = get_param(\"arena_bound\", 8.85);\n  px = clamp(px, -bound, bound);\n  pz = clamp(pz, -bound, bound);\n\n  let rad = 0.45;\n  let p = push_from_pillar(px, pz, -4.2, 4.0, 0.9, 0.9, rad);\n  p = push_from_pillar(p.x, p.y, 4.2, 4.0, 0.9, 0.9, rad);\n  p = push_from_pillar(p.x, p.y, -3.8, 0.25, 0.9, 0.95, rad);\n  p = push_from_pillar(p.x, p.y, 3.8, 0.25, 0.9, 0.95, rad);\n  p = push_from_pillar(p.x, p.y, -4.8, -5.2, 1.1, 0.8, rad);\n  p = push_from_pillar(p.x, p.y, 4.8, -5.2, 1.1, 0.8, rad);\n  px = clamp(p.x, -bound, bound);\n  pz = clamp(p.y, -bound, bound);\n  if !game_get(\"exit_unlocked\", false) && abs(px) <= 1.95 && pz < -8.25 {\n    pz = -8.25;\n  }\n  set_pos(px, 0.55, pz);\n\n  if len_sq > 0.01 {\n    set_rotation(atan2(mx, mz));\n  }\n\n  let relic = find_nearest_entity(\"Relic_\", 1.1);\n  if relic != null && is_active(relic) {\n    let rpos = get_entity_pos(relic);\n    set_visible(relic, false);\n    set_active(relic, false);\n    let relics = game_add(\"relics\", 1);\n    let combo = game_add(\"combo\", 1);\n    combo_timer = 240;\n    let pts = 100 * combo;\n    game_add(\"score\", pts);\n    spawn_spark(rpos.x + rand_range(-0.25, 0.25), 0.95, rpos.z + rand_range(-0.25, 0.25), 1.0, 0.78, 0.18, 0.3);\n    trigger_camera_shake(0.14);\n    emit_event(\"relic_collected\", relics);\n    if relics >= game_get(\"relics_target\", 5) && !game_get(\"exit_unlocked\", false) {\n      game_set(\"exit_unlocked\", true);\n      game_add(\"score\", 250);\n      trigger_camera_shake(0.32);\n      emit_event(\"exit_unlocked\", relics);\n    }\n  }\n\n  if game_get(\"exit_unlocked\", false) && pz <= -7.8 && abs(px) <= 1.85 {\n    let hp_now = game_get(\"hp\", 3);\n    game_add(\"score\", 500 + hp_now * 150);\n    game_set(\"won\", true);\n    game_set(\"status\", \"won\");\n    set_emissive(0.45, 2.8, 1.6);\n    trigger_camera_shake(0.28);\n    emit_event(\"game_won\", game_get(\"score\", 0));\n  }\n\n  if !game_get(\"won\", false) && iframe_ticks == 0 && invuln_ticks == 0 {\n    let hit = false;\n    let sent = find_nearest_entity(\"Sentinel_\", 0.95);\n    if sent != null && is_active(sent) {\n      hit = true;\n    }\n    if !hit {\n      let stalk = find_nearest_entity(\"Stalker_\", 0.95);\n      if stalk != null && is_active(stalk) {\n        hit = true;\n      }\n    }\n    if !hit && game_get(\"beacon_active\", false) {\n      let bpos = get_entity_pos(find_entity_by_label(\"Trap_Beacon_Pulse\"));\n      if bpos != null {\n        let bx = px - bpos.x;\n        let bz = pz - bpos.z;\n        if bx * bx + bz * bz <= 2.35 * 2.35 {\n          hit = true;\n        }\n      }\n    }\n    if hit {\n      let hp_left = game_add(\"hp\", -1);\n      invuln_ticks = 30;\n      combo_timer = 0;\n      game_set(\"combo\", 0);\n      trigger_camera_shake(0.55);\n      spawn_spark(px, 0.85, pz, 1.0, 0.2, 0.18, 0.34);\n      emit_event(\"player_hit\", hp_left);\n      if hp_left <= 0 {\n        game_set(\"lost\", true);\n        game_set(\"status\", \"lost\");\n        set_visible(false);\n        emit_event(\"game_lost\", game_get(\"score\", 0));\n      }\n    }\n  }\n\n  set_var(\"dash_ticks\", dash_ticks);\n  set_var(\"dash_cd\", dash_cd);\n  set_var(\"iframe_ticks\", iframe_ticks);\n  set_var(\"invuln_ticks\", invuln_ticks);\n  set_var(\"combo_timer\", combo_timer);\n}\n\nlet hud = find_entity_by_label(\"HUD_Status\");\nif hud != null {\n  let relics = game_get(\"relics\", 0);\n  let hp = game_get(\"hp\", 3);\n  let score = game_get(\"score\", 0);\n  let combo = game_get(\"combo\", 0);\n  let dash_cd = get_var_or(\"dash_cd\", 0);\n  let dash_tag = \"DASH READY\";\n  if dash_cd > 0 {\n    dash_tag = \"DASH CD\";\n  }\n  let line = \"\";\n  if game_get(\"won\", false) {\n    line = \"EMBER VAULT | ESCAPED! | SCORE: \" + str(score) + \" | RELICS: \" + str(relics) + \"/5 | HP: \" + str(hp);\n  } else if game_get(\"lost\", false) {\n    line = \"EMBER VAULT | FALLEN | SCORE: \" + str(score) + \" | RELICS: \" + str(relics) + \"/5\";\n  } else if game_get(\"exit_unlocked\", false) {\n    line = \"EMBER VAULT | GATE OPEN! HEAD NORTH | HP: \" + str(hp) + \" | SCORE: \" + str(score) + \" | \" + dash_tag;\n  } else if combo > 1 {\n    line = \"EMBER VAULT | RELICS: \" + str(relics) + \"/5 | HP: \" + str(hp) + \" | SCORE: \" + str(score) + \" (x\" + str(combo) + \") | \" + dash_tag;\n  } else {\n    line = \"EMBER VAULT | RELICS: \" + str(relics) + \"/5 | HP: \" + str(hp) + \" | SCORE: \" + str(score) + \" | \" + dash_tag;\n  }\n  set_ui_text(hud, line);\n}\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000015": {
+      "label": "Relic_Orb_1",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            6.4,
+            0.65,
+            5.8
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.58,
+            0.58,
+            0.58
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            1.0,
+            0.78,
+            0.18
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            1.0,
+            0.78,
+            0.18
+          ],
+          "emissive": [
+            2.1,
+            1.05,
+            0.22
+          ],
+          "metallic": 0.5,
+          "roughness": 0.18,
+          "clearcoat": 0.85,
+          "rim": 0.8
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": {
+            "phase": 0.0
+          },
+          "source": "let t = tick() * dt() * 3.2 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.65 + sin(t) * 0.14, get_pos_z());\nset_rotation(t * 1.4);\nlet pulse = 1.35 + sin(t * 2.0) * 0.35;\nset_emissive(1.9 * pulse, 0.95 * pulse, 0.2 * pulse);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000016": {
+      "label": "Relic_Orb_2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -6.8,
+            0.65,
+            1.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.58,
+            0.58,
+            0.58
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            1.0,
+            0.78,
+            0.18
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            1.0,
+            0.78,
+            0.18
+          ],
+          "emissive": [
+            2.1,
+            1.05,
+            0.22
+          ],
+          "metallic": 0.5,
+          "roughness": 0.18,
+          "clearcoat": 0.85,
+          "rim": 0.8
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": {
+            "phase": 1.25
+          },
+          "source": "let t = tick() * dt() * 3.2 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.65 + sin(t) * 0.14, get_pos_z());\nset_rotation(t * 1.4);\nlet pulse = 1.35 + sin(t * 2.0) * 0.35;\nset_emissive(1.9 * pulse, 0.95 * pulse, 0.2 * pulse);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000017": {
+      "label": "Relic_Orb_3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            0.65,
+            0.6
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.58,
+            0.58,
+            0.58
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            1.0,
+            0.78,
+            0.18
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            1.0,
+            0.78,
+            0.18
+          ],
+          "emissive": [
+            2.1,
+            1.05,
+            0.22
+          ],
+          "metallic": 0.5,
+          "roughness": 0.18,
+          "clearcoat": 0.85,
+          "rim": 0.8
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": {
+            "phase": 2.5
+          },
+          "source": "let t = tick() * dt() * 3.2 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.65 + sin(t) * 0.14, get_pos_z());\nset_rotation(t * 1.4);\nlet pulse = 1.35 + sin(t * 2.0) * 0.35;\nset_emissive(1.9 * pulse, 0.95 * pulse, 0.2 * pulse);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000018": {
+      "label": "Relic_Orb_4",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            7.2,
+            0.65,
+            -6.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.58,
+            0.58,
+            0.58
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            1.0,
+            0.78,
+            0.18
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            1.0,
+            0.78,
+            0.18
+          ],
+          "emissive": [
+            2.1,
+            1.05,
+            0.22
+          ],
+          "metallic": 0.5,
+          "roughness": 0.18,
+          "clearcoat": 0.85,
+          "rim": 0.8
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": {
+            "phase": 3.75
+          },
+          "source": "let t = tick() * dt() * 3.2 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.65 + sin(t) * 0.14, get_pos_z());\nset_rotation(t * 1.4);\nlet pulse = 1.35 + sin(t * 2.0) * 0.35;\nset_emissive(1.9 * pulse, 0.95 * pulse, 0.2 * pulse);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000019": {
+      "label": "Relic_Orb_5",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -7.2,
+            0.65,
+            -6.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.58,
+            0.58,
+            0.58
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            1.0,
+            0.78,
+            0.18
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            1.0,
+            0.78,
+            0.18
+          ],
+          "emissive": [
+            2.1,
+            1.05,
+            0.22
+          ],
+          "metallic": 0.5,
+          "roughness": 0.18,
+          "clearcoat": 0.85,
+          "rim": 0.8
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": {
+            "phase": 5.0
+          },
+          "source": "let t = tick() * dt() * 3.2 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.65 + sin(t) * 0.14, get_pos_z());\nset_rotation(t * 1.4);\nlet pulse = 1.35 + sin(t * 2.0) * 0.35;\nset_emissive(1.9 * pulse, 0.95 * pulse, 0.2 * pulse);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-00000000001f": {
+      "label": "Sentinel_Corridor",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            0.6,
+            -1.8
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.85,
+            0.95,
+            0.85
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "cylinder",
+          "color": [
+            0.98,
+            0.22,
+            0.24
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.98,
+            0.22,
+            0.24
+          ],
+          "emissive": [
+            2.2,
+            0.32,
+            0.18
+          ],
+          "metallic": 0.45,
+          "roughness": 0.25
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "hazard"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": {
+            "span": 6.2,
+            "speed": 1.35,
+            "z_lane": -1.8,
+            "phase": 0.0
+          },
+          "source": "let t = tick() * dt() * get_param(\"speed\", 1.35) + get_param(\"phase\", 0.0);\nlet span = get_param(\"span\", 6.2);\nlet z_lane = get_param(\"z_lane\", -1.8);\nset_pos(sin(t) * span, 0.6, z_lane);\nset_rotation(t * 2.4);\nlet glow = 1.4 + abs(cos(t)) * 0.8;\nset_emissive(1.7 * glow, 0.28 * glow, 0.16);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000020": {
+      "label": "Trap_Beacon_Pulse",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -2.2,
+            0.45,
+            2.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.65,
+            0.9,
+            0.65
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "cylinder",
+          "color": [
+            1.0,
+            0.45,
+            0.14
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            1.0,
+            0.45,
+            0.14
+          ],
+          "emissive": [
+            0.8,
+            0.3,
+            0.1
+          ],
+          "metallic": 0.4,
+          "roughness": 0.3
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "hazard"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 1024,
+          "params": {},
+          "source": "let phase = tick() % 120;\nif phase < 65 {\n  game_set(\"beacon_active\", false);\n  set_emissive(0.65, 0.22, 0.08);\n  set_scale(0.65, 0.9, 0.65);\n} else if phase < 95 {\n  game_set(\"beacon_active\", false);\n  let k = (phase - 65) / 30.0;\n  let blink = 0.6 + 0.4 * abs(sin(k * 12.0));\n  set_emissive(2.4 * blink, 1.15 * blink, 0.25);\n  let sc = 0.65 + k * 0.25;\n  set_scale(sc, 0.95 + k * 0.25, sc);\n} else {\n  game_set(\"beacon_active\", true);\n  set_emissive(3.8, 0.55, 0.22);\n  set_scale(0.98, 1.25, 0.98);\n  if phase == 95 {\n    emit_event(\"beacon_pulse\", tick());\n  }\n}\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000021": {
+      "label": "Trap_Beacon_Ring",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -2.2,
+            0.08,
+            2.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.1,
+            0.12,
+            1.1
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "ring",
+          "color": [
+            1.0,
+            0.5,
+            0.15
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            1.0,
+            0.5,
+            0.15
+          ],
+          "emissive": [
+            0.45,
+            0.18,
+            0.08
+          ],
+          "metallic": 0.2,
+          "roughness": 0.35
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "hazard"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 1024,
+          "params": {},
+          "source": "let phase = tick() % 120;\nif phase < 65 {\n  set_scale(1.1, 0.12, 1.1);\n  set_emissive(0.35, 0.14, 0.06);\n} else if phase < 95 {\n  let k = (phase - 65) / 30.0;\n  let r = lerp(1.1, 4.4, ease_out(k));\n  set_scale(r, 0.14, r);\n  set_emissive(2.2, 1.1, 0.18);\n} else {\n  set_scale(4.65, 0.24, 4.65);\n  set_emissive(3.6, 0.42, 0.18);\n}\nset_rotation(tick() * dt() * 1.6);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000022": {
+      "label": "Stalker_Guard_Sanctum",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            0.6,
+            -5.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.82,
+            0.88,
+            0.82
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.92,
+            0.16,
+            0.56
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.92,
+            0.16,
+            0.56
+          ],
+          "emissive": [
+            1.45,
+            0.2,
+            0.72
+          ],
+          "metallic": 0.38,
+          "roughness": 0.25
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "hazard"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 2048,
+          "params": {},
+          "source": "fn push_from_box(px, pz, cx, cz, hx, hz, rad) {\n  let near_x = clamp(px, cx - hx, cx + hx);\n  let near_z = clamp(pz, cz - hz, cz + hz);\n  let dx = px - near_x;\n  let dz = pz - near_z;\n  let d2 = dx * dx + dz * dz;\n  if d2 < rad * rad {\n    if d2 > 0.000001 {\n      let d = sqrt(d2);\n      let push = rad - d;\n      return vec2(px + (dx / d) * push, pz + (dz / d) * push);\n    }\n    let ox = hx + rad - abs(px - cx);\n    let oz = hz + rad - abs(pz - cz);\n    if ox < oz {\n      if px < cx {\n        return vec2(cx - hx - rad, pz);\n      }\n      return vec2(cx + hx + rad, pz);\n    }\n    if pz < cz {\n      return vec2(px, cz - hz - rad);\n    }\n    return vec2(px, cz + hz + rad);\n  }\n  return vec2(px, pz);\n}\n\nlet state = get_var_or(\"ai_state\", 0);\nlet timer = get_var_or(\"ai_timer\", 0);\nlet vx = get_var_or(\"vx\", 0.0);\nlet vz = get_var_or(\"vz\", 0.0);\nlet px = get_pos_x();\nlet pz = get_pos_z();\n\nlet runner = find_entity_by_label(\"Vault_Runner\");\nlet rpos = null;\nif runner != null {\n  rpos = get_entity_pos(runner);\n}\n\nlet playing = !game_get(\"won\", false) && !game_get(\"lost\", false);\n\nif state == 0 {\n  let patrol_x = sin(tick() * dt() * 1.15) * 2.55;\n  let patrol_z = -5.2 + cos(tick() * dt() * 0.7) * 0.6;\n  px = move_toward(px, patrol_x, 3.8 * dt());\n  pz = move_toward(pz, patrol_z, 3.8 * dt());\n  set_scale(0.82, 0.88, 0.82);\n  set_emissive(1.45, 0.2, 0.78);\n  set_rotation(tick() * dt() * 1.4);\n  if playing && rpos != null {\n    let dx = rpos.x - px;\n    let dz = rpos.z - pz;\n    let d2 = dx * dx + dz * dz;\n    if d2 <= 5.4 * 5.4 && d2 > 0.01 {\n      let d = sqrt(d2);\n      vx = dx / d;\n      vz = dz / d;\n      state = 1;\n      timer = 22;\n      emit_event(\"stalker_telegraph\", tick());\n    }\n  }\n} else if state == 1 {\n  timer = timer - 1;\n  let pulse = 0.85 + 0.22 * abs(sin(timer * 0.7));\n  set_scale(pulse, 1.08, pulse);\n  set_emissive(3.2, 0.65, 2.2);\n  set_rotation(atan2(vx, vz));\n  if timer <= 0 {\n    state = 2;\n    timer = 20;\n    emit_event(\"stalker_lunge\", tick());\n  }\n} else if state == 2 {\n  timer = timer - 1;\n  px = clamp(px + vx * 11.2 * dt(), -8.5, 8.5);\n  pz = clamp(pz + vz * 11.2 * dt(), -8.4, 8.2);\n  set_scale(0.95, 0.72, 0.95);\n  set_emissive(3.8, 0.22, 0.45);\n  set_rotation(atan2(vx, vz));\n  if timer <= 0 {\n    state = 3;\n    timer = 36;\n  }\n} else {\n  timer = timer - 1;\n  px = move_toward(px, 0.0, 2.2 * dt());\n  pz = move_toward(pz, -5.2, 2.2 * dt());\n  set_scale(0.78, 0.78, 0.78);\n  set_emissive(0.75, 0.15, 0.42);\n  if timer <= 0 {\n    state = 0;\n  }\n}\n\nlet sp = push_from_box(px, pz, -4.8, -5.2, 1.1, 0.8, 0.45);\nsp = push_from_box(sp.x, sp.y, 4.8, -5.2, 1.1, 0.8, 0.45);\nsp = push_from_box(sp.x, sp.y, -3.8, 0.25, 0.9, 0.95, 0.45);\nsp = push_from_box(sp.x, sp.y, 3.8, 0.25, 0.9, 0.95, 0.45);\nset_pos(clamp(sp.x, -8.5, 8.5), 0.6, clamp(sp.y, -8.4, 8.2));\n\nset_var(\"ai_state\", state);\nset_var(\"ai_timer\", timer);\nset_var(\"vx\", vx);\nset_var(\"vz\", vz);\ngame_set(\"stalker_state\", state);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000028": {
+      "label": "HUD_Status",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "text",
+          "text": "EMBER VAULT | RELICS: 0/5 | HP: 3 | SCORE: 0 | DASH READY",
+          "rect": [
+            0.0,
+            8.0,
+            760.0,
+            30.0
+          ],
+          "anchor": "bottom_center",
+          "color": [
+            0.99,
+            0.95,
+            0.88,
+            1.0
+          ],
+          "background": [
+            0.09,
+            0.06,
+            0.07,
+            0.82
+          ],
+          "font_size": 17.0,
+          "visible": true,
+          "z_index": 20,
+          "action": null,
+          "binding": null,
+          "fit_viewport": true
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000050": {
+      "label": "PillarCap_SW",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -4.2,
+            2.44,
+            4.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            2.04,
+            0.2,
+            2.04
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ],
+          "metallic": 0.66,
+          "roughness": 0.32,
+          "emissive": [
+            0.16,
+            0.08,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000051": {
+      "label": "PillarCap_SE",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            4.2,
+            2.44,
+            4.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            2.04,
+            0.2,
+            2.04
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ],
+          "metallic": 0.66,
+          "roughness": 0.32,
+          "emissive": [
+            0.16,
+            0.08,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000052": {
+      "label": "PillarCap_CenterW",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -3.8,
+            2.54,
+            0.25
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            2.04,
+            0.2,
+            2.14
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ],
+          "metallic": 0.66,
+          "roughness": 0.32,
+          "emissive": [
+            0.16,
+            0.08,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000053": {
+      "label": "PillarCap_CenterE",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            3.8,
+            2.54,
+            0.25
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            2.04,
+            0.2,
+            2.14
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ],
+          "metallic": 0.66,
+          "roughness": 0.32,
+          "emissive": [
+            0.16,
+            0.08,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000054": {
+      "label": "PillarCap_NW",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -4.8,
+            2.44,
+            -5.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            2.44,
+            0.2,
+            1.84
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ],
+          "metallic": 0.66,
+          "roughness": 0.32,
+          "emissive": [
+            0.16,
+            0.08,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000055": {
+      "label": "PillarCap_NE",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            4.8,
+            2.44,
+            -5.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            2.44,
+            0.2,
+            1.84
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.46,
+            0.32,
+            0.19
+          ],
+          "metallic": 0.66,
+          "roughness": 0.32,
+          "emissive": [
+            0.16,
+            0.08,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000060": {
+      "label": "Brazier_SW",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -9.35,
+            1.98,
+            9.35
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.55,
+            0.55,
+            0.55
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            1.0,
+            0.56,
+            0.18
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            1.0,
+            0.56,
+            0.18
+          ],
+          "metallic": 0.15,
+          "roughness": 0.22,
+          "emissive": [
+            2.8,
+            1.15,
+            0.24
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000061": {
+      "label": "Brazier_SE",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            9.35,
+            1.98,
+            9.35
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.55,
+            0.55,
+            0.55
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            1.0,
+            0.56,
+            0.18
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            1.0,
+            0.56,
+            0.18
+          ],
+          "metallic": 0.15,
+          "roughness": 0.22,
+          "emissive": [
+            2.8,
+            1.15,
+            0.24
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000062": {
+      "label": "Brazier_NW",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -9.35,
+            1.98,
+            -9.35
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.55,
+            0.55,
+            0.55
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            0.4,
+            0.92,
+            0.68
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.4,
+            0.92,
+            0.68
+          ],
+          "metallic": 0.15,
+          "roughness": 0.22,
+          "emissive": [
+            0.55,
+            2.2,
+            1.25
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000063": {
+      "label": "Brazier_NE",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            9.35,
+            1.98,
+            -9.35
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.55,
+            0.55,
+            0.55
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            0.4,
+            0.92,
+            0.68
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.4,
+            0.92,
+            0.68
+          ],
+          "metallic": 0.15,
+          "roughness": 0.22,
+          "emissive": [
+            0.55,
+            2.2,
+            1.25
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000070": {
+      "label": "Plinth_1",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            6.4,
+            0.03,
+            5.8
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.15,
+            0.1,
+            1.15
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "ring",
+          "color": [
+            0.46,
+            0.32,
+            0.16
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.46,
+            0.32,
+            0.16
+          ],
+          "metallic": 0.65,
+          "roughness": 0.35,
+          "emissive": [
+            0.22,
+            0.11,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000071": {
+      "label": "Plinth_2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -6.8,
+            0.03,
+            1.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.15,
+            0.1,
+            1.15
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "ring",
+          "color": [
+            0.46,
+            0.32,
+            0.16
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.46,
+            0.32,
+            0.16
+          ],
+          "metallic": 0.65,
+          "roughness": 0.35,
+          "emissive": [
+            0.22,
+            0.11,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000072": {
+      "label": "Plinth_3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            0.03,
+            0.6
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.15,
+            0.1,
+            1.15
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "ring",
+          "color": [
+            0.46,
+            0.32,
+            0.16
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.46,
+            0.32,
+            0.16
+          ],
+          "metallic": 0.65,
+          "roughness": 0.35,
+          "emissive": [
+            0.22,
+            0.11,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000073": {
+      "label": "Plinth_4",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            7.2,
+            0.03,
+            -6.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.15,
+            0.1,
+            1.15
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "ring",
+          "color": [
+            0.46,
+            0.32,
+            0.16
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.46,
+            0.32,
+            0.16
+          ],
+          "metallic": 0.65,
+          "roughness": 0.35,
+          "emissive": [
+            0.22,
+            0.11,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000074": {
+      "label": "Plinth_5",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -7.2,
+            0.03,
+            -6.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.15,
+            0.1,
+            1.15
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "ring",
+          "color": [
+            0.46,
+            0.32,
+            0.16
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.46,
+            0.32,
+            0.16
+          ],
+          "metallic": 0.65,
+          "roughness": 0.35,
+          "emissive": [
+            0.22,
+            0.11,
+            0.03
+          ]
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    }
+  }
+}
