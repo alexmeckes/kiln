@@ -532,7 +532,7 @@ fn snapshot_entities(
     if full_scan {
         for (id, meta) in &world.entities {
             if let Ok(def) = encode_single_entity(world, meta) {
-                out.insert(id.clone(), def.components);
+                out.insert(id.to_owned(), def.components);
             }
         }
     } else {

@@ -180,7 +180,7 @@ impl EngineWorld {
             for gen_id in generations.keys() {
                 let mut found = false;
                 for live_id in live_iter.by_ref() {
-                    match live_id.cmp(gen_id) {
+                    match live_id.cmp(gen_id.as_str()) {
                         std::cmp::Ordering::Less => continue,
                         std::cmp::Ordering::Equal => {
                             found = true;
@@ -253,7 +253,7 @@ impl EngineWorld {
         // A boundary tick of the old ECS world means nothing in the new one.
         self.tick_dirty.mark_world_swapped();
         let old_entities = std::mem::replace(&mut self.entities, staged.entities);
-        self.entity_index = staged.entity_index;
+        self.bump_topology_token();
         self.remap_hierarchy_after_ecs_swap(&old_entities);
         self.attach_hierarchy(presentation_changed.iter().cloned());
         self.commit_relationship_deletion(relationship_deletion);

@@ -273,18 +273,6 @@ struct CsrGraph {
 }
 
 impl CsrGraph {
-    fn from_adjacency(node_count: usize, lists: &[Vec<usize>]) -> Self {
-        let total_edges: usize = lists.iter().map(Vec::len).sum();
-        let mut offsets = Vec::with_capacity(node_count + 1);
-        let mut edges = Vec::with_capacity(total_edges);
-        offsets.push(0);
-        for list in lists {
-            edges.extend_from_slice(list);
-            offsets.push(edges.len());
-        }
-        Self { offsets, edges }
-    }
-
     #[inline]
     fn is_empty(&self) -> bool {
         self.edges.is_empty()
@@ -299,129 +287,397 @@ impl CsrGraph {
     }
 }
 
-/// Derived lookups keyed by referenced id, so a despawned id still finds its dependants.
+/// Flat topological depth-ordered transform hierarchy node.
+///
+/// Stored in DFS pre-order inside [`DependencyIndex::topo_nodes`]:
+/// - Every parent strictly precedes all of its descendants (`parent_topo < topo_idx`).
+/// - All descendants of node `topo_idx` occupy the contiguous range
+///   `(topo_idx + 1)..subtree_end`, allowing O(subtree) dirty propagation and
+///   complete skipping of unchanged subtrees with zero heap allocation.
+#[derive(Clone, Copy, Debug)]
+struct HierarchyNode {
+    /// Canonical row index `0..N` in `Rows::base` / `EngineWorld::entities`.
+    row_pos: u32,
+    /// Live `bevy_ecs::Entity` handle for O(1) component lookup.
+    entity: Entity,
+    /// Parent index in `topo_nodes`, or `u32::MAX` for roots / dangling parents.
+    parent_topo: u32,
+    /// Exclusive end index in `topo_nodes` of this node's subtree.
+    subtree_end: u32,
+    /// Hierarchy depth (`0` for roots).
+    #[allow(dead_code)]
+    depth: u16,
+    /// True if this entity declared a parent reference.
+    #[allow(dead_code)]
+    has_parent: bool,
+}
+
+/// Flat topological transform hierarchy and dense deformer reverse index.
+/// Replaces `BTreeMap<String, Vec<String>>` and `BTreeMap<String, BTreeSet<String>>`
+/// with dense index arrays and zero per-node heap allocations.
 #[derive(Clone, Default)]
 struct DependencyIndex {
-    /// Parent id -> child ids (from each live entity's parent reference).
-    children: BTreeMap<String, Vec<String>>,
-    /// Skin joint or sprite bone id -> owner ids.
-    deformers: BTreeMap<String, BTreeSet<String>>,
+    /// Canonical row position `0..N` -> shared entity ID (`Arc::clone` from `EntityTable`).
+    row_ids: Vec<Arc<str>>,
     /// Row position `0..N` -> ECS `Entity` handle (parallel to `Rows::base`).
     entities: Vec<Entity>,
     /// Row position `0..N` -> whether the entity has a parent (parallel to `Rows::base`).
     has_parent: Vec<bool>,
-    /// Row position `0..N` -> live child row positions.
-    children_csr: CsrGraph,
-    /// Row position `0..N` -> live skin/sprite-skin owner row positions.
+    /// True when any entity declares a parent reference.
+    has_hierarchy: bool,
+    /// True when a hierarchy cycle or dangling parent exists (falls back to
+    /// `EngineWorld::presentation_transform_for` for exact legacy error reporting).
+    has_irregular_hierarchy: bool,
+    /// Flat topological DFS pre-order hierarchy nodes (`0..N` when `has_hierarchy`).
+    topo_nodes: Vec<HierarchyNode>,
+    /// Row position `0..N` -> index in `topo_nodes` (populated when `has_hierarchy`).
+    row_to_topo: Vec<u32>,
+    /// Direct live children CSR (built only when `has_irregular_hierarchy`).
+    irregular_children_csr: CsrGraph,
+    /// Row position `0..N` -> live skin/sprite-skin owner row positions (deduplicated).
     deformers_csr: CsrGraph,
+    /// Sorted `(parent_id, child_row_pos)` for parents not live at index build time (empty in valid worlds).
+    dangling_children: Vec<(Arc<str>, u32)>,
+    /// Sorted `(joint_id, owner_row_pos)` for joints/bones not live at index build time (empty in valid worlds).
+    dangling_deformers: Vec<(Arc<str>, u32)>,
 }
 
 impl DependencyIndex {
-    fn build(world: &EngineWorld) -> Self {
-        let mut index = Self::default();
-        let n = world.entities.len();
-        index.entities.reserve(n);
-        index.has_parent.reserve(n);
-        let mut id_to_pos: std::collections::HashMap<&str, usize> =
-            std::collections::HashMap::with_capacity(n);
-        for (pos, (id, meta)) in world.entities.iter().enumerate() {
-            id_to_pos.insert(id.as_str(), pos);
-            index.entities.push(meta.entity);
-            index.has_parent.push(meta.parent.is_some());
-            if let Some(parent) = &meta.parent {
-                index
-                    .children
-                    .entry(parent.clone())
-                    .or_default()
-                    .push(id.clone());
+    #[inline]
+    fn has_deformers(&self) -> bool {
+        !self.deformers_csr.is_empty() || !self.dangling_deformers.is_empty()
+    }
+
+    #[inline]
+    fn has_graph(&self) -> bool {
+        self.has_hierarchy || self.has_deformers()
+    }
+
+    #[inline]
+    fn find_row_pos(&self, id: &str) -> Option<usize> {
+        self.row_ids
+            .binary_search_by(|entry| entry.as_ref().cmp(id))
+            .ok()
+    }
+
+    fn for_each_child_id(&self, parent_id: &str, mut f: impl FnMut(&str)) {
+        if !self.has_hierarchy {
+            return;
+        }
+        if let Some(p_row) = self.find_row_pos(parent_id) {
+            if !self.has_irregular_hierarchy {
+                let p_topo = self.row_to_topo[p_row] as usize;
+                let end = self.topo_nodes[p_topo].subtree_end as usize;
+                for node in &self.topo_nodes[(p_topo + 1)..end] {
+                    f(self.row_ids[node.row_pos as usize].as_ref());
+                }
+            } else {
+                for &c_row in self.irregular_children_csr.neighbors(p_row) {
+                    f(self.row_ids[c_row].as_ref());
+                }
             }
         }
-        if !index.children.is_empty() {
-            let mut adj = vec![Vec::new(); n];
-            for (parent, kids) in &index.children {
-                if let Some(&parent_pos) = id_to_pos.get(parent.as_str()) {
-                    let slot = &mut adj[parent_pos];
-                    slot.reserve(kids.len());
-                    for kid in kids {
-                        if let Some(&kid_pos) = id_to_pos.get(kid.as_str()) {
-                            slot.push(kid_pos);
+        if !self.dangling_children.is_empty() {
+            let start = self
+                .dangling_children
+                .partition_point(|(k, _)| k.as_ref() < parent_id);
+            for (k, c_row) in &self.dangling_children[start..] {
+                if k.as_ref() != parent_id {
+                    break;
+                }
+                f(self.row_ids[*c_row as usize].as_ref());
+            }
+        }
+    }
+
+    fn for_each_deformer_owner_id(&self, joint_id: &str, mut f: impl FnMut(&str)) {
+        if !self.has_deformers() {
+            return;
+        }
+        if let Some(j_row) = self.find_row_pos(joint_id) {
+            for &owner_row in self.deformers_csr.neighbors(j_row) {
+                f(self.row_ids[owner_row].as_ref());
+            }
+        }
+        if !self.dangling_deformers.is_empty() {
+            let start = self
+                .dangling_deformers
+                .partition_point(|(k, _)| k.as_ref() < joint_id);
+            for (k, owner_row) in &self.dangling_deformers[start..] {
+                if k.as_ref() != joint_id {
+                    break;
+                }
+                f(self.row_ids[*owner_row as usize].as_ref());
+            }
+        }
+    }
+
+    fn build_handle_to_row(world: &EngineWorld) -> Vec<u32> {
+        let mut handle_to_row = vec![u32::MAX; world.entities.slot_capacity()];
+        for (pos, &handle) in world.entities.ordered_handles().iter().enumerate() {
+            handle_to_row[handle.index()] = pos as u32;
+        }
+        handle_to_row
+    }
+
+    fn build(world: &EngineWorld) -> Self {
+        let n = world.entities.len();
+        let mut row_ids = Vec::with_capacity(n);
+        let mut entities = Vec::with_capacity(n);
+        let mut has_parent = Vec::with_capacity(n);
+        let mut has_hierarchy = false;
+        for (id_arc, meta) in world.entities.iter_arcs() {
+            row_ids.push(Arc::clone(id_arc));
+            entities.push(meta.entity);
+            let hp = meta.parent.is_some();
+            has_parent.push(hp);
+            has_hierarchy |= hp;
+        }
+
+        let need_deformers =
+            world.has_component_type::<Skin>() || world.has_component_type::<SpriteSkin2d>();
+        let handle_to_row = if has_hierarchy || need_deformers {
+            Self::build_handle_to_row(world)
+        } else {
+            Vec::new()
+        };
+
+        let mut has_irregular_hierarchy = false;
+        let mut topo_nodes = Vec::new();
+        let mut row_to_topo = Vec::new();
+        let mut irregular_children_csr = CsrGraph::default();
+        let mut dangling_children: Vec<(Arc<str>, u32)> = Vec::new();
+
+        if has_hierarchy {
+            let mut parent_rows = vec![u32::MAX; n];
+            let mut child_counts = vec![0usize; n];
+            let mut total_live_edges = 0usize;
+            for (pos, (_, meta)) in world.entities.iter().enumerate() {
+                if let Some(parent) = &meta.parent {
+                    if let Some(p_handle) = world.entities.handle(parent) {
+                        let p_row = handle_to_row[p_handle.index()];
+                        if p_row != u32::MAX {
+                            parent_rows[pos] = p_row;
+                            child_counts[p_row as usize] += 1;
+                            total_live_edges += 1;
+                        } else {
+                            has_irregular_hierarchy = true;
+                            dangling_children.push((Arc::from(parent.as_str()), pos as u32));
+                        }
+                    } else {
+                        has_irregular_hierarchy = true;
+                        dangling_children.push((Arc::from(parent.as_str()), pos as u32));
+                    }
+                }
+            }
+            if !dangling_children.is_empty() {
+                dangling_children.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+            }
+
+            // Build flat CSR of direct live children in 2 contiguous Vecs.
+            let mut offsets = Vec::with_capacity(n + 1);
+            offsets.push(0usize);
+            let mut acc = 0usize;
+            for &c in &child_counts {
+                acc += c;
+                offsets.push(acc);
+            }
+            let mut edges = vec![0usize; total_live_edges];
+            let mut cursor = offsets[..n].to_vec();
+            for (child_pos, &p_row) in parent_rows.iter().enumerate() {
+                if p_row != u32::MAX {
+                    let slot = cursor[p_row as usize];
+                    edges[slot] = child_pos;
+                    cursor[p_row as usize] = slot + 1;
+                }
+            }
+
+            // Iterative DFS pre-order from all roots so every parent precedes its
+            // descendants and every subtree is a single contiguous slice.
+            enum DfsFrame {
+                Enter {
+                    row_pos: u32,
+                    parent_topo: u32,
+                    depth: u16,
+                },
+                Exit(usize),
+            }
+
+            topo_nodes = Vec::with_capacity(n);
+            row_to_topo = vec![u32::MAX; n];
+            let mut stack: Vec<DfsFrame> = Vec::with_capacity(n.min(256));
+            for (root_pos, &parent_row) in parent_rows.iter().enumerate() {
+                if parent_row != u32::MAX {
+                    continue;
+                }
+                stack.push(DfsFrame::Enter {
+                    row_pos: root_pos as u32,
+                    parent_topo: u32::MAX,
+                    depth: 0,
+                });
+                while let Some(frame) = stack.pop() {
+                    match frame {
+                        DfsFrame::Enter {
+                            row_pos,
+                            parent_topo,
+                            depth,
+                        } => {
+                            let topo_idx = topo_nodes.len();
+                            row_to_topo[row_pos as usize] = topo_idx as u32;
+                            topo_nodes.push(HierarchyNode {
+                                row_pos,
+                                entity: entities[row_pos as usize],
+                                parent_topo,
+                                subtree_end: (topo_idx + 1) as u32,
+                                depth,
+                                has_parent: has_parent[row_pos as usize],
+                            });
+                            stack.push(DfsFrame::Exit(topo_idx));
+                            let start = offsets[row_pos as usize];
+                            let end = offsets[row_pos as usize + 1];
+                            let child_depth = depth.saturating_add(1);
+                            for &child_row in edges[start..end].iter().rev() {
+                                stack.push(DfsFrame::Enter {
+                                    row_pos: child_row as u32,
+                                    parent_topo: topo_idx as u32,
+                                    depth: child_depth,
+                                });
+                            }
+                        }
+                        DfsFrame::Exit(topo_idx) => {
+                            topo_nodes[topo_idx].subtree_end = topo_nodes.len() as u32;
                         }
                     }
                 }
             }
-            index.children_csr = CsrGraph::from_adjacency(n, &adj);
-        }
-        index.deformers = Self::deformers(world);
-        if !index.deformers.is_empty() {
-            index.deformers_csr = Self::build_deformers_csr(n, &index.deformers, &id_to_pos);
-        }
-        index
-    }
-    fn with_updated_deformers(&self, world: &EngineWorld) -> Self {
-        let deformers = Self::deformers(world);
-        let n = world.entities.len();
-        let deformers_csr = if deformers.is_empty() {
-            CsrGraph::default()
-        } else {
-            let id_to_pos: std::collections::HashMap<&str, usize> = world
-                .entities
-                .keys()
-                .enumerate()
-                .map(|(pos, id)| (id.as_str(), pos))
-                .collect();
-            Self::build_deformers_csr(n, &deformers, &id_to_pos)
-        };
-        Self {
-            children: self.children.clone(),
-            deformers,
-            entities: self.entities.clone(),
-            has_parent: self.has_parent.clone(),
-            children_csr: self.children_csr.clone(),
-            deformers_csr,
-        }
-    }
-    fn build_deformers_csr(
-        node_count: usize,
-        deformers: &BTreeMap<String, BTreeSet<String>>,
-        id_to_pos: &std::collections::HashMap<&str, usize>,
-    ) -> CsrGraph {
-        let mut adj = vec![Vec::new(); node_count];
-        for (joint, owners) in deformers {
-            if let Some(&joint_pos) = id_to_pos.get(joint.as_str()) {
-                let slot = &mut adj[joint_pos];
-                slot.reserve(owners.len());
-                for owner in owners {
-                    if let Some(&owner_pos) = id_to_pos.get(owner.as_str()) {
-                        slot.push(owner_pos);
+
+            if topo_nodes.len() < n {
+                has_irregular_hierarchy = true;
+                for row_pos in 0..n {
+                    if row_to_topo[row_pos] == u32::MAX {
+                        let topo_idx = topo_nodes.len();
+                        row_to_topo[row_pos] = topo_idx as u32;
+                        topo_nodes.push(HierarchyNode {
+                            row_pos: row_pos as u32,
+                            entity: entities[row_pos],
+                            parent_topo: u32::MAX,
+                            subtree_end: (topo_idx + 1) as u32,
+                            depth: 0,
+                            has_parent: has_parent[row_pos],
+                        });
                     }
                 }
             }
+
+            if has_irregular_hierarchy {
+                irregular_children_csr = CsrGraph { offsets, edges };
+            }
         }
-        CsrGraph::from_adjacency(node_count, &adj)
+
+        let (deformers_csr, dangling_deformers) = if need_deformers {
+            Self::build_deformers(world, n, &handle_to_row)
+        } else {
+            (CsrGraph::default(), Vec::new())
+        };
+
+        Self {
+            row_ids,
+            entities,
+            has_parent,
+            has_hierarchy,
+            has_irregular_hierarchy,
+            topo_nodes,
+            row_to_topo,
+            irregular_children_csr,
+            deformers_csr,
+            dangling_children,
+            dangling_deformers,
+        }
     }
-    fn deformers(world: &EngineWorld) -> BTreeMap<String, BTreeSet<String>> {
-        let mut deformers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+    fn with_updated_deformers(&self, world: &EngineWorld) -> Self {
+        let n = world.entities.len();
+        let need_deformers =
+            world.has_component_type::<Skin>() || world.has_component_type::<SpriteSkin2d>();
+        let (deformers_csr, dangling_deformers) = if need_deformers {
+            let handle_to_row = Self::build_handle_to_row(world);
+            Self::build_deformers(world, n, &handle_to_row)
+        } else {
+            (CsrGraph::default(), Vec::new())
+        };
+        Self {
+            row_ids: self.row_ids.clone(),
+            entities: self.entities.clone(),
+            has_parent: self.has_parent.clone(),
+            has_hierarchy: self.has_hierarchy,
+            has_irregular_hierarchy: self.has_irregular_hierarchy,
+            topo_nodes: self.topo_nodes.clone(),
+            row_to_topo: self.row_to_topo.clone(),
+            irregular_children_csr: self.irregular_children_csr.clone(),
+            deformers_csr,
+            dangling_children: self.dangling_children.clone(),
+            dangling_deformers,
+        }
+    }
+
+    fn build_deformers(
+        world: &EngineWorld,
+        node_count: usize,
+        handle_to_row: &[u32],
+    ) -> (CsrGraph, Vec<(Arc<str>, u32)>) {
+        let mut live_edges: Vec<(u32, u32)> = Vec::new();
+        let mut dangling: Vec<(Arc<str>, u32)> = Vec::new();
         if world.has_component_type::<Skin>() {
-            for (owner, skin) in world.iter::<Skin>() {
+            for (owner_handle, skin) in world.iter_handles::<Skin>() {
+                let owner_row = handle_to_row[owner_handle.index()];
                 for joint in &skin.joints {
-                    deformers
-                        .entry(joint.clone())
-                        .or_default()
-                        .insert(owner.to_owned());
+                    if let Some(j_handle) = world.entities.handle(joint) {
+                        let j_row = handle_to_row[j_handle.index()];
+                        if j_row != u32::MAX {
+                            live_edges.push((j_row, owner_row));
+                            continue;
+                        }
+                    }
+                    dangling.push((Arc::from(joint.as_str()), owner_row));
                 }
             }
         }
         if world.has_component_type::<SpriteSkin2d>() {
-            for (owner, skin) in world.iter::<SpriteSkin2d>() {
+            for (owner_handle, skin) in world.iter_handles::<SpriteSkin2d>() {
+                let owner_row = handle_to_row[owner_handle.index()];
                 for bone in &skin.bones {
-                    deformers
-                        .entry(bone.entity.clone())
-                        .or_default()
-                        .insert(owner.to_owned());
+                    if let Some(b_handle) = world.entities.handle(&bone.entity) {
+                        let b_row = handle_to_row[b_handle.index()];
+                        if b_row != u32::MAX {
+                            live_edges.push((b_row, owner_row));
+                            continue;
+                        }
+                    }
+                    dangling.push((Arc::from(bone.entity.as_str()), owner_row));
                 }
             }
         }
-        deformers
+        if !dangling.is_empty() {
+            dangling.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+            dangling.dedup();
+        }
+        if live_edges.is_empty() {
+            return (CsrGraph::default(), dangling);
+        }
+        live_edges.sort_unstable();
+        live_edges.dedup();
+        let mut offsets = vec![0usize; node_count + 1];
+        for &(j_row, _) in &live_edges {
+            offsets[j_row as usize + 1] += 1;
+        }
+        for i in 0..node_count {
+            offsets[i + 1] += offsets[i];
+        }
+        let edges: Vec<usize> = live_edges
+            .iter()
+            .map(|&(_, owner)| owner as usize)
+            .collect();
+        (CsrGraph { offsets, edges }, dangling)
     }
 }
 
@@ -464,6 +720,8 @@ struct PresentationScratch {
     dirty_all_pos: Vec<usize>,
     dirty_full_pos: Vec<usize>,
     moved_pos: Vec<usize>,
+    moved_topo: Vec<u32>,
+    topo_mats: Vec<Mat4>,
     seen_moved_pos: Vec<usize>,
     seen_marks: Vec<u32>,
     seen_gen: u32,
@@ -500,6 +758,7 @@ impl PresentationScratch {
         self.dirty_all_pos.clear();
         self.dirty_full_pos.clear();
         self.moved_pos.clear();
+        self.moved_topo.clear();
         self.seen_moved_pos.clear();
     }
 
@@ -517,6 +776,11 @@ impl PresentationScratch {
         cap_presentation_vec(&mut self.dirty_all_pos, cap);
         cap_presentation_vec(&mut self.dirty_full_pos, cap);
         cap_presentation_vec(&mut self.moved_pos, cap);
+        cap_presentation_vec(&mut self.moved_topo, cap);
+        if self.topo_mats.capacity() > cap {
+            self.topo_mats.clear();
+            self.topo_mats.shrink_to_fit();
+        }
         cap_presentation_vec(&mut self.seen_moved_pos, cap);
         if self.seen_marks.capacity() > cap {
             self.seen_marks.clear();
@@ -1032,12 +1296,11 @@ impl OnDemandPresentation {
     ) -> DirtySet<'w> {
         let mut all: Vec<&'w str> = Vec::new();
         let mut full_row: Vec<&'w str> = Vec::new();
-        let has_graph = !rows.index.children.is_empty()
-            || !rows.index.deformers.is_empty()
+        let has_graph = rows.index.has_graph()
             || changes
                 .index
                 .as_ref()
-                .is_some_and(|idx| !idx.children.is_empty() || !idx.deformers.is_empty());
+                .is_some_and(DependencyIndex::has_graph);
         // Ids whose world matrix (and every descendant's) can have changed. Structural
         // ids may name entities that are gone: the previous commit's index still knows
         // their dependants, the current entities' index knows the new ones.
@@ -1082,26 +1345,25 @@ impl OnDemandPresentation {
                     needs_sort_all = true;
                 }
                 for index in indexes.iter().flatten() {
-                    if let Some(children) = index.children.get(id) {
-                        moved.extend(children.iter().filter_map(|child| world.live_id(child)));
-                    }
+                    index.for_each_child_id(id, |child| {
+                        if let Some(live) = world.live_id(child) {
+                            moved.push(live);
+                        }
+                    });
                 }
             }
-            let has_deformers = indexes
-                .iter()
-                .flatten()
-                .any(|index| !index.deformers.is_empty());
+            let has_deformers = indexes.iter().flatten().any(|index| index.has_deformers());
             if has_deformers {
                 for id in &seen {
                     for index in indexes.iter().flatten() {
-                        if let Some(owners) = index.deformers.get(*id) {
-                            for owner in owners.iter().filter_map(|owner| world.live_id(owner)) {
-                                all.push(owner);
-                                full_row.push(owner);
+                        index.for_each_deformer_owner_id(id, |owner| {
+                            if let Some(live) = world.live_id(owner) {
+                                all.push(live);
+                                full_row.push(live);
                                 needs_sort_all = true;
                                 needs_sort_full = true;
                             }
-                        }
+                        });
                     }
                 }
             }
@@ -1142,12 +1404,11 @@ impl OnDemandPresentation {
         if !changes.structural.is_empty() {
             return None;
         }
-        let has_graph = !rows.index.children.is_empty()
-            || !rows.index.deformers.is_empty()
+        let has_graph = rows.index.has_graph()
             || changes
                 .index
                 .as_ref()
-                .is_some_and(|idx| !idx.children.is_empty() || !idx.deformers.is_empty());
+                .is_some_and(DependencyIndex::has_graph);
         #[cfg(test)]
         if has_suppress_dirty {
             return None;
@@ -1208,19 +1469,79 @@ impl OnDemandPresentation {
                 const PARALLEL_PRESENTATION_MIN_CHUNK: usize = 64;
 
                 let transform_ty = TypeId::of::<Transform>();
+                let use_topo_mats = rows.index.has_hierarchy && !rows.index.has_irregular_hierarchy;
                 for (_, position, ty, _) in entries {
                     if scratch.dirty_all_pos.last() != Some(&position) {
                         scratch.dirty_all_pos.push(position);
                     }
                     if ty == transform_ty {
-                        scratch.moved_pos.push(position);
+                        if use_topo_mats {
+                            scratch.moved_topo.push(rows.index.row_to_topo[position]);
+                        } else {
+                            scratch.moved_pos.push(position);
+                        }
                     } else if scratch.dirty_full_pos.last() != Some(&position) {
                         scratch.dirty_full_pos.push(position);
                     }
                 }
                 let mut needs_sort_all = false;
                 let mut needs_sort_full = false;
-                if !scratch.moved_pos.is_empty() {
+                let mut topo_mat_mark: Option<u32> = None;
+                if use_topo_mats && !scratch.moved_topo.is_empty() {
+                    let n = base_rows.len();
+                    if scratch.moved_topo.len() > 1 {
+                        scratch.moved_topo.sort_unstable();
+                        scratch.moved_topo.dedup();
+                    }
+                    if scratch.topo_mats.len() < n {
+                        scratch.topo_mats.resize(n, Mat4::IDENTITY);
+                    }
+                    let mark = scratch.begin_seen_pass(n);
+                    let topo_nodes = &rows.index.topo_nodes;
+                    for idx in 0..scratch.moved_topo.len() {
+                        let root_topo = scratch.moved_topo[idx] as usize;
+                        if scratch.seen_marks[root_topo] == mark {
+                            // Ancestor already propagated this entire subtree; skip O(1).
+                            continue;
+                        }
+                        let subtree_end = topo_nodes[root_topo].subtree_end as usize;
+                        for topo_idx in root_topo..subtree_end {
+                            scratch.seen_marks[topo_idx] = mark;
+                            let node = topo_nodes[topo_idx];
+                            let row_pos = node.row_pos as usize;
+                            scratch.dirty_all_pos.push(row_pos);
+                            scratch.seen_moved_pos.push(row_pos);
+                            needs_sort_all = true;
+                            let parent_mat = if node.parent_topo == u32::MAX {
+                                Mat4::IDENTITY
+                            } else {
+                                let p_topo = node.parent_topo as usize;
+                                if scratch.seen_marks[p_topo] == mark {
+                                    scratch.topo_mats[p_topo]
+                                } else {
+                                    let p_row = topo_nodes[p_topo].row_pos as usize;
+                                    Mat4::from_cols_array_2d(
+                                        &base_rows[p_row]
+                                            .world_matrix
+                                            .expect("clean cached parent has world_matrix"),
+                                    )
+                                }
+                            };
+                            let mat = if let Some(t) = world.ecs.get::<Transform>(node.entity) {
+                                parent_mat
+                                    * Mat4::from_scale_rotation_translation(
+                                        Vec3::from_array(t.scale),
+                                        Quat::from_array(t.rotation),
+                                        Vec3::from_array(t.translation),
+                                    )
+                            } else {
+                                parent_mat
+                            };
+                            scratch.topo_mats[topo_idx] = mat;
+                        }
+                    }
+                    topo_mat_mark = Some(mark);
+                } else if !scratch.moved_pos.is_empty() {
                     let mark = scratch.begin_seen_pass(base_rows.len());
                     while let Some(pos) = scratch.moved_pos.pop() {
                         if scratch.seen_marks[pos] == mark {
@@ -1232,8 +1553,10 @@ impl OnDemandPresentation {
                         needs_sort_all = true;
                         scratch
                             .moved_pos
-                            .extend_from_slice(rows.index.children_csr.neighbors(pos));
+                            .extend_from_slice(rows.index.irregular_children_csr.neighbors(pos));
                     }
+                }
+                if !scratch.seen_moved_pos.is_empty() {
                     let has_deformers = !rows.index.deformers_csr.is_empty()
                         || changes
                             .index
@@ -1271,6 +1594,33 @@ impl OnDemandPresentation {
                 let mut full_rebuilt = 0usize;
                 let entities = &rows.index.entities;
                 let has_parent = &rows.index.has_parent;
+                let row_to_topo = &rows.index.row_to_topo;
+
+                let resolve_transform =
+                    |position: usize,
+                     id: &str,
+                     seen_marks: &[u32],
+                     topo_mats: &[Mat4]|
+                     -> Result<(Transform, [[f32; 4]; 4]), String> {
+                        if let Some(mark) = topo_mat_mark {
+                            let topo_idx = row_to_topo[position] as usize;
+                            if seen_marks[topo_idx] == mark {
+                                let matrix = topo_mats[topo_idx];
+                                if !matrix.is_finite() {
+                                    return Err(format!(
+                                        "Entity {id} has a non-finite world matrix"
+                                    ));
+                                }
+                                let transform = EngineWorld::decompose_world_matrix(id, matrix)?;
+                                return Ok((transform, matrix.to_cols_array_2d()));
+                            }
+                        }
+                        world.presentation_transform_for(
+                            id,
+                            entities[position],
+                            has_parent[position],
+                        )
+                    };
 
                 if dirty_count >= PARALLEL_PRESENTATION_THRESHOLD && parallel::worker_count() > 1 {
                     let all_pure_transform = !has_active_modifiers
@@ -1283,6 +1633,8 @@ impl OnDemandPresentation {
                     if all_pure_transform {
                         scratch.transforms.resize(dirty_count, TransformPatch::ZERO);
                         let dirty_all = &scratch.dirty_all_pos;
+                        let seen_marks = &scratch.seen_marks;
+                        let topo_mats = &scratch.topo_mats;
                         parallel::try_for_each_chunk_mut(
                             &mut scratch.transforms,
                             PARALLEL_PRESENTATION_MIN_CHUNK,
@@ -1292,12 +1644,9 @@ impl OnDemandPresentation {
                                     out.iter_mut().zip(&dirty_all[offset..offset + len])
                                 {
                                     let cached = &base_rows[position];
-                                    let (transform, world_matrix) = world
-                                        .presentation_transform_for(
-                                            &cached.id,
-                                            entities[position],
-                                            has_parent[position],
-                                        )?;
+                                    let (transform, world_matrix) = resolve_transform(
+                                        position, &cached.id, seen_marks, topo_mats,
+                                    )?;
                                     *slot = TransformPatch {
                                         position,
                                         translation: transform.translation,
@@ -1313,6 +1662,8 @@ impl OnDemandPresentation {
                         let gate_ids = &scratch.active_gate_ids;
                         let dirty_all = &scratch.dirty_all_pos;
                         let dirty_full = &scratch.dirty_full_pos;
+                        let seen_marks = &scratch.seen_marks;
+                        let topo_mats = &scratch.topo_mats;
                         let chunks: Vec<Result<PatchChunk, String>> = parallel::map_chunks(
                             dirty_all.len(),
                             PARALLEL_PRESENTATION_MIN_CHUNK,
@@ -1330,12 +1681,9 @@ impl OnDemandPresentation {
                                         && cached.skin.is_none()
                                         && cached.sprite_skin.is_none()
                                     {
-                                        let (transform, world_matrix) = world
-                                            .presentation_transform_for(
-                                                &cached.id,
-                                                entity,
-                                                has_parent[position],
-                                            )?;
+                                        let (transform, world_matrix) = resolve_transform(
+                                            position, &cached.id, seen_marks, topo_mats,
+                                        )?;
                                         if !row_needs_modifier {
                                             chunk.transforms.push(TransformPatch {
                                                 position,
@@ -1404,10 +1752,11 @@ impl OnDemandPresentation {
                                 .any(|&comp_id| archetype.contains(comp_id))
                         };
                         if !is_full && cached.skin.is_none() && cached.sprite_skin.is_none() {
-                            let (transform, world_matrix) = world.presentation_transform_for(
+                            let (transform, world_matrix) = resolve_transform(
+                                position,
                                 &cached.id,
-                                entity,
-                                has_parent[position],
+                                &scratch.seen_marks,
+                                &scratch.topo_mats,
                             )?;
                             if !row_needs_modifier {
                                 scratch.transforms.push(TransformPatch {
@@ -2151,7 +2500,7 @@ impl OnDemandPresentation {
             let mut base = Vec::with_capacity(world.entities.len());
             let mut old_cursor = 0usize;
             for id in world.entities.keys() {
-                match fresh.next_if(|row| &row.id == id) {
+                match fresh.next_if(|row| row.id == id) {
                     Some(row) => base.push(row),
                     None => {
                         let position = advance_cursor(base_rows, &mut old_cursor, id)
@@ -2261,7 +2610,7 @@ struct StepChanges<'w> {
 impl<'w> StepChanges<'w> {
     fn read(world: &'w EngineWorld, rows: &Rows) -> Self {
         let structural: Vec<_> = world.structural_changes().collect();
-        let has_skin_or_deformers = !rows.index.deformers.is_empty()
+        let has_skin_or_deformers = rows.index.has_deformers()
             || world.has_component_type::<Skin>()
             || world.has_component_type::<SpriteSkin2d>();
         let index = if !structural.is_empty() {
@@ -2340,9 +2689,7 @@ impl EngineWorld {
     /// The live entity id matching `id` (borrowed from the world), if any.
     #[inline]
     fn live_id(&self, id: &str) -> Option<&str> {
-        self.entity_index
-            .get_key_value(id)
-            .map(|(key, _)| key.as_str())
+        self.entities.live_id(id)
     }
 }
 

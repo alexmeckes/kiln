@@ -1,0 +1,383 @@
+//! Fast in-memory typed snapshot/restore (`FastSnapshot`) for sub-50µs rollback and
+//! replay scrubbing without JSON encoding or model re-validation.
+//!
+//! Canonical JSON `Engine::checkpoint()` / `Engine::restore()` remain the portable
+//! wire/save contract and are 100% bit-identical before and after a `fast_restore()`.
+
+use crate::{
+    Component, EcsWorld, Engine, EngineWorld, Entity, EntityMeta, GameEvent, Mutable, Registry,
+    entity_table::EntityTable, hierarchy, on_demand_presentation::FullPresentationReason,
+    tick_dirty, typed_queries,
+};
+use std::{
+    any::{Any, TypeId},
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
+
+/// Compact columnar component buffer stored inside [`FastSnapshot`].
+pub(crate) enum SnapshotColumn<T> {
+    /// Every live entity `0..N` in canonical order carries `T`.
+    Dense(Vec<T>),
+    /// Only the listed `(ordered_position, value)` entities carry `T`.
+    Sparse(Vec<(u32, T)>),
+}
+
+pub(crate) fn snapshot_column_typed<T: Component<Mutability = Mutable> + Clone>(
+    ecs: &EcsWorld,
+    ordered_ecs: &[Entity],
+) -> Option<Box<dyn Any + Send + Sync>> {
+    ecs.components().get_id(TypeId::of::<T>())?;
+    if ordered_ecs.is_empty() {
+        return None;
+    }
+    let n = ordered_ecs.len();
+    // Optimistically capture as Dense when entity 0 has T; switch to Sparse on first gap.
+    if let Some(first) = ecs.get::<T>(ordered_ecs[0]) {
+        let mut dense = Vec::with_capacity(n);
+        dense.push(first.clone());
+        for (pos, &entity) in ordered_ecs.iter().enumerate().skip(1) {
+            if let Some(val) = ecs.get::<T>(entity) {
+                dense.push(val.clone());
+            } else {
+                let mut sparse = Vec::with_capacity(dense.len().saturating_add(16));
+                for (i, v) in dense.into_iter().enumerate() {
+                    sparse.push((i as u32, v));
+                }
+                for (rest_pos, &rest_ent) in ordered_ecs.iter().enumerate().skip(pos + 1) {
+                    if let Some(val) = ecs.get::<T>(rest_ent) {
+                        sparse.push((rest_pos as u32, val.clone()));
+                    }
+                }
+                return Some(Box::new(SnapshotColumn::Sparse(sparse)));
+            }
+        }
+        return Some(Box::new(SnapshotColumn::Dense(dense)));
+    }
+    let mut sparse: Vec<(u32, T)> = Vec::new();
+    for (pos, &entity) in ordered_ecs.iter().enumerate().skip(1) {
+        if let Some(val) = ecs.get::<T>(entity) {
+            sparse.push((pos as u32, val.clone()));
+        }
+    }
+    if sparse.is_empty() {
+        None
+    } else {
+        Some(Box::new(SnapshotColumn::Sparse(sparse)))
+    }
+}
+
+pub(crate) fn restore_column_in_place_typed<T: Component<Mutability = Mutable> + Clone>(
+    column: &dyn Any,
+    ecs: &mut EcsWorld,
+    ordered_ecs: &[Entity],
+) {
+    let col = column
+        .downcast_ref::<SnapshotColumn<T>>()
+        .expect("FastSnapshot column type mismatch");
+    match col {
+        SnapshotColumn::Dense(values) => {
+            for (&entity, val) in ordered_ecs.iter().zip(values) {
+                if let Some(mut dst) = ecs.get_mut::<T>(entity) {
+                    dst.as_mut().clone_from(val);
+                } else {
+                    ecs.entity_mut(entity).insert(val.clone());
+                }
+            }
+        }
+        SnapshotColumn::Sparse(entries) => {
+            for &(pos, ref val) in entries {
+                let entity = ordered_ecs[pos as usize];
+                if let Some(mut dst) = ecs.get_mut::<T>(entity) {
+                    dst.as_mut().clone_from(val);
+                } else {
+                    ecs.entity_mut(entity).insert(val.clone());
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn restore_column_insert_typed<T: Component<Mutability = Mutable> + Clone>(
+    column: &dyn Any,
+    ecs: &mut EcsWorld,
+    ordered_ecs: &[Entity],
+) {
+    let col = column
+        .downcast_ref::<SnapshotColumn<T>>()
+        .expect("FastSnapshot column type mismatch");
+    match col {
+        SnapshotColumn::Dense(values) => {
+            for (&entity, val) in ordered_ecs.iter().zip(values) {
+                ecs.entity_mut(entity).insert(val.clone());
+            }
+        }
+        SnapshotColumn::Sparse(entries) => {
+            for &(pos, ref val) in entries {
+                ecs.entity_mut(ordered_ecs[pos as usize])
+                    .insert(val.clone());
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct EntitySnapshotMeta {
+    pub(crate) id: Arc<str>,
+    pub(crate) uuid: Option<u128>,
+    pub(crate) label: String,
+    pub(crate) parent: Option<String>,
+    pub(crate) canonical_uuid: bool,
+    pub(crate) label_valid: bool,
+}
+
+/// Shared immutable token representing one live entity/archetype topology generation.
+///
+/// Any structural mutation (spawn, despawn, reparent, component add/remove, batch commit)
+/// replaces the world's `Arc<TopologyToken>`, guaranteeing ABA-free O(1) topology equality
+/// checks (`Arc::ptr_eq`) and zero-clone sharing of entity metadata across consecutive
+/// [`FastSnapshot`] captures.
+#[derive(Default)]
+pub(crate) struct TopologyToken {
+    entities: OnceLock<Arc<[EntitySnapshotMeta]>>,
+}
+
+impl TopologyToken {
+    pub(crate) fn cached_entities(&self, table: &EntityTable) -> &Arc<[EntitySnapshotMeta]> {
+        self.entities.get_or_init(|| {
+            let mut out = Vec::with_capacity(table.len());
+            for (id, meta) in table.iter_arcs() {
+                let uuid = crate::entity_table::parse_canonical_uuid(id);
+                out.push(EntitySnapshotMeta {
+                    id: Arc::clone(id),
+                    uuid,
+                    label: meta.label.clone(),
+                    parent: meta.parent.clone(),
+                    canonical_uuid: meta.canonical_uuid,
+                    label_valid: meta.label_valid,
+                });
+            }
+            Arc::from(out)
+        })
+    }
+}
+
+/// Fast, typed, in-memory snapshot of an [`EngineWorld`] or [`Engine`] for rollback and
+/// replay scrubbing.
+///
+/// Captures authoritative world state directly from typed Rust memory without JSON
+/// encoding, hashing, or schema re-validation. Restoring via [`EngineWorld::fast_restore`]
+/// or [`Engine::fast_restore`] reproduces bit-identical `state_hash()` and canonical
+/// JSON `checkpoint()` output.
+pub struct FastSnapshot {
+    registry: Arc<Registry>,
+    topology_token: Arc<TopologyToken>,
+    scene_id: String,
+    scene_label: String,
+    tick: u64,
+    seed: u64,
+    events: Vec<GameEvent>,
+    events_emitted: u64,
+    previous_actions: BTreeMap<String, f32>,
+    /// Compact columnar component snapshots: `(component_index, SnapshotColumn<T>)`.
+    columns: Vec<(usize, Box<dyn Any + Send + Sync>)>,
+    /// Cloned registered resources parallel to `registry.resources`.
+    resources: Vec<Box<dyn Any + Send + Sync>>,
+}
+
+impl FastSnapshot {
+    /// The simulation tick captured by this snapshot.
+    #[inline]
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// The deterministic RNG seed captured by this snapshot.
+    #[inline]
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// Number of live entities captured by this snapshot.
+    #[inline]
+    pub fn entity_count(&self) -> usize {
+        self.topology_token
+            .entities
+            .get()
+            .map_or(0, |slice| slice.len())
+    }
+}
+
+impl EngineWorld {
+    /// Capture a fast typed in-memory snapshot of all authoritative world state.
+    pub fn fast_snapshot(&self) -> FastSnapshot {
+        // Ensure entity metadata is populated once per topology token (subsequent snapshots
+        // on unchanged topology reuse the `Arc<[EntitySnapshotMeta]>` with zero allocations).
+        let _ = self.topology_token.cached_entities(&self.entities);
+        let ordered_ecs = self.entities.ordered_ecs();
+        let mut columns = Vec::with_capacity(
+            self.ecs
+                .components()
+                .len()
+                .min(self.registry.components.len()),
+        );
+        for (idx, binding) in self.registry.components.values().enumerate() {
+            if let Some(column) = (binding.snapshot_column)(&self.ecs, ordered_ecs) {
+                columns.push((idx, column));
+            }
+        }
+        let resources = self
+            .registry
+            .resources
+            .values()
+            .zip(&self.resources)
+            .map(|(binding, value)| (binding.clone)(value.as_ref()))
+            .collect();
+        FastSnapshot {
+            registry: Arc::clone(&self.registry),
+            topology_token: Arc::clone(&self.topology_token),
+            scene_id: self.scene_id.clone(),
+            scene_label: self.scene_label.clone(),
+            tick: self.tick,
+            seed: self.seed,
+            events: self.events.clone(),
+            events_emitted: self.events_emitted,
+            previous_actions: self.previous_actions.clone(),
+            columns,
+            resources,
+        }
+    }
+
+    /// Restore authoritative world state from a [`FastSnapshot`] captured from a
+    /// compatible world sharing the same component/resource registry.
+    ///
+    /// When the live entity/component topology matches the snapshot (`Arc::ptr_eq`),
+    /// components are overwritten in place with zero entity spawns or archetype moves.
+    pub fn fast_restore(&mut self, snapshot: &FastSnapshot) -> Result<(), String> {
+        if !Arc::ptr_eq(&self.registry, &snapshot.registry)
+            || self.scene_id != snapshot.scene_id
+            || self.scene_label != snapshot.scene_label
+        {
+            return Err("FastSnapshot registry or scene identity mismatch".into());
+        }
+
+        let same_topology = Arc::ptr_eq(&self.topology_token, &snapshot.topology_token);
+        if same_topology {
+            let ordered_ecs = self.entities.ordered_ecs();
+            let mut bindings = self.registry.components.values().enumerate();
+            let mut current = bindings.next();
+            for (col_idx, column) in &snapshot.columns {
+                while let Some((idx, binding)) = current {
+                    if idx == *col_idx {
+                        (binding.restore_column_in_place)(
+                            column.as_ref(),
+                            &mut self.ecs,
+                            ordered_ecs,
+                        );
+                        current = bindings.next();
+                        break;
+                    }
+                    current = bindings.next();
+                }
+            }
+            self.clear_hierarchy_value_caches();
+        } else {
+            let metas = snapshot
+                .topology_token
+                .entities
+                .get()
+                .expect("FastSnapshot populated entity metadata");
+            let mut ecs = EcsWorld::new();
+            let mut entities = EntityTable::with_capacity(metas.len());
+            for meta in metas.iter() {
+                let entity = ecs
+                    .spawn(typed_queries::RuntimeEntityId {
+                        id: Arc::clone(&meta.id),
+                        uuid: meta.uuid,
+                    })
+                    .id();
+                entities.insert(
+                    Arc::clone(&meta.id),
+                    EntityMeta {
+                        label: meta.label.clone(),
+                        parent: meta.parent.clone(),
+                        entity,
+                        canonical_uuid: meta.canonical_uuid,
+                        label_valid: meta.label_valid,
+                    },
+                );
+            }
+            let ordered_ecs = entities.ordered_ecs();
+            let mut bindings = self.registry.components.values().enumerate();
+            let mut current = bindings.next();
+            for (col_idx, column) in &snapshot.columns {
+                while let Some((idx, binding)) = current {
+                    if idx == *col_idx {
+                        (binding.restore_column_insert)(column.as_ref(), &mut ecs, ordered_ecs);
+                        current = bindings.next();
+                        break;
+                    }
+                    current = bindings.next();
+                }
+            }
+            let tick_dirty = tick_dirty::TickDirty::new(&mut ecs);
+            self.derived_identity = Arc::new(());
+            self.ecs = ecs;
+            self.entities = entities;
+            self.tick_dirty = tick_dirty;
+            self.hierarchy = hierarchy::new_hierarchy();
+            self.rebuild_hierarchy();
+            self.topology_token = Arc::clone(&snapshot.topology_token);
+        }
+
+        // Restore registered resources in canonical registry order.
+        for ((binding, dst), src) in self
+            .registry
+            .resources
+            .values()
+            .zip(&mut self.resources)
+            .zip(&snapshot.resources)
+        {
+            *dst = (binding.clone)(src.as_ref());
+        }
+
+        self.tick = snapshot.tick;
+        self.seed = snapshot.seed;
+        self.events.clone_from(&snapshot.events);
+        self.events_emitted = snapshot.events_emitted;
+        self.previous_actions.clone_from(&snapshot.previous_actions);
+        self.trace_events = None;
+        self.trace_events_dropped = 0;
+        self.causal_recorder = None;
+        self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
+        self.presentation_reset_epoch = self.presentation_reset_epoch.wrapping_add(1);
+        self.presentation_entity_versions.clear();
+        self.tick_dirty.mark_world_swapped();
+        Ok(())
+    }
+}
+
+impl Engine {
+    /// Capture a fast typed in-memory snapshot of this engine's authoritative state for
+    /// rollback and replay scrubbing. Rejects faulted engines identically to [`Self::checkpoint`].
+    pub fn fast_snapshot(&self) -> Result<FastSnapshot, String> {
+        if self.fault.is_some() {
+            return Err("Cannot snapshot a faulted world".into());
+        }
+        Ok(self.world.fast_snapshot())
+    }
+
+    /// Restore this engine's authoritative state from a [`FastSnapshot`], producing
+    /// bit-identical `state_hash()` and canonical JSON `checkpoint()` output.
+    pub fn fast_restore(&mut self, snapshot: &FastSnapshot) -> Result<(), String> {
+        self.world.fast_restore(snapshot)?;
+        self.fault = None;
+        self.last_step = crate::LastStepRecord::default();
+        self.component_check = crate::ComponentCheck::default();
+        self.validation = self.validation.inherit(&self.world);
+        self.presentation = self
+            .presentation
+            .rebuilt(&self.world, FullPresentationReason::Restore)?;
+        Ok(())
+    }
+}

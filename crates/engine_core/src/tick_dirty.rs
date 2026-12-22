@@ -33,15 +33,11 @@ struct CachedCodec {
 #[derive(Default)]
 struct ArchetypeCodecCache {
     valid: bool,
-    order_valid: bool,
     archetype_count: usize,
     component_count: usize,
     codecs: Vec<CachedCodec>,
     by_archetype: Vec<Vec<usize>>,
     populated: Vec<bool>,
-    /// Contiguous ascending-UUID entity handle list parallel to `EngineWorld::entities`,
-    /// eliminating per-tick BTreeMap pointer chasing in `compute_dirty_values`.
-    ordered_entities: Vec<Entity>,
 }
 
 #[derive(Clone, Copy)]
@@ -83,12 +79,10 @@ impl TickDirty {
     pub(crate) fn mark_world_swapped(&mut self) {
         self.world_swapped = true;
         self.cache.valid = false;
-        self.cache.order_valid = false;
         self.computed = false;
     }
     pub(crate) fn mark_structural(&mut self, ids: impl IntoIterator<Item = String>) {
         self.structural.extend(ids);
-        self.cache.order_valid = false;
     }
     pub(crate) fn touch_resource(&mut self, slot: usize) {
         if !self.touched.contains(&slot) {
@@ -186,17 +180,7 @@ impl EngineWorld {
             cache.component_count = component_count;
             cache.valid = true;
         }
-        if !cache.order_valid || cache.ordered_entities.len() != self.entities.len() {
-            cache.ordered_entities.clear();
-            if cache.ordered_entities.capacity() > engine_model::MAX_ENTITIES * 2 {
-                cache.ordered_entities.shrink_to_fit();
-            }
-            cache.ordered_entities.reserve(self.entities.len());
-            for meta in self.entities.values() {
-                cache.ordered_entities.push(meta.entity);
-            }
-            cache.order_valid = true;
-        }
+        let ordered_entities = self.entities.ordered_ecs();
         let dirty = &mut self.tick_dirty.dirty_scratch;
         dirty.clear();
         let dirty_codecs = &mut self.tick_dirty.dirty_codecs;
@@ -204,7 +188,7 @@ impl EngineWorld {
         dirty_codecs.resize(cache.codecs.len(), false);
         let mut present = 0usize;
         if all {
-            for (entity_pos, &ent) in cache.ordered_entities.iter().enumerate() {
+            for (entity_pos, &ent) in ordered_entities.iter().enumerate() {
                 let entity = self.ecs.entity(ent);
                 let archetype = entity.archetype();
                 let arch_idx = archetype.id().index();
@@ -230,7 +214,7 @@ impl EngineWorld {
                 }
             }
         } else {
-            for (entity_pos, &ent) in cache.ordered_entities.iter().enumerate() {
+            for (entity_pos, &ent) in ordered_entities.iter().enumerate() {
                 let entity = self.ecs.entity(ent);
                 let archetype = entity.archetype();
                 let arch_idx = archetype.id().index();
@@ -321,7 +305,7 @@ impl EngineWorld {
                 .ecs
                 .get::<typed_queries::RuntimeEntityId>(entry.entity)
                 .expect("Live entity has RuntimeEntityId")
-                .0
+                .id
                 .as_ref();
             let name = self.tick_dirty.cache.codecs[entry.codec_idx].name.as_str();
             (id, name)
@@ -385,7 +369,7 @@ impl EngineWorld {
     pub(crate) fn changed_entities(&self) -> impl Iterator<Item = &str> {
         let mut ids: BTreeSet<&str> = self.changed_components().map(|(id, _)| id).collect();
         if self.tick_dirty.world_swapped {
-            ids.extend(self.entities.keys().map(String::as_str));
+            ids.extend(self.entities.keys());
         }
         ids.extend(
             self.tick_dirty
@@ -597,7 +581,7 @@ impl EngineWorld {
                             .ecs
                             .get::<typed_queries::RuntimeEntityId>(entry.entity)
                             .expect("Live entity has RuntimeEntityId")
-                            .0
+                            .id
                             .as_ref();
                         return Err(format!(
                             "Entity {} component {}: {}",
