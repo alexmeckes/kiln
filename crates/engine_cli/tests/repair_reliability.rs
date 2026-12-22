@@ -43,7 +43,8 @@ fn missing_bindgen_fails_before_cargo_and_doctor_names_the_same_tool() {
     let lock = fs::read(root.join("Cargo.lock")).unwrap();
     assert_eq!(
         lock,
-        fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock")).unwrap()
+        fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates/game.Cargo.lock"))
+            .unwrap()
     );
     let output = engine()
         .args(["doctor", "--project"])
