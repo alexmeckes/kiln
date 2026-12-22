@@ -10,5 +10,5 @@ crate-type = ["cdylib"]
 [dependencies]
 game = { path = "../game" }
 engine_runtime = { path = "../../../crates/engine_runtime", default-features = false }
-engine_web = { path = "../../../crates/engine_web", default-features = false, features = ["webgpu", "webgl"] }
+engine_web = { path = "../../../crates/engine_web", default-features = false, features = ["webgpu", "webgl", "gltf-3d"] }
 wasm-bindgen = "=0.2.129"

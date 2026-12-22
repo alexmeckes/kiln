@@ -79,7 +79,10 @@ async function load(page, slot) {
 }
 try {
   server = await staticServer(directory, { compression: false, verifyAssetHashes: true });
-  browser = await launchBrowser({ headed: options.has('headed') });
+  browser = await launchBrowser({
+    software: options.has('software'),
+    headed: options.has('headed'),
+  });
   report.browser = browser.version();
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   // Test-only observation branch: the production master keeps its destination,
@@ -150,24 +153,66 @@ try {
 
   await page.locator('#canvas').focus();
   const key = game === 'tactics' ? 'q' : 'Space';
-  await page.keyboard.down(key);
+  // Watch on rAF and click #pause synchronously in the same animation frame an
+  // effect voice appears, so short cues (e.g. 6-tick UI cues under software
+  // WebGL) never expire across Playwright IPC round-trips before pausing.
+  const capturedEffect = page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const deadline = performance.now() + 15000;
+        const poll = () => {
+          const state = window.enginePlayer.snapshot();
+          const active = state.active || state;
+          const hasEffect = Object.values(active.scene.entities).some((entity) =>
+            entity.components['engine.audio_mixer_state@1']?.voices.some(
+              (voice) => voice.music_layer === null,
+            ),
+          );
+          if (hasEffect) {
+            const button = document.querySelector('#pause');
+            if (button && button.textContent === 'Pause') button.click();
+            resolve(true);
+            return;
+          }
+          if (performance.now() >= deadline) {
+            reject(new Error('Timed out waiting for a non-music audio cue voice'));
+            return;
+          }
+          requestAnimationFrame(poll);
+        };
+        requestAnimationFrame(poll);
+      }),
+  );
+  let effectFound = false;
+  capturedEffect.then(
+    () => {
+      effectFound = true;
+    },
+    () => {
+      effectFound = true;
+    },
+  );
+  let keyHeld = false;
   try {
-    await page.waitForFunction(
-      () => {
-        const state = window.enginePlayer.snapshot();
-        const active = state.active || state;
-        return Object.values(active.scene.entities).some((entity) =>
-          entity.components['engine.audio_mixer_state@1']?.voices.some(
-            (voice) => voice.music_layer === null,
-          ),
-        );
-      },
-      null,
-      { polling: 'raf', timeout: 10000 },
-    );
+    if (game === 'tactics') {
+      // Rising-edge tactical inputs need distinct keydown edges when slow frames
+      // advance multiple ticks per rAF.
+      while (!effectFound) {
+        await page.keyboard.down(key);
+        keyHeld = true;
+        await page.waitForTimeout(80);
+        await page.keyboard.up(key);
+        keyHeld = false;
+        if (!effectFound) await page.waitForTimeout(80);
+      }
+    } else {
+      await page.keyboard.down(key);
+      keyHeld = true;
+    }
+    await capturedEffect;
     await pause(page);
   } finally {
-    await page.keyboard.up(key);
+    if (keyHeld) await page.keyboard.up(key);
   }
   const saved = await state(page);
   const mixer = mixerOf(saved);

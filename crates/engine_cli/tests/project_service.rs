@@ -700,6 +700,13 @@ fn selected_worker_can_validate_with_the_same_guards_without_startup() {
             .remove("runtime_catalog")
             .is_some_and(|catalog| catalog.is_object())
     );
+    assert!(
+        full["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("schedule_plan")
+            .is_some_and(|plan| plan.is_object())
+    );
     assert_eq!(inspect(json!({"path":path, "include_runtime":false})), full);
     let malformed = inspect(json!({"path":path, "include_runtime":"false"}));
     assert_eq!(malformed["error"]["code"], "invalid_request");
@@ -1362,6 +1369,13 @@ fn http_scene_inspection_distinguishes_validated_source_and_runtime_reads() {
             .unwrap()
             .remove("runtime_catalog")
             .is_some()
+    );
+    assert!(
+        full["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("schedule_plan")
+            .is_some_and(|plan| plan.is_object())
     );
     assert_eq!(read("&include_runtime=false"), (200, full.clone()));
     let (status, source) = read("&source_only=true");
@@ -2184,7 +2198,7 @@ fn native_feedback_batch_transports_share_bounds_and_discovery() {
     assert_eq!(tool["annotations"]["readOnlyHint"], false);
     assert_eq!(
         tool["inputSchema"]["properties"]["request"]["properties"]["cases"]["maxItems"],
-        50
+        engine_cli::toolchain::feedback::MAX_BATCH_CASES
     );
     let reply = mcp.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_feedback_batch","arguments":{"request":request}}})).unwrap();
     assert_eq!(
@@ -2203,11 +2217,14 @@ fn native_feedback_batch_transports_share_bounds_and_discovery() {
     assert!(!cli.status.success());
     let response: Value = serde_json::from_slice(&cli.stdout).unwrap();
     assert_eq!(response["error"]["code"], expected.code);
-    let scenario = json!({"path":"scenes/test.scene.json","ticks":6000,"assertions":[{"path":"/tick","op":"eq","value":6000}]});
+    let scenario = json!({"path":"scenes/test.scene.json","ticks":100_000,"assertions":[{"path":"/tick","op":"eq","value":100_000}]});
+    let over_budget_cases: Vec<Value> = (0..11)
+        .map(|i| json!({"id": format!("case-{i}"), "scenario": scenario}))
+        .collect();
     let (_, http) = server.json(
         "POST",
         "/api/feedback/batch",
-        json!({"cases":[{"id":"a","scenario":scenario},{"id":"b","scenario":scenario}]}),
+        json!({"cases": over_budget_cases}),
     );
     assert_eq!(http["error"]["code"], "invalid_ticks");
     assert!(!fixture.root.join(".engine/target").exists());
