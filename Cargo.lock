@@ -2830,6 +2830,7 @@ dependencies = [
 [[package]]
 name = "mold-runtime"
 version = "0.1.0"
+source = "git+https://github.com/alexmeckes/mold?branch=main#c6053e46439fb3f1ec893994b6c25842f5b0a9eb"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
