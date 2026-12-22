@@ -225,6 +225,198 @@
           },
           "transparency": "sorted",
           "views": []
+        },
+        "engine.audio_mixer@1": {
+          "buses": {
+            "master": {
+              "gain": 0.82
+            },
+            "sfx": {
+              "gain": 0.92,
+              "parent": "master"
+            }
+          },
+          "cues": {
+            "dash": {
+              "bus": "sfx",
+              "concurrency": 3,
+              "gain": [
+                0.72,
+                0.86
+              ],
+              "pitch": [
+                0.96,
+                1.06
+              ],
+              "speed": 1.0,
+              "variants": [
+                {
+                  "asset": "c1b332f221880b7a653799fe2a9ebed71e05bf750280264d44b1b8b07a3eb65a",
+                  "duration_ticks": 11
+                }
+              ]
+            },
+            "relic": {
+              "bus": "sfx",
+              "concurrency": 2,
+              "gain": [
+                0.8,
+                0.92
+              ],
+              "pitch": [
+                0.97,
+                1.04
+              ],
+              "speed": 1.0,
+              "variants": [
+                {
+                  "asset": "e4d69a7c353cb12d92f4ae0ff33eeb0b6fa23794700baf87d97a3574ae74989d",
+                  "duration_ticks": 21
+                }
+              ],
+              "dsp": {
+                "reverb": {
+                  "damping": 0.4,
+                  "decay_seconds": 0.75,
+                  "pre_delay_seconds": 0.015,
+                  "seed": 11,
+                  "wet": 0.3
+                }
+              }
+            },
+            "combo": {
+              "bus": "sfx",
+              "concurrency": 2,
+              "gain": [
+                0.84,
+                0.96
+              ],
+              "pitch": [
+                0.98,
+                1.05
+              ],
+              "speed": 1.0,
+              "variants": [
+                {
+                  "asset": "e24076539f55f429685b30672a3fa7d6e050aece1e5dc98d4ec1501a1ffd2fb6",
+                  "duration_ticks": 27
+                }
+              ],
+              "dsp": {
+                "reverb": {
+                  "damping": 0.32,
+                  "decay_seconds": 0.95,
+                  "pre_delay_seconds": 0.018,
+                  "seed": 17,
+                  "wet": 0.36
+                }
+              }
+            },
+            "hit": {
+              "bus": "sfx",
+              "concurrency": 2,
+              "gain": [
+                0.85,
+                0.98
+              ],
+              "pitch": [
+                0.94,
+                1.04
+              ],
+              "speed": 1.0,
+              "variants": [
+                {
+                  "asset": "9fa154fe6899819d799bd766259263164b0acc896ebe30f376df564fdc9d25af",
+                  "duration_ticks": 15
+                }
+              ]
+            },
+            "gate_unlock": {
+              "bus": "sfx",
+              "concurrency": 1,
+              "gain": [
+                0.88,
+                1.0
+              ],
+              "pitch": [
+                0.99,
+                1.01
+              ],
+              "speed": 1.0,
+              "variants": [
+                {
+                  "asset": "06f6f8a7fc19ed8ed73d05c0b3b84b32557dd80e11f904e651e190a638f84efe",
+                  "duration_ticks": 43
+                }
+              ],
+              "dsp": {
+                "reverb": {
+                  "damping": 0.28,
+                  "decay_seconds": 1.35,
+                  "pre_delay_seconds": 0.025,
+                  "seed": 29,
+                  "wet": 0.45
+                }
+              }
+            },
+            "victory": {
+              "bus": "sfx",
+              "concurrency": 1,
+              "gain": [
+                0.9,
+                1.0
+              ],
+              "pitch": [
+                1.0,
+                1.0
+              ],
+              "speed": 1.0,
+              "variants": [
+                {
+                  "asset": "7414a8bc97821b4c42e0bc460814dfad2a39995412ed8307d898919717621f94",
+                  "duration_ticks": 57
+                }
+              ],
+              "dsp": {
+                "reverb": {
+                  "damping": 0.25,
+                  "decay_seconds": 1.45,
+                  "pre_delay_seconds": 0.025,
+                  "seed": 37,
+                  "wet": 0.42
+                }
+              }
+            },
+            "loss": {
+              "bus": "sfx",
+              "concurrency": 1,
+              "gain": [
+                0.85,
+                0.95
+              ],
+              "pitch": [
+                0.98,
+                1.02
+              ],
+              "speed": 1.0,
+              "variants": [
+                {
+                  "asset": "ec70d3ddd6e96d009664b24e849d4ec7dd94f07ffc9105fe4a97127a59d72174",
+                  "duration_ticks": 46
+                }
+              ],
+              "dsp": {
+                "reverb": {
+                  "damping": 0.45,
+                  "decay_seconds": 1.05,
+                  "pre_delay_seconds": 0.02,
+                  "seed": 43,
+                  "wet": 0.32
+                }
+              }
+            }
+          },
+          "seed": 23
         }
       }
     },
@@ -785,8 +977,8 @@
         "engine.transform3d@1": {
           "translation": [
             0.0,
-            0.85,
-            -8.8
+            0.14,
+            -8.55
           ],
           "rotation": [
             0.0,
@@ -796,41 +988,44 @@
           ],
           "scale": [
             3.6,
-            1.55,
-            0.35
+            0.28,
+            0.9
           ]
         },
         "engine.shape@1": {
           "kind": "box",
           "color": [
-            0.92,
-            0.24,
-            0.18
+            0.22,
+            0.95,
+            0.58
           ]
         },
         "engine.material@1": {
           "color": [
-            0.92,
-            0.24,
-            0.18
+            0.22,
+            0.95,
+            0.58
           ],
           "emissive": [
-            1.6,
-            0.28,
-            0.12
+            0.35,
+            2.6,
+            1.35
           ],
           "metallic": 0.4,
           "roughness": 0.25
         },
         "engine.presentation@1": {
-          "active": true,
+          "active": false,
           "role": "goal"
         },
         "engine.script@1": {
           "enabled": true,
           "fuel_limit": 1024,
           "params": {},
-          "source": "let unlocked = game_get(\"exit_unlocked\", false);\nlet t = tick() * dt() * 3.0;\nif unlocked {\n  let pulse = 1.0 + 0.18 * sin(t * 2.0);\n  set_scale(3.6, 0.28, 0.9);\n  set_pos(0.0, 0.14, -8.55);\n  set_color(0.22, 0.95, 0.58);\n  set_emissive(0.35 * pulse, 2.6 * pulse, 1.35 * pulse);\n} else {\n  let pulse = 0.85 + 0.15 * sin(t);\n  set_scale(3.6, 1.55, 0.35);\n  set_pos(0.0, 0.85, -8.8);\n  set_color(0.92, 0.24, 0.18);\n  set_emissive(1.6 * pulse, 0.28 * pulse, 0.12);\n}\n"
+          "source": "let t = tick() * dt() * 6.0;\nlet pulse = 1.0 + 0.18 * sin(t);\nset_emissive(0.35 * pulse, 2.6 * pulse, 1.35 * pulse);\n"
+        },
+        "engine.activation@1": {
+          "enabled": false
         }
       }
     },
@@ -1336,7 +1531,7 @@
             "dash_mult": 2.65,
             "arena_bound": 8.85
           },
-          "source": "fn push_from_pillar(px, pz, cx, cz, hx, hz, rad) {\n  let near_x = clamp(px, cx - hx, cx + hx);\n  let near_z = clamp(pz, cz - hz, cz + hz);\n  let dx = px - near_x;\n  let dz = pz - near_z;\n  let d2 = dx * dx + dz * dz;\n  if d2 < rad * rad {\n    if d2 > 0.000001 {\n      let d = sqrt(d2);\n      let push = rad - d;\n      return vec2(px + (dx / d) * push, pz + (dz / d) * push);\n    }\n    let ox = hx + rad - abs(px - cx);\n    let oz = hz + rad - abs(pz - cz);\n    if ox < oz {\n      if px < cx {\n        return vec2(cx - hx - rad, pz);\n      }\n      return vec2(cx + hx + rad, pz);\n    }\n    if pz < cz {\n      return vec2(px, cz - hz - rad);\n    }\n    return vec2(px, cz + hz + rad);\n  }\n  return vec2(px, pz);\n}\n\nfn spawn_spark(sx, sy, sz, r, g, b, sz_s) {\n  let slot = get_var_or(\"spark_slot\", 0);\n  let key = \"spark_id_\" + str(slot);\n  let old_id = get_var_or(key, null);\n  if old_id != null {\n    despawn_entity(old_id);\n  }\n  let id = spawn_primitive(\"sphere\", sx, sy, sz, \"Spark\", r, g, b, sz_s, sz_s, sz_s);\n  set_var(key, id);\n  set_var(\"spark_slot\", (slot + 1) % 6);\n  game_add(\"sparks_spawned\", 1);\n}\n\nif tick() == 0 {\n  game_set(\"won\", false);\n  game_set(\"lost\", false);\n  game_set(\"status\", \"playing\");\n  game_set(\"score\", 0);\n  game_set(\"hp\", 3);\n  game_set(\"relics\", 0);\n  game_set(\"relics_target\", 5);\n  game_set(\"combo\", 0);\n  game_set(\"exit_unlocked\", false);\n  game_set(\"dash_count\", 0);\n  game_set(\"sparks_spawned\", 0);\n  game_set(\"beacon_active\", false);\n  game_set(\"stalker_state\", 0);\n  set_var(\"dash_ticks\", 0);\n  set_var(\"dash_cd\", 0);\n  set_var(\"iframe_ticks\", 0);\n  set_var(\"invuln_ticks\", 0);\n  set_var(\"combo_timer\", 0);\n  set_var(\"spark_slot\", 0);\n}\n\ngame_set(\"tick\", tick());\nlet won = game_get(\"won\", false);\nlet lost = game_get(\"lost\", false);\n\nif !won && !lost {\n  let dash_ticks = get_var_or(\"dash_ticks\", 0);\n  let dash_cd = get_var_or(\"dash_cd\", 0);\n  let iframe_ticks = get_var_or(\"iframe_ticks\", 0);\n  let invuln_ticks = get_var_or(\"invuln_ticks\", 0);\n  let combo_timer = get_var_or(\"combo_timer\", 0);\n\n  if dash_cd > 0 {\n    dash_cd = dash_cd - 1;\n  }\n  if iframe_ticks > 0 {\n    iframe_ticks = iframe_ticks - 1;\n  }\n  if invuln_ticks > 0 {\n    invuln_ticks = invuln_ticks - 1;\n  }\n  if combo_timer > 0 {\n    combo_timer = combo_timer - 1;\n    if combo_timer == 0 {\n      game_set(\"combo\", 0);\n    }\n  }\n\n  let mx = input_axis(\"move_left\", \"move_right\");\n  let mz = input_axis(\"move_up\", \"move_down\");\n  let len_sq = mx * mx + mz * mz;\n  if len_sq > 1.0 {\n    let inv = 1.0 / sqrt(len_sq);\n    mx = mx * inv;\n    mz = mz * inv;\n  }\n\n  if input_pressed(\"dash\") && dash_cd == 0 {\n    dash_ticks = 7;\n    dash_cd = 32;\n    iframe_ticks = 11;\n    game_add(\"dash_count\", 1);\n    trigger_camera_shake(0.18);\n    emit_event(\"dash\", tick());\n    spawn_spark(get_pos_x(), 0.55, get_pos_z(), 0.3, 0.95, 1.0, 0.28);\n  }\n\n  let speed = get_param(\"speed\", 6.8);\n  let mult = 1.0;\n  if dash_ticks > 0 {\n    mult = get_param(\"dash_mult\", 2.65);\n    dash_ticks = dash_ticks - 1;\n    set_emissive(0.75, 2.4, 2.8);\n    if dash_ticks == 3 {\n      spawn_spark(get_pos_x(), 0.5, get_pos_z(), 1.0, 0.72, 0.22, 0.22);\n    }\n  } else if invuln_ticks > 0 {\n    if (invuln_ticks % 6) < 3 {\n      set_emissive(2.6, 0.28, 0.25);\n    } else {\n      set_emissive(0.2, 0.85, 1.25);\n    }\n  } else {\n    set_emissive(0.25, 0.95, 1.45);\n  }\n\n  let px = get_pos_x() + mx * speed * mult * dt();\n  let pz = get_pos_z() + mz * speed * mult * dt();\n  let bound = get_param(\"arena_bound\", 8.85);\n  px = clamp(px, -bound, bound);\n  pz = clamp(pz, -bound, bound);\n\n  let rad = 0.45;\n  let p = push_from_pillar(px, pz, -4.2, 4.0, 0.9, 0.9, rad);\n  p = push_from_pillar(p.x, p.y, 4.2, 4.0, 0.9, 0.9, rad);\n  p = push_from_pillar(p.x, p.y, -3.8, 0.25, 0.9, 0.95, rad);\n  p = push_from_pillar(p.x, p.y, 3.8, 0.25, 0.9, 0.95, rad);\n  p = push_from_pillar(p.x, p.y, -4.8, -5.2, 1.1, 0.8, rad);\n  p = push_from_pillar(p.x, p.y, 4.8, -5.2, 1.1, 0.8, rad);\n  px = clamp(p.x, -bound, bound);\n  pz = clamp(p.y, -bound, bound);\n  if !game_get(\"exit_unlocked\", false) && abs(px) <= 1.95 && pz < -8.25 {\n    pz = -8.25;\n  }\n  set_pos(px, 0.55, pz);\n\n  if len_sq > 0.01 {\n    set_rotation(atan2(mx, mz));\n  }\n\n  let relic = find_nearest_entity(\"Relic_\", 1.1);\n  if relic != null && is_active(relic) {\n    let rpos = get_entity_pos(relic);\n    set_visible(relic, false);\n    set_active(relic, false);\n    let relics = game_add(\"relics\", 1);\n    let combo = game_add(\"combo\", 1);\n    combo_timer = 240;\n    let pts = 100 * combo;\n    game_add(\"score\", pts);\n    spawn_spark(rpos.x + rand_range(-0.25, 0.25), 0.95, rpos.z + rand_range(-0.25, 0.25), 1.0, 0.78, 0.18, 0.3);\n    trigger_camera_shake(0.14);\n    emit_event(\"relic_collected\", relics);\n    if relics >= game_get(\"relics_target\", 5) && !game_get(\"exit_unlocked\", false) {\n      game_set(\"exit_unlocked\", true);\n      game_add(\"score\", 250);\n      trigger_camera_shake(0.32);\n      emit_event(\"exit_unlocked\", relics);\n    }\n  }\n\n  if game_get(\"exit_unlocked\", false) && pz <= -7.8 && abs(px) <= 1.85 {\n    let hp_now = game_get(\"hp\", 3);\n    game_add(\"score\", 500 + hp_now * 150);\n    game_set(\"won\", true);\n    game_set(\"status\", \"won\");\n    set_emissive(0.45, 2.8, 1.6);\n    trigger_camera_shake(0.28);\n    emit_event(\"game_won\", game_get(\"score\", 0));\n  }\n\n  if !game_get(\"won\", false) && iframe_ticks == 0 && invuln_ticks == 0 {\n    let hit = false;\n    let sent = find_nearest_entity(\"Sentinel_\", 0.95);\n    if sent != null && is_active(sent) {\n      hit = true;\n    }\n    if !hit {\n      let stalk = find_nearest_entity(\"Stalker_\", 0.95);\n      if stalk != null && is_active(stalk) {\n        hit = true;\n      }\n    }\n    if !hit && game_get(\"beacon_active\", false) {\n      let bpos = get_entity_pos(find_entity_by_label(\"Trap_Beacon_Pulse\"));\n      if bpos != null {\n        let bx = px - bpos.x;\n        let bz = pz - bpos.z;\n        if bx * bx + bz * bz <= 2.35 * 2.35 {\n          hit = true;\n        }\n      }\n    }\n    if hit {\n      let hp_left = game_add(\"hp\", -1);\n      invuln_ticks = 30;\n      combo_timer = 0;\n      game_set(\"combo\", 0);\n      trigger_camera_shake(0.55);\n      spawn_spark(px, 0.85, pz, 1.0, 0.2, 0.18, 0.34);\n      emit_event(\"player_hit\", hp_left);\n      if hp_left <= 0 {\n        game_set(\"lost\", true);\n        game_set(\"status\", \"lost\");\n        set_visible(false);\n        emit_event(\"game_lost\", game_get(\"score\", 0));\n      }\n    }\n  }\n\n  set_var(\"dash_ticks\", dash_ticks);\n  set_var(\"dash_cd\", dash_cd);\n  set_var(\"iframe_ticks\", iframe_ticks);\n  set_var(\"invuln_ticks\", invuln_ticks);\n  set_var(\"combo_timer\", combo_timer);\n}\n\nlet hud = find_entity_by_label(\"HUD_Status\");\nif hud != null {\n  let relics = game_get(\"relics\", 0);\n  let hp = game_get(\"hp\", 3);\n  let score = game_get(\"score\", 0);\n  let combo = game_get(\"combo\", 0);\n  let dash_cd = get_var_or(\"dash_cd\", 0);\n  let dash_tag = \"DASH READY\";\n  if dash_cd > 0 {\n    dash_tag = \"DASH CD\";\n  }\n  let line = \"\";\n  if game_get(\"won\", false) {\n    line = \"EMBER VAULT | ESCAPED! | SCORE: \" + str(score) + \" | RELICS: \" + str(relics) + \"/5 | HP: \" + str(hp);\n  } else if game_get(\"lost\", false) {\n    line = \"EMBER VAULT | FALLEN | SCORE: \" + str(score) + \" | RELICS: \" + str(relics) + \"/5\";\n  } else if game_get(\"exit_unlocked\", false) {\n    line = \"EMBER VAULT | GATE OPEN! HEAD NORTH | HP: \" + str(hp) + \" | SCORE: \" + str(score) + \" | \" + dash_tag;\n  } else if combo > 1 {\n    line = \"EMBER VAULT | RELICS: \" + str(relics) + \"/5 | HP: \" + str(hp) + \" | SCORE: \" + str(score) + \" (x\" + str(combo) + \") | \" + dash_tag;\n  } else {\n    line = \"EMBER VAULT | RELICS: \" + str(relics) + \"/5 | HP: \" + str(hp) + \" | SCORE: \" + str(score) + \" | \" + dash_tag;\n  }\n  set_ui_text(hud, line);\n}\n"
+          "source": "fn push_from_pillar(px, pz, cx, cz, hx, hz, rad) {\n  let near_x = clamp(px, cx - hx, cx + hx);\n  let near_z = clamp(pz, cz - hz, cz + hz);\n  let dx = px - near_x;\n  let dz = pz - near_z;\n  let d2 = dx * dx + dz * dz;\n  if d2 < rad * rad {\n    if d2 > 0.000001 {\n      let d = sqrt(d2);\n      let push = rad - d;\n      return vec2(px + (dx / d) * push, pz + (dz / d) * push);\n    }\n    let ox = hx + rad - abs(px - cx);\n    let oz = hz + rad - abs(pz - cz);\n    if ox < oz {\n      if px < cx {\n        return vec2(cx - hx - rad, pz);\n      }\n      return vec2(cx + hx + rad, pz);\n    }\n    if pz < cz {\n      return vec2(px, cz - hz - rad);\n    }\n    return vec2(px, cz + hz + rad);\n  }\n  return vec2(px, pz);\n}\n\nfn spawn_spark(sx, sy, sz, r, g, b, sz_s) {\n  let slot = get_var_or(\"spark_slot\", 0);\n  let key = \"spark_id_\" + str(slot);\n  let old_id = get_var_or(key, null);\n  if old_id != null {\n    despawn_entity(old_id);\n  }\n  let id = spawn_primitive(\"sphere\", sx, sy, sz, \"Spark\", r, g, b, sz_s, sz_s, sz_s);\n  set_var(key, id);\n  set_var(\"spark_slot\", (slot + 1) % 6);\n  game_add(\"sparks_spawned\", 1);\n}\n\nif tick() == 0 {\n  game_set(\"won\", false);\n  game_set(\"lost\", false);\n  game_set(\"status\", \"playing\");\n  game_set(\"score\", 0);\n  game_set(\"hp\", 3);\n  game_set(\"relics\", 0);\n  game_set(\"relics_target\", 5);\n  game_set(\"combo\", 0);\n  game_set(\"exit_unlocked\", false);\n  game_set(\"dash_count\", 0);\n  game_set(\"sparks_spawned\", 0);\n  game_set(\"beacon_active\", false);\n  game_set(\"stalker_state\", 0);\n  set_var(\"dash_ticks\", 0);\n  set_var(\"dash_cd\", 0);\n  set_var(\"iframe_ticks\", 0);\n  set_var(\"invuln_ticks\", 0);\n  set_var(\"combo_timer\", 0);\n  set_var(\"spark_slot\", 0);\n}\n\ngame_set(\"tick\", tick());\nlet won = game_get(\"won\", false);\nlet lost = game_get(\"lost\", false);\n\nif !won && !lost {\n  let dash_ticks = get_var_or(\"dash_ticks\", 0);\n  let dash_cd = get_var_or(\"dash_cd\", 0);\n  let iframe_ticks = get_var_or(\"iframe_ticks\", 0);\n  let invuln_ticks = get_var_or(\"invuln_ticks\", 0);\n  let combo_timer = get_var_or(\"combo_timer\", 0);\n\n  if dash_cd > 0 {\n    dash_cd = dash_cd - 1;\n  }\n  if iframe_ticks > 0 {\n    iframe_ticks = iframe_ticks - 1;\n  }\n  if invuln_ticks > 0 {\n    invuln_ticks = invuln_ticks - 1;\n  }\n  if combo_timer > 0 {\n    combo_timer = combo_timer - 1;\n    if combo_timer == 0 {\n      game_set(\"combo\", 0);\n    }\n  }\n\n  let mx = input_axis(\"move_left\", \"move_right\");\n  let mz = input_axis(\"move_up\", \"move_down\");\n  let len_sq = mx * mx + mz * mz;\n  if len_sq > 1.0 {\n    let inv = 1.0 / sqrt(len_sq);\n    mx = mx * inv;\n    mz = mz * inv;\n  }\n\n  if input_pressed(\"dash\") && dash_cd == 0 {\n    dash_ticks = 7;\n    dash_cd = 32;\n    iframe_ticks = 11;\n    game_add(\"dash_count\", 1);\n    trigger_camera_shake(0.18);\n    play_cue(\"dash\");\n    emit_event(\"dash\", tick());\n    spawn_spark(get_pos_x(), 0.55, get_pos_z(), 0.3, 0.95, 1.0, 0.28);\n  }\n\n  let speed = get_param(\"speed\", 6.8);\n  let mult = 1.0;\n  if dash_ticks > 0 {\n    mult = get_param(\"dash_mult\", 2.65);\n    dash_ticks = dash_ticks - 1;\n    set_emissive(0.75, 2.4, 2.8);\n    if dash_ticks == 3 {\n      spawn_spark(get_pos_x(), 0.5, get_pos_z(), 1.0, 0.72, 0.22, 0.22);\n    }\n  } else if invuln_ticks > 0 {\n    if (invuln_ticks % 6) < 3 {\n      set_emissive(2.6, 0.28, 0.25);\n    } else {\n      set_emissive(0.2, 0.85, 1.25);\n    }\n  } else {\n    set_emissive(0.25, 0.95, 1.45);\n  }\n\n  let px = get_pos_x() + mx * speed * mult * dt();\n  let pz = get_pos_z() + mz * speed * mult * dt();\n  let bound = get_param(\"arena_bound\", 8.85);\n  px = clamp(px, -bound, bound);\n  pz = clamp(pz, -bound, bound);\n\n  let rad = 0.45;\n  let p = push_from_pillar(px, pz, -4.2, 4.0, 0.9, 0.9, rad);\n  p = push_from_pillar(p.x, p.y, 4.2, 4.0, 0.9, 0.9, rad);\n  p = push_from_pillar(p.x, p.y, -3.8, 0.25, 0.9, 0.95, rad);\n  p = push_from_pillar(p.x, p.y, 3.8, 0.25, 0.9, 0.95, rad);\n  p = push_from_pillar(p.x, p.y, -4.8, -5.2, 1.1, 0.8, rad);\n  p = push_from_pillar(p.x, p.y, 4.8, -5.2, 1.1, 0.8, rad);\n  px = clamp(p.x, -bound, bound);\n  pz = clamp(p.y, -bound, bound);\n  if !game_get(\"exit_unlocked\", false) && abs(px) <= 1.95 && pz < -8.25 {\n    pz = -8.25;\n  }\n  set_pos(px, 0.55, pz);\n\n  if len_sq > 0.01 {\n    set_rotation(atan2(mx, mz));\n  }\n\n  let relic = find_nearest_entity(\"Relic_\", 1.1);\n  if relic != null && is_active(relic) {\n    let rpos = get_entity_pos(relic);\n    set_visible(relic, false);\n    set_active(relic, false);\n    let relics = game_add(\"relics\", 1);\n    let combo = game_add(\"combo\", 1);\n    combo_timer = 240;\n    let pts = 100 * combo;\n    game_add(\"score\", pts);\n    spawn_spark(rpos.x + rand_range(-0.25, 0.25), 0.95, rpos.z + rand_range(-0.25, 0.25), 1.0, 0.78, 0.18, 0.3);\n    trigger_camera_shake(0.14);\n    if combo >= 2 {\n      play_cue(\"combo\");\n    } else {\n      play_cue(\"relic\");\n    }\n    emit_event(\"relic_collected\", relics);\n    if relics >= game_get(\"relics_target\", 5) && !game_get(\"exit_unlocked\", false) {\n      game_set(\"exit_unlocked\", true);\n      let gate = find_entity_by_label(\"ExitGate\");\n      if gate != null {\n        set_active(gate, true);\n        set_visible(gate, true);\n      }\n      game_add(\"score\", 250);\n      trigger_camera_shake(0.32);\n      play_cue(\"gate_unlock\");\n      emit_event(\"exit_unlocked\", relics);\n    }\n  }\n\n  if game_get(\"exit_unlocked\", false) && pz <= -7.8 && abs(px) <= 1.85 {\n    let hp_now = game_get(\"hp\", 3);\n    game_add(\"score\", 500 + hp_now * 150);\n    game_set(\"won\", true);\n    game_set(\"status\", \"won\");\n    set_emissive(0.45, 2.8, 1.6);\n    trigger_camera_shake(0.28);\n    play_cue(\"victory\");\n    emit_event(\"game_won\", game_get(\"score\", 0));\n  }\n\n  if !game_get(\"won\", false) && iframe_ticks == 0 && invuln_ticks == 0 {\n    let hit = false;\n    let sent = find_nearest_entity(\"Sentinel_\", 0.95);\n    if sent != null && is_active(sent) {\n      hit = true;\n    }\n    if !hit {\n      let stalk = find_nearest_entity(\"Stalker_\", 0.95);\n      if stalk != null && is_active(stalk) {\n        hit = true;\n      }\n    }\n    if !hit && game_get(\"beacon_active\", false) {\n      let bpos = get_entity_pos(find_entity_by_label(\"Trap_Beacon_Pulse\"));\n      if bpos != null {\n        let bx = px - bpos.x;\n        let bz = pz - bpos.z;\n        if bx * bx + bz * bz <= 2.35 * 2.35 {\n          hit = true;\n        }\n      }\n    }\n    if hit {\n      let hp_left = game_add(\"hp\", -1);\n      invuln_ticks = 30;\n      combo_timer = 0;\n      game_set(\"combo\", 0);\n      trigger_camera_shake(0.55);\n      spawn_spark(px, 0.85, pz, 1.0, 0.2, 0.18, 0.34);\n      play_cue(\"hit\");\n      emit_event(\"player_hit\", hp_left);\n      if hp_left <= 0 {\n        game_set(\"lost\", true);\n        game_set(\"status\", \"lost\");\n        set_visible(false);\n        play_cue(\"loss\");\n        emit_event(\"game_lost\", game_get(\"score\", 0));\n      }\n    }\n  }\n\n  set_var(\"dash_ticks\", dash_ticks);\n  set_var(\"dash_cd\", dash_cd);\n  set_var(\"iframe_ticks\", iframe_ticks);\n  set_var(\"invuln_ticks\", invuln_ticks);\n  set_var(\"combo_timer\", combo_timer);\n}\n\nlet hud = find_entity_by_label(\"HUD_Status\");\nif hud != null {\n  let relics = game_get(\"relics\", 0);\n  let hp = game_get(\"hp\", 3);\n  let score = game_get(\"score\", 0);\n  let combo = game_get(\"combo\", 0);\n  let dash_cd = get_var_or(\"dash_cd\", 0);\n  let dash_tag = \"DASH READY\";\n  if dash_cd > 0 {\n    dash_tag = \"DASH CD\";\n  }\n  let line = \"\";\n  if game_get(\"won\", false) {\n    line = \"EMBER VAULT | ESCAPED! | SCORE: \" + str(score) + \" | RELICS: \" + str(relics) + \"/5 | HP: \" + str(hp);\n  } else if game_get(\"lost\", false) {\n    line = \"EMBER VAULT | FALLEN | SCORE: \" + str(score) + \" | RELICS: \" + str(relics) + \"/5\";\n  } else if game_get(\"exit_unlocked\", false) {\n    line = \"EMBER VAULT | GATE OPEN! HEAD NORTH | HP: \" + str(hp) + \" | SCORE: \" + str(score) + \" | \" + dash_tag;\n  } else if combo > 1 {\n    line = \"EMBER VAULT | RELICS: \" + str(relics) + \"/5 | HP: \" + str(hp) + \" | SCORE: \" + str(score) + \" (x\" + str(combo) + \") | \" + dash_tag;\n  } else {\n    line = \"EMBER VAULT | RELICS: \" + str(relics) + \"/5 | HP: \" + str(hp) + \" | SCORE: \" + str(score) + \" | \" + dash_tag;\n  }\n  set_ui_text(hud, line);\n}\n"
         }
       }
     },
@@ -2651,6 +2846,62 @@
         "engine.presentation@1": {
           "active": true,
           "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000036": {
+      "label": "Vault_Seal",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.0,
+            0.85,
+            -8.8
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            3.6,
+            1.55,
+            0.35
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.92,
+            0.24,
+            0.18
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.92,
+            0.24,
+            0.18
+          ],
+          "emissive": [
+            1.6,
+            0.28,
+            0.12
+          ],
+          "metallic": 0.4,
+          "roughness": 0.25
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": {},
+          "source": "let unlocked = game_get(\"exit_unlocked\", false);\nif unlocked {\n  set_visible(false);\n} else {\n  let t = tick() * dt() * 3.0;\n  let pulse = 0.85 + 0.15 * sin(t);\n  set_visible(true);\n  set_emissive(1.6 * pulse, 0.28 * pulse, 0.12);\n}\n"
         }
       }
     }
