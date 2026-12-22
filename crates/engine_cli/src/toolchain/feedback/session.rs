@@ -159,16 +159,25 @@ impl Session {
         validation: engine_core::ValidationPolicy,
     ) -> Result<Value, CliError> {
         super::require_manifest(project)?;
-        let purpose = if captures.is_empty() {
-            native_build::NativeUse::Feedback
-        } else {
+        let purpose = if !captures.is_empty() {
             native_build::NativeUse::Capture
+        } else if cases.iter().any(|case| case.scenario.platform.is_some()) {
+            native_build::NativeUse::FeedbackPlatform
+        } else {
+            native_build::NativeUse::Feedback
         };
         let started = Instant::now();
         let guard = guard_build_selection(project.root())?;
         let current = match &self.artifact {
             Some((pin, admitted))
-                if (purpose == native_build::NativeUse::Feedback || *admitted == purpose)
+                if (purpose == native_build::NativeUse::Feedback
+                    || (purpose == native_build::NativeUse::FeedbackPlatform
+                        && matches!(
+                            admitted,
+                            native_build::NativeUse::FeedbackPlatform
+                                | native_build::NativeUse::Capture
+                        ))
+                    || *admitted == purpose)
                     && pin.sources.inputs.boundary.fallback_reasons.is_empty() =>
             {
                 let (manifest_root, manifest) = manifest(project.root())?;

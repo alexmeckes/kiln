@@ -59,7 +59,12 @@ impl PackageStamp {
             command.env_remove(self.variable);
             return Ok(());
         };
-        let resolution = super::cargo::resolve_build_dir(root);
+        let phase = if triple.is_some() {
+            super::cargo::CargoPhase::WasmBuild
+        } else {
+            super::cargo::CargoPhase::NativeBuild
+        };
+        let resolution = super::cargo::resolve_build_dir_for_phase(root, phase);
         let build_root = resolution.path().to_path_buf();
         let mut relative_deps = std::path::PathBuf::new();
         if let Some(triple) = triple {
@@ -88,7 +93,7 @@ impl PackageStamp {
             if let Some(triple) = triple {
                 clean.args(["--target", triple]);
             }
-            super::cargo::project_target_dir(&mut clean, root);
+            super::cargo::project_target_dir_for_phase(&mut clean, root, phase);
             super::emit(
                 serde_json::json!({"phase":"cli_cache_migration","package":self.package,"profile":profile}),
             );

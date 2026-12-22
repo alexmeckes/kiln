@@ -17,6 +17,7 @@ path = "src/main.rs"
 required-features = ["full-cli"]
 
 [features]
+platform-mock = ["dep:engine_platform", "dep:engine_platform_host"]
 full-cli = [
     "dep:clap",
     "dep:engine_assets",
@@ -28,6 +29,7 @@ full-cli = [
     "dep:rustix",
     "dep:tempfile",
     "dep:tiny_http",
+    "platform-mock",
     "engine_features/text-shaping",
     "engine_runtime/text-shaping",
 ]
@@ -38,8 +40,8 @@ default = ["full-cli", "physics3d", "physics2d", "bundled-arena"]
 native-capture = ["full-cli", "engine_desktop/capture"]
 
 [dependencies]
-engine_platform.workspace = true
-engine_platform_host.workspace = true
+engine_platform = { workspace = true, optional = true }
+engine_platform_host = { workspace = true, optional = true }
 engine_legacy = { workspace = true, optional = true }
 engine_assets = { workspace = true, optional = true }
 engine_physics = { workspace = true, optional = true }

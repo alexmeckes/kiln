@@ -684,113 +684,235 @@ fn build_profile_inner(
     } else {
         json!({"status":"not_needed","reason":"verified_native_and_wasm_reused"})
     };
+    let total_jobs = settings::execution_jobs(
+        manifest.build.jobs,
+        std::env::var_os(settings::JOBS_OVERRIDE).as_deref(),
+    )?;
+    let overlap_compiles = compile_wasm && compile_native && total_jobs >= 2;
     let attempt = (|| {
-        let wasm_started = Instant::now();
-        let wasm_artifacts = if compile_wasm {
-            // Browser validators come from the simulation closure. Native CLI
-            // authoring provenance must not force unrelated Wasm compilation.
-            run_cargo(
-                &root,
-                &[
-                    "build",
-                    "--locked",
-                    "-p",
-                    "engine_project_web",
-                    "--target",
-                    "wasm32-unknown-unknown",
-                ],
-                cargo::FactoryEnvironment::wasm(&inputs),
-                &mut diagnostics,
-                profile,
-                CargoPhase::WasmBuild,
-            )?
-        } else {
-            CargoArtifacts::default()
-        };
-        let wasm_ms = if compile_wasm {
-            wasm_started.elapsed().as_secs_f64() * 1000.0
-        } else {
-            0.0
-        };
         let staging_started = Instant::now();
-        let _staging_progress = PhaseProgress::start("bindgen_and_staging");
         let staging = root.join(format!(".engine/builds/.staging-{}", Uuid::new_v4()));
         fs::create_dir(&staging).map_err(|error| CliError::io(&staging, error))?;
         let result: Result<Value, CliError> = (|| {
             let web = staging.join("web");
-            if !native_only {
-                let copy_progress = PhaseProgress::start("package_copy_web");
-                copy_tree(&manifest.engine_path.join("web"), &web)?;
-                drop(copy_progress);
+            let mut native_args = vec!["build", "--locked", "-p", "engine_project_native"];
+            if compile_native
+                && !native_build::wrapper_has_full_cli_feature(&graph)
+                && physics_selection::supports_feature(
+                    &manifest.engine_path,
+                    "engine_cli",
+                    "full-cli",
+                )?
+            {
+                native_args.extend(["--features", "engine_cli/full-cli"]);
             }
-            // Cargo targets share one private cache, so their builds remain
-            // serial. Once Wasm is linked, bindgen owns only its staging output
-            // and can overlap native linking and the factory identity probe.
-            // Join both paths before observing sources or publishing any bytes.
-            let native_build = packaging::with_native(
-                || {
-                    if native_only {
-                        return Ok(());
-                    }
-                    let _bindgen_progress = PhaseProgress::start("package_bindgen");
-                    if compile_wasm {
-                        let wasm = artifact_path(&root, wasm_artifacts.wasm.clone(), "wasm")?;
-                        bindgen_package(&manifest, &wasm, &web, profile)?;
-                    } else {
-                        publication::copy_package(
-                            &reusable
-                                .as_ref()
-                                .expect("verified Wasm reuse")
-                                .join("web/pkg"),
-                            &web.join("pkg"),
-                        )?;
-                    }
-                    Ok(())
-                },
-                || {
-                    let native_started = Instant::now();
-                    let native_artifacts = if compile_native {
-                        let mut native_args =
-                            vec!["build", "--locked", "-p", "engine_project_native"];
-                        if !native_build::wrapper_has_full_cli_feature(&graph)
-                            && physics_selection::supports_feature(
-                                &manifest.engine_path,
-                                "engine_cli",
-                                "full-cli",
-                            )?
-                        {
-                            native_args.extend(["--features", "engine_cli/full-cli"]);
+            let (
+                wasm_artifacts,
+                wasm_ms,
+                native_artifacts,
+                native_ms,
+                native_artifact,
+                capabilities,
+            ) = if overlap_compiles {
+                // Wasm uses its own sibling `build.build-dir` (`build-wasm`), so Wasm
+                // compilation + web staging + bindgen overlap concurrently with Native
+                // compilation + identity verification while splitting execution jobs
+                // without oversubscribing host cores.
+                let (wasm_jobs, native_jobs) = cargo::split_parallel_jobs(total_jobs);
+                let wasm_diags = std::sync::Mutex::new(Vec::<Value>::new());
+                let mut native_diags = Vec::<Value>::new();
+                let (wasm_res, native_res) = packaging::join_pair(
+                    "build-wasm",
+                    || {
+                        let wasm_started = Instant::now();
+                        let mut local_diags = Vec::new();
+                        let build_res = cargo::run_cargo_with_jobs(
+                            &root,
+                            &[
+                                "build",
+                                "--locked",
+                                "-p",
+                                "engine_project_web",
+                                "--target",
+                                "wasm32-unknown-unknown",
+                            ],
+                            cargo::FactoryEnvironment::wasm(&inputs),
+                            &mut local_diags,
+                            profile,
+                            CargoPhase::WasmBuild,
+                            Some(wasm_jobs),
+                        );
+                        let wasm_ms = wasm_started.elapsed().as_secs_f64() * 1000.0;
+                        wasm_diags
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .extend(local_diags);
+                        let wasm_artifacts = match build_res {
+                            Ok(artifacts) => artifacts,
+                            Err(err) => return Ok(Err((true, err))),
+                        };
+                        let copy_progress = PhaseProgress::start("package_copy_web");
+                        if let Err(err) = copy_tree(&manifest.engine_path.join("web"), &web) {
+                            return Ok(Err((false, err)));
                         }
-                        run_cargo(
+                        drop(copy_progress);
+                        let _bindgen_progress = PhaseProgress::start("package_bindgen");
+                        let wasm = match artifact_path(&root, wasm_artifacts.wasm.clone(), "wasm") {
+                            Ok(path) => path,
+                            Err(err) => return Ok(Err((false, err))),
+                        };
+                        if let Err(err) = bindgen_package(&manifest, &wasm, &web, profile) {
+                            return Ok(Err((false, err)));
+                        }
+                        Ok(Ok((wasm_artifacts, wasm_ms)))
+                    },
+                    || {
+                        let native_started = Instant::now();
+                        let native_artifacts = cargo::run_cargo_with_jobs(
                             &root,
                             &native_args,
                             cargo::FactoryEnvironment::native(&inputs),
-                            &mut diagnostics,
+                            &mut native_diags,
                             profile,
                             CargoPhase::NativeBuild,
-                        )?
-                    } else {
-                        CargoArtifacts::default()
-                    };
-                    let native_ms = if compile_native {
-                        native_started.elapsed().as_secs_f64() * 1000.0
-                    } else {
-                        0.0
-                    };
-                    let native_artifact = if compile_native {
-                        artifact_path(&root, native_artifacts.native.clone(), "native")?
-                    } else {
-                        reusable
-                            .as_ref()
-                            .expect("verified native reuse")
-                            .join(executable_name("engine_project"))
-                    };
-                    let capabilities =
-                        application_identity::verify(&root, &native_artifact, &inputs.identities)?;
-                    Ok((native_artifacts, native_ms, native_artifact, capabilities))
-                },
-            )?;
-            let (native_artifacts, native_ms, native_artifact, capabilities) = native_build;
+                            Some(native_jobs),
+                        )?;
+                        let native_ms = native_started.elapsed().as_secs_f64() * 1000.0;
+                        let native_artifact =
+                            artifact_path(&root, native_artifacts.native.clone(), "native")?;
+                        let capabilities = application_identity::verify(
+                            &root,
+                            &native_artifact,
+                            &inputs.identities,
+                        )?;
+                        Ok((native_artifacts, native_ms, native_artifact, capabilities))
+                    },
+                );
+                diagnostics.extend(wasm_diags.into_inner().unwrap_or_else(|e| e.into_inner()));
+                diagnostics.extend(native_diags);
+                // Preserve error precedence: a Wasm compile failure reports before a native
+                // failure (matching serial Wasm-then-Native ordering), while a native
+                // failure takes precedence over a later bindgen/staging error.
+                let (wasm_artifacts, wasm_ms) = match wasm_res {
+                    Ok(Ok(pair)) => pair,
+                    Ok(Err((true, wasm_err))) => return Err(wasm_err),
+                    Ok(Err((false, stage_err))) => {
+                        let _ = native_res?;
+                        return Err(stage_err);
+                    }
+                    Err(worker_err) => {
+                        let _ = native_res?;
+                        return Err(worker_err);
+                    }
+                };
+                let (native_artifacts, native_ms, native_artifact, capabilities) = native_res?;
+                (
+                    wasm_artifacts,
+                    wasm_ms,
+                    native_artifacts,
+                    native_ms,
+                    native_artifact,
+                    capabilities,
+                )
+            } else {
+                let wasm_started = Instant::now();
+                let wasm_artifacts = if compile_wasm {
+                    // Browser validators come from the simulation closure. Native CLI
+                    // authoring provenance must not force unrelated Wasm compilation.
+                    run_cargo(
+                        &root,
+                        &[
+                            "build",
+                            "--locked",
+                            "-p",
+                            "engine_project_web",
+                            "--target",
+                            "wasm32-unknown-unknown",
+                        ],
+                        cargo::FactoryEnvironment::wasm(&inputs),
+                        &mut diagnostics,
+                        profile,
+                        CargoPhase::WasmBuild,
+                    )?
+                } else {
+                    CargoArtifacts::default()
+                };
+                let wasm_ms = if compile_wasm {
+                    wasm_started.elapsed().as_secs_f64() * 1000.0
+                } else {
+                    0.0
+                };
+                let _staging_progress = PhaseProgress::start("bindgen_and_staging");
+                if !native_only {
+                    let copy_progress = PhaseProgress::start("package_copy_web");
+                    copy_tree(&manifest.engine_path.join("web"), &web)?;
+                    drop(copy_progress);
+                }
+                let native_build = packaging::with_native(
+                    || {
+                        if native_only {
+                            return Ok(());
+                        }
+                        let _bindgen_progress = PhaseProgress::start("package_bindgen");
+                        if compile_wasm {
+                            let wasm = artifact_path(&root, wasm_artifacts.wasm.clone(), "wasm")?;
+                            bindgen_package(&manifest, &wasm, &web, profile)?;
+                        } else {
+                            publication::copy_package(
+                                &reusable
+                                    .as_ref()
+                                    .expect("verified Wasm reuse")
+                                    .join("web/pkg"),
+                                &web.join("pkg"),
+                            )?;
+                        }
+                        Ok(())
+                    },
+                    || {
+                        let native_started = Instant::now();
+                        let native_artifacts = if compile_native {
+                            run_cargo(
+                                &root,
+                                &native_args,
+                                cargo::FactoryEnvironment::native(&inputs),
+                                &mut diagnostics,
+                                profile,
+                                CargoPhase::NativeBuild,
+                            )?
+                        } else {
+                            CargoArtifacts::default()
+                        };
+                        let native_ms = if compile_native {
+                            native_started.elapsed().as_secs_f64() * 1000.0
+                        } else {
+                            0.0
+                        };
+                        let native_artifact = if compile_native {
+                            artifact_path(&root, native_artifacts.native.clone(), "native")?
+                        } else {
+                            reusable
+                                .as_ref()
+                                .expect("verified native reuse")
+                                .join(executable_name("engine_project"))
+                        };
+                        let capabilities = application_identity::verify(
+                            &root,
+                            &native_artifact,
+                            &inputs.identities,
+                        )?;
+                        Ok((native_artifacts, native_ms, native_artifact, capabilities))
+                    },
+                )?;
+                let (native_artifacts, native_ms, native_artifact, capabilities) = native_build;
+                (
+                    wasm_artifacts,
+                    wasm_ms,
+                    native_artifacts,
+                    native_ms,
+                    native_artifact,
+                    capabilities,
+                )
+            };
             require_unchanged_inputs(&root, &manifest, profile, &inputs.source_hash)?;
             let payload_progress = PhaseProgress::start("package_payloads");
             if !native_only {
