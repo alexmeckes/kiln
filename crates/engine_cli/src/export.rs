@@ -366,6 +366,37 @@ pub(crate) fn mcp_properties(path: Value) -> Value {
     properties
 }
 
+pub(crate) fn resolve_export_scene(
+    project_root: &Path,
+    explicit: Option<&str>,
+) -> Result<String, CliError> {
+    if let Some(raw) = explicit {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "scene must be a non-empty project-relative path",
+                json!({ "scene": raw }),
+            ));
+        }
+        return Ok(trimmed.to_owned());
+    }
+    if crate::toolchain::has_manifest(project_root) {
+        let (_, manifest) = crate::toolchain::manifest(project_root)?;
+        if !manifest.entry_scene.trim().is_empty() {
+            return Ok(manifest.entry_scene);
+        }
+    }
+    if project_root.join("scene.json").is_file() {
+        return Ok("scene.json".to_owned());
+    }
+    Err(CliError::new(
+        "missing_scene",
+        "No --scene provided and no entry_scene found in engine.toml",
+        json!({ "hint": "Pass --scene <relative-scene-path> (for example --scene scenes/main.scene.json)." }),
+    ))
+}
+
 impl Project {
     pub fn export_with_options(
         &self,
@@ -462,7 +493,8 @@ impl Project {
         // An independent project's export is dispatched to its own toolchain, whose worker
         // starts with a cargo build; the release refusals (release.toml, history freeze, module
         // merge, declared disclosures) therefore run here first.
-        if release.is_some() && crate::toolchain::has_manifest(self.root()) {
+        let is_scripted = crate::scripted_runtime::is_scripted_project(self.root());
+        if release.is_some() && crate::toolchain::has_manifest(self.root()) && !is_scripted {
             let sdk = crate::toolchain::manifest(self.root())?.1.engine_path;
             android::preflight(self, release.as_ref(), options.channel, &sdk)?;
         }
@@ -506,12 +538,7 @@ impl Project {
         let Some(config) = desktop else {
             return self.export_web_shell(relative, web, output, options.shell);
         };
-        let sdk = if crate::toolchain::has_manifest(self.root()) {
-            crate::toolchain::manifest(self.root())?.1.engine_path
-        } else {
-            fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-                .map_err(|error| CliError::io(self.root(), error))?
-        };
+        let sdk = resolve_sdk_root(self.root())?;
         if options.target == ExportTarget::Ios {
             return ios::package(
                 self,
@@ -561,13 +588,16 @@ fn native_only_reason(project: &Project, web: &Path, requested: bool) -> Option<
     if requested {
         return Some("requested");
     }
-    if crate::toolchain::has_manifest(project.root()) {
+    if crate::toolchain::has_manifest(project.root())
+        && !crate::scripted_runtime::is_scripted_project(project.root())
+    {
         let manifest = crate::toolchain::manifest(project.root()).ok()?.1;
         crate::toolchain::web_build_prerequisite_missing(&manifest)
             .then_some("wasm_bindgen_unavailable")
     } else {
         // The bundled player's generated Wasm lives in `web/pkg` (`scripts/build-web.sh`).
-        (!web.join("pkg").is_dir()).then_some("web_build_missing")
+        let effective_web = crate::project::effective_scripted_web_dir(project.root(), web);
+        (!effective_web.join("pkg").is_dir()).then_some("web_build_missing")
     }
 }
 
@@ -585,7 +615,9 @@ impl Project {
     ) -> Result<Value, CliError> {
         use crate::toolchain::{BuildProfile, native_play};
         let profile = BuildProfile::Release;
-        let mut exported = if crate::toolchain::has_manifest(self.root()) {
+        let mut exported = if crate::toolchain::has_manifest(self.root())
+            && !crate::scripted_runtime::is_scripted_project(self.root())
+        {
             let sdk = crate::toolchain::manifest(self.root())?.1.engine_path;
             let (build, selection) = native_play::native_play_build(self.root(), profile)?;
             let expected = build.expected();
@@ -617,8 +649,7 @@ impl Project {
                 },
             )?
         } else {
-            let sdk = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-                .map_err(|error| CliError::io(self.root(), error))?;
+            let sdk = resolve_sdk_root(self.root())?;
             package_desktop_with_steam(
                 self,
                 output,
@@ -729,19 +760,25 @@ pub(crate) fn desktop_config(
             .to_string_lossy()
             .into_owned(),
     };
-    let id = options.app_id.as_deref().ok_or_else(|| {
-        CliError::new(
-            "invalid_export_options",
-            "Desktop export requires an explicit stable app_id",
-            json!({"field":"app_id","example":"com.example.my-game"}),
-        )
-    })?;
+    let id: String = match options.app_id.as_deref() {
+        Some(explicit) => explicit.to_owned(),
+        None if crate::scripted_runtime::is_scripted_project(project.root()) => {
+            default_scripted_app_id(&name)
+        }
+        None => {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "Desktop export requires an explicit stable app_id",
+                json!({"field":"app_id","example":"com.example.my-game"}),
+            ));
+        }
+    };
     validate_bundle_name(&name)?;
     let config = engine_desktop::DesktopConfig {
         format: "engine-desktop".into(),
         version: 1,
         app_name: name,
-        app_id: id.into(),
+        app_id: id,
         app_version: options
             .app_version
             .clone()
@@ -765,6 +802,31 @@ pub(crate) fn desktop_config(
     // the shared contract rather than letting Cargo run for a malformed request.
     validate_metadata(&config)?;
     Ok(config)
+}
+
+fn resolve_sdk_root(project_root: &Path) -> Result<PathBuf, CliError> {
+    if crate::toolchain::has_manifest(project_root) {
+        let path = crate::toolchain::manifest(project_root)?.1.engine_path;
+        if !path.as_os_str().is_empty() {
+            return Ok(path);
+        }
+    }
+    fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .map_err(|error| CliError::io(project_root, error))
+}
+
+fn default_scripted_app_id(name: &str) -> String {
+    let mut slug = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        }
+    }
+    if slug.is_empty() || !slug.as_bytes()[0].is_ascii_lowercase() {
+        slug.insert_str(0, "game");
+    }
+    slug.truncate(60);
+    format!("dev.kiln.{slug}")
 }
 
 fn validate_bundle_name(name: &str) -> Result<(), CliError> {
@@ -2417,5 +2479,223 @@ mod tests {
 
         let non_steam = crate::verify_package::verify(&output, None).unwrap();
         assert_eq!(non_steam["passed"], false);
+    }
+
+    #[test]
+    fn scripted_project_resolves_entry_scene_and_exports_web_dev_and_ship_without_game_crate() {
+        let (_fixture_dir, _fixture_project, web) = fixture();
+        // Give the fixture Wasm binary a valid magic header so `verify_package` passes all checks.
+        fs::write(web.join("pkg/engine_web_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let example_root = repo_root.join("examples/scripted-arcade");
+        assert!(crate::scripted_runtime::is_scripted_project(&example_root));
+
+        // 1. CLI `kiln export` accepts omitted `--scene` and resolves `entry_scene` from engine.toml.
+        let cli = crate::Cli::try_parse_from([
+            "kiln",
+            "export",
+            "--project",
+            example_root.to_str().unwrap(),
+            "--target",
+            "web",
+            "--output",
+            "exports/web",
+        ])
+        .unwrap();
+        let crate::Command::Export { scene, options, .. } = cli.command else {
+            panic!("expected export");
+        };
+        assert!(scene.is_none());
+        assert_eq!(options.target, ExportTarget::Web);
+        assert_eq!(
+            resolve_export_scene(&example_root, scene.as_deref()).unwrap(),
+            "scenes/main.scene.json"
+        );
+
+        // 2. Web export (both `dev` and `ship` shells) packages cleanly with zero `game_crate`.
+        let out_root = tempfile::tempdir().unwrap();
+        let project = Project::open(&example_root).unwrap();
+        let dev_out = out_root.path().join("web-dev");
+        let dev_receipt = project
+            .export_with_options(
+                "scenes/main.scene.json",
+                &web,
+                &dev_out,
+                ExportOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            dev_receipt["manifest"]["source_scene"],
+            "scenes/main.scene.json"
+        );
+        assert_eq!(dev_receipt["manifest"]["studio_included"], false);
+        assert!(dev_receipt["manifest"]["application_build"].is_null());
+        assert!(dev_out.join("index.html").is_file());
+        assert!(dev_out.join("scene.json").is_file());
+        assert!(dev_out.join("export-manifest.json").is_file());
+        assert!(dev_out.join("pkg/engine_web.js").is_file());
+        assert!(dev_out.join("pkg/engine_web_bg.wasm").is_file());
+
+        let verified_dev = crate::verify_package::verify(&dev_out, None).unwrap();
+        assert_eq!(verified_dev["passed"], true, "{verified_dev}");
+
+        let ship_out = out_root.path().join("web-ship");
+        let ship_receipt = project
+            .export_with_options(
+                "scenes/main.scene.json",
+                &web,
+                &ship_out,
+                ExportOptions {
+                    shell: WebShell::Ship,
+                    ..ExportOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(ship_receipt["manifest"]["shell"], "ship");
+        assert!(ship_out.join("ship/ship.js").is_file());
+        assert!(!ship_out.join("playtest-panel.js").exists());
+        let verified_ship = crate::verify_package::verify(&ship_out, None).unwrap();
+        assert_eq!(verified_ship["passed"], true, "{verified_ship}");
+
+        // 3. Full CLI `execute(Command::Export)` with omitted `--scene` works on a scaffolded scripted project.
+        let scaffold_dir = out_root.path().join("my-scripted-game");
+        crate::scripted_runtime::scaffold_scripted(&scaffold_dir, false).unwrap();
+        let cli_out = out_root.path().join("cli-web-export");
+        let cli_receipt = crate::execute(crate::Cli {
+            command: crate::Command::Export {
+                project: scaffold_dir,
+                scene: None,
+                web: web.clone(),
+                output: cli_out.clone(),
+                options: ExportOptions::default(),
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            cli_receipt["manifest"]["source_scene"],
+            "scenes/main.scene.json"
+        );
+        assert!(cli_out.join("index.html").is_file());
+        assert!(cli_out.join("scene.json").is_file());
+    }
+
+    #[test]
+    fn scripted_project_desktop_config_and_native_only_staging_work_without_game_crate_or_app_id() {
+        let (_fixture_dir, _fixture_project, web) = fixture();
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let example_root = repo_root.join("examples/scripted-arcade");
+        let project = Project::open(&example_root).unwrap();
+
+        // 1. Desktop config auto-derives app_name and a valid reverse-DNS app_id when omitted.
+        let auto_opts = ExportOptions {
+            target: ExportTarget::Macos,
+            native_only: true,
+            ..ExportOptions::default()
+        };
+        let config = desktop_config(&project, &auto_opts).unwrap();
+        assert_eq!(config.app_name, "Prism Dash");
+        assert_eq!(config.app_id, "dev.kiln.prismdash");
+        config.validate_metadata().unwrap();
+        android::validate_id(&config.app_id).unwrap();
+
+        // Edge-case names still generate valid reverse-DNS IDs.
+        for edge in ["123", "---", "My Super Cool Game 2026!", &"A".repeat(120)] {
+            let derived = default_scripted_app_id(edge);
+            let mut edge_cfg = config.clone();
+            edge_cfg.app_id = derived.clone();
+            edge_cfg
+                .validate_metadata()
+                .unwrap_or_else(|e| panic!("{derived}: {e}"));
+            android::validate_id(&derived).unwrap_or_else(|e| panic!("{derived}: {e:?}"));
+        }
+
+        // Explicit --app-id overrides the derived scripted default.
+        let explicit_opts = ExportOptions {
+            target: ExportTarget::Macos,
+            app_id: Some("com.studio.prismdash".into()),
+            ..ExportOptions::default()
+        };
+        assert_eq!(
+            desktop_config(&project, &explicit_opts).unwrap().app_id,
+            "com.studio.prismdash"
+        );
+
+        // 2. native_only_reason never tries Rust toolchain checks for scripted projects.
+        assert_eq!(native_only_reason(&project, &web, true), Some("requested"));
+        assert_eq!(native_only_reason(&project, &web, false), None);
+        let missing_pkg_web = tempfile::tempdir().unwrap();
+        assert_eq!(
+            native_only_reason(&project, missing_pkg_web.path(), false),
+            Some("web_build_missing")
+        );
+
+        // 3. Native-only content staging works cleanly without game_crate or browser files.
+        let out_dir = tempfile::tempdir().unwrap();
+        let staged_native = out_dir.path().join("native-content");
+        let staged = project
+            .export_bundled_native_content("scenes/main.scene.json", &staged_native)
+            .unwrap();
+        assert_eq!(staged["manifest"]["package_kind"], "native_content");
+        assert_eq!(staged["manifest"]["source_scene"], "scenes/main.scene.json");
+        assert!(staged_native.join("scene.json").is_file());
+        assert!(staged_native.join("export-manifest.json").is_file());
+        assert!(!staged_native.join("index.html").exists());
+        assert!(!staged_native.join("pkg").exists());
+
+        // 4. Full macOS native-only desktop packaging verifies startup and passes `verify_package`.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bundle_out = out_dir.path().join("macos-native-only");
+            let fake_bin = out_dir.path().join("engine-native");
+            let bin_bytes =
+                b"#!/bin/sh\nprintf '%s' '{\"ok\":true,\"result\":{\"verified\":true}}'\n";
+            fs::write(&fake_bin, bin_bytes).unwrap();
+            fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            let bin_sha = digest(bin_bytes);
+
+            let exported = package_desktop_with_steam(
+                &project,
+                &bundle_out,
+                ExportTarget::Macos,
+                config,
+                None,
+                |proj, player| proj.export_bundled_native_content("scenes/main.scene.json", player),
+                |_| {
+                    Ok(json!({
+                        "executable": fake_bin,
+                        "sha256": bin_sha,
+                        "profile": "release",
+                        "target_arch": std::env::consts::ARCH,
+                        "target_triple": "aarch64-apple-darwin"
+                    }))
+                },
+            )
+            .unwrap();
+
+            assert_eq!(exported["manifest"]["target"], "macos");
+            assert_eq!(exported["manifest"]["app_name"], "Prism Dash");
+            assert_eq!(exported["manifest"]["app_id"], "dev.kiln.prismdash");
+            let resources_dir = bundle_out.join("Prism Dash.app/Contents/Resources/player");
+            assert!(resources_dir.join("scene.json").is_file());
+            assert!(resources_dir.join("export-manifest.json").is_file());
+            assert!(!resources_dir.join("index.html").exists());
+            assert!(!resources_dir.join("pkg").exists());
+            let player_manifest: Value = serde_json::from_slice(
+                &fs::read(resources_dir.join("export-manifest.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(player_manifest["package_kind"], "native_content");
+            assert_eq!(player_manifest["source_scene"], "scenes/main.scene.json");
+
+            let verified = crate::verify_package::verify(&bundle_out, None).unwrap();
+            assert_eq!(verified["passed"], true, "{verified}");
+        }
     }
 }

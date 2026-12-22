@@ -716,7 +716,8 @@ pub(crate) fn build_native_player(
     let sdk = sdk_directory.as_path();
     let project = project_directory.as_path();
     let host = compiler_host()?;
-    let independent = super::has_manifest(project);
+    let independent =
+        super::has_manifest(project) && !crate::scripted_runtime::is_scripted_project(project);
     let target = if independent {
         project.join(".engine/desktop-target")
     } else {

@@ -480,8 +480,9 @@ pub enum Command {
     Export {
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        /// Project-relative scene path (defaults to `engine.toml`'s `entry_scene` when omitted).
         #[arg(long)]
-        scene: String,
+        scene: Option<String>,
         #[arg(long, default_value = "web")]
         web: PathBuf,
         #[arg(long)]
@@ -1449,7 +1450,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             web,
             output,
             options,
-        } => project::Project::open(&project)?.export_with_options(&scene, &web, &output, options),
+        } => {
+            let opened = project::Project::open(&project)?;
+            let resolved_scene = export::resolve_export_scene(opened.root(), scene.as_deref())?;
+            opened.export_with_options(&resolved_scene, &web, &output, options)
+        }
         Command::Prefab {
             operation,
             project,
