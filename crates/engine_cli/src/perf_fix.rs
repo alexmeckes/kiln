@@ -144,7 +144,7 @@ fn patch_cargo_toml(original: &str) -> Result<(String, Vec<String>), CliError> {
                 desired.push(("lto", "\"thin\""));
             }
             if table.get("codegen-units").is_none() {
-                desired.push(("codegen-units", "1"));
+                desired.push(("codegen-units", "16"));
             }
             if !strip_is_enabled(table.get("strip")) {
                 desired.push(("strip", "\"debuginfo\""));
@@ -162,7 +162,7 @@ fn patch_cargo_toml(original: &str) -> Result<(String, Vec<String>), CliError> {
             let desired = [
                 ("opt-level", "3"),
                 ("lto", "\"thin\""),
-                ("codegen-units", "1"),
+                ("codegen-units", "16"),
                 ("strip", "\"debuginfo\""),
             ];
             append_profile_release(&mut lines, &desired, &mut changes);
@@ -429,7 +429,8 @@ mod tests {
         assert!(disk_text.contains("# Keep my release comment"));
         assert!(disk_text.contains("opt-level = 3 # was size-tuned"));
         assert!(disk_text.contains("panic = \"abort\""));
-        assert!(disk_text.contains("codegen-units = 1"));
+        assert!(disk_text.contains("codegen-units = 16"));
+        assert!(disk_text.contains("codegen-units = 1\n"));
         assert!(disk_text.contains("strip = \"debuginfo\""));
         assert!(disk_text.contains("[profile.wasm-release]"));
         assert!(disk_text.contains("opt-level = \"s\""));

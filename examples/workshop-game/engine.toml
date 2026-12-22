@@ -7,4 +7,3 @@ tests = ["tests/launch.scenario.json", "tests/aim.scenario.json", "tests/idle.sc
 
 [build]
 physics2d = false
-jobs = 2

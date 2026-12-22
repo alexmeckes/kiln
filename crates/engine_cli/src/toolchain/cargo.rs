@@ -985,20 +985,22 @@ mod tests {
 
     #[test]
     fn real_build_scripts_observe_the_same_job_limit_as_freshness() {
-        for jobs in [2, 3] {
+        let default_jobs = crate::toolchain::settings::default_host_jobs();
+        let config_jobs = if default_jobs == 7 { 5 } else { 7 };
+        for (manifest_jobs, expected_jobs) in [(None, default_jobs), (Some(3), 3)] {
             let project = fixture(&format!(
-                "#[test] fn jobs() {{ assert_eq!(env!(\"OBSERVED_JOBS\"), \"9\"); assert_eq!(env!(\"OBSERVED_NUM_JOBS\"), \"{jobs}\"); }}",
+                "#[test] fn jobs() {{ assert_eq!(env!(\"OBSERVED_JOBS\"), \"9\"); assert_eq!(env!(\"OBSERVED_NUM_JOBS\"), \"{expected_jobs}\"); }}",
             ));
-            if jobs == 3 {
+            if let Some(pinned) = manifest_jobs {
                 fs::create_dir(project.path().join("game")).unwrap();
                 fs::write(project.path().join("scene.json"), "{}").unwrap();
                 fs::write(project.path().join("engine.toml"),
-                    "format_version=1\nname='jobs'\nentry_scene='scene.json'\ngame_crate='game'\nengine_path='.'\n[build]\njobs=3\n").unwrap();
+                    format!("format_version=1\nname='jobs'\nentry_scene='scene.json'\ngame_crate='game'\nengine_path='.'\n[build]\njobs={pinned}\n")).unwrap();
             }
             fs::create_dir(project.path().join(".cargo")).unwrap();
             fs::write(
                 project.path().join(".cargo/config.toml"),
-                "[build]\njobs=7\n[env]\nCARGO_BUILD_JOBS={value='9',force=true}\n",
+                format!("[build]\njobs={config_jobs}\n[env]\nCARGO_BUILD_JOBS={{value='9',force=true}}\n"),
             )
             .unwrap();
             fs::write(project.path().join("build.rs"), r#"fn main() {

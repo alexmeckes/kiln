@@ -916,7 +916,7 @@ fn scaffold_workspace_template_uses_opt3_desktop_release_and_size_tuned_wasm_rel
     let release = &workspace["profile"]["release"];
     assert_eq!(release["opt-level"].as_integer(), Some(3));
     assert_eq!(release["lto"].as_str(), Some("thin"));
-    assert_eq!(release["codegen-units"].as_integer(), Some(1));
+    assert_eq!(release["codegen-units"].as_integer(), Some(16));
     assert_eq!(release["strip"].as_str(), Some("debuginfo"));
 
     let wasm_release = &workspace["profile"]["wasm-release"];
@@ -925,4 +925,18 @@ fn scaffold_workspace_template_uses_opt3_desktop_release_and_size_tuned_wasm_rel
     assert_eq!(wasm_release["lto"].as_bool(), Some(true));
     assert_eq!(wasm_release["codegen-units"].as_integer(), Some(1));
     assert_eq!(wasm_release["strip"].as_str(), Some("symbols"));
+
+    let dev_pkgs = &workspace["profile"]["dev"]["package"];
+    assert_eq!(dev_pkgs["*"]["opt-level"].as_integer(), Some(0));
+    assert_eq!(dev_pkgs["*"]["debug"].as_bool(), Some(false));
+    assert_eq!(dev_pkgs["*"]["incremental"].as_bool(), Some(false));
+    for hot in [
+        "rapier3d", "rapier2d", "parry3d", "parry2d", "nalgebra", "glam", "simba",
+    ] {
+        assert_eq!(
+            dev_pkgs[hot]["opt-level"].as_integer(),
+            Some(1),
+            "expected hot physics/math crate {hot} at opt-level = 1"
+        );
+    }
 }

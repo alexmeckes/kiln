@@ -212,7 +212,10 @@ fn compiler_environment(settings: super::BuildSettings) -> BTreeMap<String, Stri
                 .contains(&name.as_str())
         })
         .collect();
-    environment.insert("CARGO_BUILD_JOBS".into(), settings.jobs.to_string());
+    environment.insert(
+        "CARGO_BUILD_JOBS".into(),
+        settings.identity_jobs().to_string(),
+    );
     environment
 }
 
@@ -311,7 +314,7 @@ fn default_desktop_release_profile() -> toml::Value {
     let mut release = toml::map::Map::new();
     release.insert("opt-level".into(), toml::Value::Integer(3));
     release.insert("lto".into(), toml::Value::String("thin".into()));
-    release.insert("codegen-units".into(), toml::Value::Integer(1));
+    release.insert("codegen-units".into(), toml::Value::Integer(16));
     release.insert("strip".into(), toml::Value::String("debuginfo".into()));
     toml::Value::Table(release)
 }
@@ -1200,7 +1203,7 @@ game = { path = "game", default-features = false, features = ["shared"] }
         let release = &value["profile"]["release"];
         assert_eq!(release["opt-level"].as_integer(), Some(3));
         assert_eq!(release["lto"].as_str(), Some("thin"));
-        assert_eq!(release["codegen-units"].as_integer(), Some(1));
+        assert_eq!(release["codegen-units"].as_integer(), Some(16));
         assert_eq!(release["strip"].as_str(), Some("debuginfo"));
 
         // Case 2: workspace defines [profile.dev] only; inject [profile.release] without losing dev.
@@ -1227,7 +1230,7 @@ opt-level = 1
         assert_eq!(value["profile"]["release"]["lto"].as_str(), Some("thin"));
         assert_eq!(
             value["profile"]["release"]["codegen-units"].as_integer(),
-            Some(1)
+            Some(16)
         );
         assert_eq!(
             value["profile"]["release"]["strip"].as_str(),

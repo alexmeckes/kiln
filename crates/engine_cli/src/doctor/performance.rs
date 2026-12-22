@@ -197,7 +197,7 @@ fn check_desktop_release_profile(cargo: &ManifestRead) -> PerformanceCheck {
             file: "Cargo.toml",
             summary: "No workspace Cargo.toml found; standalone native exports will inject default opt-level=3 release settings.".into(),
             recommendation: Some(
-                "Add a workspace Cargo.toml with [profile.release] opt-level = 3, lto = \"thin\", codegen-units = 1, strip = \"debuginfo\".".into(),
+                "Add a workspace Cargo.toml with [profile.release] opt-level = 3, lto = \"thin\", codegen-units = 16, strip = \"debuginfo\".".into(),
             ),
             details: json!({
                 "has_cargo_toml": false,
@@ -230,9 +230,9 @@ fn check_desktop_release_profile(cargo: &ManifestRead) -> PerformanceCheck {
                     id: "desktop_release_profile",
                     status: "advisory",
                     file: "Cargo.toml",
-                    summary: "Cargo.toml omits [profile.release]; native desktop builds miss thin LTO, codegen-units=1, and debuginfo stripping.".into(),
+                    summary: "Cargo.toml omits [profile.release]; native desktop builds miss thin LTO, codegen-units=16, and debuginfo stripping.".into(),
                     recommendation: Some(
-                        "Add [profile.release] with opt-level = 3, lto = \"thin\", codegen-units = 1, and strip = \"debuginfo\".".into(),
+                        "Add [profile.release] with opt-level = 3, lto = \"thin\", codegen-units = 16, and strip = \"debuginfo\".".into(),
                     ),
                     details: json!({
                         "has_cargo_toml": true,
