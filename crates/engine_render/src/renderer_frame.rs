@@ -30,7 +30,18 @@ impl SceneRenderer {
             return Err(err);
         }
         self.surface_cache = surface_cache;
+        self.prepared_transforms_key = None;
+        self.frame_local_shadow = None;
+        self.frame_lights = None;
         let result = self.draw_entities_with_trails_inner(entities, particles, trails, presence);
+        self.prepared_transforms_key = None;
+        self.frame_local_shadow = None;
+        self.frame_lights = None;
+        if self.prepared_transforms.capacity() * std::mem::size_of::<PreparedTransform>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.prepared_transforms = Vec::new();
+        }
         self.surface_cache.clear();
         result
     }
@@ -325,6 +336,7 @@ impl SceneRenderer {
             // command encoder carries straight into final composition and UI in
             // one single queue submission.
             self.snapping_primary = false;
+            let multi_view = !config.views.is_empty();
             for (view, target) in config.views.iter().zip(&prepared.views) {
                 self.camera = Camera::from_view_camera(&view.camera).map_err(error)?;
                 self.active_view_size = target.size;
@@ -343,6 +355,7 @@ impl SceneRenderer {
                     exclude_view_textures,
                     view_debug,
                     presence,
+                    multi_view,
                     true,
                 )?;
                 if let Some(slot) = self.view_receipts.get_mut(view_receipt_count) {
@@ -433,6 +446,7 @@ impl SceneRenderer {
                     false,
                     primary_debug,
                     presence,
+                    multi_view,
                     false,
                 )?
                 .expect("primary view returns open command encoder");

@@ -119,8 +119,8 @@ fn deform_local(
     Ok(skin.transform_point3(vertex.position.into()))
 }
 
-const PARALLEL_SKIN_THRESHOLD: usize = 2_048;
-const PARALLEL_SKIN_MIN_CHUNK: usize = 512;
+const PARALLEL_SKIN_THRESHOLD: usize = 1_024;
+const PARALLEL_SKIN_MIN_CHUNK: usize = 256;
 
 pub(super) fn positions(
     vertices: &[Vertex],

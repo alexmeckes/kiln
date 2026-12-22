@@ -10,7 +10,7 @@ pub(super) struct PrepassContext<'a> {
     pub(super) gpu_visible: &'a [&'a str],
     pub(super) trail_needs_soft_depth: bool,
     pub(super) batches: &'a [Batch],
-    pub(super) opaque_order: &'a [usize],
+    pub(super) visible_opaque: &'a [(usize, bool)],
     pub(super) instances: &'a [Instance],
     pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
     pub(super) camera_frustum: Option<&'a gpu_bounds::FrustumPlanes>,
@@ -21,7 +21,7 @@ pub(super) struct LitSceneContext<'a> {
     pub(super) target: &'a post::Target,
     pub(super) grid_count: u32,
     pub(super) batches: &'a [Batch],
-    pub(super) opaque_order: &'a [usize],
+    pub(super) visible_opaque: &'a [(usize, bool)],
     pub(super) instances: &'a [Instance],
     pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
     pub(super) camera_frustum: Option<&'a gpu_bounds::FrustumPlanes>,
@@ -36,6 +36,7 @@ pub(super) struct TransparentPassContext<'a> {
     pub(super) entities: &'a [RenderEntity],
     pub(super) gpu_visible: &'a [&'a str],
     pub(super) batches: &'a [Batch],
+    pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
     pub(super) camera_frustum: Option<&'a gpu_bounds::FrustumPlanes>,
     pub(super) transparent_draws: &'a [TransparentDraw<'a>],
     pub(super) transparent_materials: &'a [Option<usize>],
@@ -65,6 +66,7 @@ impl SceneRenderer {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         ctx: &PrepassContext<'_>,
+        visible_instances: &mut Vec<u32>,
     ) {
         if let Some(outlines) = &ctx.target.outline {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -120,7 +122,7 @@ impl SceneRenderer {
                 &mut pass,
                 &OpaquePassContext {
                     batches: ctx.batches,
-                    order: ctx.opaque_order,
+                    visible: ctx.visible_opaque,
                     instances: ctx.instances,
                     instance_world_bounds: ctx.instance_world_bounds,
                     frustum: ctx.camera_frustum,
@@ -129,6 +131,7 @@ impl SceneRenderer {
                     },
                 },
                 &mut state,
+                visible_instances,
             );
             self.draw_cutout_prepass(&mut pass, ctx.cutout_batches, outlines.normals.is_some());
             self.outline_pass_count += 1;
@@ -180,13 +183,14 @@ impl SceneRenderer {
                 &mut pass,
                 &OpaquePassContext {
                     batches: ctx.batches,
-                    order: ctx.opaque_order,
+                    visible: ctx.visible_opaque,
                     instances: ctx.instances,
                     instance_world_bounds: ctx.instance_world_bounds,
                     frustum: ctx.camera_frustum,
                     mode: CameraOpaquePass::SoftDepth,
                 },
                 &mut state,
+                visible_instances,
             );
         }
     }
@@ -195,6 +199,7 @@ impl SceneRenderer {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         ctx: &LitSceneContext<'_>,
+        visible_instances: &mut Vec<u32>,
         merged_transparent: Option<(
             &TransparentPassContext<'t>,
             &mut Vec<trails::XyDraw<'xy>>,
@@ -258,7 +263,7 @@ impl SceneRenderer {
                 pass.set_vertex_buffer(0, self.line_buffer.slice(..));
                 pass.draw(0..ctx.grid_count, 0..1);
             }
-            if !ctx.opaque_order.is_empty() {
+            if !ctx.visible_opaque.is_empty() {
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_bind_group(1, &self.shadow_group, &[]);
                 let mut state = BatchPassState::default();
@@ -266,13 +271,14 @@ impl SceneRenderer {
                     &mut pass,
                     &OpaquePassContext {
                         batches: ctx.batches,
-                        order: ctx.opaque_order,
+                        visible: ctx.visible_opaque,
                         instances: ctx.instances,
                         instance_world_bounds: ctx.instance_world_bounds,
                         frustum: ctx.camera_frustum,
                         mode: CameraOpaquePass::Color,
                     },
                     &mut state,
+                    visible_instances,
                 );
                 if ctx.camera_frustum.is_some() {
                     opaque_front_to_back_draws = drawn;
@@ -385,20 +391,68 @@ impl SceneRenderer {
                 .zip(ctx.transparent_materials.iter())
             {
                 if !draw.additive() {
-                    if let TransparentDraw::Mesh(index) = draw
-                        && let Some(frustum) = ctx.camera_frustum
-                        && let Some((bmin, bmax)) = ctx.batches[*index].world_bounds
-                        && !frustum.intersects_aabb(bmin, bmax)
-                    {
-                        if phase == oit::Phase::Accumulation {
-                            culled_draws = culled_draws.saturating_add(1);
-                            culled_instances = culled_instances.saturating_add(
-                                ctx.batches[*index]
-                                    .end
-                                    .saturating_sub(ctx.batches[*index].start),
-                            );
+                    if let TransparentDraw::Mesh(index) = draw {
+                        let batch = &ctx.batches[*index];
+                        if let Some(frustum) = ctx.camera_frustum
+                            && let Some((bmin, bmax)) = batch.world_bounds
+                        {
+                            match frustum.classify_aabb(bmin, bmax) {
+                                gpu_bounds::FrustumContainment::Outside => {
+                                    if phase == oit::Phase::Accumulation {
+                                        culled_draws = culled_draws.saturating_add(1);
+                                        culled_instances = culled_instances
+                                            .saturating_add(batch.end.saturating_sub(batch.start));
+                                    }
+                                    continue;
+                                }
+                                gpu_bounds::FrustumContainment::Intersecting
+                                    if batch.end.saturating_sub(batch.start) > 1
+                                        && (batch.end as usize)
+                                            <= ctx.instance_world_bounds.len() =>
+                                {
+                                    let mut run_start: Option<u32> = None;
+                                    let mut drew_any = false;
+                                    for idx in batch.start..batch.end {
+                                        let (imin, imax) = ctx.instance_world_bounds[idx as usize];
+                                        if frustum.intersects_aabb(imin, imax) {
+                                            if run_start.is_none() {
+                                                run_start = Some(idx);
+                                            }
+                                        } else {
+                                            if phase == oit::Phase::Accumulation {
+                                                culled_instances =
+                                                    culled_instances.saturating_add(1);
+                                            }
+                                            if let Some(start) = run_start.take() {
+                                                self.draw_transparent_mesh_range(
+                                                    &mut pass,
+                                                    batch,
+                                                    start..idx,
+                                                    Some(phase),
+                                                    &mut state,
+                                                );
+                                                drew_any = true;
+                                            }
+                                        }
+                                    }
+                                    if let Some(start) = run_start {
+                                        self.draw_transparent_mesh_range(
+                                            &mut pass,
+                                            batch,
+                                            start..batch.end,
+                                            Some(phase),
+                                            &mut state,
+                                        );
+                                        drew_any = true;
+                                    }
+                                    if !drew_any && phase == oit::Phase::Accumulation {
+                                        culled_draws = culled_draws.saturating_add(1);
+                                    }
+                                    continue;
+                                }
+                                _ => {}
+                            }
                         }
-                        continue;
                     }
                     let (material, material_slot) = match (draw, material_index) {
                         (TransparentDraw::Mesh(index), _) => (
@@ -496,18 +550,62 @@ impl SceneRenderer {
             .zip(ctx.transparent_materials.iter())
         {
             if !ctx.weighted || draw.additive() {
-                if let TransparentDraw::Mesh(index) = draw
-                    && let Some(frustum) = ctx.camera_frustum
-                    && let Some((bmin, bmax)) = ctx.batches[*index].world_bounds
-                    && !frustum.intersects_aabb(bmin, bmax)
-                {
-                    culled_draws = culled_draws.saturating_add(1);
-                    culled_instances = culled_instances.saturating_add(
-                        ctx.batches[*index]
-                            .end
-                            .saturating_sub(ctx.batches[*index].start),
-                    );
-                    continue;
+                if let TransparentDraw::Mesh(index) = draw {
+                    let batch = &ctx.batches[*index];
+                    if let Some(frustum) = ctx.camera_frustum
+                        && let Some((bmin, bmax)) = batch.world_bounds
+                    {
+                        match frustum.classify_aabb(bmin, bmax) {
+                            gpu_bounds::FrustumContainment::Outside => {
+                                culled_draws = culled_draws.saturating_add(1);
+                                culled_instances = culled_instances
+                                    .saturating_add(batch.end.saturating_sub(batch.start));
+                                continue;
+                            }
+                            gpu_bounds::FrustumContainment::Intersecting
+                                if batch.end.saturating_sub(batch.start) > 1
+                                    && (batch.end as usize) <= ctx.instance_world_bounds.len() =>
+                            {
+                                let mut run_start: Option<u32> = None;
+                                let mut drew_any = false;
+                                for idx in batch.start..batch.end {
+                                    let (imin, imax) = ctx.instance_world_bounds[idx as usize];
+                                    if frustum.intersects_aabb(imin, imax) {
+                                        if run_start.is_none() {
+                                            run_start = Some(idx);
+                                        }
+                                    } else {
+                                        culled_instances = culled_instances.saturating_add(1);
+                                        if let Some(start) = run_start.take() {
+                                            self.draw_transparent_mesh_range(
+                                                pass,
+                                                batch,
+                                                start..idx,
+                                                None,
+                                                &mut transparent_state,
+                                            );
+                                            drew_any = true;
+                                        }
+                                    }
+                                }
+                                if let Some(start) = run_start {
+                                    self.draw_transparent_mesh_range(
+                                        pass,
+                                        batch,
+                                        start..batch.end,
+                                        None,
+                                        &mut transparent_state,
+                                    );
+                                    drew_any = true;
+                                }
+                                if !drew_any {
+                                    culled_draws = culled_draws.saturating_add(1);
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 let (material, material_slot) = match (draw, material_index) {
                     (TransparentDraw::Mesh(index), _) => (

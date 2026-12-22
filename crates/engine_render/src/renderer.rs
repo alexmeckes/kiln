@@ -27,6 +27,8 @@ pub use capture::{CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE};
 pub use outline::OutlinePrepass;
 #[path = "renderer_bursts.rs"]
 mod bursts;
+#[path = "renderer_bvh.rs"]
+mod bvh;
 #[path = "renderer_compose.rs"]
 mod compose;
 #[path = "renderer_debug.rs"]
@@ -456,6 +458,11 @@ pub struct SceneRenderer {
     cpu_staging: staging::Pool<Instance, sprites::Instance>,
     particle_scratch: particle_scratch::Pool,
     view_containers: ViewContainers,
+    scene_bvh: bvh::SceneBvh,
+    prepared_transforms: Vec<PreparedTransform>,
+    prepared_transforms_key: Option<(usize, usize)>,
+    frame_local_shadow: Option<FrameLocalShadowKey>,
+    frame_lights: Option<FrameLightsCache>,
     material_binding_creations: u64,
     material_binding_reuses: u64,
     material_uniform_upload_bytes: u64,

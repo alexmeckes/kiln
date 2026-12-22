@@ -10,7 +10,8 @@ pub(super) enum CameraOpaquePass {
 
 pub(super) struct OpaquePassContext<'a> {
     pub(super) batches: &'a [Batch],
-    pub(super) order: &'a [usize],
+    /// Pre-culled visible opaque batches as `(batch_index, is_fully_inside_frustum)` in draw order.
+    pub(super) visible: &'a [(usize, bool)],
     pub(super) instances: &'a [Instance],
     pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
     pub(super) frustum: Option<&'a gpu_bounds::FrustumPlanes>,
@@ -46,8 +47,8 @@ pub(in crate::renderer) fn compute_batch_world_bounds(
         instance_world_bounds.resize(end, (Vec3::ZERO, Vec3::ZERO));
     }
     let out = &mut instance_world_bounds[start..end];
-    if slice.len() >= 1024 && crate::parallel::worker_count() > 1 {
-        crate::parallel::for_each_chunk_mut(out, 256, |offset, chunk| {
+    if slice.len() >= 4_096 && crate::parallel::worker_count() > 1 {
+        crate::parallel::for_each_chunk_mut(out, 1_024, |offset, chunk| {
             for (i, dst) in chunk.iter_mut().enumerate() {
                 *dst = gpu_bounds::transform_aabb(
                     lmin,
@@ -86,10 +87,27 @@ fn batch_nearest_dist_sq(bounds: Option<(Vec3, Vec3)>, eye: Vec3) -> f32 {
     }
 }
 
+/// Sort a pre-culled visible opaque batch list front-to-back by squared distance from `eye`
+/// to each batch's nearest AABB point, preserving original batch index order on ties.
+pub(in crate::renderer) fn order_visible_opaque_batches_front_to_back(
+    batches: &[Batch],
+    eye: Vec3,
+    visible: &mut [(usize, bool)],
+) {
+    if visible.len() > 1 {
+        visible.sort_unstable_by(|&(a, _), &(b, _)| {
+            let da = batch_nearest_dist_sq(batches[a].world_bounds, eye);
+            let db = batch_nearest_dist_sq(batches[b].world_bounds, eye);
+            da.total_cmp(&db).then_with(|| a.cmp(&b))
+        });
+    }
+}
+
 /// Compute deterministic front-to-back indices over opaque (`!blended`) 3D batches,
 /// ordered ascending by squared distance from `eye` to each batch's nearest AABB point.
 /// Batches without finite `world_bounds` sort deterministically at `f32::INFINITY`,
 /// and equal-distance ties always preserve original batch index order.
+#[cfg(test)]
 pub(in crate::renderer) fn order_opaque_batches_front_to_back(
     batches: &[Batch],
     eye: Vec3,
@@ -226,19 +244,21 @@ impl SceneRenderer {
         self.draw_geometry_batch_range_stateful(pass, batch, false, state, range);
     }
 
-    /// Draw opaque/cutout 3D batches for the camera color, soft-depth, or outline pass
-    /// in `ctx.order`, culling conservative `world_bounds` strictly outside `ctx.frustum`.
-    /// Returns `(drawn_batches, culled_draws, culled_instances)`.
+    /// Draw pre-culled visible opaque/cutout 3D batches for the camera color, soft-depth, or
+    /// outline pass in `ctx.visible`, skipping AABB checks for batches already classified `Inside`
+    /// by the batch BVH and using the per-batch instance BVH for intersecting dynamic batches.
+    /// Returns `(drawn_batches, culled_draws, culled_instances)` for per-instance culling.
     pub(super) fn draw_camera_opaque_batches(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         ctx: &OpaquePassContext<'_>,
         state: &mut BatchPassState,
+        visible_instances: &mut Vec<u32>,
     ) -> (u32, u32, u32) {
         let mut drawn_batches = 0u32;
         let mut culled_draws = 0u32;
         let mut culled_instances = 0u32;
-        for &batch_index in ctx.order {
+        for &(batch_index, is_inside) in ctx.visible {
             let batch = &ctx.batches[batch_index];
             let draw_range =
                 |pass: &mut wgpu::RenderPass<'_>,
@@ -259,26 +279,42 @@ impl SceneRenderer {
                 drawn_batches = drawn_batches.saturating_add(1);
                 continue;
             };
-            let Some((bmin, bmax)) = batch.world_bounds else {
+            if is_inside
+                || batch.world_bounds.is_none()
+                || batch.static_instances.is_some()
+                || batch.end.saturating_sub(batch.start) <= 1
+            {
                 draw_range(pass, state, batch.start..batch.end);
                 drawn_batches = drawn_batches.saturating_add(1);
                 continue;
-            };
-            match frustum.classify_aabb(bmin, bmax) {
-                gpu_bounds::FrustumContainment::Outside => {
-                    culled_draws = culled_draws.saturating_add(1);
-                    culled_instances =
-                        culled_instances.saturating_add(batch.end.saturating_sub(batch.start));
-                    continue;
-                }
-                gpu_bounds::FrustumContainment::Inside => {
-                    draw_range(pass, state, batch.start..batch.end);
-                    drawn_batches = drawn_batches.saturating_add(1);
-                    continue;
-                }
-                gpu_bounds::FrustumContainment::Intersecting => {}
             }
-            if batch.static_instances.is_none() && batch.end.saturating_sub(batch.start) > 1 {
+            if self.scene_bvh.query_batch_instances(
+                batch_index,
+                frustum,
+                ctx.instance_world_bounds,
+                visible_instances,
+            ) {
+                let batch_len = batch.end.saturating_sub(batch.start);
+                culled_instances = culled_instances
+                    .saturating_add(batch_len.saturating_sub(visible_instances.len() as u32));
+                if visible_instances.is_empty() {
+                    culled_draws = culled_draws.saturating_add(1);
+                } else {
+                    let mut run_start = visible_instances[0];
+                    let mut run_end = run_start + 1;
+                    for &idx in &visible_instances[1..] {
+                        if idx == run_end {
+                            run_end += 1;
+                        } else {
+                            draw_range(pass, state, run_start..run_end);
+                            run_start = idx;
+                            run_end = idx + 1;
+                        }
+                    }
+                    draw_range(pass, state, run_start..run_end);
+                    drawn_batches = drawn_batches.saturating_add(1);
+                }
+            } else {
                 let mut run_start: Option<u32> = None;
                 let mut drew_any = false;
                 let fallback_bounds = (batch.end as usize > ctx.instance_world_bounds.len())
@@ -317,9 +353,6 @@ impl SceneRenderer {
                 } else {
                     culled_draws = culled_draws.saturating_add(1);
                 }
-            } else {
-                draw_range(pass, state, batch.start..batch.end);
-                drawn_batches = drawn_batches.saturating_add(1);
             }
         }
         (drawn_batches, culled_draws, culled_instances)
@@ -389,9 +422,9 @@ impl SceneRenderer {
     }
 
     /// Record all shadow-casting batches intersecting `projection`'s frustum
-    /// (orthographic directional cascade or perspective local light face).
-    /// Skinned, morphed, and vertex-deformed batches carry `world_bounds = None`
-    /// and are drawn conservatively without culling. Returns `(culled_draws, culled_instances)`.
+    /// (orthographic directional cascade or perspective local light face) using the cached
+    /// batch & instance BVH. Returns `(culled_draws, culled_instances)`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_shadow_frustum_batches(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -400,32 +433,65 @@ impl SceneRenderer {
         instance_world_bounds: &[(Vec3, Vec3)],
         projection: Mat4,
         state: &mut BatchPassState,
+        visible_shadow: &mut Vec<(usize, bool)>,
+        visible_instances: &mut Vec<u32>,
     ) -> (u32, u32) {
         let frustum = gpu_bounds::FrustumPlanes::new(projection);
-        let mut culled_draws = 0u32;
-        let mut culled_instances = 0u32;
-        for batch in batches
-            .iter()
-            .filter(|batch| !batch.blended && batch.casts_shadow)
-        {
-            let Some((bmin, bmax)) = batch.world_bounds else {
+        let (mut culled_draws, mut culled_instances) =
+            self.scene_bvh
+                .query_shadow_batches(&frustum, batches, visible_shadow);
+        // Preserve canonical batch order for deterministic depth writes and minimal state switches.
+        if visible_shadow.len() > 1 {
+            visible_shadow.sort_unstable_by_key(|&(idx, _)| idx);
+        }
+        for &(batch_index, is_inside) in visible_shadow.iter() {
+            let batch = &batches[batch_index];
+            if is_inside
+                || batch.world_bounds.is_none()
+                || batch.static_instances.is_some()
+                || batch.end.saturating_sub(batch.start) <= 1
+            {
                 self.draw_geometry_batch_stateful(pass, batch, true, state);
                 continue;
-            };
-            match frustum.classify_aabb(bmin, bmax) {
-                gpu_bounds::FrustumContainment::Outside => {
-                    culled_draws = culled_draws.saturating_add(1);
-                    culled_instances =
-                        culled_instances.saturating_add(batch.end.saturating_sub(batch.start));
-                    continue;
-                }
-                gpu_bounds::FrustumContainment::Inside => {
-                    self.draw_geometry_batch_stateful(pass, batch, true, state);
-                    continue;
-                }
-                gpu_bounds::FrustumContainment::Intersecting => {}
             }
-            if batch.static_instances.is_none() && batch.end.saturating_sub(batch.start) > 1 {
+            if self.scene_bvh.query_batch_instances(
+                batch_index,
+                &frustum,
+                instance_world_bounds,
+                visible_instances,
+            ) {
+                let batch_len = batch.end.saturating_sub(batch.start);
+                culled_instances = culled_instances
+                    .saturating_add(batch_len.saturating_sub(visible_instances.len() as u32));
+                if visible_instances.is_empty() {
+                    culled_draws = culled_draws.saturating_add(1);
+                } else {
+                    let mut run_start = visible_instances[0];
+                    let mut run_end = run_start + 1;
+                    for &idx in &visible_instances[1..] {
+                        if idx == run_end {
+                            run_end += 1;
+                        } else {
+                            self.draw_geometry_batch_range_stateful(
+                                pass,
+                                batch,
+                                true,
+                                state,
+                                run_start..run_end,
+                            );
+                            run_start = idx;
+                            run_end = idx + 1;
+                        }
+                    }
+                    self.draw_geometry_batch_range_stateful(
+                        pass,
+                        batch,
+                        true,
+                        state,
+                        run_start..run_end,
+                    );
+                }
+            } else {
                 let mut run_start: Option<u32> = None;
                 let mut drew_any = false;
                 let fallback_bounds = (batch.end as usize > instance_world_bounds.len())
@@ -473,8 +539,6 @@ impl SceneRenderer {
                 if !drew_any {
                     culled_draws = culled_draws.saturating_add(1);
                 }
-            } else {
-                self.draw_geometry_batch_stateful(pass, batch, true, state);
             }
         }
         (culled_draws, culled_instances)
@@ -735,6 +799,42 @@ impl SceneRenderer {
         }
         pass.draw(chunk.start..chunk.end, 0..1);
     }
+    pub(super) fn draw_transparent_mesh_range<'a>(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batch: &Batch,
+        range: std::ops::Range<u32>,
+        weighted: Option<oit::Phase>,
+        state: &mut TransparentPassState<'a>,
+    ) {
+        if range.is_empty() {
+            return;
+        }
+        if state.pipeline != Some(TransparentPipelineKey::Mesh) {
+            state.mesh_state = BatchPassState::default();
+            state.pipeline = Some(TransparentPipelineKey::Mesh);
+        }
+        if !state.camera_bound {
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            state.camera_bound = true;
+        }
+        if state.group1 != Some(TransparentGroup1::Shadow) {
+            pass.set_bind_group(1, &self.shadow_group, &[]);
+            state.group1 = Some(TransparentGroup1::Shadow);
+        }
+        self.draw_mesh_batch_range_stateful(
+            pass,
+            batch,
+            false,
+            weighted,
+            &mut state.mesh_state,
+            range,
+        );
+        state.material_slot = state.mesh_state.material_slot;
+        state.soft_bound = false;
+        state.vertex0 = Some(TransparentVertex0::Mesh);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_transparent<'a>(
         &self,

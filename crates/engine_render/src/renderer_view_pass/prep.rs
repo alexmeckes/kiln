@@ -16,6 +16,7 @@ pub(super) struct OpaqueBatchBuffers<'a> {
     pub(super) instances: &'a mut Vec<Instance>,
     pub(super) batches: &'a mut Vec<Batch>,
     pub(super) instance_world_bounds: &'a mut Vec<(Vec3, Vec3)>,
+    pub(super) bounds_spans: &'a mut Vec<BoundsSpan>,
 }
 
 pub(super) struct TransparentBuildBuffers<'a, 'b> {
@@ -27,6 +28,7 @@ pub(super) struct TransparentBuildBuffers<'a, 'b> {
     pub(super) transparent_draws: &'a mut Vec<TransparentDraw<'b>>,
     pub(super) batches: &'a mut Vec<Batch>,
     pub(super) instances: &'a mut Vec<Instance>,
+    pub(super) instance_world_bounds: &'a mut Vec<(Vec3, Vec3)>,
     pub(super) billboards: &'a [particles::ParticleQuad<'b>],
     pub(super) billboard_instances: &'a mut Vec<sprites::Instance>,
     pub(super) trail_chunks: &'a [trails::Chunk<'b>],
@@ -209,9 +211,100 @@ impl SceneRenderer {
         }
     }
 
+    /// Precompute world matrices, packed GPU instances, and primitive world AABBs across
+    /// `entities`. Reused across all views of a multi-view frame sharing `&[RenderEntity]`,
+    /// and parallelized via `engine_parallel` on large scenes (`>= 4096` entities).
+    pub(super) fn prepare_entity_transforms(
+        &mut self,
+        entities: &[RenderEntity],
+        multi_view: bool,
+    ) {
+        const MULTI_VIEW_PREP_THRESHOLD: usize = 256;
+        const PARALLEL_PREP_THRESHOLD: usize = 4_096;
+        if entities.len() < MULTI_VIEW_PREP_THRESHOLD
+            || (!multi_view && entities.len() < PARALLEL_PREP_THRESHOLD)
+        {
+            self.prepared_transforms_key = None;
+            return;
+        }
+        let key = (entities.as_ptr() as usize, entities.len());
+        if self.prepared_transforms_key == Some(key) {
+            return;
+        }
+        self.prepared_transforms.resize(
+            entities.len(),
+            PreparedTransform {
+                world: Mat4::IDENTITY,
+                instance: Instance::zeroed(),
+                world_bounds: None,
+            },
+        );
+        let cube_bounds = self.cube.local_bounds;
+        let sphere_bounds = self.sphere.local_bounds;
+        let curved_bounds = [
+            self.curved[0].local_bounds,
+            self.curved[1].local_bounds,
+            self.curved[2].local_bounds,
+        ];
+        let fill_one = |e: &RenderEntity| -> PreparedTransform {
+            if !e.active {
+                return PreparedTransform {
+                    world: Mat4::IDENTITY,
+                    instance: Instance::zeroed(),
+                    world_bounds: None,
+                };
+            }
+            if e.mesh_id.is_some() {
+                return PreparedTransform {
+                    world: entity_matrix(e),
+                    instance: Instance::zeroed(),
+                    world_bounds: None,
+                };
+            }
+            let local_bounds = if e.procedural_mesh.is_some() || e.terrain.is_some() {
+                None
+            } else {
+                match e.kind.as_str() {
+                    "box" => Some(cube_bounds),
+                    "sphere" => Some(sphere_bounds),
+                    _ => CurvedKind::parse(&e.kind).map(|k| curved_bounds[k as usize]),
+                }
+            };
+            if local_bounds.is_some() || e.procedural_mesh.is_some() || e.terrain.is_some() {
+                let world = entity_matrix(e);
+                let world_bounds =
+                    local_bounds.map(|(lmin, lmax)| gpu_bounds::transform_aabb(lmin, lmax, world));
+                return PreparedTransform {
+                    world,
+                    instance: Instance::with_model(world, e.color, e.roughness, e.metallic),
+                    world_bounds,
+                };
+            }
+            PreparedTransform {
+                world: Mat4::IDENTITY,
+                instance: Instance::zeroed(),
+                world_bounds: None,
+            }
+        };
+        let dst = &mut self.prepared_transforms[..entities.len()];
+        if entities.len() >= PARALLEL_PREP_THRESHOLD && crate::parallel::worker_count() > 1 {
+            crate::parallel::for_each_chunk_mut(dst, 1_024, |offset, chunk| {
+                for (i, out) in chunk.iter_mut().enumerate() {
+                    *out = fill_one(&entities[offset + i]);
+                }
+            });
+        } else {
+            for (out, e) in dst.iter_mut().zip(entities.iter()) {
+                *out = fill_one(e);
+            }
+        }
+        self.prepared_transforms_key = Some(key);
+    }
+
     pub(super) fn collect_mesh_draws<'b>(
         &mut self,
         selected_meshes: &'b selection::Selection<'_, RenderEntity>,
+        prepared_transforms: Option<&[PreparedTransform]>,
         mesh_particles: &'b [RenderEntity],
         exclude_view_textures: bool,
         environment: &environment::Frame<'_>,
@@ -224,10 +317,11 @@ impl SceneRenderer {
         let view_direction = (cam.target - cam_eye).normalize();
         let mut skin_count = 0usize;
         let mut morph_uploads = 0usize;
-        for (e, fade) in selected_meshes
+        for (entity_idx, (e, fade)) in selected_meshes
             .iter()
-            .filter(|(e, _)| e.active && !(exclude_view_textures && e.view_texture.is_some()))
-            .chain(mesh_particles.iter().map(|e| (e, 0.)))
+            .enumerate()
+            .filter(|(_, (e, _))| e.active && !(exclude_view_textures && e.view_texture.is_some()))
+            .chain(mesh_particles.iter().map(|e| (usize::MAX, (e, 0.))))
         {
             // engine.dither_fade@1 drives the same lane as mesh LOD (the two are
             // never combined on one entity).
@@ -250,8 +344,9 @@ impl SceneRenderer {
                 self.lod_culled += 1;
                 continue;
             }
-            let world = entity_matrix(e);
-            let world_origin = world.transform_point3(Vec3::ZERO);
+            let prepared = prepared_transforms.and_then(|slice| slice.get(entity_idx));
+            let world = prepared.map_or_else(|| entity_matrix(e), |p| p.world);
+            let world_origin = world.w_axis.truncate();
             let selected_environment = environment.select(world_origin);
             if e.mesh_id.is_some()
                 || e.procedural_mesh.is_some()
@@ -470,7 +565,7 @@ impl SceneRenderer {
                             last_group = Some((group_key, slot));
                             slot
                         };
-                        buffers.group_lists.push(slot, instance);
+                        buffers.group_lists.push(slot, instance, None);
                     }
                 }
             } else {
@@ -522,7 +617,10 @@ impl SceneRenderer {
                         "Generated primitive geometry has UV0 only; authored maps cannot select UV1",
                     ));
                 }
-                let mut instance = Instance::with_model(world, e.color, e.roughness, e.metallic);
+                let mut instance = prepared.map_or_else(
+                    || Instance::with_model(world, e.color, e.roughness, e.metallic),
+                    |p| p.instance,
+                );
                 instance.normal[0][3] = fade;
                 if let Some(blend) = terrain_blend {
                     instance.material[2] = -1. - blend;
@@ -552,7 +650,9 @@ impl SceneRenderer {
                         last_group = Some((group_key, slot));
                         slot
                     };
-                    buffers.group_lists.push(slot, instance);
+                    buffers
+                        .group_lists
+                        .push(slot, instance, prepared.and_then(|p| p.world_bounds));
                 }
             }
         }
@@ -583,34 +683,63 @@ impl SceneRenderer {
             buffers.group_order.sort_unstable_by(|&a, &b| {
                 let (ga, ma, sa) = &buffers.group_keys[a];
                 let (gb, mb, sb) = &buffers.group_keys[b];
-                self.cmp_geometry(*ga, *gb)
+                let prog_ord = match (ma.program, mb.program) {
+                    (Some(pa), Some(pb)) => programs
+                        .programs
+                        .key_of(pa)
+                        .cmp(programs.programs.key_of(pb)),
+                    _ => ma.program.cmp(&mb.program),
+                };
+                prog_ord
+                    .then_with(|| self.cmp_geometry(*ga, *gb))
                     .then_with(|| self.cmp_material_key(&programs, ma, mb))
                     .then_with(|| sa.cmp(sb))
             });
         }
         buffers.batches.reserve(buffers.group_order.len());
+        buffers.bounds_spans.clear();
+        let mut total_bounded_instances = 0usize;
+        let mut max_bounded_end = 0usize;
         for &slot in buffers.group_order.iter() {
             let (geometry, material, skin) = buffers.group_keys[slot];
             let start = buffers.instances.len() as u32;
-            buffers.group_lists.extend_into(slot, buffers.instances);
-            let end = buffers.instances.len() as u32;
             let has_vertex_program = material
                 .program
                 .is_some_and(|id| programs.programs.by_id(id).source.vertex.is_some());
-            let world_bounds = if skin.is_some()
-                || matches!(geometry, Geometry::Morphed(..))
-                || has_vertex_program
-                || start == end
-            {
+            let batch_idx = buffers.batches.len();
+            let unbounded =
+                skin.is_some() || matches!(geometry, Geometry::Morphed(..)) || has_vertex_program;
+            let bounds_len_before = buffers.instance_world_bounds.len();
+            if !unbounded && bounds_len_before < start as usize {
+                buffers
+                    .instance_world_bounds
+                    .resize(start as usize, (Vec3::ZERO, Vec3::ZERO));
+            }
+            let precomputed_bounds = buffers.group_lists.extend_into(
+                slot,
+                buffers.instances,
+                buffers.instance_world_bounds,
+                !unbounded,
+            );
+            let end = buffers.instances.len() as u32;
+            let world_bounds = if unbounded || start == end {
+                buffers.instance_world_bounds.truncate(bounds_len_before);
                 None
+            } else if let Some(wb) = precomputed_bounds {
+                Some(wb)
             } else {
-                Some(compute_batch_world_bounds(
-                    self.geometry(&geometry).local_bounds,
-                    buffers.instances,
-                    start as usize,
-                    end as usize,
-                    buffers.instance_world_bounds,
-                ))
+                buffers.instance_world_bounds.truncate(bounds_len_before);
+                let (local_min, local_max) = self.geometry(&geometry).local_bounds;
+                buffers.bounds_spans.push(BoundsSpan {
+                    batch_idx,
+                    start,
+                    end,
+                    local_min,
+                    local_max,
+                });
+                total_bounded_instances += (end - start) as usize;
+                max_bounded_end = max_bounded_end.max(end as usize);
+                None
             };
             let cull_back =
                 batch_cull_back(&material, &buffers.instances[start as usize..end as usize]);
@@ -629,6 +758,58 @@ impl SceneRenderer {
             });
         }
         drop(programs);
+        if total_bounded_instances >= 4_096 && crate::parallel::worker_count() > 1 {
+            if buffers.instance_world_bounds.len() < max_bounded_end {
+                buffers
+                    .instance_world_bounds
+                    .resize(max_bounded_end, (Vec3::ZERO, Vec3::ZERO));
+            }
+            let spans = buffers.bounds_spans.as_slice();
+            let instances = buffers.instances.as_slice();
+            crate::parallel::for_each_chunk_mut(
+                &mut buffers.instance_world_bounds[..max_bounded_end],
+                1_024,
+                |offset, chunk| {
+                    let mut span_idx = spans.partition_point(|s| (s.end as usize) <= offset);
+                    for (i, dst) in chunk.iter_mut().enumerate() {
+                        let inst_idx = offset + i;
+                        while span_idx < spans.len() && (spans[span_idx].end as usize) <= inst_idx {
+                            span_idx += 1;
+                        }
+                        if let Some(span) = spans.get(span_idx)
+                            && inst_idx >= span.start as usize
+                        {
+                            *dst = gpu_bounds::transform_aabb(
+                                span.local_min,
+                                span.local_max,
+                                Mat4::from_cols_array_2d(&instances[inst_idx].model),
+                            );
+                        }
+                    }
+                },
+            );
+            for span in spans {
+                let mut bmin = Vec3::splat(f32::INFINITY);
+                let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+                for &(imin, imax) in
+                    &buffers.instance_world_bounds[span.start as usize..span.end as usize]
+                {
+                    bmin = bmin.min(imin);
+                    bmax = bmax.max(imax);
+                }
+                buffers.batches[span.batch_idx].world_bounds = Some((bmin, bmax));
+            }
+        } else {
+            for span in buffers.bounds_spans.iter() {
+                buffers.batches[span.batch_idx].world_bounds = Some(compute_batch_world_bounds(
+                    (span.local_min, span.local_max),
+                    buffers.instances,
+                    span.start as usize,
+                    span.end as usize,
+                    buffers.instance_world_bounds,
+                ));
+            }
+        }
         let static_count = if presence.instance_set || !self.instance_sets.is_empty() {
             self.append_instance_sets(entities, environment, buffers.batches)?
         } else {
@@ -653,51 +834,14 @@ impl SceneRenderer {
         &mut self,
         buffers: &mut TransparentBuildBuffers<'_, 'b>,
     ) -> Result<(), RenderError> {
-        for (depth, (geometry, material, skin, instance, entity, index)) in
-            buffers.transparent.drain(..)
+        for (pending_idx, &(depth, (_, _, _, _, entity, index))) in
+            buffers.transparent.iter().enumerate()
         {
             buffers.transparent_order.push(particles::TransparentEntry {
                 depth,
                 entity,
                 index,
-                item: particles::TransparentItem::Mesh(buffers.batches.len()),
-            });
-            let has_vertex_program = material.program.is_some_and(|id| {
-                self.programs
-                    .borrow()
-                    .programs
-                    .by_id(id)
-                    .source
-                    .vertex
-                    .is_some()
-            });
-            let world_bounds = if skin.is_some()
-                || matches!(geometry, Geometry::Morphed(..))
-                || has_vertex_program
-            {
-                None
-            } else {
-                let (lmin, lmax) = self.geometry(&geometry).local_bounds;
-                Some(gpu_bounds::transform_aabb(
-                    lmin,
-                    lmax,
-                    Mat4::from_cols_array_2d(&instance.model),
-                ))
-            };
-            let start = buffers.instances.len() as u32;
-            buffers.instances.push(instance);
-            buffers.batches.push(Batch {
-                static_instances: None,
-                casts_shadow: true,
-                world_bounds,
-                geometry,
-                material,
-                material_slot: 0,
-                skin,
-                blended: true,
-                cull_back: false,
-                start,
-                end: start + 1,
+                item: particles::TransparentItem::Mesh(pending_idx),
             });
         }
         for (index, particle) in buffers.billboards.iter().enumerate() {
@@ -726,6 +870,7 @@ impl SceneRenderer {
             buffers.transparent_sort_order,
         );
         staging::reserve_bounded(buffers.billboard_instances, buffers.billboards.len());
+        let programs = self.programs.borrow();
         for entry in buffers.transparent_order.drain(..) {
             match entry.item {
                 particles::TransparentItem::Trail(index) => {
@@ -739,8 +884,74 @@ impl SceneRenderer {
                         .transparent_draws
                         .push(TransparentDraw::Trail(trails::Batch::new(chunk)));
                 }
-                particles::TransparentItem::Mesh(index) => {
-                    buffers.transparent_draws.push(TransparentDraw::Mesh(index));
+                particles::TransparentItem::Mesh(pending_idx) => {
+                    let (_, (geometry, material, skin, instance, _, _)) =
+                        buffers.transparent[pending_idx];
+                    let has_vertex_program = material
+                        .program
+                        .is_some_and(|id| programs.programs.by_id(id).source.vertex.is_some());
+                    let inst_bounds = if skin.is_some()
+                        || matches!(geometry, Geometry::Morphed(..))
+                        || has_vertex_program
+                    {
+                        None
+                    } else {
+                        let (lmin, lmax) = self.geometry(&geometry).local_bounds;
+                        Some(gpu_bounds::transform_aabb(
+                            lmin,
+                            lmax,
+                            Mat4::from_cols_array_2d(&instance.model),
+                        ))
+                    };
+                    let pos = buffers.instances.len() as u32;
+                    buffers.instances.push(instance);
+                    if let Some(&TransparentDraw::Mesh(prev_idx)) = buffers.transparent_draws.last()
+                    {
+                        let prev = &mut buffers.batches[prev_idx];
+                        if prev.static_instances.is_none()
+                            && prev.geometry == geometry
+                            && prev.material == material
+                            && prev.skin == skin
+                            && prev.end == pos
+                            && prev.world_bounds.is_some() == inst_bounds.is_some()
+                        {
+                            if let (Some((pmin, pmax)), Some((imin, imax))) =
+                                (prev.world_bounds, inst_bounds)
+                            {
+                                let needed = pos as usize + 1;
+                                if buffers.instance_world_bounds.len() < needed {
+                                    buffers
+                                        .instance_world_bounds
+                                        .resize(needed, (Vec3::ZERO, Vec3::ZERO));
+                                }
+                                if prev.end == prev.start + 1 {
+                                    buffers.instance_world_bounds[prev.start as usize] =
+                                        (pmin, pmax);
+                                }
+                                buffers.instance_world_bounds[pos as usize] = (imin, imax);
+                                prev.world_bounds = Some((pmin.min(imin), pmax.max(imax)));
+                            }
+                            prev.end = pos + 1;
+                            continue;
+                        }
+                    }
+                    let batch_idx = buffers.batches.len();
+                    buffers.batches.push(Batch {
+                        static_instances: None,
+                        casts_shadow: true,
+                        world_bounds: inst_bounds,
+                        geometry,
+                        material,
+                        material_slot: 0,
+                        skin,
+                        blended: true,
+                        cull_back: false,
+                        start: pos,
+                        end: pos + 1,
+                    });
+                    buffers
+                        .transparent_draws
+                        .push(TransparentDraw::Mesh(batch_idx));
                 }
                 particles::TransparentItem::Particle(index) => {
                     let quad = &buffers.billboards[index].quad;
@@ -771,6 +982,8 @@ impl SceneRenderer {
                 }
             }
         }
+        drop(programs);
+        buffers.transparent.clear();
         if buffers.weighted {
             let gpu_triangles: u64 = if buffers.gpu_visible.is_empty() {
                 0
