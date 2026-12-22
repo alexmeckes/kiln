@@ -1397,3 +1397,25 @@ fn native_play_observation_preserves_dev_and_release_profiles() {
         fs::remove_file(fixture.root.join("game/src/changed.rs")).unwrap();
     }
 }
+
+#[test]
+fn cargo_build_build_dir_env_does_not_change_build_identity() {
+    let fixture = Fixture::new();
+    let baseline = fixture.with(BuildProfile::Dev, BTreeMap::new()).unwrap();
+    let with_build_dir = fixture
+        .with(
+            BuildProfile::Dev,
+            BTreeMap::from([(
+                "CARGO_BUILD_BUILD_DIR".into(),
+                Some("/tmp/custom-shared-cache".into()),
+            )]),
+        )
+        .unwrap();
+    assert_eq!(baseline.source_hash, with_build_dir.source_hash);
+    assert_eq!(
+        baseline.identities.simulation,
+        with_build_dir.identities.simulation
+    );
+    assert_eq!(baseline.identities.native, with_build_dir.identities.native);
+    assert_eq!(baseline.identities.wasm, with_build_dir.identities.wasm);
+}

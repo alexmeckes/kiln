@@ -134,9 +134,10 @@ fn environment(profile: BuildProfile) -> BTreeMap<String, Option<String>> {
     .map(|name| (name.to_owned(), std::env::var(name).ok()))
     .collect::<BTreeMap<_, _>>();
     for (name, value) in std::env::vars().filter(|(key, _)| {
-        key.starts_with("CARGO_PROFILE_")
-            || key.starts_with("CARGO_BUILD_")
-            || key.starts_with("CARGO_TARGET_")
+        key != "CARGO_BUILD_BUILD_DIR"
+            && (key.starts_with("CARGO_PROFILE_")
+                || key.starts_with("CARGO_BUILD_")
+                || key.starts_with("CARGO_TARGET_"))
     }) {
         values.insert(name, Some(value));
     }
@@ -292,6 +293,7 @@ impl SourceObservation {
             settings,
         } = self;
         settings.normalize(&mut environment);
+        environment.remove("CARGO_BUILD_BUILD_DIR");
         let context = json!({"execution_policy":1,"format_version":FORMAT_VERSION,"toolchain":crate::toolchain::prerequisites::rust_channel(),"bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"physics2d":settings.physics2d,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
         let subset = |selected| {
             files
