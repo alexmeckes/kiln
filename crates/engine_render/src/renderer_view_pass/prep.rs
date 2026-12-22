@@ -169,12 +169,14 @@ impl SceneRenderer {
             .iter()
             .filter(|draw| matches!(draw, trails::XyDraw::Quads(_)))
             .count() as u32;
+        let mut resized = false;
         if sprite_quads.len() > self.sprite_capacity {
             self.sprite_capacity = sprite_quads
                 .len()
                 .next_power_of_two()
                 .max(self.sprite_capacity.saturating_mul(2));
             self.sprite_buffer = sprites_gpu::instance_buffer(&self.device, self.sprite_capacity);
+            resized = true;
         }
         if !sprite_quads.is_empty() {
             // Keep CPU staging within PER_BUFFER_LIMIT so 16k-65k sprite frames upload in
@@ -183,12 +185,14 @@ impl SceneRenderer {
             if sprite_quads.len() <= max_chunk {
                 staging::reserve_bounded(upload_scratch, sprite_quads.len());
                 upload_scratch.extend(sprite_quads.iter().map(|q| q.instance));
-                self.queue.write_buffer(
+                self.sprite_upload_cache.write_if_changed(
+                    &self.queue,
                     &self.sprite_buffer,
-                    0,
-                    bytemuck::cast_slice(upload_scratch),
+                    upload_scratch,
+                    resized,
                 );
             } else {
+                self.sprite_upload_cache.invalidate();
                 let stride = std::mem::size_of::<sprites::Instance>() as u64;
                 staging::reserve_bounded(upload_scratch, max_chunk);
                 for (chunk_idx, chunk) in sprite_quads.chunks(max_chunk).enumerate() {
@@ -822,18 +826,19 @@ impl SceneRenderer {
             .iter()
             .filter(|draw| matches!(draw, TransparentDraw::Particles(_)))
             .count();
+        let mut resized = false;
         if buffers.billboard_instances.len() > self.particle_capacity {
             self.particle_capacity = buffers.billboard_instances.len().next_power_of_two();
             self.particle_buffer =
                 sprites_gpu::instance_buffer(&self.device, self.particle_capacity);
+            resized = true;
         }
-        if !buffers.billboard_instances.is_empty() {
-            self.queue.write_buffer(
-                &self.particle_buffer,
-                0,
-                bytemuck::cast_slice(buffers.billboard_instances),
-            );
-        }
+        self.particle_upload_cache.write_if_changed(
+            &self.queue,
+            &self.particle_buffer,
+            buffers.billboard_instances,
+            resized,
+        );
         Ok(())
     }
 

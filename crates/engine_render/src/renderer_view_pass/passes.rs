@@ -191,10 +191,15 @@ impl SceneRenderer {
         }
     }
 
-    pub(super) fn encode_lit_scene_pass(
+    pub(super) fn encode_lit_scene_pass<'t, 'xy>(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         ctx: &LitSceneContext<'_>,
+        merged_transparent: Option<(
+            &TransparentPassContext<'t>,
+            &mut Vec<trails::XyDraw<'xy>>,
+            &[usize],
+        )>,
     ) -> (u32, u32, u32) {
         if self.sky_settings.enabled {
             self.sky_pass.upload(
@@ -283,6 +288,16 @@ impl SceneRenderer {
                 ctx.sprite_material_slots,
                 &ctx.target.soft.group,
             );
+            if let Some((transparent_ctx, xy_draws, xy_materials)) = merged_transparent {
+                let (sorted_cd, sorted_ci) = self.record_sorted_transparent_and_xy_draws(
+                    &mut pass,
+                    transparent_ctx,
+                    xy_draws,
+                    xy_materials,
+                );
+                main_culled_draws = main_culled_draws.saturating_add(sorted_cd);
+                main_culled_instances = main_culled_instances.saturating_add(sorted_ci);
+            }
         }
         if let Some(outlines) = &ctx.target.outline {
             let params = outline::Params::new(
@@ -363,7 +378,7 @@ impl SceneRenderer {
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
-            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            let mut state = TransparentPassState::default();
             for (draw, &material_index) in ctx
                 .transparent_draws
                 .iter()
@@ -403,6 +418,7 @@ impl SceneRenderer {
                         material_slot,
                         soft_group,
                         Some(phase),
+                        &mut state,
                     );
                 }
             }
@@ -422,15 +438,13 @@ impl SceneRenderer {
         (culled_draws, culled_instances)
     }
 
-    pub(super) fn encode_sorted_transparent_and_xy_pass(
+    pub(super) fn encode_sorted_transparent_and_xy_pass<'t, 'xy>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        ctx: &TransparentPassContext<'_>,
-        xy_draws: &mut Vec<trails::XyDraw<'_>>,
+        ctx: &TransparentPassContext<'t>,
+        xy_draws: &mut Vec<trails::XyDraw<'xy>>,
         xy_materials: &[usize],
     ) -> (u32, u32) {
-        let mut culled_draws = 0u32;
-        let mut culled_instances = 0u32;
         let has_sorted_pass_draws = !xy_draws.is_empty()
             || !ctx.gpu_visible.is_empty()
             || ctx
@@ -440,7 +454,6 @@ impl SceneRenderer {
         if !has_sorted_pass_draws {
             return (0, 0);
         }
-        let soft_group = &ctx.target.soft.group;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Sorted or additive transparency and XY overlays"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -463,7 +476,20 @@ impl SceneRenderer {
             ..Default::default()
         });
         self.set_world_viewport(&mut pass, ctx.target.size);
-        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+        self.record_sorted_transparent_and_xy_draws(&mut pass, ctx, xy_draws, xy_materials)
+    }
+
+    fn record_sorted_transparent_and_xy_draws<'t, 'xy>(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        ctx: &TransparentPassContext<'t>,
+        xy_draws: &mut Vec<trails::XyDraw<'xy>>,
+        xy_materials: &[usize],
+    ) -> (u32, u32) {
+        let mut culled_draws = 0u32;
+        let mut culled_instances = 0u32;
+        let soft_group = &ctx.target.soft.group;
+        let mut transparent_state = TransparentPassState::default();
         for (draw, &material_index) in ctx
             .transparent_draws
             .iter()
@@ -492,31 +518,34 @@ impl SceneRenderer {
                     (_, None) => unreachable!(),
                 };
                 self.draw_transparent(
-                    &mut pass,
+                    pass,
                     draw,
                     ctx.batches,
                     material,
                     material_slot,
                     soft_group,
                     None,
+                    &mut transparent_state,
                 );
             }
         }
         let mut xy_quad_pipeline: Option<(Option<interner::ProgramId>, bool)> = None;
         let mut xy_quad_material_slot: Option<usize> = None;
         let mut xy_quad_shared_bound = false;
+        let mut xy_trail_state = TransparentPassState::default();
         for (draw, &material_index) in xy_draws.drain(..).zip(xy_materials.iter()) {
             let material = &ctx.sprite_materials[material_index];
             let material_slot = ctx.sprite_material_slots[material_index];
             let trails::XyDraw::Quads(batch) = draw else {
                 if let trails::XyDraw::Trail(batch) = draw {
                     self.draw_trail_batch(
-                        &mut pass,
+                        pass,
                         &batch,
                         material,
                         material_slot,
                         soft_group,
                         None,
+                        &mut xy_trail_state,
                     );
                     xy_quad_pipeline = None;
                     xy_quad_material_slot = None;
@@ -524,6 +553,7 @@ impl SceneRenderer {
                 }
                 continue;
             };
+            xy_trail_state = TransparentPassState::default();
             let pipeline_key = (material.program, batch.additive);
             if xy_quad_pipeline != Some(pipeline_key) {
                 if let Some(id) = material.program {
@@ -557,7 +587,7 @@ impl SceneRenderer {
             pass.draw(0..6, batch.start..batch.end);
         }
         self.draw_gpu_particles(
-            &mut pass,
+            pass,
             ctx.entities,
             ctx.gpu_visible,
             soft_group,
@@ -577,11 +607,7 @@ impl SceneRenderer {
         line_counts: OverlayLineCounts,
     ) {
         if let Some(effects) = &target.effects {
-            self.queue.write_buffer(
-                &effects.settings,
-                0,
-                bytemuck::cast_slice(&[self.presentation_time, 0., 0., 0.]),
-            );
+            effects.upload_time(&self.queue, self.presentation_time);
             let programs = self.programs.borrow();
             for (index, (material, &material_slot)) in post_materials
                 .iter()

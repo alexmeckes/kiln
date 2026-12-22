@@ -1,6 +1,7 @@
 //! Ordered fullscreen programs share two targets per view. The final pass always
 //! writes ping[0], so tone bindings and allocations survive live chain edits.
 use super::post;
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone)]
 pub(super) struct Pipelines {
@@ -12,6 +13,7 @@ pub(super) struct Targets {
     pub ping: [wgpu::TextureView; 2],
     pub inputs: [wgpu::BindGroup; 3],
     pub settings: wgpu::Buffer,
+    last_time: Rc<Cell<Option<u32>>>,
 }
 pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -71,6 +73,18 @@ impl Targets {
             ping,
             inputs,
             settings,
+            last_time: Rc::new(Cell::new(None)),
+        }
+    }
+    pub fn upload_time(&self, queue: &wgpu::Queue, presentation_time: f32) {
+        let bits = presentation_time.to_bits();
+        if self.last_time.get() != Some(bits) {
+            self.last_time.set(Some(bits));
+            queue.write_buffer(
+                &self.settings,
+                0,
+                bytemuck::cast_slice(&[presentation_time, 0., 0., 0.]),
+            );
         }
     }
     pub fn encode(

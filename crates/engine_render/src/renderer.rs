@@ -391,6 +391,9 @@ pub struct SceneRenderer {
     view_receipts: Vec<ViewReceipt>,
     presentation_time: f32,
     camera_buffer: wgpu::Buffer,
+    camera_uniforms_uploaded: Option<Box<Uniforms>>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    camera_uniform_uploads: u64,
     camera_layout: wgpu::BindGroupLayout,
     camera_group: wgpu::BindGroup,
     shadow_group: wgpu::BindGroup,
@@ -403,8 +406,10 @@ pub struct SceneRenderer {
     local_shadow_depth_dirty: bool,
     /// Persistent per-face uniform buffers and bind groups for local shadow atlas faces.
     local_shadow_uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    local_shadow_uniforms_uploaded: Vec<Option<Box<Uniforms>>>,
     /// Persistent uniform buffer & bind group for directional shadow cascade 1 (far), allocated lazily when `cascades == 2`.
     far_shadow_uniforms: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    far_shadow_uniforms_uploaded: Option<Box<Uniforms>>,
     shadow_sampler: wgpu::Sampler,
     shadow_alloc: stability::ShadowAlloc,
     /// The authored shadow box of the draw in progress; None is today's refit.
@@ -459,6 +464,11 @@ pub struct SceneRenderer {
     view_textures: Vec<(String, GpuTexture)>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
+    instance_upload_cache: UploadCache<Instance>,
+    particle_upload_cache: UploadCache<sprites::Instance>,
+    sprite_upload_cache: UploadCache<sprites::Instance>,
+    trail_upload_cache: UploadCache<trails::Vertex>,
+    line_upload_cache: UploadCache<LineVertex>,
     instance_tables: BTreeMap<String, engine_model::instances::InstanceTable>,
     instance_sets: BTreeMap<String, instance_sets::CachedSet>,
     instance_set_receipts: Vec<serde_json::Value>,
