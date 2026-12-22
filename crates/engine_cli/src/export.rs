@@ -267,11 +267,17 @@ pub struct ExportOptions {
     #[arg(long)]
     pub height: Option<u32>,
     /// Native desktop only: stage content with the native application and skip the web
-    /// (Wasm, wasm-bindgen) build entirely. Chosen automatically when that build cannot
-    /// be produced on this host; the receipt reports `web_build`.
+    /// (Wasm, wasm-bindgen) build entirely. This is the default for native desktop exports
+    /// unless `--include-web` is passed; `--native-only` is retained for compatibility and
+    /// the receipt reports `web_build`.
     #[arg(long)]
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub native_only: bool,
+    /// Native desktop only: also compile and pair the Wasm/web publication
+    /// (`application_build.build_id`) instead of skipping Wasm by default.
+    #[arg(long, conflicts_with = "native_only")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub include_web: bool,
     /// Desktop only: write `steam_appid.txt` into the exported package root for Steamworks builds.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -340,7 +346,8 @@ pub fn options_schema() -> Value {
                 "backend":{"type":"string","enum":["auto","webgl","webgpu","native"],"description":"Omitted: native for macos, windows, linux, android and ios; webgl for web. webgl, webgpu and auto select the opt-in WebView shell on macos and windows."},
                 "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
                 "height":{"type":"integer","minimum":240,"maximum":8192,"default":720},
-                "native_only":{"type":"boolean","default":false,"description":"Native desktop exports only: stage content with the native application and skip the Wasm/wasm-bindgen build. Selected automatically when the web build is unavailable on this host; the result reports web_build."},
+                "native_only":{"type":"boolean","default":false,"description":"Native desktop exports only: stage content with the native application and skip the Wasm/wasm-bindgen build. Default for native desktop exports unless include_web is set; retained for compatibility and the result reports web_build."},
+                "include_web":{"type":"boolean","default":false,"description":"Native desktop exports only: also build and pair the Wasm/web publication (application_build.build_id) instead of skipping Wasm by default."},
                 "steam_appid":{"type":"integer","minimum":1,"description":"Desktop only: write steam_appid.txt for Steamworks packaging."}
             }})
         })
@@ -466,10 +473,24 @@ impl Project {
             options.target,
             ExportTarget::Macos | ExportTarget::Windows | ExportTarget::Linux
         );
+        if options.native_only && options.include_web {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "--include-web cannot be combined with --native-only",
+                json!({"target":options.target,"backend":backend}),
+            ));
+        }
         if options.native_only && !(desktop_target && backend == DesktopBackend::Native) {
             return Err(CliError::new(
                 "invalid_export_options",
                 "--native-only requires a macos, windows, or linux target with the native backend",
+                json!({"target":options.target,"backend":backend}),
+            ));
+        }
+        if options.include_web && !(desktop_target && backend == DesktopBackend::Native) {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "--include-web requires a macos, windows, or linux target with the native backend",
                 json!({"target":options.target,"backend":backend}),
             ));
         }
@@ -524,7 +545,8 @@ impl Project {
             && desktop_target
             && backend == DesktopBackend::Native
             && !engine_runtime::has_application()
-            && let Some(reason) = native_only_reason(self, web, options.native_only)
+            && let Some(reason) =
+                native_only_reason(self, web, options.native_only, options.include_web)
         {
             return self.export_native_only(relative, output, &options, config.clone(), reason);
         }
@@ -582,11 +604,20 @@ impl Project {
 }
 
 /// Why a native desktop export skips the web build, or `None` to keep the paired route.
-/// The paired route stays the default while it is available so its publication
-/// (`application_build.build_id`) and native/Wasm replay evidence are unchanged.
-fn native_only_reason(project: &Project, web: &Path, requested: bool) -> Option<&'static str> {
+/// Native desktop packages contain no browser runtime, so they skip Wasm by default
+/// (`native_backend_default`) unless `--include-web` (`include_web: true`) opts back
+/// into the paired native/Wasm publication route.
+fn native_only_reason(
+    project: &Project,
+    web: &Path,
+    requested: bool,
+    include_web: bool,
+) -> Option<&'static str> {
     if requested {
         return Some("requested");
+    }
+    if !include_web {
+        return Some("native_backend_default");
     }
     if crate::toolchain::has_manifest(project.root())
         && !crate::scripted_runtime::is_scripted_project(project.root())
@@ -2292,18 +2323,26 @@ mod tests {
     }
 
     #[test]
-    fn native_only_is_chosen_when_asked_or_when_the_web_build_is_absent() {
+    fn native_only_is_chosen_by_default_and_include_web_opts_into_paired_route() {
         let (_directory, project, web) = fixture();
-        // The bundled fixture has `web/pkg`: the paired route stays the default.
-        assert_eq!(native_only_reason(&project, &web, false), None);
-        assert_eq!(native_only_reason(&project, &web, true), Some("requested"));
+        // Native desktop exports skip Wasm by default unless `--include-web` is passed.
+        assert_eq!(
+            native_only_reason(&project, &web, false, false),
+            Some("native_backend_default")
+        );
+        assert_eq!(
+            native_only_reason(&project, &web, true, false),
+            Some("requested")
+        );
+        // With `include_web = true` and `web/pkg` present, the paired route is selected.
+        assert_eq!(native_only_reason(&project, &web, false, true), None);
         fs::remove_dir_all(web.join("pkg")).unwrap();
         assert_eq!(
-            native_only_reason(&project, &web, false),
+            native_only_reason(&project, &web, false, true),
             Some("web_build_missing")
         );
 
-        // The flag is refused before any build where there is no native desktop player.
+        // Both `--native-only` and `--include-web` are refused where there is no native desktop player.
         for (target, backend) in [
             (ExportTarget::Web, None),
             (ExportTarget::Android, Some(DesktopBackend::Native)),
@@ -2313,21 +2352,51 @@ mod tests {
             if target.validate_host().is_err() {
                 continue;
             }
+            for (native_only, include_web) in [(true, false), (false, true)] {
+                let err = project
+                    .export_with_options(
+                        "scene.json",
+                        &web,
+                        &project.root().join("exports/native-only"),
+                        ExportOptions {
+                            target,
+                            backend,
+                            native_only,
+                            include_web,
+                            app_id: Some("com.example.game".into()),
+                            ..ExportOptions::default()
+                        },
+                    )
+                    .unwrap_err();
+                assert_eq!(err.code, "invalid_export_options", "{target:?}");
+            }
+        }
+        // Combining both flags is refused over API/MCP even on a native desktop target.
+        let host_desktop = if cfg!(target_os = "macos") {
+            Some(ExportTarget::Macos)
+        } else if cfg!(target_os = "windows") {
+            Some(ExportTarget::Windows)
+        } else if cfg!(target_os = "linux") {
+            Some(ExportTarget::Linux)
+        } else {
+            None
+        };
+        if let Some(target) = host_desktop {
             let err = project
                 .export_with_options(
                     "scene.json",
                     &web,
-                    &project.root().join("exports/native-only"),
+                    &project.root().join("exports/both"),
                     ExportOptions {
                         target,
-                        backend,
                         native_only: true,
+                        include_web: true,
                         app_id: Some("com.example.game".into()),
                         ..ExportOptions::default()
                     },
                 )
                 .unwrap_err();
-            assert_eq!(err.code, "invalid_export_options", "{target:?}");
+            assert_eq!(err.code, "invalid_export_options");
         }
         let cli = crate::Cli::try_parse_from([
             "engine",
@@ -2347,9 +2416,32 @@ mod tests {
             panic!("expected export");
         };
         assert!(options.native_only);
-        // Omitted, the field leaves a request's bytes unchanged.
+        assert!(!options.include_web);
+
+        let cli_web = crate::Cli::try_parse_from([
+            "engine",
+            "export",
+            "--scene",
+            "scene.json",
+            "--output",
+            "exports/game",
+            "--target",
+            "linux",
+            "--app-id",
+            "com.example.game",
+            "--include-web",
+        ])
+        .unwrap();
+        let crate::Command::Export { options, .. } = cli_web.command else {
+            panic!("expected export");
+        };
+        assert!(!options.native_only);
+        assert!(options.include_web);
+
+        // Omitted, neither field alters a serialized request's bytes.
         let defaults = serde_json::to_value(ExportOptions::default()).unwrap();
         assert!(defaults.get("native_only").is_none());
+        assert!(defaults.get("include_web").is_none());
     }
 
     #[test]
@@ -2626,12 +2718,19 @@ mod tests {
             "com.studio.prismdash"
         );
 
-        // 2. native_only_reason never tries Rust toolchain checks for scripted projects.
-        assert_eq!(native_only_reason(&project, &web, true), Some("requested"));
-        assert_eq!(native_only_reason(&project, &web, false), None);
+        // 2. native_only_reason skips Wasm by default and never tries Rust toolchain checks for scripted projects.
+        assert_eq!(
+            native_only_reason(&project, &web, true, false),
+            Some("requested")
+        );
+        assert_eq!(
+            native_only_reason(&project, &web, false, false),
+            Some("native_backend_default")
+        );
+        assert_eq!(native_only_reason(&project, &web, false, true), None);
         let missing_pkg_web = tempfile::tempdir().unwrap();
         assert_eq!(
-            native_only_reason(&project, missing_pkg_web.path(), false),
+            native_only_reason(&project, missing_pkg_web.path(), false, true),
             Some("web_build_missing")
         );
 

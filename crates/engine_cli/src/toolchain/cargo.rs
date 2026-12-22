@@ -19,6 +19,7 @@ use std::{
 
 pub(super) const ISOLATED_BUILD_DIR_ENV: &str = "ENGINE_ISOLATED_BUILD_DIR";
 pub(super) const DISABLE_FAST_LINKER_ENV: &str = "ENGINE_DISABLE_FAST_LINKER";
+pub(super) const CODEGEN_BACKEND_ENV: &str = "ENGINE_CODEGEN_BACKEND";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum BuildDirResolution {
@@ -218,6 +219,73 @@ fn resolve_build_dir_with(
     resolve_build_dir_for_phase_with(root, sdk, isolated, os_cache_root, CargoPhase::NativeBuild)
 }
 
+/// Resolve the shared SDK-scoped Cargo `build.build-dir` for native desktop player
+/// and shell builds (`<sdk>/.engine-cache/build-desktop`, falling back to OS cache
+/// or `<project>/.engine/desktop-target`). Honors `ENGINE_ISOLATED_BUILD_DIR=1`.
+pub(super) fn resolve_desktop_build_dir(project: &Path, sdk: &Path) -> BuildDirResolution {
+    let isolated = env_flag_enabled(std::env::var_os(ISOLATED_BUILD_DIR_ENV).as_deref());
+    let xdg = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let os_cache = os_cache_root_from(xdg.as_deref(), home.as_deref(), local_app_data.as_deref());
+    resolve_desktop_build_dir_with(project, sdk, isolated, os_cache.as_deref())
+}
+
+fn resolve_desktop_build_dir_with(
+    project: &Path,
+    sdk: &Path,
+    isolated: bool,
+    os_cache_root: Option<&Path>,
+) -> BuildDirResolution {
+    let private = project.join(".engine/desktop-target");
+    if isolated || sdk.as_os_str().is_empty() {
+        return BuildDirResolution::ProjectPrivate(private);
+    }
+    let Ok(canonical_sdk) = fs::canonicalize(sdk) else {
+        return BuildDirResolution::ProjectPrivate(private);
+    };
+    if let Ok(canonical_project) = fs::canonicalize(project)
+        && canonical_sdk == canonical_project
+    {
+        return BuildDirResolution::ProjectPrivate(private);
+    }
+    if let Some(dir) = ensure_writable_dir(&canonical_sdk.join(".engine-cache/build-desktop")) {
+        return BuildDirResolution::SharedSdk(dir);
+    }
+    if let Some(cache_root) = os_cache_root {
+        let mut os_dir = os_cache_build_dir(&canonical_sdk, cache_root);
+        let name = os_dir
+            .file_name()
+            .map(|n| format!("{}-desktop", n.to_string_lossy()))
+            .unwrap_or_else(|| "desktop".to_owned());
+        os_dir.set_file_name(name);
+        if let Some(dir) = ensure_writable_dir(&os_dir) {
+            return BuildDirResolution::SharedSdk(dir);
+        }
+    }
+    BuildDirResolution::ProjectPrivate(private)
+}
+
+/// Configure `--target-dir` (keeping final executables in `target`) and a shared
+/// SDK-scoped `build.build-dir` (`<sdk>/.engine-cache/build-desktop`) so desktop
+/// player and shell builds reuse compiled `wgpu`/`engine_render`/`engine_desktop`
+/// crates across games.
+pub(super) fn desktop_target_dir(command: &mut Process, project: &Path, sdk: &Path, target: &Path) {
+    target_dir(command, target);
+    let resolution = resolve_desktop_build_dir(project, sdk);
+    if let BuildDirResolution::SharedSdk(shared) = &resolution {
+        let arg = format!(
+            "build.build-dir={}",
+            toml::Value::String(shared.to_string_lossy().into_owned())
+        );
+        command.args(["--config", &arg]);
+    }
+    command
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env_remove(ISOLATED_BUILD_DIR_ENV)
+        .env_remove(DISABLE_FAST_LINKER_ENV);
+}
+
 /// Split total execution jobs across concurrent Wasm and Native Cargo builds
 /// without oversubscribing host cores.
 pub(super) fn split_parallel_jobs(total: u16) -> (u16, u16) {
@@ -331,7 +399,7 @@ fn detect_linux_fast_linker() -> Option<&'static str> {
     })
 }
 
-fn apply_fast_linker(command: &mut Process, root: &Path, phase: CargoPhase) {
+pub(super) fn apply_fast_linker(command: &mut Process, root: &Path, phase: CargoPhase) {
     #[cfg(target_os = "linux")]
     {
         let disabled = env_flag_enabled(std::env::var_os(DISABLE_FAST_LINKER_ENV).as_deref());
@@ -353,6 +421,97 @@ fn apply_fast_linker(command: &mut Process, root: &Path, phase: CargoPhase) {
             env_has_custom_linker::<std::iter::Empty<(&str, &str)>, &str, &str>,
         );
     }
+}
+
+fn detect_cranelift_backend() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let Ok(output) = Process::new("rustc")
+            .args([super::prerequisites::rust_selector(), "--print", "sysroot"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            return false;
+        };
+        if !output.status.success() {
+            return false;
+        }
+        let sysroot = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+        let rustlib = sysroot.join("lib/rustlib");
+        let Ok(entries) = fs::read_dir(&rustlib) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let backends = entry.path().join("codegen-backends");
+            let Ok(files) = fs::read_dir(&backends) else {
+                continue;
+            };
+            for file in files.flatten() {
+                if file
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("rustc_codegen_cranelift")
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
+fn dev_codegen_backend_args(
+    requested: Option<&std::ffi::OsStr>,
+    profile: BuildProfile,
+    phase: CargoPhase,
+    cranelift_available: bool,
+) -> Option<[&'static str; 4]> {
+    if profile != BuildProfile::Dev
+        || matches!(phase, CargoPhase::WasmBuild)
+        || !cranelift_available
+    {
+        return None;
+    }
+    let value = requested?.to_str()?.trim();
+    if value.eq_ignore_ascii_case("cranelift") {
+        Some([
+            "-Z",
+            "codegen-backend",
+            "--config",
+            "profile.dev.codegen-backend=\"cranelift\"",
+        ])
+    } else {
+        None
+    }
+}
+
+/// Opt-in fast dev codegen backend via `ENGINE_CODEGEN_BACKEND=cranelift` when
+/// the pinned toolchain ships the Cranelift codegen backend. Strictly dev-only
+/// and native-only: never alters release builds, Wasm builds, or build identity.
+pub(super) fn apply_dev_codegen_backend(
+    command: &mut Process,
+    profile: BuildProfile,
+    phase: CargoPhase,
+) {
+    let requested = std::env::var_os(CODEGEN_BACKEND_ENV);
+    let wants_cranelift = requested
+        .as_deref()
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("cranelift"));
+    if wants_cranelift
+        && profile == BuildProfile::Dev
+        && !matches!(phase, CargoPhase::WasmBuild)
+        && let Some(args) = dev_codegen_backend_args(
+            requested.as_deref(),
+            profile,
+            phase,
+            detect_cranelift_backend(),
+        )
+    {
+        command.args(args);
+    }
+    command.env_remove(CODEGEN_BACKEND_ENV);
 }
 
 const CAPTURE_BYTES: usize = 128 * 1024;
@@ -618,6 +777,7 @@ pub(super) fn run_cargo_with_jobs(
         command.args(["--config", &format!("build.jobs={clamped}")]);
     }
     apply_fast_linker(&mut command, root, phase);
+    apply_dev_codegen_backend(&mut command, profile, phase);
     use super::cli_source_stamp::{CLI, RENDERER};
     let wasm = matches!(phase, CargoPhase::WasmBuild);
     let cli_stamp = bindings
@@ -1566,5 +1726,106 @@ mod tests {
         assert_eq!(split_parallel_jobs(2), (1, 1));
         assert_eq!(split_parallel_jobs(5), (2, 3));
         assert_eq!(split_parallel_jobs(18), (9, 9));
+    }
+
+    #[test]
+    fn desktop_build_dir_shares_sdk_cache_and_honors_isolation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sdk = tmp.path().join("sdk");
+        let game_a = tmp.path().join("game_a");
+        let game_b = tmp.path().join("game_b");
+        let os_cache = tmp.path().join("os_cache");
+        fs::create_dir_all(&sdk).unwrap();
+        fs::create_dir_all(&game_a).unwrap();
+        fs::create_dir_all(&game_b).unwrap();
+
+        let res_a = resolve_desktop_build_dir_with(&game_a, &sdk, false, Some(&os_cache));
+        let res_b = resolve_desktop_build_dir_with(&game_b, &sdk, false, Some(&os_cache));
+        assert_eq!(res_a, res_b);
+        assert_eq!(
+            res_a,
+            BuildDirResolution::SharedSdk(
+                fs::canonicalize(sdk.join(".engine-cache/build-desktop")).unwrap()
+            )
+        );
+
+        let isolated = resolve_desktop_build_dir_with(&game_a, &sdk, true, Some(&os_cache));
+        assert_eq!(
+            isolated,
+            BuildDirResolution::ProjectPrivate(game_a.join(".engine/desktop-target"))
+        );
+
+        // Read-only SDK falls back to an OS cache `-desktop` sibling directory.
+        let ro_sdk = tmp.path().join("ro_sdk");
+        fs::create_dir_all(&ro_sdk).unwrap();
+        fs::write(ro_sdk.join(".engine-cache"), b"file").unwrap();
+        let os_res = resolve_desktop_build_dir_with(&game_a, &ro_sdk, false, Some(&os_cache));
+        assert!(matches!(os_res, BuildDirResolution::SharedSdk(_)));
+        assert!(
+            os_res
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("-desktop")
+        );
+
+        // `desktop_target_dir` keeps `--target-dir` project-private while setting `build.build-dir`.
+        let mut cmd = Process::new("cargo");
+        let target = game_a.join(".engine/desktop-target");
+        desktop_target_dir(&mut cmd, &game_a, &sdk, &target);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--target-dir" && w[1] == target.to_string_lossy())
+        );
+        assert!(args.iter().any(|a| a.starts_with("build.build-dir=")));
+    }
+
+    #[test]
+    fn dev_codegen_backend_is_dev_native_opt_in_only() {
+        use std::ffi::OsStr;
+        let cranelift = Some(OsStr::new("cranelift"));
+        assert!(
+            dev_codegen_backend_args(cranelift, BuildProfile::Dev, CargoPhase::NativeBuild, true)
+                .is_some()
+        );
+        assert!(
+            dev_codegen_backend_args(cranelift, BuildProfile::Dev, CargoPhase::DesktopBuild, true)
+                .is_some()
+        );
+        assert!(
+            dev_codegen_backend_args(cranelift, BuildProfile::Dev, CargoPhase::WasmBuild, true)
+                .is_none()
+        );
+        assert!(
+            dev_codegen_backend_args(
+                cranelift,
+                BuildProfile::Release,
+                CargoPhase::NativeBuild,
+                true
+            )
+            .is_none()
+        );
+        assert!(
+            dev_codegen_backend_args(cranelift, BuildProfile::Dev, CargoPhase::NativeBuild, false)
+                .is_none()
+        );
+        assert!(
+            dev_codegen_backend_args(
+                Some(OsStr::new("llvm")),
+                BuildProfile::Dev,
+                CargoPhase::NativeBuild,
+                true
+            )
+            .is_none()
+        );
+        assert!(
+            dev_codegen_backend_args(None, BuildProfile::Dev, CargoPhase::NativeBuild, true)
+                .is_none()
+        );
     }
 }

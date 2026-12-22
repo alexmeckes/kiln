@@ -582,6 +582,9 @@ pub enum Command {
         /// Portable Git repository URL for Kiln crates instead of a local SDK path.
         #[arg(long, conflicts_with = "sdk_path")]
         sdk_git: Option<String>,
+        /// Omit `app_web/` and Wasm dependencies to scaffold a pure-native desktop Rust project.
+        #[arg(long)]
+        native_only: bool,
         /// Emit single-line compact JSON output.
         #[arg(long)]
         compact: bool,
@@ -1682,6 +1685,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             scripted_args,
             sdk_path,
             sdk_git,
+            native_only,
             compact: _,
         } => {
             if scripted_args.scripted {
@@ -1692,7 +1696,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 return toolchain::scaffold_with_options(
                     &path,
                     parsed,
-                    toolchain::ScaffoldOptions { sdk_path, sdk_git },
+                    toolchain::ScaffoldOptions {
+                        sdk_path,
+                        sdk_git,
+                        native_only,
+                    },
                 );
             }
             // create_dir refuses an existing directory, so new never replaces user files.
