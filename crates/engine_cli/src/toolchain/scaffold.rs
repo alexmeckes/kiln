@@ -342,11 +342,10 @@ pub fn scaffold_with_options(
         package("game"),
         sdk_dep("engine_core", "")
     );
-    game.push_str(&format!(
-        "{}\n{}\n",
-        sdk_dep("engine_features", ""),
-        sdk_dep("engine_physics", ""),
-    ));
+    game.push_str(&format!("{}\n", sdk_dep("engine_features", "")));
+    if manifest.build.physics3d {
+        game.push_str(&format!("{}\n", sdk_dep("engine_physics", "")));
+    }
     if manifest.build.physics2d {
         game.push_str(&format!("{}\n", sdk_dep("engine_physics2d", "")));
     }
@@ -355,12 +354,15 @@ pub fn scaffold_with_options(
         sdk_dep("engine_model", "")
     ));
     let native = format!(
-        r#"{}[[bin]]
+        r#"{}[features]
+default = ["full-cli"]
+full-cli = ["engine_cli/full-cli"]
+engine-feedback-worker = []
+
+[[bin]]
 name = "engine_project"
 path = "src/main.rs"
-
-[features]
-engine-feedback-worker = []
+required-features = ["full-cli"]
 
 [[example]]
 name = "engine_project"
@@ -370,7 +372,7 @@ required-features = ["engine-feedback-worker"]
 [[example]]
 name = "engine_authoring"
 path = "src/authoring.rs"
-required-features = ["engine-feedback-worker"]
+required-features = ["full-cli", "engine-feedback-worker"]
 
 [dependencies]
 game = {{ path = "../game" }}
@@ -449,38 +451,38 @@ game = {{ path = "../game" }}
 }
 
 fn template_game_source(template: ScaffoldTemplate) -> String {
-    let base = include_str!("../../templates/game.rs");
+    let settings = template.build_settings();
+    let mut source = include_str!("../../templates/game.rs").to_owned();
+    if !settings.physics3d {
+        for line in [
+            "    engine_physics::register_navigation_behaviors(&mut behaviors)?;\n",
+            "    engine_physics::register_physics_behaviors(&mut behaviors)?;\n",
+            "    builder.add_plugin(engine_physics::PhysicsPlugin)?;\n",
+            "    builder.add_plugin(engine_physics::PhysicsNavigationPlugin)?;\n",
+            "    builder.add_plugin(engine_physics::PhysicsBehaviorPlugin)?;\n",
+        ] {
+            source = source.replace(line, "");
+        }
+    }
+    if !settings.physics2d {
+        for line in [
+            "    engine_physics2d::register_navigation2d_behaviors(&mut behaviors)?;\n",
+            "    engine_physics2d::register_physics2d_behaviors(&mut behaviors)?;\n",
+            "    builder.add_plugin(engine_physics2d::Physics2dPlugin)?;\n",
+            "    builder.add_plugin(engine_physics2d::PhysicsNavigation2dPlugin)?;\n",
+            "    builder.add_plugin(engine_physics2d::Physics2dBehaviorPlugin)?;\n",
+        ] {
+            source = source.replace(line, "");
+        }
+    }
     match template {
-        ScaffoldTemplate::Game => base.to_owned(),
-        ScaffoldTemplate::Action3d => base
-            .replace(
-                "    engine_physics2d::register_navigation2d_behaviors(&mut behaviors)?;\n",
-                "",
-            )
-            .replace(
-                "    engine_physics2d::register_physics2d_behaviors(&mut behaviors)?;\n",
-                "",
-            )
-            .replace(
-                "    builder.add_plugin(engine_physics2d::Physics2dPlugin)?;\n",
-                "",
-            )
-            .replace(
-                "    builder.add_plugin(engine_physics2d::PhysicsNavigation2dPlugin)?;\n",
-                "",
-            )
-            .replace(
-                "    builder.add_plugin(engine_physics2d::Physics2dBehaviorPlugin)?;\n",
-                "",
-            )
-            .replace(
+        ScaffoldTemplate::Game => source,
+        ScaffoldTemplate::Action3d | ScaffoldTemplate::Horde2d | ScaffoldTemplate::Tactics2d => {
+            source.replace(
                 "    builder.add_plugin(engine_features::FeaturesPlugin)?;\n",
                 "    builder.add_plugin(engine_features::FeaturesPlugin)?;\n    builder.add_plugin(engine_features::ScriptPlugin)?;\n",
-            ),
-        ScaffoldTemplate::Horde2d | ScaffoldTemplate::Tactics2d => base.replace(
-            "    builder.add_plugin(engine_features::FeaturesPlugin)?;\n",
-            "    builder.add_plugin(engine_features::FeaturesPlugin)?;\n    builder.add_plugin(engine_features::ScriptPlugin)?;\n",
-        ),
+            )
+        }
     }
 }
 
@@ -819,6 +821,38 @@ mod tests {
             let (_, parsed_manifest) = super::manifest(&root).unwrap();
             assert_eq!(parsed_manifest.build.physics2d, expect_p2d, "{name}");
             assert_eq!(parsed_manifest.build.physics3d, expect_p3d, "{name}");
+
+            let game_toml = fs::read_to_string(root.join("game/Cargo.toml")).unwrap();
+            assert_eq!(
+                game_toml.contains("engine_physics "),
+                expect_p3d,
+                "{name} game/Cargo.toml:\n{game_toml}"
+            );
+            let game_lib = fs::read_to_string(root.join("game/src/lib.rs")).unwrap();
+            assert_eq!(
+                game_lib.contains("engine_physics::"),
+                expect_p3d,
+                "{name} game/src/lib.rs"
+            );
+            assert_eq!(
+                game_lib.contains("engine_physics2d::"),
+                expect_p2d,
+                "{name} game/src/lib.rs"
+            );
+            let app_native_toml = fs::read_to_string(root.join("app_native/Cargo.toml")).unwrap();
+            assert!(
+                app_native_toml.contains("default = [\"full-cli\"]"),
+                "{name}"
+            );
+            assert!(
+                app_native_toml.contains("full-cli = [\"engine_cli/full-cli\"]"),
+                "{name}"
+            );
+            assert!(
+                app_native_toml
+                    .contains("required-features = [\"full-cli\", \"engine-feedback-worker\"]"),
+                "{name}"
+            );
 
             let health = crate::health::build_project_health(&root, 10).unwrap();
             assert_eq!(health["passed"], true, "{name}: {health}");

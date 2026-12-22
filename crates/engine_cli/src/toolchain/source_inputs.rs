@@ -203,6 +203,7 @@ pub(super) fn cargo_config_inputs(
     Ok(())
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn fingerprint(
     root: &Path,
     manifest: &Manifest,
@@ -211,15 +212,18 @@ pub(super) fn fingerprint(
     Ok(identity::observe(root, manifest, profile)?.source_hash)
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn metadata_path(root: &Path) -> PathBuf {
     root.join(".engine/build-status.json")
 }
+#[cfg(feature = "full-cli")]
 pub(super) fn saved_status(root: &Path) -> Value {
     fs::read(metadata_path(root))
         .ok()
         .and_then(|v| serde_json::from_slice(&v).ok())
         .unwrap_or_else(|| json!({"status":"unbuilt","build_id":null,"diagnostics":[]}))
 }
+#[cfg(feature = "full-cli")]
 pub(super) fn save_status(root: &Path, value: &Value) -> Result<(), CliError> {
     fs::create_dir_all(root.join(".engine")).map_err(|e| CliError::io(root, e))?;
     atomic_write(
@@ -228,10 +232,12 @@ pub(super) fn save_status(root: &Path, value: &Value) -> Result<(), CliError> {
     )
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn profile_status_path(root: &Path, profile: BuildProfile) -> PathBuf {
     root.join(format!(".engine/build-status-{}.json", profile.name()))
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn saved_profile_status(root: &Path, profile: BuildProfile) -> Value {
     fs::read(profile_status_path(root, profile))
         .ok()
@@ -241,6 +247,7 @@ pub(super) fn saved_profile_status(root: &Path, profile: BuildProfile) -> Value 
         )
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn save_profile_status(
     root: &Path,
     profile: BuildProfile,
@@ -259,6 +266,7 @@ pub(super) fn save_profile_status(
 
 /// Record an unsuccessful attempt without discarding the selected preview,
 /// including when the requested profile has never compiled successfully.
+#[cfg(feature = "full-cli")]
 pub(super) fn save_failed_status(
     root: &Path,
     profile: BuildProfile,
@@ -281,6 +289,7 @@ pub(super) fn save_failed_status(
     Ok(())
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn refresh_status_from_inputs(
     root: &Path,
     mut value: Value,
@@ -316,6 +325,7 @@ pub(super) fn refresh_status_from_inputs(
     Ok(value)
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn published_inputs(root: &Path, build: &Value) -> Option<identity::BuildInputs> {
     let id = build["build_id"]
         .as_str()
@@ -331,6 +341,7 @@ pub(super) fn published_inputs(root: &Path, build: &Value) -> Option<identity::B
     serde_json::from_slice(&bytes).ok()
 }
 
+#[cfg(feature = "full-cli")]
 pub(crate) fn verify_web_binding_input(
     root: &Path,
     build: &Value,
@@ -353,6 +364,7 @@ pub(crate) fn verify_web_binding_input(
     Ok(())
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn input_changes(
     root: &Path,
     previous: &Value,
@@ -379,6 +391,7 @@ pub(super) fn input_changes(
 }
 
 /// Keep provenance diagnostics bounded and disclose hashes, never compiler values.
+#[cfg(feature = "full-cli")]
 pub(super) fn input_difference(
     before: &BTreeMap<String, String>,
     after: &BTreeMap<String, String>,
@@ -406,12 +419,14 @@ pub(super) fn input_difference(
 
 /// Recompute freshness without compiling, selecting a build, or writing status.
 /// Use this for observation; `ensure_current_build` may execute trusted Cargo code.
+#[cfg(feature = "full-cli")]
 pub fn status(path: &Path) -> Result<Value, CliError> {
     let (root, manifest) = manifest(path)?;
     let sources = identity::observe_sources(&root, &manifest)?;
     status_from_sources(&root, &sources)
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn status_from_sources(
     root: &Path,
     sources: &identity::SourceObservation,

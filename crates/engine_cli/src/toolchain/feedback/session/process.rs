@@ -7,14 +7,20 @@ use crate::{
     CliError,
     debug::{types::MAX_SESSION_BYTES, worker::read_parent_watched_frame},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(feature = "full-cli")]
+use serde_json::json;
 use std::{
     io::{self, Write},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::Instant,
+};
+#[cfg(feature = "full-cli")]
+use std::{
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Duration,
 };
 
 fn write_frame(writer: &mut impl Write, bytes: &[u8]) -> Result<(), CliError> {
@@ -28,9 +34,11 @@ fn write_frame(writer: &mut impl Write, bytes: &[u8]) -> Result<(), CliError> {
         .map_err(protocol)
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Default)]
 pub(in crate::toolchain::feedback) struct Resident(Option<Connection>);
 
+#[cfg(feature = "full-cli")]
 struct Connection {
     path: PathBuf,
     child: Child,
@@ -38,6 +46,7 @@ struct Connection {
     replies: mpsc::Receiver<Result<Vec<u8>, CliError>>,
 }
 
+#[cfg(feature = "full-cli")]
 impl Drop for Connection {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -45,6 +54,7 @@ impl Drop for Connection {
     }
 }
 
+#[cfg(feature = "full-cli")]
 impl Resident {
     #[cfg(target_os = "macos")]
     pub(in crate::toolchain::feedback) fn path(&self) -> Option<&Path> {
@@ -88,6 +98,7 @@ impl Resident {
     }
 }
 
+#[cfg(feature = "full-cli")]
 impl Connection {
     fn start(path: &Path) -> Result<Self, CliError> {
         let mut child = Command::new(path)

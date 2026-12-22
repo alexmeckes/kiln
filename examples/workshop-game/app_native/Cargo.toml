@@ -7,8 +7,11 @@ publish = false
 [[bin]]
 name = "engine_project"
 path = "src/main.rs"
+required-features = ["full-cli"]
 
 [features]
+default = ["full-cli"]
+full-cli = ["engine_cli/full-cli"]
 engine-feedback-worker = []
 
 [[example]]
@@ -19,7 +22,7 @@ required-features = ["engine-feedback-worker"]
 [[example]]
 name = "engine_authoring"
 path = "src/authoring.rs"
-required-features = ["engine-feedback-worker"]
+required-features = ["full-cli", "engine-feedback-worker"]
 
 [dependencies]
 game = { path = "../game" }

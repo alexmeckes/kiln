@@ -1,41 +1,52 @@
 //! Explicit, bounded request stream. Only a verified build and its supervised
 //! process survive between requests; scene preparation and simulation never do.
 mod process;
+#[cfg(feature = "full-cli")]
 pub(super) use process::Resident;
 pub(crate) use process::worker;
 
+#[cfg(feature = "full-cli")]
 use super::{
     ExecutionOptions, FeedbackCase, FeedbackRequest, execute_build, validate_timeout,
     validate_validation,
 };
+use crate::CliError;
+#[cfg(feature = "full-cli")]
 use crate::{
-    CliError,
     project::Project,
     store::MAX_DOCUMENT_BYTES,
     toolchain::{guard_build_selection, manifest, native_build},
 };
+#[cfg(feature = "full-cli")]
 use serde::Serialize;
-use serde_json::{Value, json};
+#[cfg(feature = "full-cli")]
+use serde_json::Value;
+use serde_json::json;
+#[cfg(feature = "full-cli")]
 use std::{
     io::{self, BufRead, BufWriter, Read, Write},
     path::Path,
     time::Instant,
 };
 
+#[cfg(feature = "full-cli")]
 #[derive(Serialize)]
 struct OkReply<'a> {
     ok: bool,
     result: &'a Value,
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Serialize)]
 struct ErrReply<'a> {
     ok: bool,
     error: &'a CliError,
 }
 
+#[cfg(feature = "full-cli")]
 const MAX_REQUESTS: usize = 64;
 
+#[cfg(feature = "full-cli")]
 pub(crate) fn run(path: &Path) -> Result<Value, CliError> {
     let project = Project::open(path)?;
     let mut session = Session::default();
@@ -101,12 +112,14 @@ fn protocol(error: impl std::fmt::Display) -> CliError {
     CliError::new("feedback_session_protocol", error.to_string(), json!({}))
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Default)]
 pub(crate) struct Session {
     artifact: Option<(native_build::NativeArtifact, native_build::NativeUse)>,
     resident: Resident,
 }
 
+#[cfg(feature = "full-cli")]
 impl Session {
     #[cfg(test)]
     pub(crate) fn has_cached_artifact(&self) -> bool {

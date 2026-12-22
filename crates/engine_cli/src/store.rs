@@ -952,8 +952,11 @@ fn apply_operation(candidate: &mut Value, operation: &AuthoringOperation) -> Res
             let components = components_mut(candidate, entity_id)?;
             let Some(actual) = components.get(component) else {
                 let present: Vec<&str> = components.keys().map(String::as_str).collect();
+                #[cfg(feature = "full-cli")]
                 let suggestions =
                     crate::discovery::suggest_names(component, present.iter().copied(), 5);
+                #[cfg(not(feature = "full-cli"))]
+                let suggestions: Vec<String> = Vec::new();
                 let mut details = json!({
                     "entity_id": entity_id,
                     "component": component,
@@ -992,8 +995,11 @@ fn apply_operation(candidate: &mut Value, operation: &AuthoringOperation) -> Res
             let components = components_mut(candidate, entity_id)?;
             let Some(comp_val) = components.get_mut(component) else {
                 let present: Vec<&str> = components.keys().map(String::as_str).collect();
+                #[cfg(feature = "full-cli")]
                 let suggestions =
                     crate::discovery::suggest_names(component, present.iter().copied(), 5);
+                #[cfg(not(feature = "full-cli"))]
+                let suggestions: Vec<String> = Vec::new();
                 let mut details = json!({
                     "entity_id": entity_id,
                     "component": component,
@@ -1032,11 +1038,17 @@ fn apply_operation(candidate: &mut Value, operation: &AuthoringOperation) -> Res
                 if let Some(ancestor_val) = comp_val.pointer(ancestor) {
                     if let Some(obj) = ancestor_val.as_object() {
                         let keys: Vec<&str> = obj.keys().take(16).map(String::as_str).collect();
+                        #[cfg(feature = "full-cli")]
                         let suggestions = crate::discovery::suggest_names(
                             missing_segment,
                             obj.keys().map(String::as_str),
                             5,
                         );
+                        #[cfg(not(feature = "full-cli"))]
+                        let suggestions: Vec<String> = {
+                            let _ = missing_segment;
+                            Vec::new()
+                        };
                         details["available_keys"] = json!(keys);
                         if !suggestions.is_empty() {
                             details["suggestions"] = json!(suggestions);
@@ -1179,6 +1191,7 @@ fn source_scene_model(value: Value, bytes: &[u8]) -> Result<LoadedSceneModel, Cl
     })
 }
 
+#[cfg(feature = "full-cli")]
 fn validate_candidate_builtins(candidate: &Value) -> Result<(), CliError> {
     let registries = crate::schema::builtin_registries()?;
     let mut diagnostics: Vec<Value> = Vec::new();
@@ -1838,7 +1851,12 @@ impl SceneStore {
     }
 }
 
-#[cfg(test)]
+#[cfg(not(feature = "full-cli"))]
+fn validate_candidate_builtins(_candidate: &Value) -> Result<(), CliError> {
+    Ok(())
+}
+
+#[cfg(all(test, feature = "full-cli"))]
 mod numeric_guard_tests {
     use super::*;
     #[test]

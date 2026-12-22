@@ -765,7 +765,6 @@ dependencies = [
  "engine_features",
  "engine_legacy",
  "engine_model",
- "engine_physics",
  "engine_platform",
  "engine_platform_host",
  "engine_runtime",

@@ -1,84 +1,156 @@
+#[cfg(feature = "full-cli")]
 mod audio_assets;
+#[cfg(feature = "full-cli")]
 mod bitmap_font;
 mod entry;
+#[cfg(feature = "full-cli")]
 mod instance_assets;
+#[cfg(feature = "full-cli")]
 mod mesh_lod;
+#[cfg(feature = "full-cli")]
 mod terrain_assets;
+#[cfg(feature = "full-cli")]
 mod tile_assets;
-pub use entry::{
-    authoring_entry_with_application, feedback_entry_with_application, main_entry,
-    main_entry_with_application,
-};
+pub use entry::feedback_entry_with_application;
+#[cfg(feature = "full-cli")]
+pub use entry::{authoring_entry_with_application, main_entry, main_entry_with_application};
+#[cfg(feature = "full-cli")]
 pub mod asset_audit;
+#[cfg(feature = "full-cli")]
 pub mod asset_pipeline;
+#[cfg(feature = "full-cli")]
 mod asset_references;
+#[cfg(feature = "full-cli")]
 pub mod audio;
+#[cfg(feature = "full-cli")]
 mod authoring;
+#[cfg(feature = "full-cli")]
 pub mod behavior;
+#[cfg(feature = "full-cli")]
 pub mod budget;
+#[cfg(feature = "full-cli")]
 pub mod changes;
+#[cfg(feature = "full-cli")]
 pub mod character;
+#[cfg(feature = "full-cli")]
 pub mod cloud_progress;
+#[cfg(feature = "full-cli")]
 pub mod collider;
+#[cfg(feature = "full-cli")]
 pub mod content;
+#[cfg(feature = "full-cli")]
 pub mod context;
+#[cfg_attr(not(feature = "full-cli"), path = "debug_worker_slim.rs")]
 pub mod debug;
+#[cfg(feature = "full-cli")]
 pub mod discovery;
+#[cfg(feature = "full-cli")]
 pub mod doctor;
+#[cfg(feature = "full-cli")]
 pub mod effects;
+#[cfg(feature = "full-cli")]
 pub mod export;
+#[cfg(feature = "full-cli")]
 pub mod find;
+#[cfg(feature = "full-cli")]
 pub mod health;
+#[cfg(feature = "full-cli")]
 pub mod image_diff;
+#[cfg(feature = "full-cli")]
 pub mod material;
+#[cfg(feature = "full-cli")]
 pub mod mcp;
+#[cfg(feature = "full-cli")]
 pub mod navigation;
+#[cfg(feature = "full-cli")]
 pub mod navigation2d;
+#[cfg(feature = "full-cli")]
 pub mod network;
+#[cfg(feature = "full-cli")]
 pub mod network_native;
+#[cfg(feature = "full-cli")]
 mod network_proxy;
+#[cfg(feature = "full-cli")]
 pub mod perf_fix;
+#[cfg(feature = "full-cli")]
 pub mod platform;
+#[cfg(feature = "full-cli")]
 pub mod play;
+#[cfg(feature = "full-cli")]
 pub mod playtest;
+#[cfg(feature = "full-cli")]
 pub mod profile;
+#[cfg(feature = "full-cli")]
 pub mod progress;
+#[cfg_attr(not(feature = "full-cli"), path = "project_worker.rs")]
 pub mod project;
+#[cfg(feature = "full-cli")]
 pub mod query;
+#[cfg(feature = "full-cli")]
 mod regression_suite;
+#[cfg_attr(not(feature = "full-cli"), allow(dead_code))]
 pub mod scenario;
+#[cfg(feature = "full-cli")]
 pub mod scene_diff;
+#[cfg(feature = "full-cli")]
 pub mod scene_tree;
+#[cfg(feature = "full-cli")]
 pub mod schema;
+#[cfg(feature = "full-cli")]
 pub mod script_check;
+#[cfg(feature = "full-cli")]
 pub mod scripted_runtime;
+#[cfg(feature = "full-cli")]
 pub mod see;
+#[cfg(feature = "full-cli")]
 pub mod self_teach;
+#[cfg(feature = "full-cli")]
 pub mod sequence;
+#[cfg(feature = "full-cli")]
 pub mod service;
+#[cfg(feature = "full-cli")]
 pub mod set;
+#[cfg(feature = "full-cli")]
 pub mod sprites;
+#[cfg_attr(not(feature = "full-cli"), allow(dead_code))]
 pub mod store;
+#[cfg(feature = "full-cli")]
 pub mod tiles;
+#[cfg_attr(not(feature = "full-cli"), path = "toolchain/worker.rs")]
 pub mod toolchain;
+#[cfg(feature = "full-cli")]
 pub mod trails;
+#[cfg_attr(not(feature = "full-cli"), path = "transaction_worker.rs")]
 pub mod transaction;
+#[cfg(feature = "full-cli")]
 pub mod ui;
+#[cfg(feature = "full-cli")]
 pub mod validate_scenes;
+#[cfg(feature = "full-cli")]
 pub mod verification;
+#[cfg(feature = "full-cli")]
 pub mod verify_package;
+#[cfg(feature = "full-cli")]
 pub mod why;
 pub mod world;
 
+#[cfg(feature = "full-cli")]
 use clap::{Parser, Subcommand};
+#[cfg(feature = "full-cli")]
 use engine_legacy::sample_scene;
+#[cfg(feature = "full-cli")]
 use engine_runtime::{InputFrame, Simulation};
 use serde::Serialize;
 use serde_json::{Value, json};
+#[cfg(feature = "full-cli")]
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "full-cli")]
+use std::path::PathBuf;
+#[cfg(feature = "full-cli")]
 use store::{MAX_DOCUMENT_BYTES, SceneStore, atomic_write_new, catalog_revision, read_bounded};
 
+#[cfg(feature = "full-cli")]
 #[derive(Debug, Parser)]
 #[command(
     name = "kiln",
@@ -91,6 +163,7 @@ pub struct Cli {
     pub command: Command,
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Debug, clap::Args)]
 pub struct McpArgs {
     #[arg(long, default_value = ".")]
@@ -108,6 +181,7 @@ pub struct McpArgs {
     pub full_schemas: bool,
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Debug, clap::Args)]
 pub struct ReplayReleaseArgs {
     #[arg(long, default_value = ".")]
@@ -123,6 +197,7 @@ pub struct ReplayReleaseArgs {
     pub node: String,
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Debug, clap::Args)]
 pub struct VerifyPackageArgs {
     /// The export output directory (holds `export-manifest.json` or `manifest.json`).
@@ -142,6 +217,7 @@ pub struct VerifyPackageArgs {
     pub steam_appid: Option<u32>,
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Debug, clap::Args)]
 pub struct NetworkServeArgs {
     #[arg(long, default_value = ".")]
@@ -170,6 +246,7 @@ pub struct NetworkServeArgs {
     pub ws_bind: Option<String>,
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Debug, clap::Args)]
 pub struct CloudProgressServeArgs {
     #[arg(long)]
@@ -182,6 +259,7 @@ pub struct CloudProgressServeArgs {
     pub proxy: Option<PathBuf>,
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Debug, clap::Args)]
 pub struct ImageDiffArgs {
     /// Baseline PNG file path.
@@ -204,6 +282,7 @@ pub struct ImageDiffArgs {
     pub compact: bool,
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Prepare a deterministic bitmap atlas without running game startup.
@@ -901,6 +980,7 @@ impl std::fmt::Display for CliError {
 
 impl std::error::Error for CliError {}
 
+#[cfg(feature = "full-cli")]
 pub fn execute(cli: Cli) -> Result<Value, CliError> {
     if let Some(result) = toolchain::dispatch_cli(&cli) {
         return result;
@@ -1876,6 +1956,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
     }
 }
 
+#[cfg(feature = "full-cli")]
 fn relative_scene_text(scene: &Path) -> Result<&str, CliError> {
     scene.to_str().ok_or_else(|| {
         CliError::new(
@@ -1888,11 +1969,13 @@ fn relative_scene_text(scene: &Path) -> Result<&str, CliError> {
 
 /// Shared inspection envelope; discovery may omit expensive runtime composition.
 /// An authored scene and its original guards travel together after source admission.
+#[cfg(feature = "full-cli")]
 struct SceneInspection {
     model: engine_model::Scene,
     report: Value,
 }
 
+#[cfg(feature = "full-cli")]
 impl SceneInspection {
     fn read(store: &SceneStore, display_path: &Path) -> Result<Self, CliError> {
         let loaded = store.read_scene()?;
@@ -1929,6 +2012,7 @@ impl SceneInspection {
     }
 }
 
+#[cfg(feature = "full-cli")]
 fn inspect_scene(scene: &Path, include_runtime: bool) -> Result<Value, CliError> {
     let inspection = {
         let store = if include_runtime {
@@ -1941,6 +2025,7 @@ fn inspect_scene(scene: &Path, include_runtime: bool) -> Result<Value, CliError>
     Ok(inspection.finish(include_runtime))
 }
 
+#[cfg(feature = "full-cli")]
 fn read_request_bytes_for_project(
     project: &Path,
     path: &Path,
@@ -1961,6 +2046,7 @@ fn read_request_bytes_for_project(
     read_request_bytes(path, max_bytes)
 }
 
+#[cfg(feature = "full-cli")]
 fn read_request_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, CliError> {
     if path == Path::new("-") {
         use std::io::Read;
@@ -1995,6 +2081,7 @@ fn read_request_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, CliError> 
     read_bounded(path, max_bytes)
 }
 
+#[cfg(feature = "full-cli")]
 pub(crate) fn require_selected_release(root: &Path, build: &Value) -> Result<(), CliError> {
     let profile = build["profile"].as_str();
     let status = build["status"].as_str();
@@ -2033,6 +2120,7 @@ pub(crate) fn require_selected_release(root: &Path, build: &Value) -> Result<(),
     ))
 }
 
+#[cfg(feature = "full-cli")]
 fn normalize_lexical(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -2048,6 +2136,7 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     out
 }
 
+#[cfg(feature = "full-cli")]
 pub(crate) fn validate_replay_output_location(root: &Path, output: &Path) -> Result<(), CliError> {
     let abs_output = if output.is_absolute() {
         normalize_lexical(output)
@@ -2077,6 +2166,7 @@ pub(crate) fn validate_replay_output_location(root: &Path, output: &Path) -> Res
 
 /// Resolve a project-relative output path for MCP/HTTP `replay-release`,
 /// restricting writes strictly to fresh subdirectories of `.engine/evidence/` or `test-results/`.
+#[cfg(feature = "full-cli")]
 pub(crate) fn resolve_replay_evidence_path(
     root: &Path,
     relative: &str,
@@ -2132,6 +2222,7 @@ pub(crate) fn resolve_replay_evidence_path(
 
 /// Replay the currently selected paired release build across native and Wasm
 /// via `scripts/verify-simulation.mjs --current-release` without rebuilding.
+#[cfg(feature = "full-cli")]
 pub fn run_replay_release(
     project: &Path,
     output: Option<&Path>,
@@ -2228,6 +2319,7 @@ pub fn run_replay_release(
     ))
 }
 
+#[cfg(feature = "full-cli")]
 pub(crate) fn request_deserialization_error(
     code: &str,
     operation: &str,
@@ -2236,6 +2328,7 @@ pub(crate) fn request_deserialization_error(
     request_deserialization_error_with_tool(code, operation, None, error)
 }
 
+#[cfg(feature = "full-cli")]
 pub(crate) fn request_deserialization_error_with_tool(
     code: &str,
     operation: &str,
@@ -2273,7 +2366,7 @@ fn runtime_error(error: String) -> CliError {
     CliError::new("simulation_error", error, Value::Null)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full-cli"))]
 mod replay_release_tests {
     use super::*;
     use clap::Parser;

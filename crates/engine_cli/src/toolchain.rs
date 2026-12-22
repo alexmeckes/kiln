@@ -750,9 +750,20 @@ fn build_profile_inner(
                 || {
                     let native_started = Instant::now();
                     let native_artifacts = if compile_native {
+                        let mut native_args =
+                            vec!["build", "--locked", "-p", "engine_project_native"];
+                        if !native_build::wrapper_has_full_cli_feature(&graph)
+                            && physics_selection::supports_feature(
+                                &manifest.engine_path,
+                                "engine_cli",
+                                "full-cli",
+                            )?
+                        {
+                            native_args.extend(["--features", "engine_cli/full-cli"]);
+                        }
                         run_cargo(
                             &root,
-                            &["build", "--locked", "-p", "engine_project_native"],
+                            &native_args,
                             cargo::FactoryEnvironment::native(&inputs),
                             &mut diagnostics,
                             profile,

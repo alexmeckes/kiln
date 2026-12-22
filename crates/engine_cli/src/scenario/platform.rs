@@ -51,6 +51,7 @@ fn default_channel() -> String {
 }
 
 /// The request schema of the `platform` property.
+#[cfg(feature = "full-cli")]
 pub(super) fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["policy"],
         "description":"Runs the mock platform host around every input frame (scene mode only; refused with playtest and device_inputs). The result carries resolved_request (compact output: resolved_request_sha256 and platform_summary); assertions, checkpoint_at and native/Wasm parity run on that tape. actions must not carry engine.platform@1 messages. See docs/scenario-inputs.md.",

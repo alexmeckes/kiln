@@ -3,6 +3,13 @@
 //! The graph is authored through ordinary guarded scene operations. Resolution
 //! pins all declared files under the project lock and ordered scene locks, then
 //! releases them before running game code. Project transactions share this lock.
+#[cfg(not(feature = "full-cli"))]
+use crate::{
+    CliError,
+    project::Project,
+    store::{LoadedSceneBytes, SceneStore, catalog_revision, json_byte_len},
+};
+#[cfg(feature = "full-cli")]
 use crate::{
     CliError,
     project::Project,
@@ -12,12 +19,15 @@ use crate::{
 use engine_features::{WORLD, WorldDefinition};
 use engine_model::Scene;
 use engine_runtime::session::WorldBundle;
-use serde::{Deserialize, Serialize};
+#[cfg(feature = "full-cli")]
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub const MAX_WORLD_BYTES: usize = engine_runtime::session::MAX_WORLD_BYTES;
 
+#[cfg(feature = "full-cli")]
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorldOperation {
@@ -26,6 +36,7 @@ pub enum WorldOperation {
     Bundle,
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldRequest {
@@ -76,6 +87,7 @@ impl ResolvedWorld {
     }
 }
 
+#[cfg(feature = "full-cli")]
 pub fn has_world(scene: &Scene) -> bool {
     scene
         .entities
@@ -115,6 +127,7 @@ fn invalid(message: impl Into<String>, details: Value) -> CliError {
 impl Project {
     /// Discover a complete graph, or return the exact resolved bundle for a host.
     /// This has no authored writes; opening stores may recover prior decisions.
+    #[cfg(feature = "full-cli")]
     pub fn world(&self, request: WorldRequest) -> Result<Value, CliError> {
         if let Some(result) =
             crate::toolchain::dispatch(self.root(), "world", wire_value(&request)?)
@@ -270,15 +283,18 @@ impl Project {
         }
         // Asset validity is checked against the pinned scene models, not a later
         // reread of a possibly edited file. Content hashes bind asset bytes.
-        let mut asset_cache = crate::project::AssetValidationCache::new();
-        for scene in bundle.scenes.values() {
-            self.validate_assets_cached(scene, &mut asset_cache)
-                .map_err(|error| {
-                    invalid(
-                        "A declared scene references invalid assets",
-                        json!({"scene_id": scene.id, "path": definition.scenes[&scene.id].path, "cause": error}),
-                    )
-                })?;
+        #[cfg(feature = "full-cli")]
+        {
+            let mut asset_cache = crate::project::AssetValidationCache::new();
+            for scene in bundle.scenes.values() {
+                self.validate_assets_cached(scene, &mut asset_cache)
+                    .map_err(|error| {
+                        invalid(
+                            "A declared scene references invalid assets",
+                            json!({"scene_id": scene.id, "path": definition.scenes[&scene.id].path, "cause": error}),
+                        )
+                    })?;
+            }
         }
         let world_revision = bundle.revision().map_err(crate::runtime_error)?;
         Ok(ResolvedWorld {
@@ -291,6 +307,7 @@ impl Project {
     }
 }
 
+#[cfg(feature = "full-cli")]
 pub fn request_schema() -> Value {
     json!({
         "type": "object",

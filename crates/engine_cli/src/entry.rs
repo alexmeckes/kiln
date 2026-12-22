@@ -1,4 +1,7 @@
-use crate::{Cli, CliError, Command, execute};
+use crate::CliError;
+#[cfg(feature = "full-cli")]
+use crate::{Cli, Command, execute};
+#[cfg(feature = "full-cli")]
 use clap::{CommandFactory, FromArgMatches, Parser, error::ErrorKind};
 use std::{
     cell::Cell,
@@ -40,6 +43,7 @@ impl Drop for ApplicationEntryAttestation {
     }
 }
 
+#[cfg(feature = "full-cli")]
 pub fn main_entry() {
     main_entry_for_application(None);
 }
@@ -47,6 +51,7 @@ pub fn main_entry() {
 /// Parse the host operation before invoking a game's eager factory. Detached
 /// coordinators run no application code, and watched workers establish their
 /// parent lifetime fence before registration can call trusted game code.
+#[cfg(feature = "full-cli")]
 pub fn main_entry_with_application(factory: engine_runtime::ApplicationFactory) {
     main_entry_for_application(Some(factory));
 }
@@ -81,6 +86,7 @@ pub fn feedback_entry_with_application(factory: engine_runtime::ApplicationFacto
 
 /// Entry point for private native authoring. A separate target keeps authoring
 /// operations out of the gameplay worker's link and launch path.
+#[cfg(feature = "full-cli")]
 pub fn authoring_entry_with_application(factory: engine_runtime::ApplicationFactory) {
     let result = if watched_worker_command().as_deref()
         == Some(std::ffi::OsStr::new("native-authoring-worker"))
@@ -105,6 +111,7 @@ fn watched_worker_command() -> Option<std::ffi::OsString> {
     .then_some(operation)
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Debug, Parser)]
 #[command(
     name = "kiln",
@@ -123,6 +130,7 @@ struct EntryCli {
     command: Command,
 }
 
+#[cfg(feature = "full-cli")]
 fn compact_env_enabled() -> bool {
     std::env::var("ENGINE_CLI_COMPACT")
         .ok()
@@ -136,12 +144,15 @@ fn compact_env_enabled() -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CommandOutput {
+    #[cfg(feature = "full-cli")]
     Pretty,
+    #[cfg(feature = "full-cli")]
     Compact,
     Worker,
     Streaming,
 }
 
+#[cfg(feature = "full-cli")]
 impl CommandOutput {
     fn for_command(command: &Command, compact: bool) -> Self {
         match command {
@@ -160,6 +171,7 @@ impl CommandOutput {
     }
 }
 
+#[cfg(feature = "full-cli")]
 fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory>) {
     #[cfg(windows)]
     {
@@ -181,12 +193,14 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
     }
 }
 
+#[cfg(feature = "full-cli")]
 fn parse_entry_cli(raw_args: &[String]) -> Result<EntryCli, clap::Error> {
     let matches = crate::self_teach::apply_core_command_order(EntryCli::command())
         .try_get_matches_from(raw_args)?;
     EntryCli::from_arg_matches(&matches)
 }
 
+#[cfg(feature = "full-cli")]
 fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
     let env_compact = compact_env_enabled();
     let raw_args: Vec<String> = std::env::args().collect();
@@ -306,10 +320,13 @@ fn write_result(
     // Stream large snapshots through a fixed buffer. Workers and compact mode
     // exchange single-line JSON while interactive runs retain indented output.
     let mut stdout = BufWriter::with_capacity(64 * 1024, io::stdout().lock());
-    let written = if matches!(output, CommandOutput::Worker | CommandOutput::Compact) {
-        serde_json::to_writer(&mut stdout, &value)
-    } else {
-        serde_json::to_writer_pretty(&mut stdout, &value)
+    let written = match output {
+        CommandOutput::Worker => serde_json::to_writer(&mut stdout, &value),
+        #[cfg(feature = "full-cli")]
+        CommandOutput::Compact => serde_json::to_writer(&mut stdout, &value),
+        #[cfg(feature = "full-cli")]
+        CommandOutput::Pretty => serde_json::to_writer_pretty(&mut stdout, &value),
+        CommandOutput::Streaming => unreachable!("streaming returns early"),
     };
     if let Err(error) = written
         .map_err(io::Error::other)
@@ -324,6 +341,7 @@ fn write_result(
     }
 }
 
+#[cfg(feature = "full-cli")]
 pub(crate) fn execute_with_application(
     cli: Cli,
     factory: Option<engine_runtime::ApplicationFactory>,
@@ -414,7 +432,7 @@ pub(crate) fn execute_with_application(
     execute(cli)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full-cli"))]
 mod tests {
     use super::*;
 

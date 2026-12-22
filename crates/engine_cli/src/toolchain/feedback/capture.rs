@@ -14,6 +14,7 @@ pub struct FeedbackCapture {
     pub height: u32,
 }
 
+#[cfg(feature = "full-cli")]
 impl FeedbackCapture {
     /// The CLI shorthand only expands requests. Normal capture admission still
     /// guards every output, boundary and size before building the worker.
@@ -134,6 +135,7 @@ pub(super) fn validate(requests: &[FeedbackCapture], ticks: u32) -> Result<(), C
     Ok(())
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn schema() -> Value {
     json!({"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,
         "required":["at","output","width","height"],"properties":{
