@@ -292,6 +292,7 @@ fn snapped_borders_paint_exactly_one_raster_pixel_per_ui_pixel() {
             scale: 0.75,
             options: &options,
         },
+        dirty_clip: None,
     };
     let (x, y, w, h, b) = (10.6f32, 7.3f32, 36f32, 24f32, 4. / 3.);
     for rect in [
@@ -415,6 +416,7 @@ fn rect_and_clear_early_outs_and_clipped_spans_match_scalar_reference() {
                 scale: 1.0,
                 options: &options,
             },
+            dirty_clip: None,
         };
         let full_clip = [0., 0., W as f32, H as f32];
         // Transparent color is a no-op for rect (does not apply to clear_region).
@@ -511,6 +513,7 @@ fn rect_and_clear_early_outs_and_clipped_spans_match_scalar_reference() {
                     scale: 1.0,
                     options: &options,
                 },
+                dirty_clip: None,
             };
             canvas.rect(rect, clip, color);
         }
@@ -669,6 +672,7 @@ fn wave44_cached_glyph_blitting_matches_uncached_outline_bit_exact() {
                     scale: 1.0,
                     options: &options,
                 },
+                dirty_clip: None,
             };
             let face = faces.get(italic, bold).unwrap();
             let scale = size / f32::from(face.units_per_em());
@@ -697,6 +701,7 @@ fn wave44_cached_glyph_blitting_matches_uncached_outline_bit_exact() {
                     scale: 1.0,
                     options: &options,
                 },
+                dirty_clip: None,
             };
             let face = faces.get(italic, bold).unwrap();
             let font_id = u64::from(italic);
@@ -1251,6 +1256,7 @@ fn wave49_masked_and_nine_slice_blit_quad_and_glyph_match_scalar_reference_bit_e
                     scale: 1.0,
                     options: &options,
                 },
+                dirty_clip: None,
             };
             canvas.blit_glyph_mask(&glyph, [0, 0], [0., 0., W as f32, H as f32], color);
         }
@@ -1349,4 +1355,246 @@ fn wave49_grid_expansion_matches_scalar_reference_across_divisors_and_clipping()
             "grid expansion mismatch (divisor={divisor}, origin={origin:?}, surface={surface:?})"
         );
     }
+}
+
+#[test]
+fn dirty_rect_incremental_rasterization_matches_full_repaint_bit_exact() {
+    const BG_PANEL: &str = "d7000000-0000-4000-8000-000000000010";
+    const SCORE: &str = "d7000000-0000-4000-8000-000000000011";
+    const HEALTH: &str = "d7000000-0000-4000-8000-000000000012";
+    const AMMO: &str = "d7000000-0000-4000-8000-000000000013";
+    const OVERLAP: &str = "d7000000-0000-4000-8000-000000000014";
+
+    let base_engine = engine(json!({
+        BG_PANEL: {"label":"Sidebar","parent":null,"components":{
+            UI:{"text":"","rect":[8,8,200,120],"background":[0.08,0.12,0.2,0.85]},
+            UI_IMAGE:{"texture":TEXTURE,"size":[4,4],"source":[0,0,4,4],"insets":[1,1,1,1]}}},
+        OVERLAP: {"label":"TranslucentOverlay","parent":null,"components":{
+            UI:{"text":"","rect":[16,12,180,90],"background":[0.2,0.5,0.8,0.35]}}},
+        SCORE: {"label":"Score","parent":null,"components":{
+            UI:{"text":"SCORE 0000","rect":[20,16,140,24],"color":[1,0.95,0.6,1],"background":[0,0,0,0]},
+            UI_TEXT:{}}},
+        HEALTH: {"label":"Health","parent":null,"components":{
+            UI:{"text":"","rect":[20,52,160,18],"background":[0.15,0.15,0.15,0.9]},
+            UI_PROGRESS:{"value":0.85,"color":[0.2,0.9,0.35,1.0]}}},
+        AMMO: {"label":"Ammo","parent":null,"components":{
+            UI:{"text":"AMMO 30/90","rect":[440,300,140,24],"color":[0.9,0.95,1,1],"background":[0.1,0.1,0.15,0.8]},
+            UI_TEXT:{}}}
+    }));
+
+    for &(scale, snap) in &[(1.0f32, false), (2.0, false), (2.0, true)] {
+        let opts = RasterOptions {
+            snap,
+            ..Default::default()
+        };
+        let mut inc_ui = NativeUi::new();
+        let imgs = images();
+        let proj = BTreeMap::new();
+
+        // 1) Initial full paint
+        let f0 = inc_ui
+            .render_scaled(base_engine.world(), [640, 360], scale, &opts, &imgs, &proj)
+            .unwrap()
+            .clone();
+        assert!(inc_ui.last_dirty_rects().is_none(), "initial paint is full");
+
+        // 2) Unchanged frame -> zero dirty rects, identical paint_key
+        let f0_again = inc_ui
+            .render_scaled(base_engine.world(), [640, 360], scale, &opts, &imgs, &proj)
+            .unwrap()
+            .clone();
+        assert_eq!(f0_again.paint_key, f0.paint_key);
+        assert_eq!(inc_ui.last_dirty_rects(), Some(&[][..]));
+        assert_eq!(
+            inc_ui.last_dirty_rects_from(Some(f0.paint_key)),
+            Some(&[][..])
+        );
+
+        // 3) Update score text over translucent panel -> tight single dirty rect, bit-exact RGBA!
+        let e1 = base_engine
+            .edited_candidate(|world| {
+                world.get_mut::<UiElement>(SCORE).unwrap().text = "SCORE 1337".into();
+                Ok(())
+            })
+            .unwrap();
+        let f1 = inc_ui
+            .render_scaled(e1.world(), [640, 360], scale, &opts, &imgs, &proj)
+            .unwrap()
+            .clone();
+        let dirty1 = inc_ui
+            .last_dirty_rects_from(Some(f0.paint_key))
+            .expect("incremental dirty rect from f0 -> f1");
+        assert_eq!(dirty1.len(), 1, "expected 1 dirty rect, got {dirty1:?}");
+        let dirty1_area = u64::from(dirty1[0][2]) * u64::from(dirty1[0][3]);
+        let total_area = u64::from(f1.width) * u64::from(f1.height);
+        assert!(
+            dirty1_area * 10 < total_area,
+            "score dirty rect should be <10% of screen: {dirty1:?} vs {}x{}",
+            f1.width,
+            f1.height
+        );
+        let full1 = NativeUi::new()
+            .render_scaled(e1.world(), [640, 360], scale, &opts, &imgs, &proj)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            f1.rgba, full1.rgba,
+            "incremental score repaint diverged from full repaint (scale={scale}, snap={snap})"
+        );
+
+        // 4) Dual opposite-corner update (health progress + bottom-right ammo text) -> 2 disjoint rects!
+        let e2 = e1
+            .edited_candidate(|world| {
+                world.get_mut::<UiProgress>(HEALTH).unwrap().value = 0.42;
+                world.get_mut::<UiElement>(AMMO).unwrap().text = "AMMO 29/90".into();
+                Ok(())
+            })
+            .unwrap();
+        let f2 = inc_ui
+            .render_scaled(e2.world(), [640, 360], scale, &opts, &imgs, &proj)
+            .unwrap()
+            .clone();
+        let dirty2 = inc_ui
+            .last_dirty_rects_from(Some(f1.paint_key))
+            .expect("incremental dirty rects from f1 -> f2");
+        assert_eq!(
+            dirty2.len(),
+            2,
+            "expected 2 disjoint dirty rects for opposite-corner HUD changes, got {dirty2:?}"
+        );
+        let full2 = NativeUi::new()
+            .render_scaled(e2.world(), [640, 360], scale, &opts, &imgs, &proj)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            f2.rgba, full2.rgba,
+            "incremental dual-HUD repaint diverged from full repaint (scale={scale}, snap={snap})"
+        );
+
+        // 5) Hide ammo element -> restores clean background bit-exact!
+        let e3 = e2
+            .edited_candidate(|world| {
+                world.get_mut::<UiElement>(AMMO).unwrap().visible = false;
+                Ok(())
+            })
+            .unwrap();
+        let f3 = inc_ui
+            .render_scaled(e3.world(), [640, 360], scale, &opts, &imgs, &proj)
+            .unwrap()
+            .clone();
+        let full3 = NativeUi::new()
+            .render_scaled(e3.world(), [640, 360], scale, &opts, &imgs, &proj)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            f3.rgba, full3.rgba,
+            "incremental hide repaint diverged from full repaint (scale={scale}, snap={snap})"
+        );
+    }
+}
+
+#[test]
+fn bench_dirty_ui_canvas_rasterization_before_vs_after_1440p() {
+    use std::time::Instant;
+
+    const SCORE: &str = "d7000000-0000-4000-8000-000000000020";
+    let mut entities = serde_json::Map::new();
+    // 12 static HUD panels across a 2560x1440 screen + 1 dynamic score counter.
+    for i in 0..12u32 {
+        let id = format!("d7000000-0000-4000-8000-0000000001{:02}", i);
+        let x = 20 + (i % 4) * 620;
+        let y = 120 + (i / 4) * 420;
+        entities.insert(
+            id,
+            json!({
+                "label": format!("Panel{i}"),
+                "parent": null,
+                "components": {
+                    UI: {
+                        "text": format!("HUD MODULE {i} STATUS: ONLINE"),
+                        "rect": [x, y, 540, 260],
+                        "color": [0.9, 0.95, 1.0, 1.0],
+                        "background": [0.08, 0.11, 0.16, 0.85]
+                    },
+                    UI_TEXT: {}
+                }
+            }),
+        );
+    }
+    entities.insert(
+        SCORE.into(),
+        json!({
+            "label": "Score",
+            "parent": null,
+            "components": {
+                UI: {
+                    "text": "SCORE 00000",
+                    "rect": [16, 16, 120, 24],
+                    "color": [1.0, 0.92, 0.3, 1.0],
+                    "background": [0.05, 0.08, 0.12, 0.9]
+                },
+                UI_TEXT: {}
+            }
+        }),
+    );
+    let e_a = engine(Value::Object(entities));
+    let e_b = e_a
+        .edited_candidate(|world| {
+            world.get_mut::<UiElement>(SCORE).unwrap().text = "SCORE 00001".into();
+            Ok(())
+        })
+        .unwrap();
+
+    let imgs = NativeUiImages::new();
+    let proj = BTreeMap::new();
+    let iters = 6u32;
+
+    // Before: full-frame clear + repaint of all 13 nodes every score update (fresh NativeUi per change).
+    let t_full = Instant::now();
+    let mut full_last_rgba = Vec::new();
+    for i in 0..iters {
+        let eng = if i % 2 == 0 { &e_a } else { &e_b };
+        let mut fresh = NativeUi::new();
+        let frame = fresh
+            .render_with_projected_images(eng.world(), 2560, 1440, &imgs, &proj)
+            .unwrap();
+        if i + 1 == iters {
+            full_last_rgba = frame.rgba.clone();
+        }
+    }
+    let full_ms = t_full.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
+
+    // After: incremental dirty-rect clear + clipped repaint on persistent NativeUi.
+    let mut dirty_ui = NativeUi::new();
+    dirty_ui
+        .render_with_projected_images(e_b.world(), 2560, 1440, &imgs, &proj)
+        .unwrap();
+    let t_dirty = Instant::now();
+    let mut dirty_pixels_total = 0u64;
+    for i in 0..iters {
+        let eng = if i % 2 == 0 { &e_a } else { &e_b };
+        let prev_key = dirty_ui.frame.paint_key;
+        dirty_ui
+            .render_with_projected_images(eng.world(), 2560, 1440, &imgs, &proj)
+            .unwrap();
+        let rects = dirty_ui
+            .last_dirty_rects_from(Some(prev_key))
+            .expect("incremental dirty rect");
+        dirty_pixels_total += rects
+            .iter()
+            .map(|r| u64::from(r[2]) * u64::from(r[3]))
+            .sum::<u64>();
+    }
+    let dirty_ms = t_dirty.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
+
+    assert_eq!(dirty_ui.frame.rgba, full_last_rgba);
+    let dirty_bytes_per_frame = (dirty_pixels_total * 4) / u64::from(iters);
+    let full_bytes_per_frame = 2560u64 * 1440 * 4;
+    assert!(
+        dirty_bytes_per_frame < 64 * 1024,
+        "1440p score dirty raster bytes should be < 64 KB, got {dirty_bytes_per_frame}"
+    );
+    eprintln!(
+        "[native_ui raster bench 1440p] before full: {full_bytes_per_frame} B/frame ({full_ms:.3} ms) | after dirty: {dirty_bytes_per_frame} B/frame ({dirty_ms:.3} ms)"
+    );
 }

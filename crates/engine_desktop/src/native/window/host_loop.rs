@@ -544,11 +544,13 @@ impl HostLoop {
             window.set_ime_position(tao::dpi::LogicalPosition::new(f64::from(x), f64::from(y)));
         }
         if self.player.visible && !matches!(self.player.pending, Some(PendingAdmission::Active)) {
-            self.player.presentation_alpha = if self.script.is_none() && !self.player.paused() {
-                (self.accumulator.as_secs_f64() / FIXED_DT).clamp(0., 1.) as f32
-            } else {
-                1.
-            };
+            let fixed_step_only = self.options.fixed_step_only || self.script.is_some();
+            self.player.presentation_alpha = compute_alpha(
+                self.accumulator,
+                FIXED_DT,
+                fixed_step_only,
+                self.player.paused(),
+            );
             if self.player.runtime.is_coop() {
                 let elapsed = self.accumulator.as_secs_f32().clamp(0.0, 0.25);
                 self.player.runtime.set_coop_render_elapsed(elapsed)?;
@@ -633,6 +635,8 @@ pub(super) fn window_report(player: &Player) -> Value {
         "fullscreen":player.window.fullscreen().is_some(),
         "present_mode":player.renderer.as_ref().map(|r| present_mode_label(r.present_mode())),
         "ui_overlay_uploads":player.renderer.as_ref().map_or(0, SceneRenderer::ui_overlay_uploads),
+        "ui_upload_telemetry":player.ui_upload.telemetry(),
+        "interpolation_telemetry":player.interpolator.telemetry(),
         "frame_stats":player.renderer.as_ref().map(SceneRenderer::frame_stats),
         "monitor":player.window.current_monitor().map(|monitor| {
             let size = monitor.size();

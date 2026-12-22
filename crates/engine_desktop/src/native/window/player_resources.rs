@@ -194,6 +194,7 @@ impl Player {
             self.activate_pending_world()?;
             if !self.runtime.is_coop() {
                 self.presentation.observe(self.runtime.engine());
+                self.interpolator.observe(self.runtime.engine());
             }
         }
         if self.pending.is_none()
@@ -531,6 +532,9 @@ impl Player {
                     PendingAdmission::Pages { candidate, .. } => {
                         self.runtime = candidate.unwrap();
                         self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
+                        if !self.runtime.is_coop() {
+                            self.interpolator.snap(self.runtime.engine());
+                        }
                         // A page boundary preserves the same game and input
                         // owner. Keep held keys, queued clicks, UI focus and
                         // device voice phase; only the admitted geometry changes.
@@ -588,6 +592,7 @@ impl Player {
         if !self.runtime.is_coop() {
             self.presentation.set_enabled(true, self.runtime.engine());
             self.presentation.snap(self.runtime.engine());
+            self.interpolator.snap(self.runtime.engine());
         }
         self.presentation_alpha = 1.;
         self.ui = devices.ui;

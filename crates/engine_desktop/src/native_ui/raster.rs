@@ -57,6 +57,7 @@ impl NativeUi {
                 .as_ref()
                 .is_some_and(|r| r.0 == raster_scale.to_bits() && r.1 == *options && r.2 == img_fp)
         {
+            self.last_dirty_rects = Some(Vec::new());
             return Ok(&self.frame);
         }
         // Caller-keyed steady-state O(1) fast path: between simulation ticks (e.g. 120-240 Hz
@@ -74,6 +75,7 @@ impl NativeUi {
                     && cached.projections == *projections
             })
         {
+            self.last_dirty_rects = Some(Vec::new());
             return Ok(&self.frame);
         }
         Self::validate(world)?;
@@ -244,28 +246,146 @@ impl NativeUi {
             || !raster_unchanged
             || self.painted_focus != self.focused
             || self.painted_drag != self.drag.feedback;
+        let can_incremental = changed
+            && self.paint_epoch > 0
+            && self.frame.width == raster_width
+            && self.frame.height == raster_height
+            && raster_unchanged
+            && self.frame.rgba.len() == raster_width as usize * raster_height as usize * 4;
+        let effective_options = RasterOptions {
+            snap: effective_snap,
+            ..options.clone()
+        };
+        let incremental_dirty = if can_incremental {
+            let raster_ctx = Raster {
+                scale: raster_scale,
+                options: &effective_options,
+            };
+            let raster_size = [raster_width, raster_height];
+            let mut raw_dirty = Vec::new();
+            for (id, old_node) in &self.nodes {
+                let new_node = nodes.get(id);
+                let focus_changed = (self.painted_focus.as_deref() == Some(id.as_str()))
+                    != (self.focused.as_deref() == Some(id.as_str()));
+                let inherited_changed = new_node.is_some_and(|n| {
+                    stylized::inherited_offset(old_node, &self.nodes)
+                        != stylized::inherited_offset(n, &nodes)
+                });
+                if new_node != Some(old_node) || focus_changed || inherited_changed {
+                    if let Some(b) = paint::node_paint_bounds_raster(
+                        id,
+                        old_node,
+                        &self.nodes,
+                        self.painted_focus.as_deref(),
+                        raster_ctx,
+                        raster_size,
+                    ) {
+                        raw_dirty.push(b);
+                    }
+                    if let Some(n) = new_node
+                        && let Some(b) = paint::node_paint_bounds_raster(
+                            id,
+                            n,
+                            &nodes,
+                            self.focused.as_deref(),
+                            raster_ctx,
+                            raster_size,
+                        )
+                    {
+                        raw_dirty.push(b);
+                    }
+                }
+            }
+            for (id, new_node) in &nodes {
+                if !self.nodes.contains_key(id)
+                    && let Some(b) = paint::node_paint_bounds_raster(
+                        id,
+                        new_node,
+                        &nodes,
+                        self.focused.as_deref(),
+                        raster_ctx,
+                        raster_size,
+                    )
+                {
+                    raw_dirty.push(b);
+                }
+            }
+            if self.painted_drag != self.drag.feedback {
+                if let Some(old_drag) = &self.painted_drag
+                    && let Some(b) = paint::drag_feedback_bounds_raster(
+                        old_drag,
+                        [width, height],
+                        raster_ctx,
+                        raster_size,
+                    )
+                {
+                    raw_dirty.push(b);
+                }
+                if let Some(new_drag) = &self.drag.feedback
+                    && let Some(b) = paint::drag_feedback_bounds_raster(
+                        new_drag,
+                        [width, height],
+                        raster_ctx,
+                        raster_size,
+                    )
+                {
+                    raw_dirty.push(b);
+                }
+            }
+            let coalesced = paint::coalesce_raster_dirty_rects(&raw_dirty, raster_size, 4);
+            let dirty_pixels: u64 = coalesced
+                .iter()
+                .map(|r| u64::from(r[2]) * u64::from(r[3]))
+                .sum();
+            let total_pixels = u64::from(raster_width) * u64::from(raster_height);
+            if dirty_pixels * 2 < total_pixels {
+                Some(coalesced)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         self.nodes = nodes;
         self.frame.layout = report;
         if changed {
-            let effective_options = RasterOptions {
-                snap: effective_snap,
-                ..options.clone()
-            };
             let raster = (scale_bits, effective_options, img_fp);
             // Reuse existing RGBA backing buffer in-place to avoid 8-15 MiB allocations per HUD change.
             let needed = raster_width as usize * raster_height as usize * 4;
             let mut pixels = std::mem::take(&mut self.frame.rgba);
-            pixels.resize(needed, 0);
-            clear_rgba_buffer(&mut pixels);
-            self.paint_frame_pixels(
-                world,
-                images,
-                [width, height],
-                [raster_width, raster_height],
-                raster_scale,
-                &raster.1,
-                &mut pixels,
-            )?;
+            let prev_paint_key = (self.paint_epoch > 0).then_some(self.frame.paint_key);
+            if let Some(dirty_rects) = incremental_dirty {
+                for &dirty in &dirty_rects {
+                    clear_rgba_rect(&mut pixels, raster_width, dirty);
+                    self.paint_frame_pixels(
+                        world,
+                        images,
+                        [width, height],
+                        [raster_width, raster_height],
+                        raster_scale,
+                        &raster.1,
+                        &mut pixels,
+                        Some(dirty),
+                    )?;
+                }
+                self.last_dirty_rects = Some(dirty_rects);
+                self.last_dirty_from_key = prev_paint_key;
+            } else {
+                pixels.resize(needed, 0);
+                clear_rgba_buffer(&mut pixels);
+                self.paint_frame_pixels(
+                    world,
+                    images,
+                    [width, height],
+                    [raster_width, raster_height],
+                    raster_scale,
+                    &raster.1,
+                    &mut pixels,
+                    None,
+                )?;
+                self.last_dirty_rects = None;
+                self.last_dirty_from_key = None;
+            }
             self.painted_drag = self.drag.feedback.clone();
             self.frame.bitmap_text = bitmap_text;
             self.frame.width = raster_width;
@@ -277,6 +397,8 @@ impl NativeUi {
             self.frame.paint_key =
                 paint_key(self.paint_epoch, [raster_width, raster_height], &raster);
             self.painted_raster = Some(raster);
+        } else {
+            self.last_dirty_rects = Some(Vec::new());
         }
         if let Some(world_key) = world_cache_key {
             if let Some(cached) = &mut self.steady_cache {

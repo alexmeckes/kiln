@@ -257,6 +257,43 @@ and packages remain. `--fixture-project` accepts only a matching fixture from th
 check, never an ordinary `engine.toml` project. Native save/relaunch and integrity
 acceptance below remains a separate check.
 
+## Native rendering performance: dirty-rect UI uploads and high-refresh visual interpolation
+
+The native desktop player separates fixed-rate simulation ticks (`60 Hz`) from
+display presentation and avoids full-surface UI texture churn on high-resolution
+monitors (`1440p` / `4K`):
+
+- **Dirty-rect UI canvas rasterization & sub-texture uploads**:
+  - `NativeUi` tracks changed, added, removed, and focus-toggled UI nodes
+    between frames. Unchanged frames skip rasterization and GPU uploads
+    completely (`0` bytes uploaded).
+  - When only part of the HUD changes (such as a score counter or health bar),
+    `NativeUi` clears and re-rasterizes only the coalesced dirty sub-rectangle(s)
+    clipped in exact z-order, and `DesktopUiUpload` aligns sub-rectangle widths
+    to `wgpu::COPY_BYTES_PER_ROW_ALIGNMENT` (`256` bytes / `64` RGBA8 pixels)
+    while preserving exact row height, uploading only the dirty sub-rectangle(s)
+    via `queue.write_texture` (`Origin3d { x, y, z: 0 }`) instead of re-uploading
+    full `8–32 MiB` surfaces. Opposite-corner partial updates upload as disjoint
+    sub-rectangles (up to `4`) rather than falling back to a full-screen upload.
+  - Native `--report` output exposes `window.ui_upload_telemetry`
+    (`bytes_uploaded`, `dirty_rects_uploaded`, `skipped_frames`, `full_uploads`).
+- **Decoupled render-tick visual interpolation (`120–240 Hz`)**:
+  - Between fixed `60 Hz` simulation ticks, `DesktopVisualInterpolator` captures
+    previous-tick and current-tick presentation transforms and camera poses
+    strictly on the presentation side (never mutating simulation `World` or
+    affecting `state_hash()` / checkpoints).
+  - For interactive unpaused windows, the host computes
+    `alpha = (accumulator / fixed_dt).clamp(0.0, 1.0)`, linearly interpolates
+    positions and scales (`lerp`), spherically interpolates rotations
+    (shortest-arc quaternion `slerp`), and interpolates camera poses.
+  - Entities snap cleanly to their current-tick pose on spawn, teleport or
+    displacement discontinuity beyond the threshold, hierarchy/parent changes,
+    scene load/hot-reload, or chunk-page swaps.
+  - **Deterministic capture lock (`alpha = 1.0`)**: pass `--fixed-step-only`
+    (or run `--script` / `--offscreen` captures) to lock presentation strictly
+    to `alpha = 1.0`, keeping headless, smoke, and screenshot captures 100%
+    deterministic.
+
 ## Live scene hot-reload (development)
 
 During local desktop iteration, opt into live scene hot-reload on the native

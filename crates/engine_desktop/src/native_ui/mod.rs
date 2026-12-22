@@ -16,7 +16,7 @@ mod raster;
 mod stylized;
 #[path = "../native_ui_widgets.rs"]
 mod widgets;
-use canvas::{Canvas, clear_rgba_buffer};
+use canvas::{Canvas, clear_rgba_buffer, clear_rgba_rect};
 use engine_features::{
     UiControl, UiControlSample, UiElement, UiInputSample, UiLayout, UiLayoutReport,
     UiLayoutRequest, UiResolvedElement, UiState, UiText, UiTextReport, UiWidget,
@@ -46,6 +46,8 @@ impl NativeUiImage {
     }
 }
 pub type NativeUiImages = BTreeMap<String, std::sync::Arc<NativeUiImage>>;
+#[cfg(any(feature = "native", test))]
+pub type DirtyUiFrame<'a> = (&'a NativeUiFrame, Option<&'a [[u32; 4]]>);
 
 const MAX_DIMENSION: u32 = 4096;
 const MAX_PIXELS: usize = 8 * 1024 * 1024;
@@ -273,6 +275,14 @@ pub struct NativeUi {
     interaction_epoch: u64,
     steady_cache: Option<SteadyRenderKey>,
     painted_raster: Option<(u32, RasterOptions, u64)>,
+    /// Exact raster-pixel dirty rectangles produced by the most recent `render_*` call:
+    /// - `None`: full surface was painted (initial frame, resize, raster option change, or >=50% dirty)
+    /// - `Some(&[])`: frame was unchanged (zero pixels modified)
+    /// - `Some(rects)`: only these disjoint raster-pixel rectangles were cleared and repainted.
+    last_dirty_rects: Option<Vec<[u32; 4]>>,
+    /// The `paint_key` that `last_dirty_rects` transitioned from, allowing upload caches to
+    /// verify that no intermediate paint was missed before trusting incremental dirty hints.
+    last_dirty_from_key: Option<[u8; 32]>,
     device: Option<engine_features::UiLayoutDevice>,
     bitmap_text_nonintegral: usize,
     grid_frame_oversized: bool,
@@ -348,6 +358,8 @@ impl NativeUi {
             interaction_epoch: 0,
             steady_cache: None,
             painted_raster: None,
+            last_dirty_rects: None,
+            last_dirty_from_key: None,
             device: None,
             bitmap_text_nonintegral: 0,
             grid_frame_oversized: false,
@@ -420,6 +432,26 @@ impl NativeUi {
 
     pub fn focused(&self) -> Option<&str> {
         self.focused.as_deref()
+    }
+
+    /// Dirty raster-pixel rectangles produced by the most recent `render_*` call.
+    /// Returns `None` when the entire surface was redrawn, `Some(&[])` when unchanged,
+    /// or `Some(rects)` when only those sub-rectangles were re-rasterized.
+    pub fn last_dirty_rects(&self) -> Option<&[[u32; 4]]> {
+        self.last_dirty_rects.as_deref()
+    }
+
+    /// Return incremental dirty rects only when they are guaranteed to be the exact delta
+    /// from `previous_paint_key` to the current frame's `paint_key`.
+    pub fn last_dirty_rects_from(
+        &self,
+        previous_paint_key: Option<[u8; 32]>,
+    ) -> Option<&[[u32; 4]]> {
+        let from = previous_paint_key?;
+        if from == self.frame.paint_key {
+            return Some(&[]);
+        }
+        (self.last_dirty_from_key == Some(from)).then_some(self.last_dirty_rects.as_deref()?)
     }
 
     pub fn frame_modal(&self) -> Option<&str> {
@@ -551,6 +583,36 @@ impl NativeUi {
                 .min(9_007_199_254_740_991) as u64,
             Some(world_cache_key),
         )
+    }
+
+    /// Host steady-state entry point returning both the painted frame and any verified
+    /// incremental dirty rectangles relative to `previous_paint_key`.
+    #[cfg(any(feature = "native", test))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_projected_images_cached_dirty(
+        &mut self,
+        world: &EngineWorld,
+        width: u32,
+        height: u32,
+        images: &NativeUiImages,
+        projections: &engine_features::UiWorldProjections,
+        world_cache_key: u64,
+        previous_paint_key: Option<[u8; 32]>,
+    ) -> Result<DirtyUiFrame<'_>, String> {
+        self.render_raster(
+            world,
+            [width, height],
+            (1., &RasterOptions::default()),
+            images,
+            projections,
+            self.presentation_started
+                .elapsed()
+                .as_millis()
+                .min(9_007_199_254_740_991) as u64,
+            Some(world_cache_key),
+        )?;
+        let dirty = self.last_dirty_rects_from(previous_paint_key);
+        Ok((&self.frame, dirty))
     }
 
     /// Lay out in points exactly as `render*` does, then paint at `raster_scale` raster pixels per
