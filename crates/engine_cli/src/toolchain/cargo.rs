@@ -122,13 +122,54 @@ fn os_cache_build_dir(canonical_sdk: &Path, cache_root: &Path) -> PathBuf {
     cache_root.join(&sdk_hash[..16])
 }
 
-fn resolve_build_dir_with(
+/// Resolve the Cargo `build.build-dir` for `root` and a given `phase`.
+///
+/// Final project binaries always stay under `<root>/.engine/target` (`--target-dir`).
+/// Intermediate crates (`deps/`, `build/`, `.fingerprint/`) share an SDK-scoped cache
+/// (`<sdk>/.engine-cache/build` for native phases, `<sdk>/.engine-cache/build-wasm` for
+/// `WasmBuild`, or OS cache dirs keyed by SDK hash) so multiple games reuse compiled
+/// engine/third-party crates AND host + Wasm builds run concurrently without blocking
+/// on the same `.cargo-lock`. Set `ENGINE_ISOLATED_BUILD_DIR=1` to opt out.
+pub(super) fn resolve_build_dir_for_phase(root: &Path, phase: CargoPhase) -> BuildDirResolution {
+    let donor_seed = std::env::var_os(super::cache_seed::SOURCE_VARIABLE).is_some();
+    let isolated =
+        env_flag_enabled(std::env::var_os(ISOLATED_BUILD_DIR_ENV).as_deref()) || donor_seed;
+    let is_wasm = matches!(phase, CargoPhase::WasmBuild);
+    if isolated || !super::has_manifest(root) {
+        let base = target_directory(root);
+        // Donor cache seeding writes both host and wasm32 slices under `.engine/target`;
+        // otherwise isolated Wasm builds get a sibling subdir inside `.engine/target` so
+        // concurrent native + Wasm builds never block on one `.cargo-lock` and project
+        // cleanup (`rm -rf .engine/target`) still removes both.
+        if is_wasm && !donor_seed && super::has_manifest(root) {
+            return BuildDirResolution::ProjectPrivate(base.join("wasm-build"));
+        }
+        return BuildDirResolution::ProjectPrivate(base);
+    }
+    let sdk = super::manifest(root)
+        .ok()
+        .map(|(_, m)| m.engine_path)
+        .filter(|p| !p.as_os_str().is_empty());
+    let xdg = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let os_cache = os_cache_root_from(xdg.as_deref(), home.as_deref(), local_app_data.as_deref());
+    resolve_build_dir_for_phase_with(root, sdk.as_deref(), isolated, os_cache.as_deref(), phase)
+}
+
+fn resolve_build_dir_for_phase_with(
     root: &Path,
     sdk: Option<&Path>,
     isolated: bool,
     os_cache_root: Option<&Path>,
+    phase: CargoPhase,
 ) -> BuildDirResolution {
-    let private = target_directory(root);
+    let is_wasm = matches!(phase, CargoPhase::WasmBuild);
+    let private = if is_wasm {
+        target_directory(root).join("wasm-build")
+    } else {
+        target_directory(root)
+    };
     if isolated {
         return BuildDirResolution::ProjectPrivate(private);
     }
@@ -143,45 +184,59 @@ fn resolve_build_dir_with(
     {
         return BuildDirResolution::ProjectPrivate(private);
     }
-    if let Some(dir) = ensure_writable_dir(&canonical_sdk.join(".engine-cache/build")) {
+    let sdk_sub = if is_wasm {
+        ".engine-cache/build-wasm"
+    } else {
+        ".engine-cache/build"
+    };
+    if let Some(dir) = ensure_writable_dir(&canonical_sdk.join(sdk_sub)) {
         return BuildDirResolution::SharedSdk(dir);
     }
-    if let Some(cache_root) = os_cache_root
-        && let Some(dir) = ensure_writable_dir(&os_cache_build_dir(&canonical_sdk, cache_root))
-    {
-        return BuildDirResolution::SharedSdk(dir);
+    if let Some(cache_root) = os_cache_root {
+        let mut os_dir = os_cache_build_dir(&canonical_sdk, cache_root);
+        if is_wasm {
+            let name = os_dir
+                .file_name()
+                .map(|n| format!("{}-wasm", n.to_string_lossy()))
+                .unwrap_or_else(|| "wasm".to_owned());
+            os_dir.set_file_name(name);
+        }
+        if let Some(dir) = ensure_writable_dir(&os_dir) {
+            return BuildDirResolution::SharedSdk(dir);
+        }
     }
     BuildDirResolution::ProjectPrivate(private)
 }
 
-/// Resolve the Cargo `build.build-dir` for `root`.
-///
-/// Final project binaries always stay under `<root>/.engine/target` (`--target-dir`).
-/// Intermediate crates (`deps/`, `build/`, `.fingerprint/`) share an SDK-scoped cache
-/// (`<sdk>/.engine-cache/build`, or OS cache dir keyed by SDK hash) so multiple games
-/// against the same SDK reuse compiled engine and third-party crates without recompiling
-/// `serde_core` or proc-macros. Set `ENGINE_ISOLATED_BUILD_DIR=1` to opt out.
-pub(super) fn resolve_build_dir(root: &Path) -> BuildDirResolution {
-    let isolated = env_flag_enabled(std::env::var_os(ISOLATED_BUILD_DIR_ENV).as_deref())
-        || std::env::var_os(super::cache_seed::SOURCE_VARIABLE).is_some();
-    if isolated || !super::has_manifest(root) {
-        return BuildDirResolution::ProjectPrivate(target_directory(root));
-    }
-    let sdk = super::manifest(root)
-        .ok()
-        .map(|(_, m)| m.engine_path)
-        .filter(|p| !p.as_os_str().is_empty());
-    let xdg = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let os_cache = os_cache_root_from(xdg.as_deref(), home.as_deref(), local_app_data.as_deref());
-    resolve_build_dir_with(root, sdk.as_deref(), isolated, os_cache.as_deref())
+#[cfg(test)]
+fn resolve_build_dir_with(
+    root: &Path,
+    sdk: Option<&Path>,
+    isolated: bool,
+    os_cache_root: Option<&Path>,
+) -> BuildDirResolution {
+    resolve_build_dir_for_phase_with(root, sdk, isolated, os_cache_root, CargoPhase::NativeBuild)
 }
 
-fn build_dir_config_arg(resolution: &BuildDirResolution) -> String {
+/// Split total execution jobs across concurrent Wasm and Native Cargo builds
+/// without oversubscribing host cores.
+pub(super) fn split_parallel_jobs(total: u16) -> (u16, u16) {
+    let clamped = total.clamp(1, 64);
+    let wasm = (clamped / 2).max(1);
+    let native = clamped.saturating_sub(wasm).max(1);
+    (wasm, native)
+}
+
+fn build_dir_config_arg(resolution: &BuildDirResolution, root: &Path) -> String {
     let raw = match resolution {
         BuildDirResolution::SharedSdk(path) => path.to_string_lossy().into_owned(),
-        BuildDirResolution::ProjectPrivate(_) => ".engine/target".to_owned(),
+        BuildDirResolution::ProjectPrivate(path) => {
+            if let Ok(rel) = path.strip_prefix(root) {
+                rel.to_string_lossy().replace('\\', "/")
+            } else {
+                ".engine/target".to_owned()
+            }
+        }
     };
     format!("build.build-dir={}", toml::Value::String(raw))
 }
@@ -462,13 +517,20 @@ pub(super) fn target_dir(command: &mut Process, directory: &Path) {
         .env_remove("CARGO_TARGET_DIR");
 }
 
+#[cfg(test)]
+pub(super) fn project_target_dir(command: &mut Process, root: &Path) {
+    project_target_dir_for_phase(command, root, CargoPhase::NativeBuild);
+}
+
 /// The pinned Cargo supports a separate build directory for fingerprints,
 /// dependency libraries and incremental state. Project builds keep final
 /// executables in `.engine/target` (`--target-dir`) while sharing intermediate
-/// crates across games in an SDK-scoped `build.build-dir` unless opted out.
-pub(super) fn project_target_dir(command: &mut Process, root: &Path) {
-    let resolution = resolve_build_dir(root);
-    let build_dir_arg = build_dir_config_arg(&resolution);
+/// crates across games in a phase-specific SDK-scoped `build.build-dir` unless
+/// opted out, so `CargoPhase::WasmBuild` and `CargoPhase::NativeBuild` can run
+/// concurrently without serializing on one `.cargo-lock`.
+pub(super) fn project_target_dir_for_phase(command: &mut Process, root: &Path, phase: CargoPhase) {
+    let resolution = resolve_build_dir_for_phase(root, phase);
+    let build_dir_arg = build_dir_config_arg(&resolution, root);
     target_dir(command, &target_directory(root));
     command
         .current_dir(root)
@@ -527,18 +589,34 @@ pub(super) fn run_cargo(
     profile: BuildProfile,
     phase: CargoPhase,
 ) -> Result<CargoArtifacts, CliError> {
+    run_cargo_with_jobs(root, args, bindings, diagnostics, profile, phase, None)
+}
+
+pub(super) fn run_cargo_with_jobs(
+    root: &Path,
+    args: &[&str],
+    bindings: FactoryEnvironment<'_>,
+    diagnostics: &mut Vec<Value>,
+    profile: BuildProfile,
+    phase: CargoPhase,
+    jobs_override: Option<u16>,
+) -> Result<CargoArtifacts, CliError> {
     let mut command = Process::new("cargo");
     command
         .arg(crate::toolchain::prerequisites::rust_selector())
         .args(args)
         .args(["--profile", profile.name()]);
-    project_target_dir(&mut command, root);
+    project_target_dir_for_phase(&mut command, root, phase);
     command
         .arg("--message-format=json")
         .env("ENGINE_PROJECT_BUILD_ID", bindings.simulation)
         .env("ENGINE_PROJECT_AUTHORING_ID", bindings.authoring)
         .envs(profile.environment());
     super::BuildSettings::for_project(root)?.apply(&mut command);
+    if let Some(jobs) = jobs_override {
+        let clamped = jobs.clamp(1, 64);
+        command.args(["--config", &format!("build.jobs={clamped}")]);
+    }
     apply_fast_linker(&mut command, root, phase);
     use super::cli_source_stamp::{CLI, RENDERER};
     let wasm = matches!(phase, CargoPhase::WasmBuild);
@@ -1207,7 +1285,7 @@ mod tests {
                 fs::canonicalize(sdk.join(".engine-cache/build")).unwrap()
             )
         );
-        assert!(build_dir_config_arg(&shared).starts_with("build.build-dir="));
+        assert!(build_dir_config_arg(&shared, &project).starts_with("build.build-dir="));
 
         // 2. Explicit isolation opts out back to project-private `.engine/target`.
         let isolated = resolve_build_dir_with(&project, Some(&sdk), true, Some(&os_cache));
@@ -1216,7 +1294,7 @@ mod tests {
             BuildDirResolution::ProjectPrivate(target_directory(&project))
         );
         assert_eq!(
-            build_dir_config_arg(&isolated),
+            build_dir_config_arg(&isolated, &project),
             r#"build.build-dir=".engine/target""#
         );
 
@@ -1406,5 +1484,87 @@ mod tests {
         )
         .unwrap();
         assert!(cargo_config_has_custom_linker(tmp.path()));
+    }
+
+    #[test]
+    fn wasm_phase_uses_separate_sibling_build_dir_and_splits_jobs_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sdk = tmp.path().join("sdk");
+        let project = tmp.path().join("game_a");
+        let os_cache = tmp.path().join("os_cache");
+        fs::create_dir_all(&sdk).unwrap();
+        fs::create_dir_all(&project).unwrap();
+
+        let native = resolve_build_dir_for_phase_with(
+            &project,
+            Some(&sdk),
+            false,
+            Some(&os_cache),
+            CargoPhase::NativeBuild,
+        );
+        let wasm = resolve_build_dir_for_phase_with(
+            &project,
+            Some(&sdk),
+            false,
+            Some(&os_cache),
+            CargoPhase::WasmBuild,
+        );
+        assert_ne!(native.path(), wasm.path());
+        assert_eq!(
+            wasm,
+            BuildDirResolution::SharedSdk(
+                fs::canonicalize(sdk.join(".engine-cache/build-wasm")).unwrap()
+            )
+        );
+
+        let isolated_wasm = resolve_build_dir_for_phase_with(
+            &project,
+            Some(&sdk),
+            true,
+            Some(&os_cache),
+            CargoPhase::WasmBuild,
+        );
+        assert_eq!(
+            isolated_wasm,
+            BuildDirResolution::ProjectPrivate(target_directory(&project).join("wasm-build"))
+        );
+        assert_eq!(
+            build_dir_config_arg(&isolated_wasm, &project),
+            r#"build.build-dir=".engine/target/wasm-build""#
+        );
+
+        // OS cache fallback also gives Wasm its own `-wasm` sibling directory.
+        let ro_sdk = tmp.path().join("ro_sdk");
+        fs::create_dir_all(&ro_sdk).unwrap();
+        fs::write(ro_sdk.join(".engine-cache"), b"file").unwrap();
+        let os_native = resolve_build_dir_for_phase_with(
+            &project,
+            Some(&ro_sdk),
+            false,
+            Some(&os_cache),
+            CargoPhase::NativeBuild,
+        );
+        let os_wasm = resolve_build_dir_for_phase_with(
+            &project,
+            Some(&ro_sdk),
+            false,
+            Some(&os_cache),
+            CargoPhase::WasmBuild,
+        );
+        assert_ne!(os_native.path(), os_wasm.path());
+        assert!(
+            os_wasm
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("-wasm")
+        );
+
+        // Job splitting never oversubscribes cores when total >= 2.
+        assert_eq!(split_parallel_jobs(1), (1, 1));
+        assert_eq!(split_parallel_jobs(2), (1, 1));
+        assert_eq!(split_parallel_jobs(5), (2, 3));
+        assert_eq!(split_parallel_jobs(18), (9, 9));
     }
 }

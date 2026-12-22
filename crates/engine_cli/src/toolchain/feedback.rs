@@ -383,10 +383,12 @@ fn run_cases(
         );
     }
     let started = Instant::now();
-    let purpose = if captures.is_empty() {
-        super::native_build::NativeUse::Feedback
-    } else {
+    let purpose = if !captures.is_empty() {
         super::native_build::NativeUse::Capture
+    } else if cases.iter().any(|case| case.scenario.platform.is_some()) {
+        super::native_build::NativeUse::FeedbackPlatform
+    } else {
+        super::native_build::NativeUse::Feedback
     };
     let build = super::native_build::prepare_with_guard(
         project,

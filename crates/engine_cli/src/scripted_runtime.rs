@@ -84,18 +84,22 @@ pub fn run_feedback(
     }
     let started = Instant::now();
     let prep_started = Instant::now();
-    let mut prepared =
-        PreparedScenario::observe_batch(project, cases.iter().map(|case| case.scenario.clone()))?;
+    let mut case_ids = Vec::with_capacity(cases.len());
+    let mut requests = Vec::with_capacity(cases.len());
+    for case in cases {
+        case_ids.push(case.id);
+        requests.push(case.scenario);
+    }
+    let mut prepared = PreparedScenario::observe_batch(project, requests)?;
     for scenario in &mut prepared {
         scenario.set_validation(validation);
     }
     let preparation_ms = prep_started.elapsed().as_secs_f64() * 1000.0;
 
     let exec_started = Instant::now();
-    let mut case_reports = Vec::with_capacity(cases.len());
-    for (case, scenario) in cases.iter().zip(prepared.iter()) {
+    let run_one = |id: &str, scenario: &PreparedScenario| {
         let case_started = Instant::now();
-        let report = match scenario.execute_selected() {
+        match scenario.execute_selected() {
             Ok(result) => {
                 let outcome = if result["passed"] == true {
                     "passed"
@@ -103,21 +107,67 @@ pub fn run_feedback(
                     "failed"
                 };
                 json!({
-                    "id": case.id,
+                    "id": id,
                     "outcome": outcome,
                     "elapsed_ms": case_started.elapsed().as_secs_f64() * 1000.0,
                     "result": result,
                 })
             }
             Err(error) => json!({
-                "id": case.id,
+                "id": id,
                 "outcome": "error",
                 "elapsed_ms": case_started.elapsed().as_secs_f64() * 1000.0,
                 "error": error,
             }),
-        };
-        case_reports.push(report);
-    }
+        }
+    };
+    let workers = if case_ids.len() > 1 {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(case_ids.len())
+            .min(8)
+    } else {
+        1
+    };
+    let case_reports: Vec<Value> = if workers <= 1 {
+        case_ids
+            .iter()
+            .zip(prepared.iter())
+            .map(|(id, scenario)| run_one(id, scenario))
+            .collect()
+    } else {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let next = AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<Value>>> = (0..case_ids.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let next_ref = &next;
+                let ids_ref = &case_ids;
+                let prepared_ref = &prepared;
+                let slots_ref = &slots;
+                scope.spawn(move || {
+                    loop {
+                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if idx >= ids_ref.len() {
+                            break;
+                        }
+                        let report = run_one(&ids_ref[idx], &prepared_ref[idx]);
+                        *slots_ref[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+                    }
+                });
+            }
+        });
+        slots
+            .into_iter()
+            .map(|slot| {
+                slot.into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .expect("scripted feedback worker produced case report")
+            })
+            .collect()
+    };
     let execution_ms = exec_started.elapsed().as_secs_f64() * 1000.0;
 
     // Recheck observed scene files so concurrent edits during execution cannot silently pass.
@@ -165,7 +215,7 @@ pub fn run_feedback(
         } else {
             cases_value
         };
-        response["case_count"] = json!(cases.len());
+        response["case_count"] = json!(case_ids.len());
     } else {
         let mut first = case_reports.into_iter().next().unwrap_or(Value::Null);
         if first["outcome"] == "error" {
@@ -900,5 +950,35 @@ mod tests {
         assert_eq!(suite["passed"], true, "{suite}");
         assert_eq!(suite["case_count"], 2, "{suite}");
         assert_eq!(suite["rust_tests"], "skipped_scripted");
+    }
+
+    #[test]
+    fn ember_vault_parallel_scripted_test_suite_preserves_order_and_passes_zero_compile() {
+        let dir = repo_root().join("examples/ember-vault");
+        if !dir.is_dir() {
+            return;
+        }
+        assert!(is_scripted_project(&dir));
+        let suite = crate::toolchain::test_project(&dir).unwrap();
+        assert_eq!(suite["passed"], true, "{suite}");
+        assert_eq!(suite["runtime"], "scripted");
+        assert_eq!(suite["zero_compile"], true);
+        assert_eq!(suite["rust_tests"], "skipped_scripted");
+        assert_eq!(suite["case_count"], 4, "{suite}");
+        let ids: Vec<&str> = suite["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "tests/escape_win.scenario.json",
+                "tests/hazard_loss.scenario.json",
+                "tests/dash_combo.scenario.json",
+                "tests/iframes_checkpoint.scenario.json",
+            ]
+        );
     }
 }

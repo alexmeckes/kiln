@@ -35,6 +35,7 @@ pub(super) struct NativeArtifact {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum NativeUse {
     Feedback,
+    FeedbackPlatform,
     Capture,
     Authoring,
     Play(BuildProfile),
@@ -159,9 +160,16 @@ pub(super) fn prepare_with_guard(
     let mut diagnostics = Vec::new();
     let mut arguments = vec!["build", "--locked", "-p", "engine_project_native"];
     let example = compact_example(&graph, purpose);
-    let slim_feedback = purpose == NativeUse::Feedback
+    let slim_feedback = matches!(purpose, NativeUse::Feedback | NativeUse::FeedbackPlatform)
         && example == Some("engine_project")
         && wrapper_has_full_cli_feature(&graph);
+    let needs_platform_mock = purpose == NativeUse::FeedbackPlatform
+        && slim_feedback
+        && super::physics_selection::supports_feature(
+            &manifest.engine_path,
+            "engine_cli",
+            "platform-mock",
+        )?;
     let needs_legacy_full_cli = !slim_feedback
         && !wrapper_has_full_cli_feature(&graph)
         && super::physics_selection::supports_feature(
@@ -181,6 +189,9 @@ pub(super) fn prepare_with_guard(
         ]);
     }
     drop(graph);
+    if needs_platform_mock {
+        arguments.extend(["--features", "engine_cli/platform-mock"]);
+    }
     if needs_legacy_full_cli {
         arguments.extend(["--features", "engine_cli/full-cli"]);
     }
@@ -259,7 +270,7 @@ pub(super) fn wrapper_has_full_cli_feature(graph: &Value) -> bool {
 /// wrapper if the example could introduce another dependency or feature.
 pub(super) fn compact_example(graph: &Value, purpose: NativeUse) -> Option<&'static str> {
     let name = match purpose {
-        NativeUse::Feedback | NativeUse::Capture => "engine_project",
+        NativeUse::Feedback | NativeUse::FeedbackPlatform | NativeUse::Capture => "engine_project",
         NativeUse::Authoring => "engine_authoring",
         NativeUse::Play(_) => return None,
     };
@@ -506,6 +517,10 @@ mod tests {
         assert!(wrapper_has_full_cli_feature(&slim));
         assert_eq!(
             compact_example(&slim, NativeUse::Feedback),
+            Some("engine_project")
+        );
+        assert_eq!(
+            compact_example(&slim, NativeUse::FeedbackPlatform),
             Some("engine_project")
         );
         assert_eq!(
