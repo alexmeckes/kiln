@@ -596,15 +596,22 @@ impl SceneRenderer {
         let mut instance_resized = false;
         if instances.len() > self.instance_capacity {
             self.instance_capacity = instances.len().next_power_of_two();
-            self.instance_buffer = instance_buffer(&self.device, self.instance_capacity);
+            self.instance_buffer = instance_buffer(
+                &self.device,
+                self.instance_capacity,
+                self.gpu_cull.is_some(),
+            );
+            self.instance_buffer_generation = self.instance_buffer_generation.wrapping_add(1);
             instance_resized = true;
         }
-        self.instance_upload_cache.write_if_changed(
+        if self.instance_upload_cache.write_if_changed(
             &self.queue,
             &self.instance_buffer,
             instances,
             instance_resized,
-        );
+        ) {
+            self.instance_data_revision = self.instance_data_revision.wrapping_add(1);
+        }
         let shadow_plan = self.prepare_lighting_and_uniforms(
             entities,
             mesh_particles,
@@ -633,6 +640,7 @@ impl SceneRenderer {
         lines.extend_from_slice(&debug.depth);
         let debug_depth_end = lines.len() as u32;
         lines.extend_from_slice(&debug.overlay);
+        let has_debug_lines = !debug.depth.is_empty() || !debug.overlay.is_empty();
         self.line_upload_cache
             .write_if_changed(&self.queue, &self.line_buffer, lines, false);
         let line_counts = OverlayLineCounts {
@@ -686,6 +694,14 @@ impl SceneRenderer {
             );
             (0, 0)
         };
+        self.prepare_gpu_cull(
+            &mut encoder,
+            batches,
+            visible_opaque,
+            &staging.containers.instance_world_bounds,
+            camera_frustum.as_ref(),
+            target.outline.is_some(),
+        );
         self.encode_opaque_prepass(
             &mut encoder,
             &PrepassContext {
@@ -701,8 +717,11 @@ impl SceneRenderer {
                 instance_world_bounds: &staging.containers.instance_world_bounds,
                 camera_frustum: camera_frustum.as_ref(),
                 cutout_batches: &cutout_batches,
+                has_debug_lines,
             },
             &mut staging.containers.visible_instances,
+            &mut staging.containers.bundle_ops,
+            &mut staging.containers.bundle_op_batches,
         );
         if presence.gpu_particles {
             self.compute_gpu_particles(&mut encoder, entities, &gpu_visible)?;
@@ -738,8 +757,11 @@ impl SceneRenderer {
                     cutout_materials: &staging.containers.cutout_materials,
                     sprite_materials,
                     sprite_material_slots: &staging.containers.sprite_material_slots,
+                    has_debug_lines,
                 },
                 &mut staging.containers.visible_instances,
+                &mut staging.containers.bundle_ops,
+                &mut staging.containers.bundle_op_batches,
                 can_merge_transparent.then_some((
                     &transparent_ctx,
                     &mut xy_draws,

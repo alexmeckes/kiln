@@ -15,6 +15,7 @@ pub(super) struct PrepassContext<'a> {
     pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
     pub(super) camera_frustum: Option<&'a gpu_bounds::FrustumPlanes>,
     pub(super) cutout_batches: &'a [sprites::QuadBatch<'a>],
+    pub(super) has_debug_lines: bool,
 }
 
 pub(super) struct LitSceneContext<'a> {
@@ -29,6 +30,7 @@ pub(super) struct LitSceneContext<'a> {
     pub(super) cutout_materials: &'a [usize],
     pub(super) sprite_materials: &'a [MaterialKey],
     pub(super) sprite_material_slots: &'a [usize],
+    pub(super) has_debug_lines: bool,
 }
 
 pub(super) struct TransparentPassContext<'a> {
@@ -67,6 +69,8 @@ impl SceneRenderer {
         encoder: &mut wgpu::CommandEncoder,
         ctx: &PrepassContext<'_>,
         visible_instances: &mut Vec<u32>,
+        bundle_ops: &mut Vec<render_bundle::BundleDrawOp>,
+        bundle_op_batches: &mut Vec<usize>,
     ) {
         if let Some(outlines) = &ctx.target.outline {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -115,9 +119,6 @@ impl SceneRenderer {
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            pass.set_bind_group(1, &self.shadow_group, &[]);
-            let mut state = BatchPassState::default();
             let _ = self.draw_camera_opaque_batches(
                 &mut pass,
                 &OpaquePassContext {
@@ -129,9 +130,11 @@ impl SceneRenderer {
                     mode: CameraOpaquePass::Outline {
                         normals: outlines.normals.is_some(),
                     },
+                    has_debug_lines: ctx.has_debug_lines,
                 },
-                &mut state,
                 visible_instances,
+                bundle_ops,
+                bundle_op_batches,
             );
             self.draw_cutout_prepass(&mut pass, ctx.cutout_batches, outlines.normals.is_some());
             self.outline_pass_count += 1;
@@ -176,9 +179,6 @@ impl SceneRenderer {
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, ctx.target.size);
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            pass.set_bind_group(1, &self.shadow_group, &[]);
-            let mut state = BatchPassState::default();
             let _ = self.draw_camera_opaque_batches(
                 &mut pass,
                 &OpaquePassContext {
@@ -188,9 +188,11 @@ impl SceneRenderer {
                     instance_world_bounds: ctx.instance_world_bounds,
                     frustum: ctx.camera_frustum,
                     mode: CameraOpaquePass::SoftDepth,
+                    has_debug_lines: ctx.has_debug_lines,
                 },
-                &mut state,
                 visible_instances,
+                bundle_ops,
+                bundle_op_batches,
             );
         }
     }
@@ -200,6 +202,8 @@ impl SceneRenderer {
         encoder: &mut wgpu::CommandEncoder,
         ctx: &LitSceneContext<'_>,
         visible_instances: &mut Vec<u32>,
+        bundle_ops: &mut Vec<render_bundle::BundleDrawOp>,
+        bundle_op_batches: &mut Vec<usize>,
         merged_transparent: Option<(
             &TransparentPassContext<'t>,
             &mut Vec<trails::XyDraw<'xy>>,
@@ -264,9 +268,6 @@ impl SceneRenderer {
                 pass.draw(0..ctx.grid_count, 0..1);
             }
             if !ctx.visible_opaque.is_empty() {
-                pass.set_bind_group(0, &self.camera_group, &[]);
-                pass.set_bind_group(1, &self.shadow_group, &[]);
-                let mut state = BatchPassState::default();
                 let (drawn, cd, ci) = self.draw_camera_opaque_batches(
                     &mut pass,
                     &OpaquePassContext {
@@ -276,9 +277,11 @@ impl SceneRenderer {
                         instance_world_bounds: ctx.instance_world_bounds,
                         frustum: ctx.camera_frustum,
                         mode: CameraOpaquePass::Color,
+                        has_debug_lines: ctx.has_debug_lines,
                     },
-                    &mut state,
                     visible_instances,
+                    bundle_ops,
+                    bundle_op_batches,
                 );
                 if ctx.camera_frustum.is_some() {
                     opaque_front_to_back_draws = drawn;

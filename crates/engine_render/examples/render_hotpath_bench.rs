@@ -4,10 +4,13 @@ mod allocations;
 #[global_allocator]
 static ALLOCATOR: allocations::Allocator = allocations::Allocator;
 use engine_core::{EngineBuilder, InputState};
+use engine_model::instances::{InstanceRecord, InstanceTable};
 use engine_render::SceneRenderer;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf, time::Instant};
+
+const CUBE_GLB: &[u8] = include_bytes!("../../../test-assets/instances/cube.glb");
 
 fn id(index: usize) -> String {
     format!("e6100000-0000-4000-8000-{index:012}")
@@ -73,7 +76,7 @@ fn large_world_scene() -> engine_model::Scene {
                 "kind": "box",
                 "color": [0.35, 0.55, 0.75]
             });
-        } else if gx >= 14 && gx < 18 && gz >= 28 && gz < 36 {
+        } else if (14..18).contains(&gx) && (28..36).contains(&gz) {
             components["engine.shape@1"] = json!({
                 "kind": if i % 2 == 0 { "box" } else { "sphere" },
                 "color": [0.25, 0.75, 0.85]
@@ -213,36 +216,188 @@ fn large_world_scene() -> engine_model::Scene {
     .unwrap()
 }
 
+fn large_instanced_8192_table() -> Vec<u8> {
+    let mut records = Vec::with_capacity(8_192);
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for i in 0..8_192usize {
+        let gx = i % 64;
+        let gz = i / 64;
+        let x = (gx as f32 - 31.5) * 3.0;
+        let z = (gz as f32 - 63.5) * 3.0;
+        let y = ((gx.wrapping_mul(3) + gz.wrapping_mul(5)) % 7) as f32 * 0.25;
+        let pos = [x, y, z];
+        for axis in 0..3 {
+            min[axis] = min[axis].min(pos[axis]);
+            max[axis] = max[axis].max(pos[axis]);
+        }
+        records.push(InstanceRecord {
+            position: pos,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 0.85,
+            palette_row: 0,
+            reveal_key: 0,
+        });
+    }
+    InstanceTable { min, max, records }.encode().unwrap()
+}
+
+fn large_instanced_8192_scene(mesh_hash: &str, table_hash: &str) -> engine_model::Scene {
+    let mut entities = BTreeMap::new();
+    entities.insert(
+        id(1),
+        json!({
+            "label": "InstancedField8192",
+            "parent": null,
+            "components": {
+                "engine.transform3d@1": {
+                    "translation": [0.0, 0.0, 0.0],
+                    "rotation": [0.0, 0.0, 0.0, 1.0],
+                    "scale": [1.0, 1.0, 1.0]
+                },
+                "engine.presentation@1": { "role": "decoration", "active": true },
+                "engine.material@1": {
+                    "color": [0.32, 0.62, 0.84],
+                    "roughness": 0.55,
+                    "metallic": 0.1
+                },
+                "engine.instance_set@1": {
+                    "table": table_hash,
+                    "mesh": mesh_hash,
+                    "mesh_node": 0,
+                    "visible": [0, 8192],
+                    "shadows": "none"
+                },
+                "engine.render_pipeline@1": {
+                    "hdr": "off",
+                    "environment": {
+                        "light_direction": [0.55, 0.8, 0.25],
+                        "light_color": [3.5, 3.4, 3.2],
+                        "ambient": [0.22, 0.25, 0.3],
+                        "fog_density": 0.0,
+                        "shadows": false
+                    },
+                    "views": []
+                }
+            }
+        }),
+    );
+    // Add 32 static landmark boxes across 8 materials to exercise mixed direct + indirect
+    // RenderBundle caching alongside the 8,192-instance GPU-culled set.
+    for i in 0..32usize {
+        let gx = i % 8;
+        let gz = i / 8;
+        let x = (gx as f32 - 3.5) * 4.5;
+        let z = (gz as f32 - 1.5) * 4.5;
+        let color = [0.75 - gx as f32 * 0.06, 0.35 + gz as f32 * 0.12, 0.4];
+        entities.insert(
+            id(i + 2),
+            json!({
+                "label": format!("Landmark {i}"),
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {
+                        "translation": [x, 1.5, z],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.1, 1.6, 1.1]
+                    },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": color },
+                    "engine.material@1": {
+                        "color": color,
+                        "roughness": 0.6,
+                        "metallic": 0.05
+                    }
+                }
+            }),
+        );
+    }
+    serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": id(0),
+        "label": "Large instanced 8192 fixture",
+        "entities": entities
+    }))
+    .unwrap()
+}
+
 fn main() -> Result<(), String> {
     let output = PathBuf::from(std::env::args().nth(1).ok_or("Pass a fresh report path")?);
     if output.exists() {
         return Err("Report exists".into());
     }
+    let disable_gpu_opt = std::env::var("KILN_BENCH_DISABLE_GPU_OPT")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let source=json!({"format":"engine-material-program","version":1,"parameters":{"amount":{"type":"float","default":0}},"source":"fn material_effect(input: MaterialInput) -> MaterialOutput { var output=material_default(input); output.base_color=vec4<f32>(param_amount(),0.2,1.-param_amount(),0.8); return output; }"}).to_string();
     let program = format!("{:x}", Sha256::digest(source.as_bytes()));
+    let cube_hash = format!("{:x}", Sha256::digest(CUBE_GLB));
+    let table_bytes = large_instanced_8192_table();
+    let table_hash = format!("{:x}", Sha256::digest(&table_bytes));
     let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([96, 96]))?;
+    if disable_gpu_opt {
+        renderer.set_render_bundles_enabled(false);
+        renderer.set_gpu_culling_enabled(false);
+    }
     pollster::block_on(renderer.import_material_program(&program, source.as_bytes())?)?;
+    renderer.import_glb(&cube_hash, CUBE_GLB)?;
+    renderer.import_instance_table(&table_hash, &table_bytes)?;
     let ortho_camera = json!({"projection":"orthographic","target":[0,0,0],"yaw":0,"pitch":0,"distance":4,"ortho_height":3,"fov_y":0.8,"near":0.05,"far":100}).to_string();
     let large_camera = json!({"projection":"perspective","target":[0,0,0],"yaw":0.5,"pitch":0.45,"distance":18,"ortho_height":12,"fov_y":0.8,"near":0.1,"far":120}).to_string();
+    let instanced_camera = |yaw: f32| {
+        json!({"projection":"perspective","target":[0,0,0],"yaw":yaw,"pitch":0.42,"distance":26,"ortho_height":12,"fov_y":0.8,"near":0.1,"far":90}).to_string()
+    };
     let mut cases = Vec::new();
-    for (name, owners, views, animated, large_world) in [
-        ("culled_scene", 0, 0, false, false),
-        ("static_effects", 32, 0, false, false),
-        ("animated_effects", 32, 0, true, false),
-        ("animated_multiview", 32, 2, true, false),
-        ("large_world_2048", 0, 2, false, true),
+    #[derive(Clone, Copy)]
+    enum FixtureKind {
+        Standard { owners: usize },
+        LargeWorld2048,
+        LargeInstanced8192,
+    }
+    for (name, kind, views, animated) in [
+        (
+            "culled_scene",
+            FixtureKind::Standard { owners: 0 },
+            0,
+            false,
+        ),
+        (
+            "static_effects",
+            FixtureKind::Standard { owners: 32 },
+            0,
+            false,
+        ),
+        (
+            "animated_effects",
+            FixtureKind::Standard { owners: 32 },
+            0,
+            true,
+        ),
+        (
+            "animated_multiview",
+            FixtureKind::Standard { owners: 32 },
+            2,
+            true,
+        ),
+        ("large_world_2048", FixtureKind::LargeWorld2048, 2, false),
+        (
+            "large_instanced_8192",
+            FixtureKind::LargeInstanced8192,
+            0,
+            false,
+        ),
     ] {
-        renderer.set_camera(if large_world {
-            &large_camera
-        } else {
-            &ortho_camera
-        })?;
+        match kind {
+            FixtureKind::Standard { .. } => renderer.set_camera(&ortho_camera)?,
+            FixtureKind::LargeWorld2048 => renderer.set_camera(&large_camera)?,
+            FixtureKind::LargeInstanced8192 => renderer.set_camera(&instanced_camera(0.4))?,
+        }
         let mut builder = EngineBuilder::new();
         builder.add_plugin(engine_features::FeaturesPlugin)?;
-        let built_scene = if large_world {
-            large_world_scene()
-        } else {
-            scene(&program, owners, views)
+        let built_scene = match kind {
+            FixtureKind::Standard { owners } => scene(&program, owners, views),
+            FixtureKind::LargeWorld2048 => large_world_scene(),
+            FixtureKind::LargeInstanced8192 => large_instanced_8192_scene(&cube_hash, &table_hash),
         };
         let mut engine = builder.build(built_scene, 17)?;
         engine.advance(1, InputState::default())?;
@@ -267,6 +422,15 @@ fn main() -> Result<(), String> {
                         );
                     }
                 }
+            }
+            if matches!(kind, FixtureKind::LargeInstanced8192) {
+                // First 12 frames sweep camera across the 8,192-instance field; last 12 hold static.
+                let yaw = if frame < 12 {
+                    0.4 + frame as f32 * 0.09
+                } else {
+                    0.4 + 11.0 * 0.09
+                };
+                renderer.set_camera(&instanced_camera(yaw))?;
             }
             #[cfg(feature = "allocation-tracing")]
             engine_render::allocation_probe::reset();
@@ -304,7 +468,27 @@ fn main() -> Result<(), String> {
                     .map(|n| (key, n - before["render_work"][key].as_u64().unwrap()))
             })
             .collect();
-        cases.push(json!({"name":name,"entities":entities.len(),"particles":particles.len(),"views":views+1,"animated":animated,"samples":samples,"pixels":pixels,"checkpoint_sha256":format!("{:x}",Sha256::digest(&checkpoint)),"work":work,"culling":after["culling"],"render_targets_unchanged":before["render_targets"]==after["render_targets"]}));
+        let bundle_delta = json!({
+            "enabled": after["render_bundles"]["enabled"],
+            "hits": after["render_bundles"]["hits"].as_u64().unwrap_or(0)
+                - before["render_bundles"]["hits"].as_u64().unwrap_or(0),
+            "misses": after["render_bundles"]["misses"].as_u64().unwrap_or(0)
+                - before["render_bundles"]["misses"].as_u64().unwrap_or(0),
+            "invalidations": after["render_bundles"]["invalidations"].as_u64().unwrap_or(0)
+                - before["render_bundles"]["invalidations"].as_u64().unwrap_or(0),
+        });
+        let gpu_cull_delta = json!({
+            "supported": after["culling"]["gpu_culling_supported"],
+            "active": after["culling"]["gpu_culling_active"],
+            "dispatches": after["culling"]["gpu_cull_dispatches"].as_u64().unwrap_or(0)
+                - before["culling"]["gpu_cull_dispatches"].as_u64().unwrap_or(0),
+            "skipped_dispatches": after["culling"]["gpu_cull_skipped_dispatches"].as_u64().unwrap_or(0)
+                - before["culling"]["gpu_cull_skipped_dispatches"].as_u64().unwrap_or(0),
+            "indirect_draws": after["culling"]["gpu_indirect_draws"].as_u64().unwrap_or(0)
+                - before["culling"]["gpu_indirect_draws"].as_u64().unwrap_or(0),
+            "culled_input_instances": after["culling"]["gpu_culled_input_instances"],
+        });
+        cases.push(json!({"name":name,"entities":entities.len(),"particles":particles.len(),"views":views+1,"animated":animated,"samples":samples,"pixels":pixels,"checkpoint_sha256":format!("{:x}",Sha256::digest(&checkpoint)),"work":work,"culling":after["culling"],"render_bundles":bundle_delta,"gpu_cull":gpu_cull_delta,"render_targets_unchanged":before["render_targets"]==after["render_targets"]}));
     }
     let report = json!({"format":"engine.render-hotpaths@1","profile":if cfg!(debug_assertions){"debug"}else{"release"},"method":"96x96 warmed Metal draw CPU submission; blocking readback outside timing. Rust allocation traffic is benchmark-thread-only, not RSS or driver memory. External load is uncontrolled; compare alternating executable runs and deterministic work counts, not FPS.","cases":cases});
     std::fs::write(output, serde_json::to_vec_pretty(&report).unwrap())

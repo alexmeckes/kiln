@@ -7,6 +7,8 @@ pub(super) type PartMaterial = (material::Values, MaterialKey, [f32; 3], f32, f3
 
 pub(super) struct CachedPart {
     pub buffer: wgpu::Buffer,
+    pub buffer_id: u64,
+    pub bounds_buffer: Option<wgpu::Buffer>,
     pub geometry: Geometry,
     pub cull_back: bool,
 }
@@ -152,7 +154,15 @@ impl SceneRenderer {
         }
         let count = table.records.len();
         self.instance_tables.insert(id.into(), table);
+        let prev_sets = self.instance_sets.len();
         self.instance_sets.retain(|_, set| set.table != id);
+        if self.instance_sets.len() != prev_sets {
+            self.instance_set_generation = self.instance_set_generation.wrapping_add(1);
+            self.opaque_bundles.invalidate();
+            if let Some(culler) = &mut self.gpu_cull {
+                culler.invalidate_cached_dispatch();
+            }
+        }
         Ok(
             serde_json::json!({"kind":"instance_table","count":count,"bytes":bytes.len()})
                 .to_string(),
@@ -238,11 +248,15 @@ impl SceneRenderer {
         batches: &mut Vec<Batch>,
     ) -> Result<usize, RenderError> {
         if !self.instance_sets.is_empty() {
+            let prev_len = self.instance_sets.len();
             self.instance_sets.retain(|id, _| {
                 entities
                     .iter()
                     .any(|e| &e.id == id && e.instance_set.is_some())
             });
+            if self.instance_sets.len() != prev_len {
+                self.instance_set_generation = self.instance_set_generation.wrapping_add(1);
+            }
         }
         let mut total = 0usize;
         let mut sets = 0;
@@ -320,6 +334,13 @@ impl SceneRenderer {
                 let mut lo = Vec3::splat(f32::INFINITY);
                 let mut hi = Vec3::splat(f32::NEG_INFINITY);
                 let mut data = Vec::with_capacity(table.records.len());
+                let build_gpu_bounds = self.gpu_cull.is_some()
+                    && table.records.len() >= gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES as usize;
+                let mut aabbs = if build_gpu_bounds {
+                    Vec::with_capacity(table.records.len())
+                } else {
+                    Vec::new()
+                };
                 for (index, part) in asset
                     .parts
                     .iter()
@@ -338,6 +359,7 @@ impl SceneRenderer {
                         part.local_bounds.1 + radius_vec,
                     );
                     data.clear();
+                    aabbs.clear();
                     for record in &table.records {
                         let local = Mat4::from_scale_rotation_translation(
                             Vec3::splat(record.scale),
@@ -345,6 +367,8 @@ impl SceneRenderer {
                             Vec3::from_array(record.position),
                         );
                         let model = entity_mat * local;
+                        let mut inst_lo = Vec3::splat(f32::INFINITY);
+                        let mut inst_hi = Vec3::splat(f32::NEG_INFINITY);
                         for p in part_corners {
                             let local_p = local.transform_point3(p);
                             local_lo = local_lo.min(local_p);
@@ -352,6 +376,13 @@ impl SceneRenderer {
                             let p = model.transform_point3(p);
                             lo = lo.min(p);
                             hi = hi.max(p);
+                            if build_gpu_bounds {
+                                inst_lo = inst_lo.min(p);
+                                inst_hi = inst_hi.max(p);
+                            }
+                        }
+                        if build_gpu_bounds {
+                            aabbs.push(gpu_cull::GpuAabb::from_bounds(inst_lo, inst_hi));
                         }
                         let mut value = Instance::with_model(model, color, roughness, metallic);
                         value.color[3] = features.opacity;
@@ -366,20 +397,37 @@ impl SceneRenderer {
                         data.push(value);
                     }
                     let cull_back = view_pass::batch_cull_back(&material, &data);
+                    let usage = if build_gpu_bounds {
+                        wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE
+                    } else {
+                        wgpu::BufferUsages::VERTEX
+                    };
                     let buffer =
                         self.device
                             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                                 label: Some("Immutable explicit instance table"),
                                 contents: bytemuck::cast_slice(&data),
-                                usage: wgpu::BufferUsages::VERTEX,
+                                usage,
                             });
+                    let bounds_buffer = build_gpu_bounds.then(|| {
+                        self.device
+                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("Immutable explicit instance world AABBs"),
+                                contents: bytemuck::cast_slice(&aabbs),
+                                usage: wgpu::BufferUsages::STORAGE,
+                            })
+                    });
+                    self.next_static_buffer_id = self.next_static_buffer_id.wrapping_add(1).max(1);
                     cached.push(CachedPart {
                         buffer,
+                        buffer_id: self.next_static_buffer_id,
+                        bounds_buffer,
                         geometry: Geometry::Asset(mesh_id, index),
                         cull_back,
                     });
                 }
                 self.instance_set_uploads += 1;
+                self.instance_set_generation = self.instance_set_generation.wrapping_add(1);
                 self.instance_sets.insert(
                     e.id.clone(),
                     CachedSet {
@@ -446,6 +494,8 @@ impl SceneRenderer {
                         start: set.visible[0],
                         end,
                         static_instances: Some(part.buffer.clone()),
+                        static_buffer_id: part.buffer_id,
+                        static_bounds: part.bounds_buffer.clone(),
                         casts_shadow: set.shadows == InstanceShadows::Cast,
                         world_bounds,
                     });

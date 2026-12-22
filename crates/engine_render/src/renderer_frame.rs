@@ -579,12 +579,19 @@ impl SceneRenderer {
         }
         self.finish_gpu_particles();
         if presence.terrain {
+            let prev_len = self.terrain_meshes.len();
             self.terrain_active = prepared_terrain_keys;
             self.terrain_meshes
                 .retain(|key, _| self.terrain_active.contains(key));
+            if self.terrain_meshes.len() != prev_len {
+                self.geometry_generation = self.geometry_generation.wrapping_add(1);
+            }
         } else if !self.terrain_active.is_empty() || !self.terrain_meshes.is_empty() {
             self.terrain_active.clear();
-            self.terrain_meshes.clear();
+            if !self.terrain_meshes.is_empty() {
+                self.terrain_meshes.clear();
+                self.geometry_generation = self.geometry_generation.wrapping_add(1);
+            }
         }
         self.frame_count = self.frame_count.wrapping_add(1);
         #[cfg(not(target_arch = "wasm32"))]

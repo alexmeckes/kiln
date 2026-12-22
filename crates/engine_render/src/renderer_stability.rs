@@ -371,6 +371,7 @@ impl SceneRenderer {
         }
         if changed {
             self.shadow_group = self.shadow_bind_group();
+            self.shadow_group_generation = self.shadow_group_generation.wrapping_add(1);
         }
     }
 

@@ -1,11 +1,15 @@
 //! Shared GPU buffer, texture view, render pipeline, and error construction helpers.
 use super::*;
 
-pub(super) fn instance_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+pub(super) fn instance_buffer(device: &wgpu::Device, count: usize, storage: bool) -> wgpu::Buffer {
+    let mut usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+    if storage {
+        usage |= wgpu::BufferUsages::STORAGE;
+    }
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Scene instance transforms and materials"),
         size: (count * std::mem::size_of::<Instance>()) as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        usage,
         mapped_at_creation: false,
     })
 }

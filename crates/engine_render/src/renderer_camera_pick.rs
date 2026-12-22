@@ -9,10 +9,16 @@ impl SceneRenderer {
         self.selected = id.to_owned();
     }
     pub fn set_grid(&mut self, enabled: bool) {
-        self.grid = enabled;
+        if self.grid != enabled {
+            self.grid = enabled;
+            self.opaque_bundles.invalidate();
+        }
     }
     pub fn set_gizmos(&mut self, enabled: bool) {
-        self.gizmos = enabled;
+        if self.gizmos != enabled {
+            self.gizmos = enabled;
+            self.opaque_bundles.invalidate();
+        }
     }
     pub fn camera_json(&self) -> String {
         self.camera.json()
