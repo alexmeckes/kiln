@@ -1,7 +1,12 @@
 // Export targets, scenario checks, save slots, prefabs, and atomic build reload polling.
 import { $, clone, pretty, node, download } from './state.js';
 import { WasmSimulation } from '../pkg/engine_web.js';
-import { loadRenderAssets, retainRenderAssets, sessionStatus } from '../player-runtime.js';
+import {
+  hydrateRigClips,
+  loadRenderAssets,
+  retainRenderAssets,
+  sessionStatus,
+} from '../player-runtime.js';
 
 export function createExportAndSaves(deps) {
   const {
@@ -184,7 +189,9 @@ export function createExportAndSaves(deps) {
       );
     let match = null;
     if (compare) {
-      const run = new WasmSimulation(JSON.stringify(graph?.bundle || scene), seed);
+      const runtimeSource = structuredClone(graph?.bundle || scene);
+      await hydrateRigClips(runtimeSource, runtimeAssetUrl);
+      const run = new WasmSimulation(JSON.stringify(runtimeSource), seed);
       try {
         if (world) {
           const initial = sessionStatus(run);

@@ -15,6 +15,7 @@ import {
 } from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
 import { readSnapshot, snapshotWriter } from '../dev/verification-snapshots.mjs';
+import { hydrateRigClipsJson } from '../dev/rig-clips.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const options = argumentsMap();
@@ -49,6 +50,10 @@ assert.equal(build.status, 'ready');
 assert.equal(build.stale, false, 'Build Signal Run after source changes before acceptance');
 const scenePath = resolve(project, 'scenes/main.scene.json');
 const sceneBytes = await readFile(scenePath);
+const hydratedSceneBytes = Buffer.from(
+  hydrateRigClipsJson(sceneBytes.toString('utf8'), resolve(project, 'assets')),
+  'utf8',
+);
 const publication = {
   native: hash(await readFile(build.native)),
   wasm: hash(await readFile(resolve(build.web, 'pkg/engine_web_bg.wasm'))),
@@ -188,7 +193,7 @@ window.ready.catch(()=>{});
 const server = await staticServer(build.web, {
   routes: new Map([
     ['/__controller.html', { body: document, type: 'text/html' }],
-    ['/__scene.json', { body: sceneBytes, type: 'application/json' }],
+    ['/__scene.json', { body: hydratedSceneBytes, type: 'application/json' }],
   ]),
   assets: resolve(project, 'assets'),
   compression: false,

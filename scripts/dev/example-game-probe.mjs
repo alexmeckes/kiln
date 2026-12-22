@@ -14,6 +14,7 @@ import { courierInput, courierReaders } from './lab-courier.mjs';
 import { argumentsMap } from '../browser/performance-browser.mjs';
 import { expandScenarioInputs, scenarioInputAt } from './scenario-inputs.mjs';
 import { observationFrame, snapshotWriter } from './verification-snapshots.mjs';
+import { hydrateRigClipsJson } from './rig-clips.mjs';
 
 const examples = fileURLToPath(new URL('../../examples/', import.meta.url));
 const projects = {
@@ -73,7 +74,7 @@ export async function runExampleProbe({ games, animation = false }, exercise) {
     const { build, WasmSimulation } = await loadGamePublication(project);
     report.build_id = build.build_id;
     report.profile = build.profile;
-    const source = read(path);
+    const source = hydrateRigClipsJson(read(path), resolve(project, 'assets'));
     const scenario = scenarioPath && JSON.parse(read(scenarioPath));
     if (scenario) {
       assert.equal(scenario.path, path);

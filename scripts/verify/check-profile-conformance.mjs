@@ -3,15 +3,17 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { hydrateRigClipsJson } from '../dev/rig-clips.mjs';
 
 const [currentWeb, baselineWeb, bundleFile, scenarioFile, outputFile] = process.argv.slice(2);
 assert(
   outputFile,
   'Usage: node scripts/verify/check-profile-conformance.mjs CURRENT_WEB BASELINE_WEB WORLD_JSON SCENARIO_JSON OUTPUT_JSON',
 );
-const source = readFileSync(bundleFile, 'utf8');
+const rawSource = readFileSync(bundleFile, 'utf8');
+const source = hydrateRigClipsJson(rawSource, resolve(dirname(bundleFile), 'assets'));
 const scenario = JSON.parse(readFileSync(scenarioFile, 'utf8'));
 assert.equal(scenario.mode, 'session');
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -116,7 +118,7 @@ try {
       'Every complete session snapshot compared after every input and scene activation; no fields removed or numeric tolerances',
     current_wasm_sha256: current.wasm_sha256,
     baseline_wasm_sha256: baseline.wasm_sha256,
-    world_file_sha256: digest(source),
+    world_file_sha256: digest(rawSource),
     scenario_file_sha256: digest(readFileSync(scenarioFile)),
     ticks: scenario.ticks,
     boundaries,

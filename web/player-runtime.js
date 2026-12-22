@@ -787,6 +787,48 @@ export async function loadAssetBytes(id, url, signal, maximum = 32 * 1024 * 1024
   return bytes;
 }
 
+export async function hydrateRigClips(parsed, assetUrl, signal) {
+  const sceneList =
+    parsed && parsed.format === 'engine-world' && parsed.scenes && typeof parsed.scenes === 'object'
+      ? Object.values(parsed.scenes)
+      : parsed && parsed.entities && typeof parsed.entities === 'object'
+        ? [parsed]
+        : [];
+  const rigs = [];
+  const ids = new Set();
+  for (const scene of sceneList) {
+    if (!scene || !scene.entities || typeof scene.entities !== 'object') continue;
+    for (const entity of Object.values(scene.entities)) {
+      const rig = entity?.components?.['engine.rig@1'];
+      if (
+        rig &&
+        typeof rig === 'object' &&
+        rig.clips == null &&
+        typeof rig.clips_asset === 'string'
+      ) {
+        rigs.push(rig);
+        ids.add(rig.clips_asset);
+      }
+    }
+  }
+  if (ids.size === 0) return parsed;
+  const cache = new Map();
+  await Promise.all(
+    [...ids].map(async (id) => {
+      const bytes = await loadAssetBytes(id, assetUrl(id), signal, 16 * 1024 * 1024);
+      const asset = JSON.parse(new TextDecoder().decode(bytes));
+      if (!asset || asset.format !== 'engine-rig-clips' || asset.version !== 1 || !asset.clips) {
+        throw new Error(`Invalid rig clips asset ${id}`);
+      }
+      cache.set(id, asset.clips);
+    }),
+  );
+  for (const rig of rigs) {
+    rig.clips = cache.get(rig.clips_asset);
+  }
+  return parsed;
+}
+
 // The export manifest pins the complete world read set. Content hashes provide
 // package coherence, not authenticity against a party replacing both files.
 export async function verifyWorldPayload(bytes, manifest) {

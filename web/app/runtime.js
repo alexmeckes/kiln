@@ -7,6 +7,7 @@ import {
   sessionStatus,
   recoverableTransition,
   retainRenderAssets,
+  hydrateRigClips,
   loadRenderAssets,
   configureGameCamera,
 } from '../player-runtime.js';
@@ -291,7 +292,10 @@ export function createRuntime(deps) {
         if (!state.connected)
           throw new Error('World play requires a project service or a world export');
         source = (await api('/api/world', { path: state.path, op: 'bundle' })).bundle;
+      } else {
+        source = clone(source);
       }
+      await hydrateRigClips(source, runtimeAssetUrl, token.signal);
       if (!token.isCurrent()) throw new DOMException('Superseded game start', 'AbortError');
       candidate = profiler.span(
         'start.candidate_construct',

@@ -397,8 +397,9 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
         let project = crate::project::Project::open(&source.project)?;
         // This read may execute application validators. It stays inside the
         // same worker deadline as startup, never under a coordinator-held lock.
-        let resolved = project.observe_world(&source.path)?;
-        request.scene = wire_value(&resolved.root.model)?;
+        let mut resolved = project.observe_world(&source.path)?;
+        project.hydrate_world_rigs(&mut resolved.bundle)?;
+        request.scene = wire_value(&resolved.bundle.scenes[&resolved.bundle.root_scene])?;
         request.world = Some(resolved.bundle.clone());
         Some(PinnedWorld {
             world: resolved.bundle,
