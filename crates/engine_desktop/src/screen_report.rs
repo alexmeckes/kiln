@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 
 const NEAR_CLIP_W: f32 = 1.0e-4;
 const MAX_OVERLAP_ENTRIES: usize = 32;
@@ -269,6 +270,9 @@ pub struct UiElementInput {
     pub z_index: i32,
     /// True if the element paints visible visuals, text, image, or interactive widget chrome.
     pub has_visual_content: bool,
+    /// Optional parent UI entity ID from `UiLayout.parent` or ECS hierarchy, used to suppress
+    /// false `hud_over_hud` warnings between a container panel and its own descendants.
+    pub parent_id: Option<String>,
     /// Clipped/painted pixel rect `[x, y, width, height]` in viewport pixels.
     pub pixel_rect: [f32; 4],
     pub text_preview: Option<String>,
@@ -318,6 +322,8 @@ pub struct UiElementReport {
     pub text_preview: Option<String>,
     #[serde(skip)]
     has_visual_content: bool,
+    #[serde(skip)]
+    parent_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -488,7 +494,10 @@ pub fn analyze_rgba_image_health(rgba: &[u8], width: u32, height: u32) -> ImageH
 
     let all_black = max_l < 0.015;
     let all_solid = dynamic_range < 0.01;
-    let low_contrast = !all_solid && (p95 - p05) < 0.08;
+    // A sparse dark-background scene (e.g. neon/space arcade or dungeon with bright focal
+    // sprites/HUD) can have p95-p05 < 0.08 while still having high foreground-to-background
+    // dynamic range. Only flag low_contrast when overall dynamic range is also narrow.
+    let low_contrast = !all_solid && (p95 - p05) < 0.08 && dynamic_range < 0.35;
 
     ImageHealth {
         mean_luminance: round4(mean_l),
@@ -772,6 +781,7 @@ pub fn build_screen_report(
                 coverage_pct: round2((nw * nh * 100.0).clamp(0.0, 100.0)),
                 text_preview: ui.text_preview.clone(),
                 has_visual_content: ui.has_visual_content,
+                parent_id: ui.parent_id.clone(),
             }
         })
         .collect();
@@ -808,6 +818,7 @@ pub fn build_screen_report(
     let warnings = collect_warnings(
         &counts,
         &entities,
+        &ui_elements,
         &hud_overlaps,
         &entity_overlaps,
         image_health.as_ref(),
@@ -896,11 +907,21 @@ fn detect_hud_overlaps(
         }
     }
 
-    // 2. HUD widget over another HUD widget (skipping clear parent container enclosing child)
+    // 2. HUD widget over another HUD widget (skipping true ancestor/descendant UI pairs
+    // and clear parent containers enclosing a smaller child when parent_id is unavailable)
+    let parent_map: BTreeMap<&str, &str> = ui_elements
+        .iter()
+        .filter_map(|u| Some((u.entity_id.as_str(), u.parent_id.as_deref()?)))
+        .collect();
     for i in 0..active_ui.len() {
         for j in (i + 1)..active_ui.len() {
             let a = active_ui[i];
             let b = active_ui[j];
+            if is_ui_ancestor(&parent_map, &a.entity_id, &b.entity_id)
+                || is_ui_ancestor(&parent_map, &b.entity_id, &a.entity_id)
+            {
+                continue;
+            }
             let area_a = a.screen_rect[2] * a.screen_rect[3];
             let area_b = b.screen_rect[2] * b.screen_rect[3];
             if let Some((inter, iou, pct_of_smaller)) =
@@ -1015,6 +1036,7 @@ fn rect_overlap(a: [f32; 4], b: [f32; 4], of_smaller: bool) -> Option<([f32; 4],
 fn collect_warnings(
     counts: &EntityCounts,
     entities: &[ProjectedEntity],
+    ui_elements: &[UiElementReport],
     hud_overlaps: &[OverlapEntry],
     entity_overlaps: &[OverlapEntry],
     image_health: Option<&ImageHealth>,
@@ -1106,10 +1128,33 @@ fn collect_warnings(
         });
     }
 
+    let focal_ids: BTreeSet<&str> = entities
+        .iter()
+        .filter(|e| e.is_focal)
+        .map(|e| e.entity_id.as_str())
+        .collect();
+    let parent_map: BTreeMap<&str, &str> = ui_elements
+        .iter()
+        .filter_map(|u| Some((u.entity_id.as_str(), u.parent_id.as_deref()?)))
+        .collect();
+    struct CumulativeHudOverlap<'a> {
+        entity_label: &'a str,
+        total_pct: f32,
+        hud_items: Vec<(&'a str, &'a str)>,
+    }
+
+    let mut warned_entities: BTreeSet<&str> = BTreeSet::new();
+    let mut cumulative_hud_over_entity: BTreeMap<&str, CumulativeHudOverlap<'_>> = BTreeMap::new();
+
     for overlap in hud_overlaps {
-        let severe = (overlap.kind == "hud_over_entity" && overlap.overlap_pct >= 25.0)
+        let is_focal = focal_ids.contains(overlap.b_id.as_str());
+        let entity_threshold = if is_focal { 15.0 } else { 25.0 };
+        let severe = (overlap.kind == "hud_over_entity" && overlap.overlap_pct >= entity_threshold)
             || (overlap.kind == "hud_over_hud" && overlap.overlap_pct >= 20.0);
         if severe {
+            if overlap.kind == "hud_over_entity" {
+                warned_entities.insert(overlap.b_id.as_str());
+            }
             warnings.push(ScreenWarning {
                 code: "severe_hud_overlap".into(),
                 severity: "warning".into(),
@@ -1118,6 +1163,55 @@ fn collect_warnings(
                     overlap.a_label, overlap.b_label, overlap.overlap_pct, overlap.iou
                 ),
                 entities: vec![overlap.a_id.clone(), overlap.b_id.clone()],
+            });
+        } else if overlap.kind == "hud_over_entity" {
+            let entry = cumulative_hud_over_entity
+                .entry(overlap.b_id.as_str())
+                .or_insert_with(|| CumulativeHudOverlap {
+                    entity_label: overlap.b_label.as_str(),
+                    total_pct: 0.0,
+                    hud_items: Vec::new(),
+                });
+            let related_already_counted = entry.hud_items.iter().any(|(existing_id, _)| {
+                is_ui_ancestor(&parent_map, existing_id, &overlap.a_id)
+                    || is_ui_ancestor(&parent_map, &overlap.a_id, existing_id)
+            });
+            if !related_already_counted {
+                entry.total_pct = (entry.total_pct + overlap.overlap_pct).min(100.0);
+                entry
+                    .hud_items
+                    .push((overlap.a_id.as_str(), overlap.a_label.as_str()));
+            }
+        }
+    }
+
+    for (entity_id, accum) in cumulative_hud_over_entity {
+        let threshold = if focal_ids.contains(entity_id) {
+            15.0
+        } else {
+            25.0
+        };
+        if !warned_entities.contains(entity_id)
+            && accum.hud_items.len() >= 2
+            && accum.total_pct >= threshold
+        {
+            let hud_names: Vec<&str> = accum.hud_items.iter().map(|(_, label)| *label).collect();
+            let mut ids: Vec<String> = accum
+                .hud_items
+                .iter()
+                .map(|(id, _)| (*id).to_owned())
+                .collect();
+            ids.push(entity_id.to_owned());
+            warnings.push(ScreenWarning {
+                code: "severe_hud_overlap".into(),
+                severity: "warning".into(),
+                message: format!(
+                    "Stacked HUD widgets ({}) cumulatively overlap '{}' (~{:.1}% covered).",
+                    hud_names.join(", "),
+                    accum.entity_label,
+                    accum.total_pct
+                ),
+                entities: ids,
             });
         }
     }
@@ -1171,6 +1265,20 @@ fn build_summary(
         ));
     }
     parts.join(" | ")
+}
+
+fn is_ui_ancestor(parent_map: &BTreeMap<&str, &str>, ancestor: &str, descendant: &str) -> bool {
+    let mut current = descendant;
+    for _ in 0..32 {
+        let Some(&parent) = parent_map.get(current) else {
+            return false;
+        };
+        if parent == ancestor {
+            return true;
+        }
+        current = parent;
+    }
+    false
 }
 
 fn visibility_rank(v: EntityVisibility) -> u8 {
@@ -1458,6 +1566,7 @@ mod tests {
                 interactive: false,
                 z_index: 0,
                 has_visual_content: false,
+                parent_id: None,
                 pixel_rect: [0.0, 0.0, 800.0, 400.0],
                 text_preview: None,
             },
@@ -1469,6 +1578,7 @@ mod tests {
                 interactive: false,
                 z_index: 10,
                 has_visual_content: true,
+                parent_id: None,
                 pixel_rect: [370.0, 170.0, 60.0, 60.0],
                 text_preview: Some("SCORE".into()),
             },
@@ -1480,6 +1590,7 @@ mod tests {
                 interactive: true,
                 z_index: 12,
                 has_visual_content: true,
+                parent_id: None,
                 pixel_rect: [390.0, 180.0, 60.0, 50.0],
                 text_preview: Some("Restart".into()),
             },
@@ -1576,5 +1687,130 @@ mod tests {
         assert!(h_quad.edge_score > 0.0);
         assert!((h_quad.luminance_grid_4x4[0][0] - 1.0).abs() < 1e-3);
         assert_eq!(h_quad.luminance_grid_4x4[3][3], 0.0);
+
+        // 5. Dark-backdrop neon scene (98% dark #04060c + 2% bright cyan sprite):
+        // p95 - p05 is tiny, but dynamic_range is high (~0.97) so it must NOT false-warn low_contrast.
+        let mut neon = [4u8, 6, 12, 255].repeat(32 * 32);
+        for y in 14..18 {
+            for x in 14..18 {
+                let p = (y * 32 + x) * 4;
+                neon[p..p + 4].copy_from_slice(&[120, 255, 255, 255]);
+            }
+        }
+        let h_neon = analyze_rgba_image_health(&neon, 32, 32);
+        assert!(!h_neon.all_black);
+        assert!(!h_neon.all_solid);
+        assert!(h_neon.dynamic_range > 0.8);
+        assert!(
+            !h_neon.low_contrast,
+            "High-contrast dark-backdrop frame must not false-warn low_contrast: {h_neon:?}"
+        );
+    }
+
+    #[test]
+    fn ui_parent_child_avoids_false_overlap_and_stacked_bars_trigger_cumulative_warning() {
+        let cam =
+            CameraSpec::authored_2d([0.0, 0.0, 0.0], 10.0, 10.0, [0.0; 4], [800.0, 400.0], 2.0);
+        let entities = vec![unit_box("pillar-1", "Pillar", [0.0, 0.0, 0.0], false)];
+        // Pillar projects near [380, 180, 40, 40] (height 40px).
+        let ui = vec![
+            // Tight parent card + child label (area ratio ~1.3 < 2.2) in top-left:
+            // parent_id must suppress false hud_over_hud warning!
+            UiElementInput {
+                entity_id: "card".into(),
+                label: "HudCard".into(),
+                visible: true,
+                interactive: false,
+                z_index: 10,
+                has_visual_content: true,
+                parent_id: None,
+                pixel_rect: [12.0, 12.0, 220.0, 36.0],
+                text_preview: None,
+            },
+            UiElementInput {
+                entity_id: "card-label".into(),
+                label: "HudCardLabel".into(),
+                visible: true,
+                interactive: false,
+                z_index: 11,
+                has_visual_content: true,
+                parent_id: Some("card".into()),
+                pixel_rect: [18.0, 16.0, 200.0, 28.0],
+                text_preview: Some("SCORE: 100".into()),
+            },
+            // Two stacked HUD strips each covering 20% of Pillar (8px out of 40px each = 40% total):
+            UiElementInput {
+                entity_id: "bar-top".into(),
+                label: "TopBar".into(),
+                visible: true,
+                interactive: false,
+                z_index: 10,
+                has_visual_content: true,
+                parent_id: None,
+                pixel_rect: [360.0, 180.0, 100.0, 8.0],
+                text_preview: Some("BAR 1".into()),
+            },
+            UiElementInput {
+                entity_id: "bar-sub".into(),
+                label: "SubBar".into(),
+                visible: true,
+                interactive: false,
+                z_index: 10,
+                has_visual_content: true,
+                parent_id: None,
+                pixel_rect: [360.0, 190.0, 100.0, 8.0],
+                text_preview: Some("BAR 2".into()),
+            },
+        ];
+
+        let report = build_screen_report([800, 400], cam.clone(), &entities, &ui, None);
+        assert!(
+            !report.hud_overlaps.iter().any(|o| o.kind == "hud_over_hud"),
+            "Parent panel + child label must not emit false hud_over_hud overlap: {:?}",
+            report.hud_overlaps
+        );
+        assert!(
+            report.warnings.iter().any(|w| {
+                w.code == "severe_hud_overlap" && w.message.contains("Stacked HUD widgets")
+            }),
+            "Stacked HUD bars covering 40% of Pillar must emit cumulative severe_hud_overlap: {:?}",
+            report.warnings
+        );
+
+        // Parent panel + child label both grazing 15% of Pillar must NOT double-count to 30%:
+        let parent_child_graze = vec![
+            UiElementInput {
+                entity_id: "graze-card".into(),
+                label: "GrazeCard".into(),
+                visible: true,
+                interactive: false,
+                z_index: 10,
+                has_visual_content: true,
+                parent_id: None,
+                pixel_rect: [360.0, 180.0, 100.0, 6.0],
+                text_preview: None,
+            },
+            UiElementInput {
+                entity_id: "graze-label".into(),
+                label: "GrazeLabel".into(),
+                visible: true,
+                interactive: false,
+                z_index: 11,
+                has_visual_content: true,
+                parent_id: Some("graze-card".into()),
+                pixel_rect: [360.0, 180.0, 100.0, 6.0],
+                text_preview: Some("SCORE".into()),
+            },
+        ];
+        let graze_report =
+            build_screen_report([800, 400], cam, &entities, &parent_child_graze, None);
+        assert!(
+            !graze_report
+                .warnings
+                .iter()
+                .any(|w| w.code == "severe_hud_overlap"),
+            "Parent + child grazing 15% must not double-count into cumulative severe_hud_overlap: {:?}",
+            graze_report.warnings
+        );
     }
 }
