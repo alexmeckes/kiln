@@ -115,9 +115,8 @@ struct _engine_VertexInput {
     @location(2) model0: vec4<f32>, @location(3) model1: vec4<f32>,
     @location(4) model2: vec4<f32>, @location(5) model3: vec4<f32>,
     @location(6) normal0: vec4<f32>, @location(7) normal1: vec4<f32>, @location(8) normal2: vec4<f32>,
-    @location(11) uv: vec2<f32>,
+    @location(11) uvs: vec4<f32>,
     @location(14) tangent: vec4<f32>,
-    @location(15) uv1: vec2<f32>,
     @location(12) joints: vec4<u32>, @location(13) weights: vec4<f32>,
     @location(9) color: vec4<f32>, @location(10) material: vec4<f32>,
 };
@@ -186,14 +185,14 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     } else if is_terrain {
         local_pos.y += input.tangent.w * clamp(-input.material.z - 1., 0., 1.);
     }
-    let deformed = _engine_vertex_deform(local_pos, local_normal, input.uv);
+    let deformed = _engine_vertex_deform(local_pos, local_normal, input.uvs.xy);
     // Match CPU affine point transforms even when normalized f32 weights sum to 1 +/- ULP.
     let world = model * vec4<f32>(deformed.position, 1.0);
     let normal_matrix = mat3x3<f32>(input.normal0.xyz, input.normal1.xyz, input.normal2.xyz);
     var output: _engine_VertexOutput;
     output.clip = _engine_camera.view_projection * world;
-    output.uv = input.uv;
-    output.uv1 = input.uv1;
+    output.uv = input.uvs.xy;
+    output.uv1 = input.uvs.zw;
     output.world = world.xyz;
     output.material = input.material;
     output.terrain_local = deformed.position;
@@ -201,11 +200,11 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     output.no_shadows = input.normal1.w;
     output.instance_metadata = vec2<f32>(input.normal2.w, f32(instance_index));
     // Terrain has no skeleton. Reuse inactive skin/UV1 lanes so WebGL2 stays
-    // within its portable sixteen vertex attributes. Maps still use UV0.
+    // within its portable sixteen vertex attributes (including gl_InstanceID). Maps still use UV0.
     if is_terrain {
         output.color = input.color * input.weights;
-        output.material.x = input.uv1.x;
-        output.material.y = input.uv1.y;
+        output.material.x = input.uvs.z;
+        output.material.y = input.uvs.w;
         let terrain_normal = normalize(mix(input.normal, input.tangent.xyz, clamp(-input.material.z - 1., 0., 1.)));
         output.normal = normalize(normal_matrix * terrain_normal);
         output.terrain_normal = terrain_normal;
@@ -245,12 +244,12 @@ struct _engine_ShadowOutput {
     } else if input.material.z < -0.5 {
         local_pos.y += input.tangent.w * clamp(-input.material.z - 1., 0., 1.);
     }
-    let deformed = _engine_vertex_deform(local_pos, local_normal, input.uv);
+    let deformed = _engine_vertex_deform(local_pos, local_normal, input.uvs.xy);
     let world = model * vec4<f32>(deformed.position, 1.0);
     var output: _engine_ShadowOutput;
     output.clip = _engine_camera.light_projection * world;
-    output.uv = input.uv;
-    output.uv1 = input.uv1;
+    output.uv = input.uvs.xy;
+    output.uv1 = input.uvs.zw;
     output.opacity = input.color.a;
     output.lod_fade = input.normal0.w;
     output.facing_flags = input.material.w;
