@@ -1,0 +1,39 @@
+[package]
+name = "engine_cli_sim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+platform-mock = ["dep:engine_platform", "dep:engine_platform_host"]
+full = [
+    "engine_cli_core/clap",
+    "engine_cli_core/toml",
+    "engine_cli_toolchain/full",
+    "platform-mock",
+    "dep:clap",
+    "dep:engine_cli_toolchain",
+    "dep:toml",
+]
+
+[dependencies]
+clap = { workspace = true, optional = true }
+engine_cli_core = { workspace = true, default-features = false }
+engine_cli_toolchain = { workspace = true, default-features = false, optional = true }
+engine_core.workspace = true
+engine_features = { path = "../engine_features", default-features = false }
+engine_model.workspace = true
+engine_platform = { workspace = true, optional = true }
+engine_platform_host = { workspace = true, optional = true }
+engine_runtime = { path = "../engine_runtime", default-features = false }
+fs2.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
+toml = { version = "0.9", optional = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+engine_legacy = { workspace = true, features = ["arena-schema"] }
+tempfile.workspace = true

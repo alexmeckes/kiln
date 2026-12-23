@@ -89,6 +89,7 @@ fn domain(key: &str) -> Domain {
     if key.starts_with("sdk/crates/engine_cli/")
         || key.starts_with("sdk/crates/engine_cli_")
         || key.starts_with("sdk/crates/engine_desktop/")
+        || key.starts_with("sdk/crates/engine_desktop_")
     {
         return Domain::Authoring;
     }
@@ -248,7 +249,15 @@ fn resolve_sources(
             .strip_prefix("sdk/crates/")
             .and_then(|path| path.split_once('/'));
         if (*value == Domain::Authoring
-            && owner.is_some_and(|(name, _)| boundary.simulation_authoring_crates.contains(name)))
+            && owner.is_some_and(|(name, _)| {
+                boundary.simulation_authoring_crates.contains(name)
+                    || (name.starts_with("engine_cli_")
+                        && boundary.simulation_authoring_crates.contains("engine_cli"))
+                    || (name.starts_with("engine_desktop_")
+                        && boundary
+                            .simulation_authoring_crates
+                            .contains("engine_desktop"))
+            }))
             || (*value == Domain::Renderer && promotions.renderer)
             || (*value == Domain::Host && promotions.host)
         {
@@ -710,7 +719,13 @@ fn package_role(directory: &Path, root: &Path, sdk: &Path) -> PackageRole {
                 .is_some_and(|n| n.starts_with("engine_cli_")))
     {
         PackageRole::Cli
-    } else if directory == sdk.join("crates/engine_desktop") {
+    } else if directory == sdk.join("crates/engine_desktop")
+        || (directory.parent().is_some_and(|p| p == sdk.join("crates"))
+            && directory
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("engine_desktop_")))
+    {
         PackageRole::Desktop
     } else if directory == sdk.join("crates/engine_render") {
         PackageRole::Renderer
@@ -851,7 +866,9 @@ fn inspect_manifests(
                     name if name == "engine_cli" || name.starts_with("engine_cli_") => {
                         PackageRole::Cli
                     }
-                    "engine_desktop" => PackageRole::Desktop,
+                    name if name == "engine_desktop" || name.starts_with("engine_desktop_") => {
+                        PackageRole::Desktop
+                    }
                     "engine_render" => PackageRole::Renderer,
                     "engine_platform_host" => PackageRole::Host,
                     "engine_web" => PackageRole::Web,
@@ -872,11 +889,11 @@ fn inspect_manifests(
     let mut promoted_authoring = BTreeSet::new();
     loop {
         let prior = (promoted_authoring.len(), result.renderer, result.host);
-        for (consumer, target, edge) in &edges {
-            let consumer = if promoted_authoring.contains(consumer) {
+        for (raw_consumer, target, edge) in &edges {
+            let consumer = if promoted_authoring.contains(raw_consumer) {
                 PackageRole::Common
             } else {
-                *consumer
+                *raw_consumer
             };
             if *target == PackageRole::NativeWrapper {
                 promoted_authoring.extend([PackageRole::Cli, PackageRole::Desktop]);
@@ -892,7 +909,10 @@ fn inspect_manifests(
                     format!("web_wrapper_dependency:{edge}"),
                 );
             }
-            if target.authoring() && !consumer.authoring() && consumer != PackageRole::NativeWrapper
+            if target.authoring()
+                && *raw_consumer != *target
+                && !consumer.authoring()
+                && consumer != PackageRole::NativeWrapper
             {
                 promoted_authoring.insert(*target);
                 record(

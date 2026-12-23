@@ -486,49 +486,7 @@ fn suggest_component_kinds(query: &str, catalog: &BTreeMap<String, Value>) -> Ve
 /// Exact serialized InputState frames, shared by ordinary tapes and scenario's
 /// explicitly extended compact-hold admission. Keep transport capabilities apart:
 /// debug/progress deserialize InputState directly and never expand `hold`.
-pub(crate) fn input_frames_schema(max_frames: usize) -> Value {
-    json!({
-        "type": "array",
-        "maxItems": max_frames,
-        "description": "One explicit input frame per tick; no hold expansion. Missing frames are neutral. Messages are delivered only in their listed frame. Frames must not exceed the requested tick count; action names must be registered.",
-        "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["actions"],
-            "properties": {
-                "messages": {
-                    "type": "array",
-                    "maxItems": 32,
-                    "default": [],
-                    "description": "At most 64 KiB of payload JSON per frame. UI edits use engine.ui.edit@1 with expected_revision and a tagged value; locale changes use engine.ui.locale@1 with expected_revision and selected.",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["channel", "entity", "payload"],
-                        "properties": {
-                            "channel": {"type":"string","minLength":1,"maxLength":96},
-                            "entity": {"type":"string","format":"uuid","description":"Canonical lowercase UUID"},
-                            "payload": {}
-                        }
-                    }
-                },
-                "actions": {
-                    "type": "object",
-                    "maxProperties": 128,
-                    "propertyNames": {
-                        "minLength": 1,
-                        "maxLength": 96
-                    },
-                    "additionalProperties": {
-                        "type": "number",
-                        "minimum": -1,
-                        "maximum": 1
-                    }
-                }
-            }
-        }
-    })
-}
+pub(crate) use engine_cli_core::input_frames_schema;
 
 #[cfg(test)]
 mod input_frame_tests {

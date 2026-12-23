@@ -336,15 +336,18 @@ impl Project {
                             .map_err(progress_error)?,
                     )),
                 };
+                let assets_project = Project::open(self.root())?;
+                let assets: crate::scenario::AssetBytesLoader =
+                    std::sync::Arc::new(move |id| assets_project.asset_bytes(id));
                 for index in 0..ticks {
                     let input = actions.get(index as usize).cloned().unwrap_or_default();
                     let pre = if index == 0 {
-                        candidate.admit_pages(self)
+                        candidate.admit_pages(&assets)
                     } else {
                         Ok(())
                     };
                     pre.and_then(|()| candidate.step(input))
-                        .and_then(|()| candidate.admit_pages(self))
+                        .and_then(|()| candidate.admit_pages(&assets))
                         .map_err(|fault| {
                             CliError::new(
                                 "progress_execution_failed",

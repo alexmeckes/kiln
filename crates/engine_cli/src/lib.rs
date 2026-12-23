@@ -2335,7 +2335,9 @@ pub(crate) fn request_deserialization_error_with_tool(
     CliError::new(code, error.to_string(), details)
 }
 
-pub(crate) use engine_cli_core::{runtime_error, serialization_error, wire_value};
+#[cfg(feature = "full-cli")]
+pub(crate) use engine_cli_core::wire_value;
+pub(crate) use engine_cli_core::{runtime_error, serialization_error};
 
 #[cfg(all(test, feature = "full-cli"))]
 mod replay_release_tests {

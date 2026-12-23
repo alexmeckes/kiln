@@ -17,13 +17,16 @@ path = "src/main.rs"
 required-features = ["full-cli"]
 
 [features]
-platform-mock = ["dep:engine_platform", "dep:engine_platform_host"]
+platform-mock = ["dep:engine_platform", "dep:engine_platform_host", "engine_cli_sim/platform-mock"]
 full-cli = [
     "engine_cli_core/clap",
     "engine_cli_core/toml",
     "engine_cli_toolchain/full",
+    "engine_cli_sim/full",
     "dep:engine_cli_inspect",
+    "dep:engine_cli_network",
     "dep:engine_cli_package",
+    "dep:engine_cli_playtest",
     "dep:clap",
     "dep:engine_assets",
     "dep:engine_desktop",
@@ -56,7 +59,10 @@ glam = { workspace = true, optional = true }
 engine_desktop = { workspace = true, default-features = false, features = ["capabilities"], optional = true }
 engine_cli_core = { workspace = true, default-features = false }
 engine_cli_inspect = { workspace = true, optional = true }
+engine_cli_network = { workspace = true, optional = true }
 engine_cli_package = { workspace = true, optional = true }
+engine_cli_playtest = { workspace = true, optional = true }
+engine_cli_sim = { workspace = true, default-features = false }
 engine_cli_toolchain = { workspace = true, default-features = false }
 engine_core = { path = "../engine_core" }
 engine_features = { path = "../engine_features", default-features = false }

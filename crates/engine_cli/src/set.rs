@@ -424,18 +424,7 @@ impl Project {
 }
 
 /// Parse a CLI `--value` argument as JSON with a clear recovery hint on syntax errors.
-pub fn parse_json_value(raw: &str) -> Result<Value, CliError> {
-    serde_json::from_str::<Value>(raw).map_err(|err| {
-        CliError::new(
-            "invalid_set_value",
-            format!("--value must be valid JSON: {err}"),
-            json!({
-                "raw": raw,
-                "hint": "Pass valid JSON literals, e.g. 5.0, [1, 2, 3], true, or '\"hero\"' for strings."
-            }),
-        )
-    })
-}
+pub use engine_cli_core::parse_json_value;
 
 #[cfg(test)]
 mod tests {

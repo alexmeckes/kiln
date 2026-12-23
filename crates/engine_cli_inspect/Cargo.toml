@@ -6,15 +6,23 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+engine_assets.workspace = true
 engine_cli_core = { workspace = true, features = ["clap", "toml"] }
+engine_cli_package.workspace = true
+engine_cli_sim = { workspace = true, features = ["full"] }
+engine_cli_toolchain = { workspace = true, features = ["full"] }
 engine_core.workspace = true
+engine_desktop = { workspace = true, default-features = false, features = ["capabilities"] }
 engine_features = { path = "../engine_features", default-features = false }
 engine_model.workspace = true
+engine_platform.workspace = true
+engine_platform_host.workspace = true
 engine_runtime = { path = "../engine_runtime", default-features = false }
+fs2.workspace = true
+glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml = "0.9"
 
 [dev-dependencies]
-engine_assets.workspace = true
 tempfile.workspace = true

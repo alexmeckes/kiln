@@ -314,8 +314,8 @@ async function rejectCaptureEntrypoints(fixture, name, expected) {
     }),
   );
   for (const [script, bundle] of [
-    ['capture-change.mjs', changePath],
-    ['capture-debug-session.mjs', debugPath],
+    ['../browser/capture-change.mjs', changePath],
+    ['../capture-debug-session.mjs', debugPath],
   ]) {
     assert.throws(
       () =>

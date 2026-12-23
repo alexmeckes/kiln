@@ -2,7 +2,10 @@
 //! zero-compile performance readiness checks.
 
 pub mod deadlines;
+pub mod native;
 pub mod performance;
+pub mod platform;
+pub mod prerequisites;
 pub mod report;
 
 use crate::CliError;

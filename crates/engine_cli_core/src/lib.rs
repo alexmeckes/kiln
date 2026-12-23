@@ -9,6 +9,7 @@
 pub mod error;
 pub mod export_types;
 pub mod fs;
+pub mod helpers;
 pub mod runtime_kind;
 
 pub use error::{CliError, runtime_error, serialization_error, wire_value};
@@ -24,6 +25,9 @@ pub use fs::{
     confined_path, create_durable_directory, digest, display_path, file_digest,
     history_file_exists, is_scene_path, json_byte_len, json_digest, json_digest_and_len,
     read_bounded, relative_string, sync_directory, sync_file,
+};
+pub use helpers::{
+    batch_worker_count, input_frames_schema, parse_json_value, read_request_bytes, suggest_names,
 };
 pub use runtime_kind::ManifestRuntime;
 #[cfg(feature = "toml")]
