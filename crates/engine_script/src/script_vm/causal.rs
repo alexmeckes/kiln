@@ -4,47 +4,91 @@
 //! adding zero overhead and zero state-hash impact on normal ticks. Captures exact before/after
 //! diffs across `ScriptState` (`globals`, `entity_vars`, signals, events, cues) and entity
 //! components/lifecycle so `kiln why` attributes mutations to the exact script entity and label.
+//!
+//! Scratch buffers live in [`CausalScratch`] (lazily allocated inside `ScriptStepScratch` only
+//! when causal recording is enabled) so multi-entity causal ticks reuse diff tables, world
+//! snapshots, and pointer-formatting buffers instead of reallocating per entity.
 
 use super::{ScriptState, ScriptValue};
 use engine_core::{
     CausalScriptExecution, CausalScriptMutation, EngineWorld, causal_trace::escape_pointer_segment,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const MAX_SCRIPT_DIFF_ENTITIES: usize = 256;
 const MAX_MUTATIONS_PER_SCRIPT: usize = 64;
 
-pub(crate) struct ScriptEntitySnapshot {
+/// Reusable scratch storage for causal provenance recording.
+///
+/// Allocated lazily only when `world.is_causal_recording()` is `true`, keeping
+/// steady-state non-causal ticks at zero overhead.
+#[derive(Default)]
+pub(crate) struct CausalScratch {
     entity_label: Option<String>,
-    globals: BTreeMap<String, ScriptValue>,
-    entity_vars: BTreeMap<String, BTreeMap<String, ScriptValue>>,
+    before_globals: BTreeMap<String, ScriptValue>,
+    before_entity_vars: BTreeMap<String, BTreeMap<String, ScriptValue>>,
     signals_len: usize,
     events_len: usize,
     cues_len: usize,
-    world_entities: BTreeMap<String, Value>,
+    before_world_entities: BTreeMap<String, Value>,
+    after_world_entities: BTreeMap<String, Value>,
+    var_entity_keys: Vec<String>,
     full_world_scan: bool,
+    has_carried_world_snapshot: bool,
 }
 
-impl ScriptEntitySnapshot {
-    pub(crate) fn capture(world: &EngineWorld, state: &ScriptState, entity_id: &str) -> Self {
-        let entity_label = world.label(entity_id).map(str::to_owned);
-        let full_world_scan = world.entity_count() <= MAX_SCRIPT_DIFF_ENTITIES;
-        let world_entities = snapshot_world_entities(world, entity_id, full_world_scan);
-        Self {
-            entity_label,
-            globals: state.globals.clone(),
-            entity_vars: state.entity_vars.clone(),
-            signals_len: state.next_tick_signals.len(),
-            events_len: state.last_events.len(),
-            cues_len: state.last_cues.len(),
-            world_entities,
-            full_world_scan,
+impl CausalScratch {
+    /// Reset per-tick carry-over state before iterating scripted entities.
+    pub(crate) fn begin_tick(&mut self) {
+        self.has_carried_world_snapshot = false;
+        self.before_world_entities.clear();
+        self.after_world_entities.clear();
+    }
+
+    /// Clear transient entries at the end of a tick while retaining vector capacities.
+    pub(crate) fn reset_and_cap(&mut self) {
+        self.entity_label = None;
+        self.before_globals.clear();
+        self.before_entity_vars.clear();
+        self.before_world_entities.clear();
+        self.after_world_entities.clear();
+        self.var_entity_keys.clear();
+        if self.var_entity_keys.capacity() > 64 {
+            self.var_entity_keys.shrink_to_fit();
         }
+        self.has_carried_world_snapshot = false;
+    }
+
+    pub(crate) fn capture(&mut self, world: &EngineWorld, state: &ScriptState, entity_id: &str) {
+        self.entity_label = world.label(entity_id).map(str::to_owned);
+        let full_world_scan = world.entity_count() <= MAX_SCRIPT_DIFF_ENTITIES;
+        if !(full_world_scan && self.has_carried_world_snapshot && self.full_world_scan) {
+            snapshot_world_entities_into(
+                world,
+                entity_id,
+                full_world_scan,
+                &mut self.before_world_entities,
+            );
+        }
+        self.full_world_scan = full_world_scan;
+        self.has_carried_world_snapshot = false;
+
+        self.before_globals.clear();
+        for (k, v) in &state.globals {
+            self.before_globals.insert(k.clone(), v.clone());
+        }
+        self.before_entity_vars.clear();
+        for (eid, vars) in &state.entity_vars {
+            self.before_entity_vars.insert(eid.clone(), vars.clone());
+        }
+        self.signals_len = state.next_tick_signals.len();
+        self.events_len = state.last_events.len();
+        self.cues_len = state.last_cues.len();
     }
 
     pub(crate) fn finish(
-        self,
+        &mut self,
         world: &EngineWorld,
         state: &ScriptState,
         entity_id: &str,
@@ -56,7 +100,7 @@ impl ScriptEntitySnapshot {
 
         // 1. Diff ScriptState::globals
         for (key, after_val) in &state.globals {
-            let before_val = self.globals.get(key);
+            let before_val = self.before_globals.get(key);
             if before_val != Some(after_val) && mutations.len() < MAX_MUTATIONS_PER_SCRIPT {
                 mutations.push(CausalScriptMutation {
                     op: "set_global".into(),
@@ -70,7 +114,7 @@ impl ScriptEntitySnapshot {
                 });
             }
         }
-        for (key, before_val) in &self.globals {
+        for (key, before_val) in &self.before_globals {
             if !state.globals.contains_key(key) && mutations.len() < MAX_MUTATIONS_PER_SCRIPT {
                 mutations.push(CausalScriptMutation {
                     op: "remove_global".into(),
@@ -85,23 +129,32 @@ impl ScriptEntitySnapshot {
             }
         }
 
-        // 2. Diff ScriptState::entity_vars
-        let mut all_var_entities: BTreeSet<&str> = self
-            .entity_vars
-            .keys()
-            .chain(state.entity_vars.keys())
-            .map(String::as_str)
-            .collect();
-        if despawn_requested {
-            all_var_entities.insert(entity_id);
+        // 2. Diff ScriptState::entity_vars using sorted, deduplicated pooled Vec instead of BTreeSet.
+        self.var_entity_keys.clear();
+        for eid in self.before_entity_vars.keys() {
+            self.var_entity_keys.push(eid.clone());
         }
-        for eid in all_var_entities {
-            let before_map = self.entity_vars.get(eid);
-            let after_map = state.entity_vars.get(eid);
+        for eid in state.entity_vars.keys() {
+            if !self.before_entity_vars.contains_key(eid) {
+                self.var_entity_keys.push(eid.clone());
+            }
+        }
+        if despawn_requested
+            && !self.before_entity_vars.contains_key(entity_id)
+            && !state.entity_vars.contains_key(entity_id)
+        {
+            self.var_entity_keys.push(entity_id.to_owned());
+        }
+        self.var_entity_keys.sort();
+        self.var_entity_keys.dedup();
+
+        let empty = BTreeMap::new();
+        for eid in &self.var_entity_keys {
+            let before_map = self.before_entity_vars.get(eid.as_str());
+            let after_map = state.entity_vars.get(eid.as_str());
             if before_map == after_map {
                 continue;
             }
-            let empty = BTreeMap::new();
             let bmap = before_map.unwrap_or(&empty);
             let amap = after_map.unwrap_or(&empty);
             for (key, after_val) in amap {
@@ -182,12 +235,17 @@ impl ScriptEntitySnapshot {
         }
 
         // 4. Diff world entities & components mutated by this script
-        let after_entities = snapshot_world_entities(world, entity_id, self.full_world_scan);
-        for (eid, after_def) in &after_entities {
+        snapshot_world_entities_into(
+            world,
+            entity_id,
+            self.full_world_scan,
+            &mut self.after_world_entities,
+        );
+        for (eid, after_def) in &self.after_world_entities {
             if mutations.len() >= MAX_MUTATIONS_PER_SCRIPT {
                 break;
             }
-            match self.world_entities.get(eid) {
+            match self.before_world_entities.get(eid) {
                 None => {
                     mutations.push(CausalScriptMutation {
                         op: "spawn_entity".into(),
@@ -206,11 +264,11 @@ impl ScriptEntitySnapshot {
                 _ => {}
             }
         }
-        for (eid, before_def) in &self.world_entities {
+        for (eid, before_def) in &self.before_world_entities {
             if mutations.len() >= MAX_MUTATIONS_PER_SCRIPT {
                 break;
             }
-            if !after_entities.contains_key(eid) {
+            if !self.after_world_entities.contains_key(eid) {
                 mutations.push(CausalScriptMutation {
                     op: if eid == entity_id && despawn_requested {
                         "despawn_self".into()
@@ -228,9 +286,20 @@ impl ScriptEntitySnapshot {
             }
         }
 
+        // Carry the post-entity full world snapshot forward as the next entity's pre-snapshot,
+        // halving world snapshot reads on multi-entity causal ticks.
+        if self.full_world_scan {
+            std::mem::swap(
+                &mut self.before_world_entities,
+                &mut self.after_world_entities,
+            );
+            self.after_world_entities.clear();
+            self.has_carried_world_snapshot = true;
+        }
+
         CausalScriptExecution {
             entity_id: entity_id.to_owned(),
-            entity_label: self.entity_label,
+            entity_label: self.entity_label.take(),
             fuel_used,
             mutations,
             error,
@@ -238,12 +307,13 @@ impl ScriptEntitySnapshot {
     }
 }
 
-fn snapshot_world_entities(
+fn snapshot_world_entities_into(
     world: &EngineWorld,
     entity_id: &str,
     full_scan: bool,
-) -> BTreeMap<String, Value> {
-    let mut out = BTreeMap::new();
+    out: &mut BTreeMap<String, Value>,
+) {
+    out.clear();
     if full_scan {
         if let Ok(Some(Value::Object(map))) = world.read_snapshot_pointer("/scene/entities") {
             for (id, val) in map {
@@ -256,7 +326,6 @@ fn snapshot_world_entities(
     )) {
         out.insert(entity_id.to_owned(), val);
     }
-    out
 }
 
 fn diff_entity_components(

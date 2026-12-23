@@ -1,11 +1,14 @@
 //! Iterative flat bytecode VM loop, super-instruction operator evaluation, fast-path
 //! builtin dispatch, and argument validation helpers for `engine.script@1`.
 
-use super::{CallFrame, EvalError, Evaluator, ForLoopState, ScriptHost, VmValue};
-use crate::script_vm::bytecode::{BinKind, BytecodeChunk, CmpKind, Op};
+use super::{CallFrame, EvalError, EvalScratch, Evaluator, ForLoopState, ScriptHost, VmValue};
+use crate::script_vm::bytecode::{BinKind, BytecodeChunk, CmpKind, Op, WorldGetKind, WorldSetKind};
 use crate::script_vm::compiler::{EntityBuiltin, MathBuiltin, WorldBuiltin};
 use crate::script_vm::parser::Span;
 use crate::script_vm::{MAX_CALL_DEPTH, MAX_SCRIPT_STRING_BYTES, ScriptValue, canonical_f64};
+use std::fmt::Write as _;
+
+const RET_TO_STACK: u16 = u16::MAX;
 
 impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
     pub(super) fn run_bytecode(
@@ -47,6 +50,31 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     return Err(err_fuel_fused(chunk, $op_ip, fuel));
                 }
                 fuel -= cost;
+            }};
+        }
+
+        macro_rules! return_value {
+            ($ret_val:expr) => {{
+                let ret_val = $ret_val;
+                if let Some(frame) = self.scratch.call_frames.pop() {
+                    self.scratch.var_values.truncate(frame.saved_vars_len);
+                    self.scratch.for_stack.truncate(frame.saved_for_len);
+                    frame_base = frame.saved_frame_base;
+                    call_depth -= 1;
+                    current_fn = frame.caller_fn;
+                    chunk = match current_fn {
+                        Some(idx) => &program.functions[idx as usize],
+                        None => &program.top,
+                    };
+                    ip = frame.return_ip;
+                    if frame.ret_slot == RET_TO_STACK {
+                        self.scratch.arg_stack.push(ret_val);
+                    } else {
+                        self.scratch.var_values[frame_base + frame.ret_slot as usize] = ret_val;
+                    }
+                } else {
+                    break Ok(ret_val);
+                }
             }};
         }
 
@@ -137,6 +165,47 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     let val = self.scratch.var_values[frame_base + src as usize];
                     self.scratch.var_values[frame_base + dst as usize] = val;
                 }
+                Op::IncSlot(slot, imm) => {
+                    charge_n!(op_ip, 3);
+                    let idx = frame_base + slot as usize;
+                    let lhs = self.scratch.var_values[idx];
+                    match lhs {
+                        VmValue::Int(a) => {
+                            match checked_i64_free(a.checked_add(i64::from(imm)), chunk, op_ip) {
+                                Ok(v) => self.scratch.var_values[idx] = VmValue::Int(v),
+                                Err(e) => break Err(e),
+                            }
+                        }
+                        _ => match eval_add_fast(
+                            lhs,
+                            VmValue::Int(i64::from(imm)),
+                            &program.strings,
+                            self.scratch,
+                            chunk,
+                            op_ip,
+                        ) {
+                            Ok(v) => self.scratch.var_values[idx] = v,
+                            Err(e) => break Err(e),
+                        },
+                    }
+                }
+                Op::DecSlot(slot, imm) => {
+                    charge_n!(op_ip, 3);
+                    let idx = frame_base + slot as usize;
+                    let lhs = self.scratch.var_values[idx];
+                    match lhs {
+                        VmValue::Int(a) => {
+                            match checked_i64_free(a.checked_sub(i64::from(imm)), chunk, op_ip) {
+                                Ok(v) => self.scratch.var_values[idx] = VmValue::Int(v),
+                                Err(e) => break Err(e),
+                            }
+                        }
+                        _ => match eval_sub_fast(lhs, VmValue::Int(i64::from(imm)), chunk, op_ip) {
+                            Ok(v) => self.scratch.var_values[idx] = v,
+                            Err(e) => break Err(e),
+                        },
+                    }
+                }
                 Op::BinSlotFloat {
                     kind,
                     slot,
@@ -144,13 +213,13 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 } => {
                     charge_n!(op_ip, 2);
                     let lhs = self.scratch.var_values[frame_base + slot as usize];
-                    let rhs = VmValue::Float(program.floats[float_idx as usize]);
-                    match eval_bin_fast(
+                    let rhs = program.floats[float_idx as usize];
+                    match eval_bin_val_f64(
                         kind,
                         lhs,
                         rhs,
                         &program.strings,
-                        &mut self.scratch.owned_strings,
+                        self.scratch,
                         chunk,
                         op_ip,
                     ) {
@@ -164,14 +233,14 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     slot,
                 } => {
                     charge_n!(op_ip, 2);
-                    let lhs = VmValue::Float(program.floats[float_idx as usize]);
+                    let lhs = program.floats[float_idx as usize];
                     let rhs = self.scratch.var_values[frame_base + slot as usize];
-                    match eval_bin_fast(
+                    match eval_bin_f64_val(
                         kind,
                         lhs,
                         rhs,
                         &program.strings,
-                        &mut self.scratch.owned_strings,
+                        self.scratch,
                         chunk,
                         op_ip,
                     ) {
@@ -182,13 +251,12 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 Op::BinSlotSmallInt { kind, slot, imm } => {
                     charge_n!(op_ip, 2);
                     let lhs = self.scratch.var_values[frame_base + slot as usize];
-                    let rhs = VmValue::Int(i64::from(imm));
-                    match eval_bin_fast(
+                    match eval_bin_val_i64(
                         kind,
                         lhs,
-                        rhs,
+                        i64::from(imm),
                         &program.strings,
-                        &mut self.scratch.owned_strings,
+                        self.scratch,
                         chunk,
                         op_ip,
                     ) {
@@ -200,15 +268,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     charge_n!(op_ip, 3);
                     let lv = self.scratch.var_values[frame_base + lhs as usize];
                     let rv = self.scratch.var_values[frame_base + rhs as usize];
-                    match eval_bin_fast(
-                        kind,
-                        lv,
-                        rv,
-                        &program.strings,
-                        &mut self.scratch.owned_strings,
-                        chunk,
-                        op_ip,
-                    ) {
+                    match eval_bin_fast(kind, lv, rv, &program.strings, self.scratch, chunk, op_ip)
+                    {
                         Ok(v) => self.scratch.arg_stack.push(v),
                         Err(e) => break Err(e),
                     }
@@ -221,13 +282,13 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 } => {
                     charge_n!(op_ip, 3);
                     let lhs = self.scratch.var_values[frame_base + slot as usize];
-                    let rhs = VmValue::Float(program.floats[float_idx as usize]);
-                    match eval_bin_fast(
+                    let rhs = program.floats[float_idx as usize];
+                    match eval_bin_val_f64(
                         kind,
                         lhs,
                         rhs,
                         &program.strings,
-                        &mut self.scratch.owned_strings,
+                        self.scratch,
                         chunk,
                         op_ip,
                     ) {
@@ -242,14 +303,14 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     slot,
                 } => {
                     charge_n!(op_ip, 3);
-                    let lhs = VmValue::Float(program.floats[float_idx as usize]);
+                    let lhs = program.floats[float_idx as usize];
                     let rhs = self.scratch.var_values[frame_base + slot as usize];
-                    match eval_bin_fast(
+                    match eval_bin_f64_val(
                         kind,
                         lhs,
                         rhs,
                         &program.strings,
-                        &mut self.scratch.owned_strings,
+                        self.scratch,
                         chunk,
                         op_ip,
                     ) {
@@ -265,16 +326,30 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 } => {
                     charge_n!(op_ip, 3);
                     let lhs = self.scratch.var_values[frame_base + slot as usize];
-                    let rhs = VmValue::Int(i64::from(imm));
-                    match eval_bin_fast(
+                    match eval_bin_val_i64(
                         kind,
                         lhs,
-                        rhs,
+                        i64::from(imm),
                         &program.strings,
-                        &mut self.scratch.owned_strings,
+                        self.scratch,
                         chunk,
                         op_ip,
                     ) {
+                        Ok(v) => self.scratch.var_values[frame_base + dst as usize] = v,
+                        Err(e) => break Err(e),
+                    }
+                }
+                Op::StoreBinSmallIntSlot {
+                    kind,
+                    dst,
+                    imm,
+                    slot,
+                } => {
+                    charge_n!(op_ip, 3);
+                    let lv = VmValue::Int(i64::from(imm));
+                    let rv = self.scratch.var_values[frame_base + slot as usize];
+                    match eval_bin_fast(kind, lv, rv, &program.strings, self.scratch, chunk, op_ip)
+                    {
                         Ok(v) => self.scratch.var_values[frame_base + dst as usize] = v,
                         Err(e) => break Err(e),
                     }
@@ -288,15 +363,80 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     charge_n!(op_ip, 4);
                     let lv = self.scratch.var_values[frame_base + lhs as usize];
                     let rv = self.scratch.var_values[frame_base + rhs as usize];
-                    match eval_bin_fast(
-                        kind,
-                        lv,
-                        rv,
-                        &program.strings,
-                        &mut self.scratch.owned_strings,
-                        chunk,
-                        op_ip,
+                    match eval_bin_fast(kind, lv, rv, &program.strings, self.scratch, chunk, op_ip)
+                    {
+                        Ok(v) => self.scratch.var_values[frame_base + dst as usize] = v,
+                        Err(e) => break Err(e),
+                    }
+                }
+                Op::AddMulSlotFloatTo {
+                    dst,
+                    acc,
+                    mul_slot,
+                    float_idx,
+                } => {
+                    charge_n!(op_ip, 5);
+                    let av = self.scratch.var_values[frame_base + acc as usize];
+                    let mv = self.scratch.var_values[frame_base + mul_slot as usize];
+                    let f = program.floats[float_idx as usize];
+                    if let (VmValue::Float(a), VmValue::Float(m)) = (av, mv) {
+                        let prod = m * f;
+                        if crate::script_vm::is_finite_wire_f64(prod) {
+                            let sum = a + canonical_f64(prod);
+                            if crate::script_vm::is_finite_wire_f64(sum) {
+                                self.scratch.var_values[frame_base + dst as usize] =
+                                    VmValue::Float(canonical_f64(sum));
+                                continue;
+                            }
+                            break Err(err_non_finite(chunk, op_ip));
+                        }
+                        break Err(err_non_finite_fused_slot(chunk, op_ip, 3));
+                    }
+                    let prod = match eval_mul_fast_with_span(
+                        mv,
+                        VmValue::Float(f),
+                        fused_span_at(chunk, op_ip, 3),
                     ) {
+                        Ok(v) => v,
+                        Err(e) => break Err(e),
+                    };
+                    match eval_add_fast(av, prod, &program.strings, self.scratch, chunk, op_ip) {
+                        Ok(v) => self.scratch.var_values[frame_base + dst as usize] = v,
+                        Err(e) => break Err(e),
+                    }
+                }
+                Op::SubMulSlotFloatTo {
+                    dst,
+                    acc,
+                    mul_slot,
+                    float_idx,
+                } => {
+                    charge_n!(op_ip, 5);
+                    let av = self.scratch.var_values[frame_base + acc as usize];
+                    let mv = self.scratch.var_values[frame_base + mul_slot as usize];
+                    let f = program.floats[float_idx as usize];
+                    if let (VmValue::Float(a), VmValue::Float(m)) = (av, mv) {
+                        let prod = m * f;
+                        if crate::script_vm::is_finite_wire_f64(prod) {
+                            let diff = a - canonical_f64(prod);
+                            if crate::script_vm::is_finite_wire_f64(diff) {
+                                self.scratch.var_values[frame_base + dst as usize] =
+                                    VmValue::Float(canonical_f64(diff));
+                                continue;
+                            }
+                            break Err(err_non_finite(chunk, op_ip));
+                        }
+                        break Err(err_non_finite_fused_slot(chunk, op_ip, 3));
+                    }
+                    let prod = match eval_mul_fast_with_span(
+                        mv,
+                        VmValue::Float(f),
+                        fused_span_at(chunk, op_ip, 3),
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => break Err(e),
+                    };
+                    match eval_sub_fast(av, prod, chunk, op_ip) {
                         Ok(v) => self.scratch.var_values[frame_base + dst as usize] = v,
                         Err(e) => break Err(e),
                     }
@@ -304,14 +444,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 Op::AddStoreSlot(dst) => {
                     let rhs = self.scratch.arg_stack.pop().unwrap();
                     let lhs = self.scratch.arg_stack.pop().unwrap();
-                    match eval_add_fast(
-                        lhs,
-                        rhs,
-                        &program.strings,
-                        &mut self.scratch.owned_strings,
-                        chunk,
-                        op_ip,
-                    ) {
+                    match eval_add_fast(lhs, rhs, &program.strings, self.scratch, chunk, op_ip) {
                         Ok(v) => self.scratch.var_values[frame_base + dst as usize] = v,
                         Err(e) => break Err(e),
                     }
@@ -335,14 +468,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 Op::AddSlotStackTo { dst, lhs } => {
                     let rhs = self.scratch.arg_stack.pop().unwrap();
                     let lv = self.scratch.var_values[frame_base + lhs as usize];
-                    match eval_add_fast(
-                        lv,
-                        rhs,
-                        &program.strings,
-                        &mut self.scratch.owned_strings,
-                        chunk,
-                        op_ip,
-                    ) {
+                    match eval_add_fast(lv, rhs, &program.strings, self.scratch, chunk, op_ip) {
                         Ok(v) => self.scratch.var_values[frame_base + dst as usize] = v,
                         Err(e) => break Err(e),
                     }
@@ -355,21 +481,22 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         Err(e) => break Err(e),
                     }
                 }
+                Op::MulSlotStackTo { dst, lhs } => {
+                    let rhs = self.scratch.arg_stack.pop().unwrap();
+                    let lv = self.scratch.var_values[frame_base + lhs as usize];
+                    match eval_mul_fast(lv, rhs, chunk, op_ip) {
+                        Ok(v) => self.scratch.var_values[frame_base + dst as usize] = v,
+                        Err(e) => break Err(e),
+                    }
+                }
                 Op::Pop => {
                     let _ = self.scratch.arg_stack.pop();
                 }
                 Op::Add => {
                     let rhs = self.scratch.arg_stack.pop().unwrap();
-                    let lhs_slot = self.scratch.arg_stack.last_mut().unwrap();
-                    match eval_add_fast(
-                        *lhs_slot,
-                        rhs,
-                        &program.strings,
-                        &mut self.scratch.owned_strings,
-                        chunk,
-                        op_ip,
-                    ) {
-                        Ok(v) => *lhs_slot = v,
+                    let lhs = *self.scratch.arg_stack.last().unwrap();
+                    match eval_add_fast(lhs, rhs, &program.strings, self.scratch, chunk, op_ip) {
+                        Ok(v) => *self.scratch.arg_stack.last_mut().unwrap() = v,
                         Err(e) => break Err(e),
                     }
                 }
@@ -408,13 +535,25 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 Op::Eq => {
                     let rhs = self.scratch.arg_stack.pop().unwrap();
                     let lhs = self.scratch.arg_stack.last_mut().unwrap();
-                    let eq = values_equal(lhs, &rhs, &program.strings, &self.scratch.owned_strings);
+                    let eq = values_equal(
+                        lhs,
+                        &rhs,
+                        &program.strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
+                    );
                     *lhs = VmValue::Bool(eq);
                 }
                 Op::Ne => {
                     let rhs = self.scratch.arg_stack.pop().unwrap();
                     let lhs = self.scratch.arg_stack.last_mut().unwrap();
-                    let eq = values_equal(lhs, &rhs, &program.strings, &self.scratch.owned_strings);
+                    let eq = values_equal(
+                        lhs,
+                        &rhs,
+                        &program.strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
+                    );
                     *lhs = VmValue::Bool(!eq);
                 }
                 Op::Lt => {
@@ -425,7 +564,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         *lhs,
                         rhs,
                         &program.strings,
-                        &self.scratch.owned_strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
                         chunk,
                         op_ip,
                     ) {
@@ -441,7 +581,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         *lhs,
                         rhs,
                         &program.strings,
-                        &self.scratch.owned_strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
                         chunk,
                         op_ip,
                     ) {
@@ -457,7 +598,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         *lhs,
                         rhs,
                         &program.strings,
-                        &self.scratch.owned_strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
                         chunk,
                         op_ip,
                     ) {
@@ -473,7 +615,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         *lhs,
                         rhs,
                         &program.strings,
-                        &self.scratch.owned_strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
                         chunk,
                         op_ip,
                     ) {
@@ -510,6 +653,17 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         }
                         _ => break Err(err_field_axis(v, axis, chunk, op_ip)),
                     }
+                }
+                Op::StoreFieldSlot { axis, dst, slot } => {
+                    charge_n!(op_ip, 3);
+                    let v = self.scratch.var_values[frame_base + slot as usize];
+                    let out = match (axis, v) {
+                        (0, VmValue::Vec2([x, _]) | VmValue::Vec3([x, _, _])) => VmValue::Float(x),
+                        (1, VmValue::Vec2([_, y]) | VmValue::Vec3([_, y, _])) => VmValue::Float(y),
+                        (2, VmValue::Vec3([_, _, z])) => VmValue::Float(z),
+                        _ => break Err(err_field_axis(v, axis, chunk, op_ip)),
+                    };
+                    self.scratch.var_values[frame_base + dst as usize] = out;
                 }
                 Op::FieldX => {
                     let top = self.scratch.arg_stack.last_mut().unwrap();
@@ -568,6 +722,182 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         other => break Err(err_cond_type("if", other, chunk, op_ip)),
                     }
                 }
+                Op::JumpIfSlotTrueFuel(slot, target) => {
+                    charge_n!(op_ip, 3);
+                    match self.scratch.var_values[frame_base + slot as usize] {
+                        VmValue::Bool(false) => {}
+                        VmValue::Bool(true) => ip = target as usize,
+                        other => break Err(err_not_type(other, chunk, op_ip)),
+                    }
+                }
+                Op::JumpIfSlotNull(slot, target) => {
+                    charge_n!(op_ip, 3);
+                    if matches!(
+                        self.scratch.var_values[frame_base + slot as usize],
+                        VmValue::Null
+                    ) {
+                        ip = target as usize;
+                    }
+                }
+                Op::JumpIfSlotNotNull(slot, target) => {
+                    charge_n!(op_ip, 3);
+                    if !matches!(
+                        self.scratch.var_values[frame_base + slot as usize],
+                        VmValue::Null
+                    ) {
+                        ip = target as usize;
+                    }
+                }
+                Op::JumpIfNotCmpSlotSmallInt {
+                    kind,
+                    slot,
+                    imm,
+                    target,
+                } => {
+                    charge_n!(op_ip, 3);
+                    let lhs = self.scratch.var_values[frame_base + slot as usize];
+                    match eval_cmp_val_i64(kind, lhs, i64::from(imm), chunk, op_ip) {
+                        Ok(true) => {}
+                        Ok(false) => ip = target as usize,
+                        Err(e) => break Err(e),
+                    }
+                }
+                Op::JumpIfNotCmpSlotFloat {
+                    kind,
+                    slot,
+                    float_idx,
+                    target,
+                } => {
+                    charge_n!(op_ip, 3);
+                    let lhs = self.scratch.var_values[frame_base + slot as usize];
+                    let rhs = program.floats[float_idx as usize];
+                    match eval_cmp_val_f64(kind, lhs, rhs, chunk, op_ip) {
+                        Ok(true) => {}
+                        Ok(false) => ip = target as usize,
+                        Err(e) => break Err(e),
+                    }
+                }
+                Op::JumpIfNotCmpSlots {
+                    kind,
+                    lhs,
+                    rhs,
+                    target,
+                } => {
+                    charge_n!(op_ip, 4);
+                    let lv = self.scratch.var_values[frame_base + lhs as usize];
+                    let rv = self.scratch.var_values[frame_base + rhs as usize];
+                    match eval_cmp_fast(
+                        kind,
+                        lv,
+                        rv,
+                        &program.strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
+                        chunk,
+                        op_ip,
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => ip = target as usize,
+                        Err(e) => break Err(e),
+                    }
+                }
+                Op::JumpIfSlotModNeZero {
+                    slot,
+                    divisor,
+                    target,
+                } => {
+                    charge_n!(op_ip, 4);
+                    let lv = self.scratch.var_values[frame_base + slot as usize];
+                    match lv {
+                        VmValue::Int(a) => {
+                            if a % i64::from(divisor) != 0 {
+                                ip = target as usize;
+                            }
+                        }
+                        other => match eval_rem_fast(
+                            other,
+                            VmValue::Int(i64::from(divisor)),
+                            chunk,
+                            op_ip,
+                        ) {
+                            Ok(rem) => {
+                                if !values_equal(
+                                    &rem,
+                                    &VmValue::Int(0),
+                                    &program.strings,
+                                    &self.scratch.str_arena,
+                                    &self.scratch.str_spans,
+                                ) {
+                                    ip = target as usize;
+                                }
+                            }
+                            Err(e) => break Err(e),
+                        },
+                    }
+                }
+                Op::JumpIfNotCmpSlotStack { kind, lhs, target } => {
+                    let rhs = self.scratch.arg_stack.pop().unwrap();
+                    let lv = self.scratch.var_values[frame_base + lhs as usize];
+                    match eval_cmp_fast(
+                        kind,
+                        lv,
+                        rhs,
+                        &program.strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
+                        chunk,
+                        op_ip,
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => ip = target as usize,
+                        Err(e) => break Err(e),
+                    }
+                }
+                Op::JumpIfCooldownNotReady {
+                    key_idx,
+                    interval,
+                    target,
+                } => {
+                    charge_n!(op_ip, 2);
+                    let cd_name = program.str_at(key_idx);
+                    let interval_u64 = u64::from(interval);
+                    let ready =
+                        match self
+                            .host
+                            .cooldown_ready_fast(Some(key_idx), cd_name, interval_u64)
+                        {
+                            Ok(Some(r)) => r,
+                            Ok(None) => {
+                                self.scratch.key_buf.clear();
+                                let _ = write!(
+                                    &mut self.scratch.key_buf,
+                                    "__cd:{}:{cd_name}",
+                                    self.host.entity_id()
+                                );
+                                let key = self.scratch.key_buf.as_str();
+                                let current_tick = self.host.tick();
+                                let r = match self.host.get_global(key) {
+                                    Some(ScriptValue::Int(last)) if last >= 0 => {
+                                        current_tick.saturating_sub(last as u64) >= interval_u64
+                                    }
+                                    _ => true,
+                                };
+                                if r && let Err(e) = self
+                                    .host
+                                    .set_global(key, ScriptValue::Int(current_tick as i64))
+                                {
+                                    break Err(EvalError::host_error(e, Some(chunk.spans[op_ip])));
+                                }
+                                r
+                            }
+                            Err(e) => {
+                                break Err(EvalError::host_error(e, Some(chunk.spans[op_ip])));
+                            }
+                        };
+                    if !ready {
+                        ip = target as usize;
+                    }
+                }
                 Op::JumpIfNotCmp(kind, target) => {
                     let rhs = self.scratch.arg_stack.pop().unwrap();
                     let lhs = self.scratch.arg_stack.pop().unwrap();
@@ -576,7 +906,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         lhs,
                         rhs,
                         &program.strings,
-                        &self.scratch.owned_strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
                         chunk,
                         op_ip,
                     ) {
@@ -649,6 +980,18 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         inclusive,
                     });
                 }
+                Op::ForInitConst {
+                    start,
+                    end,
+                    inclusive,
+                } => {
+                    charge1!(op_ip);
+                    self.scratch.for_stack.push(ForLoopState {
+                        current: i64::from(start),
+                        end: i64::from(end),
+                        inclusive,
+                    });
+                }
                 Op::ForCheck { slot, end_jump } => {
                     let state = *self.scratch.for_stack.last().unwrap();
                     let in_range = if state.inclusive {
@@ -710,6 +1053,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         saved_frame_base: frame_base,
                         saved_vars_len,
                         saved_for_len: self.scratch.for_stack.len(),
+                        ret_slot: RET_TO_STACK,
                     });
                     call_depth += 1;
                     frame_base = saved_vars_len;
@@ -721,6 +1065,41 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                             .resize(saved_vars_len + callee.slot_count as usize, VmValue::Null);
                     }
                     current_fn = Some(fn_idx);
+                    chunk = callee;
+                    ip = 0;
+                }
+                Op::CallUserFn2SlotsTo {
+                    fn_idx,
+                    dst,
+                    arg0,
+                    arg1,
+                } => {
+                    charge_n!(op_ip, 4);
+                    if call_depth >= MAX_CALL_DEPTH {
+                        break Err(err_call_depth(chunk, op_ip));
+                    }
+                    let callee = &program.functions[fn_idx as usize];
+                    let v0 = self.scratch.var_values[frame_base + arg0 as usize];
+                    let v1 = self.scratch.var_values[frame_base + arg1 as usize];
+                    let saved_vars_len = self.scratch.var_values.len();
+                    self.scratch.call_frames.push(CallFrame {
+                        caller_fn: current_fn,
+                        return_ip: ip,
+                        saved_frame_base: frame_base,
+                        saved_vars_len,
+                        saved_for_len: self.scratch.for_stack.len(),
+                        ret_slot: u16::from(dst),
+                    });
+                    call_depth += 1;
+                    frame_base = saved_vars_len;
+                    self.scratch.var_values.push(v0);
+                    self.scratch.var_values.push(v1);
+                    if callee.slot_count > 2 {
+                        self.scratch
+                            .var_values
+                            .resize(saved_vars_len + callee.slot_count as usize, VmValue::Null);
+                    }
+                    current_fn = Some(u16::from(fn_idx));
                     chunk = callee;
                     ip = 0;
                 }
@@ -745,6 +1124,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         saved_frame_base: frame_base,
                         saved_vars_len,
                         saved_for_len: self.scratch.for_stack.len(),
+                        ret_slot: RET_TO_STACK,
                     });
                     call_depth += 1;
                     frame_base = saved_vars_len;
@@ -757,6 +1137,44 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                             .resize(saved_vars_len + callee.slot_count as usize, VmValue::Null);
                     }
                     current_fn = Some(fn_idx);
+                    chunk = callee;
+                    ip = 0;
+                }
+                Op::CallUserFn3SlotsTo {
+                    fn_idx,
+                    dst,
+                    arg0,
+                    arg1,
+                    arg2,
+                } => {
+                    charge_n!(op_ip, 5);
+                    if call_depth >= MAX_CALL_DEPTH {
+                        break Err(err_call_depth(chunk, op_ip));
+                    }
+                    let callee = &program.functions[fn_idx as usize];
+                    let v0 = self.scratch.var_values[frame_base + arg0 as usize];
+                    let v1 = self.scratch.var_values[frame_base + arg1 as usize];
+                    let v2 = self.scratch.var_values[frame_base + arg2 as usize];
+                    let saved_vars_len = self.scratch.var_values.len();
+                    self.scratch.call_frames.push(CallFrame {
+                        caller_fn: current_fn,
+                        return_ip: ip,
+                        saved_frame_base: frame_base,
+                        saved_vars_len,
+                        saved_for_len: self.scratch.for_stack.len(),
+                        ret_slot: u16::from(dst),
+                    });
+                    call_depth += 1;
+                    frame_base = saved_vars_len;
+                    self.scratch.var_values.push(v0);
+                    self.scratch.var_values.push(v1);
+                    self.scratch.var_values.push(v2);
+                    if callee.slot_count > 3 {
+                        self.scratch
+                            .var_values
+                            .resize(saved_vars_len + callee.slot_count as usize, VmValue::Null);
+                    }
+                    current_fn = Some(u16::from(fn_idx));
                     chunk = callee;
                     ip = 0;
                 }
@@ -786,6 +1204,43 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         saved_frame_base: frame_base,
                         saved_vars_len,
                         saved_for_len: self.scratch.for_stack.len(),
+                        ret_slot: RET_TO_STACK,
+                    });
+                    call_depth += 1;
+                    frame_base = saved_vars_len;
+                    let arg_base = self.scratch.arg_stack.len() - arg_count;
+                    self.scratch
+                        .var_values
+                        .extend_from_slice(&self.scratch.arg_stack[arg_base..]);
+                    self.scratch.arg_stack.truncate(arg_base);
+                    if callee.slot_count as usize > param_count {
+                        self.scratch
+                            .var_values
+                            .resize(saved_vars_len + callee.slot_count as usize, VmValue::Null);
+                    }
+                    current_fn = Some(fn_idx);
+                    chunk = callee;
+                    ip = 0;
+                }
+                Op::CallUserFnTo { fn_idx, argc, dst }
+                | Op::CallUserFnToFuel { fn_idx, argc, dst } => {
+                    if matches!(op, Op::CallUserFnToFuel { .. }) {
+                        charge_n!(op_ip, 2);
+                    }
+                    if call_depth >= MAX_CALL_DEPTH {
+                        break Err(err_call_depth(chunk, op_ip));
+                    }
+                    let callee = &program.functions[fn_idx as usize];
+                    let arg_count = argc as usize;
+                    let param_count = callee.param_count as usize;
+                    let saved_vars_len = self.scratch.var_values.len();
+                    self.scratch.call_frames.push(CallFrame {
+                        caller_fn: current_fn,
+                        return_ip: ip,
+                        saved_frame_base: frame_base,
+                        saved_vars_len,
+                        saved_for_len: self.scratch.for_stack.len(),
+                        ret_slot: dst,
                     });
                     call_depth += 1;
                     frame_base = saved_vars_len;
@@ -811,6 +1266,22 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         break Err(e);
                     }
                 }
+                Op::CallMath1Slot(b, slot) => {
+                    charge_n!(op_ip, 2);
+                    let arg = self.scratch.var_values[frame_base + slot as usize];
+                    match self.exec_math1_val(b, arg, chunk, op_ip) {
+                        Ok(val) => self.scratch.arg_stack.push(val),
+                        Err(e) => break Err(e),
+                    }
+                }
+                Op::StoreMath1Slot { builtin, dst, slot } => {
+                    charge_n!(op_ip, 3);
+                    let arg = self.scratch.var_values[frame_base + slot as usize];
+                    match self.exec_math1_val(builtin, arg, chunk, op_ip) {
+                        Ok(val) => self.scratch.var_values[frame_base + dst as usize] = val,
+                        Err(e) => break Err(e),
+                    }
+                }
                 Op::CallGeometry(b, argc) | Op::CallGeometryFuel(b, argc) => {
                     if matches!(op, Op::CallGeometryFuel(..)) {
                         charge1!(op_ip);
@@ -829,12 +1300,58 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         charge1!(op_ip);
                     }
                     let arg_base = self.scratch.arg_stack.len() - argc as usize;
+                    if b == EntityBuiltin::Distance && argc == 2 {
+                        match (
+                            self.scratch.arg_stack[arg_base],
+                            self.scratch.arg_stack[arg_base + 1],
+                        ) {
+                            (VmValue::Vec3([ax, ay, az]), VmValue::Vec3([bx, by, bz])) => {
+                                let dx = bx - ax;
+                                let dy = by - ay;
+                                let dz = bz - az;
+                                match checked_f64_free(
+                                    libm::sqrt(dx * dx + dy * dy + dz * dz),
+                                    chunk,
+                                    op_ip,
+                                ) {
+                                    Ok(d) => {
+                                        self.scratch.arg_stack.truncate(arg_base + 1);
+                                        self.scratch.arg_stack[arg_base] = VmValue::Float(d);
+                                        continue;
+                                    }
+                                    Err(e) => break Err(e),
+                                }
+                            }
+                            (VmValue::Vec2([ax, ay]), VmValue::Vec2([bx, by])) => {
+                                let dx = bx - ax;
+                                let dy = by - ay;
+                                match checked_f64_free(libm::sqrt(dx * dx + dy * dy), chunk, op_ip)
+                                {
+                                    Ok(d) => {
+                                        self.scratch.arg_stack.truncate(arg_base + 1);
+                                        self.scratch.arg_stack[arg_base] = VmValue::Float(d);
+                                        continue;
+                                    }
+                                    Err(e) => break Err(e),
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     match self.call_entity_builtin(b, arg_base, chunk.spans[op_ip]) {
                         Ok(val) => {
                             self.scratch.arg_stack.truncate(arg_base);
                             self.scratch.arg_stack.push(val);
                         }
                         Err(e) => break Err(e),
+                    }
+                }
+                Op::CallEntityPop(b, argc) | Op::CallEntityPopFuel(b, argc) => {
+                    if matches!(op, Op::CallEntityPopFuel(..)) {
+                        charge_n!(op_ip, 2);
+                    }
+                    if let Err(e) = self.exec_entity_pop(b, argc as usize, chunk, op_ip) {
+                        break Err(e);
                     }
                 }
                 Op::CallWorld(b, argc) | Op::CallWorldFuel(b, argc) => {
@@ -850,10 +1367,92 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         Err(e) => break Err(e),
                     }
                 }
+                Op::CallWorldPop(b, argc) | Op::CallWorldPopFuel(b, argc) => {
+                    if matches!(op, Op::CallWorldPopFuel(..)) {
+                        charge_n!(op_ip, 2);
+                    }
+                    if let Err(e) = self.exec_world_pop(b, argc as usize, chunk, op_ip) {
+                        break Err(e);
+                    }
+                }
                 Op::CallEntity0Fuel(b) => {
                     charge1!(op_ip);
                     match self.exec_entity0(b, chunk.spans[op_ip]) {
                         Ok(val) => self.scratch.arg_stack.push(val),
+                        Err(e) => break Err(e),
+                    }
+                }
+                Op::StoreEntity0Fuel(b, dst) => {
+                    charge_n!(op_ip, 2);
+                    match self.exec_entity0(b, chunk.spans[op_ip]) {
+                        Ok(val) => self.scratch.var_values[frame_base + dst as usize] = val,
+                        Err(e) => break Err(e),
+                    }
+                }
+                Op::PushTickTimesDtFuel => {
+                    charge_n!(op_ip, 3);
+                    let Ok(t) = i64::try_from(self.host.tick()) else {
+                        break Err(EvalError::int_overflow(Some(fused_span_at(
+                            chunk, op_ip, 1,
+                        ))));
+                    };
+                    let dt = self.host.dt();
+                    if !crate::script_vm::is_finite_wire_f64(dt) {
+                        break Err(err_non_finite_fused_slot(chunk, op_ip, 2));
+                    }
+                    let prod = (t as f64) * canonical_f64(dt);
+                    match checked_f64_free(prod, chunk, op_ip) {
+                        Ok(v) => self.scratch.arg_stack.push(VmValue::Float(v)),
+                        Err(e) => break Err(e),
+                    }
+                }
+                Op::StoreFindByLabelLit { dst, label_idx } => {
+                    charge_n!(op_ip, 2);
+                    let label = program.str_at(label_idx);
+                    let start = self.scratch.str_arena.len();
+                    let val = if self
+                        .host
+                        .copy_entity_by_label(label, &mut self.scratch.str_arena)
+                    {
+                        self.scratch.finish_arena_str(start)
+                    } else {
+                        VmValue::Null
+                    };
+                    self.scratch.var_values[frame_base + dst as usize] = val;
+                }
+                Op::StoreFindNearestLit {
+                    dst,
+                    prefix_idx,
+                    radius_idx,
+                } => {
+                    charge_n!(op_ip, 2);
+                    let prefix = program.str_at(prefix_idx);
+                    let radius = program.floats[radius_idx as usize];
+                    let start = self.scratch.str_arena.len();
+                    let val = if self.host.copy_nearest_entity(
+                        prefix,
+                        radius,
+                        &mut self.scratch.str_arena,
+                    ) {
+                        self.scratch.finish_arena_str(start)
+                    } else {
+                        VmValue::Null
+                    };
+                    self.scratch.var_values[frame_base + dst as usize] = val;
+                }
+                Op::StoreInputAxisLit {
+                    dst,
+                    neg_str,
+                    pos_str,
+                } => {
+                    charge_n!(op_ip, 2);
+                    let axis = (self.host.action_value(program.str_at(pos_str))
+                        - self.host.action_value(program.str_at(neg_str)))
+                    .clamp(-1.0, 1.0);
+                    match checked_f64_free(axis, chunk, op_ip) {
+                        Ok(v) => {
+                            self.scratch.var_values[frame_base + dst as usize] = VmValue::Float(v);
+                        }
                         Err(e) => break Err(e),
                     }
                 }
@@ -873,20 +1472,96 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     if matches!(op, Op::CallWorldGetLit2Fuel(..)) {
                         charge1!(op_ip);
                     }
-                    let key = program.str_at(key_idx);
-                    let found = match wb {
-                        WorldBuiltin::GetVar => self.host.get_var_lit(key_idx, key),
-                        WorldBuiltin::GetGlobal | WorldBuiltin::GameGet => {
-                            self.host.get_global_lit(key_idx, key)
-                        }
-                        WorldBuiltin::GetVarOr => self.host.get_var_or_lit(key_idx, key),
-                        WorldBuiltin::GetParam => self.host.get_param(key),
+                    let kind = match wb {
+                        WorldBuiltin::GetVar => WorldGetKind::Var,
+                        WorldBuiltin::GetGlobal | WorldBuiltin::GameGet => WorldGetKind::Global,
+                        WorldBuiltin::GetVarOr => WorldGetKind::VarOr,
+                        WorldBuiltin::GetParam => WorldGetKind::Param,
                         _ => unreachable!(),
                     };
-                    if let Some(val) = found {
-                        *self.scratch.arg_stack.last_mut().unwrap() =
-                            VmValue::from_script(val, &mut self.scratch.owned_strings);
+                    if let Some(val) = self.read_world_lit_direct(kind, key_idx) {
+                        *self.scratch.arg_stack.last_mut().unwrap() = val;
                     }
+                }
+                Op::PushWorldGetLitFloat {
+                    kind,
+                    key_idx,
+                    float_idx,
+                } => {
+                    charge1!(op_ip);
+                    let val = self
+                        .read_world_lit_direct(kind, key_idx)
+                        .unwrap_or(VmValue::Float(program.floats[float_idx as usize]));
+                    self.scratch.arg_stack.push(val);
+                }
+                Op::PushWorldGetLitSmallInt { kind, key_idx, imm } => {
+                    charge1!(op_ip);
+                    let val = self
+                        .read_world_lit_direct(kind, key_idx)
+                        .unwrap_or(VmValue::Int(i64::from(imm)));
+                    self.scratch.arg_stack.push(val);
+                }
+                Op::PushWorldGetLitBool { kind, key_idx, def } => {
+                    charge1!(op_ip);
+                    let val = self
+                        .read_world_lit_direct(kind, key_idx)
+                        .unwrap_or(VmValue::Bool(def));
+                    self.scratch.arg_stack.push(val);
+                }
+                Op::StoreWorldGetLitSmallInt {
+                    kind,
+                    dst,
+                    key_idx,
+                    imm,
+                } => {
+                    charge_n!(op_ip, 2);
+                    let val = self
+                        .read_world_lit_direct(kind, key_idx)
+                        .unwrap_or(VmValue::Int(i64::from(imm)));
+                    self.scratch.var_values[frame_base + dst as usize] = val;
+                }
+                Op::StoreWorldGetLitFloat {
+                    kind,
+                    dst,
+                    key_idx,
+                    float_idx,
+                } => {
+                    charge_n!(op_ip, 2);
+                    let val = self
+                        .read_world_lit_direct(kind, key_idx)
+                        .unwrap_or(VmValue::Float(program.floats[float_idx as usize]));
+                    self.scratch.var_values[frame_base + dst as usize] = val;
+                }
+                Op::StoreWorldGetLitBool {
+                    kind,
+                    dst,
+                    key_idx,
+                    def,
+                } => {
+                    charge_n!(op_ip, 2);
+                    let val = self
+                        .read_world_lit_direct(kind, key_idx)
+                        .unwrap_or(VmValue::Bool(def));
+                    self.scratch.var_values[frame_base + dst as usize] = val;
+                }
+                Op::StoreWorldGetLitStr {
+                    kind,
+                    dst,
+                    key_idx,
+                    def_str,
+                } => {
+                    charge_n!(op_ip, 2);
+                    let val = self
+                        .read_world_lit_direct(kind, key_idx)
+                        .unwrap_or(VmValue::LitStr(u32::from(def_str)));
+                    self.scratch.var_values[frame_base + dst as usize] = val;
+                }
+                Op::StoreWorldGetLitNull { kind, dst, key_idx } => {
+                    charge_n!(op_ip, 2);
+                    let val = self
+                        .read_world_lit_direct(kind, key_idx)
+                        .unwrap_or(VmValue::Null);
+                    self.scratch.var_values[frame_base + dst as usize] = val;
                 }
                 Op::CallWorldSetLit2(wb, key_idx) | Op::CallWorldSetLit2Fuel(wb, key_idx) => {
                     if matches!(op, Op::CallWorldSetLit2Fuel(..)) {
@@ -901,59 +1576,99 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         break Err(e);
                     }
                 }
+                Op::WorldSetLitSlot {
+                    kind,
+                    key_idx,
+                    slot,
+                } => {
+                    charge_n!(op_ip, 3);
+                    let val = self.scratch.var_values[frame_base + slot as usize];
+                    if let Err(e) = self.exec_world_set_val(kind, key_idx, val, chunk.spans[op_ip])
+                    {
+                        break Err(e);
+                    }
+                }
+                Op::WorldSetLitSmallInt { kind, key_idx, imm } => {
+                    charge_n!(op_ip, 2);
+                    if let Err(e) = self.exec_world_set_val(
+                        kind,
+                        key_idx,
+                        VmValue::Int(i64::from(imm)),
+                        chunk.spans[op_ip],
+                    ) {
+                        break Err(e);
+                    }
+                }
+                Op::WorldSetLitFloat {
+                    kind,
+                    key_idx,
+                    float_idx,
+                } => {
+                    charge_n!(op_ip, 2);
+                    if let Err(e) = self.exec_world_set_val(
+                        kind,
+                        key_idx,
+                        VmValue::Float(program.floats[float_idx as usize]),
+                        chunk.spans[op_ip],
+                    ) {
+                        break Err(e);
+                    }
+                }
+                Op::WorldSetLitBool { kind, key_idx, val } => {
+                    charge_n!(op_ip, 2);
+                    if let Err(e) = self.exec_world_set_val(
+                        kind,
+                        key_idx,
+                        VmValue::Bool(val),
+                        chunk.spans[op_ip],
+                    ) {
+                        break Err(e);
+                    }
+                }
+                Op::WorldSetLitPop(kind, key_idx) => {
+                    let val = self.scratch.arg_stack.pop().unwrap();
+                    if let Err(e) = self.exec_world_set_val(kind, key_idx, val, chunk.spans[op_ip])
+                    {
+                        break Err(e);
+                    }
+                }
                 Op::Return => {
                     let ret_val = self.scratch.arg_stack.pop().unwrap_or(VmValue::Null);
-                    if let Some(frame) = self.scratch.call_frames.pop() {
-                        self.scratch.var_values.truncate(frame.saved_vars_len);
-                        self.scratch.for_stack.truncate(frame.saved_for_len);
-                        frame_base = frame.saved_frame_base;
-                        call_depth -= 1;
-                        current_fn = frame.caller_fn;
-                        chunk = match current_fn {
-                            Some(idx) => &program.functions[idx as usize],
-                            None => &program.top,
-                        };
-                        ip = frame.return_ip;
-                        self.scratch.arg_stack.push(ret_val);
-                    } else {
-                        break Ok(ret_val);
-                    }
+                    return_value!(ret_val);
                 }
                 Op::ReturnSlotFuel(slot) => {
                     charge_n!(op_ip, 2);
                     let ret_val = self.scratch.var_values[frame_base + slot as usize];
-                    if let Some(frame) = self.scratch.call_frames.pop() {
-                        self.scratch.var_values.truncate(frame.saved_vars_len);
-                        self.scratch.for_stack.truncate(frame.saved_for_len);
-                        frame_base = frame.saved_frame_base;
-                        call_depth -= 1;
-                        current_fn = frame.caller_fn;
-                        chunk = match current_fn {
-                            Some(idx) => &program.functions[idx as usize],
-                            None => &program.top,
-                        };
-                        ip = frame.return_ip;
-                        self.scratch.arg_stack.push(ret_val);
-                    } else {
-                        break Ok(ret_val);
-                    }
+                    return_value!(ret_val);
+                }
+                Op::ReturnVec2Slots(sx, sy) => {
+                    charge_n!(op_ip, 4);
+                    let vx = self.scratch.var_values[frame_base + sx as usize];
+                    let vy = self.scratch.var_values[frame_base + sy as usize];
+                    let Some(x) = vx.as_f64() else {
+                        break Err(EvalError::type_error(
+                            format!("vec2() arg 1 must be numeric, got {}", vx.type_name()),
+                            Some(chunk.spans[op_ip]),
+                        ));
+                    };
+                    let Some(y) = vy.as_f64() else {
+                        break Err(EvalError::type_error(
+                            format!("vec2() arg 2 must be numeric, got {}", vy.type_name()),
+                            Some(chunk.spans[op_ip]),
+                        ));
+                    };
+                    let cx = match checked_f64_free(x, chunk, op_ip) {
+                        Ok(v) => v,
+                        Err(e) => break Err(e),
+                    };
+                    let cy = match checked_f64_free(y, chunk, op_ip) {
+                        Ok(v) => v,
+                        Err(e) => break Err(e),
+                    };
+                    return_value!(VmValue::Vec2([cx, cy]));
                 }
                 Op::ReturnNull => {
-                    if let Some(frame) = self.scratch.call_frames.pop() {
-                        self.scratch.var_values.truncate(frame.saved_vars_len);
-                        self.scratch.for_stack.truncate(frame.saved_for_len);
-                        frame_base = frame.saved_frame_base;
-                        call_depth -= 1;
-                        current_fn = frame.caller_fn;
-                        chunk = match current_fn {
-                            Some(idx) => &program.functions[idx as usize],
-                            None => &program.top,
-                        };
-                        ip = frame.return_ip;
-                        self.scratch.arg_stack.push(VmValue::Null);
-                    } else {
-                        break Ok(VmValue::Null);
-                    }
+                    return_value!(VmValue::Null);
                 }
                 Op::UnknownIdent(name_str) => {
                     charge1!(op_ip);
@@ -980,6 +1695,359 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
 
         *fuel_remaining = fuel;
         result
+    }
+
+    #[inline]
+    fn read_world_lit_direct(&mut self, kind: WorldGetKind, key_idx: u16) -> Option<VmValue> {
+        let key = self.program.str_at(key_idx);
+        let start = self.scratch.str_arena.len();
+        let tag = match kind {
+            WorldGetKind::Var => {
+                self.host
+                    .read_var_lit_fast(key_idx, key, &mut self.scratch.str_arena)
+            }
+            WorldGetKind::Global => {
+                self.host
+                    .read_global_lit_fast(key_idx, key, &mut self.scratch.str_arena)
+            }
+            WorldGetKind::VarOr => {
+                self.host
+                    .read_var_or_lit_fast(key_idx, key, &mut self.scratch.str_arena)
+            }
+            WorldGetKind::Param => self.host.read_param_fast(key, &mut self.scratch.str_arena),
+        };
+        tag.map(|t| VmValue::from_host_tag(t, start, self.scratch))
+    }
+
+    #[inline]
+    fn exec_world_set_val(
+        &mut self,
+        kind: WorldSetKind,
+        key_idx: u16,
+        val: VmValue,
+        span: Span,
+    ) -> Result<(), EvalError> {
+        let key = self.program.str_at(key_idx);
+        match kind {
+            WorldSetKind::SetVar => {
+                let res = if let Some(s) = val.as_str(
+                    &self.program.strings,
+                    &self.scratch.str_arena,
+                    &self.scratch.str_spans,
+                ) {
+                    self.host.set_var_lit_str(key_idx, key, s)
+                } else {
+                    let sv = val.to_script_canonical(
+                        &self.program.strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
+                    );
+                    self.host.set_var_lit(key_idx, key, sv)
+                };
+                res.map_err(|e| EvalError::host_error(e, Some(span)))
+            }
+            WorldSetKind::SetGlobal => {
+                let res = if let Some(s) = val.as_str(
+                    &self.program.strings,
+                    &self.scratch.str_arena,
+                    &self.scratch.str_spans,
+                ) {
+                    self.host.set_global_lit_str(key_idx, key, s)
+                } else {
+                    let sv = val.to_script_canonical(
+                        &self.program.strings,
+                        &self.scratch.str_arena,
+                        &self.scratch.str_spans,
+                    );
+                    self.host.set_global_lit(key_idx, key, sv)
+                };
+                res.map_err(|e| EvalError::host_error(e, Some(span)))
+            }
+            WorldSetKind::GameAdd => {
+                let _ = self.exec_game_add_lit(key_idx, key, val, span)?;
+                Ok(())
+            }
+        }
+    }
+
+    #[inline]
+    fn exec_game_add_lit(
+        &mut self,
+        key_idx: u16,
+        key: &str,
+        delta: VmValue,
+        span: Span,
+    ) -> Result<VmValue, EvalError> {
+        self.scratch.tmp_str.clear();
+        let current = self
+            .host
+            .read_global_lit_fast(key_idx, key, &mut self.scratch.tmp_str)
+            .unwrap_or(super::HostValueTag::Int(0));
+        let (next_sv, next_vm) = match (current, delta) {
+            (super::HostValueTag::Null, VmValue::Int(d)) => {
+                let v = Self::checked_i64(Some(d), Some(span))?;
+                (ScriptValue::Int(v), VmValue::Int(v))
+            }
+            (super::HostValueTag::Null, VmValue::Float(d)) => {
+                let v = Self::checked_f64(d, Some(span))?;
+                (ScriptValue::Float(v), VmValue::Float(v))
+            }
+            (super::HostValueTag::Int(c), VmValue::Int(d)) => {
+                let v = Self::checked_i64(c.checked_add(d), Some(span))?;
+                (ScriptValue::Int(v), VmValue::Int(v))
+            }
+            (super::HostValueTag::Int(c), VmValue::Float(d)) => {
+                let v = Self::checked_f64((c as f64) + d, Some(span))?;
+                (ScriptValue::Float(v), VmValue::Float(v))
+            }
+            (super::HostValueTag::Float(c), VmValue::Int(d)) => {
+                let v = Self::checked_f64(c + (d as f64), Some(span))?;
+                (ScriptValue::Float(v), VmValue::Float(v))
+            }
+            (super::HostValueTag::Float(c), VmValue::Float(d)) => {
+                let v = Self::checked_f64(c + d, Some(span))?;
+                (ScriptValue::Float(v), VmValue::Float(v))
+            }
+            (c, d) => {
+                let c_name = match c {
+                    super::HostValueTag::Null => "null",
+                    super::HostValueTag::Bool(_) => "bool",
+                    super::HostValueTag::Int(_) => "int",
+                    super::HostValueTag::Float(_) => "float",
+                    super::HostValueTag::StrInBuf => "str",
+                    super::HostValueTag::Vec2(_) => "vec2",
+                    super::HostValueTag::Vec3(_) => "vec3",
+                };
+                return Err(EvalError::type_error(
+                    format!(
+                        "game_add() requires numeric state and delta, got {c_name} and {}",
+                        d.type_name()
+                    ),
+                    Some(span),
+                ));
+            }
+        };
+        self.host
+            .set_global_lit(key_idx, key, next_sv)
+            .map_err(|e| EvalError::host_error(e, Some(span)))?;
+        Ok(next_vm)
+    }
+
+    #[inline]
+    fn exec_entity_pop(
+        &mut self,
+        b: EntityBuiltin,
+        argc: usize,
+        chunk: &BytecodeChunk,
+        op_ip: usize,
+    ) -> Result<(), EvalError> {
+        let arg_base = self.scratch.arg_stack.len() - argc;
+        match (b, argc) {
+            (EntityBuiltin::SetPos, 3) => {
+                if let (Some(x), Some(y), Some(z)) = (
+                    self.scratch.arg_stack[arg_base].as_f64(),
+                    self.scratch.arg_stack[arg_base + 1].as_f64(),
+                    self.scratch.arg_stack[arg_base + 2].as_f64(),
+                ) {
+                    self.scratch.arg_stack.truncate(arg_base);
+                    return self
+                        .host
+                        .set_pos([x, y, z])
+                        .map_err(|e| EvalError::host_error(e, Some(chunk.spans[op_ip])));
+                }
+            }
+            (EntityBuiltin::SetRotation, 1) => {
+                if let Some(yaw) = self.scratch.arg_stack[arg_base].as_f64() {
+                    self.scratch.arg_stack.truncate(arg_base);
+                    return self
+                        .host
+                        .set_rotation(yaw)
+                        .map_err(|e| EvalError::host_error(e, Some(chunk.spans[op_ip])));
+                }
+            }
+            (EntityBuiltin::Translate | EntityBuiltin::MoveBy, 3) => {
+                if let (Some(dx), Some(dy), Some(dz)) = (
+                    self.scratch.arg_stack[arg_base].as_f64(),
+                    self.scratch.arg_stack[arg_base + 1].as_f64(),
+                    self.scratch.arg_stack[arg_base + 2].as_f64(),
+                ) {
+                    self.scratch.arg_stack.truncate(arg_base);
+                    return self
+                        .host
+                        .translate([dx, dy, dz])
+                        .map_err(|e| EvalError::host_error(e, Some(chunk.spans[op_ip])));
+                }
+            }
+            (EntityBuiltin::SetScale, 3) => {
+                if let (Some(sx), Some(sy), Some(sz)) = (
+                    self.scratch.arg_stack[arg_base].as_f64(),
+                    self.scratch.arg_stack[arg_base + 1].as_f64(),
+                    self.scratch.arg_stack[arg_base + 2].as_f64(),
+                ) {
+                    self.scratch.arg_stack.truncate(arg_base);
+                    return self
+                        .host
+                        .set_scale([sx, sy, sz])
+                        .map_err(|e| EvalError::host_error(e, Some(chunk.spans[op_ip])));
+                }
+            }
+            _ => {}
+        }
+        self.call_entity_builtin(b, arg_base, chunk.spans[op_ip])?;
+        self.scratch.arg_stack.truncate(arg_base);
+        Ok(())
+    }
+
+    #[inline]
+    fn exec_world_pop(
+        &mut self,
+        b: WorldBuiltin,
+        argc: usize,
+        chunk: &BytecodeChunk,
+        op_ip: usize,
+    ) -> Result<(), EvalError> {
+        let arg_base = self.scratch.arg_stack.len() - argc;
+        match (b, argc) {
+            (WorldBuiltin::SetEmissive, 3) => {
+                if let (Some(r), Some(g), Some(bl)) = (
+                    self.scratch.arg_stack[arg_base].as_f64(),
+                    self.scratch.arg_stack[arg_base + 1].as_f64(),
+                    self.scratch.arg_stack[arg_base + 2].as_f64(),
+                ) && r.is_finite()
+                    && g.is_finite()
+                    && bl.is_finite()
+                {
+                    self.scratch.arg_stack.truncate(arg_base);
+                    let rgb = [
+                        canonical_f64(r.clamp(0.0, 10.0)),
+                        canonical_f64(g.clamp(0.0, 10.0)),
+                        canonical_f64(bl.clamp(0.0, 10.0)),
+                    ];
+                    let _ = self
+                        .host
+                        .set_emissive(rgb)
+                        .map_err(|e| EvalError::host_error(e, Some(chunk.spans[op_ip])))?;
+                    return Ok(());
+                }
+            }
+            (WorldBuiltin::SetColor, 3) => {
+                if let (Some(r), Some(g), Some(bl)) = (
+                    self.scratch.arg_stack[arg_base].as_f64(),
+                    self.scratch.arg_stack[arg_base + 1].as_f64(),
+                    self.scratch.arg_stack[arg_base + 2].as_f64(),
+                ) && r.is_finite()
+                    && g.is_finite()
+                    && bl.is_finite()
+                {
+                    self.scratch.arg_stack.truncate(arg_base);
+                    let rgb = [
+                        canonical_f64(r.clamp(0.0, 1.0)),
+                        canonical_f64(g.clamp(0.0, 1.0)),
+                        canonical_f64(bl.clamp(0.0, 1.0)),
+                    ];
+                    let _ = self
+                        .host
+                        .set_color(rgb)
+                        .map_err(|e| EvalError::host_error(e, Some(chunk.spans[op_ip])))?;
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        self.call_world_builtin(b, arg_base, chunk.spans[op_ip])?;
+        self.scratch.arg_stack.truncate(arg_base);
+        Ok(())
+    }
+
+    #[inline]
+    fn exec_math1_val(
+        &mut self,
+        b: MathBuiltin,
+        arg: VmValue,
+        chunk: &BytecodeChunk,
+        op_ip: usize,
+    ) -> Result<VmValue, EvalError> {
+        match b {
+            MathBuiltin::Sin => {
+                if let Some(v) = arg.as_f64() {
+                    return Ok(VmValue::Float(checked_f64_free(
+                        libm::sin(v),
+                        chunk,
+                        op_ip,
+                    )?));
+                }
+            }
+            MathBuiltin::Cos => {
+                if let Some(v) = arg.as_f64() {
+                    return Ok(VmValue::Float(checked_f64_free(
+                        libm::cos(v),
+                        chunk,
+                        op_ip,
+                    )?));
+                }
+            }
+            MathBuiltin::Sqrt => {
+                if let Some(v) = arg.as_f64()
+                    && v >= 0.0
+                {
+                    return Ok(VmValue::Float(checked_f64_free(
+                        libm::sqrt(v),
+                        chunk,
+                        op_ip,
+                    )?));
+                }
+            }
+            MathBuiltin::Abs => match arg {
+                VmValue::Float(f) => {
+                    return Ok(VmValue::Float(checked_f64_free(
+                        libm::fabs(f),
+                        chunk,
+                        op_ip,
+                    )?));
+                }
+                VmValue::Int(i) => {
+                    return Ok(VmValue::Int(checked_i64_free(
+                        i.checked_abs(),
+                        chunk,
+                        op_ip,
+                    )?));
+                }
+                _ => {}
+            },
+            MathBuiltin::Floor => {
+                if let Some(v) = arg.as_f64() {
+                    return Ok(VmValue::Float(checked_f64_free(
+                        libm::floor(v),
+                        chunk,
+                        op_ip,
+                    )?));
+                }
+            }
+            MathBuiltin::Ceil => {
+                if let Some(v) = arg.as_f64() {
+                    return Ok(VmValue::Float(checked_f64_free(
+                        libm::ceil(v),
+                        chunk,
+                        op_ip,
+                    )?));
+                }
+            }
+            MathBuiltin::Round => {
+                if let Some(v) = arg.as_f64() {
+                    return Ok(VmValue::Float(checked_f64_free(
+                        libm::round(v),
+                        chunk,
+                        op_ip,
+                    )?));
+                }
+            }
+            _ => {}
+        }
+        let arg_base = self.scratch.arg_stack.len();
+        self.scratch.arg_stack.push(arg);
+        let res = self.call_math_builtin(b, arg_base, chunk.spans[op_ip]);
+        self.scratch.arg_stack.truncate(arg_base);
+        res
     }
 
     /// In-place fast-path math execution for the hottest 1/2/3-arg math ops,
@@ -1117,7 +2185,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         Ok(())
     }
 
-    #[inline(never)]
+    #[inline]
     fn exec_entity0(&mut self, b: EntityBuiltin, span: Span) -> Result<VmValue, EvalError> {
         Ok(match b {
             EntityBuiltin::Tick => {
@@ -1133,9 +2201,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             EntityBuiltin::GetPosX => VmValue::Float(canonical_f64(self.host.get_pos()[0])),
             EntityBuiltin::GetPosY => VmValue::Float(canonical_f64(self.host.get_pos()[1])),
             EntityBuiltin::GetPosZ => VmValue::Float(canonical_f64(self.host.get_pos()[2])),
-            EntityBuiltin::EntityId => self
-                .scratch
-                .push_owned_str(self.host.entity_id().to_owned()),
+            EntityBuiltin::EntityId => self.scratch.push_str_copy(self.host.entity_id()),
             EntityBuiltin::EntityCount => {
                 let c = i64::try_from(self.host.entity_count())
                     .map_err(|_| EvalError::int_overflow(Some(span)))?;
@@ -1156,7 +2222,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         })
     }
 
-    #[inline(never)]
+    #[inline]
     fn exec_world_lit1(
         &mut self,
         wb: WorldBuiltin,
@@ -1187,20 +2253,14 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 VmValue::Null
             }
             WorldBuiltin::GetVar => self
-                .host
-                .get_var_lit(key_idx, key)
-                .map_or(VmValue::Null, |v| {
-                    VmValue::from_script(v, &mut self.scratch.owned_strings)
-                }),
+                .read_world_lit_direct(WorldGetKind::Var, key_idx)
+                .unwrap_or(VmValue::Null),
             WorldBuiltin::GetGlobal | WorldBuiltin::GameGet => self
-                .host
-                .get_global_lit(key_idx, key)
-                .map_or(VmValue::Null, |v| {
-                    VmValue::from_script(v, &mut self.scratch.owned_strings)
-                }),
-            WorldBuiltin::GetParam => self.host.get_param(key).map_or(VmValue::Null, |v| {
-                VmValue::from_script(v, &mut self.scratch.owned_strings)
-            }),
+                .read_world_lit_direct(WorldGetKind::Global, key_idx)
+                .unwrap_or(VmValue::Null),
+            WorldBuiltin::GetParam => self
+                .read_world_lit_direct(WorldGetKind::Param, key_idx)
+                .unwrap_or(VmValue::Null),
             _ => unreachable!(),
         })
     }
@@ -1217,59 +2277,228 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         let top_val = self.scratch.arg_stack[top_idx];
         match wb {
             WorldBuiltin::SetVar => {
-                let val =
-                    top_val.to_script_canonical(&self.program.strings, &self.scratch.owned_strings);
-                self.host
-                    .set_var_lit(key_idx, key, val)
-                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                self.exec_world_set_val(WorldSetKind::SetVar, key_idx, top_val, span)?;
                 self.scratch.arg_stack[top_idx] = VmValue::Null;
             }
             WorldBuiltin::SetGlobal | WorldBuiltin::GameSet => {
-                let val =
-                    top_val.to_script_canonical(&self.program.strings, &self.scratch.owned_strings);
-                self.host
-                    .set_global_lit(key_idx, key, val)
-                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                self.exec_world_set_val(WorldSetKind::SetGlobal, key_idx, top_val, span)?;
                 self.scratch.arg_stack[top_idx] = VmValue::Null;
             }
             WorldBuiltin::GameAdd => {
-                let current = self
-                    .host
-                    .get_global_lit(key_idx, key)
-                    .unwrap_or(ScriptValue::Int(0));
-                let next = match (&current, top_val) {
-                    (ScriptValue::Null, VmValue::Int(d)) => {
-                        ScriptValue::Int(Self::checked_i64(Some(d), Some(span))?)
-                    }
-                    (ScriptValue::Null, VmValue::Float(d)) => {
-                        ScriptValue::Float(Self::checked_f64(d, Some(span))?)
-                    }
-                    (ScriptValue::Int(c), VmValue::Int(d)) => {
-                        ScriptValue::Int(Self::checked_i64(c.checked_add(d), Some(span))?)
-                    }
-                    (c, d) if c.as_f64().is_some() && d.as_f64().is_some() => ScriptValue::Float(
-                        Self::checked_f64(c.as_f64().unwrap() + d.as_f64().unwrap(), Some(span))?,
-                    ),
-                    (c, d) => {
-                        return Err(EvalError::type_error(
-                            format!(
-                                "game_add() requires numeric state and delta, got {} and {}",
-                                c.type_name(),
-                                d.type_name()
-                            ),
-                            Some(span),
-                        ));
-                    }
-                };
-                self.host
-                    .set_global_lit(key_idx, key, next.clone())
-                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
-                self.scratch.arg_stack[top_idx] =
-                    VmValue::from_script(next, &mut self.scratch.owned_strings);
+                let ret = self.exec_game_add_lit(key_idx, key, top_val, span)?;
+                self.scratch.arg_stack[top_idx] = ret;
             }
             _ => unreachable!(),
         }
         Ok(())
+    }
+}
+
+#[inline]
+fn eval_bin_val_f64(
+    kind: BinKind,
+    lhs: VmValue,
+    rhs: f64,
+    strings: &[Box<str>],
+    scratch: &mut EvalScratch,
+    chunk: &BytecodeChunk,
+    op_ip: usize,
+) -> Result<VmValue, EvalError> {
+    match (kind, lhs) {
+        (BinKind::Add, VmValue::Float(a)) => {
+            Ok(VmValue::Float(checked_f64_free(a + rhs, chunk, op_ip)?))
+        }
+        (BinKind::Sub, VmValue::Float(a)) => {
+            Ok(VmValue::Float(checked_f64_free(a - rhs, chunk, op_ip)?))
+        }
+        (BinKind::Mul, VmValue::Float(a)) => {
+            Ok(VmValue::Float(checked_f64_free(a * rhs, chunk, op_ip)?))
+        }
+        (BinKind::Mul, VmValue::Int(a)) => Ok(VmValue::Float(checked_f64_free(
+            (a as f64) * rhs,
+            chunk,
+            op_ip,
+        )?)),
+        (BinKind::Div, VmValue::Float(a)) => {
+            if rhs == 0.0 {
+                return Err(err_div_zero(chunk, op_ip));
+            }
+            Ok(VmValue::Float(checked_f64_free(a / rhs, chunk, op_ip)?))
+        }
+        (BinKind::Lt, VmValue::Float(a)) => Ok(VmValue::Bool(a.total_cmp(&rhs).is_lt())),
+        (BinKind::Le, VmValue::Float(a)) => Ok(VmValue::Bool(a.total_cmp(&rhs).is_le())),
+        (BinKind::Gt, VmValue::Float(a)) => Ok(VmValue::Bool(a.total_cmp(&rhs).is_gt())),
+        (BinKind::Ge, VmValue::Float(a)) => Ok(VmValue::Bool(a.total_cmp(&rhs).is_ge())),
+        _ => eval_bin_fast(
+            kind,
+            lhs,
+            VmValue::Float(rhs),
+            strings,
+            scratch,
+            chunk,
+            op_ip,
+        ),
+    }
+}
+
+#[inline]
+fn eval_bin_f64_val(
+    kind: BinKind,
+    lhs: f64,
+    rhs: VmValue,
+    strings: &[Box<str>],
+    scratch: &mut EvalScratch,
+    chunk: &BytecodeChunk,
+    op_ip: usize,
+) -> Result<VmValue, EvalError> {
+    match (kind, rhs) {
+        (BinKind::Add, VmValue::Float(b)) => {
+            Ok(VmValue::Float(checked_f64_free(lhs + b, chunk, op_ip)?))
+        }
+        (BinKind::Sub, VmValue::Float(b)) => {
+            Ok(VmValue::Float(checked_f64_free(lhs - b, chunk, op_ip)?))
+        }
+        (BinKind::Mul, VmValue::Float(b)) => {
+            Ok(VmValue::Float(checked_f64_free(lhs * b, chunk, op_ip)?))
+        }
+        (BinKind::Mul, VmValue::Int(b)) => Ok(VmValue::Float(checked_f64_free(
+            lhs * (b as f64),
+            chunk,
+            op_ip,
+        )?)),
+        (BinKind::Div, VmValue::Float(b)) => {
+            if b == 0.0 {
+                return Err(err_div_zero(chunk, op_ip));
+            }
+            Ok(VmValue::Float(checked_f64_free(lhs / b, chunk, op_ip)?))
+        }
+        _ => eval_bin_fast(
+            kind,
+            VmValue::Float(lhs),
+            rhs,
+            strings,
+            scratch,
+            chunk,
+            op_ip,
+        ),
+    }
+}
+
+#[inline]
+fn eval_bin_val_i64(
+    kind: BinKind,
+    lhs: VmValue,
+    rhs: i64,
+    strings: &[Box<str>],
+    scratch: &mut EvalScratch,
+    chunk: &BytecodeChunk,
+    op_ip: usize,
+) -> Result<VmValue, EvalError> {
+    match (kind, lhs) {
+        (BinKind::Add, VmValue::Int(a)) => Ok(VmValue::Int(checked_i64_free(
+            a.checked_add(rhs),
+            chunk,
+            op_ip,
+        )?)),
+        (BinKind::Sub, VmValue::Int(a)) => Ok(VmValue::Int(checked_i64_free(
+            a.checked_sub(rhs),
+            chunk,
+            op_ip,
+        )?)),
+        (BinKind::Mul, VmValue::Int(a)) => Ok(VmValue::Int(checked_i64_free(
+            a.checked_mul(rhs),
+            chunk,
+            op_ip,
+        )?)),
+        (BinKind::Rem, VmValue::Int(a)) => {
+            if rhs == 0 {
+                return Err(err_div_zero(chunk, op_ip));
+            }
+            Ok(VmValue::Int(checked_i64_free(
+                a.checked_rem(rhs),
+                chunk,
+                op_ip,
+            )?))
+        }
+        (BinKind::Eq, VmValue::Int(a)) => Ok(VmValue::Bool(a == rhs)),
+        (BinKind::Ne, VmValue::Int(a)) => Ok(VmValue::Bool(a != rhs)),
+        (BinKind::Lt, VmValue::Int(a)) => Ok(VmValue::Bool(a < rhs)),
+        (BinKind::Le, VmValue::Int(a)) => Ok(VmValue::Bool(a <= rhs)),
+        (BinKind::Gt, VmValue::Int(a)) => Ok(VmValue::Bool(a > rhs)),
+        (BinKind::Ge, VmValue::Int(a)) => Ok(VmValue::Bool(a >= rhs)),
+        _ => eval_bin_fast(kind, lhs, VmValue::Int(rhs), strings, scratch, chunk, op_ip),
+    }
+}
+
+#[inline]
+fn eval_cmp_val_i64(
+    kind: CmpKind,
+    lhs: VmValue,
+    rhs: i64,
+    chunk: &BytecodeChunk,
+    op_ip: usize,
+) -> Result<bool, EvalError> {
+    match (kind, lhs) {
+        (CmpKind::Eq, VmValue::Int(a)) => Ok(a == rhs),
+        (CmpKind::Ne, VmValue::Int(a)) => Ok(a != rhs),
+        (CmpKind::Lt, VmValue::Int(a)) => Ok(a < rhs),
+        (CmpKind::Le, VmValue::Int(a)) => Ok(a <= rhs),
+        (CmpKind::Gt, VmValue::Int(a)) => Ok(a > rhs),
+        (CmpKind::Ge, VmValue::Int(a)) => Ok(a >= rhs),
+        (CmpKind::Eq, VmValue::Float(a)) => Ok(a == (rhs as f64)),
+        (CmpKind::Ne, VmValue::Float(a)) => Ok(a != (rhs as f64)),
+        (CmpKind::Eq, _) => Ok(false),
+        (CmpKind::Ne, _) => Ok(true),
+        (_, VmValue::Float(a)) => {
+            let ord = a.total_cmp(&(rhs as f64));
+            Ok(match kind {
+                CmpKind::Lt => ord.is_lt(),
+                CmpKind::Le => ord.is_le(),
+                CmpKind::Gt => ord.is_gt(),
+                CmpKind::Ge => ord.is_ge(),
+                CmpKind::Eq | CmpKind::Ne => unreachable!(),
+            })
+        }
+        _ => Err(EvalError::type_error(
+            format!("cannot compare {} and int", lhs.type_name()),
+            Some(chunk.spans[op_ip]),
+        )),
+    }
+}
+
+#[inline]
+fn eval_cmp_val_f64(
+    kind: CmpKind,
+    lhs: VmValue,
+    rhs: f64,
+    chunk: &BytecodeChunk,
+    op_ip: usize,
+) -> Result<bool, EvalError> {
+    match (kind, lhs) {
+        (CmpKind::Lt, VmValue::Float(a)) => Ok(a.total_cmp(&rhs).is_lt()),
+        (CmpKind::Le, VmValue::Float(a)) => Ok(a.total_cmp(&rhs).is_le()),
+        (CmpKind::Gt, VmValue::Float(a)) => Ok(a.total_cmp(&rhs).is_gt()),
+        (CmpKind::Ge, VmValue::Float(a)) => Ok(a.total_cmp(&rhs).is_ge()),
+        (CmpKind::Eq, VmValue::Float(a)) => Ok(a == rhs),
+        (CmpKind::Ne, VmValue::Float(a)) => Ok(a != rhs),
+        (CmpKind::Eq, VmValue::Int(a)) => Ok((a as f64) == rhs),
+        (CmpKind::Ne, VmValue::Int(a)) => Ok((a as f64) != rhs),
+        (CmpKind::Eq, _) => Ok(false),
+        (CmpKind::Ne, _) => Ok(true),
+        (_, VmValue::Int(a)) => {
+            let ord = (a as f64).total_cmp(&rhs);
+            Ok(match kind {
+                CmpKind::Lt => ord.is_lt(),
+                CmpKind::Le => ord.is_le(),
+                CmpKind::Gt => ord.is_gt(),
+                CmpKind::Ge => ord.is_ge(),
+                CmpKind::Eq | CmpKind::Ne => unreachable!(),
+            })
+        }
+        _ => Err(EvalError::type_error(
+            format!("cannot compare {} and float", lhs.type_name()),
+            Some(chunk.spans[op_ip]),
+        )),
     }
 }
 
@@ -1279,24 +2508,37 @@ fn eval_bin_fast(
     lhs: VmValue,
     rhs: VmValue,
     strings: &[Box<str>],
-    owned: &mut Vec<String>,
+    scratch: &mut EvalScratch,
     chunk: &BytecodeChunk,
     op_ip: usize,
 ) -> Result<VmValue, EvalError> {
     match kind {
-        BinKind::Add => eval_add_fast(lhs, rhs, strings, owned, chunk, op_ip),
+        BinKind::Add => eval_add_fast(lhs, rhs, strings, scratch, chunk, op_ip),
         BinKind::Sub => eval_sub_fast(lhs, rhs, chunk, op_ip),
         BinKind::Mul => eval_mul_fast(lhs, rhs, chunk, op_ip),
         BinKind::Div => eval_div_fast(lhs, rhs, chunk, op_ip),
         BinKind::Rem => eval_rem_fast(lhs, rhs, chunk, op_ip),
-        BinKind::Eq => Ok(VmValue::Bool(values_equal(&lhs, &rhs, strings, owned))),
-        BinKind::Ne => Ok(VmValue::Bool(!values_equal(&lhs, &rhs, strings, owned))),
+        BinKind::Eq => Ok(VmValue::Bool(values_equal(
+            &lhs,
+            &rhs,
+            strings,
+            &scratch.str_arena,
+            &scratch.str_spans,
+        ))),
+        BinKind::Ne => Ok(VmValue::Bool(!values_equal(
+            &lhs,
+            &rhs,
+            strings,
+            &scratch.str_arena,
+            &scratch.str_spans,
+        ))),
         BinKind::Lt => Ok(VmValue::Bool(eval_cmp_fast(
             CmpKind::Lt,
             lhs,
             rhs,
             strings,
-            owned,
+            &scratch.str_arena,
+            &scratch.str_spans,
             chunk,
             op_ip,
         )?)),
@@ -1305,7 +2547,8 @@ fn eval_bin_fast(
             lhs,
             rhs,
             strings,
-            owned,
+            &scratch.str_arena,
+            &scratch.str_spans,
             chunk,
             op_ip,
         )?)),
@@ -1314,7 +2557,8 @@ fn eval_bin_fast(
             lhs,
             rhs,
             strings,
-            owned,
+            &scratch.str_arena,
+            &scratch.str_spans,
             chunk,
             op_ip,
         )?)),
@@ -1323,7 +2567,8 @@ fn eval_bin_fast(
             lhs,
             rhs,
             strings,
-            owned,
+            &scratch.str_arena,
+            &scratch.str_spans,
             chunk,
             op_ip,
         )?)),
@@ -1335,7 +2580,7 @@ fn eval_add_fast(
     lhs: VmValue,
     rhs: VmValue,
     strings: &[Box<str>],
-    owned: &mut Vec<String>,
+    scratch: &mut EvalScratch,
     chunk: &BytecodeChunk,
     op_ip: usize,
 ) -> Result<VmValue, EvalError> {
@@ -1348,7 +2593,7 @@ fn eval_add_fast(
             chunk,
             op_ip,
         )?)),
-        _ => eval_add_slow(lhs, rhs, strings, owned, chunk.spans[op_ip]),
+        _ => eval_add_slow(lhs, rhs, strings, scratch, chunk.spans[op_ip]),
     }
 }
 
@@ -1402,6 +2647,32 @@ fn eval_mul_fast(
     }
 }
 
+#[cold]
+#[inline(never)]
+fn eval_mul_fast_with_span(lhs: VmValue, rhs: VmValue, span: Span) -> Result<VmValue, EvalError> {
+    match (lhs, rhs) {
+        (VmValue::Float(a), VmValue::Float(b)) => {
+            Ok(VmValue::Float(checked_f64_span(a * b, span)?))
+        }
+        (VmValue::Int(a), VmValue::Int(b)) => match b.checked_mul(a) {
+            Some(v)
+                if (-crate::script_vm::MAX_SAFE_INT..=crate::script_vm::MAX_SAFE_INT)
+                    .contains(&v) =>
+            {
+                Ok(VmValue::Int(v))
+            }
+            _ => Err(EvalError::int_overflow(Some(span))),
+        },
+        (VmValue::Int(a), VmValue::Float(b)) => {
+            Ok(VmValue::Float(checked_f64_span((a as f64) * b, span)?))
+        }
+        (VmValue::Float(a), VmValue::Int(b)) => {
+            Ok(VmValue::Float(checked_f64_span(a * (b as f64), span)?))
+        }
+        _ => eval_mul_slow(lhs, rhs, span),
+    }
+}
+
 #[inline]
 fn eval_div_fast(
     lhs: VmValue,
@@ -1452,19 +2723,21 @@ fn eval_rem_fast(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline]
 fn eval_cmp_fast(
     kind: CmpKind,
     lhs: VmValue,
     rhs: VmValue,
     strings: &[Box<str>],
-    owned: &[String],
+    str_arena: &str,
+    str_spans: &[(u32, u32)],
     chunk: &BytecodeChunk,
     op_ip: usize,
 ) -> Result<bool, EvalError> {
     match (kind, lhs, rhs) {
-        (CmpKind::Eq, _, _) => Ok(values_equal(&lhs, &rhs, strings, owned)),
-        (CmpKind::Ne, _, _) => Ok(!values_equal(&lhs, &rhs, strings, owned)),
+        (CmpKind::Eq, _, _) => Ok(values_equal(&lhs, &rhs, strings, str_arena, str_spans)),
+        (CmpKind::Ne, _, _) => Ok(!values_equal(&lhs, &rhs, strings, str_arena, str_spans)),
         (CmpKind::Lt, VmValue::Float(a), VmValue::Float(b)) => Ok(a.total_cmp(&b).is_lt()),
         (CmpKind::Le, VmValue::Float(a), VmValue::Float(b)) => Ok(a.total_cmp(&b).is_le()),
         (CmpKind::Gt, VmValue::Float(a), VmValue::Float(b)) => Ok(a.total_cmp(&b).is_gt()),
@@ -1474,7 +2747,14 @@ fn eval_cmp_fast(
         (CmpKind::Gt, VmValue::Int(a), VmValue::Int(b)) => Ok(a > b),
         (CmpKind::Ge, VmValue::Int(a), VmValue::Int(b)) => Ok(a >= b),
         _ => {
-            let ord = compare_values(&lhs, &rhs, strings, owned, chunk.spans[op_ip])?;
+            let ord = compare_values(
+                &lhs,
+                &rhs,
+                strings,
+                str_arena,
+                str_spans,
+                chunk.spans[op_ip],
+            )?;
             Ok(match kind {
                 CmpKind::Lt => ord.is_lt(),
                 CmpKind::Le => ord.is_le(),
@@ -1525,7 +2805,7 @@ fn eval_add_slow(
     lhs: VmValue,
     rhs: VmValue,
     strings: &[Box<str>],
-    owned: &mut Vec<String>,
+    scratch: &mut EvalScratch,
     span: Span,
 ) -> Result<VmValue, EvalError> {
     match (lhs, rhs) {
@@ -1535,22 +2815,58 @@ fn eval_add_slow(
         (VmValue::Float(a), VmValue::Int(b)) => {
             Ok(VmValue::Float(checked_f64_span(a + (b as f64), span)?))
         }
-        (a, b) if a.as_str(strings, owned).is_some() && b.as_str(strings, owned).is_some() => {
-            let a_str = a.as_str(strings, owned).unwrap();
-            let b_str = b.as_str(strings, owned).unwrap();
-            let total = a_str.len() + b_str.len();
+        (a, b)
+            if a.as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                .is_some()
+                && b.as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                    .is_some() =>
+        {
+            let a_len = a
+                .as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                .unwrap()
+                .len();
+            let b_len = b
+                .as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                .unwrap()
+                .len();
+            let total = a_len + b_len;
             if total > MAX_SCRIPT_STRING_BYTES {
                 return Err(EvalError::host_error(
                     format!("string concatenation exceeds {MAX_SCRIPT_STRING_BYTES} bytes"),
                     Some(span),
                 ));
             }
-            let mut out = String::with_capacity(total);
-            out.push_str(a_str);
-            out.push_str(b_str);
-            let idx = u32::try_from(owned.len()).expect("owned string arena overflow");
-            owned.push(out);
-            Ok(VmValue::OwnedStr(idx))
+            // Zero-alloc concatenation into `scratch.str_arena` using `scratch.tmp_str`
+            // whenever either operand already lives in `str_arena`.
+            if !matches!(a, VmValue::OwnedStr(_)) && !matches!(b, VmValue::OwnedStr(_)) {
+                let a_str = match a {
+                    VmValue::LitStr(i) => strings[i as usize].as_ref(),
+                    VmValue::StaticStr(s) => s,
+                    _ => unreachable!(),
+                };
+                let b_str = match b {
+                    VmValue::LitStr(i) => strings[i as usize].as_ref(),
+                    VmValue::StaticStr(s) => s,
+                    _ => unreachable!(),
+                };
+                let start = scratch.str_arena.len();
+                scratch.str_arena.push_str(a_str);
+                scratch.str_arena.push_str(b_str);
+                Ok(scratch.finish_arena_str(start))
+            } else {
+                scratch.tmp_str.clear();
+                scratch.tmp_str.push_str(
+                    a.as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                        .unwrap(),
+                );
+                scratch.tmp_str.push_str(
+                    b.as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                        .unwrap(),
+                );
+                let start = scratch.str_arena.len();
+                scratch.str_arena.push_str(&scratch.tmp_str);
+                Ok(scratch.finish_arena_str(start))
+            }
         }
         (VmValue::Vec2([ax, ay]), VmValue::Vec2([bx, by])) => Ok(VmValue::Vec2([
             checked_f64_span(ax + bx, span)?,
@@ -1751,6 +3067,17 @@ fn checked_f64_span(value: f64, span: Span) -> Result<f64, EvalError> {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn fused_span_at(chunk: &BytecodeChunk, op_ip: usize, slot: usize) -> Span {
+    let key = op_ip as u16;
+    chunk
+        .fused_spans
+        .binary_search_by_key(&key, |entry| entry.op_ip)
+        .map(|idx| chunk.fused_spans[idx].spans[slot])
+        .unwrap_or_else(|_| chunk.spans[op_ip])
+}
+
 // --- Outlined cold error constructors (keep `run_bytecode` I-cache dense!) ---
 
 #[cold]
@@ -1762,13 +3089,7 @@ fn err_fuel_single(chunk: &BytecodeChunk, op_ip: usize) -> EvalError {
 #[cold]
 #[inline(never)]
 fn err_fuel_fused(chunk: &BytecodeChunk, op_ip: usize, rem_fuel: u32) -> EvalError {
-    let key = op_ip as u16;
-    let span = chunk
-        .fused_spans
-        .binary_search_by_key(&key, |entry| entry.op_ip)
-        .map(|idx| chunk.fused_spans[idx].spans[rem_fuel as usize])
-        .unwrap_or_else(|_| chunk.spans[op_ip]);
-    EvalError::fuel_exhausted(Some(span))
+    EvalError::fuel_exhausted(Some(fused_span_at(chunk, op_ip, rem_fuel as usize)))
 }
 
 #[cold]
@@ -1777,6 +3098,15 @@ fn err_non_finite(chunk: &BytecodeChunk, op_ip: usize) -> EvalError {
     EvalError::non_finite(
         "floating-point result is NaN, infinite, or exceeds wire bounds",
         Some(chunk.spans[op_ip]),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_non_finite_fused_slot(chunk: &BytecodeChunk, op_ip: usize, slot: usize) -> EvalError {
+    EvalError::non_finite(
+        "floating-point result is NaN, infinite, or exceeds wire bounds",
+        Some(fused_span_at(chunk, op_ip, slot)),
     )
 }
 
@@ -1913,7 +3243,8 @@ pub(super) fn values_equal(
     a: &VmValue,
     b: &VmValue,
     strings: &[Box<str>],
-    owned: &[String],
+    str_arena: &str,
+    str_spans: &[(u32, u32)],
 ) -> bool {
     match (*a, *b) {
         (VmValue::Null, VmValue::Null) => true,
@@ -1923,8 +3254,11 @@ pub(super) fn values_equal(
         (VmValue::Int(x), VmValue::Float(y)) => (x as f64) == y,
         (VmValue::Float(x), VmValue::Int(y)) => x == (y as f64),
         (VmValue::LitStr(x), VmValue::LitStr(y)) => x == y,
-        (x, y) if x.as_str(strings, owned).is_some() && y.as_str(strings, owned).is_some() => {
-            x.as_str(strings, owned) == y.as_str(strings, owned)
+        (x, y)
+            if x.as_str(strings, str_arena, str_spans).is_some()
+                && y.as_str(strings, str_arena, str_spans).is_some() =>
+        {
+            x.as_str(strings, str_arena, str_spans) == y.as_str(strings, str_arena, str_spans)
         }
         (VmValue::Vec2(x), VmValue::Vec2(y)) => x == y,
         (VmValue::Vec3(x), VmValue::Vec3(y)) => x == y,
@@ -1936,7 +3270,8 @@ pub(super) fn compare_values(
     a: &VmValue,
     b: &VmValue,
     strings: &[Box<str>],
-    owned: &[String],
+    str_arena: &str,
+    str_spans: &[(u32, u32)],
     span: Span,
 ) -> Result<std::cmp::Ordering, EvalError> {
     match (*a, *b) {
@@ -1944,10 +3279,14 @@ pub(super) fn compare_values(
         (x, y) if x.as_f64().is_some() && y.as_f64().is_some() => {
             Ok(x.as_f64().unwrap().total_cmp(&y.as_f64().unwrap()))
         }
-        (x, y) if x.as_str(strings, owned).is_some() && y.as_str(strings, owned).is_some() => Ok(x
-            .as_str(strings, owned)
-            .unwrap()
-            .cmp(y.as_str(strings, owned).unwrap())),
+        (x, y)
+            if x.as_str(strings, str_arena, str_spans).is_some()
+                && y.as_str(strings, str_arena, str_spans).is_some() =>
+        {
+            Ok(x.as_str(strings, str_arena, str_spans)
+                .unwrap()
+                .cmp(y.as_str(strings, str_arena, str_spans).unwrap()))
+        }
         _ => Err(EvalError::type_error(
             format!("cannot compare {} and {}", a.type_name(), b.type_name()),
             Some(span),
@@ -2181,21 +3520,24 @@ pub(super) fn expect_1_str<'a>(
     name: &str,
     args: &'a [VmValue],
     strings: &'a [Box<str>],
-    owned: &'a [String],
+    str_arena: &'a str,
+    str_spans: &[(u32, u32)],
     span: Span,
 ) -> Result<&'a str, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
     }
-    args[0].as_str(strings, owned).ok_or_else(|| {
-        EvalError::type_error(
-            format!(
-                "{name}() requires str argument, got {}",
-                args[0].type_name()
-            ),
-            Some(span),
-        )
-    })
+    args[0]
+        .as_str(strings, str_arena, str_spans)
+        .ok_or_else(|| {
+            EvalError::type_error(
+                format!(
+                    "{name}() requires str argument, got {}",
+                    args[0].type_name()
+                ),
+                Some(span),
+            )
+        })
 }
 
 #[inline]
@@ -2203,21 +3545,24 @@ pub(super) fn expect_opt_1_str_or_self<'a>(
     name: &str,
     args: &'a [VmValue],
     strings: &'a [Box<str>],
-    owned: &'a [String],
+    str_arena: &'a str,
+    str_spans: &[(u32, u32)],
     self_id: &'a str,
     span: Span,
 ) -> Result<&'a str, EvalError> {
     match args.len() {
         0 => Ok(self_id),
-        1 => args[0].as_str(strings, owned).ok_or_else(|| {
-            EvalError::type_error(
-                format!(
-                    "{name}() entity_id must be str, got {}",
-                    args[0].type_name()
-                ),
-                Some(span),
-            )
-        }),
+        1 => args[0]
+            .as_str(strings, str_arena, str_spans)
+            .ok_or_else(|| {
+                EvalError::type_error(
+                    format!(
+                        "{name}() entity_id must be str, got {}",
+                        args[0].type_name()
+                    ),
+                    Some(span),
+                )
+            }),
         got => Err(EvalError::arity_error(name, "0 or 1", got, Some(span))),
     }
 }
@@ -2227,7 +3572,8 @@ pub(super) fn expect_key_arg<'a>(
     name: &str,
     args: &'a [VmValue],
     strings: &'a [Box<str>],
-    owned: &'a [String],
+    str_arena: &'a str,
+    str_spans: &[(u32, u32)],
     span: Span,
 ) -> Result<&'a str, EvalError> {
     if args.is_empty() || args.len() > 2 {
@@ -2238,10 +3584,12 @@ pub(super) fn expect_key_arg<'a>(
             Some(span),
         ));
     }
-    args[0].as_str(strings, owned).ok_or_else(|| {
-        EvalError::type_error(
-            format!("{name}() key must be str, got {}", args[0].type_name()),
-            Some(span),
-        )
-    })
+    args[0]
+        .as_str(strings, str_arena, str_spans)
+        .ok_or_else(|| {
+            EvalError::type_error(
+                format!("{name}() key must be str, got {}", args[0].type_name()),
+                Some(span),
+            )
+        })
 }

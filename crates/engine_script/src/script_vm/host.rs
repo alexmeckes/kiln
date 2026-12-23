@@ -1,7 +1,7 @@
 //! Engine host bindings, `ScriptPlugin`/`ScriptTypesPlugin`, validation, and
 //! compiled AST cache for `engine.script@1`.
 
-use super::eval::{EvalScratch, ScriptHost, evaluate_program_with_scratch};
+use super::eval::{EvalScratch, HostValueTag, ScriptHost, evaluate_program_with_scratch};
 use super::parser::{Program, parse_program};
 use super::{
     DEFAULT_SCRIPT_ACTION_THRESHOLD, DEFAULT_SCRIPT_FUEL, MAX_DRY_RUN_TICKS, MAX_SCRIPT_CUES,
@@ -17,7 +17,7 @@ use engine_audio::audio_mixer::{AudioMixer, AudioPlayOptions};
 use engine_core::{
     EngineBuilder, EngineWorld, EntityHandle, InputState, Material, Plugin, Presentation, Shape,
     Sprite, SystemDescriptor, TickContext, Transform,
-    activation::{ACTIVATION, ActivationPlugin},
+    activation::{ACTIVATION, Activation, ActivationPlugin},
     random::RandomStream,
 };
 use engine_model::{EntityDef, Scene};
@@ -439,6 +439,23 @@ fn script_component_live_eligible(component: &ScriptComponent) -> bool {
     params.values().all(script_value_live_eligible)
 }
 
+fn script_state_live_eligible(state: &ScriptState) -> bool {
+    const SAFE_U64: u64 = super::MAX_SAFE_INT as u64;
+    state.rng.is_none()
+        && state.spawn_seq <= SAFE_U64
+        && state
+            .entity_vars
+            .values()
+            .all(|vars| vars.values().all(script_value_live_eligible))
+        && state.globals.values().all(script_value_live_eligible)
+        && state
+            .last_events
+            .iter()
+            .all(|e| e.tick <= SAFE_U64 && script_value_live_eligible(&e.value))
+        && state.last_cues.iter().all(|c| c.tick <= SAFE_U64)
+        && state.last_errors.iter().all(|e| e.tick <= SAFE_U64)
+}
+
 /// Validate the checkpointed [`ScriptState`] world resource against bounded capacities
 /// and deterministic wire value invariants.
 pub fn validate_script_state(state: &ScriptState) -> Result<(), String> {
@@ -647,6 +664,7 @@ impl Plugin for ScriptTypesPlugin {
         )?;
         b.enable_runtime_component_hash::<ScriptComponent>(SCRIPT)?;
         b.register_resource(SCRIPT_STATE, ScriptState::default(), validate_script_state)?;
+        b.enable_runtime_resource_hash::<ScriptState>(SCRIPT_STATE, script_state_live_eligible)?;
         Ok(())
     }
 }
@@ -780,6 +798,112 @@ impl VarInterner {
     }
 }
 
+/// Compact `Copy` scalar slot backing [`DenseGlobalsStore`] and [`DenseEntityVarsStore`].
+///
+/// String payloads live in a parallel pooled `Vec<String>` whose heap buffers are retained
+/// across ticks so loading, reading, updating, and flushing string variables does zero heap
+/// allocations in steady state.
+#[derive(Clone, Copy, Debug, Default)]
+enum DenseVal {
+    #[default]
+    Empty,
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Vec2([f64; 2]),
+    Vec3([f64; 3]),
+    Str,
+}
+
+impl DenseVal {
+    #[inline]
+    fn is_empty(self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    #[inline]
+    fn bit_eq_scalar(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) => true,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
+            (Self::Vec2([ax, ay]), Self::Vec2([bx, by])) => {
+                ax.to_bits() == bx.to_bits() && ay.to_bits() == by.to_bits()
+            }
+            (Self::Vec3([ax, ay, az]), Self::Vec3([bx, by, bz])) => {
+                ax.to_bits() == bx.to_bits()
+                    && ay.to_bits() == by.to_bits()
+                    && az.to_bits() == bz.to_bits()
+            }
+            _ => false,
+        }
+    }
+
+    #[inline]
+    fn to_script(self, str_buf: &str) -> ScriptValue {
+        match self {
+            Self::Empty | Self::Null => ScriptValue::Null,
+            Self::Bool(b) => ScriptValue::Bool(b),
+            Self::Int(i) => ScriptValue::Int(i),
+            Self::Float(f) => ScriptValue::Float(f),
+            Self::Vec2(v) => ScriptValue::Vec2(v),
+            Self::Vec3(v) => ScriptValue::Vec3(v),
+            Self::Str => ScriptValue::Str(str_buf.to_owned()),
+        }
+    }
+
+    #[inline]
+    fn read_into(self, str_buf: &str, out_str: &mut String) -> Option<HostValueTag> {
+        match self {
+            Self::Empty => None,
+            Self::Null => Some(HostValueTag::Null),
+            Self::Bool(b) => Some(HostValueTag::Bool(b)),
+            Self::Int(i) => Some(HostValueTag::Int(i)),
+            Self::Float(f) => Some(HostValueTag::Float(f)),
+            Self::Vec2(v) => Some(HostValueTag::Vec2(v)),
+            Self::Vec3(v) => Some(HostValueTag::Vec3(v)),
+            Self::Str => {
+                out_str.push_str(str_buf);
+                Some(HostValueTag::StrInBuf)
+            }
+        }
+    }
+
+    #[inline]
+    fn write_to_script_slot(self, str_buf: &str, slot: &mut ScriptValue) {
+        match self {
+            Self::Str => {
+                if let ScriptValue::Str(dst) = slot {
+                    dst.clear();
+                    dst.push_str(str_buf);
+                } else {
+                    *slot = ScriptValue::Str(str_buf.to_owned());
+                }
+            }
+            other => *slot = other.to_script(str_buf),
+        }
+    }
+
+    #[inline]
+    fn load_from_script(val: &ScriptValue, str_buf: &mut String) -> Self {
+        match val {
+            ScriptValue::Null => Self::Null,
+            ScriptValue::Bool(b) => Self::Bool(*b),
+            ScriptValue::Int(i) => Self::Int(*i),
+            ScriptValue::Float(f) => Self::Float(*f),
+            ScriptValue::Vec2(v) => Self::Vec2(*v),
+            ScriptValue::Vec3(v) => Self::Vec3(*v),
+            ScriptValue::Str(s) => {
+                str_buf.clear();
+                str_buf.push_str(s);
+                Self::Str
+            }
+        }
+    }
+}
+
 /// Per-tick dense shadow of `ScriptState::globals` + handle-keyed cooldown table.
 ///
 /// Populated once per tick before scripted entities run and flushed back in-place at the
@@ -787,7 +911,9 @@ impl VarInterner {
 #[derive(Default)]
 struct DenseGlobalsStore {
     /// Non-cooldown globals indexed by `VarId(u16)`.
-    slots: Vec<Option<ScriptValue>>,
+    slots: Vec<DenseVal>,
+    /// Pooled string backing buffers parallel to `slots` (never dropped across ticks).
+    str_bufs: Vec<String>,
     loaded_ids: Vec<u16>,
     dirty_ids: Vec<u16>,
     dirty_flags: Vec<bool>,
@@ -803,7 +929,10 @@ struct DenseGlobalsStore {
 impl DenseGlobalsStore {
     fn ensure_var_capacity(&mut self, len: usize) {
         if self.slots.len() < len {
-            self.slots.resize(len, None);
+            self.slots.resize(len, DenseVal::Empty);
+        }
+        if self.str_bufs.len() < len {
+            self.str_bufs.resize_with(len, String::new);
         }
         if self.dirty_flags.len() < len {
             self.dirty_flags.resize(len, false);
@@ -820,6 +949,7 @@ impl DenseGlobalsStore {
         if state.globals.is_empty() {
             return;
         }
+        let mut last_cd: Option<(&str, u16)> = None;
         for (key, val) in &state.globals {
             if let Some(rest) = key.strip_prefix("__cd:")
                 && let Some((uuid, cd_name)) = rest.split_once(':')
@@ -827,7 +957,15 @@ impl DenseGlobalsStore {
                 && let ScriptValue::Int(last) = *val
                 && last >= 0
             {
-                let cd_id = interner.intern(cd_name);
+                let cd_id = if let Some((cached_name, cached_id)) = last_cd
+                    && cached_name == cd_name
+                {
+                    cached_id
+                } else {
+                    let id = interner.intern(cd_name);
+                    last_cd = Some((cd_name, id));
+                    id
+                };
                 if cd_id != INVALID_VAR_ID {
                     let h_idx = handle.index();
                     if self.cooldowns_by_handle.len() <= h_idx {
@@ -845,20 +983,30 @@ impl DenseGlobalsStore {
             if var_id != INVALID_VAR_ID {
                 self.ensure_var_capacity(var_id as usize + 1);
                 let idx = var_id as usize;
-                if self.slots[idx].is_none() {
+                if self.slots[idx].is_empty() {
                     self.loaded_ids.push(var_id);
                 }
-                self.slots[idx] = Some(val.clone());
+                self.slots[idx] = DenseVal::load_from_script(val, &mut self.str_bufs[idx]);
             }
         }
     }
 
     #[inline]
     fn get_by_id(&self, var_id: u16) -> Option<ScriptValue> {
-        self.slots
-            .get(var_id as usize)
-            .and_then(|slot| slot.as_ref())
-            .cloned()
+        let idx = var_id as usize;
+        let slot = *self.slots.get(idx)?;
+        if slot.is_empty() {
+            None
+        } else {
+            Some(slot.to_script(self.str_bufs[idx].as_str()))
+        }
+    }
+
+    #[inline]
+    fn read_by_id_into(&self, var_id: u16, out_str: &mut String) -> Option<HostValueTag> {
+        let idx = var_id as usize;
+        let slot = *self.slots.get(idx)?;
+        slot.read_into(self.str_bufs[idx].as_str(), out_str)
     }
 
     fn set_by_id(
@@ -877,7 +1025,8 @@ impl DenseGlobalsStore {
         let value = value.canonicalize();
         validate_script_value(&value)?;
         self.ensure_var_capacity(idx + 1);
-        if self.slots[idx].is_none() {
+        let was_empty = self.slots[idx].is_empty();
+        if was_empty {
             if self.total_count >= MAX_SCRIPT_GLOBALS {
                 return Err(format!(
                     "ScriptState globals capacity ({MAX_SCRIPT_GLOBALS}) exceeded"
@@ -885,8 +1034,70 @@ impl DenseGlobalsStore {
             }
             self.total_count += 1;
             self.loaded_ids.push(var_id);
+        } else {
+            match &value {
+                ScriptValue::Str(s) => {
+                    if matches!(self.slots[idx], DenseVal::Str) && self.str_bufs[idx] == *s {
+                        return Ok(());
+                    }
+                }
+                other => {
+                    let next = match *other {
+                        ScriptValue::Null => DenseVal::Null,
+                        ScriptValue::Bool(b) => DenseVal::Bool(b),
+                        ScriptValue::Int(i) => DenseVal::Int(i),
+                        ScriptValue::Float(f) => DenseVal::Float(f),
+                        ScriptValue::Vec2(v) => DenseVal::Vec2(v),
+                        ScriptValue::Vec3(v) => DenseVal::Vec3(v),
+                        ScriptValue::Str(_) => unreachable!(),
+                    };
+                    if self.slots[idx].bit_eq_scalar(next) {
+                        return Ok(());
+                    }
+                }
+            }
         }
-        self.slots[idx] = Some(value);
+        self.slots[idx] = DenseVal::load_from_script(&value, &mut self.str_bufs[idx]);
+        if !self.dirty_flags[idx] {
+            self.dirty_flags[idx] = true;
+            self.dirty_ids.push(var_id);
+        }
+        Ok(())
+    }
+
+    fn set_str_by_id(
+        &mut self,
+        var_id: u16,
+        val: &str,
+        interner: &VarInterner,
+    ) -> Result<(), String> {
+        let idx = var_id as usize;
+        if !interner.valid_global_keys[idx] {
+            return Err(format!(
+                "Invalid global variable name '{}'",
+                interner.names[idx]
+            ));
+        }
+        if !is_valid_script_string(val) {
+            return Err(format!(
+                "Script string must be at most {MAX_SCRIPT_STRING_BYTES} printable bytes"
+            ));
+        }
+        self.ensure_var_capacity(idx + 1);
+        if self.slots[idx].is_empty() {
+            if self.total_count >= MAX_SCRIPT_GLOBALS {
+                return Err(format!(
+                    "ScriptState globals capacity ({MAX_SCRIPT_GLOBALS}) exceeded"
+                ));
+            }
+            self.total_count += 1;
+            self.loaded_ids.push(var_id);
+        } else if matches!(self.slots[idx], DenseVal::Str) && self.str_bufs[idx] == val {
+            return Ok(());
+        }
+        self.str_bufs[idx].clear();
+        self.str_bufs[idx].push_str(val);
+        self.slots[idx] = DenseVal::Str;
         if !self.dirty_flags[idx] {
             self.dirty_flags[idx] = true;
             self.dirty_ids.push(var_id);
@@ -975,12 +1186,16 @@ impl DenseGlobalsStore {
         for &var_id in &self.dirty_ids {
             let idx = var_id as usize;
             self.dirty_flags[idx] = false;
-            if let Some(val) = self.slots[idx].take() {
+            let val = self.slots[idx];
+            if !val.is_empty() {
                 let name = interner.names[idx].as_ref();
+                let str_buf = self.str_bufs[idx].as_str();
                 if let Some(slot) = state.globals.get_mut(name) {
-                    *slot = val;
+                    val.write_to_script_slot(str_buf, slot);
                 } else {
-                    state.globals.insert(name.to_owned(), val);
+                    state
+                        .globals
+                        .insert(name.to_owned(), val.to_script(str_buf));
                 }
             }
         }
@@ -1002,7 +1217,7 @@ impl DenseGlobalsStore {
         self.dirty_cooldowns.clear();
 
         for &var_id in &self.loaded_ids {
-            self.slots[var_id as usize] = None;
+            self.slots[var_id as usize] = DenseVal::Empty;
         }
         self.loaded_ids.clear();
 
@@ -1022,6 +1237,12 @@ impl DenseGlobalsStore {
             self.cd_key_buf.clear();
             self.cd_key_buf.shrink_to_fit();
         }
+        for s in &mut self.str_bufs {
+            if s.capacity() > MAX_SCRIPT_STRING_BYTES {
+                s.clear();
+                s.shrink_to_fit();
+            }
+        }
     }
 }
 
@@ -1032,7 +1253,8 @@ struct DenseEntityVarsStore {
     loaded: bool,
     existed_in_state: bool,
     var_count: usize,
-    slots: Vec<Option<ScriptValue>>,
+    slots: Vec<DenseVal>,
+    str_bufs: Vec<String>,
     loaded_ids: Vec<u16>,
     dirty_ids: Vec<u16>,
     dirty_flags: Vec<bool>,
@@ -1041,7 +1263,10 @@ struct DenseEntityVarsStore {
 impl DenseEntityVarsStore {
     fn ensure_capacity(&mut self, len: usize) {
         if self.slots.len() < len {
-            self.slots.resize(len, None);
+            self.slots.resize(len, DenseVal::Empty);
+        }
+        if self.str_bufs.len() < len {
+            self.str_bufs.resize_with(len, String::new);
         }
         if self.dirty_flags.len() < len {
             self.dirty_flags.resize(len, false);
@@ -1062,10 +1287,10 @@ impl DenseEntityVarsStore {
                 if id != INVALID_VAR_ID {
                     self.ensure_capacity(id as usize + 1);
                     let idx = id as usize;
-                    if self.slots[idx].is_none() {
+                    if self.slots[idx].is_empty() {
                         self.loaded_ids.push(id);
                     }
-                    self.slots[idx] = Some(v.clone());
+                    self.slots[idx] = DenseVal::load_from_script(v, &mut self.str_bufs[idx]);
                 }
             }
         } else {
@@ -1076,10 +1301,20 @@ impl DenseEntityVarsStore {
 
     #[inline]
     fn get_by_id(&self, var_id: u16) -> Option<ScriptValue> {
-        self.slots
-            .get(var_id as usize)
-            .and_then(|slot| slot.as_ref())
-            .cloned()
+        let idx = var_id as usize;
+        let slot = *self.slots.get(idx)?;
+        if slot.is_empty() {
+            None
+        } else {
+            Some(slot.to_script(self.str_bufs[idx].as_str()))
+        }
+    }
+
+    #[inline]
+    fn read_by_id_into(&self, var_id: u16, out_str: &mut String) -> Option<HostValueTag> {
+        let idx = var_id as usize;
+        let slot = *self.slots.get(idx)?;
+        slot.read_into(self.str_bufs[idx].as_str(), out_str)
     }
 
     fn set_by_id(
@@ -1100,7 +1335,7 @@ impl DenseEntityVarsStore {
         let value = value.canonicalize();
         validate_script_value(&value)?;
         self.ensure_capacity(idx + 1);
-        if self.slots[idx].is_none() {
+        if self.slots[idx].is_empty() {
             if !self.existed_in_state
                 && self.var_count == 0
                 && entities_with_vars_len >= MAX_SCRIPT_ENTITIES_WITH_VARS
@@ -1116,8 +1351,80 @@ impl DenseEntityVarsStore {
             }
             self.var_count += 1;
             self.loaded_ids.push(var_id);
+        } else {
+            match &value {
+                ScriptValue::Str(s) => {
+                    if matches!(self.slots[idx], DenseVal::Str) && self.str_bufs[idx] == *s {
+                        return Ok(());
+                    }
+                }
+                other => {
+                    let next = match *other {
+                        ScriptValue::Null => DenseVal::Null,
+                        ScriptValue::Bool(b) => DenseVal::Bool(b),
+                        ScriptValue::Int(i) => DenseVal::Int(i),
+                        ScriptValue::Float(f) => DenseVal::Float(f),
+                        ScriptValue::Vec2(v) => DenseVal::Vec2(v),
+                        ScriptValue::Vec3(v) => DenseVal::Vec3(v),
+                        ScriptValue::Str(_) => unreachable!(),
+                    };
+                    if self.slots[idx].bit_eq_scalar(next) {
+                        return Ok(());
+                    }
+                }
+            }
         }
-        self.slots[idx] = Some(value);
+        self.slots[idx] = DenseVal::load_from_script(&value, &mut self.str_bufs[idx]);
+        if !self.dirty_flags[idx] {
+            self.dirty_flags[idx] = true;
+            self.dirty_ids.push(var_id);
+        }
+        Ok(())
+    }
+
+    fn set_str_by_id(
+        &mut self,
+        entity_id: &str,
+        var_id: u16,
+        val: &str,
+        entities_with_vars_len: usize,
+        interner: &VarInterner,
+    ) -> Result<(), String> {
+        let idx = var_id as usize;
+        if !interner.valid_names[idx] {
+            return Err(format!(
+                "Invalid entity variable name '{}'",
+                interner.names[idx]
+            ));
+        }
+        if !is_valid_script_string(val) {
+            return Err(format!(
+                "Script string must be at most {MAX_SCRIPT_STRING_BYTES} printable bytes"
+            ));
+        }
+        self.ensure_capacity(idx + 1);
+        if self.slots[idx].is_empty() {
+            if !self.existed_in_state
+                && self.var_count == 0
+                && entities_with_vars_len >= MAX_SCRIPT_ENTITIES_WITH_VARS
+            {
+                return Err(format!(
+                    "ScriptState entity_vars entity limit ({MAX_SCRIPT_ENTITIES_WITH_VARS}) exceeded"
+                ));
+            }
+            if self.var_count >= MAX_SCRIPT_ENTITY_VARS {
+                return Err(format!(
+                    "Entity variable limit ({MAX_SCRIPT_ENTITY_VARS}) exceeded for {entity_id}"
+                ));
+            }
+            self.var_count += 1;
+            self.loaded_ids.push(var_id);
+        } else if matches!(self.slots[idx], DenseVal::Str) && self.str_bufs[idx] == val {
+            return Ok(());
+        }
+        self.str_bufs[idx].clear();
+        self.str_bufs[idx].push_str(val);
+        self.slots[idx] = DenseVal::Str;
         if !self.dirty_flags[idx] {
             self.dirty_flags[idx] = true;
             self.dirty_ids.push(var_id);
@@ -1139,12 +1446,14 @@ impl DenseEntityVarsStore {
                 for &var_id in &self.dirty_ids {
                     let idx = var_id as usize;
                     self.dirty_flags[idx] = false;
-                    if let Some(val) = self.slots[idx].take() {
+                    let val = self.slots[idx];
+                    if !val.is_empty() {
                         let name = interner.names[idx].as_ref();
+                        let str_buf = self.str_bufs[idx].as_str();
                         if let Some(slot) = vars.get_mut(name) {
-                            *slot = val;
+                            val.write_to_script_slot(str_buf, slot);
                         } else {
-                            vars.insert(name.to_owned(), val);
+                            vars.insert(name.to_owned(), val.to_script(str_buf));
                         }
                     }
                 }
@@ -1153,9 +1462,11 @@ impl DenseEntityVarsStore {
                 for &var_id in &self.dirty_ids {
                     let idx = var_id as usize;
                     self.dirty_flags[idx] = false;
-                    if let Some(val) = self.slots[idx].take() {
+                    let val = self.slots[idx];
+                    if !val.is_empty() {
                         let name = interner.names[idx].as_ref();
-                        vars.insert(name.to_owned(), val);
+                        let str_buf = self.str_bufs[idx].as_str();
+                        vars.insert(name.to_owned(), val.to_script(str_buf));
                     }
                 }
                 state.entity_vars.insert(entity_id.to_owned(), vars);
@@ -1163,12 +1474,72 @@ impl DenseEntityVarsStore {
             self.dirty_ids.clear();
         }
         for &var_id in &self.loaded_ids {
-            self.slots[var_id as usize] = None;
+            self.slots[var_id as usize] = DenseVal::Empty;
         }
         self.loaded_ids.clear();
         self.loaded = false;
         self.existed_in_state = false;
         self.var_count = 0;
+    }
+
+    fn cap(&mut self) {
+        for s in &mut self.str_bufs {
+            if s.capacity() > MAX_SCRIPT_STRING_BYTES {
+                s.clear();
+                s.shrink_to_fit();
+            }
+        }
+    }
+}
+
+/// Pooled per-tick label->handle lookup cache that retains `String` key buffers across ticks.
+#[derive(Default)]
+struct PooledLabelCache {
+    entries: Vec<(String, Option<EntityHandle>)>,
+    len: usize,
+}
+
+impl PooledLabelCache {
+    #[inline]
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    #[inline]
+    fn get(&self, label: &str) -> Option<Option<EntityHandle>> {
+        self.entries[..self.len]
+            .iter()
+            .find(|(k, _)| k.as_str() == label)
+            .map(|(_, h)| *h)
+    }
+
+    fn insert(&mut self, label: &str, handle: Option<EntityHandle>) {
+        if self.len >= 64 {
+            return;
+        }
+        if self.len < self.entries.len() {
+            let slot = &mut self.entries[self.len];
+            slot.0.clear();
+            slot.0.push_str(label);
+            slot.1 = handle;
+        } else {
+            self.entries.push((label.to_owned(), handle));
+        }
+        self.len += 1;
+    }
+
+    fn cap(&mut self) {
+        self.len = 0;
+        if self.entries.len() > 64 {
+            self.entries.truncate(64);
+            self.entries.shrink_to_fit();
+        }
+        for (k, _) in &mut self.entries {
+            if k.capacity() > 128 {
+                k.clear();
+                k.shrink_to_fit();
+            }
+        }
     }
 }
 
@@ -1178,9 +1549,10 @@ struct WorldScriptHost<'a> {
     entity_handle: EntityHandle,
     entity_id: &'a str,
     lit_var_ids: &'a [u16],
-    params: &'a [(String, ScriptValue)],
     active_signals: &'a [String],
-    label_cache: &'a RefCell<Vec<(String, Option<EntityHandle>)>>,
+    label_cache: &'a RefCell<PooledLabelCache>,
+    radius_matches: &'a RefCell<Vec<(f64, EntityHandle)>>,
+    event_buf: &'a mut String,
     state: &'a mut ScriptState,
     interner: &'a mut VarInterner,
     dense_globals: &'a mut DenseGlobalsStore,
@@ -1227,9 +1599,186 @@ impl WorldScriptHost<'_> {
         if !self.has_activation {
             return true;
         }
+        if self
+            .world
+            .get_by_handle::<Activation>(handle)
+            .is_some_and(|a| !a.enabled)
+        {
+            return false;
+        }
+        if self.world.parent_by_handle(handle).is_none() {
+            return true;
+        }
         self.world
             .entity_id(handle)
             .is_some_and(|id| self.world.is_entity_active(id))
+    }
+
+    #[inline]
+    fn find_nearest_entity_handle(
+        &self,
+        name_prefix: &str,
+        max_radius: f64,
+    ) -> Option<EntityHandle> {
+        let [ox, oy, oz] = self.get_pos();
+        let mut best: Option<(f64, EntityHandle)> = None;
+        for (handle, t) in self.world.iter_handles::<Transform>() {
+            if handle == self.entity_handle {
+                continue;
+            }
+            let dx = f64::from(t.translation[0]) - ox;
+            if dx.abs() > max_radius {
+                continue;
+            }
+            let dy = f64::from(t.translation[1]) - oy;
+            if dy.abs() > max_radius {
+                continue;
+            }
+            let dz = f64::from(t.translation[2]) - oz;
+            if dz.abs() > max_radius {
+                continue;
+            }
+            if !name_prefix.is_empty() {
+                let label_match = self
+                    .world
+                    .label_by_handle(handle)
+                    .is_some_and(|label| label.starts_with(name_prefix));
+                if !label_match
+                    && !self
+                        .world
+                        .entity_id(handle)
+                        .is_some_and(|id| id.starts_with(name_prefix))
+                {
+                    continue;
+                }
+            }
+            if !self.is_handle_active_fast(handle) {
+                continue;
+            }
+            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+            if !dist.is_finite() || dist > max_radius {
+                continue;
+            }
+            // Ascending UUID iteration order guarantees deterministic lexicographic tie-breaking.
+            let is_closer = match best {
+                None => true,
+                Some((best_dist, _)) => dist < best_dist,
+            };
+            if is_closer {
+                best = Some((dist, handle));
+            }
+        }
+        best.map(|(_, h)| h)
+    }
+
+    #[inline]
+    fn find_entity_by_label_handle(&self, label: &str) -> Option<EntityHandle> {
+        if label.is_empty() {
+            return None;
+        }
+        let mut cache = self.label_cache.borrow_mut();
+        if let Some(cached_handle) = cache.get(label) {
+            return cached_handle.filter(|&h| self.world.contains_handle(h));
+        }
+        let found = self
+            .world
+            .handles()
+            .iter()
+            .copied()
+            .find(|&h| self.world.label_by_handle(h) == Some(label));
+        cache.insert(label, found);
+        found
+    }
+
+    fn find_nearest_with_component_handle(
+        &self,
+        kind: &str,
+        max_dist: Option<f64>,
+    ) -> Option<EntityHandle> {
+        if kind.is_empty() {
+            return None;
+        }
+        if let Some(limit) = max_dist
+            && (!limit.is_finite() || limit < 0.0)
+        {
+            return None;
+        }
+        let [ox, oy, oz] = self.get_pos();
+        let mut best: Option<(f64, EntityHandle)> = None;
+        for (handle, t) in self.world.iter_handles::<Transform>() {
+            if handle == self.entity_handle {
+                continue;
+            }
+            let dx = f64::from(t.translation[0]) - ox;
+            let dy = f64::from(t.translation[1]) - oy;
+            let dz = f64::from(t.translation[2]) - oz;
+            if let Some(limit) = max_dist
+                && (dx.abs() > limit || dy.abs() > limit || dz.abs() > limit)
+            {
+                continue;
+            }
+            let Some(id) = self.world.entity_id(handle) else {
+                continue;
+            };
+            if !self.world.has_component_named(id, kind) || !self.is_handle_active_fast(handle) {
+                continue;
+            }
+            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+            if !dist.is_finite() || max_dist.is_some_and(|limit| dist > limit) {
+                continue;
+            }
+            let is_closer = match best {
+                None => true,
+                Some((best_dist, _)) => dist < best_dist,
+            };
+            if is_closer {
+                best = Some((dist, handle));
+            }
+        }
+        best.map(|(_, h)| h)
+    }
+
+    fn find_entity_in_radius_handle(
+        &self,
+        center: [f64; 3],
+        radius: f64,
+        index: usize,
+    ) -> Option<EntityHandle> {
+        let mut matches = self.radius_matches.borrow_mut();
+        matches.clear();
+        for (handle, t) in self.world.iter_handles::<Transform>() {
+            if handle == self.entity_handle {
+                continue;
+            }
+            let dx = f64::from(t.translation[0]) - center[0];
+            if dx.abs() > radius {
+                continue;
+            }
+            let dy = f64::from(t.translation[1]) - center[1];
+            if dy.abs() > radius {
+                continue;
+            }
+            let dz = f64::from(t.translation[2]) - center[2];
+            if dz.abs() > radius {
+                continue;
+            }
+            if !self.is_handle_active_fast(handle) {
+                continue;
+            }
+            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+            if dist.is_finite() && dist <= radius && self.world.entity_id(handle).is_some() {
+                matches.push((dist, handle));
+            }
+        }
+        matches.sort_by(|(da, ha), (db, hb)| {
+            da.total_cmp(db).then_with(|| {
+                self.world
+                    .entity_id(*ha)
+                    .unwrap_or("")
+                    .cmp(self.world.entity_id(*hb).unwrap_or(""))
+            })
+        });
+        matches.get(index).map(|(_, h)| *h)
     }
 
     #[inline]
@@ -1295,17 +1844,23 @@ impl ScriptHost for WorldScriptHost<'_> {
             canonical_f32(pos[1] as f32),
             canonical_f32(pos[2] as f32),
         ];
-        let transform = self
+        if let Some(existing) = self.world.get_by_handle::<Transform>(self.entity_handle) {
+            if existing.translation.map(f32::to_bits) == next.map(f32::to_bits) {
+                return Ok(());
+            }
+        } else {
+            return Err(format!(
+                "set_pos requires {} on entity {}",
+                engine_model::TRANSFORM,
+                self.entity_id
+            ));
+        }
+        if let Some(transform) = self
             .world
             .get_mut_by_handle::<Transform>(self.entity_handle)
-            .ok_or_else(|| {
-                format!(
-                    "set_pos requires {} on entity {}",
-                    engine_model::TRANSFORM,
-                    self.entity_id
-                )
-            })?;
-        transform.translation = next;
+        {
+            transform.translation = next;
+        }
         Ok(())
     }
 
@@ -1371,64 +1926,38 @@ impl ScriptHost for WorldScriptHost<'_> {
         let Some(handle) = self.resolve_handle(id) else {
             return Ok(false);
         };
-        let Some(transform) = self.world.get_mut_by_handle::<Transform>(handle) else {
-            return Ok(false);
-        };
-        transform.translation = [
+        let next = [
             canonical_f32(pos[0] as f32),
             canonical_f32(pos[1] as f32),
             canonical_f32(pos[2] as f32),
         ];
+        let Some(existing) = self.world.get_by_handle::<Transform>(handle) else {
+            return Ok(false);
+        };
+        if existing.translation.map(f32::to_bits) == next.map(f32::to_bits) {
+            return Ok(true);
+        }
+        if let Some(transform) = self.world.get_mut_by_handle::<Transform>(handle) {
+            transform.translation = next;
+        }
         Ok(true)
     }
 
     fn find_nearest_entity(&self, name_prefix: &str, max_radius: f64) -> Option<String> {
-        let [ox, oy, oz] = self.get_pos();
-        let mut best: Option<(f64, EntityHandle)> = None;
-        for (handle, t) in self.world.iter_handles::<Transform>() {
-            if handle == self.entity_handle || !self.is_handle_active_fast(handle) {
-                continue;
-            }
-            let dx = f64::from(t.translation[0]) - ox;
-            if dx.abs() > max_radius {
-                continue;
-            }
-            let dy = f64::from(t.translation[1]) - oy;
-            if dy.abs() > max_radius {
-                continue;
-            }
-            let dz = f64::from(t.translation[2]) - oz;
-            if dz.abs() > max_radius {
-                continue;
-            }
-            if !name_prefix.is_empty() {
-                let label_match = self
-                    .world
-                    .label_by_handle(handle)
-                    .is_some_and(|label| label.starts_with(name_prefix));
-                if !label_match
-                    && !self
-                        .world
-                        .entity_id(handle)
-                        .is_some_and(|id| id.starts_with(name_prefix))
-                {
-                    continue;
-                }
-            }
-            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
-            if !dist.is_finite() || dist > max_radius {
-                continue;
-            }
-            // Ascending UUID iteration order guarantees deterministic lexicographic tie-breaking.
-            let is_closer = match best {
-                None => true,
-                Some((best_dist, _)) => dist < best_dist,
-            };
-            if is_closer {
-                best = Some((dist, handle));
-            }
+        self.find_nearest_entity_handle(name_prefix, max_radius)
+            .and_then(|h| self.world.entity_id(h).map(str::to_owned))
+    }
+
+    fn copy_nearest_entity(&self, name_prefix: &str, max_radius: f64, out: &mut String) -> bool {
+        if let Some(id) = self
+            .find_nearest_entity_handle(name_prefix, max_radius)
+            .and_then(|h| self.world.entity_id(h))
+        {
+            out.push_str(id);
+            true
+        } else {
+            false
         }
-        best.and_then(|(_, h)| self.world.entity_id(h).map(str::to_owned))
     }
 
     fn entity_count(&self) -> usize {
@@ -1438,7 +1967,7 @@ impl ScriptHost for WorldScriptHost<'_> {
     fn count_entities_in_radius(&self, center: [f64; 3], radius: f64) -> usize {
         let mut count = 0usize;
         for (handle, t) in self.world.iter_handles::<Transform>() {
-            if handle == self.entity_handle || !self.is_handle_active_fast(handle) {
+            if handle == self.entity_handle {
                 continue;
             }
             let dx = f64::from(t.translation[0]) - center[0];
@@ -1451,6 +1980,9 @@ impl ScriptHost for WorldScriptHost<'_> {
             }
             let dz = f64::from(t.translation[2]) - center[2];
             if dz.abs() > radius {
+                continue;
+            }
+            if !self.is_handle_active_fast(handle) {
                 continue;
             }
             let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
@@ -1462,61 +1994,43 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn find_entity_in_radius(&self, center: [f64; 3], radius: f64, index: usize) -> Option<String> {
-        let mut matches: Vec<(f64, &str)> = Vec::new();
-        for (handle, t) in self.world.iter_handles::<Transform>() {
-            if handle == self.entity_handle || !self.is_handle_active_fast(handle) {
-                continue;
-            }
-            let dx = f64::from(t.translation[0]) - center[0];
-            if dx.abs() > radius {
-                continue;
-            }
-            let dy = f64::from(t.translation[1]) - center[1];
-            if dy.abs() > radius {
-                continue;
-            }
-            let dz = f64::from(t.translation[2]) - center[2];
-            if dz.abs() > radius {
-                continue;
-            }
-            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
-            if dist.is_finite()
-                && dist <= radius
-                && let Some(id) = self.world.entity_id(handle)
-            {
-                matches.push((dist, id));
-            }
+        self.find_entity_in_radius_handle(center, radius, index)
+            .and_then(|h| self.world.entity_id(h).map(str::to_owned))
+    }
+
+    fn copy_entity_in_radius(
+        &self,
+        center: [f64; 3],
+        radius: f64,
+        index: usize,
+        out: &mut String,
+    ) -> bool {
+        if let Some(id) = self
+            .find_entity_in_radius_handle(center, radius, index)
+            .and_then(|h| self.world.entity_id(h))
+        {
+            out.push_str(id);
+            true
+        } else {
+            false
         }
-        matches.sort_by(|(da, ida), (db, idb)| da.total_cmp(db).then_with(|| ida.cmp(idb)));
-        matches.get(index).map(|(_, id)| (*id).to_owned())
     }
 
     fn find_entity_by_label(&self, label: &str) -> Option<String> {
-        if label.is_empty() {
-            return None;
-        }
-        // Per-tick query-memoized handle cache: `world.handles()` is already sorted in
-        // strict ascending canonical UUID order, so the first matching live handle preserves
-        // deterministic lowest-UUID tie-breaking without building a full world BTreeMap.
-        let mut cache = self.label_cache.borrow_mut();
-        if let Some((_, cached_handle)) = cache.iter().find(|(k, _)| k.as_str() == label) {
-            return cached_handle
-                .filter(|&h| self.world.contains_handle(h))
-                .and_then(|h| self.world.entity_id(h))
-                .map(str::to_owned);
-        }
-        let found = self
-            .world
-            .handles()
-            .iter()
-            .copied()
-            .find(|&h| self.world.label_by_handle(h) == Some(label));
-        if cache.len() < 64 {
-            cache.push((label.to_owned(), found));
-        }
-        found
+        self.find_entity_by_label_handle(label)
+            .and_then(|h| self.world.entity_id(h).map(str::to_owned))
+    }
+
+    fn copy_entity_by_label(&self, label: &str, out: &mut String) -> bool {
+        if let Some(id) = self
+            .find_entity_by_label_handle(label)
             .and_then(|h| self.world.entity_id(h))
-            .map(str::to_owned)
+        {
+            out.push_str(id);
+            true
+        } else {
+            false
+        }
     }
 
     fn get_label(&self, entity_id: &str) -> Option<String> {
@@ -1527,9 +2041,34 @@ impl ScriptHost for WorldScriptHost<'_> {
             .map(str::to_owned)
     }
 
+    fn copy_label(&self, entity_id: &str, out: &mut String) -> bool {
+        if let Some(label) = self
+            .resolve_handle(entity_id)
+            .and_then(|h| self.world.label_by_handle(h))
+            .filter(|label| !label.is_empty())
+        {
+            out.push_str(label);
+            true
+        } else {
+            false
+        }
+    }
+
     fn get_parent(&self, entity_id: &str) -> Option<String> {
         let handle = self.resolve_handle(entity_id)?;
         self.world.parent_by_handle(handle).map(str::to_owned)
+    }
+
+    fn copy_parent(&self, entity_id: &str, out: &mut String) -> bool {
+        if let Some(parent) = self
+            .resolve_handle(entity_id)
+            .and_then(|h| self.world.parent_by_handle(h))
+        {
+            out.push_str(parent);
+            true
+        } else {
+            false
+        }
     }
 
     fn get_children_count(&self, entity_id: &str) -> usize {
@@ -1566,48 +2105,25 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn find_nearest_with_component(&self, kind: &str, max_dist: Option<f64>) -> Option<String> {
-        if kind.is_empty() {
-            return None;
-        }
-        if let Some(limit) = max_dist
-            && (!limit.is_finite() || limit < 0.0)
+        self.find_nearest_with_component_handle(kind, max_dist)
+            .and_then(|h| self.world.entity_id(h).map(str::to_owned))
+    }
+
+    fn copy_nearest_with_component(
+        &self,
+        kind: &str,
+        max_dist: Option<f64>,
+        out: &mut String,
+    ) -> bool {
+        if let Some(id) = self
+            .find_nearest_with_component_handle(kind, max_dist)
+            .and_then(|h| self.world.entity_id(h))
         {
-            return None;
+            out.push_str(id);
+            true
+        } else {
+            false
         }
-        let [ox, oy, oz] = self.get_pos();
-        let mut best: Option<(f64, EntityHandle)> = None;
-        for (handle, t) in self.world.iter_handles::<Transform>() {
-            if handle == self.entity_handle || !self.is_handle_active_fast(handle) {
-                continue;
-            }
-            let Some(id) = self.world.entity_id(handle) else {
-                continue;
-            };
-            let dx = f64::from(t.translation[0]) - ox;
-            let dy = f64::from(t.translation[1]) - oy;
-            let dz = f64::from(t.translation[2]) - oz;
-            if let Some(limit) = max_dist
-                && (dx.abs() > limit || dy.abs() > limit || dz.abs() > limit)
-            {
-                continue;
-            }
-            if !self.world.has_component_named(id, kind) {
-                continue;
-            }
-            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
-            if !dist.is_finite() || max_dist.is_some_and(|limit| dist > limit) {
-                continue;
-            }
-            // Ascending UUID iteration order guarantees deterministic lexicographic tie-breaking.
-            let is_closer = match best {
-                None => true,
-                Some((best_dist, _)) => dist < best_dist,
-            };
-            if is_closer {
-                best = Some((dist, handle));
-            }
-        }
-        best.and_then(|(_, h)| self.world.entity_id(h).map(str::to_owned))
     }
 
     fn get_entity_rotation(&self, entity_id: &str) -> Option<f64> {
@@ -1649,17 +2165,23 @@ impl ScriptHost for WorldScriptHost<'_> {
             0.0,
             canonical_f32(libm::cos(half) as f32),
         ];
-        let transform = self
+        if let Some(existing) = self.world.get_by_handle::<Transform>(self.entity_handle) {
+            if existing.rotation.map(f32::to_bits) == next.map(f32::to_bits) {
+                return Ok(());
+            }
+        } else {
+            return Err(format!(
+                "set_rotation requires {} on entity {}",
+                engine_model::TRANSFORM,
+                self.entity_id
+            ));
+        }
+        if let Some(transform) = self
             .world
             .get_mut_by_handle::<Transform>(self.entity_handle)
-            .ok_or_else(|| {
-                format!(
-                    "set_rotation requires {} on entity {}",
-                    engine_model::TRANSFORM,
-                    self.entity_id
-                )
-            })?;
-        transform.rotation = next;
+        {
+            transform.rotation = next;
+        }
         Ok(())
     }
 
@@ -1813,17 +2335,23 @@ impl ScriptHost for WorldScriptHost<'_> {
             canonical_f32(scale[1] as f32),
             canonical_f32(scale[2] as f32),
         ];
-        let transform = self
+        if let Some(existing) = self.world.get_by_handle::<Transform>(self.entity_handle) {
+            if existing.scale.map(f32::to_bits) == next.map(f32::to_bits) {
+                return Ok(());
+            }
+        } else {
+            return Err(format!(
+                "set_scale requires {} on entity {}",
+                engine_model::TRANSFORM,
+                self.entity_id
+            ));
+        }
+        if let Some(transform) = self
             .world
             .get_mut_by_handle::<Transform>(self.entity_handle)
-            .ok_or_else(|| {
-                format!(
-                    "set_scale requires {} on entity {}",
-                    engine_model::TRANSFORM,
-                    self.entity_id
-                )
-            })?;
-        transform.scale = next;
+        {
+            transform.scale = next;
+        }
         Ok(())
     }
 
@@ -1911,6 +2439,40 @@ impl ScriptHost for WorldScriptHost<'_> {
             );
         }
         self.set_var(key, value)
+    }
+
+    fn read_var_lit_fast(
+        &mut self,
+        lit_idx: u16,
+        key: &str,
+        out_str: &mut String,
+    ) -> Option<HostValueTag> {
+        self.dense_entity_vars
+            .ensure_loaded(self.entity_id, self.state, self.interner);
+        if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
+            && var_id != INVALID_VAR_ID
+        {
+            return self.dense_entity_vars.read_by_id_into(var_id, out_str);
+        }
+        self.get_var(key)
+            .map(|v| HostValueTag::from_script_into(v, out_str))
+    }
+
+    fn set_var_lit_str(&mut self, lit_idx: u16, key: &str, val: &str) -> Result<(), String> {
+        self.dense_entity_vars
+            .ensure_loaded(self.entity_id, self.state, self.interner);
+        if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
+            && var_id != INVALID_VAR_ID
+        {
+            return self.dense_entity_vars.set_str_by_id(
+                self.entity_id,
+                var_id,
+                val,
+                self.state.entity_vars.len(),
+                self.interner,
+            );
+        }
+        self.set_var(key, ScriptValue::Str(val.to_owned()))
     }
 
     fn get_global(&self, key: &str) -> Option<ScriptValue> {
@@ -2046,6 +2608,54 @@ impl ScriptHost for WorldScriptHost<'_> {
         self.get_global(key).or_else(|| self.get_var(key))
     }
 
+    fn read_global_lit_fast(
+        &mut self,
+        lit_idx: u16,
+        key: &str,
+        out_str: &mut String,
+    ) -> Option<HostValueTag> {
+        if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
+            && var_id != INVALID_VAR_ID
+            && !self.interner.is_cd_prefix[var_id as usize]
+        {
+            return self.dense_globals.read_by_id_into(var_id, out_str);
+        }
+        self.get_global(key)
+            .map(|v| HostValueTag::from_script_into(v, out_str))
+    }
+
+    fn set_global_lit_str(&mut self, lit_idx: u16, key: &str, val: &str) -> Result<(), String> {
+        if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
+            && var_id != INVALID_VAR_ID
+            && !self.interner.is_cd_prefix[var_id as usize]
+        {
+            return self.dense_globals.set_str_by_id(var_id, val, self.interner);
+        }
+        self.set_global(key, ScriptValue::Str(val.to_owned()))
+    }
+
+    fn read_var_or_lit_fast(
+        &mut self,
+        lit_idx: u16,
+        key: &str,
+        out_str: &mut String,
+    ) -> Option<HostValueTag> {
+        if let Some(&var_id) = self.lit_var_ids.get(lit_idx as usize)
+            && var_id != INVALID_VAR_ID
+            && !self.interner.is_cd_prefix[var_id as usize]
+        {
+            if let Some(tag) = self.dense_globals.read_by_id_into(var_id, out_str) {
+                return Some(tag);
+            }
+            self.dense_entity_vars
+                .ensure_loaded(self.entity_id, self.state, self.interner);
+            return self.dense_entity_vars.read_by_id_into(var_id, out_str);
+        }
+        self.get_global(key)
+            .or_else(|| self.get_var(key))
+            .map(|v| HostValueTag::from_script_into(v, out_str))
+    }
+
     fn cooldown_ready_fast(
         &mut self,
         lit_idx: Option<u16>,
@@ -2073,10 +2683,17 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn get_param(&self, key: &str) -> Option<ScriptValue> {
-        self.params
-            .iter()
-            .find(|(k, _)| k.as_str() == key)
-            .map(|(_, v)| v.clone())
+        self.world
+            .get_by_handle::<ScriptComponent>(self.entity_handle)
+            .and_then(|c| c.params.get(key))
+            .cloned()
+    }
+
+    fn read_param_fast(&self, key: &str, out_str: &mut String) -> Option<HostValueTag> {
+        self.world
+            .get_by_handle::<ScriptComponent>(self.entity_handle)
+            .and_then(|c| c.params.get(key))
+            .map(|v| HostValueTag::from_script_ref_into(v, out_str))
     }
 
     fn action_pressed(&self, name: &str) -> bool {
@@ -2121,17 +2738,31 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn emit_event(&mut self, name: &str, value: ScriptValue) -> Result<(), String> {
+        use std::fmt::Write as _;
         if !is_valid_script_name(name) {
             return Err(format!("Invalid event name '{name}'"));
         }
         let value = value.canonicalize();
         validate_script_value(&value)?;
-        let value_text = serde_json::to_string(&value).unwrap_or_else(|_| "null".into());
+        self.event_buf.clear();
+        let _ = write!(&mut self.event_buf, "{name}=");
+        match &value {
+            ScriptValue::Null => self.event_buf.push_str("null"),
+            ScriptValue::Bool(true) => self.event_buf.push_str("true"),
+            ScriptValue::Bool(false) => self.event_buf.push_str("false"),
+            ScriptValue::Int(i) => {
+                let _ = write!(&mut self.event_buf, "{i}");
+            }
+            _ => {
+                let value_text = serde_json::to_string(&value).unwrap_or_else(|_| "null".into());
+                self.event_buf.push_str(&value_text);
+            }
+        }
         self.world.emit(
             "script.event",
             self.entity_id,
             None,
-            &format!("{name}={value_text}"),
+            self.event_buf.as_str(),
         );
         if self.state.last_events.len() == MAX_SCRIPT_EVENTS {
             self.state.last_events.remove(0);
@@ -2194,13 +2825,22 @@ impl ScriptHost for WorldScriptHost<'_> {
             canonical_f32(color[1].clamp(0.0, 1.0) as f32),
             canonical_f32(color[2].clamp(0.0, 1.0) as f32),
         ];
+        let rgb_bits = rgb.map(f32::to_bits);
         let mut updated = false;
-        if let Some(shape) = self.world.get_mut_by_handle::<Shape>(self.entity_handle) {
-            shape.color = rgb;
+        if let Some(existing) = self.world.get_by_handle::<Shape>(self.entity_handle) {
+            if existing.color.map(f32::to_bits) != rgb_bits
+                && let Some(shape) = self.world.get_mut_by_handle::<Shape>(self.entity_handle)
+            {
+                shape.color = rgb;
+            }
             updated = true;
         }
-        if let Some(material) = self.world.get_mut_by_handle::<Material>(self.entity_handle) {
-            material.color = rgb;
+        if let Some(existing) = self.world.get_by_handle::<Material>(self.entity_handle) {
+            if existing.color.map(f32::to_bits) != rgb_bits
+                && let Some(material) = self.world.get_mut_by_handle::<Material>(self.entity_handle)
+            {
+                material.color = rgb;
+            }
             updated = true;
         }
         Ok(updated)
@@ -2215,8 +2855,13 @@ impl ScriptHost for WorldScriptHost<'_> {
             canonical_f32(emissive[1].clamp(0.0, 10.0) as f32),
             canonical_f32(emissive[2].clamp(0.0, 10.0) as f32),
         ];
-        if let Some(material) = self.world.get_mut_by_handle::<Material>(self.entity_handle) {
-            material.emissive = rgb;
+        if let Some(existing) = self.world.get_by_handle::<Material>(self.entity_handle) {
+            if existing.emissive.map(f32::to_bits) == rgb.map(f32::to_bits) {
+                return Ok(true);
+            }
+            if let Some(material) = self.world.get_mut_by_handle::<Material>(self.entity_handle) {
+                material.emissive = rgb;
+            }
             return Ok(true);
         }
         Ok(false)
@@ -2232,8 +2877,13 @@ impl ScriptHost for WorldScriptHost<'_> {
             canonical_f32(tint[2].clamp(0.0, 1.0) as f32),
             canonical_f32(tint[3].clamp(0.0, 1.0) as f32),
         ];
-        if let Some(sprite) = self.world.get_mut_by_handle::<Sprite>(self.entity_handle) {
-            sprite.tint = rgba;
+        if let Some(existing) = self.world.get_by_handle::<Sprite>(self.entity_handle) {
+            if existing.tint.map(f32::to_bits) == rgba.map(f32::to_bits) {
+                return Ok(true);
+            }
+            if let Some(sprite) = self.world.get_mut_by_handle::<Sprite>(self.entity_handle) {
+                sprite.tint = rgba;
+            }
             return Ok(true);
         }
         Ok(false)
@@ -2267,19 +2917,18 @@ impl ScriptHost for WorldScriptHost<'_> {
             if let Some(first) = existing.spans.first() {
                 if existing.spans.len() == 1 && first.binding.is_none() && first.text == text {
                     updated = true;
-                } else {
-                    let mut ui_text = existing.clone();
-                    if let Some(first_mut) = ui_text.spans.first_mut() {
-                        first_mut.text.clear();
-                        first_mut.text.push_str(text);
-                        first_mut.binding = None;
-                        ui_text.spans.truncate(1);
-                        self.world.insert(entity_id, ui_text)?;
-                        updated = true;
-                    }
+                } else if let Some(ui_text) = self.world.get_mut_by_handle::<UiText>(handle)
+                    && let Some(first_mut) = ui_text.spans.first_mut()
+                {
+                    first_mut.text.clear();
+                    first_mut.text.push_str(text);
+                    first_mut.binding = None;
+                    ui_text.spans.truncate(1);
+                    updated = true;
                 }
-            } else if !has_ui_element {
-                let mut ui_text = existing.clone();
+            } else if !has_ui_element
+                && let Some(ui_text) = self.world.get_mut_by_handle::<UiText>(handle)
+            {
                 ui_text.spans.push(UiTextSpan {
                     text: text.to_owned(),
                     binding: None,
@@ -2289,25 +2938,23 @@ impl ScriptHost for WorldScriptHost<'_> {
                     italic: false,
                     underline: false,
                 });
-                self.world.insert(entity_id, ui_text)?;
                 updated = true;
             }
         }
         if has_ui_element && let Some(existing) = self.world.get_by_handle::<UiElement>(handle) {
-            if existing.text != text {
-                let mut element = existing.clone();
+            if existing.text != text
+                && let Some(element) = self.world.get_mut_by_handle::<UiElement>(handle)
+            {
                 element.text.clear();
                 element.text.push_str(text);
-                self.world.insert(entity_id, element)?;
             }
             if self.world.has_component_type::<UiState>()
                 && let Some(existing_state) = self.world.get_by_handle::<UiState>(handle)
                 && existing_state.text != text
+                && let Some(state) = self.world.get_mut_by_handle::<UiState>(handle)
             {
-                let mut state = existing_state.clone();
                 state.text.clear();
                 state.text.push_str(text);
-                self.world.insert(entity_id, state)?;
             }
             updated = true;
         }
@@ -2327,12 +2974,29 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn set_active(&mut self, active: bool) -> Result<(), String> {
+        if self
+            .world
+            .get_by_handle::<Activation>(self.entity_handle)
+            .is_some_and(|a| a.enabled == active)
+        {
+            return Ok(());
+        }
         self.world.set_entity_active(self.entity_id, active)
     }
 
     fn set_entity_active(&mut self, entity_id: &str, active: bool) -> Result<bool, String> {
-        if entity_id.is_empty() || self.resolve_handle(entity_id).is_none() {
+        let Some(handle) = (!entity_id.is_empty())
+            .then(|| self.resolve_handle(entity_id))
+            .flatten()
+        else {
             return Ok(false);
+        };
+        if self
+            .world
+            .get_by_handle::<Activation>(handle)
+            .is_some_and(|a| a.enabled == active)
+        {
+            return Ok(true);
         }
         self.world.set_entity_active(entity_id, active)?;
         Ok(true)
@@ -2345,8 +3009,12 @@ impl ScriptHost for WorldScriptHost<'_> {
         else {
             return Ok(false);
         };
-        if let Some(pres) = self.world.get_mut_by_handle::<Presentation>(handle) {
-            pres.active = visible;
+        if let Some(existing) = self.world.get_by_handle::<Presentation>(handle) {
+            if existing.active != visible
+                && let Some(pres) = self.world.get_mut_by_handle::<Presentation>(handle)
+            {
+                pres.active = visible;
+            }
         } else {
             self.world.insert(
                 entity_id,
@@ -2357,15 +3025,19 @@ impl ScriptHost for WorldScriptHost<'_> {
             )?;
         }
         if self.world.has_component_type::<UiElement>()
-            && let Some(mut element) = self.world.get_by_handle::<UiElement>(handle).cloned()
+            && let Some(existing) = self.world.get_by_handle::<UiElement>(handle)
         {
-            element.visible = visible;
-            self.world.insert(entity_id, element)?;
+            if existing.visible != visible
+                && let Some(element) = self.world.get_mut_by_handle::<UiElement>(handle)
+            {
+                element.visible = visible;
+            }
             if self.world.has_component_type::<UiState>()
-                && let Some(mut state) = self.world.get_by_handle::<UiState>(handle).cloned()
+                && let Some(existing_state) = self.world.get_by_handle::<UiState>(handle)
+                && existing_state.visible != visible
+                && let Some(state) = self.world.get_mut_by_handle::<UiState>(handle)
             {
                 state.visible = visible;
-                self.world.insert(entity_id, state)?;
             }
         }
         Ok(true)
@@ -2533,12 +3205,15 @@ struct ScriptStepScratch {
     compiled: Vec<Option<(Arc<Program>, u32)>>,
     ran_flags: Vec<bool>,
     ran_despawned_ids: Vec<String>,
-    params_scratch: Vec<(String, ScriptValue)>,
-    label_cache: RefCell<Vec<(String, Option<EntityHandle>)>>,
+    active_signals: Vec<String>,
+    event_buf: String,
+    label_cache: RefCell<PooledLabelCache>,
+    radius_matches: RefCell<Vec<(f64, EntityHandle)>>,
     var_interner: VarInterner,
     dense_globals: DenseGlobalsStore,
     dense_entity_vars: DenseEntityVarsStore,
     eval_scratch: EvalScratch,
+    causal_scratch: Option<Box<super::causal::CausalScratch>>,
 }
 
 impl ScriptStepScratch {
@@ -2563,20 +3238,29 @@ impl ScriptStepScratch {
         if self.ran_despawned_ids.capacity() > 32 {
             self.ran_despawned_ids.shrink_to_fit();
         }
-        self.params_scratch.clear();
-        if self.params_scratch.capacity() > MAX_SCRIPT_PARAMS * 2 {
-            self.params_scratch.shrink_to_fit();
+        self.active_signals.clear();
+        if self.active_signals.capacity() > MAX_SCRIPT_SIGNALS {
+            self.active_signals.shrink_to_fit();
         }
+        self.event_buf.clear();
+        if self.event_buf.capacity() > 512 {
+            self.event_buf.shrink_to_fit();
+        }
+        self.label_cache.borrow_mut().cap();
         {
-            let mut lc = self.label_cache.borrow_mut();
-            lc.clear();
-            if lc.capacity() > 64 {
-                lc.shrink_to_fit();
+            let mut rm = self.radius_matches.borrow_mut();
+            rm.clear();
+            if rm.capacity() > 128 {
+                rm.shrink_to_fit();
             }
         }
         self.var_interner.maybe_reset_if_oversized();
         self.dense_globals.cap();
+        self.dense_entity_vars.cap();
         self.eval_scratch.clear_and_cap();
+        if let Some(causal) = &mut self.causal_scratch {
+            causal.reset_and_cap();
+        }
     }
 }
 
@@ -2673,9 +3357,9 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
             state.last_cues.clear();
             state.last_errors.clear();
 
-            let promoted = std::mem::take(&mut state.next_tick_signals);
-            state.signals.extend(promoted);
-            let active_signals = std::mem::take(&mut state.signals);
+            scratch.active_signals.clear();
+            scratch.active_signals.append(&mut state.signals);
+            scratch.active_signals.append(&mut state.next_tick_signals);
 
             // Populate dense handle-keyed globals & cooldowns store once for this tick.
             scratch
@@ -2688,6 +3372,14 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
             scratch.ran_despawned_ids.clear();
             scratch.label_cache.borrow_mut().clear();
 
+            let is_causal = world.is_causal_recording();
+            if is_causal {
+                scratch
+                    .causal_scratch
+                    .get_or_insert_with(|| Box::new(super::causal::CausalScratch::default()))
+                    .begin_tick();
+            }
+
             let prev_fuel_len = state.last_fuel_used.len();
             let mut updated_existing_fuel = 0usize;
             let mut tl_hits = 0u64;
@@ -2698,12 +3390,19 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                 let Some(id_str) = world.entity_id(handle) else {
                     continue;
                 };
-                if has_activation && !world.is_entity_active(id_str) {
-                    continue;
+                if has_activation {
+                    if world
+                        .get_by_handle::<Activation>(handle)
+                        .is_some_and(|a| !a.enabled)
+                    {
+                        continue;
+                    }
+                    if world.parent_by_handle(handle).is_some() && !world.is_entity_active(id_str) {
+                        continue;
+                    }
                 }
                 scratch.cur_entity_id.clear();
                 scratch.cur_entity_id.push_str(id_str);
-                scratch.params_scratch.clear();
                 let (program, lit_var_ids, fuel_limit) = {
                     let Some(component) = world.get_by_handle::<ScriptComponent>(handle) else {
                         continue;
@@ -2774,18 +3473,13 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                         (compiled, lit_ids)
                     };
                     let fuel_limit = component.fuel_limit.clamp(MIN_SCRIPT_FUEL, MAX_SCRIPT_FUEL);
-                    if program.bytecode.uses_params && !component.params.is_empty() {
-                        for (k, v) in &component.params {
-                            scratch.params_scratch.push((k.clone(), v.clone()));
-                        }
-                    }
                     (program, lit_var_ids, fuel_limit)
                 };
                 scratch.ran_flags[idx] = true;
                 let entity_id = scratch.cur_entity_id.as_str();
-                let causal_snapshot = world.is_causal_recording().then(|| {
-                    super::causal::ScriptEntitySnapshot::capture(world, &state, entity_id)
-                });
+                if is_causal && let Some(causal) = scratch.causal_scratch.as_deref_mut() {
+                    causal.capture(world, &state, entity_id);
+                }
 
                 let mut host = WorldScriptHost {
                     world,
@@ -2793,9 +3487,10 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                     entity_handle: handle,
                     entity_id,
                     lit_var_ids: &lit_var_ids,
-                    params: scratch.params_scratch.as_slice(),
-                    active_signals: &active_signals,
+                    active_signals: scratch.active_signals.as_slice(),
                     label_cache: &scratch.label_cache,
+                    radius_matches: &scratch.radius_matches,
+                    event_buf: &mut scratch.event_buf,
                     state: &mut state,
                     interner: &mut scratch.var_interner,
                     dense_globals: &mut scratch.dense_globals,
@@ -2855,12 +3550,12 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
                     scratch.ran_despawned_ids.push(entity_id.to_owned());
                 }
 
-                if let Some(snapshot) = causal_snapshot {
+                if is_causal && let Some(causal) = scratch.causal_scratch.as_deref_mut() {
                     // Ensure causal snapshot sees flushed globals for this entity if recording.
                     scratch
                         .dense_globals
                         .flush_and_clear(world, &mut state, &scratch.var_interner);
-                    let record = snapshot.finish(
+                    let record = causal.finish(
                         world,
                         &state,
                         entity_id,

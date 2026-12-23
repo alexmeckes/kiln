@@ -20,10 +20,11 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         let name = builtin.name();
         let strings = &self.program.strings;
         let args = &self.scratch.arg_stack[arg_base..];
-        let owned = &self.scratch.owned_strings;
+        let str_arena = self.scratch.str_arena.as_str();
+        let str_spans = self.scratch.str_spans.as_slice();
         match builtin {
             WorldBuiltin::PlayCue => {
-                let cue = expect_1_str(name, args, strings, owned, span)?;
+                let cue = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 self.host
                     .play_cue(cue)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
@@ -191,15 +192,17 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                let cd_name = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "cooldown_ready() name must be str, got {}",
-                            args[0].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
+                let cd_name = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "cooldown_ready() name must be str, got {}",
+                                args[0].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
                 if !is_valid_script_name(cd_name) {
                     return Err(EvalError::type_error(
                         "cooldown_ready() name must be 1..=64 printable bytes",
@@ -257,95 +260,153 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 }
             }
             WorldBuiltin::GetVar => {
-                let key = expect_key_arg(name, args, strings, owned, span)?;
-                let val = if let VmValue::LitStr(idx) = args[0]
+                let key = expect_key_arg(name, args, strings, str_arena, str_spans, span)?;
+                let default_val = args.get(1).copied().unwrap_or(VmValue::Null);
+                let first = args[0];
+                self.scratch.tmp_str.clear();
+                let tag = if let VmValue::LitStr(idx) = first
                     && let Ok(lit_idx) = u16::try_from(idx)
                 {
-                    self.host.get_var_lit(lit_idx, key)
+                    self.host
+                        .read_var_lit_fast(lit_idx, key, &mut self.scratch.tmp_str)
                 } else {
-                    self.host.get_var(key)
+                    self.host.get_var(key).map(|v| {
+                        super::HostValueTag::from_script_into(v, &mut self.scratch.tmp_str)
+                    })
                 };
-                if let Some(val) = val {
-                    Ok(VmValue::from_script(val, &mut self.scratch.owned_strings))
+                if let Some(tag) = tag {
+                    Ok(match tag {
+                        super::HostValueTag::StrInBuf => {
+                            let start = self.scratch.str_arena.len();
+                            self.scratch.str_arena.push_str(&self.scratch.tmp_str);
+                            self.scratch.finish_arena_str(start)
+                        }
+                        other => VmValue::from_host_tag(other, 0, self.scratch),
+                    })
                 } else {
-                    Ok(args.get(1).copied().unwrap_or(VmValue::Null))
+                    Ok(default_val)
                 }
             }
             WorldBuiltin::GetVarOr => {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                let key = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!("get_var_or() key must be str, got {}", args[0].type_name()),
-                        Some(span),
-                    )
-                })?;
-                let val = if let VmValue::LitStr(idx) = args[0]
+                let key = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("get_var_or() key must be str, got {}", args[0].type_name()),
+                            Some(span),
+                        )
+                    })?;
+                let default_val = args[1];
+                let first = args[0];
+                self.scratch.tmp_str.clear();
+                let tag = if let VmValue::LitStr(idx) = first
                     && let Ok(lit_idx) = u16::try_from(idx)
                 {
-                    self.host.get_var_or_lit(lit_idx, key)
+                    self.host
+                        .read_var_or_lit_fast(lit_idx, key, &mut self.scratch.tmp_str)
                 } else {
-                    self.host.get_global(key).or_else(|| self.host.get_var(key))
+                    self.host
+                        .get_global(key)
+                        .or_else(|| self.host.get_var(key))
+                        .map(|v| {
+                            super::HostValueTag::from_script_into(v, &mut self.scratch.tmp_str)
+                        })
                 };
-                if let Some(val) = val {
-                    Ok(VmValue::from_script(val, &mut self.scratch.owned_strings))
+                if let Some(tag) = tag {
+                    Ok(match tag {
+                        super::HostValueTag::StrInBuf => {
+                            let start = self.scratch.str_arena.len();
+                            self.scratch.str_arena.push_str(&self.scratch.tmp_str);
+                            self.scratch.finish_arena_str(start)
+                        }
+                        other => VmValue::from_host_tag(other, 0, self.scratch),
+                    })
                 } else {
-                    Ok(args[1])
+                    Ok(default_val)
                 }
             }
             WorldBuiltin::SetVar => {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                let key = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!("set_var() key must be str, got {}", args[0].type_name()),
-                        Some(span),
-                    )
-                })?;
-                let val = args[1].to_script_canonical(strings, owned);
+                let key = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("set_var() key must be str, got {}", args[0].type_name()),
+                            Some(span),
+                        )
+                    })?;
                 let res = if let VmValue::LitStr(idx) = args[0]
                     && let Ok(lit_idx) = u16::try_from(idx)
                 {
-                    self.host.set_var_lit(lit_idx, key, val)
+                    if let Some(s) = args[1].as_str(strings, str_arena, str_spans) {
+                        self.host.set_var_lit_str(lit_idx, key, s)
+                    } else {
+                        let val = args[1].to_script_canonical(strings, str_arena, str_spans);
+                        self.host.set_var_lit(lit_idx, key, val)
+                    }
                 } else {
+                    let val = args[1].to_script_canonical(strings, str_arena, str_spans);
                     self.host.set_var(key, val)
                 };
                 res.map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(VmValue::Null)
             }
             WorldBuiltin::GetGlobal | WorldBuiltin::GameGet => {
-                let key = expect_key_arg(name, args, strings, owned, span)?;
-                let val = if let VmValue::LitStr(idx) = args[0]
+                let key = expect_key_arg(name, args, strings, str_arena, str_spans, span)?;
+                let default_val = args.get(1).copied().unwrap_or(VmValue::Null);
+                let first = args[0];
+                self.scratch.tmp_str.clear();
+                let tag = if let VmValue::LitStr(idx) = first
                     && let Ok(lit_idx) = u16::try_from(idx)
                 {
-                    self.host.get_global_lit(lit_idx, key)
+                    self.host
+                        .read_global_lit_fast(lit_idx, key, &mut self.scratch.tmp_str)
                 } else {
-                    self.host.get_global(key)
+                    self.host.get_global(key).map(|v| {
+                        super::HostValueTag::from_script_into(v, &mut self.scratch.tmp_str)
+                    })
                 };
-                if let Some(val) = val {
-                    Ok(VmValue::from_script(val, &mut self.scratch.owned_strings))
+                if let Some(tag) = tag {
+                    Ok(match tag {
+                        super::HostValueTag::StrInBuf => {
+                            let start = self.scratch.str_arena.len();
+                            self.scratch.str_arena.push_str(&self.scratch.tmp_str);
+                            self.scratch.finish_arena_str(start)
+                        }
+                        other => VmValue::from_host_tag(other, 0, self.scratch),
+                    })
                 } else {
-                    Ok(args.get(1).copied().unwrap_or(VmValue::Null))
+                    Ok(default_val)
                 }
             }
             WorldBuiltin::SetGlobal | WorldBuiltin::GameSet => {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                let key = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!("{name}() key must be str, got {}", args[0].type_name()),
-                        Some(span),
-                    )
-                })?;
-                let val = args[1].to_script_canonical(strings, owned);
+                let key = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("{name}() key must be str, got {}", args[0].type_name()),
+                            Some(span),
+                        )
+                    })?;
                 let res = if let VmValue::LitStr(idx) = args[0]
                     && let Ok(lit_idx) = u16::try_from(idx)
                 {
-                    self.host.set_global_lit(lit_idx, key, val)
+                    if let Some(s) = args[1].as_str(strings, str_arena, str_spans) {
+                        self.host.set_global_lit_str(lit_idx, key, s)
+                    } else {
+                        let val = args[1].to_script_canonical(strings, str_arena, str_spans);
+                        self.host.set_global_lit(lit_idx, key, val)
+                    }
                 } else {
+                    let val = args[1].to_script_canonical(strings, str_arena, str_spans);
                     self.host.set_global(key, val)
                 };
                 res.map_err(|e| EvalError::host_error(e, Some(span)))?;
@@ -355,12 +416,14 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                let key = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!("game_add() key must be str, got {}", args[0].type_name()),
-                        Some(span),
-                    )
-                })?;
+                let key = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("game_add() key must be str, got {}", args[0].type_name()),
+                            Some(span),
+                        )
+                    })?;
                 let current = self.host.get_global(key).unwrap_or(ScriptValue::Int(0));
                 let next = match (&current, &args[1]) {
                     (ScriptValue::Null, VmValue::Int(d)) => {
@@ -386,10 +449,15 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         ));
                     }
                 };
+                let ret = match next {
+                    ScriptValue::Int(v) => VmValue::Int(v),
+                    ScriptValue::Float(v) => VmValue::Float(v),
+                    _ => unreachable!(),
+                };
                 self.host
-                    .set_global(key, next.clone())
+                    .set_global(key, next)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
-                Ok(VmValue::from_script(next, &mut self.scratch.owned_strings))
+                Ok(ret)
             }
             WorldBuiltin::Str => {
                 if args.len() != 1 {
@@ -410,7 +478,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     }
                     VmValue::StaticStr(s) => Ok(VmValue::StaticStr(s)),
                     VmValue::OwnedStr(idx) => {
-                        if owned[idx as usize].len() > MAX_SCRIPT_STRING_BYTES {
+                        let (_, len) = str_spans[idx as usize];
+                        if len as usize > MAX_SCRIPT_STRING_BYTES {
                             return Err(EvalError::host_error(
                                 format!("str() output exceeds {MAX_SCRIPT_STRING_BYTES} bytes"),
                                 Some(span),
@@ -419,127 +488,156 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         Ok(VmValue::OwnedStr(idx))
                     }
                     VmValue::Int(i) => {
-                        let text = i.to_string();
-                        if text.len() > MAX_SCRIPT_STRING_BYTES {
+                        let start = self.scratch.str_arena.len();
+                        let _ = write!(&mut self.scratch.str_arena, "{i}");
+                        if self.scratch.str_arena.len() - start > MAX_SCRIPT_STRING_BYTES {
+                            self.scratch.str_arena.truncate(start);
                             return Err(EvalError::host_error(
                                 format!("str() output exceeds {MAX_SCRIPT_STRING_BYTES} bytes"),
                                 Some(span),
                             ));
                         }
-                        Ok(self.scratch.push_owned_str(text))
+                        Ok(self.scratch.finish_arena_str(start))
                     }
                     VmValue::Float(f) => {
-                        let text = format!("{}", canonical_f64(f));
-                        if text.len() > MAX_SCRIPT_STRING_BYTES {
+                        let start = self.scratch.str_arena.len();
+                        let _ = write!(&mut self.scratch.str_arena, "{}", canonical_f64(f));
+                        if self.scratch.str_arena.len() - start > MAX_SCRIPT_STRING_BYTES {
+                            self.scratch.str_arena.truncate(start);
                             return Err(EvalError::host_error(
                                 format!("str() output exceeds {MAX_SCRIPT_STRING_BYTES} bytes"),
                                 Some(span),
                             ));
                         }
-                        Ok(self.scratch.push_owned_str(text))
+                        Ok(self.scratch.finish_arena_str(start))
                     }
                     VmValue::Vec2([x, y]) => {
-                        let text = format!("({}, {})", canonical_f64(x), canonical_f64(y));
-                        if text.len() > MAX_SCRIPT_STRING_BYTES {
+                        let start = self.scratch.str_arena.len();
+                        let _ = write!(
+                            &mut self.scratch.str_arena,
+                            "({}, {})",
+                            canonical_f64(x),
+                            canonical_f64(y)
+                        );
+                        if self.scratch.str_arena.len() - start > MAX_SCRIPT_STRING_BYTES {
+                            self.scratch.str_arena.truncate(start);
                             return Err(EvalError::host_error(
                                 format!("str() output exceeds {MAX_SCRIPT_STRING_BYTES} bytes"),
                                 Some(span),
                             ));
                         }
-                        Ok(self.scratch.push_owned_str(text))
+                        Ok(self.scratch.finish_arena_str(start))
                     }
                     VmValue::Vec3([x, y, z]) => {
-                        let text = format!(
+                        let start = self.scratch.str_arena.len();
+                        let _ = write!(
+                            &mut self.scratch.str_arena,
                             "({}, {}, {})",
                             canonical_f64(x),
                             canonical_f64(y),
                             canonical_f64(z)
                         );
-                        if text.len() > MAX_SCRIPT_STRING_BYTES {
+                        if self.scratch.str_arena.len() - start > MAX_SCRIPT_STRING_BYTES {
+                            self.scratch.str_arena.truncate(start);
                             return Err(EvalError::host_error(
                                 format!("str() output exceeds {MAX_SCRIPT_STRING_BYTES} bytes"),
                                 Some(span),
                             ));
                         }
-                        Ok(self.scratch.push_owned_str(text))
+                        Ok(self.scratch.finish_arena_str(start))
                     }
                 }
             }
             WorldBuiltin::GetParam => {
-                let key = expect_key_arg(name, args, strings, owned, span)?;
-                if let Some(val) = self.host.get_param(key) {
-                    Ok(VmValue::from_script(val, &mut self.scratch.owned_strings))
+                let key = expect_key_arg(name, args, strings, str_arena, str_spans, span)?;
+                let default_val = args.get(1).copied().unwrap_or(VmValue::Null);
+                self.scratch.tmp_str.clear();
+                if let Some(tag) = self.host.read_param_fast(key, &mut self.scratch.tmp_str) {
+                    Ok(match tag {
+                        super::HostValueTag::StrInBuf => {
+                            let start = self.scratch.str_arena.len();
+                            self.scratch.str_arena.push_str(&self.scratch.tmp_str);
+                            self.scratch.finish_arena_str(start)
+                        }
+                        other => VmValue::from_host_tag(other, 0, self.scratch),
+                    })
                 } else {
-                    Ok(args.get(1).copied().unwrap_or(VmValue::Null))
+                    Ok(default_val)
                 }
             }
             WorldBuiltin::ActionPressed | WorldBuiltin::InputDown => {
-                let key = expect_1_str(name, args, strings, owned, span)?;
+                let key = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 Ok(VmValue::Bool(self.host.action_pressed(key)))
             }
             WorldBuiltin::InputPressed => {
-                let key = expect_1_str(name, args, strings, owned, span)?;
+                let key = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 Ok(VmValue::Bool(self.host.input_pressed(key)))
             }
             WorldBuiltin::IsPressed => {
-                let key = expect_1_str(name, args, strings, owned, span)?;
+                let key = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 Ok(VmValue::Bool(self.host.action_value(key) > 0.5))
             }
             WorldBuiltin::GetInputAxis | WorldBuiltin::InputAxis => {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                let neg = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "get_input_axis() neg_action must be str, got {}",
-                            args[0].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
-                let pos = args[1].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "get_input_axis() pos_action must be str, got {}",
-                            args[1].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
+                let neg = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "get_input_axis() neg_action must be str, got {}",
+                                args[0].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
+                let pos = args[1]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "get_input_axis() pos_action must be str, got {}",
+                                args[1].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
                 let axis =
                     (self.host.action_value(pos) - self.host.action_value(neg)).clamp(-1.0, 1.0);
                 Ok(VmValue::Float(Self::checked_f64(axis, Some(span))?))
             }
             WorldBuiltin::ActionValue => {
-                let key = expect_1_str(name, args, strings, owned, span)?;
+                let key = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 Ok(VmValue::Float(Self::checked_f64(
                     self.host.action_value(key),
                     Some(span),
                 )?))
             }
             WorldBuiltin::EmitSignal => {
-                let key = expect_1_str(name, args, strings, owned, span)?;
+                let key = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 self.host
                     .emit_signal(key)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(VmValue::Null)
             }
             WorldBuiltin::HasSignal => {
-                let key = expect_1_str(name, args, strings, owned, span)?;
+                let key = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 Ok(VmValue::Bool(self.host.has_signal(key)))
             }
             WorldBuiltin::EmitEvent => {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                let key = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!("emit_event() name must be str, got {}", args[0].type_name()),
-                        Some(span),
-                    )
-                })?;
-                let val = args[1].to_script_canonical(strings, owned);
+                let key = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!("emit_event() name must be str, got {}", args[0].type_name()),
+                            Some(span),
+                        )
+                    })?;
+                let val = args[1].to_script_canonical(strings, str_arena, str_spans);
                 self.host
                     .emit_event(key, val)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
@@ -607,24 +705,28 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                let target_id = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "set_ui_text() entity_id must be str, got {}",
-                            args[0].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
-                let text = args[1].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "set_ui_text() text must be str, got {}",
-                            args[1].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
+                let target_id = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "set_ui_text() entity_id must be str, got {}",
+                                args[0].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
+                let text = args[1]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "set_ui_text() text must be str, got {}",
+                                args[1].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
                 if text.len() > MAX_SCRIPT_STRING_BYTES
                     || text
                         .chars()

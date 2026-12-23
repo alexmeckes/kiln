@@ -3592,3 +3592,315 @@ fn on_tick() {
     assert_eq!(err.code, "script_call_depth_exceeded");
     assert!(used > 0);
 }
+
+#[test]
+fn fused_superinstructions_preserve_exact_fuel_spans_overflow_and_nan_checks() {
+    // 1) Op size stays compact (<= 8 bytes).
+    assert!(
+        std::mem::size_of::<super::bytecode::Op>() <= 8,
+        "bytecode::Op exceeded 8 bytes: {}",
+        std::mem::size_of::<super::bytecode::Op>()
+    );
+
+    // 2) Exercise all fused superinstructions: IncSlot, DecSlot, StoreBinSmallIntSlot,
+    // AddMulSlotFloatTo, SubMulSlotFloatTo, StoreFieldSlot, JumpIfNotCmpSlotSmallInt,
+    // JumpIfNotCmpSlotFloat, JumpIfNotCmpSlots, JumpIfSlotNull, JumpIfSlotNotNull,
+    // JumpIfSlotTrueFuel, JumpIfSlotModNeZero, JumpIfNotCmpSlotStack, JumpIfCooldownNotReady,
+    // ForInitConst, CallUserFn2SlotsTo, CallUserFn3SlotsTo, CallUserFnTo, CallMath1Slot,
+    // StoreMath1Slot, PushTickTimesDtFuel, StoreFindByLabelLit, StoreFindNearestLit,
+    // StoreInputAxisLit, StoreWorldGetLit*, PushWorldGetLit*, WorldSetLit*, ReturnVec2Slots.
+    let prog_src = r#"
+fn pair_vec(a, b) {
+    return vec2(a, b);
+}
+fn tri_sum(a, b, c) {
+    let t = a + b;
+    return t + c;
+}
+fn quad_sum(a, b, c, d) {
+    return a + b + c + d;
+}
+
+let x = get_var("x", 0.0);
+let count = get_var("count", 0);
+let flag = game_get("flag", false);
+let status = game_get("status", "ok");
+let missing = get_var_or("missing", null);
+let acc = 0.0;
+
+for i in 0..6 {
+    if i % 2 == 0 {
+        let s = sin(x);
+        acc = acc + s * 0.5;
+        count = count + 1;
+    } else {
+        let c = cos(x);
+        acc = acc - c * 0.25;
+        count = count - 1;
+    }
+    x = x + 0.5;
+}
+
+let v = pair_vec(acc, x);
+let vx = v.x;
+let vy = v.y;
+let s3 = tri_sum(vx, vy, 1.0);
+let s4 = quad_sum(vx, vy, s3, 2.0);
+let scaled = 10 * count;
+let tt = tick() * dt();
+let axis = input_axis("left", "right");
+let found = find_entity_by_label("NoSuch");
+let near = find_nearest_entity("NoSuch_", 2.0);
+
+let bonus = 0.0;
+if !flag {
+    bonus = bonus + 1.0;
+}
+if missing == null && found == null && near == null {
+    bonus = bonus + 2.0;
+}
+if vx != null && s4 > 0.0 && count == 0 && vx < s4 {
+    bonus = bonus + 3.0;
+}
+if acc < vx * vy + 100.0 {
+    bonus = bonus + 4.0;
+}
+if cooldown_ready("test_cd", 10) {
+    game_add("cd_hits", 1);
+}
+
+set_var("x", x);
+set_var("status_copy", status);
+game_set("last_bonus", bonus);
+game_set("flag", true);
+game_set("scaled", scaled);
+return s4 + bonus + tt + axis;
+"#;
+    let program = parse_program(prog_src).unwrap();
+    let mut host = MockHost::default();
+    let full = evaluate_program(&program, &mut host, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert!(full.fuel_used > 20 && full.fuel_used < DEFAULT_SCRIPT_FUEL);
+    assert_eq!(host.globals.get("cd_hits"), Some(&ScriptValue::Int(1)));
+    assert_eq!(host.globals.get("flag"), Some(&ScriptValue::Bool(true)));
+    assert_eq!(host.globals.get("scaled"), Some(&ScriptValue::Int(0)));
+    assert_eq!(
+        host.vars.get("status_copy"),
+        Some(&ScriptValue::Str("ok".into()))
+    );
+
+    // Every single fuel budget `0..full.fuel_used` must halt deterministically with exact
+    // `fuel_used == budget` and a non-empty source span!
+    for budget in 0..full.fuel_used {
+        let mut step_host = MockHost::default();
+        let (err, used) = evaluate_program(&program, &mut step_host, budget).unwrap_err();
+        assert_eq!(err.code, "script_fuel_exhausted", "budget={budget}");
+        assert_eq!(used, budget, "budget={budget}");
+        let span = err.span.expect("fuel error must carry exact span");
+        assert!(span.line >= 1 && span.col >= 1, "budget={budget}");
+    }
+
+    // 3) Overflow & type-error checks on fused superinstructions.
+    let inc_overflow = parse_program("let a = 9007199254740991;\na = a + 1;\n").unwrap();
+    let mut h = MockHost::default();
+    let (err, _) = evaluate_program(&inc_overflow, &mut h, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_int_overflow");
+    assert_eq!(err.span.map(|s| s.line), Some(2));
+
+    let dec_overflow = parse_program("let a = -9007199254740991;\na = a - 1;\n").unwrap();
+    let (err, _) = evaluate_program(&dec_overflow, &mut h, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_int_overflow");
+    assert_eq!(err.span.map(|s| s.line), Some(2));
+
+    let fma_overflow =
+        parse_program("let acc = 0.0;\nlet m = 9007199254740991.0;\nacc = acc + m * 2.0;\n")
+            .unwrap();
+    let (err, _) = evaluate_program(&fma_overflow, &mut h, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_non_finite");
+    assert_eq!(err.span.map(|s| s.line), Some(3));
+
+    let not_bad_type = parse_program("let v = 42;\nif !v {\n  let y = 1;\n}\n").unwrap();
+    let (err, _) = evaluate_program(&not_bad_type, &mut h, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_type_error");
+    assert_eq!(err.span.map(|s| s.line), Some(2));
+
+    let mod_bad_type =
+        parse_program("let s = \"abc\";\nif s % 2 == 0 {\n  let y = 1;\n}\n").unwrap();
+    let (err, _) = evaluate_program(&mod_bad_type, &mut h, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_type_error");
+    assert_eq!(err.span.map(|s| s.line), Some(2));
+
+    let ret_vec2_bad =
+        parse_program("fn bad(a, b) { return vec2(a, b); }\nlet x = bad(\"no\", 1.0);\n").unwrap();
+    let (err, _) = evaluate_program(&ret_vec2_bad, &mut h, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_type_error");
+    assert_eq!(err.span.map(|s| s.line), Some(1));
+}
+
+#[test]
+fn pooled_host_string_vars_and_causal_scratch_preserve_exact_determinism() {
+    const E1: &str = "c1000000-0000-4000-8000-000000000001";
+    const E2: &str = "c1000000-0000-4000-8000-000000000002";
+    const S1: &str = r#"
+let mode = game_get("mode", "init");
+let prev = get_var("tag", "");
+let label = "t=" + str(tick()) + ":" + mode + ":" + entity_id();
+set_var("tag", label);
+game_set("mode", "run");
+set_emissive(0.25, 0.5, 0.75);
+set_visible(true);
+let peer = find_entity_by_label("Peer");
+if peer != null {
+    set_var("peer_len", str(distance(entity_id(), peer)));
+}
+if tick() == 1 {
+    emit_event("ping", tick());
+    emit_signal("wave");
+    play_cue("beep");
+}
+"#;
+    const S2: &str = r#"
+let p = get_pos();
+set_pos(p.x + get_param("step", 0.5), p.y, p.z);
+if has_signal("wave") {
+    game_add("wave_seen", 1);
+}
+"#;
+    let scene = Scene {
+        schema_version: 1,
+        id: "c1000000-0000-4000-8000-000000000000".into(),
+        label: "Pooled Host & Causal Parity".into(),
+        entities: BTreeMap::from([
+            (
+                E1.into(),
+                EntityDef {
+                    label: "Lead".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (
+                            "engine.material@1".into(),
+                            json!({
+                                "color": [0.5, 0.5, 0.5],
+                                "metallic": 0.0,
+                                "roughness": 0.5,
+                                "emissive": [0.0, 0.0, 0.0]
+                            }),
+                        ),
+                        (
+                            SCRIPT.into(),
+                            json!(ScriptComponent {
+                                enabled: true,
+                                source: S1.into(),
+                                fuel_limit: DEFAULT_SCRIPT_FUEL,
+                                params: BTreeMap::new(),
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                E2.into(),
+                EntityDef {
+                    label: "Peer".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            engine_model::TRANSFORM.into(),
+                            json!(Transform {
+                                translation: [3.0, 0.0, 4.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            SCRIPT.into(),
+                            json!(ScriptComponent {
+                                enabled: true,
+                                source: S2.into(),
+                                fuel_limit: DEFAULT_SCRIPT_FUEL,
+                                params: BTreeMap::from([("step".into(), ScriptValue::Float(0.25))]),
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+        ]),
+    };
+
+    let build_eng = |sc: Scene| {
+        let mut b = EngineBuilder::new();
+        b.add_plugin(ScriptPlugin).unwrap();
+        b.build(sc, 77).unwrap()
+    };
+
+    let mut eng_normal = build_eng(scene.clone());
+    let mut eng_causal = build_eng(scene);
+
+    for tick in 0..6u64 {
+        eng_normal.step(InputState::default()).unwrap();
+        let (res, trace) = eng_causal.step_causal(
+            InputState::default(),
+            "/resources/engine.script_state@1/globals/mode",
+        );
+        res.unwrap();
+        assert_eq!(
+            eng_normal.checkpoint().unwrap().checksum,
+            eng_causal.checkpoint().unwrap().checksum,
+            "causal recording must not alter state_hash at tick {tick}"
+        );
+        let script_sys = trace
+            .boundaries
+            .iter()
+            .find(|s| s.name == "features.script_vm")
+            .expect("script_vm causal system");
+        assert_eq!(script_sys.script_executions.len(), 2);
+        assert_eq!(script_sys.script_executions[0].entity_id, E1);
+        assert_eq!(script_sys.script_executions[1].entity_id, E2);
+        if tick == 0 {
+            assert!(
+                script_sys.script_executions[0]
+                    .mutations
+                    .iter()
+                    .any(|m| m.op == "set_global" && m.pointer.ends_with("/globals/mode"))
+            );
+        }
+        if tick == 1 {
+            assert!(
+                script_sys.script_executions[0]
+                    .mutations
+                    .iter()
+                    .any(|m| m.op == "emit_event")
+            );
+            assert!(
+                script_sys.script_executions[0]
+                    .mutations
+                    .iter()
+                    .any(|m| m.op == "emit_signal")
+            );
+            assert!(
+                script_sys.script_executions[0]
+                    .mutations
+                    .iter()
+                    .any(|m| m.op == "play_cue")
+            );
+        }
+        if tick == 2 {
+            assert!(
+                script_sys.script_executions[1]
+                    .mutations
+                    .iter()
+                    .any(|m| m.op == "set_global" && m.pointer.ends_with("/globals/wave_seen"))
+            );
+        }
+    }
+
+    let state = eng_normal.world().resource::<ScriptState>().unwrap();
+    assert_eq!(
+        state.globals.get("mode"),
+        Some(&ScriptValue::Str("run".into()))
+    );
+    assert_eq!(state.globals.get("wave_seen"), Some(&ScriptValue::Int(1)));
+    assert_eq!(
+        state.entity_vars.get(E1).and_then(|v| v.get("tag")),
+        Some(&ScriptValue::Str(format!("t=5:run:{E1}")))
+    );
+}
