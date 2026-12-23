@@ -57,7 +57,7 @@ pub struct VerifyPackageArgs {
     /// Fail unless the package was built for this channel (lab or internal).
     #[arg(long, value_enum)]
     pub expect_channel: Option<export::ReleaseChannel>,
-    /// Optional explicit target check (`web`, `windows`, `macos`, `linux`, `android`).
+    /// Optional explicit target check (`web`, `windows`, `macos`, `linux`, `android`, `ios`).
     #[arg(long, value_enum)]
     pub target: Option<export::ExportTarget>,
     /// Require a valid `steam_appid.txt` for a Steam-targeted desktop package.
@@ -402,17 +402,19 @@ pub enum Command {
         #[arg(long, hide = true)]
         parent_watch: bool,
     },
-    /// Export a selected scene, referenced assets, and built web runtime.
+    /// Export a selected scene, referenced assets, and runtime for web, desktop, iOS, or Android.
     Export {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         /// Project-relative scene path (defaults to `engine.toml`'s `entry_scene` when omitted).
         #[arg(long)]
         scene: Option<String>,
-        #[arg(long, default_value = "web")]
-        web: PathBuf,
+        /// Web player directory (only required for `--target web` or WebView shell builds; defaults to `<sdk>/web` when omitted).
         #[arg(long)]
-        output: PathBuf,
+        web: Option<PathBuf>,
+        /// Export output directory (defaults to `<project>/.engine/exports/<target-slug>` when omitted).
+        #[arg(long)]
+        output: Option<PathBuf>,
         #[command(flatten)]
         options: export::ExportOptions,
     },

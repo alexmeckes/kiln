@@ -301,7 +301,7 @@ fn ship_export_omits_development_chrome_and_marks_its_manifest() {
 fn invalid_desktop_metadata_is_rejected_before_building() {
     let (_directory, project, _) = fixture();
     for value in [
-        json!({"target":"macos"}),
+        json!({"target":"macos","app_id":""}),
         json!({"target":"macos","app_id":"../escape"}),
         json!({"target":"macos","app_id":"com.example.game","app_name":"../Game"}),
         json!({"target":"macos","app_id":"com.example.game","app_name":"CON.exe"}),
@@ -1262,8 +1262,8 @@ fn scripted_project_resolves_entry_scene_and_exports_web_dev_and_ship_without_ga
         command: engine_cli::Command::Export {
             project: scaffold_dir,
             scene: None,
-            web: web.clone(),
-            output: cli_out.clone(),
+            web: Some(web.clone()),
+            output: Some(cli_out.clone()),
             options: ExportOptions::default(),
         },
     })

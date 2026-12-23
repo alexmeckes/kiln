@@ -4,7 +4,7 @@ use super::*;
 pub fn package(
     project: &dyn ExportHost,
     relative: &str,
-    web: &Path,
+    _web: &Path,
     output: &Path,
     mut config: engine_desktop::DesktopConfig,
     sdk: &Path,
@@ -28,7 +28,7 @@ pub fn package(
         let resources = staging.join("resources");
         fs::create_dir(&resources).map_err(|e| CliError::io(&resources, e))?;
         let player = resources.join("player");
-        let exported = project.export_web_payload(relative, web, &player)?;
+        let exported = project.export_bundled_native_content(relative, &player)?;
         if exported["manifest"]["entry_kind"] != "scene" {
             return Err(CliError::new(
                 "ios_content",

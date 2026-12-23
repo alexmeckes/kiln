@@ -42,7 +42,7 @@ pub fn targets() -> Value {
                     {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later; native GPU/audio or WebView2 Runtime"},
                     {"target":"linux","label":"Linux native app","available":host == "linux","reason":if host == "linux" {None} else {Some("Build this target on Linux")},"runtime_requirement":"Linux (x86_64/arm64) with Vulkan GPU and ALSA/PulseAudio; no WebView"}
                 ],
-                "desktop":{"signing":"unsigned","backend_default":"native","webview_backends":["webgl","webgpu","auto"],"app_id_required":true,"cross_compilation":false,"architecture":"host","backends":["webgl","webgpu","auto","native"],"native_runtime":"Rust simulation and wgpu; bounded native device capabilities"}
+                "desktop":{"signing":"unsigned","backend_default":"native","webview_backends":["webgl","webgpu","auto"],"app_id_required":false,"cross_compilation":false,"architecture":"host","backends":["webgl","webgpu","auto","native"],"native_runtime":"Rust simulation and wgpu; bounded native device capabilities"}
             })
         })
         .clone()
@@ -64,14 +64,15 @@ pub fn options_schema() -> Value {
                 "no_debuggable":{"type":"boolean","default":false,"description":"Android only, with package aab and channel lab: render the lab build type with debuggable false. Lab reports are pulled from external files."},
                 "icon":{"type":"string","description":"Android only: directory of launcher icon PNGs (project-relative over MCP and HTTP; the CLI accepts any path). Dev route reads icon.png (192-1024 px square); aab and project read foreground.png and monochrome.png (432-1024 px square) and background.txt (#RRGGBB)."},
                 "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
-                "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
+                "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Optional for packaged apps: stable lowercase reverse-DNS identity (defaults to dev.kiln.<sanitized_project_name> when omitted). Android segments cannot contain hyphens. Changing it changes local save storage."},
                 "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
                 "backend":{"type":"string","enum":["auto","webgl","webgpu","native"],"description":"Omitted: native for macos, windows, linux, android and ios; webgl for web. webgl, webgpu and auto select the opt-in WebView shell on macos and windows."},
                 "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
                 "height":{"type":"integer","minimum":240,"maximum":8192,"default":720},
                 "native_only":{"type":"boolean","default":false,"description":"Native desktop exports only: stage content with the native application and skip the Wasm/wasm-bindgen build. Default for native desktop exports unless include_web is set; retained for compatibility and the result reports web_build."},
                 "include_web":{"type":"boolean","default":false,"description":"Native desktop exports only: also build and pair the Wasm/web publication (application_build.build_id) instead of skipping Wasm by default."},
-                "steam_appid":{"type":"integer","minimum":1,"description":"Desktop only: write steam_appid.txt for Steamworks packaging."}
+                "steam_appid":{"type":"integer","minimum":1,"description":"Desktop only: write steam_appid.txt for Steamworks packaging."},
+                "overwrite":{"type":"boolean","default":false,"description":"Replace an existing export output directory when it is empty or contains export-manifest.json or manifest.json; refuses arbitrary non-export directories."}
             }})
         })
         .clone()
@@ -125,6 +126,77 @@ pub fn resolve_export_scene(
         "No --scene provided and no entry_scene found in engine.toml",
         json!({ "hint": "Pass --scene <relative-scene-path> (for example --scene scenes/main.scene.json)." }),
     ))
+}
+
+/// Stable directory slug used for default export outputs under `<project>/.engine/exports/<slug>`.
+pub fn export_target_slug(options: &ExportOptions) -> &'static str {
+    match options.target {
+        ExportTarget::Ios => match options.ios_platform.unwrap_or_default() {
+            IosPlatform::Simulator => "ios-simulator",
+            IosPlatform::Device => "ios-device",
+        },
+        ExportTarget::Android => match options.package {
+            PackageKind::Aab => "android-aab",
+            PackageKind::Project => "android-project",
+            _ => "android",
+        },
+        ExportTarget::Macos => "macos",
+        ExportTarget::Windows => "windows",
+        ExportTarget::Linux => "linux",
+        ExportTarget::Web => "web",
+    }
+}
+
+/// Default export output directory when `--output` is omitted: `<project>/.engine/exports/<target-slug>`.
+pub fn default_export_output(project_root: &Path, options: &ExportOptions) -> PathBuf {
+    project_root
+        .join(".engine")
+        .join("exports")
+        .join(export_target_slug(options))
+}
+
+/// Resolves `--output`, falling back to [`default_export_output`] when omitted.
+pub fn resolve_export_output(
+    project_root: &Path,
+    explicit: Option<&Path>,
+    options: &ExportOptions,
+) -> PathBuf {
+    match explicit {
+        Some(path) => path.to_path_buf(),
+        None => default_export_output(project_root, options),
+    }
+}
+
+/// Whether this export reads a web player directory (`--target web`, WebView shell desktop,
+/// or native desktop with `--include-web`). Native mobile and default native desktop do not.
+pub fn export_requires_web(options: &ExportOptions) -> bool {
+    match options.target {
+        ExportTarget::Web => true,
+        ExportTarget::Ios | ExportTarget::Android => false,
+        ExportTarget::Macos | ExportTarget::Windows | ExportTarget::Linux => {
+            options.resolved_backend() != DesktopBackend::Native || options.include_web
+        }
+    }
+}
+
+/// Resolves `--web`. Explicit paths are always honored. When omitted:
+/// - for targets that require a web runtime, defaults to `<sdk>/web` (falling back to `web`),
+/// - for native mobile and native desktop targets, returns a placeholder without touching disk.
+pub fn resolve_export_web(
+    project_root: &Path,
+    explicit: Option<&Path>,
+    options: &ExportOptions,
+) -> PathBuf {
+    if let Some(path) = explicit {
+        return path.to_path_buf();
+    }
+    if !export_requires_web(options) {
+        return PathBuf::from("web");
+    }
+    if let Ok(sdk) = resolve_sdk_root(project_root) {
+        return sdk.join("web");
+    }
+    PathBuf::from("web")
 }
 
 /// Host operations required by standalone export packaging, implemented by `engine_cli::project::Project`.
@@ -266,7 +338,7 @@ pub fn export_with_options(
         release.apply_identity(&mut options)?;
     }
 
-    require_fresh_output(output)?;
+    check_output_target(output, options.overwrite)?;
     // An independent project's export is dispatched to its own toolchain, whose worker
     // starts with a cargo build; the release refusals (release.toml, history freeze, module
     // merge, declared disclosures) therefore run here first.
@@ -293,8 +365,18 @@ pub fn export_with_options(
         }
         None
     } else {
-        Some(desktop_config(project, &options)?)
+        let config = desktop_config(project, &options)?;
+        if options.target == ExportTarget::Android {
+            android::validate_id(&config.app_id)?;
+        }
+        Some(config)
     };
+    if options.overwrite {
+        clear_safe_overwrite_target(output)?;
+        // Cleared upfront; clear the flag before dispatching so older workers never
+        // reject the field under `deny_unknown_fields`.
+        options.overwrite = false;
+    }
     // A native desktop package contains no browser runtime, so it does not need the
     // web build. Stage it with the native application alone when asked to, or when
     // this host cannot produce the paired Wasm build (`docs/desktop-exports.md`).
@@ -343,7 +425,13 @@ pub fn export_with_options(
         options.target,
         config,
         options.steam_appid,
-        |project, player| project.export_web_payload(relative, web, player),
+        |project, player| {
+            if backend == DesktopBackend::Native && !options.include_web {
+                project.export_bundled_native_content(relative, player)
+            } else {
+                project.export_web_payload(relative, web, player)
+            }
+        },
         |project| {
             if backend == DesktopBackend::Native {
                 engine_cli_toolchain::build_native_player(
@@ -507,27 +595,49 @@ pub fn desktop_config(
     project: &dyn ExportHost,
     options: &ExportOptions,
 ) -> Result<engine_desktop::DesktopConfig, CliError> {
+    let release_identity = if options.app_name.is_none() || options.app_id.is_none() {
+        release_manifest::load(project.root())
+            .ok()
+            .flatten()
+            .map(|(release, _)| release)
+    } else {
+        None
+    };
     let name = match &options.app_name {
         Some(name) => name.clone(),
-        None if engine_cli_toolchain::has_manifest(project.root()) => {
-            engine_cli_toolchain::manifest(project.root())?.1.name
+        None => {
+            if let Some(release) = &release_identity
+                && !release.app.name.trim().is_empty()
+            {
+                release.app.name.trim().to_owned()
+            } else if engine_cli_toolchain::has_manifest(project.root()) {
+                let raw = engine_cli_toolchain::manifest(project.root())?.1.name;
+                let trimmed = raw.trim();
+                if validate_bundle_name(trimmed).is_ok() {
+                    trimmed.to_owned()
+                } else {
+                    default_app_name(&raw)
+                }
+            } else {
+                let dir_name = project
+                    .root()
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                default_app_name(&dir_name)
+            }
         }
-        None => project
-            .root()
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
     };
     let id: String = match options.app_id.as_deref() {
         Some(explicit) => explicit.to_owned(),
-        None if is_scripted_project(project.root()) => default_scripted_app_id(&name),
         None => {
-            return Err(CliError::new(
-                "invalid_export_options",
-                "Desktop export requires an explicit stable app_id",
-                json!({"field":"app_id","example":"com.example.my-game"}),
-            ));
+            if let Some(release) = &release_identity
+                && !release.app.id.trim().is_empty()
+            {
+                release.app.id.trim().to_owned()
+            } else {
+                default_app_id(&name)
+            }
         }
     };
     validate_bundle_name(&name)?;
@@ -572,18 +682,124 @@ fn resolve_sdk_root(project_root: &Path) -> Result<PathBuf, CliError> {
         .map_err(|error| CliError::io(project_root, error))
 }
 
-pub fn default_scripted_app_id(name: &str) -> String {
+/// Java keywords that are invalid as Android package name segments.
+const JAVA_KEYWORDS: [&str; 53] = [
+    "abstract",
+    "assert",
+    "boolean",
+    "break",
+    "byte",
+    "case",
+    "catch",
+    "char",
+    "class",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extends",
+    "false",
+    "final",
+    "finally",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "implements",
+    "import",
+    "instanceof",
+    "int",
+    "interface",
+    "long",
+    "native",
+    "new",
+    "null",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "short",
+    "static",
+    "strictfp",
+    "super",
+    "switch",
+    "synchronized",
+    "this",
+    "throw",
+    "throws",
+    "transient",
+    "true",
+    "try",
+    "void",
+    "volatile",
+    "while",
+];
+
+/// Derives a portable title-cased ASCII display/bundle name from a raw project
+/// name or directory name, guaranteed to satisfy [`validate_bundle_name`].
+pub fn default_app_name(raw: &str) -> String {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            current.push(ch);
+        } else if !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    let mut name = String::new();
+    for (idx, word) in words.iter().enumerate() {
+        if idx > 0 {
+            name.push(' ');
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            name.push(first.to_ascii_uppercase());
+            for rest in chars {
+                name.push(rest);
+            }
+        }
+    }
+    while name.len() > 80 {
+        name.pop();
+    }
+    let trimmed = name.trim_end_matches([' ', '.']).to_owned();
+    if validate_bundle_name(&trimmed).is_ok() {
+        trimmed
+    } else {
+        "Kiln Game".to_owned()
+    }
+}
+
+/// Derives a valid lowercase reverse-DNS application ID (`dev.kiln.<slug>`)
+/// compatible with both Android Java package rules and Apple `CFBundleIdentifier`.
+pub fn default_app_id(name: &str) -> String {
     let mut slug = String::new();
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
         }
     }
-    if slug.is_empty() || !slug.as_bytes()[0].is_ascii_lowercase() {
+    if slug.is_empty()
+        || !slug.as_bytes()[0].is_ascii_lowercase()
+        || JAVA_KEYWORDS.contains(&slug.as_str())
+    {
         slug.insert_str(0, "game");
     }
     slug.truncate(60);
     format!("dev.kiln.{slug}")
+}
+
+/// Compatibility alias for [`default_app_id`].
+pub fn default_scripted_app_id(name: &str) -> String {
+    default_app_id(name)
 }
 
 pub fn validate_bundle_name(name: &str) -> Result<(), CliError> {
@@ -635,6 +851,72 @@ pub fn require_fresh_output(output: &Path) -> Result<(), CliError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(CliError::io(output, error)),
     }
+}
+
+/// Checks whether an existing `output` path is safe to remove under `--overwrite`:
+/// - `Ok(false)` when `output` does not exist.
+/// - `Ok(true)` when `output` is a real non-root directory that is either empty
+///   or contains a regular `export-manifest.json` or `manifest.json` file.
+/// - `Err("unsafe_overwrite")` for symlinks, regular files, filesystem roots,
+///   or non-empty non-export directories.
+pub fn validate_overwrite_target(output: &Path) -> Result<bool, CliError> {
+    let meta = match fs::symlink_metadata(output) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(CliError::io(output, error)),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(CliError::new(
+            "unsafe_overwrite",
+            "Refusing --overwrite on non-directory or symlink path",
+            json!({"path": output}),
+        ));
+    }
+    if let Ok(canonical) = fs::canonicalize(output)
+        && canonical.parent().is_none()
+    {
+        return Err(CliError::new(
+            "unsafe_overwrite",
+            "Refusing --overwrite on filesystem root",
+            json!({"path": output}),
+        ));
+    }
+    let mut entries = fs::read_dir(output).map_err(|error| CliError::io(output, error))?;
+    if entries.next().is_none() {
+        return Ok(true);
+    }
+    let has_export_marker = ["export-manifest.json", "manifest.json"]
+        .into_iter()
+        .any(|marker| {
+            fs::symlink_metadata(output.join(marker))
+                .map(|m| !m.file_type().is_symlink() && m.is_file())
+                .unwrap_or(false)
+        });
+    if has_export_marker {
+        return Ok(true);
+    }
+    Err(CliError::new(
+        "unsafe_overwrite",
+        "Refusing --overwrite on non-export directory (must be empty or contain export-manifest.json or manifest.json)",
+        json!({"path": output}),
+    ))
+}
+
+/// Validates output freshness (`overwrite = false`) or overwrite safety (`overwrite = true`).
+pub fn check_output_target(output: &Path, overwrite: bool) -> Result<(), CliError> {
+    if overwrite {
+        validate_overwrite_target(output).map(|_| ())
+    } else {
+        require_fresh_output(output)
+    }
+}
+
+/// Safely removes `output` after re-validating [`validate_overwrite_target`].
+pub fn clear_safe_overwrite_target(output: &Path) -> Result<(), CliError> {
+    if validate_overwrite_target(output)? {
+        fs::remove_dir_all(output).map_err(|error| CliError::io(output, error))?;
+    }
+    Ok(())
 }
 
 /// Packages one desktop player. `stage_payload` admits the content into the
@@ -1183,5 +1465,240 @@ mod tests {
             validate_packaging(&opts).unwrap_err().code,
             "invalid_export_options"
         );
+    }
+
+    #[test]
+    fn default_output_paths_match_target_slugs() {
+        let project = Path::new("/workspace/my-game");
+        let cases = [
+            (
+                ExportOptions {
+                    target: ExportTarget::Ios,
+                    ..ExportOptions::default()
+                },
+                "ios-simulator",
+            ),
+            (
+                ExportOptions {
+                    target: ExportTarget::Ios,
+                    ios_platform: Some(IosPlatform::Device),
+                    ..ExportOptions::default()
+                },
+                "ios-device",
+            ),
+            (
+                ExportOptions {
+                    target: ExportTarget::Android,
+                    ..ExportOptions::default()
+                },
+                "android",
+            ),
+            (
+                ExportOptions {
+                    target: ExportTarget::Android,
+                    package: PackageKind::Aab,
+                    ..ExportOptions::default()
+                },
+                "android-aab",
+            ),
+            (
+                ExportOptions {
+                    target: ExportTarget::Android,
+                    package: PackageKind::Project,
+                    ..ExportOptions::default()
+                },
+                "android-project",
+            ),
+            (
+                ExportOptions {
+                    target: ExportTarget::Macos,
+                    ..ExportOptions::default()
+                },
+                "macos",
+            ),
+            (
+                ExportOptions {
+                    target: ExportTarget::Windows,
+                    ..ExportOptions::default()
+                },
+                "windows",
+            ),
+            (
+                ExportOptions {
+                    target: ExportTarget::Linux,
+                    ..ExportOptions::default()
+                },
+                "linux",
+            ),
+            (ExportOptions::default(), "web"),
+        ];
+        for (opts, slug) in cases {
+            assert_eq!(export_target_slug(&opts), slug);
+            assert_eq!(
+                default_export_output(project, &opts),
+                project.join(".engine/exports").join(slug)
+            );
+            assert_eq!(
+                resolve_export_output(project, None, &opts),
+                project.join(".engine/exports").join(slug)
+            );
+            let explicit = Path::new("/tmp/custom-out");
+            assert_eq!(
+                resolve_export_output(project, Some(explicit), &opts),
+                explicit
+            );
+        }
+    }
+
+    #[test]
+    fn overwrite_guard_allows_empty_and_export_dirs_and_refuses_arbitrary_dirs() {
+        let temp = tempfile::tempdir().unwrap();
+
+        // Missing path: ok (nothing to clear).
+        let missing = temp.path().join("missing");
+        assert!(!validate_overwrite_target(&missing).unwrap());
+        clear_safe_overwrite_target(&missing).unwrap();
+
+        // Empty directory: allowed and removed.
+        let empty = temp.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(validate_overwrite_target(&empty).unwrap());
+        clear_safe_overwrite_target(&empty).unwrap();
+        assert!(!empty.exists());
+
+        // Previous export with export-manifest.json: allowed and removed.
+        let export_dir = temp.path().join("prev-export");
+        fs::create_dir(&export_dir).unwrap();
+        fs::write(export_dir.join("export-manifest.json"), b"{}").unwrap();
+        fs::write(export_dir.join("scene.json"), b"{}").unwrap();
+        assert!(validate_overwrite_target(&export_dir).unwrap());
+        clear_safe_overwrite_target(&export_dir).unwrap();
+        assert!(!export_dir.exists());
+
+        // Previous export with manifest.json: allowed and removed.
+        let web_dir = temp.path().join("prev-web");
+        fs::create_dir(&web_dir).unwrap();
+        fs::write(web_dir.join("manifest.json"), b"{}").unwrap();
+        assert!(validate_overwrite_target(&web_dir).unwrap());
+        clear_safe_overwrite_target(&web_dir).unwrap();
+        assert!(!web_dir.exists());
+
+        // Arbitrary non-export directory: refused and untouched.
+        let arbitrary = temp.path().join("user-files");
+        fs::create_dir(&arbitrary).unwrap();
+        fs::write(arbitrary.join("important.txt"), b"keep").unwrap();
+        assert_eq!(
+            validate_overwrite_target(&arbitrary).unwrap_err().code,
+            "unsafe_overwrite"
+        );
+        assert_eq!(
+            clear_safe_overwrite_target(&arbitrary).unwrap_err().code,
+            "unsafe_overwrite"
+        );
+        assert_eq!(
+            fs::read_to_string(arbitrary.join("important.txt")).unwrap(),
+            "keep"
+        );
+
+        // Regular file: refused.
+        let file = temp.path().join("file.txt");
+        fs::write(&file, b"data").unwrap();
+        assert_eq!(
+            validate_overwrite_target(&file).unwrap_err().code,
+            "unsafe_overwrite"
+        );
+
+        // Symlink to export dir: refused.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real_export = temp.path().join("real-export");
+            fs::create_dir(&real_export).unwrap();
+            fs::write(real_export.join("export-manifest.json"), b"{}").unwrap();
+            let link = temp.path().join("link-export");
+            symlink(&real_export, &link).unwrap();
+            assert_eq!(
+                validate_overwrite_target(&link).unwrap_err().code,
+                "unsafe_overwrite"
+            );
+            assert!(real_export.join("export-manifest.json").is_file());
+        }
+    }
+
+    #[test]
+    fn auto_derived_app_name_and_app_id_satisfy_desktop_ios_and_android_rules() {
+        assert_eq!(default_app_name("my-cool_game"), "My Cool Game");
+        assert_eq!(default_app_name("2d-horde"), "2d Horde");
+        assert_eq!(default_app_name("CON"), "Kiln Game");
+        assert_eq!(default_app_name("---"), "Kiln Game");
+        assert_eq!(default_app_name(""), "Kiln Game");
+
+        for raw in [
+            "my-cool_game",
+            "Prism Dash",
+            "123-arcade",
+            "new",
+            "class",
+            "default",
+            "---",
+            &"A".repeat(120),
+        ] {
+            let name = default_app_name(raw);
+            validate_bundle_name(&name).unwrap_or_else(|e| panic!("{raw} -> {name}: {e:?}"));
+            let id = default_app_id(&name);
+            android::validate_id(&id).unwrap_or_else(|e| panic!("{raw} -> {id}: {e:?}"));
+            let cfg = engine_desktop::DesktopConfig {
+                format: "engine-desktop".into(),
+                version: 1,
+                app_name: name,
+                app_id: id,
+                app_version: "0.1.0".into(),
+                backend: engine_desktop::RendererBackend::Native,
+                width: 1280,
+                height: 720,
+                ui_raster: Default::default(),
+                restore: Default::default(),
+                payloads: Vec::new(),
+            };
+            cfg.validate_metadata().unwrap();
+        }
+        assert_eq!(default_app_id("class"), "dev.kiln.gameclass");
+        assert_eq!(default_app_id("default"), "dev.kiln.gamedefault");
+    }
+
+    #[test]
+    fn native_mobile_and_native_desktop_do_not_require_web_dir() {
+        let project = Path::new("/tmp/nonexistent-project");
+        for target in [
+            ExportTarget::Ios,
+            ExportTarget::Android,
+            ExportTarget::Macos,
+            ExportTarget::Windows,
+            ExportTarget::Linux,
+        ] {
+            let opts = ExportOptions {
+                target,
+                ..ExportOptions::default()
+            };
+            assert!(!export_requires_web(&opts), "{target:?}");
+            assert_eq!(opts.resolved_backend(), DesktopBackend::Native);
+        }
+        let web_opts = ExportOptions::default();
+        assert!(export_requires_web(&web_opts));
+        assert!(resolve_export_web(project, None, &web_opts).ends_with("web"));
+
+        let webview_opts = ExportOptions {
+            target: ExportTarget::Macos,
+            backend: Some(DesktopBackend::Webgl),
+            ..ExportOptions::default()
+        };
+        assert!(export_requires_web(&webview_opts));
+
+        let include_web_opts = ExportOptions {
+            target: ExportTarget::Macos,
+            include_web: true,
+            ..ExportOptions::default()
+        };
+        assert!(export_requires_web(&include_web_opts));
     }
 }

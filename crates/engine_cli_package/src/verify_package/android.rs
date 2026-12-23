@@ -36,15 +36,13 @@ struct Tools {
     java: PathBuf,
 }
 
-fn env_path(name: &str) -> Result<PathBuf, String> {
-    std::env::var_os(name)
-        .map(PathBuf::from)
-        .ok_or_else(|| format!("{name} is not set"))
-}
-
 /// `ENGINE_ANDROID_BUILD_TOOLS` or the highest installed build-tools with `aapt2`.
 fn build_tools_dir() -> Result<PathBuf, String> {
-    let root = env_path("ANDROID_HOME")?.join("build-tools");
+    let root = crate::export::android::env::android_home()
+        .ok_or_else(|| {
+            "ANDROID_HOME is not set and no standard Android SDK installation was found".to_owned()
+        })?
+        .join("build-tools");
     if let Ok(name) = std::env::var("ENGINE_ANDROID_BUILD_TOOLS")
         && !name.is_empty()
     {
@@ -64,14 +62,18 @@ fn build_tools_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no build-tools with aapt2 under {}", root.display()))
 }
 
-/// A tool of the NDK's LLVM toolchain (`ANDROID_NDK_HOME`).
+/// A tool of the NDK's LLVM toolchain (`ANDROID_NDK_HOME` or auto-discovered SDK NDK).
 fn ndk_tool(name: &str) -> Result<PathBuf, String> {
     let host = if cfg!(target_os = "macos") {
         "darwin-x86_64"
     } else {
         "linux-x86_64"
     };
-    Ok(env_path("ANDROID_NDK_HOME")?
+    Ok(crate::export::android::env::android_ndk_home()
+        .ok_or_else(|| {
+            "ANDROID_NDK_HOME is not set and no standard Android NDK installation was found"
+                .to_owned()
+        })?
         .join("toolchains/llvm/prebuilt")
         .join(host)
         .join("bin")
@@ -133,7 +135,9 @@ pub fn library_abi_check(library: &Path) -> Result<String, String> {
 
 fn tools() -> Result<Tools, String> {
     let build_tools = build_tools_dir()?;
-    let java_home = env_path("JAVA_HOME")?;
+    let java_home = crate::export::android::env::java_home().ok_or_else(|| {
+        "JAVA_HOME is not set and no standard JDK 17+ installation was found".to_owned()
+    })?;
     let bundletool = std::env::var_os("ENGINE_BUNDLETOOL")
         .map(PathBuf::from)
         .or_else(|| {

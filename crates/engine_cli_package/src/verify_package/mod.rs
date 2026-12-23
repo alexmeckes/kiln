@@ -15,6 +15,7 @@ use std::path::Path;
 
 pub mod android;
 pub mod desktop;
+pub mod ios;
 pub mod web;
 mod zip;
 
@@ -120,6 +121,7 @@ pub fn verify_with_options(
 
     let detected = match manifest["target"].as_str() {
         Some("android") => Some(ExportTarget::Android),
+        Some("ios") => Some(ExportTarget::Ios),
         Some("windows") => Some(ExportTarget::Windows),
         Some("macos") => Some(ExportTarget::Macos),
         Some("linux") => Some(ExportTarget::Linux),
@@ -171,6 +173,19 @@ pub fn verify_with_options(
             }
             let checks = android::verify(package, &manifest, expect_channel);
             Ok(json!({"passed": checks.iter().all(|c| c.passed), "checks": checks}))
+        }
+        Some(ExportTarget::Ios) => {
+            if steam.is_steam_targeted() {
+                return Err(CliError::new(
+                    "invalid_verify_options",
+                    "--require-steam and --steam-appid apply only to desktop packages",
+                    json!({ "target": "ios" }),
+                ));
+            }
+            let checks = ios::verify(package, &manifest, expect_channel);
+            Ok(
+                json!({"passed": checks.iter().all(|c| c.passed), "target": "ios", "checks": checks}),
+            )
         }
         Some(ExportTarget::Windows | ExportTarget::Macos | ExportTarget::Linux) => {
             let checks = desktop::verify_with_steam(package, &manifest, steam);
