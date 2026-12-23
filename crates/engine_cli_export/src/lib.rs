@@ -231,6 +231,13 @@ pub trait ExportHost {
         config: engine_desktop::DesktopConfig,
         steam_appid: Option<u32>,
     ) -> Result<Value, CliError>;
+    fn export_independent_mobile_native_only(
+        &self,
+        relative: &str,
+        output: &Path,
+        options: &ExportOptions,
+        config: engine_desktop::DesktopConfig,
+    ) -> Result<Value, CliError>;
 }
 
 pub fn export_with_options(
@@ -389,6 +396,25 @@ pub fn export_with_options(
             native_only_reason(project, web, options.native_only, options.include_web)
     {
         return export_native_only(project, relative, output, &options, config.clone(), reason);
+    }
+    // A native mobile export (iOS or Android dev APK without platform.toml)
+    // contains no browser runtime and can compile the project's native release
+    // worker automatically without requiring wasm-bindgen or a separate pre-build.
+    if let Some(config) = &desktop
+        && !engine_runtime::has_application()
+        && engine_cli_toolchain::has_manifest(project.root())
+        && !is_scripted
+        && (options.target == ExportTarget::Ios
+            || (options.target == ExportTarget::Android
+                && options.package == PackageKind::Dev
+                && !project.root().join("platform.toml").is_file()))
+    {
+        return project.export_independent_mobile_native_only(
+            relative,
+            output,
+            &options,
+            config.clone(),
+        );
     }
     if let Some(result) = project.dispatch(
         "export",

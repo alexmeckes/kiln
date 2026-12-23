@@ -82,7 +82,9 @@ impl Project {
         report.finish(self.root())
     }
     fn doctor_sources(&self, request: &DoctorRequest, report: &mut Report) -> Result<(), CliError> {
-        let build = if crate::toolchain::has_manifest(self.root()) {
+        let build = if crate::toolchain::has_manifest(self.root())
+            && !crate::scripted_runtime::is_scripted_project(self.root())
+        {
             let value = crate::toolchain::observe_current_build(self.root())?;
             report.observations.insert("build".into(), json!({"build_id":value["build_id"],"identities":value["identities"],"source_hash":value["source_hash"]}));
             Some(value)

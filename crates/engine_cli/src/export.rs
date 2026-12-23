@@ -92,6 +92,76 @@ impl ExportHost for Project {
             },
         )
     }
+    fn export_independent_mobile_native_only(
+        &self,
+        relative: &str,
+        output: &Path,
+        options: &ExportOptions,
+        config: engine_desktop::DesktopConfig,
+    ) -> Result<Value, CliError> {
+        use crate::toolchain::{BuildProfile, native_play};
+        let profile = BuildProfile::Release;
+        let sdk = crate::toolchain::manifest(self.root())?.1.engine_path;
+        let (build, selection) = native_play::native_play_build(self.root(), profile)?;
+        let expected = build.expected();
+        let root = self.root().to_path_buf();
+        let mut exported = match options.target {
+            ExportTarget::Ios => engine_cli_export::ios::package_with(
+                engine_cli_export::ios::PackageSpec {
+                    project: self,
+                    relative,
+                    output,
+                    config,
+                    sdk: &sdk,
+                    platform: options.ios_platform.unwrap_or_default(),
+                    expected: Some(&expected),
+                },
+                |player| {
+                    let _selection = selection;
+                    native_play::stage_content(
+                        &root,
+                        &build,
+                        relative,
+                        player,
+                        native_play::ContentPurpose::Export,
+                    )
+                },
+            )?,
+            ExportTarget::Android => engine_cli_export::android::package_dev_with(
+                engine_cli_export::android::DevPackageSpec {
+                    project: self,
+                    relative,
+                    output,
+                    config,
+                    sdk: &sdk,
+                    options,
+                    expected: Some(&expected),
+                },
+                |player| {
+                    let _selection = selection;
+                    native_play::stage_content(
+                        &root,
+                        &build,
+                        relative,
+                        player,
+                        native_play::ContentPurpose::Export,
+                    )
+                },
+            )?,
+            other => {
+                return Err(CliError::new(
+                    "invalid_export_options",
+                    "Native-only mobile export requires --target ios or --target android",
+                    serde_json::json!({"target": other}),
+                ));
+            }
+        };
+        exported["web_build"] = serde_json::json!({
+            "status": "skipped",
+            "reason": "mobile_native_default"
+        });
+        Ok(exported)
+    }
 }
 
 impl Project {

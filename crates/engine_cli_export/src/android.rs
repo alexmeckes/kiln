@@ -81,7 +81,7 @@ pub fn bindings_file(
 ) -> Result<Option<Vec<u8>>, CliError> {
     let catalog = engine_runtime::application_catalog().map_err(engine_cli_core::runtime_error)?;
     let bytes = platform::read(project.root())?;
-    if engine_cli_toolchain::has_manifest(project.root()) {
+    if engine_cli_toolchain::has_manifest(project.root()) && !is_scripted_project(project.root()) {
         let build = project.production_build()?;
         engine_cli_toolchain::verify_web_binding_input(project.root(), &build, bytes.as_deref())?;
     }
@@ -172,6 +172,27 @@ fn stage<T>(
     result
 }
 
+fn discovered_toolchain_paths() -> engine_cli_toolchain::AndroidToolchainPaths {
+    let discovered = android_env::discover();
+    engine_cli_toolchain::AndroidToolchainPaths {
+        android_home: discovered.android_home.map(|r| r.path),
+        android_ndk_home: discovered.android_ndk_home.map(|r| r.path),
+        java_home: discovered.java_home.map(|r| r.path),
+    }
+}
+
+/// Parameters for staging and packaging an Android development APK with a
+/// caller-supplied content stager (used by native-only 1-command mobile export).
+pub struct DevPackageSpec<'a> {
+    pub project: &'a dyn ExportHost,
+    pub relative: &'a str,
+    pub output: &'a Path,
+    pub config: engine_desktop::DesktopConfig,
+    pub sdk: &'a Path,
+    pub options: &'a ExportOptions,
+    pub expected: Option<&'a engine_cli_toolchain::desktop::ExpectedBuild>,
+}
+
 /// Admitted content under `staging/resources` and the native library built from it.
 struct Built {
     exported: Value,
@@ -179,12 +200,14 @@ struct Built {
     library: PathBuf,
 }
 
-fn build_content(
+fn build_content_with(
     source: &Source,
     staging: &Path,
     config: &mut engine_desktop::DesktopConfig,
     sdk: &Path,
     features: &[&str],
+    expected: Option<&engine_cli_toolchain::desktop::ExpectedBuild>,
+    stage_content: impl FnOnce(&Path) -> Result<Value, CliError>,
 ) -> Result<Built, CliError> {
     let Source {
         project,
@@ -201,7 +224,7 @@ fn build_content(
     let resources = staging.join("resources");
     fs::create_dir(&resources).map_err(|e| CliError::io(&resources, e))?;
     let player = resources.join("player");
-    let exported = project.export_bundled_native_content(relative, &player)?;
+    let exported = stage_content(&player)?;
     if exported["manifest"]["entry_kind"] != "scene" {
         return Err(CliError::new(
             "android_content",
@@ -221,10 +244,12 @@ fn build_content(
         &resources.join("desktop.json"),
         &serde_json::to_vec_pretty(&config).map_err(engine_cli_core::serialization_error)?,
     )?;
-    let build = engine_cli_toolchain::build_android_player(project.root(), sdk, features)
-        .map_err(enrich_android_env_error)?;
-    if let Some(expected) = exported["manifest"]["application_build"]["source_hash"].as_str()
-        && build["application_source_hash"].as_str() != Some(expected)
+    let paths = discovered_toolchain_paths();
+    let build =
+        engine_cli_toolchain::build_android_player(project.root(), sdk, features, expected, &paths)
+            .map_err(enrich_android_env_error)?;
+    if let Some(expected_hash) = exported["manifest"]["application_build"]["source_hash"].as_str()
+        && build["application_source_hash"].as_str() != Some(expected_hash)
     {
         return Err(CliError::new(
             "android_build_changed",
@@ -251,6 +276,20 @@ fn build_content(
     })
 }
 
+fn build_content(
+    source: &Source,
+    staging: &Path,
+    config: &mut engine_desktop::DesktopConfig,
+    sdk: &Path,
+    features: &[&str],
+) -> Result<Built, CliError> {
+    let project = source.project;
+    let relative = source.relative;
+    build_content_with(source, staging, config, sdk, features, None, |player| {
+        project.export_bundled_native_content(relative, player)
+    })
+}
+
 fn publish(staging: &Path, output: &Path, manifest: Value) -> Result<Value, CliError> {
     atomic_write_new(
         &staging.join("export-manifest.json"),
@@ -259,6 +298,56 @@ fn publish(staging: &Path, output: &Path, manifest: Value) -> Result<Value, CliE
     require_fresh_output(output)?;
     fs::rename(staging, output).map_err(|e| CliError::io(output, e))?;
     Ok(json!({"output":output,"manifest":manifest}))
+}
+
+pub fn package_dev_with(
+    spec: DevPackageSpec<'_>,
+    stage_content: impl FnOnce(&Path) -> Result<Value, CliError>,
+) -> Result<Value, CliError> {
+    let DevPackageSpec {
+        project,
+        relative,
+        output,
+        mut config,
+        sdk,
+        options,
+        expected,
+    } = spec;
+    let source = Source {
+        project,
+        relative,
+        platform_json: None,
+    };
+    let legacy = match read_icon(options)? {
+        Some(icon::Icon::Legacy(path)) => Some(path),
+        _ => None,
+    };
+    let paths = discovered_toolchain_paths();
+    stage(output, |staging| {
+        let features = engine_cli_toolchain::android_features(PackageKind::Dev, options.channel);
+        let built = build_content_with(
+            &source,
+            staging,
+            &mut config,
+            sdk,
+            features,
+            expected,
+            stage_content,
+        )?;
+        engine_cli_toolchain::package_android_apk(
+            sdk,
+            source.project.root(),
+            staging,
+            &built.library,
+            options.orientation.map(Orientation::name),
+            legacy.as_deref(),
+            &paths,
+        )
+        .map_err(enrich_android_env_error)?;
+        let (apk_sha256, _) = bounded_file_digest(&staging.join("game.apk"), 384 * 1024 * 1024)?;
+        let manifest = json!({"format_version":1,"package_kind":"android_player","runtime":"native","target":"android","abi":"arm64-v8a","min_sdk":26,"target_sdk":35,"signing":"development","app_id":config.app_id,"app_name":config.app_name,"apk":"game.apk","sha256":apk_sha256,"build":built.build,"content":built.exported["manifest"],"acceptance":"not_run"});
+        publish(staging, output, manifest)
+    })
 }
 
 fn package_dev(
@@ -272,6 +361,7 @@ fn package_dev(
         Some(icon::Icon::Legacy(path)) => Some(path),
         _ => None,
     };
+    let paths = discovered_toolchain_paths();
     stage(output, |staging| {
         let features = engine_cli_toolchain::android_features(PackageKind::Dev, options.channel);
         let built = build_content(source, staging, &mut config, sdk, features)?;
@@ -282,6 +372,7 @@ fn package_dev(
             &built.library,
             options.orientation.map(Orientation::name),
             legacy.as_deref(),
+            &paths,
         )
         .map_err(enrich_android_env_error)?;
         let (apk_sha256, _) = bounded_file_digest(&staging.join("game.apk"), 384 * 1024 * 1024)?;
@@ -449,7 +540,8 @@ fn licence_notices(
     sdk: &Path,
     merged: &modules::Merged,
 ) -> Result<(String, usize), CliError> {
-    let independent = engine_cli_toolchain::has_manifest(project.root());
+    let independent =
+        engine_cli_toolchain::has_manifest(project.root()) && !is_scripted_project(project.root());
     let sdk = fs::canonicalize(sdk).map_err(|e| CliError::io(sdk, e))?;
     let manifest = if independent {
         let root = fs::canonicalize(project.root()).map_err(|e| CliError::io(project.root(), e))?;

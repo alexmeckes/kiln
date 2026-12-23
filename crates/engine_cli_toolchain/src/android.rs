@@ -9,8 +9,37 @@ use crate::{
     store::{bounded_file_digest, json_digest, read_bounded},
 };
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 const TRIPLE: &str = "aarch64-linux-android";
+
+/// Optional resolved Android toolchain directories supplied by zero-config
+/// discovery (or left empty to fall back to process environment variables).
+#[derive(Clone, Debug, Default)]
+pub struct AndroidToolchainPaths {
+    pub android_home: Option<PathBuf>,
+    pub android_ndk_home: Option<PathBuf>,
+    pub java_home: Option<PathBuf>,
+}
+
+fn find_ndk_bin(ndk: &Path) -> Result<(PathBuf, PathBuf), CliError> {
+    let host_tags: &[&str] = match std::env::consts::OS {
+        "macos" => &["darwin-x86_64", "darwin-arm64"],
+        "linux" => &["linux-x86_64"],
+        _ => return Err(error("Initial Android export requires macOS or Linux")),
+    };
+    for tag in host_tags {
+        let bin = ndk.join("toolchains/llvm/prebuilt").join(tag).join("bin");
+        let linker = bin.join("aarch64-linux-android26-clang");
+        if linker.is_file() {
+            return Ok((bin, linker));
+        }
+    }
+    Err(error("Missing Android API 26 arm64 NDK linker"))
+}
 /// Play requires 16 KB page-aligned native libraries for API 35+ targets.
 const PAGE_SIZE_LINK_ARG: &str = "-C link-arg=-Wl,-z,max-page-size=16384";
 /// Rust flags of every Android build: the caller's target flags plus the 16 KB link
@@ -86,24 +115,18 @@ pub fn build_android_player(
     project: &Path,
     sdk: &Path,
     features: &[&str],
+    expected: Option<&desktop::ExpectedBuild>,
+    paths: &AndroidToolchainPaths,
 ) -> Result<Value, CliError> {
     let project = fs::canonicalize(project).map_err(|e| CliError::io(project, e))?;
     let sdk = fs::canonicalize(sdk).map_err(|e| CliError::io(sdk, e))?;
-    let ndk = std::env::var_os("ANDROID_NDK_HOME")
+    let ndk = paths
+        .android_ndk_home
+        .clone()
+        .or_else(|| std::env::var_os("ANDROID_NDK_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("ANDROID_NDK_ROOT").map(PathBuf::from))
         .ok_or_else(|| error("Set ANDROID_NDK_HOME to Android NDK 29"))?;
-    let platform = match std::env::consts::OS {
-        "macos" => "darwin-x86_64",
-        "linux" => "linux-x86_64",
-        _ => return Err(error("Initial Android export requires macOS or Linux")),
-    };
-    let bin = Path::new(&ndk)
-        .join("toolchains/llvm/prebuilt")
-        .join(platform)
-        .join("bin");
-    let linker = bin.join("aarch64-linux-android26-clang");
-    if !linker.is_file() {
-        return Err(error("Missing Android API 26 arm64 NDK linker"));
-    }
+    let (bin, linker) = find_ndk_bin(&ndk)?;
     fs::create_dir_all(project.join(".engine")).map_err(|e| CliError::io(&project, e))?;
     // Android and desktop share this project's device-player cache. Use the
     // same lock as desktop compilation and offline cache maintenance.
@@ -116,20 +139,42 @@ pub fn build_android_player(
         .open(&lock_path)
         .map_err(|e| CliError::io(&lock_path, e))?;
     fs2::FileExt::lock_exclusive(&lock).map_err(|e| CliError::io(&lock_path, e))?;
-    let independent = super::has_manifest(&project);
+    let independent =
+        super::has_manifest(&project) && !crate::scripted_runtime::is_scripted_project(&project);
     let settings = super::BuildSettings::for_project(&project)?;
     let before = desktop::native_sdk_inputs(&sdk, settings)?;
-    let status = if independent {
-        super::status(&project)?
+    let selected = if independent {
+        if let Some(expected) = expected {
+            Some(desktop::ExpectedBuild {
+                profile: expected.profile,
+                source_hash: expected.source_hash.clone(),
+                simulation: expected.simulation.clone(),
+                authoring: expected.authoring.clone(),
+            })
+        } else {
+            let status = super::status(&project)?;
+            let release = &status["retained_profiles"]["release"];
+            if release["status"] != "ready" || release["stale"] != false {
+                return Err(error(
+                    "Build the project's matching release application before Android export",
+                ));
+            }
+            Some(desktop::ExpectedBuild {
+                profile: super::BuildProfile::Release,
+                source_hash: release["source_hash"].as_str().unwrap_or("").to_owned(),
+                simulation: release["identities"]["simulation"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+                authoring: release["identities"]["authoring"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+            })
+        }
     } else {
-        Value::Null
+        None
     };
-    let release = &status["retained_profiles"]["release"];
-    if independent && (release["status"] != "ready" || release["stale"] != false) {
-        return Err(error(
-            "Build the project's matching release application before Android export",
-        ));
-    }
     let directory = if independent {
         let manifest =
             android_manifest(&desktop::native_wrapper_manifest(&project, &sdk)?, features)?;
@@ -185,12 +230,13 @@ pub fn build_android_player(
         .current_dir(&directory)
         .env(
             "ENGINE_PROJECT_BUILD_ID",
-            release["identities"]["simulation"].as_str().unwrap_or(""),
+            selected.as_ref().map_or("", |s| s.simulation.as_str()),
         )
         .env(
             "ENGINE_PROJECT_AUTHORING_ID",
-            release["identities"]["authoring"].as_str().unwrap_or(""),
+            selected.as_ref().map_or("", |s| s.authoring.as_str()),
         )
+        .env("ANDROID_NDK_HOME", &ndk)
         .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", &linker)
         .env("CC_aarch64_linux_android", &linker)
         .env(
@@ -219,15 +265,15 @@ pub fn build_android_player(
     if before != desktop::native_sdk_inputs(&sdk, super::BuildSettings::for_project(&project)?)? {
         return Err(error("SDK inputs changed during Android compilation"));
     }
-    if independent
-        && release["current_source_hash"]
-            != super::status(&project)?["retained_profiles"]["release"]["current_source_hash"]
+    if let Some(selected) = &selected
+        && super::status(&project)?["retained_profiles"][selected.profile.name()]["current_source_hash"]
+            != selected.source_hash
     {
         return Err(error("Project inputs changed during Android compilation"));
     }
     let (sha256, bytes) = bounded_file_digest(&path, 128 * 1024 * 1024)?;
     Ok(
-        json!({"library":path,"sha256":sha256,"bytes":bytes,"target":TRIPLE,"runtime":"native","profile":"release","application_source_hash":release["source_hash"],"simulation_identity":release["identities"]["simulation"],"source_hash":json_digest(&before)?,"diagnostics":diagnostics,"cargo_output":artifacts.report.summary()}),
+        json!({"library":path,"sha256":sha256,"bytes":bytes,"target":TRIPLE,"runtime":"native","profile":"release","application_source_hash":selected.as_ref().map(|s| s.source_hash.as_str()),"simulation_identity":selected.as_ref().map(|s| s.simulation.as_str()),"source_hash":json_digest(&before)?,"diagnostics":diagnostics,"cargo_output":artifacts.report.summary()}),
     )
 }
 pub fn package_android_apk(
@@ -237,6 +283,7 @@ pub fn package_android_apk(
     library: &Path,
     orientation: Option<&str>,
     icon: Option<&Path>,
+    paths: &AndroidToolchainPaths,
 ) -> Result<(), CliError> {
     let mut command = Command::new("python3");
     command
@@ -254,6 +301,12 @@ pub fn package_android_apk(
     }
     if let Some(icon) = icon {
         command.arg("--icon").arg(icon);
+    }
+    if let Some(android_home) = &paths.android_home {
+        command.env("ANDROID_HOME", android_home);
+    }
+    if let Some(java_home) = &paths.java_home {
+        command.env("JAVA_HOME", java_home);
     }
     run_command(command, &mut Vec::new(), CargoPhase::DesktopBuild)?;
     Ok(())

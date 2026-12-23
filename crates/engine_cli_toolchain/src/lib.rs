@@ -104,7 +104,9 @@ pub use source_inputs::{
 };
 
 #[cfg(feature = "full")]
-pub use android::{build_android_player, features as android_features, package_android_apk};
+pub use android::{
+    AndroidToolchainPaths, build_android_player, features as android_features, package_android_apk,
+};
 #[cfg(feature = "full")]
 pub use build_ops::{
     BuildSelectionGuard, MAX_HISTORICAL_BUILD_SCAN, artifact_path, bindgen_args, bindgen_package,
