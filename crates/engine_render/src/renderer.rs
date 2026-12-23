@@ -455,12 +455,25 @@ pub struct SceneRenderer {
     sprite_batch_count: u32,
     sprite_visibility: sprites::VisibilityStatistics,
     sprite_batches: Arc<engine_model::SpriteBatches2d>,
+    sprite_batches_revision: u64,
     empty_sprite_batches: Arc<engine_model::SpriteBatches2d>,
     interpolated_sprite_batches: Arc<engine_model::SpriteBatches2d>,
     validated_sprite_batch_pair: Option<(
         Arc<engine_model::SpriteBatches2d>,
         Arc<engine_model::SpriteBatches2d>,
     )>,
+    static_sprite_batch_cache: StaticSpriteBatchCache,
+    static_particle_cache: StaticParticleCache,
+    large_sprite_chunk_hashes: Vec<[u8; 32]>,
+    sprite_buffer_write_gen: u64,
+    particle_buffer_write_gen: u64,
+    textures_generation: u64,
+    #[cfg(test)]
+    sprite_buffer_uploads: u64,
+    #[cfg(test)]
+    particle_buffer_uploads: u64,
+    #[cfg(test)]
+    queue_submits: u64,
     post_passes: post::Passes,
     render_cache: Rc<RefCell<post::Cache>>,
     hdr_supported: bool,
@@ -490,6 +503,11 @@ pub struct SceneRenderer {
     camera_uniform_uploads: u64,
     camera_layout: wgpu::BindGroupLayout,
     camera_group: wgpu::BindGroup,
+    /// Persistent per-secondary-view camera uniform slots (at most `MAX_RENDER_VIEWS = 4`),
+    /// so multi-view frames record all views into one command encoder without clobbering
+    /// `camera_buffer` and skip redundant per-view camera uploads across static frames.
+    secondary_camera_uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup, Option<Box<Uniforms>>)>,
+    active_camera_slot: u8,
     shadow_group: wgpu::BindGroup,
     /// A 1x1 depth texture cleared to 1.0 until the first frame that needs the
     /// real directional map or local atlas (`stability::ensure_shadow_targets`).
@@ -575,6 +593,7 @@ pub struct SceneRenderer {
     next_static_buffer_id: u64,
     prepared_transforms: Vec<PreparedTransform>,
     prepared_transforms_key: Option<(usize, usize)>,
+    frame_prep: FramePrep,
     shadow_cache: ShadowMapCache,
     frame_lights: Option<FrameLightsCache>,
     material_binding_creations: u64,
@@ -654,6 +673,27 @@ pub struct SceneRenderer {
 }
 
 impl SceneRenderer {
+    #[inline]
+    pub(super) fn active_camera_group(&self) -> &wgpu::BindGroup {
+        if self.active_camera_slot == 0 {
+            &self.camera_group
+        } else {
+            &self.secondary_camera_uniforms[(self.active_camera_slot - 1) as usize].1
+        }
+    }
+
+    /// Submit any open command encoder from prior views before overwriting a shared GPU buffer.
+    #[inline]
+    pub(super) fn flush_open_encoder(&mut self, open_encoder: &mut Option<wgpu::CommandEncoder>) {
+        if let Some(encoder) = open_encoder.take() {
+            self.queue.submit([encoder.finish()]);
+            #[cfg(test)]
+            {
+                self.queue_submits += 1;
+            }
+        }
+    }
+
     fn logical_viewport(&self) -> [f32; 2] {
         #[cfg(target_arch = "wasm32")]
         {

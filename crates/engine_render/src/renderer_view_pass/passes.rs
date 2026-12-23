@@ -263,7 +263,7 @@ impl SceneRenderer {
             // opaque geometry covers it consistently, including low-precision WebGL depth paths.
             if ctx.grid_count > 0 {
                 pass.set_pipeline(&self.scene_pipelines().grid);
-                pass.set_bind_group(0, &self.camera_group, &[]);
+                pass.set_bind_group(0, self.active_camera_group(), &[]);
                 pass.set_vertex_buffer(0, self.line_buffer.slice(..));
                 pass.draw(0..ctx.grid_count, 0..1);
             }
@@ -683,7 +683,7 @@ impl SceneRenderer {
                 xy_quad_pipeline = Some(pipeline_key);
             }
             if !xy_quad_shared_bound {
-                pass.set_bind_group(0, &self.camera_group, &[]);
+                pass.set_bind_group(0, self.active_camera_group(), &[]);
                 pass.set_bind_group(3, soft_group, &[]);
                 pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
                 xy_quad_shared_bound = true;
@@ -791,7 +791,7 @@ impl SceneRenderer {
             });
             self.set_world_viewport(&mut pass, target.size);
             pass.set_vertex_buffer(0, self.line_buffer.slice(..));
-            pass.set_bind_group(0, &self.camera_group, &[]);
+            pass.set_bind_group(0, self.active_camera_group(), &[]);
             if line_counts.debug_depth_end > line_counts.editor_count {
                 pass.set_pipeline(&self.debug_depth_pipeline);
                 pass.draw(line_counts.editor_count..line_counts.debug_depth_end, 0..1);

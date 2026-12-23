@@ -185,6 +185,12 @@ impl Sky {
         }
     }
 
+    pub fn would_upload(&self, params: &SkyParams<'_>) -> bool {
+        let uniforms = SkyUniforms::new(params);
+        let bits: [u32; SKY_UNIFORM_WORDS] = bytemuck::cast(uniforms);
+        self.last_uniforms.get() != Some(bits)
+    }
+
     pub fn upload(&self, queue: &wgpu::Queue, params: &SkyParams<'_>) {
         let uniforms = SkyUniforms::new(params);
         let bits: [u32; SKY_UNIFORM_WORDS] = bytemuck::cast(uniforms);

@@ -55,6 +55,7 @@ impl SceneRenderer {
     ) -> Result<(), RenderError> {
         batches.validate().map_err(error)?;
         self.sprite_batches = Arc::new(batches);
+        self.sprite_batches_revision = self.sprite_batches_revision.wrapping_add(1);
         Ok(())
     }
     /// Install shared game-owned 2D sprite batches without cloning the instance vectors.
@@ -68,6 +69,7 @@ impl SceneRenderer {
         }
         batches.validate().map_err(error)?;
         self.sprite_batches = batches;
+        self.sprite_batches_revision = self.sprite_batches_revision.wrapping_add(1);
         Ok(())
     }
     /// Interpolate and install two game-owned 2D sprite batch snapshots at `alpha` in `[0, 1]`,
@@ -85,6 +87,7 @@ impl SceneRenderer {
         engine_model::interpolate_sprite_batches_validated_into(previous, current, alpha, target)
             .map_err(error)?;
         self.sprite_batches = Arc::clone(&self.interpolated_sprite_batches);
+        self.sprite_batches_revision = self.sprite_batches_revision.wrapping_add(1);
         Ok(())
     }
     /// Zero-alloc pooled interpolation for shared `PoseFrame` sprite batch brackets:
@@ -120,6 +123,7 @@ impl SceneRenderer {
         engine_model::interpolate_sprite_batches_validated_into(&previous, &current, alpha, target)
             .map_err(error)?;
         self.sprite_batches = Arc::clone(&self.interpolated_sprite_batches);
+        self.sprite_batches_revision = self.sprite_batches_revision.wrapping_add(1);
         Ok(())
     }
     /// Clear any staged game-owned 2D sprite batches from subsequent draws.
@@ -127,6 +131,7 @@ impl SceneRenderer {
         self.validated_sprite_batch_pair = None;
         if !self.sprite_batches.batches.is_empty() {
             self.sprite_batches = Arc::clone(&self.empty_sprite_batches);
+            self.sprite_batches_revision = self.sprite_batches_revision.wrapping_add(1);
         }
     }
     /// Read the currently staged game-owned 2D sprite batches.
@@ -174,7 +179,9 @@ impl SceneRenderer {
     ) -> Result<post::SelectedConfig<'a>, RenderError> {
         if !presence.render_pipeline && !presence.view_texture {
             let config = Rc::clone(&self.render_cache.borrow().manual);
-            config.validate().map_err(error)?;
+            if *self.render_cache.borrow().active_config != *config {
+                config.validate().map_err(error)?;
+            }
             self.validate_post_materials(&config.post)?;
             return Ok(post::SelectedConfig::Shared(config));
         }
@@ -196,12 +203,17 @@ impl SceneRenderer {
             None => post::SelectedConfig::Shared(Rc::clone(&self.render_cache.borrow().manual)),
         };
         // Targets are shared by every configuration with the same allocation, so
-        // the live fields of the selected one are validated here, every time.
-        config.validate().map_err(error)?;
+        // the live fields of the selected one are validated here, every time it
+        // differs from the last validated active config (NaN != NaN forces validation).
+        if *self.render_cache.borrow().active_config != *config {
+            config.validate().map_err(error)?;
+        }
         self.validate_post_materials(&config.post)?;
         for entity in entities {
             // Dormant pipelines can become active without an asset-load boundary.
-            if let Some(pipeline) = &entity.render_pipeline {
+            if let Some(pipeline) = entity.render_pipeline.as_deref()
+                && !selected.is_some_and(|s| std::ptr::eq(s, pipeline))
+            {
                 pipeline.validate().map_err(error)?;
                 self.validate_post_materials(&pipeline.post)?;
             }
@@ -456,8 +468,9 @@ impl SceneRenderer {
         if cache.prepared.iter().any(|prepared| prepared.key == key) {
             // The allocation exists; only the live configuration changes.
             if manual {
-                cache.presentation_config = config.clone();
-                cache.manual = Rc::new(config);
+                let shared = Rc::new(config);
+                cache.presentation_config = Rc::clone(&shared);
+                cache.manual = shared;
                 cache.manual_key = key;
             }
             return Ok(platform::ready(None));
@@ -504,8 +517,9 @@ impl SceneRenderer {
                 return Err(error("Render configuration preparation was superseded"));
             }
             if manual {
-                cache.presentation_config = config.clone();
-                cache.manual = Rc::new(config);
+                let shared = Rc::new(config);
+                cache.presentation_config = Rc::clone(&shared);
+                cache.manual = shared;
                 cache.manual_key = key;
             }
             cache.commit(candidate);

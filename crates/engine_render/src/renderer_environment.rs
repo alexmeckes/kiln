@@ -82,7 +82,8 @@ pub(super) struct Selection<'a> {
     pub intensity: f32,
     pub rotation: f32,
 }
-struct Probe<'a> {
+#[derive(Clone, Copy)]
+pub(super) struct Probe<'a> {
     source: Selection<'a>,
     center: Vec3,
     radius: f32,
@@ -93,9 +94,20 @@ pub(super) struct Frame<'a> {
     global: Option<Selection<'a>>,
     probes: Vec<Probe<'a>>,
 }
+impl<'a> Frame<'a> {
+    pub fn into_probes(self) -> Vec<Probe<'a>> {
+        self.probes
+    }
+}
 pub(super) fn frame(entities: &[RenderEntity]) -> Result<Frame<'_>, String> {
+    frame_with_probes(entities, Vec::new())
+}
+pub(super) fn frame_with_probes<'a>(
+    entities: &'a [RenderEntity],
+    mut probes: Vec<Probe<'a>>,
+) -> Result<Frame<'a>, String> {
     let mut global = None;
-    let mut probes = Vec::new();
+    probes.clear();
     for e in entities {
         if let Some(v) = &e.environment_lighting {
             v.validate()?;

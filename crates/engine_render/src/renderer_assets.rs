@@ -513,8 +513,12 @@ impl SceneRenderer {
             references.instance_tables.contains(&c.table) && references.meshes.contains(&c.mesh)
         });
         self.assets.retain(|id, _| references.meshes.contains(id));
+        let prev_textures = self.textures.len();
         self.textures
             .retain(|id, _| references.textures.contains(id));
+        if self.textures.len() != prev_textures {
+            self.textures_generation = self.textures_generation.wrapping_add(1);
+        }
         Ok(())
     }
     pub fn retain_render_assets(&mut self, references_json: &str) -> Result<(), RenderError> {
@@ -527,6 +531,7 @@ impl SceneRenderer {
     pub fn remove_texture(&mut self, asset_id: &str) {
         self.materials.clear();
         self.textures.remove(asset_id);
+        self.textures_generation = self.textures_generation.wrapping_add(1);
         self.material_alpha_test_generation = self.material_alpha_test_generation.wrapping_add(1);
         self.opaque_bundles.invalidate();
         self.shadow_cache.invalidate_all();
@@ -925,6 +930,12 @@ impl SceneRenderer {
             TextureKey::View(id) => &self.view_textures[id.0 as usize].1,
         }
     }
+    #[inline]
+    pub(super) fn materials_all_admitted(&self, used: &FastSet<MaterialKey>) -> bool {
+        self.materials.len() == used.len()
+            && used.iter().all(|key| self.materials.contains_key(key))
+    }
+
     pub(super) fn admit_materials(
         &mut self,
         used: &FastSet<MaterialKey>,
@@ -934,9 +945,7 @@ impl SceneRenderer {
         }
         // Warm static views (including repeated secondary views) need neither a
         // retirement scan nor any pool work when every required key is already live.
-        if self.materials.len() == used.len()
-            && used.iter().all(|key| self.materials.contains_key(key))
-        {
+        if self.materials_all_admitted(used) {
             return Ok(());
         }
         // All views submit before the next view updates buffers. Only absent keys

@@ -189,7 +189,7 @@ impl SceneRenderer {
         if batches.is_empty() {
             return;
         }
-        pass.set_bind_group(0, &self.camera_group, &[]);
+        pass.set_bind_group(0, self.active_camera_group(), &[]);
         pass.set_bind_group(3, soft_group, &[]);
         pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
         for (batch, &material_index) in batches.iter().zip(materials) {
@@ -232,7 +232,7 @@ impl SceneRenderer {
         } else {
             &scene.sprites_cutout_outline
         });
-        pass.set_bind_group(0, &self.camera_group, &[]);
+        pass.set_bind_group(0, self.active_camera_group(), &[]);
         pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
         for batch in batches {
             pass.set_bind_group(1, self.quad_texture(batch), &[]);

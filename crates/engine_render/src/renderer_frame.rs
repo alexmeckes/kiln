@@ -32,9 +32,15 @@ impl SceneRenderer {
         self.surface_cache = surface_cache;
         self.prepared_transforms_key = None;
         self.frame_lights = None;
+        self.frame_prep.clear();
+        self.cpu_staging.clear_preserved_meshes();
+        self.view_containers.recycle();
         let result = self.draw_entities_with_trails_inner(entities, particles, trails, presence);
         self.prepared_transforms_key = None;
         self.frame_lights = None;
+        self.frame_prep.clear();
+        self.cpu_staging.clear_preserved_meshes();
+        self.view_containers.recycle();
         if self.prepared_transforms.capacity() * std::mem::size_of::<PreparedTransform>()
             > staging::PER_BUFFER_LIMIT
         {
@@ -314,12 +320,16 @@ impl SceneRenderer {
         }
         self.active_view_size = prepared.primary.size;
         self.update_camera();
-        {
+        let config_rc = {
             let mut cache = self.render_cache.borrow_mut();
-            if cache.presentation_config != *config {
-                cache.presentation_config = config.as_ref().clone();
+            if *cache.presentation_config == *config {
+                Rc::clone(&cache.presentation_config)
+            } else {
+                let rc = config.to_rc();
+                cache.presentation_config = Rc::clone(&rc);
+                rc
             }
-        }
+        };
         self.drawing_views = true;
         let primary_camera = self.camera;
         let primary_perspective = primary_camera.perspective;
@@ -329,13 +339,14 @@ impl SceneRenderer {
         self.post_pass_count = 0;
         let mut view_receipt_count = 0usize;
         let result: Result<wgpu::CommandEncoder, RenderError> = (|| {
-            // Secondary views submit before the next view writes shared camera,
-            // light and instance buffers. The primary view draws last, so its
-            // command encoder carries straight into final composition and UI in
-            // one single queue submission.
+            // Secondary views share one command encoder with the primary view whenever
+            // no shared GPU buffer is overwritten; any shared-buffer write flushes the
+            // open encoder first so prior views never alias updated uniforms/instances.
+            let mut open_encoder: Option<wgpu::CommandEncoder> = None;
             self.snapping_primary = false;
             let multi_view = !config.views.is_empty();
-            for (view, target) in config.views.iter().zip(&prepared.views) {
+            for (view_idx, (view, target)) in config.views.iter().zip(&prepared.views).enumerate() {
+                self.active_camera_slot = (view_idx + 1) as u8;
                 self.camera = Camera::from_view_camera(&view.camera).map_err(error)?;
                 self.active_view_size = target.size;
                 self.grid = false;
@@ -344,18 +355,21 @@ impl SceneRenderer {
                 let before = self.post_pass_count;
                 let view_debug = matches!(source_entities, std::borrow::Cow::Borrowed(_))
                     .then_some(&frame_debug);
-                self.draw_view(view_pass::ViewDrawRequest {
-                    entities: &source_entities,
-                    particle_instances: particles,
-                    trail_strips: trails,
-                    target,
-                    settings: &config.post,
-                    exclude_view_textures,
-                    pre_debug: view_debug,
-                    presence,
-                    multi_view,
-                    submit_now: true,
-                })?;
+                self.draw_view(
+                    view_pass::ViewDrawRequest {
+                        entities: &source_entities,
+                        particle_instances: particles,
+                        trail_strips: trails,
+                        target,
+                        settings: &config.post,
+                        exclude_view_textures,
+                        pre_debug: view_debug,
+                        presence,
+                        multi_view,
+                        preserve_for_next_view: true,
+                    },
+                    &mut open_encoder,
+                )?;
                 if let Some(slot) = self.view_receipts.get_mut(view_receipt_count) {
                     if slot.id != view.id {
                         slot.id.clear();
@@ -387,6 +401,10 @@ impl SceneRenderer {
                 view_receipt_count += 1;
             }
             self.view_receipts.truncate(view_receipt_count);
+            if has_view_textures {
+                self.flush_open_encoder(&mut open_encoder);
+            }
+            self.active_camera_slot = 0;
             self.snapping_primary = true;
             self.camera = primary_camera;
             self.grid = primary_flags.0;
@@ -434,8 +452,8 @@ impl SceneRenderer {
             let primary_debug = (matches!(primary_entities, std::borrow::Cow::Borrowed(_))
                 || (frame_debug.depth.is_empty() && frame_debug.overlay.is_empty()))
             .then_some(&frame_debug);
-            let encoder = self
-                .draw_view(view_pass::ViewDrawRequest {
+            self.draw_view(
+                view_pass::ViewDrawRequest {
                     entities: &primary_entities,
                     particle_instances: particles,
                     trail_strips: trails,
@@ -445,10 +463,11 @@ impl SceneRenderer {
                     pre_debug: primary_debug,
                     presence,
                     multi_view,
-                    submit_now: false,
-                })?
-                .expect("primary view returns open command encoder");
-            Ok(encoder)
+                    preserve_for_next_view: false,
+                },
+                &mut open_encoder,
+            )?;
+            Ok(open_encoder.expect("primary view returns open command encoder"))
         })();
         (
             self.light_direction,
@@ -471,6 +490,7 @@ impl SceneRenderer {
         ) = host_environment;
         self.shadow_settings = None;
         self.drawing_views = false;
+        self.active_camera_slot = 0;
         self.snapping_primary = true;
         self.camera = primary_camera;
         self.grid = primary_flags.0;
@@ -566,6 +586,10 @@ impl SceneRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         self.ui_overlay.draw(&mut encoder, &view);
         self.queue.submit([encoder.finish()]);
+        #[cfg(test)]
+        {
+            self.queue_submits += 1;
+        }
         if let Some(frame) = frame {
             self.queue.present(frame);
         }
@@ -575,8 +599,8 @@ impl SceneRenderer {
             if cache.active_key != prepared.key {
                 cache.active_key = prepared.key.clone();
             }
-            if cache.active_config != *config {
-                cache.active_config = config.into_owned();
+            if *cache.active_config != *config_rc {
+                cache.active_config = config_rc;
             }
         }
         self.finish_gpu_particles();

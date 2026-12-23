@@ -48,6 +48,8 @@ impl SceneRenderer {
         mesh_particles: &[RenderEntity],
         batches: &[Batch],
         lighting: ViewLightingInputs<'_>,
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+        prior_view_in_encoder: &mut bool,
     ) -> Result<ShadowPlan, RenderError> {
         let ViewLightingInputs {
             exclude_view_textures,
@@ -205,21 +207,65 @@ impl SceneRenderer {
                 1. / self.shadow_size as f32,
             ],
         };
-        let camera_unchanged = self
-            .camera_uniforms_uploaded
-            .as_deref()
-            .is_some_and(|prev| bytemuck::bytes_of(prev) == bytemuck::bytes_of(&uniforms));
-        if !camera_unchanged {
-            self.queue
-                .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniforms));
-            if let Some(cached) = self.camera_uniforms_uploaded.as_deref_mut() {
-                *cached = uniforms;
-            } else {
-                self.camera_uniforms_uploaded = Some(Box::new(uniforms));
+        if self.active_camera_slot == 0 {
+            let camera_unchanged = self
+                .camera_uniforms_uploaded
+                .as_deref()
+                .is_some_and(|prev| bytemuck::bytes_of(prev) == bytemuck::bytes_of(&uniforms));
+            if !camera_unchanged {
+                self.queue
+                    .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniforms));
+                if let Some(cached) = self.camera_uniforms_uploaded.as_deref_mut() {
+                    *cached = uniforms;
+                } else {
+                    self.camera_uniforms_uploaded = Some(Box::new(uniforms));
+                }
+                #[cfg(all(test, not(target_arch = "wasm32")))]
+                {
+                    self.camera_uniform_uploads += 1;
+                }
             }
-            #[cfg(all(test, not(target_arch = "wasm32")))]
-            {
-                self.camera_uniform_uploads += 1;
+        } else {
+            let slot_idx = (self.active_camera_slot - 1) as usize;
+            while self.secondary_camera_uniforms.len() <= slot_idx {
+                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Secondary view camera uniforms"),
+                    size: std::mem::size_of::<Uniforms>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Secondary view camera binding"),
+                    layout: &self.camera_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: self.lighting2d_buffer.as_entire_binding(),
+                        },
+                    ],
+                });
+                self.secondary_camera_uniforms.push((buffer, group, None));
+            }
+            let (buffer, _, uploaded) = &mut self.secondary_camera_uniforms[slot_idx];
+            let camera_unchanged = uploaded
+                .as_deref()
+                .is_some_and(|prev| bytemuck::bytes_of(prev) == bytemuck::bytes_of(&uniforms));
+            if !camera_unchanged {
+                self.queue
+                    .write_buffer(buffer, 0, bytemuck::bytes_of(&uniforms));
+                if let Some(cached) = uploaded.as_deref_mut() {
+                    *cached = uniforms;
+                } else {
+                    *uploaded = Some(Box::new(uniforms));
+                }
+                #[cfg(all(test, not(target_arch = "wasm32")))]
+                {
+                    self.camera_uniform_uploads += 1;
+                }
             }
         }
         if lighting2d_active {
@@ -229,6 +275,10 @@ impl SceneRenderer {
                 .as_deref()
                 .is_some_and(|prev| bytemuck::bytes_of(prev) == bytemuck::bytes_of(lighting2d));
             if !unchanged {
+                if *prior_view_in_encoder {
+                    self.flush_open_encoder(open_encoder);
+                    *prior_view_in_encoder = false;
+                }
                 self.queue
                     .write_buffer(&self.lighting2d_buffer, 0, bytemuck::bytes_of(lighting2d));
                 if let Some(cached) = self.lighting2d_uploaded.as_deref_mut() {
@@ -248,6 +298,10 @@ impl SceneRenderer {
             ];
         } else {
             if self.lighting2d_uploaded.is_some() {
+                if *prior_view_in_encoder {
+                    self.flush_open_encoder(open_encoder);
+                    *prior_view_in_encoder = false;
+                }
                 let default_lighting2d = lighting2d::Uniforms::default();
                 self.queue.write_buffer(
                     &self.lighting2d_buffer,
@@ -394,7 +448,8 @@ impl SceneRenderer {
 
     pub(super) fn encode_shadow_passes(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+        prior_view_in_encoder: &mut bool,
         plan: &ShadowPlan,
         scene: ShadowSceneData<'_>,
         scratch: ShadowPassScratch<'_>,
@@ -434,7 +489,22 @@ impl SceneRenderer {
         let cache_enabled = self.shadow_cache.enabled;
         let (scene_caster_revision, has_program_caster, uses_view_texture) = if plan.casters {
             if cache_enabled {
-                self.sync_scene_caster_revision(batches, camera_eye_bits, presentation_time_bits)
+                if self.frame_prep.opaque_batches_final
+                    && !self.frame_prep.has_lod_chain
+                    && let Some(cached) = self.frame_prep.scene_caster_cache
+                {
+                    cached
+                } else {
+                    let res = self.sync_scene_caster_revision(
+                        batches,
+                        camera_eye_bits,
+                        presentation_time_bits,
+                    );
+                    if self.frame_prep.opaque_batches_final && !self.frame_prep.has_lod_chain {
+                        self.frame_prep.scene_caster_cache = Some(res);
+                    }
+                    res
+                }
             } else {
                 let has_prog = batches
                     .iter()
@@ -614,6 +684,16 @@ impl SceneRenderer {
                             bytemuck::bytes_of(prev) == bytemuck::bytes_of(&far_uniforms)
                         });
                 if !far_unchanged {
+                    if *prior_view_in_encoder {
+                        if let Some(enc) = open_encoder.take() {
+                            self.queue.submit([enc.finish()]);
+                            #[cfg(test)]
+                            {
+                                self.queue_submits += 1;
+                            }
+                        }
+                        *prior_view_in_encoder = false;
+                    }
                     self.queue
                         .write_buffer(far_buffer, 0, bytemuck::bytes_of(&far_uniforms));
                     if let Some(cached) = self.far_shadow_uniforms_uploaded.as_deref_mut() {
@@ -691,6 +771,16 @@ impl SceneRenderer {
                             bytemuck::bytes_of(prev) == bytemuck::bytes_of(&face_uniforms)
                         });
                     if !face_unchanged {
+                        if *prior_view_in_encoder {
+                            if let Some(enc) = open_encoder.take() {
+                                self.queue.submit([enc.finish()]);
+                                #[cfg(test)]
+                                {
+                                    self.queue_submits += 1;
+                                }
+                            }
+                            *prior_view_in_encoder = false;
+                        }
                         self.queue.write_buffer(
                             &self.local_shadow_uniforms[index].0,
                             0,
@@ -723,12 +813,15 @@ impl SceneRenderer {
 
         // Run unified GPU compute frustum culling ONLY across dirty shadow frustums.
         self.prepare_shadow_gpu_cull(
-            encoder,
-            batches,
-            shadow_cull_frustums,
-            shadow_frustum_visible,
-            instance_world_bounds,
-            camera_eye,
+            open_encoder,
+            prior_view_in_encoder,
+            super::batches::ShadowGpuCullRequest {
+                batches,
+                shadow_cull_frustums,
+                shadow_frustum_visible,
+                instance_world_bounds,
+                camera_eye,
+            },
         );
 
         // Directional shadow depth pass: skip completely when all active cascades hit cache;
@@ -756,6 +849,12 @@ impl SceneRenderer {
                     .saturating_add(active as u64);
             } else {
                 let full_clear = !self.shadow_cache.directional_initialized || clean_cascades == 0;
+                let encoder = open_encoder.get_or_insert_with(|| {
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Scene frame"),
+                        })
+                });
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Directional shadow depth"),
                     color_attachments: &[],
@@ -841,6 +940,12 @@ impl SceneRenderer {
                 self.shadow_depth_dirty = true;
             }
         } else if self.shadow_depth_dirty {
+            let encoder = open_encoder.get_or_insert_with(|| {
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Scene frame"),
+                    })
+            });
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Directional shadow depth"),
                 color_attachments: &[],
@@ -885,6 +990,12 @@ impl SceneRenderer {
                         .saturating_add(faces as u64);
                 } else {
                     let full_clear = !self.shadow_cache.local_initialized || clean_faces == 0;
+                    let encoder = open_encoder.get_or_insert_with(|| {
+                        self.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("Scene frame"),
+                            })
+                    });
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("Point, spot and rectangular shadow atlas"),
                         color_attachments: &[],
@@ -965,6 +1076,12 @@ impl SceneRenderer {
                     self.local_shadow_depth_dirty = true;
                 }
             } else {
+                let encoder = open_encoder.get_or_insert_with(|| {
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Scene frame"),
+                        })
+                });
                 let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Point, spot and rectangular shadow atlas"),
                     color_attachments: &[],
