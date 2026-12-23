@@ -258,53 +258,66 @@ where
     parallel::try_map_indexed(requests.len(), min_chunk, |i| eval(&requests[i]))
 }
 
+/// Callbacks for [`traverse_bvh_ordered`].
+#[doc(hidden)]
+pub struct BvhOrderedVisitor<M, T, F, B, P, V> {
+    pub node_meta: M,
+    pub node_tmin: T,
+    pub node_filter: F,
+    pub best_toi: B,
+    pub stop_after_leaf: P,
+    pub visit_entry: V,
+}
+
 /// Ordered nearest-child-first BVH traversal with dynamic `best_toi` pruning.
 #[doc(hidden)]
 #[inline]
-#[allow(clippy::too_many_arguments)]
-pub fn traverse_bvh_ordered<N, S, E>(
+pub fn traverse_bvh_ordered<N, S, E, M, T, F, B, P, V>(
     nodes: &[N],
     order: &[u32],
     state: &mut S,
-    node_meta: impl Fn(&N) -> (u32, u32),
-    mut node_tmin: impl FnMut(&N, f32) -> Option<f32>,
-    mut node_filter: impl FnMut(&N, &S) -> bool,
-    mut best_toi: impl FnMut(&S) -> f32,
-    mut stop_after_leaf: impl FnMut(&S) -> bool,
-    mut visit_entry: impl FnMut(u32, &mut S) -> Result<(), E>,
-) -> Result<(), E> {
+    mut visitor: BvhOrderedVisitor<M, T, F, B, P, V>,
+) -> Result<(), E>
+where
+    M: Fn(&N) -> (u32, u32),
+    T: FnMut(&N, f32) -> Option<f32>,
+    F: FnMut(&N, &S) -> bool,
+    B: FnMut(&S) -> f32,
+    P: FnMut(&S) -> bool,
+    V: FnMut(u32, &mut S) -> Result<(), E>,
+{
     let mut stack = [(0u32, 0.0f32); 64];
     let mut sp = 0usize;
-    if let Some(root_t) = node_tmin(&nodes[0], best_toi(state)) {
+    if let Some(root_t) = (visitor.node_tmin)(&nodes[0], (visitor.best_toi)(state)) {
         stack[sp] = (0, root_t);
         sp += 1;
     }
     while sp > 0 {
         sp -= 1;
         let (node_idx, tmin) = stack[sp];
-        if tmin > best_toi(state) {
+        if tmin > (visitor.best_toi)(state) {
             continue;
         }
         let node = &nodes[node_idx as usize];
-        if !node_filter(node, state) {
+        if !(visitor.node_filter)(node, state) {
             continue;
         }
-        let (first, count) = node_meta(node);
+        let (first, count) = (visitor.node_meta)(node);
         if count > 0 {
             let start = first as usize;
             let end = start + count as usize;
             for &entry_idx in &order[start..end] {
-                visit_entry(entry_idx, state)?;
+                (visitor.visit_entry)(entry_idx, state)?;
             }
-            if stop_after_leaf(state) {
+            if (visitor.stop_after_leaf)(state) {
                 break;
             }
         } else {
             let left = first;
             let right = left + 1;
-            let cur_toi = best_toi(state);
-            let lt = node_tmin(&nodes[left as usize], cur_toi);
-            let rt = node_tmin(&nodes[right as usize], cur_toi);
+            let cur_toi = (visitor.best_toi)(state);
+            let lt = (visitor.node_tmin)(&nodes[left as usize], cur_toi);
+            let rt = (visitor.node_tmin)(&nodes[right as usize], cur_toi);
             match (lt, rt) {
                 (Some(lt), Some(rt)) => {
                     if lt <= rt {

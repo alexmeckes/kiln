@@ -324,20 +324,32 @@ fn same_agent_bits(a: &NavigationAgent2d, b: &NavigationAgent2d) -> bool {
         }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_sample_in_place(
-    state: &mut NavigationAgentState2d,
+struct SampleWrite<'a> {
     tick: u64,
-    prepared: &PreparedNavigation2d,
-    agent: &NavigationAgent2d,
+    prepared: &'a PreparedNavigation2d,
+    agent: &'a NavigationAgent2d,
     profile: NavigationProfile2d,
-    controller: &TopDownController2d,
+    controller: &'a TopDownController2d,
     start: [f32; 2],
     target: Option<[f32; 2]>,
     velocity: [f32; 2],
     crowd: Option<NavigationCrowdSample2d>,
     requested_translation: [f32; 2],
-) {
+}
+
+fn write_sample_in_place(state: &mut NavigationAgentState2d, write: SampleWrite<'_>) {
+    let SampleWrite {
+        tick,
+        prepared,
+        agent,
+        profile,
+        controller,
+        start,
+        target,
+        velocity,
+        crowd,
+        requested_translation,
+    } = write;
     if let Some(sample) = state.sample.as_mut() {
         sample.tick = tick;
         sample.request_revision = state.request.revision;
@@ -893,16 +905,18 @@ fn follow_with_scratch(
                 let agent = world.get::<NavigationAgent2d>(id).unwrap().clone();
                 write_sample_in_place(
                     &mut entry.state,
-                    context.tick,
-                    prepared,
-                    &agent,
-                    follower.profile,
-                    &follower.controller,
-                    follower.start,
-                    entry.next,
-                    resolved_vel,
-                    crowd_sample,
-                    requested_translation,
+                    SampleWrite {
+                        tick: context.tick,
+                        prepared,
+                        agent: &agent,
+                        profile: follower.profile,
+                        controller: &follower.controller,
+                        start: follower.start,
+                        target: entry.next,
+                        velocity: resolved_vel,
+                        crowd: crowd_sample,
+                        requested_translation,
+                    },
                 );
                 *world.get_mut::<NavigationAgentState2d>(id).unwrap() = entry.state;
                 crate::submit_top_down_velocity_once(world, id, resolved_vel)?;
@@ -1014,12 +1028,14 @@ fn follow_with_scratch(
                 let reusable_crowd = state.sample.as_mut().and_then(|s| s.crowd.take());
                 let crowd = crowd::sample_into(
                     world,
-                    id,
-                    follower.start,
-                    follower.profile,
-                    desired,
-                    prepared,
-                    neighbors,
+                    &crowd::CrowdSampleInput {
+                        id,
+                        start: follower.start,
+                        profile: follower.profile,
+                        desired,
+                        grid: prepared,
+                        frame: neighbors,
+                    },
                     reusable_crowd,
                 )?;
                 let velocity = if let Some(sample) = &crowd {
@@ -1040,16 +1056,18 @@ fn follow_with_scratch(
                 );
                 write_sample_in_place(
                     &mut state,
-                    context.tick,
-                    prepared,
-                    agent,
-                    follower.profile,
-                    &follower.controller,
-                    follower.start,
-                    next,
-                    velocity,
-                    crowd,
-                    requested_translation,
+                    SampleWrite {
+                        tick: context.tick,
+                        prepared,
+                        agent,
+                        profile: follower.profile,
+                        controller: &follower.controller,
+                        start: follower.start,
+                        target: next,
+                        velocity,
+                        crowd,
+                        requested_translation,
+                    },
                 );
                 Ok(velocity)
             })();
@@ -1251,12 +1269,14 @@ fn follow_with_scratch(
             let reusable_crowd = state.sample.as_mut().and_then(|s| s.crowd.take());
             let crowd = crowd::sample_into(
                 world,
-                id,
-                follower.start,
-                follower.profile,
-                desired,
-                prepared,
-                neighbors,
+                &crowd::CrowdSampleInput {
+                    id,
+                    start: follower.start,
+                    profile: follower.profile,
+                    desired,
+                    grid: prepared,
+                    frame: neighbors,
+                },
                 reusable_crowd,
             )?;
             let velocity = if let Some(sample) = &crowd {
@@ -1274,16 +1294,18 @@ fn follow_with_scratch(
                 crate::top_down::requested_translation(&follower.controller, velocity, context.dt);
             write_sample_in_place(
                 &mut state,
-                context.tick,
-                prepared,
-                &agent,
-                follower.profile,
-                &follower.controller,
-                follower.start,
-                next,
-                velocity,
-                crowd,
-                requested_translation,
+                SampleWrite {
+                    tick: context.tick,
+                    prepared,
+                    agent: &agent,
+                    profile: follower.profile,
+                    controller: &follower.controller,
+                    start: follower.start,
+                    target: next,
+                    velocity,
+                    crowd,
+                    requested_translation,
+                },
             );
             validation::state(&state)?;
             Ok(velocity)

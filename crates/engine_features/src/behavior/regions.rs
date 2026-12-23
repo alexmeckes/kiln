@@ -382,14 +382,16 @@ pub(super) fn update(
                 .collect();
             let state = runtime::step_one(
                 w,
-                &id,
-                &region.behavior,
                 state,
-                &registry,
-                &signals,
-                ctx,
-                Some(&region.name),
-                group.paused,
+                &runtime::StepOneContext {
+                    id: &id,
+                    source: &region.behavior,
+                    registry: &registry,
+                    delivered: &signals,
+                    context: ctx,
+                    region: Some(&region.name),
+                    paused: group.paused,
+                },
             )?;
             publish_state(w, &id, Some(&region.name), state)?;
         }

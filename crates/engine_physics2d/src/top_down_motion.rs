@@ -127,6 +127,7 @@ struct Hit {
     normal: Vector,
 }
 
+#[derive(Clone, Copy)]
 struct MovingCircle<'a> {
     id: &'a str,
     self_idx: usize,
@@ -164,21 +165,38 @@ fn allows(
         .any(|&(s, l)| &arena[s as usize..(s + l) as usize] == id)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct SweepWorld<'a> {
+    colliders: &'a ColliderSet,
+    obstacles: &'a [ScratchObstacle],
+    aabbs: &'a [Aabb],
+    arena: &'a str,
+    ignored_ids: &'a [(u32, u32)],
+    all_memberships: Group,
+    all_filters: Group,
+}
+
 fn first_hit(
-    colliders: &ColliderSet,
-    obstacles: &[ScratchObstacle],
-    aabbs: &[Aabb],
-    arena: &str,
-    ignored_ids: &[(u32, u32)],
-    self_idx: usize,
-    id: &str,
-    groups: InteractionGroups,
-    shape: &dyn Shape,
+    world: &SweepWorld<'_>,
+    circle: &MovingCircle<'_>,
     pose: &Pose,
     translation: Vector,
     skin: f32,
 ) -> Result<Option<Hit>, String> {
+    let SweepWorld {
+        colliders,
+        obstacles,
+        aabbs,
+        arena,
+        ignored_ids,
+        ..
+    } = *world;
+    let MovingCircle {
+        id,
+        self_idx,
+        groups,
+        shape,
+        ..
+    } = *circle;
     let distance = translation.length();
     let direction = translation / distance;
     let end = Pose::from_translation(translation) * *pose;
@@ -246,21 +264,23 @@ fn first_hit(
     Ok(nearest)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn move_circle(
-    colliders: &ColliderSet,
-    obstacles: &[ScratchObstacle],
-    aabbs: &[Aabb],
-    arena: &str,
-    ignored_ids: &[(u32, u32)],
-    all_memberships: Group,
-    all_filters: Group,
+    world: &SweepWorld<'_>,
     circle: MovingCircle<'_>,
     config: &TopDownController2d,
     desired_velocity: [f32; 2],
     intent_mode: TopDownIntentMode2d,
     context: &TickContext,
 ) -> Result<TopDownReceipt2d, String> {
+    let SweepWorld {
+        colliders,
+        obstacles,
+        aabbs,
+        arena,
+        ignored_ids,
+        all_memberships,
+        all_filters,
+    } = *world;
     let MovingCircle {
         id,
         self_idx,
@@ -336,21 +356,7 @@ fn move_circle(
         if remaining.length_squared() <= 1e-12 {
             break;
         }
-        let Some(hit) = first_hit(
-            colliders,
-            obstacles,
-            aabbs,
-            arena,
-            ignored_ids,
-            self_idx,
-            id,
-            groups,
-            shape,
-            &pose,
-            remaining,
-            config.skin_width,
-        )?
-        else {
+        let Some(hit) = first_hit(world, &circle, &pose, remaining, config.skin_width)? else {
             pose.translation += remaining;
             remaining = Vector::ZERO;
             break;
@@ -511,14 +517,17 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                             .unwrap();
                         let shape = collider.shape();
                         let start_aabb = shape.compute_aabb(&start);
-                        let receipt = move_circle(
+                        let sweep_world = SweepWorld {
                             colliders,
-                            obstacles_ref,
-                            aabbs_ref,
-                            arena_ref,
-                            ignored_ref,
+                            obstacles: obstacles_ref,
+                            aabbs: aabbs_ref,
+                            arena: arena_ref,
+                            ignored_ids: ignored_ref,
                             all_memberships,
                             all_filters,
+                        };
+                        let receipt = move_circle(
+                            &sweep_world,
                             MovingCircle {
                                 id,
                                 self_idx,
@@ -595,14 +604,17 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                         if conflict {
                             let shape = collider.shape();
                             let start_aabb = shape.compute_aabb(&start);
-                            let receipt = move_circle(
+                            let sweep_world = SweepWorld {
                                 colliders,
-                                &scratch.obstacles,
-                                &scratch.aabbs,
-                                &scratch.id_arena,
-                                &scratch.ignored_ids,
+                                obstacles: &scratch.obstacles,
+                                aabbs: &scratch.aabbs,
+                                arena: &scratch.id_arena,
+                                ignored_ids: &scratch.ignored_ids,
                                 all_memberships,
                                 all_filters,
+                            };
+                            let receipt = move_circle(
+                                &sweep_world,
                                 MovingCircle {
                                     id,
                                     self_idx: candidate.self_idx,
@@ -640,14 +652,17 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                             .obstacles
                             .binary_search_by(|other| obstacle_id(&scratch.id_arena, other).cmp(id))
                             .unwrap();
-                        let receipt = move_circle(
+                        let sweep_world = SweepWorld {
                             colliders,
-                            &scratch.obstacles,
-                            &scratch.aabbs,
-                            &scratch.id_arena,
-                            &scratch.ignored_ids,
+                            obstacles: &scratch.obstacles,
+                            aabbs: &scratch.aabbs,
+                            arena: &scratch.id_arena,
+                            ignored_ids: &scratch.ignored_ids,
                             all_memberships,
                             all_filters,
+                        };
+                        let receipt = move_circle(
+                            &sweep_world,
                             MovingCircle {
                                 id,
                                 self_idx,

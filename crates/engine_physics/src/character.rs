@@ -478,19 +478,33 @@ struct CharacterSweepOutcome {
     moved: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn evaluate_character_sweep(
-    physics: &PhysicsState,
-    query_bvh: &Bvh,
-    cache_bodies: &RigidBodySet,
-    cache_colliders: &ColliderSet,
-    end_geometry: Option<&(ColliderSet, Bvh)>,
-    platforms: &[String],
+struct CharacterSweepContext<'a> {
+    physics: &'a PhysicsState,
+    query_bvh: &'a Bvh,
+    cache_bodies: &'a RigidBodySet,
+    cache_colliders: &'a ColliderSet,
+    end_geometry: Option<&'a (ColliderSet, Bvh)>,
+    platforms: &'a [String],
     commanded_platforms: bool,
     has_collision_exceptions: bool,
-    input: &CharacterStepInput,
     dt: f32,
+}
+
+fn evaluate_character_sweep(
+    ctx: &CharacterSweepContext<'_>,
+    input: &CharacterStepInput,
 ) -> Result<CharacterSweepOutcome, String> {
+    let CharacterSweepContext {
+        physics,
+        query_bvh,
+        cache_bodies,
+        cache_colliders,
+        end_geometry,
+        platforms,
+        commanded_platforms,
+        has_collision_exceptions,
+        dt,
+    } = *ctx;
     let entity_handle = input.handle;
     let id = input.id.as_str();
     let config = &input.config;
@@ -990,29 +1004,22 @@ fn step_with_scratch(
             && scratch.inputs.len() >= PARALLEL_CHARACTER_THRESHOLD3D;
         let mut speculative = if use_parallel {
             let inputs_ref = scratch.inputs.as_slice();
-            let physics_ref = &*physics;
-            let bvh_ref = &query_bvh;
-            let bodies_ref = &cache.bodies;
-            let colliders_ref = &cache.colliders;
-            let end_ref = end_geometry.as_ref();
+            let sweep_ctx = CharacterSweepContext {
+                physics: &*physics,
+                query_bvh: &query_bvh,
+                cache_bodies: &cache.bodies,
+                cache_colliders: &cache.colliders,
+                end_geometry: end_geometry.as_ref(),
+                platforms,
+                commanded_platforms,
+                has_collision_exceptions,
+                dt: context.dt,
+            };
             let min_chunk = (inputs_ref.len() / crate::parallel::worker_count()).max(2);
             Some(crate::parallel::try_map_indexed(
                 inputs_ref.len(),
                 min_chunk,
-                |idx| {
-                    evaluate_character_sweep(
-                        physics_ref,
-                        bvh_ref,
-                        bodies_ref,
-                        colliders_ref,
-                        end_ref,
-                        platforms,
-                        commanded_platforms,
-                        has_collision_exceptions,
-                        &inputs_ref[idx],
-                        context.dt,
-                    )
-                },
+                |idx| evaluate_character_sweep(&sweep_ctx, &inputs_ref[idx]),
             )?)
         } else {
             None
@@ -1045,34 +1052,34 @@ fn step_with_scratch(
                         || candidate.query_envelope.intersects(prev_end)
                 });
                 if has_conflict {
-                    evaluate_character_sweep(
+                    let sweep_ctx = CharacterSweepContext {
                         physics,
-                        &query_bvh,
-                        &cache.bodies,
-                        &cache.colliders,
-                        end_geometry.as_ref(),
+                        query_bvh: &query_bvh,
+                        cache_bodies: &cache.bodies,
+                        cache_colliders: &cache.colliders,
+                        end_geometry: end_geometry.as_ref(),
                         platforms,
                         commanded_platforms,
                         has_collision_exceptions,
-                        &input,
-                        context.dt,
-                    )?
+                        dt: context.dt,
+                    };
+                    evaluate_character_sweep(&sweep_ctx, &input)?
                 } else {
                     candidate
                 }
             } else {
-                evaluate_character_sweep(
+                let sweep_ctx = CharacterSweepContext {
                     physics,
-                    &query_bvh,
-                    &cache.bodies,
-                    &cache.colliders,
-                    end_geometry.as_ref(),
+                    query_bvh: &query_bvh,
+                    cache_bodies: &cache.bodies,
+                    cache_colliders: &cache.colliders,
+                    end_geometry: end_geometry.as_ref(),
                     platforms,
                     commanded_platforms,
                     has_collision_exceptions,
-                    &input,
-                    context.dt,
-                )?
+                    dt: context.dt,
+                };
+                evaluate_character_sweep(&sweep_ctx, &input)?
             };
             let link = physics
                 .links

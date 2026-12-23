@@ -210,7 +210,6 @@ pub struct ContactSample {
 
 /// Shared conservative advancement driver over convex child pairs for 2D and 3D adapters.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn resolve_rotation_sweep<const D: u8>(
     request: &RotationSweep,
     a_radii: &[f32],

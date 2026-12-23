@@ -1,7 +1,8 @@
 //! Opt-in measurements from completed solver contacts, never gameplay policy.
 use engine_core::contact_observations::{
-    MAX_CONTACT_PAIRS, MAX_CONTACT_POINTS, MAX_CONTACT_POINTS_PER_PAIR, build_contact_pair,
-    build_contact_point, build_contacts_plugin, dedup_solver_contact_ids, publish_contacts,
+    ContactPointInput, MAX_CONTACT_PAIRS, MAX_CONTACT_POINTS, MAX_CONTACT_POINTS_PER_PAIR,
+    build_contact_pair, build_contact_point, build_contacts_plugin, dedup_solver_contact_ids,
+    publish_contacts,
 };
 use engine_core::{EngineBuilder, EngineWorld, Plugin, TickContext};
 use rapier3d::prelude::SolverFlags;
@@ -108,18 +109,18 @@ fn sample(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
                         .map_or(point.local_p2, |pose| pose.transform_point(point.local_p2)),
                 );
                 let normal = manifold.data.normal;
-                points.push(build_contact_point(
+                points.push(build_contact_point(ContactPointInput {
                     ordinal,
-                    id,
+                    contact: id,
                     clustered,
-                    manifold.subshape1,
-                    manifold.subshape2,
-                    [p1.x, p1.y, p1.z],
-                    [p2.x, p2.y, p2.z],
-                    [normal.x, normal.y, normal.z],
+                    subshape1: manifold.subshape1,
+                    subshape2: manifold.subshape2,
+                    first_point: [p1.x, p1.y, p1.z],
+                    second_point: [p2.x, p2.y, p2.z],
+                    normal: [normal.x, normal.y, normal.z],
                     swapped,
-                    measured.then_some(point.data.impulse),
-                )?);
+                    normal_impulse: measured.then_some(point.data.impulse),
+                })?);
                 total_points += 1;
             }
         }

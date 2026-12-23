@@ -316,25 +316,21 @@ pub(super) fn reconcile_layers(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn plan(
     world: &mut EngineWorld,
-    id: &str,
-    agent: &NavigationAgent,
-    admissions: &mut usize,
     state: &mut NavigationAgentState,
-    prepared: &PreparedNavigation,
+    ctx: &PlanContext<'_>,
     request: NavigationRouteRequest,
-    tick: u64,
+    admissions: &mut usize,
 ) -> Result<(), String> {
     if shared::enabled(world) {
-        return shared::plan(world, id, state, agent, prepared, request, tick, admissions);
+        return shared::plan(world, state, ctx, request, admissions);
     }
     if budgeted::enabled(world) {
-        return budgeted::plan(world, id, state, agent, prepared, request, tick, admissions);
+        return budgeted::plan(world, state, ctx, request, admissions);
     }
-    let route = prepared.route(&request).map_err(|e| e.to_string())?;
-    accept_route(state, route, tick);
+    let route = ctx.prepared.route(&request).map_err(|e| e.to_string())?;
+    accept_route(state, route, ctx.tick);
     Ok(())
 }
 pub(super) fn accept_route(state: &mut NavigationAgentState, route: NavigationRoute, tick: u64) {
@@ -668,16 +664,13 @@ fn follow_with_scratch(
                     state.replan_count = 0;
                 }
                 let request = make_request()?;
-                plan(
-                    world,
+                let plan_ctx = PlanContext {
                     id,
-                    &agent,
-                    &mut admissions,
-                    &mut state,
-                    &derived,
-                    request,
-                    context.tick,
-                )?;
+                    agent: &agent,
+                    prepared: &derived,
+                    tick: context.tick,
+                };
+                plan(world, &mut state, &plan_ctx, request, &mut admissions)?;
                 route_cached_ok = false;
             } else if state.status == NavigationStatus::Following
                 && state.traversal.is_none()
@@ -687,16 +680,13 @@ fn follow_with_scratch(
                 if state.replan_count < agent.max_replans {
                     state.replan_count += 1;
                     let request = make_request()?;
-                    plan(
-                        world,
+                    let plan_ctx = PlanContext {
                         id,
-                        &agent,
-                        &mut admissions,
-                        &mut state,
-                        &derived,
-                        request,
-                        context.tick,
-                    )?;
+                        agent: &agent,
+                        prepared: &derived,
+                        tick: context.tick,
+                    };
+                    plan(world, &mut state, &plan_ctx, request, &mut admissions)?;
                     route_cached_ok = false;
                 } else {
                     state.status = NavigationStatus::Blocked;

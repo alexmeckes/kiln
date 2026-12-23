@@ -3,7 +3,7 @@ use engine_core::{EngineBuilder, EngineWorld, Plugin, TickContext};
 use engine_features::behavior::BehaviorRegistry;
 use engine_features::behavior::interaction::{
     DimensionInteractionFrame, InteractionFrame, InteractionKind, InteractionPair,
-    initialize_dimension_interactions, inspect_dimension_interactions,
+    InteractionPluginSpec, initialize_dimension_interactions, inspect_dimension_interactions,
     reconcile_dimension_interactions, register_interaction_conditions, register_interaction_plugin,
     register_interaction_types, sample_dimension_interactions, validate_dimension_interactions,
 };
@@ -29,20 +29,22 @@ impl Plugin for PhysicsBehaviorPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         register_interaction_plugin::<3>(
             builder,
-            crate::PHYSICS_STATE,
-            PHYSICS_INTERACTION_FRAME,
-            "physics",
-            "PhysicsBehaviorPlugin requires feature types and PhysicsPlugin first",
-            "physics.behavior.initialize",
-            "physics.initialize",
-            "physics.behavior.reconcile",
-            "physics.reconcile",
-            "physics.behavior.observe",
-            "physics.step",
-            initialize,
-            reconcile,
-            sample,
-            validate_restored,
+            InteractionPluginSpec {
+                physics_state_resource: crate::PHYSICS_STATE,
+                frame_resource: PHYSICS_INTERACTION_FRAME,
+                namespace: "physics",
+                missing_error: "PhysicsBehaviorPlugin requires feature types and PhysicsPlugin first",
+                init_sys: "physics.behavior.initialize",
+                after_init: "physics.initialize",
+                reconcile_sys: "physics.behavior.reconcile",
+                after_reconcile: "physics.reconcile",
+                observe_sys: "physics.behavior.observe",
+                after_step: "physics.step",
+                initialize,
+                reconcile,
+                sample,
+                validate_restored,
+            },
         )
     }
 }

@@ -3,8 +3,9 @@
 use crate::{ConvexShape2d, geometry, state::PhysicsState, types::bounded};
 use engine_core::EngineWorld;
 use engine_core::physics_queries::{
-    MAX_OVERLAP_RESULTS, MAX_QUERY_EXCLUSIONS, PARALLEL_QUERY_THRESHOLD, ResolvedExclusions,
-    build_bvh, run_query_batch, traverse_bvh_any, traverse_bvh_ordered, traverse_bvh_overlap,
+    BvhOrderedVisitor, MAX_OVERLAP_RESULTS, MAX_QUERY_EXCLUSIONS, PARALLEL_QUERY_THRESHOLD,
+    ResolvedExclusions, build_bvh, run_query_batch, traverse_bvh_any, traverse_bvh_ordered,
+    traverse_bvh_overlap,
 };
 use rapier2d::parry::bounding_volume::BoundingVolume;
 use rapier2d::parry::query::{ShapeCastOptions, ShapeCastStatus, cast_shapes, contact};
@@ -124,27 +125,41 @@ pub fn ray_cast(world: &EngineWorld, query: &RayQuery2d) -> Result<Option<RayHit
 pub fn ray_intersects(world: &EngineWorld, query: &RayQuery2d) -> Result<bool, String> {
     ray_intersects_borrowed(
         world,
-        query.origin,
-        query.direction,
-        query.max_distance,
-        query.include_sensors,
-        query.memberships,
-        query.filter,
-        &query.excluded_entities,
+        &BorrowedRay2d {
+            origin: query.origin,
+            direction: query.direction,
+            max_distance: query.max_distance,
+            include_sensors: query.include_sensors,
+            memberships: query.memberships,
+            filter: query.filter,
+            excluded_entities: &query.excluded_entities,
+        },
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct BorrowedRay2d<'a> {
+    pub(crate) origin: [f32; 2],
+    pub(crate) direction: [f32; 2],
+    pub(crate) max_distance: f32,
+    pub(crate) include_sensors: bool,
+    pub(crate) memberships: u32,
+    pub(crate) filter: u32,
+    pub(crate) excluded_entities: &'a [String],
+}
+
 pub(crate) fn ray_intersects_borrowed(
     world: &EngineWorld,
-    origin: [f32; 2],
-    direction: [f32; 2],
-    max_distance: f32,
-    include_sensors: bool,
-    memberships: u32,
-    filter: u32,
-    excluded_entities: &[String],
+    ray_input: &BorrowedRay2d<'_>,
 ) -> Result<bool, String> {
+    let BorrowedRay2d {
+        origin,
+        direction,
+        max_distance,
+        include_sensors,
+        memberships,
+        filter,
+        excluded_entities,
+    } = *ray_input;
     let (ray, inv_dir, groups) = prepare_ray_parts(
         origin,
         direction,
@@ -603,18 +618,24 @@ impl<'a> QueryScene2d<'a> {
             }
         } else {
             let mut state = (best_toi, nearest);
-            let _ = traverse_bvh_ordered::<_, _, ()>(
+            let _ = traverse_bvh_ordered::<_, _, (), _, _, _, _, _, _>(
                 &self.index.nodes,
                 &self.index.order,
                 &mut state,
-                |n| (n.first, n.count),
-                |n, toi| ray_aabb_tmin_with_origin_max(&ray, inv_dir, origin_max, &n.aabb, toi),
-                |_, _| true,
-                |s| s.0,
-                |s| s.0 == 0.0 && s.1.as_ref().is_some_and(|(idx, _)| *idx == 0),
-                |entry_idx, s| {
-                    test_entry(entry_idx, &mut s.0, &mut s.1);
-                    Ok(())
+                BvhOrderedVisitor {
+                    node_meta: |n: &BvhNode2d| (n.first, n.count),
+                    node_tmin: |n: &BvhNode2d, toi| {
+                        ray_aabb_tmin_with_origin_max(&ray, inv_dir, origin_max, &n.aabb, toi)
+                    },
+                    node_filter: |_: &BvhNode2d, _: &(f32, _)| true,
+                    best_toi: |s: &(f32, _)| s.0,
+                    stop_after_leaf: |s: &(f32, Option<(u32, _)>)| {
+                        s.0 == 0.0 && s.1.as_ref().is_some_and(|(idx, _)| *idx == 0)
+                    },
+                    visit_entry: |entry_idx, s: &mut (f32, _)| {
+                        test_entry(entry_idx, &mut s.0, &mut s.1);
+                        Ok(())
+                    },
                 },
             );
             nearest = state.1;
@@ -687,17 +708,19 @@ impl<'a> QueryScene2d<'a> {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ray_intersects_parts_unchecked(
         &self,
-        origin: [f32; 2],
-        direction: [f32; 2],
-        max_distance: f32,
-        include_sensors: bool,
-        memberships: u32,
-        filter: u32,
-        excluded_entities: &[String],
+        ray_input: &BorrowedRay2d<'_>,
     ) -> Result<bool, String> {
+        let BorrowedRay2d {
+            origin,
+            direction,
+            max_distance,
+            include_sensors,
+            memberships,
+            filter,
+            excluded_entities,
+        } = *ray_input;
         let (ray, inv_dir, groups) = prepare_ray_parts(
             origin,
             direction,
@@ -866,16 +889,26 @@ impl<'a> QueryScene2d<'a> {
             let expanded =
                 |aabb: Aabb| Aabb::new(aabb.mins - half_extents, aabb.maxs + half_extents);
             let mut state = (best_toi, swept_bounds, nearest);
-            traverse_bvh_ordered::<_, _, String>(
+            traverse_bvh_ordered::<_, _, String, _, _, _, _, _, _>(
                 &self.index.nodes,
                 &self.index.order,
                 &mut state,
-                |n| (n.first, n.count),
-                |n, toi| ray_aabb_tmin(&sweep_ray, sweep_inv_dir, &expanded(n.aabb), toi),
-                |n, s| s.1.intersects(&n.aabb),
-                |s| s.0,
-                |s| s.0 == 0.0 && s.2.as_ref().is_some_and(|h| h.entry_idx == 0),
-                |entry_idx, s| test_entry(entry_idx, &mut s.0, &mut s.1, &mut s.2),
+                BvhOrderedVisitor {
+                    node_meta: |n: &BvhNode2d| (n.first, n.count),
+                    node_tmin: |n: &BvhNode2d, toi| {
+                        ray_aabb_tmin(&sweep_ray, sweep_inv_dir, &expanded(n.aabb), toi)
+                    },
+                    node_filter: |n: &BvhNode2d, s: &(f32, Aabb, Option<BorrowedHit>)| {
+                        s.1.intersects(&n.aabb)
+                    },
+                    best_toi: |s: &(f32, Aabb, Option<BorrowedHit>)| s.0,
+                    stop_after_leaf: |s: &(f32, Aabb, Option<BorrowedHit>)| {
+                        s.0 == 0.0 && s.2.as_ref().is_some_and(|h| h.entry_idx == 0)
+                    },
+                    visit_entry: |entry_idx, s: &mut (f32, Aabb, Option<BorrowedHit>)| {
+                        test_entry(entry_idx, &mut s.0, &mut s.1, &mut s.2)
+                    },
+                },
             )?;
             nearest = state.2;
         }
@@ -1549,13 +1582,15 @@ mod tests {
         assert!(
             ray_intersects_borrowed(
                 world,
-                zero_ray.origin,
-                zero_ray.direction,
-                zero_ray.max_distance,
-                zero_ray.include_sensors,
-                zero_ray.memberships,
-                zero_ray.filter,
-                &zero_ray.excluded_entities,
+                &BorrowedRay2d {
+                    origin: zero_ray.origin,
+                    direction: zero_ray.direction,
+                    max_distance: zero_ray.max_distance,
+                    include_sensors: zero_ray.include_sensors,
+                    memberships: zero_ray.memberships,
+                    filter: zero_ray.filter,
+                    excluded_entities: &zero_ray.excluded_entities,
+                },
             )
             .unwrap()
         );
@@ -1604,13 +1639,15 @@ mod tests {
         assert!(
             ray_intersects_borrowed(
                 world,
-                excl_first.origin,
-                excl_first.direction,
-                excl_first.max_distance,
-                excl_first.include_sensors,
-                excl_first.memberships,
-                excl_first.filter,
-                &excl_first.excluded_entities,
+                &BorrowedRay2d {
+                    origin: excl_first.origin,
+                    direction: excl_first.direction,
+                    max_distance: excl_first.max_distance,
+                    include_sensors: excl_first.include_sensors,
+                    memberships: excl_first.memberships,
+                    filter: excl_first.filter,
+                    excluded_entities: &excl_first.excluded_entities,
+                },
             )
             .unwrap()
         );

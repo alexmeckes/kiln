@@ -4,7 +4,6 @@
 mod controller;
 #[path = "../examples/support/ik_demo.rs"]
 mod ik;
-#[allow(unused_imports)]
 #[path = "../examples/support/root_motion_demo.rs"]
 mod motion;
 #[path = "../examples/support/behavior_animation.rs"]
@@ -44,7 +43,9 @@ fn root_motion_and_controller_clocks_resume_with_ik_and_observations() {
             ClockFields::new(&["/last_tick"]),
         )
         .unwrap();
-    check(builder, motion::scene(), motion::input(&[("speed", 1.)]));
+    let motion_scene = motion::scene();
+    assert!(motion_scene.entities.contains_key(motion::HAND));
+    check(builder, motion_scene, motion::input(&[("speed", 1.)]));
     let mut builder = controller::builder().unwrap();
     builder
         .register_resource_clock_fields::<controller::Consumption>(
