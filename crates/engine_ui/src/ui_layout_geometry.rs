@@ -52,20 +52,31 @@ pub(super) fn dimension(node: &Node, axis: usize, available: f32, stretch: bool)
     value.clamp(node.layout.min_size[axis], node.layout.max_size[axis])
 }
 
-/// Weighted allocation with min/max freezing into `scratch.floats[sizes_base..]`.
-/// Fixed/percentage children never shrink implicitly; unsatisfied minimums
-/// produce honest overflow diagnostics.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn flow_sizes_into(
-    tree: &Tree,
-    children: &[usize],
+#[derive(Clone, Copy)]
+struct FlowAxisParams {
     axis: usize,
     available: f32,
     cross_available: f32,
     stretch: bool,
     gap: f32,
+}
+
+/// Weighted allocation with min/max freezing into `scratch.floats[sizes_base..]`.
+/// Fixed/percentage children never shrink implicitly; unsatisfied minimums
+/// produce honest overflow diagnostics.
+fn flow_sizes_into(
+    tree: &Tree,
+    children: &[usize],
+    params: FlowAxisParams,
     scratch: &mut UiLayoutScratch,
 ) -> Result<usize, String> {
+    let FlowAxisParams {
+        axis,
+        available,
+        cross_available,
+        stretch,
+        gap,
+    } = params;
     let sizes_base = scratch.floats.len();
     let free_base = scratch.fill_free.len();
     let allocs_base = scratch.fill_allocs.len();
@@ -444,11 +455,13 @@ pub(super) fn flow_rects_into(
         let sizes_base = match flow_sizes_into(
             tree,
             line,
-            axis,
-            inner[axis + 2],
-            inner[cross + 2],
-            stretch_cross,
-            node.layout.gap,
+            FlowAxisParams {
+                axis,
+                available: inner[axis + 2],
+                cross_available: inner[cross + 2],
+                stretch: stretch_cross,
+                gap: node.layout.gap,
+            },
             scratch,
         ) {
             Ok(base) => base,

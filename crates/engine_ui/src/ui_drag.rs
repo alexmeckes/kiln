@@ -1,6 +1,6 @@
 //! Shared UI pointer drag policy. Capture is device state; admitted semantic
 //! deliveries are ordered fixed-tick input and never perform game-specific moves.
-use crate::{UiLayoutReport, ui_source::UiSource};
+use crate::{UiLayoutReport, ui_source::UiSource, ui_world_read::UiWorldRead};
 use engine_core::{Component, EngineBuilder, EngineWorld, InputMessage, TickContext};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -131,7 +131,7 @@ pub(crate) fn apply(source: UiSource<'_>, report: &mut UiLayoutReport) -> Result
         }
         if let Some(v) = source.component::<UiDropTarget>(id, UI_DROP_TARGET)? {
             validate_ui_drop_target(&v)?;
-            drop::validate_owner(source, id, &v)?;
+            drop::validate_owner(&source, id, &v)?;
             let widget_disabled = v.item_axis.is_some()
                 && source
                     .component::<crate::UiWidget>(id, crate::UI_WIDGET)?
@@ -677,88 +677,84 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     validate_world(world)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    validate_drag_world(world, None)
+}
+
+fn validate_drag_world<W: UiWorldRead>(
+    world: &W,
+    state_overrides: Option<&BTreeMap<String, UiDragSourceState>>,
+) -> Result<(), String> {
     if world.has_component_type::<UiDragSource>() {
-        for (id, source) in world.iter::<UiDragSource>() {
-            validate_ui_drag_source(source)?;
-            if world
-                .get::<crate::UiElement>(id)
-                .is_none_or(|u| u.action.is_some())
-                || world
-                    .get::<crate::UiWidget>(id)
-                    .is_some_and(|w| !matches!(w.control, crate::UiWidgetKind::Collection { .. }))
-                || world.get::<crate::UiControl>(id).is_some()
-            {
-                return Err("Drag source requires exclusive UI pointer ownership".into());
+        let mut err: Option<String> = None;
+        world.for_each::<UiDragSource>(|id, source| {
+            if err.is_some() {
+                return;
             }
-            validate_source_state(
-                world
-                    .get::<UiDragSourceState>(id)
-                    .ok_or("Missing drag source state")?,
-            )?;
+            if let Err(e) = (|| -> Result<(), String> {
+                validate_ui_drag_source(source)?;
+                if world
+                    .get::<crate::UiElement>(id)?
+                    .is_none_or(|u| u.action.is_some())
+                    || world.get::<crate::UiWidget>(id)?.is_some_and(|w| {
+                        !matches!(w.control, crate::UiWidgetKind::Collection { .. })
+                    })
+                    || world.get::<crate::UiControl>(id)?.is_some()
+                {
+                    return Err("Drag source requires exclusive UI pointer ownership".into());
+                }
+                let state = state_overrides
+                    .and_then(|map| map.get(id))
+                    .or(world.get::<UiDragSourceState>(id)?)
+                    .ok_or("Missing drag source state")?;
+                validate_source_state(state)
+            })() {
+                err = Some(e);
+            }
+        })?;
+        if let Some(e) = err {
+            return Err(e);
         }
     }
     if world.has_component_type::<UiDropTarget>() {
-        for (id, target) in world.iter::<UiDropTarget>() {
-            validate_ui_drop_target(target)?;
-            drop::validate_owner(UiSource::World(world), id, target)?;
+        let mut err: Option<String> = None;
+        world.for_each::<UiDropTarget>(|id, target| {
+            if err.is_some() {
+                return;
+            }
+            if let Err(e) = validate_ui_drop_target(target)
+                .and_then(|()| drop::validate_owner(world, id, target))
+            {
+                err = Some(e);
+            }
+        })?;
+        if let Some(e) = err {
+            return Err(e);
         }
     }
     let events = world
-        .resource::<UiDragEvents>()
+        .resource::<UiDragEvents>()?
         .ok_or("Missing drag events")?;
     validate_events(events)?;
     if events.tick > world.tick() {
         return Err("Drag events from future tick".into());
     }
     for event in &events.events {
+        let state = state_overrides
+            .and_then(|map| map.get(&event.source))
+            .or(world.get::<UiDragSourceState>(&event.source)?);
         if world
-            .entity_lifetime(&event.source)
-            .is_some_and(|v| v.generation == event.source_generation)
-            && world
-                .get::<UiDragSourceState>(&event.source)
-                .is_some_and(|s| s.revision <= event.expected_revision)
+            .entity_generation(&event.source)?
+            .is_some_and(|generation| generation == event.source_generation)
+            && state.is_some_and(|s| s.revision <= event.expected_revision)
         {
             return Err("Drag delivery has no admitted source revision".into());
         }
     }
     Ok(())
 }
-fn payload_matches(world: &EngineWorld, event: &UiDragEvent, source: &UiDragSource) -> bool {
-    if let Some(widget) = world.get::<crate::UiWidget>(&event.source) {
-        let crate::UiWidgetKind::Collection { collection } = &widget.control else {
-            return false;
-        };
-        let Some(item) = &event.item else {
-            return false;
-        };
-        return !widget.disabled
-            && !widget.read_only
-            && item.source == collection.source()
-            && item.id == event.payload.value
-            && source.payload.kind == event.payload.kind
-            && collection
-                .items
-                .iter()
-                .any(|i| i.id == item.id && !i.disabled);
-    }
-    event.item.is_none() && source.payload == event.payload
-}
-pub(crate) fn is_active(world: &EngineWorld, context: &TickContext) -> bool {
-    world.has_component_type::<UiDragSource>()
-        || world.has_component_type::<UiDragSourceState>()
-        || world.has_component_type::<UiDropTarget>()
-        || context
-            .input
-            .messages
-            .iter()
-            .any(|message| message.channel == UI_DRAG_CHANNEL)
-        || world
-            .resource::<UiDragEvents>()
-            .is_some_and(|events| !events.events.is_empty())
-}
 
-fn payload_matches_read(
-    world: &engine_core::ReadWorld<'_>,
+fn payload_matches<W: UiWorldRead>(
+    world: &W,
     event: &UiDragEvent,
     source: &UiDragSource,
 ) -> Result<bool, String> {
@@ -780,6 +776,97 @@ fn payload_matches_read(
                 .any(|i| i.id == item.id && !i.disabled));
     }
     Ok(event.item.is_none() && source.payload == event.payload)
+}
+
+fn drag_entity_visible<W: UiWorldRead>(world: &W, id: &str) -> Result<bool, String> {
+    let mut current = Some(id);
+    for _ in 0..crate::MAX_UI_DEPTH {
+        let Some(id) = current else { return Ok(true) };
+        if world
+            .get::<crate::UiElement>(id)?
+            .is_none_or(|u| !u.visible)
+        {
+            return Ok(false);
+        }
+        current = world
+            .get::<crate::UiLayout>(id)?
+            .and_then(|l| l.parent.as_deref());
+    }
+    Ok(false)
+}
+
+fn evaluate_drag_message<W: UiWorldRead>(
+    world: &W,
+    tick: u64,
+    message: &InputMessage,
+    state_overrides: Option<&BTreeMap<String, UiDragSourceState>>,
+) -> Result<UiDragEvent, String> {
+    let e = UiDragEvent::deserialize(&message.payload).map_err(|v| v.to_string())?;
+    if tick > engine_core::MAX_TICK {
+        return Err("Invalid UI drag delivery frame".into());
+    }
+    validate_event_fields(&e)?;
+    if e.source != message.entity || e.point.iter().any(|v| !v.is_finite()) {
+        return Err("Invalid drag source or point".into());
+    }
+    let source = world
+        .get::<UiDragSource>(&e.source)?
+        .ok_or("Absent drag source")?;
+    let current_state = state_overrides
+        .and_then(|map| map.get(&e.source))
+        .or(world.get::<UiDragSourceState>(&e.source)?);
+    if ((source.disabled
+        || world
+            .get::<crate::UiStyle>(&e.source)?
+            .is_some_and(|s| s.disabled))
+        && e.kind != UiDragEventKind::Cancel)
+        || !payload_matches(world, &e, source)?
+        || world
+            .entity_generation(&e.source)?
+            .is_none_or(|generation| generation != e.source_generation)
+        || current_state.is_none_or(|s| s.revision != e.expected_revision)
+        || e.expected_revision >= engine_core::MAX_TICK
+    {
+        return Err("Stale drag source".into());
+    }
+    let routing = crate::ui_focus::routing(world)?;
+    if e.kind != UiDragEventKind::Cancel
+        && (!drag_entity_visible(world, &e.source)?
+            || !crate::ui_focus::eligible(world, &e.source, &routing)?)
+    {
+        return Err("Drag source is covered or hidden".into());
+    }
+    if e.kind == UiDragEventKind::Drop {
+        let id = e.target.as_ref().ok_or("Missing drop target")?;
+        let target = world.get::<UiDropTarget>(id)?.ok_or("Absent drop target")?;
+        if target.disabled
+            || !drop::destination_matches(world, &e, target)?
+            || world.get::<crate::UiStyle>(id)?.is_some_and(|s| s.disabled)
+            || !target.accepts.contains(&e.payload.kind)
+            || world.entity_generation(id)? != e.target_generation
+            || !drag_entity_visible(world, id)?
+            || !crate::ui_focus::eligible(world, id, &routing)?
+        {
+            return Err("Stale or incompatible drop target".into());
+        }
+    } else if e.target.is_some() || e.target_generation.is_some() {
+        return Err("Unexpected drag target".into());
+    }
+    Ok(e)
+}
+
+pub(crate) fn is_active(world: &EngineWorld, context: &TickContext) -> bool {
+    world.has_component_type::<UiDragSource>()
+        || world.has_component_type::<UiDragSourceState>()
+        || world.has_component_type::<UiDropTarget>()
+        || context
+            .input
+            .messages
+            .iter()
+            .any(|message| message.channel == UI_DRAG_CHANNEL)
+        || world
+            .resource::<UiDragEvents>()
+            .is_some_and(|events| !events.events.is_empty())
 }
 
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
@@ -811,73 +898,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         if message.channel != UI_DRAG_CHANNEL {
             continue;
         }
-        let accepted = (|| -> Result<UiDragEvent, String> {
-            let e = UiDragEvent::deserialize(&message.payload).map_err(|v| v.to_string())?;
-            if context.tick > engine_core::MAX_TICK {
-                return Err("Invalid UI drag delivery frame".into());
-            }
-            validate_event_fields(&e)?;
-            if e.source != message.entity || e.point.iter().any(|v| !v.is_finite()) {
-                return Err("Invalid drag source or point".into());
-            }
-            let source = world
-                .get::<UiDragSource>(&e.source)
-                .ok_or("Absent drag source")?;
-            if ((source.disabled
-                || world
-                    .get::<crate::UiStyle>(&e.source)
-                    .is_some_and(|s| s.disabled))
-                && e.kind != UiDragEventKind::Cancel)
-                || !payload_matches(world, &e, source)
-                || world
-                    .entity_lifetime(&e.source)
-                    .is_none_or(|v| v.generation != e.source_generation)
-                || world
-                    .get::<UiDragSourceState>(&e.source)
-                    .is_none_or(|s| s.revision != e.expected_revision)
-                || e.expected_revision >= engine_core::MAX_TICK
-            {
-                return Err("Stale drag source".into());
-            }
-            let input = UiSource::World(world);
-            let routing = crate::ui_focus::routing(input)?;
-            let visible = |id: &str| -> Result<bool, String> {
-                let mut current = Some(id);
-                for _ in 0..crate::MAX_UI_DEPTH {
-                    let Some(id) = current else { return Ok(true) };
-                    if world.get::<crate::UiElement>(id).is_none_or(|u| !u.visible) {
-                        return Ok(false);
-                    }
-                    current = world
-                        .get::<crate::UiLayout>(id)
-                        .and_then(|l| l.parent.as_deref());
-                }
-                Ok(false)
-            };
-            if e.kind != UiDragEventKind::Cancel
-                && (!visible(&e.source)? || !crate::ui_focus::eligible(input, &e.source, &routing)?)
-            {
-                return Err("Drag source is covered or hidden".into());
-            }
-            if e.kind == UiDragEventKind::Drop {
-                let id = e.target.as_ref().ok_or("Missing drop target")?;
-                let target = world.get::<UiDropTarget>(id).ok_or("Absent drop target")?;
-                if target.disabled
-                    || !drop::destination_matches(world, &e, target)
-                    || world.get::<crate::UiStyle>(id).is_some_and(|s| s.disabled)
-                    || !target.accepts.contains(&e.payload.kind)
-                    || world.entity_lifetime(id).map(|v| v.generation) != e.target_generation
-                    || !visible(id)?
-                    || !crate::ui_focus::eligible(input, id, &routing)?
-                {
-                    return Err("Stale or incompatible drop target".into());
-                }
-            } else if e.target.is_some() || e.target_generation.is_some() {
-                return Err("Unexpected drag target".into());
-            }
-            Ok(e)
-        })();
-        match accepted {
+        match evaluate_drag_message(world, context.tick, message, None) {
             Ok(e) => {
                 world
                     .get_mut::<UiDragSourceState>(&e.source)
@@ -915,50 +936,13 @@ pub(crate) fn update_parallel(
     let mut updated_states: BTreeMap<String, UiDragSourceState> = BTreeMap::new();
     if has_drag_components {
         if world.has_component_type::<UiDragSource>() {
-            for (id, source) in world.iter::<UiDragSource>()? {
+            for (id, _) in world.iter::<UiDragSource>()? {
                 if world.get::<UiDragSourceState>(id)?.is_none() {
                     updated_states.insert(id.to_owned(), UiDragSourceState::default());
                 }
-                validate_ui_drag_source(source)?;
-                if world
-                    .get::<crate::UiElement>(id)?
-                    .is_none_or(|u| u.action.is_some())
-                    || world.get::<crate::UiWidget>(id)?.is_some_and(|w| {
-                        !matches!(w.control, crate::UiWidgetKind::Collection { .. })
-                    })
-                    || world.get::<crate::UiControl>(id)?.is_some()
-                {
-                    return Err("Drag source requires exclusive UI pointer ownership".into());
-                }
-                let state = updated_states
-                    .get(id)
-                    .or(world.get::<UiDragSourceState>(id)?)
-                    .ok_or("Missing drag source state")?;
-                validate_source_state(state)?;
             }
         }
-        if world.has_component_type::<UiDropTarget>() {
-            for (id, target) in world.iter::<UiDropTarget>()? {
-                validate_ui_drop_target(target)?;
-                drop::validate_owner_read(world, id, target)?;
-            }
-        }
-        validate_events(current_events)?;
-        if current_events.tick > world.tick() {
-            return Err("Drag events from future tick".into());
-        }
-        for event in &current_events.events {
-            if world
-                .entity_lifetime(&event.source)?
-                .is_some_and(|v| v.generation == event.source_generation)
-                && updated_states
-                    .get(&event.source)
-                    .or(world.get::<UiDragSourceState>(&event.source)?)
-                    .is_some_and(|s| s.revision <= event.expected_revision)
-            {
-                return Err("Drag delivery has no admitted source revision".into());
-            }
-        }
+        validate_drag_world(world, Some(&updated_states))?;
     }
 
     if !has_drag_message {
@@ -982,77 +966,7 @@ pub(crate) fn update_parallel(
         if message.channel != UI_DRAG_CHANNEL {
             continue;
         }
-        let accepted = (|| -> Result<UiDragEvent, String> {
-            let e = UiDragEvent::deserialize(&message.payload).map_err(|v| v.to_string())?;
-            if context.tick > engine_core::MAX_TICK {
-                return Err("Invalid UI drag delivery frame".into());
-            }
-            validate_event_fields(&e)?;
-            if e.source != message.entity || e.point.iter().any(|v| !v.is_finite()) {
-                return Err("Invalid drag source or point".into());
-            }
-            let source = world
-                .get::<UiDragSource>(&e.source)?
-                .ok_or("Absent drag source")?;
-            let current_state = updated_states
-                .get(&e.source)
-                .or(world.get::<UiDragSourceState>(&e.source)?);
-            if ((source.disabled
-                || world
-                    .get::<crate::UiStyle>(&e.source)?
-                    .is_some_and(|s| s.disabled))
-                && e.kind != UiDragEventKind::Cancel)
-                || !payload_matches_read(world, &e, source)?
-                || world
-                    .entity_lifetime(&e.source)?
-                    .is_none_or(|v| v.generation != e.source_generation)
-                || current_state.is_none_or(|s| s.revision != e.expected_revision)
-                || e.expected_revision >= engine_core::MAX_TICK
-            {
-                return Err("Stale drag source".into());
-            }
-            let routing = crate::ui_focus::routing_read(world)?;
-            let visible = |id: &str| -> Result<bool, String> {
-                let mut current = Some(id);
-                for _ in 0..crate::MAX_UI_DEPTH {
-                    let Some(id) = current else { return Ok(true) };
-                    if world
-                        .get::<crate::UiElement>(id)?
-                        .is_none_or(|u| !u.visible)
-                    {
-                        return Ok(false);
-                    }
-                    current = world
-                        .get::<crate::UiLayout>(id)?
-                        .and_then(|l| l.parent.as_deref());
-                }
-                Ok(false)
-            };
-            if e.kind != UiDragEventKind::Cancel
-                && (!visible(&e.source)?
-                    || !crate::ui_focus::eligible_read(world, &e.source, &routing)?)
-            {
-                return Err("Drag source is covered or hidden".into());
-            }
-            if e.kind == UiDragEventKind::Drop {
-                let id = e.target.as_ref().ok_or("Missing drop target")?;
-                let target = world.get::<UiDropTarget>(id)?.ok_or("Absent drop target")?;
-                if target.disabled
-                    || !drop::destination_matches_read(world, &e, target)?
-                    || world.get::<crate::UiStyle>(id)?.is_some_and(|s| s.disabled)
-                    || !target.accepts.contains(&e.payload.kind)
-                    || world.entity_lifetime(id)?.map(|v| v.generation) != e.target_generation
-                    || !visible(id)?
-                    || !crate::ui_focus::eligible_read(world, id, &routing)?
-                {
-                    return Err("Stale or incompatible drop target".into());
-                }
-            } else if e.target.is_some() || e.target_generation.is_some() {
-                return Err("Unexpected drag target".into());
-            }
-            Ok(e)
-        })();
-        match accepted {
+        match evaluate_drag_message(world, context.tick, message, Some(&updated_states)) {
             Ok(e) => {
                 let next_rev = updated_states
                     .get(&e.source)

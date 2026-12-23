@@ -646,20 +646,32 @@ fn displacement<W: crate::world_read::AnimWorldRead>(
     Ok((delta, yaw))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub(super) struct DisplacementInput<'a> {
+    pub(super) graph: &'a AnimationBlendGraph,
+    pub(super) definition: &'a RootMotion,
+    pub(super) state: &'a AnimationBlendState,
+    pub(super) previous: &'a BTreeMap<String, BlendClipState>,
+    pub(super) advanced: bool,
+}
+
 fn pose_displacement<W: crate::world_read::AnimWorldRead>(
     world: &W,
     id: &str,
-    graph: &AnimationBlendGraph,
-    definition: &RootMotion,
-    state: &AnimationBlendState,
-    previous: &BTreeMap<String, BlendClipState>,
-    advanced: bool,
+    input: DisplacementInput<'_>,
 ) -> Result<([f32; 3], f32, [f32; 4]), String> {
-    if definition.rotation {
-        full::displacement(world, id, graph, definition, state, previous, advanced)
+    if input.definition.rotation {
+        full::displacement(world, id, input)
     } else {
-        let (delta, yaw) = displacement(world, id, graph, definition, state, previous, advanced)?;
+        let (delta, yaw) = displacement(
+            world,
+            id,
+            input.graph,
+            input.definition,
+            input.state,
+            input.previous,
+            input.advanced,
+        )?;
         Ok((delta, yaw, identity_rotation()))
     }
 }
@@ -834,11 +846,13 @@ fn make_output<W: crate::world_read::AnimWorldRead>(
     let (delta, delta_yaw, delta_rotation) = pose_displacement(
         world,
         id,
-        graph,
-        definition,
-        state,
-        clocks,
-        previous_clips.is_some(),
+        DisplacementInput {
+            graph,
+            definition,
+            state,
+            previous: clocks,
+            advanced: previous_clips.is_some(),
+        },
     )?;
     let output = RootMotionState {
         delta,
@@ -938,11 +952,13 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             let expected = pose_displacement(
                 world,
                 id,
-                crate::active_animation_graph(world, id)?,
-                definition,
-                state,
-                &output.previous_clips,
-                output.advanced,
+                DisplacementInput {
+                    graph: crate::active_animation_graph(world, id)?,
+                    definition,
+                    state,
+                    previous: &output.previous_clips,
+                    advanced: output.advanced,
+                },
             )?;
             if (output.delta, output.delta_yaw, output.delta_rotation) != expected {
                 return Err(

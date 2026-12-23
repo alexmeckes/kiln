@@ -228,9 +228,11 @@ impl CachedScrollLayout {
             let ancestor_visible = self.nodes[root_idx].root_ancestor_visible;
             self.resolve_node(
                 root_idx,
-                [0., 0.],
-                vp_clip,
-                ancestor_visible,
+                ScrollResolveCtx {
+                    offset: [0., 0.],
+                    ancestor_clip: vp_clip,
+                    ancestor_visible,
+                },
                 request,
                 report,
             );
@@ -274,16 +276,18 @@ impl CachedScrollLayout {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn resolve_node(
         &mut self,
         idx: usize,
-        offset: [f32; 2],
-        ancestor_clip: [f32; 4],
-        ancestor_visible: bool,
+        ctx: ScrollResolveCtx,
         request: &UiLayoutRequest,
         report: &mut UiLayoutReport,
     ) {
+        let ScrollResolveCtx {
+            offset,
+            ancestor_clip,
+            ancestor_visible,
+        } = ctx;
         let base_rect = self.nodes[idx].base_rect;
         let base_inner = self.nodes[idx].base_inner;
         let rect = translated(base_rect, offset);
@@ -413,14 +417,23 @@ impl CachedScrollLayout {
             let child_idx = self.nodes[idx].children[c];
             self.resolve_node(
                 child_idx,
-                child_offset,
-                child_clip,
-                child_visible,
+                ScrollResolveCtx {
+                    offset: child_offset,
+                    ancestor_clip: child_clip,
+                    ancestor_visible: child_visible,
+                },
                 request,
                 report,
             );
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct ScrollResolveCtx {
+    offset: [f32; 2],
+    ancestor_clip: [f32; 4],
+    ancestor_visible: bool,
 }
 
 #[inline]
@@ -624,9 +637,11 @@ impl UiLayoutCache {
             empty_overrides,
             projections,
             &mut self.scratch,
-            typed_ref,
-            &mut self.bound_json_scratch,
-            Some(&mut scroll_snapshot),
+            ResolveBindings {
+                typed_bindings: typed_ref,
+                bound_resources: &mut self.bound_json_scratch,
+                scroll_snapshot_out: Some(&mut scroll_snapshot),
+            },
         );
         self.bound_json_scratch.clear();
         match report {

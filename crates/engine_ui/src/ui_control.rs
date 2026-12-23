@@ -8,6 +8,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ui_source::UiSource;
+use crate::ui_world_read::UiReadView;
 use crate::{UI, UI_LAYOUT, UI_STATE, UiElement, UiLayout, UiState};
 
 pub const UI_CONTROL: &str = "engine.ui_control@1";
@@ -133,7 +134,7 @@ fn map_from_source(source: UiSource<'_>, sample: &UiInputSample) -> Result<Input
     if sample.controls.len() > 10 {
         return Err("At most ten virtual controls may be sampled at once".into());
     }
-    let routing = crate::ui_focus::routing(source)?;
+    let routing = crate::ui_focus::routing(&source)?;
     let mut seen = BTreeSet::new();
     let mut actions = BTreeMap::<String, f32>::new();
     for sampled in &sample.controls {
@@ -152,8 +153,8 @@ fn map_from_source(source: UiSource<'_>, sample: &UiInputSample) -> Result<Input
             .component::<UiControl>(&sampled.entity, UI_CONTROL)?
             .ok_or("UI input entity has no control")?;
         validate_ui_control(&control)?;
-        let visible = crate::ui_focus::eligible(source, &sampled.entity, &routing)?
-            && visible_in_tree(source, &sampled.entity)?
+        let visible = crate::ui_focus::eligible(&source, &sampled.entity, &routing)?
+            && visible_in_tree(&source, &sampled.entity)?
             && !source
                 .component::<crate::UiStyle>(&sampled.entity, crate::UI_STYLE)?
                 .is_some_and(|s| s.disabled);
@@ -200,33 +201,8 @@ fn map_from_source(source: UiSource<'_>, sample: &UiInputSample) -> Result<Input
     Ok(input)
 }
 
-pub(crate) fn visible_in_tree(source: UiSource<'_>, id: &str) -> Result<bool, String> {
-    let mut current = Some(id.to_owned());
-    let mut visited = BTreeSet::new();
-    while let Some(id) = current {
-        if visited.len() >= 32 || !visited.insert(id.clone()) {
-            return Err("UI ancestry is cyclic or exceeds 32 levels".into());
-        }
-        if !source.contains(&id) {
-            return Err("UI ancestor is absent".into());
-        }
-        let ui = source
-            .component::<UiElement>(&id, UI)?
-            .ok_or("UI control ancestry requires UI elements")?;
-        let state = source.component::<UiState>(&id, UI_STATE)?;
-        // A same-tick hide must stop input before the later presentation system
-        // refreshes UiState. Resolved state may further hide an authored element.
-        if !ui.visible || state.is_some_and(|state| !state.visible) {
-            return Ok(false);
-        }
-        let layout = source.component::<UiLayout>(&id, UI_LAYOUT)?;
-        current = layout.and_then(|layout| layout.parent.clone());
-    }
-    Ok(true)
-}
-
-pub(crate) fn visible_in_tree_read(
-    world: &engine_core::ReadWorld<'_>,
+pub(crate) fn visible_in_tree<S: UiReadView + ?Sized>(
+    source: &S,
     id: &str,
 ) -> Result<bool, String> {
     let mut current = Some(id.to_owned());
@@ -235,16 +211,19 @@ pub(crate) fn visible_in_tree_read(
         if visited.len() >= 32 || !visited.insert(id.clone()) {
             return Err("UI ancestry is cyclic or exceeds 32 levels".into());
         }
-        if world.get::<UiElement>(&id)?.is_none() {
+        if !source.contains_entity(&id)? {
             return Err("UI ancestor is absent".into());
         }
-        let ui = crate::ui_source::read_world_component::<UiElement>(world, &id)?
+        let ui = source
+            .component_checked::<UiElement>(&id, UI)?
             .ok_or("UI control ancestry requires UI elements")?;
-        let state = crate::ui_source::read_world_component::<UiState>(world, &id)?;
+        let state = source.component_checked::<UiState>(&id, UI_STATE)?;
+        // A same-tick hide must stop input before the later presentation system
+        // refreshes UiState. Resolved state may further hide an authored element.
         if !ui.visible || state.is_some_and(|state| !state.visible) {
             return Ok(false);
         }
-        let layout = crate::ui_source::read_world_component::<UiLayout>(world, &id)?;
+        let layout = source.component_checked::<UiLayout>(&id, UI_LAYOUT)?;
         current = layout.and_then(|layout| layout.parent.clone());
     }
     Ok(true)

@@ -180,40 +180,46 @@ fn state_valid(s: &MotionWarpState) -> Result<(), String> {
     }
     Ok(())
 }
-fn target_frame(world: &EngineWorld, id: &str, target: &str) -> Result<[[f32; 4]; 4], String> {
-    let nodes = crate::ik::world_nodes(world)?;
-    if nodes
-        .get(target)
-        .and_then(|n| n.transform.as_ref())
-        .is_none()
-    {
+fn target_frame<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    id: &str,
+    target: &str,
+) -> Result<[[f32; 4]; 4], String> {
+    if world.get::<engine_core::Transform>(target)?.is_none() {
         return Err("Warp target requires Transform".into());
     }
-    for a in crate::ik::ancestors(&nodes, target)? {
-        if a == id || nodes[a].joint.is_some() {
+    let mut current = Some(target);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut count = 0usize;
+    while let Some(node) = current {
+        if !seen.insert(node) || count > 256 {
+            return Err("IK hierarchy is cyclic or exceeds 256 ancestors".into());
+        }
+        if node == id || world.get::<crate::Joint>(node)?.is_some() {
             return Err("Warp target must be outside the animated rig hierarchy".into());
         }
+        count += 1;
+        current = world.parent(node)?;
     }
     let m = world.world_matrix(target)?.to_cols_array_2d();
     frame(m)?;
     Ok(m)
 }
-/// Resample the modifier after animation and before its one movement consumer.
-/// Same-tick resampling replaces that sample; it cannot advance the window twice.
-pub fn sample_motion_warp(world: &mut EngineWorld, id: &str) -> Result<(), String> {
-    let d = world
-        .get::<MotionWarp>(id)
-        .ok_or("Missing MotionWarp")?
-        .clone();
-    definition(&d)?;
+
+fn compute_motion_warp<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    id: &str,
+    d: &MotionWarp,
+) -> Result<MotionWarpState, String> {
+    definition(d)?;
     let source = world
-        .get::<RootMotionState>(id)
+        .get::<RootMotionState>(id)?
         .ok_or("Warp requires sampled RootMotion")?
         .clone();
-    let previous = world.get::<MotionWarpState>(id);
+    let previous = world.get::<MotionWarpState>(id)?;
     if let Some(p) = previous
         && p.sampled.generation == d.generation
-        && p.sampled != d
+        && p.sampled != *d
     {
         return Err("Change motion-warp generation when changing its definition".into());
     }
@@ -226,7 +232,7 @@ pub fn sample_motion_warp(world: &mut EngineWorld, id: &str) -> Result<(), Strin
                 p.progress.clone()
             }
         });
-    let s = reduce(MotionWarpState {
+    reduce(MotionWarpState {
         sampled: d.clone(),
         source,
         sampled_tick: world.tick(),
@@ -240,7 +246,17 @@ pub fn sample_motion_warp(world: &mut EngineWorld, id: &str) -> Result<(), Strin
         yaw_correction: 0.,
         endpoint_error: [0.; 3],
         capped: false,
-    })?;
+    })
+}
+
+/// Resample the modifier after animation and before its one movement consumer.
+/// Same-tick resampling replaces that sample; it cannot advance the window twice.
+pub fn sample_motion_warp(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    let d = world
+        .get::<MotionWarp>(id)
+        .ok_or("Missing MotionWarp")?
+        .clone();
+    let s = compute_motion_warp(world, id, &d)?;
     world.insert(id, s)
 }
 /// Shared local intent for custom consumers and the optional physics bridge.
@@ -297,32 +313,6 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     Ok(())
 }
 
-fn target_frame_read(
-    world: &engine_core::ReadWorld<'_>,
-    id: &str,
-    target: &str,
-) -> Result<[[f32; 4]; 4], String> {
-    if world.get::<engine_core::Transform>(target)?.is_none() {
-        return Err("Warp target requires Transform".into());
-    }
-    let mut current = Some(target);
-    let mut seen = std::collections::BTreeSet::new();
-    let mut count = 0usize;
-    while let Some(node) = current {
-        if !seen.insert(node) || count > 256 {
-            return Err("IK hierarchy is cyclic or exceeds 256 ancestors".into());
-        }
-        if node == id || world.get::<crate::Joint>(node)?.is_some() {
-            return Err("Warp target must be outside the animated rig hierarchy".into());
-        }
-        count += 1;
-        current = world.parent(node)?;
-    }
-    let m = world.world_matrix(target)?.to_cols_array_2d();
-    frame(m)?;
-    Ok(m)
-}
-
 pub(crate) fn update_parallel(
     world: &engine_core::ReadWorld<'_>,
     _: &TickContext,
@@ -338,42 +328,7 @@ pub(crate) fn update_parallel(
         if count > 16 {
             return Err("At most16 motion-warp rigs per scene".into());
         }
-        definition(d)?;
-        let source = world
-            .get::<RootMotionState>(id)?
-            .ok_or("Warp requires sampled RootMotion")?
-            .clone();
-        let previous = world.get::<MotionWarpState>(id)?;
-        if let Some(p) = previous
-            && p.sampled.generation == d.generation
-            && p.sampled != *d
-        {
-            return Err("Change motion-warp generation when changing its definition".into());
-        }
-        let before = previous
-            .filter(|p| p.sampled.generation == d.generation)
-            .and_then(|p| {
-                if p.sampled_tick == world.tick() {
-                    p.before.clone()
-                } else {
-                    p.progress.clone()
-                }
-            });
-        let s = reduce(MotionWarpState {
-            sampled: d.clone(),
-            source,
-            sampled_tick: world.tick(),
-            rig_frame: world.world_matrix(id)?.to_cols_array_2d(),
-            target_frame: target_frame_read(world, id, &d.target)?,
-            before,
-            progress: None,
-            local_delta: [0.; 3],
-            delta_yaw: 0.,
-            translation_correction: [0.; 3],
-            yaw_correction: 0.,
-            endpoint_error: [0.; 3],
-            capped: false,
-        })?;
+        let s = compute_motion_warp(world, id, d)?;
         updates.push((id.to_owned(), s));
     }
     if !updates.is_empty() {

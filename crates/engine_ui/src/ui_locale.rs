@@ -447,6 +447,43 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
+fn validate_locale_change<W: crate::ui_world_read::UiWorldRead>(
+    world: &W,
+    entity: &str,
+    expected_revision: u64,
+    selected: &str,
+    state_overrides: Option<&BTreeMap<String, UiLocaleState>>,
+) -> Result<u64, String> {
+    let catalog = world
+        .get::<UiLocale>(entity)?
+        .ok_or("Locale catalog absent")?;
+    let state = state_overrides
+        .and_then(|map| map.get(entity))
+        .or(world.get::<UiLocaleState>(entity)?)
+        .ok_or("Locale state absent")?;
+    if state.revision != expected_revision || state.revision == engine_core::MAX_TICK {
+        return Err("Locale revision conflict".into());
+    }
+    if !catalog.dictionaries.contains_key(selected) {
+        return Err("Unknown selected locale".into());
+    }
+    if world.has_component_type::<UiLocalized>() {
+        let mut err: Option<String> = None;
+        world.for_each::<UiLocalized>(|_, label| {
+            if err.is_none()
+                && label.catalog == entity
+                && let Err(e) = resolve_localized_text(catalog, selected, label)
+            {
+                err = Some(e);
+            }
+        })?;
+        if let Some(e) = err {
+            return Err(e);
+        }
+    }
+    Ok(state.revision + 1)
+}
+
 /// Set a locale through the same guarded contract used by device input.
 /// Validation precedes mutation; labels are resolved by features.ui afterward.
 pub fn set_ui_locale(
@@ -455,27 +492,10 @@ pub fn set_ui_locale(
     expected_revision: u64,
     selected: &str,
 ) -> Result<(), String> {
-    let catalog = world
-        .get::<UiLocale>(entity)
-        .ok_or("Locale catalog absent")?;
-    let state = world
-        .get::<UiLocaleState>(entity)
-        .ok_or("Locale state absent")?;
-    if state.revision != expected_revision || state.revision == engine_core::MAX_TICK {
-        return Err("Locale revision conflict".into());
-    }
-    if !catalog.dictionaries.contains_key(selected) {
-        return Err("Unknown selected locale".into());
-    }
-    for id in world.query::<UiLocalized>() {
-        let label = world.get::<UiLocalized>(&id).unwrap();
-        if label.catalog == entity {
-            resolve_localized_text(catalog, selected, label)?;
-        }
-    }
+    let next_revision = validate_locale_change(world, entity, expected_revision, selected, None)?;
     let state = world.get_mut::<UiLocaleState>(entity).unwrap();
     state.selected = selected.into();
-    state.revision += 1;
+    state.revision = next_revision;
     world.emit("ui.locale_changed", entity, None, "Locale committed");
     Ok(())
 }
@@ -571,29 +591,13 @@ pub(crate) fn update_parallel(
         let outcome = <UiLocaleEdit as serde::Deserialize>::deserialize(&message.payload)
             .map_err(|_| "Invalid locale edit".to_string())
             .and_then(|edit| {
-                let catalog = world
-                    .get::<UiLocale>(&message.entity)?
-                    .ok_or("Locale catalog absent")?;
-                let current_state = updated_states
-                    .get(&message.entity)
-                    .or(world.get::<UiLocaleState>(&message.entity)?)
-                    .ok_or("Locale state absent")?;
-                if current_state.revision != edit.expected_revision
-                    || current_state.revision == engine_core::MAX_TICK
-                {
-                    return Err("Locale revision conflict".into());
-                }
-                if !catalog.dictionaries.contains_key(&edit.selected) {
-                    return Err("Unknown selected locale".into());
-                }
-                if world.has_component_type::<UiLocalized>() {
-                    for (_, label) in world.iter::<UiLocalized>()? {
-                        if label.catalog == message.entity {
-                            resolve_localized_text(catalog, &edit.selected, label)?;
-                        }
-                    }
-                }
-                let next_revision = current_state.revision + 1;
+                let next_revision = validate_locale_change(
+                    world,
+                    &message.entity,
+                    edit.expected_revision,
+                    &edit.selected,
+                    Some(&updated_states),
+                )?;
                 updated_states.insert(
                     message.entity.clone(),
                     UiLocaleState {

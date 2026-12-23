@@ -231,52 +231,24 @@ impl<'a> UiSource<'a> {
                 if !self.contains(id) {
                     return Ok(None);
                 }
-                world
-                    .get::<T>(id)
-                    .map(|value| {
-                        if value.numbers_are_finite() {
-                            Ok(Cow::Borrowed(value))
-                        } else {
-                            // The previous world -> JSON -> typed path represented
-                            // NaN/Infinity as null and rejected it during decoding.
-                            // Preserve that failure, including its error text, when
-                            // callers inspect trusted code's invalid intermediate
-                            // or faulted state. Valid data never takes this path.
-                            let encoded =
-                                serde_json::to_value(value).map_err(|error| error.to_string())?;
-                            serde_json::from_value(encoded)
-                                .map(Cow::Owned)
-                                .map_err(|error| error.to_string())
-                        }
-                    })
-                    .transpose()
+                world.get::<T>(id).map(checked_live_component).transpose()
             }
         }
     }
 }
 
-/// Checked typed component read mirroring [`UiSource::World::component`] for
-/// parallel systems operating over [`engine_core::ReadWorld`].
-pub(crate) fn read_world_component<'a, T: UiComponent>(
-    world: &'a engine_core::ReadWorld<'_>,
-    id: &str,
-) -> Result<Option<Cow<'a, T>>, String> {
-    if world.get::<UiElement>(id)?.is_none() {
-        return Ok(None);
+/// Checked typed component borrow preserving the previous world -> JSON -> typed
+/// NaN/Infinity rejection when callers inspect invalid intermediate or faulted state.
+#[inline]
+pub(crate) fn checked_live_component<T: UiComponent>(value: &T) -> Result<Cow<'_, T>, String> {
+    if value.numbers_are_finite() {
+        Ok(Cow::Borrowed(value))
+    } else {
+        let encoded = serde_json::to_value(value).map_err(|error| error.to_string())?;
+        serde_json::from_value(encoded)
+            .map(Cow::Owned)
+            .map_err(|error| error.to_string())
     }
-    world
-        .get::<T>(id)?
-        .map(|value| {
-            if value.numbers_are_finite() {
-                Ok(Cow::Borrowed(value))
-            } else {
-                let encoded = serde_json::to_value(value).map_err(|error| error.to_string())?;
-                serde_json::from_value(encoded)
-                    .map(Cow::Owned)
-                    .map_err(|error| error.to_string())
-            }
-        })
-        .transpose()
 }
 
 /// These are exactly the UI components formerly carried by ui_scene. The finite

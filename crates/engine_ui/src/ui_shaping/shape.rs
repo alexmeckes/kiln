@@ -175,7 +175,16 @@ mod enabled {
         }
         let face = rustybuzz::Face::from_slice(font_bytes, 0).ok_or("Invalid shaping font")?;
         measure_shaped_with_face_validated(
-            text, shaping, plain, font_size, color, width, &face, font_hash,
+            ShapedMeasureInput {
+                text,
+                shaping,
+                plain,
+                font_size,
+                color,
+                width,
+            },
+            &face,
+            font_hash,
         )
     }
     /// Internal fast path for callers that already verified `font_bytes` against
@@ -191,20 +200,40 @@ mod enabled {
     ) -> Result<UiTextReport, String> {
         let shaping = validate_shaping_inputs(text, plain, font_size, color, width)?;
         measure_shaped_with_face_validated(
-            text, shaping, plain, font_size, color, width, face, font_hash,
+            ShapedMeasureInput {
+                text,
+                shaping,
+                plain,
+                font_size,
+                color,
+                width,
+            },
+            face,
+            font_hash,
         )
     }
-    #[allow(clippy::too_many_arguments)]
-    fn measure_shaped_with_face_validated(
-        text: &UiText,
-        shaping: &UiShaping,
-        plain: &str,
+    #[derive(Clone, Copy)]
+    struct ShapedMeasureInput<'a> {
+        text: &'a UiText,
+        shaping: &'a UiShaping,
+        plain: &'a str,
         font_size: f32,
         color: [f32; 4],
         width: f32,
+    }
+    fn measure_shaped_with_face_validated(
+        input: ShapedMeasureInput<'_>,
         face: &rustybuzz::Face<'_>,
         font_hash: &str,
     ) -> Result<UiTextReport, String> {
+        let ShapedMeasureInput {
+            text,
+            shaping,
+            plain,
+            font_size,
+            color,
+            width,
+        } = input;
         let fallback = [UiTextSpan {
             text: plain.into(),
             ..Default::default()
