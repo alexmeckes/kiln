@@ -101,12 +101,13 @@ impl Resident {
 #[cfg(feature = "full-cli")]
 impl Connection {
     fn start(path: &Path) -> Result<Self, CliError> {
-        let mut child = Command::new(path)
+        let mut command = Command::new(path);
+        command
             .args(["feedback-session-worker", "--parent-watch"])
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| CliError::io(path, e))?;
+            .stdout(Stdio::piped());
+        engine_cli_toolchain::dylib::apply_executable_library_path(&mut command, path);
+        let mut child = command.spawn().map_err(|e| CliError::io(path, e))?;
         let mut input = child.stdin.take().expect("piped stdin");
         let mut output = child.stdout.take().expect("piped stdout");
         let (requests, rx) = mpsc::channel::<Vec<u8>>();

@@ -35,6 +35,29 @@ impl BuildDirResolution {
     }
 }
 
+pub(crate) fn is_isolated_build_dir_requested() -> bool {
+    env_flag_enabled(std::env::var_os(ISOLATED_BUILD_DIR_ENV).as_deref())
+}
+
+pub(crate) fn ensure_writable_cache_dir(dir: &Path) -> Option<PathBuf> {
+    ensure_writable_dir(dir)
+}
+
+pub(crate) fn resolve_os_cache_subdir(canonical_sdk: &Path, suffix: &str) -> Option<PathBuf> {
+    let xdg = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let cache_root =
+        os_cache_root_from(xdg.as_deref(), home.as_deref(), local_app_data.as_deref())?;
+    let mut os_dir = os_cache_build_dir(canonical_sdk, &cache_root);
+    let name = os_dir
+        .file_name()
+        .map(|n| format!("{}-{suffix}", n.to_string_lossy()))
+        .unwrap_or_else(|| suffix.to_owned());
+    os_dir.set_file_name(name);
+    ensure_writable_dir(&os_dir)
+}
+
 fn env_flag_enabled(value: Option<&std::ffi::OsStr>) -> bool {
     let Some(raw) = value.and_then(|v| v.to_str()) else {
         return false;
@@ -283,7 +306,8 @@ pub fn desktop_target_dir(command: &mut Process, project: &Path, sdk: &Path, tar
     command
         .env_remove("CARGO_BUILD_BUILD_DIR")
         .env_remove(ISOLATED_BUILD_DIR_ENV)
-        .env_remove(DISABLE_FAST_LINKER_ENV);
+        .env_remove(DISABLE_FAST_LINKER_ENV)
+        .env_remove(super::settings::DYLIB_OVERRIDE);
 }
 
 /// Split total execution jobs across concurrent Wasm and Native Cargo builds
@@ -400,26 +424,53 @@ fn detect_linux_fast_linker() -> Option<&'static str> {
 }
 
 pub fn apply_fast_linker(command: &mut Process, root: &Path, phase: CargoPhase) {
-    #[cfg(target_os = "linux")]
-    {
-        let disabled = env_flag_enabled(std::env::var_os(DISABLE_FAST_LINKER_ENV).as_deref());
-        let custom =
-            env_has_custom_linker(std::env::vars()) || cargo_config_has_custom_linker(root);
-        if let (Some(triple), Some(linker)) = (linux_host_triple(), detect_linux_fast_linker())
-            && let Some(cfg) = fast_linker_config_arg(triple, linker, phase, disabled, custom)
-        {
-            command.args(["--config", &cfg]);
-        }
+    apply_linker_and_dylib_flags(command, root, BuildProfile::Release, phase, false, &[]);
+}
+
+/// Apply optional Linux fast-linker flags and/or opt-in `dev` dynamic-linking
+/// rustflags (`-C prefer-dynamic` + Unix `-Wl,-rpath,<dir>`) in a single
+/// `target.<host>.rustflags` Cargo config argument so neither overrides the other.
+/// Never overrides user-configured `RUSTFLAGS` or `.cargo/config.toml` linker settings.
+pub fn apply_linker_and_dylib_flags(
+    command: &mut Process,
+    root: &Path,
+    profile: BuildProfile,
+    phase: CargoPhase,
+    dylib_active: bool,
+    rpath_dirs: &[PathBuf],
+) {
+    if matches!(phase, CargoPhase::WasmBuild) {
+        return;
     }
+    let dylib_active = dylib_active && profile == BuildProfile::Dev;
+    #[cfg(target_os = "linux")]
+    let fast_linker = if env_flag_enabled(std::env::var_os(DISABLE_FAST_LINKER_ENV).as_deref()) {
+        None
+    } else {
+        detect_linux_fast_linker()
+    };
     #[cfg(not(target_os = "linux"))]
+    let fast_linker: Option<&'static str> = None;
+
+    if fast_linker.is_none() && !dylib_active {
+        return;
+    }
+    let custom = env_has_custom_linker(std::env::vars()) || cargo_config_has_custom_linker(root);
+    #[cfg(target_os = "linux")]
+    let triple = linux_host_triple().or_else(super::dylib::host_triple);
+    #[cfg(not(target_os = "linux"))]
+    let triple = super::dylib::host_triple();
+
+    if let Some(triple) = triple
+        && let Some(cfg) = super::dylib::dev_rustflags_config_arg(
+            triple,
+            fast_linker,
+            dylib_active,
+            rpath_dirs,
+            custom,
+        )
     {
-        let _ = (
-            command,
-            root,
-            phase,
-            cargo_config_has_custom_linker,
-            env_has_custom_linker::<std::iter::Empty<(&str, &str)>, &str, &str>,
-        );
+        command.args(["--config", &cfg]);
     }
 }
 
@@ -592,6 +643,7 @@ pub struct CargoArtifacts {
     pub desktop: Option<PathBuf>,
     pub android: Option<PathBuf>,
     pub ios: Option<PathBuf>,
+    pub dylib: Option<PathBuf>,
     pub report: CargoReport,
 }
 
@@ -655,6 +707,18 @@ impl CargoArtifacts {
                             .is_some_and(|extension| extension == "wasm")
                     });
             }
+            Some("engine_dylib") => {
+                self.dylib = message["filenames"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(PathBuf::from)
+                    .find(|path| {
+                        path.extension()
+                            .is_some_and(|ext| matches!(ext.to_str(), Some("dylib" | "so" | "dll")))
+                    });
+            }
             _ => {}
         }
     }
@@ -692,7 +756,8 @@ pub fn project_target_dir_for_phase(command: &mut Process, root: &Path, phase: C
         .args(["--config", &build_dir_arg])
         .env_remove("CARGO_BUILD_BUILD_DIR")
         .env_remove(ISOLATED_BUILD_DIR_ENV)
-        .env_remove(DISABLE_FAST_LINKER_ENV);
+        .env_remove(DISABLE_FAST_LINKER_ENV)
+        .env_remove(super::settings::DYLIB_OVERRIDE);
 }
 
 /// Metadata can cache a rustc version probe even though it compiles nothing.
@@ -708,6 +773,7 @@ pub fn project_metadata(root: &Path) -> Process {
         .env_remove(super::cache_seed::SOURCE_VARIABLE)
         .env_remove(ISOLATED_BUILD_DIR_ENV)
         .env_remove(DISABLE_FAST_LINKER_ENV)
+        .env_remove(super::settings::DYLIB_OVERRIDE)
         .current_dir(root);
     command
 }
@@ -756,6 +822,35 @@ pub fn run_cargo_with_jobs(
     phase: CargoPhase,
     jobs_override: Option<u16>,
 ) -> Result<CargoArtifacts, CliError> {
+    let settings = super::BuildSettings::for_project(root)?;
+    let has_project_manifest = super::has_manifest(root);
+    let project_manifest = if has_project_manifest {
+        Some(super::manifest(root)?.1)
+    } else {
+        None
+    };
+    let dylib_active = profile == BuildProfile::Dev
+        && matches!(phase, CargoPhase::NativeBuild | CargoPhase::RustTests)
+        && settings.use_dylib(profile);
+    let prepared_dylib = if dylib_active && let Some(manifest) = project_manifest.as_ref() {
+        super::dylib::ensure_engine_dylib(root, manifest, profile, diagnostics)?
+    } else {
+        None
+    };
+    let mut rpath_dirs: Vec<PathBuf> = Vec::new();
+    if dylib_active {
+        if let Some(prepared) = &prepared_dylib {
+            rpath_dirs.extend(prepared.search_dirs.iter().cloned());
+        } else {
+            rpath_dirs.extend(super::dylib::rustc_sysroot_lib_dirs().iter().cloned());
+        }
+        let shared = resolve_build_dir_for_phase(root, phase);
+        let shared_deps = shared.path().join("debug/deps");
+        if !rpath_dirs.iter().any(|seen| seen == &shared_deps) {
+            rpath_dirs.push(shared_deps);
+        }
+    }
+
     let mut command = Process::new("cargo");
     command
         .arg(crate::prerequisites::rust_selector())
@@ -767,12 +862,22 @@ pub fn run_cargo_with_jobs(
         .env("ENGINE_PROJECT_BUILD_ID", bindings.simulation)
         .env("ENGINE_PROJECT_AUTHORING_ID", bindings.authoring)
         .envs(profile.environment());
-    super::BuildSettings::for_project(root)?.apply(&mut command);
+    settings.apply(&mut command);
     if let Some(jobs) = jobs_override {
         let clamped = jobs.clamp(1, 64);
         command.args(["--config", &format!("build.jobs={clamped}")]);
     }
-    apply_fast_linker(&mut command, root, phase);
+    apply_linker_and_dylib_flags(
+        &mut command,
+        root,
+        profile,
+        phase,
+        dylib_active,
+        &rpath_dirs,
+    );
+    if dylib_active && matches!(phase, CargoPhase::RustTests) {
+        super::dylib::apply_library_dirs_to_command(&mut command, &rpath_dirs);
+    }
     apply_dev_codegen_backend(&mut command, profile, phase);
     use super::cli_source_stamp::{CLI, RENDERER};
     let wasm = matches!(phase, CargoPhase::WasmBuild);
@@ -791,14 +896,13 @@ pub fn run_cargo_with_jobs(
         renderer_stamp.as_deref(),
         wasm.then_some("wasm32-unknown-unknown"),
     )?;
-    if super::has_manifest(root)
+    if let Some(manifest) = project_manifest.as_ref()
         && matches!(
             phase,
             CargoPhase::NativeBuild | CargoPhase::WasmBuild | CargoPhase::RustTests
         )
     {
-        let (_, manifest) = super::manifest(root)?;
-        super::physics_selection::build_features(&manifest, phase, &mut command)?;
+        super::physics_selection::build_features(manifest, phase, &mut command)?;
     }
     run_command(command, diagnostics, phase)
 }
@@ -827,7 +931,8 @@ fn run_command_with_reader(
     command
         .env_remove(super::cache_seed::SOURCE_VARIABLE)
         .env_remove(ISOLATED_BUILD_DIR_ENV)
-        .env_remove(DISABLE_FAST_LINKER_ENV);
+        .env_remove(DISABLE_FAST_LINKER_ENV)
+        .env_remove(super::settings::DYLIB_OVERRIDE);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -23,7 +23,8 @@ pub(super) fn call_application(
     operation: &str,
     args: &Value,
 ) -> Result<Value, CliError> {
-    let mut child = Process::new(native)
+    let mut command = Process::new(native);
+    command
         .args(["project-operation", "--project"])
         .arg(root)
         .args(["--operation", operation])
@@ -34,9 +35,9 @@ pub(super) fn call_application(
             Stdio::inherit()
         } else {
             Stdio::piped()
-        })
-        .spawn()
-        .map_err(|e| CliError::io(native, e))?;
+        });
+    engine_cli_toolchain::dylib::apply_child_library_path(&mut command, root, native);
+    let mut child = command.spawn().map_err(|e| CliError::io(native, e))?;
     {
         let mut stdin = std::io::BufWriter::with_capacity(64 * 1024, child.stdin.take().unwrap());
         serde_json::to_writer(&mut stdin, args)

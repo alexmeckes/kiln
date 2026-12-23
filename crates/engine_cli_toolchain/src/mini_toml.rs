@@ -192,6 +192,11 @@ pub fn parse_manifest(input: &str) -> Result<Manifest, String> {
                                 .as_bool()
                                 .ok_or_else(|| "build.physics3d must be a boolean".to_owned())?;
                         }
+                        "dylib" => {
+                            build.dylib = bval
+                                .as_bool()
+                                .ok_or_else(|| "build.dylib must be a boolean".to_owned())?;
+                        }
                         unknown => {
                             return Err(format!("unknown field `{unknown}` in [build]"));
                         }

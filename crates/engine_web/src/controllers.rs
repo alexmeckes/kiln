@@ -20,10 +20,12 @@ impl WasmSimulation {
     }
     pub(crate) fn input_maps(&self) -> Vec<engine_features::InputMap> {
         let world = self.simulation().engine().world();
+        if !world.has_component_type::<engine_features::InputMap>() {
+            return Vec::new();
+        }
         world
-            .query::<engine_features::InputMap>()
-            .iter()
-            .filter_map(|id| world.get::<engine_features::InputMap>(id).cloned())
+            .iter::<engine_features::InputMap>()
+            .map(|(_, map)| map.clone())
             .collect()
     }
 }
@@ -103,15 +105,36 @@ impl WasmSimulation {
         }
         let world = self.simulation().engine().world();
         let reset = self.controllers.feedback_reset.replace(false);
-        let value = match world.resource::<engine_features::input::RumbleIntents>() {
-            Some(state) => serde_json::json!({
-                "cursor": state.cursor(), "lost": reset || state.cursor_lost(cursor),
-                "intents": state.since(world, cursor).collect::<Vec<_>>(),
-                "live": active.into_iter().filter(|serial| state.is_owner_live(world, *serial)).collect::<Vec<_>>()
-            }),
-            None => serde_json::json!({"cursor":0,"lost":reset,"intents":[],"live":[]}),
-        };
-        serde_json::to_string(&value).map_err(error)
+        #[derive(serde::Serialize)]
+        struct ControllerFeedbackReply<'a, I: serde::Serialize> {
+            cursor: u64,
+            lost: bool,
+            intents: &'a [I],
+            live: &'a [u64],
+        }
+        match world.resource::<engine_features::input::RumbleIntents>() {
+            Some(state) => {
+                let intents: Vec<_> = state.since(world, cursor).collect();
+                let live: Vec<u64> = active
+                    .into_iter()
+                    .filter(|serial| state.is_owner_live(world, *serial))
+                    .collect();
+                serde_json::to_string(&ControllerFeedbackReply {
+                    cursor: state.cursor(),
+                    lost: reset || state.cursor_lost(cursor),
+                    intents: &intents,
+                    live: &live,
+                })
+                .map_err(error)
+            }
+            None => serde_json::to_string(&ControllerFeedbackReply::<u8> {
+                cursor: 0,
+                lost: reset,
+                intents: &[],
+                live: &[],
+            })
+            .map_err(error),
+        }
     }
     pub fn controller_validate_rumble(&mut self, request_json: &str) -> Result<(), JsValue> {
         if request_json.len() > 4096 {

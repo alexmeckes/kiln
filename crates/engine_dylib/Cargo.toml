@@ -9,7 +9,7 @@ publish.workspace = true
 crate-type = ["dylib"]
 
 [features]
-default = []
+default = ["text-shaping"]
 physics3d = ["engine_runtime/physics3d"]
 physics2d = ["engine_runtime/physics2d"]
 text-shaping = ["engine_features/text-shaping", "engine_runtime/text-shaping"]

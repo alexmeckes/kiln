@@ -28,6 +28,7 @@ pub(super) fn verify(
         .args(["project-operation", "--project"])
         .arg(root)
         .args(["--operation", "build_identity"]);
+    engine_cli_toolchain::dylib::apply_child_library_path(&mut command, root, native);
     verify_command(command, native, expected, Duration::from_secs(30))
 }
 

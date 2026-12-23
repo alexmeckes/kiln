@@ -66,7 +66,7 @@ impl WasmSimulation {
         };
         let mut candidate = Self {
             runtime,
-            scene_json: self.scene_json.clone(),
+            scene_json: std::sync::Arc::clone(&self.scene_json),
             seed,
             editor_mode: false,
             presentation: Default::default(),
@@ -76,6 +76,7 @@ impl WasmSimulation {
             network: None,
             visual_overrides: None,
             controllers: Default::default(),
+            json_hints: Default::default(),
         };
         candidate.profiler.enabled = self.profiler.enabled;
         candidate.presentation.set_enabled(
