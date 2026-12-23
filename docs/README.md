@@ -1,6 +1,6 @@
 # Kiln Documentation Index
 
-This index organizes all **189** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
+This index organizes all **190** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
 
 - Engineering map & crate layers: [`ARCHITECTURE.md`](../ARCHITECTURE.md) · machine-readable policy: [`architecture.json`](architecture.json)
 - Project mission & non-negotiables: [`CONSTITUTION.md`](../CONSTITUTION.md) · contributor guide: [`AGENTS.md`](../AGENTS.md)
@@ -8,7 +8,7 @@ This index organizes all **189** active documentation guides under `docs/` into 
 
 ## Contents
 
-- [Guides](#guides) (36) — `guides/`: Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verification, and shipping guides.
+- [Guides](#guides) (37) — `guides/`: Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verification, and shipping guides.
 - [Architecture & Contracts](#architecture--contracts) (35) — `architecture/`: Engine layering, determinism, ECS scheduling, persistence, multiplayer, rendering architecture, mobile ABI, and platform contracts.
 - [Subsystem & Feature Reference](#subsystem--feature-reference) (118) — `reference/`: Component schemas, benchmarks, scripting, physics, navigation, animation, UI, audio, materials, lighting, and VFX references.
 
@@ -38,6 +38,7 @@ Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verif
 - [Agent authoring for 2D navigation](guides/navigation2d-authoring.md) — `guides/navigation2d-authoring.md`
 - [Objective and game-flow recipe](guides/objective-game-flow.md) — `guides/objective-game-flow.md`
 - [Native profiling through project operations](guides/performance-api.md) — `guides/performance-api.md`
+- [Flagship full-stack performance benchmarks](guides/performance-benchmarks.md) — `guides/performance-benchmarks.md`
 - [Playtest recordings and regression cases](guides/playtest-recording.md) — `guides/playtest-recording.md`
 - [Tested prefab rollouts](guides/prefab-changes.md) — `guides/prefab-changes.md`
 - [Target-aware project checks](guides/project-doctor.md) — `guides/project-doctor.md`
