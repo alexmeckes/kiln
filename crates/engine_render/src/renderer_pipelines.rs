@@ -376,6 +376,57 @@ pub(super) fn line_pipeline_fn(
     })
 }
 
+/// Minimal fullscreen-triangle shader that writes exact `1.0` depth into the
+/// currently scissored shadow cascade or local shadow-atlas tile, allowing
+/// `LoadOp::Load` passes to clear only dirty tiles while preserving clean ones
+/// across Metal, Vulkan, DX12, WebGPU, and WebGL2.
+pub(super) const SHADOW_CLEAR_SHADER: &str = r#"
+@vertex fn vs_shadow_clear(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let points = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    return vec4<f32>(points[index], 1.0, 1.0);
+}
+@fragment fn fs_shadow_clear() {}
+"#;
+
+pub(super) fn shadow_clear_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Shadow tile depth clear shader"),
+        source: wgpu::ShaderSource::Wgsl(SHADOW_CLEAR_SHADER.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Shadow tile depth clear layout"),
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Shadow tile depth clear pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_shadow_clear"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_shadow_clear"),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn overlay_signature(width: u32, height: u32, rgba: &[u8]) -> (u32, u32, u64, u64) {
     // Two independent 64-bit mixing lanes over 8-byte chunks: fast single-pass

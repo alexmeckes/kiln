@@ -174,8 +174,8 @@ use pipelines::overlay_signature;
 use pipelines::{
     GeometryPass, diagnostics_error, geometry_pipeline, geometry_pipeline_kind,
     geometry_pipeline_mode, instance_buffer, line_pipeline, mesh, missing_asset_error,
-    missing_uv_error, sha256_matches_hex, texture_not_loaded_error, texture_view,
-    unsupported_srgb_accumulation_error,
+    missing_uv_error, sha256_matches_hex, shadow_clear_pipeline, texture_not_loaded_error,
+    texture_view, unsupported_srgb_accumulation_error,
 };
 #[path = "renderer_scene_init.rs"]
 mod scene_init;
@@ -410,6 +410,7 @@ pub struct SceneRenderer {
     scene_builder: SceneBuilder,
     oit: Option<oit::Pipelines>,
     shadow_pipeline: wgpu::RenderPipeline,
+    shadow_clear_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     debug_depth_pipeline: wgpu::RenderPipeline,
     particle_buffer: wgpu::Buffer,
@@ -546,14 +547,17 @@ pub struct SceneRenderer {
     shadow_group_generation: u64,
     instance_buffer_generation: u64,
     instance_data_revision: u64,
+    opaque_instance_data_revision: u64,
     skin_pool_generation: u64,
     morph_pool_generation: u64,
+    morph_data_revision: u64,
     geometry_generation: u64,
+    material_alpha_test_generation: u64,
     instance_set_generation: u64,
     next_static_buffer_id: u64,
     prepared_transforms: Vec<PreparedTransform>,
     prepared_transforms_key: Option<(usize, usize)>,
-    frame_local_shadow: Option<FrameLocalShadowKey>,
+    shadow_cache: ShadowMapCache,
     frame_lights: Option<FrameLightsCache>,
     material_binding_creations: u64,
     material_binding_reuses: u64,
@@ -589,7 +593,7 @@ pub struct SceneRenderer {
     gpu_particles_population: String,
     terrain_active: BTreeSet<String>,
     terrain_receipts: Vec<TerrainReceipt>,
-    morph_pool: Vec<(usize, wgpu::Buffer)>,
+    morph_pool: Vec<(usize, wgpu::Buffer, UploadCache<Vertex>)>,
     morph_uploads: usize,
     morph_vertices: usize,
     camera: Camera,
@@ -773,7 +777,51 @@ impl SceneRenderer {
         if self.opaque_bundles.enabled != enabled {
             self.opaque_bundles.enabled = enabled;
             self.opaque_bundles.invalidate();
+            self.shadow_cache.invalidate_all();
         }
+    }
+
+    /// Enable or disable static directional & local shadow-map render caching.
+    pub fn set_shadow_cache_enabled(&mut self, enabled: bool) {
+        if self.shadow_cache.enabled != enabled {
+            self.shadow_cache.enabled = enabled;
+            self.shadow_cache.invalidate_all();
+        }
+    }
+
+    /// Whether static directional & local shadow-map render caching is currently enabled.
+    pub fn shadow_cache_enabled(&self) -> bool {
+        self.shadow_cache.enabled
+    }
+
+    /// Cumulative directional + local shadow render passes executed on GPU.
+    pub fn shadow_passes_rendered(&self) -> u64 {
+        self.shadow_cache.shadow_passes_rendered
+    }
+
+    /// Cumulative directional + local shadow render passes skipped via static shadow-map cache hits.
+    pub fn shadow_passes_skipped_cached(&self) -> u64 {
+        self.shadow_cache.shadow_passes_skipped_cached
+    }
+
+    /// Cumulative directional shadow cascades rasterized on GPU.
+    pub fn directional_cascades_rendered(&self) -> u64 {
+        self.shadow_cache.directional_cascades_rendered
+    }
+
+    /// Cumulative directional shadow cascades skipped via static shadow-map cache hits.
+    pub fn directional_cascades_skipped_cached(&self) -> u64 {
+        self.shadow_cache.directional_cascades_skipped_cached
+    }
+
+    /// Cumulative local shadow-atlas faces rasterized on GPU.
+    pub fn local_shadow_faces_rendered(&self) -> u64 {
+        self.shadow_cache.local_shadow_faces_rendered
+    }
+
+    /// Cumulative local shadow-atlas faces skipped via static shadow-map cache hits.
+    pub fn local_shadow_faces_skipped_cached(&self) -> u64 {
+        self.shadow_cache.local_shadow_faces_skipped_cached
     }
 
     /// Enable or disable GPU compute frustum culling when supported by the adapter.
@@ -784,6 +832,7 @@ impl SceneRenderer {
             culler.enabled = enabled;
             culler.invalidate_cached_dispatch();
             self.opaque_bundles.invalidate();
+            self.shadow_cache.invalidate_all();
         }
     }
 
@@ -804,6 +853,7 @@ impl SceneRenderer {
         {
             culler.mdi_enabled = enabled;
             self.opaque_bundles.invalidate();
+            self.shadow_cache.invalidate_all();
         }
     }
 
