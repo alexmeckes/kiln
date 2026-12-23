@@ -95,9 +95,10 @@ mod registry;
 mod validation;
 pub use registry::{
     ComponentRegistry, LiveComponentValidation, RuntimeComponentRegistration,
-    SceneValidatorRegistrations, builtin_registry, default_registry, schema_catalog,
-    validate_optional_field_asset_ref, validate_required_field_asset_ref, validate_shape_color,
-    validate_sprite_fields, validate_sprite_texture_asset_ref, validate_transform_fields,
+    SceneValidatorRegistrations, SceneValidatorWatch, builtin_registry, default_registry,
+    schema_catalog, validate_optional_field_asset_ref, validate_required_field_asset_ref,
+    validate_shape_color, validate_sprite_fields, validate_sprite_texture_asset_ref,
+    validate_transform_fields,
 };
 use registry::{ComponentSpec, LiveAssetRefValidator, SceneValidatorCallback};
 pub mod validation_helpers;
@@ -760,6 +761,34 @@ impl Scene {
                 SceneValidatorCallback::Context(validate) => validate(context),
             });
         }
+    }
+
+    /// Execute only the named scene validators in canonical lexical registry order,
+    /// using a pre-validated `Scene` shell and borrowed `live` values.
+    ///
+    /// Used by `WorldValidationCache` on steady-state ticks when only a subset of
+    /// watched scene validators had a watched dependency mutate.
+    #[doc(hidden)]
+    pub fn validate_selected_scene_validators<'a>(
+        &'a self,
+        registry: &'a ComponentRegistry,
+        live: Option<&'a RuntimeValidationValues<'a>>,
+        present_components: Vec<&'a str>,
+        selected_names: &[&str],
+    ) -> Vec<Diagnostic> {
+        let mut context = ValidationContext::new_without_names(self, registry, live);
+        context.finish_components(present_components, Some(registry));
+        let mut diagnostics = Vec::new();
+        for (name, validator) in &registry.scene_validators {
+            if !selected_names.contains(&name.as_str()) {
+                continue;
+            }
+            diagnostics.extend(match &validator.callback {
+                SceneValidatorCallback::Raw(validate) => validate(self),
+                SceneValidatorCallback::Context(validate) => validate(&context),
+            });
+        }
+        diagnostics
     }
 
     /// Returns a cloned scene with derived inline `clips` stripped from any

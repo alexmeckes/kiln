@@ -221,5 +221,23 @@ pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
                 })
                 .collect()
         })?;
+    b.model_registry_mut()
+        .declare_builtin_scene_validator_reads(
+            RAGDOLL_RECOVERY,
+            &[],
+            &[(
+                &[RAGDOLL_RECOVERY],
+                &[RAGDOLL_RECOVERY, RAGDOLL, engine_features::RIG],
+            )],
+            Some(&[RAGDOLL_RECOVERY]),
+        )?;
+    b.model_registry_mut()
+        .declare_builtin_scene_validator_watch(
+            RAGDOLL_RECOVERY,
+            &[RAGDOLL_RECOVERY, RAGDOLL, engine_features::RIG],
+            &[],
+            false,
+            false,
+        )?;
     Ok(())
 }

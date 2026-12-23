@@ -41,6 +41,7 @@ impl EngineBuilder {
                 scope_message_references: vec![],
                 application_identity: None,
                 model: engine_model::builtin_registry(),
+                scene_validator_guards: BTreeMap::new(),
                 components: BTreeMap::new(),
                 resources: BTreeMap::new(),
                 component_names_by_type: BTreeMap::new(),
@@ -662,6 +663,37 @@ impl EngineBuilder {
             .register::<T>(name, descriptor, validator)?;
         self.bind_component::<T>(name)?;
         Ok(self)
+    }
+
+    /// Register a trusted O(dirty) per-entity live guard for an already-registered
+    /// watched scene validator.
+    ///
+    /// When topology is unchanged and ONLY components listed in `covered_components`
+    /// mutated on dirty entities, `WorldValidationCache` invokes `check_dirty_entity`
+    /// for each dirty entity. Returning `true` proves that entity still satisfies all
+    /// invariants of the named scene validator; returning `false` triggers fallback to
+    /// the scene validator / full validation so diagnostics remain bit-identical.
+    #[doc(hidden)]
+    pub fn register_scene_validator_live_guard(
+        &mut self,
+        name: &str,
+        covered_components: &[&str],
+        check_dirty_entity: impl Fn(&EngineWorld, EntityHandle) -> bool + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        let identity = self
+            .registry
+            .model
+            .scene_validator_identity(name)
+            .ok_or_else(|| format!("Scene validator {name} is not registered."))?;
+        self.registry.scene_validator_guards.insert(
+            name.to_owned(),
+            SceneValidatorLiveGuard {
+                identity,
+                covered_components: covered_components.iter().map(|s| (*s).to_owned()).collect(),
+                check_dirty_entity: Arc::new(check_dirty_entity),
+            },
+        );
+        Ok(())
     }
 
     /// Trusted experimental live-validation adapter for a built-in component.

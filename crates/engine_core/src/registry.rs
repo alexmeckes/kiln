@@ -301,6 +301,22 @@ impl ResourceBinding {
     }
 }
 
+pub(crate) type SceneValidatorDirtyCheck =
+    Arc<dyn Fn(&crate::EngineWorld, crate::EntityHandle) -> bool + Send + Sync>;
+
+/// Trusted O(dirty) live guard paired with a watched scene validator's registration identity.
+///
+/// When topology is unchanged and ONLY components in `covered_components` mutated on dirty
+/// entities, `WorldValidationCache` invokes `check_dirty_entity(world, handle)` for each dirty
+/// entity instead of running an O(N) full scene validator scan. Returning `false` falls back
+/// to the scene validator / full validation so diagnostics remain 100% bit-identical.
+#[derive(Clone)]
+pub(crate) struct SceneValidatorLiveGuard {
+    pub(crate) identity: Arc<()>,
+    pub(crate) covered_components: Vec<String>,
+    pub(crate) check_dirty_entity: SceneValidatorDirtyCheck,
+}
+
 #[derive(Clone)]
 pub(crate) struct Registry {
     pub(crate) atomic_commands: Option<atomic_commands::AtomicRegistry>,
@@ -311,6 +327,7 @@ pub(crate) struct Registry {
     pub(crate) scope_message_references: Vec<scopes::MessageReferences>,
     pub(crate) application_identity: Option<String>,
     pub(crate) model: ComponentRegistry,
+    pub(crate) scene_validator_guards: BTreeMap<String, SceneValidatorLiveGuard>,
     pub(crate) components: BTreeMap<String, ComponentBinding>,
     pub(crate) reuse_restore_projection: bool,
     pub(crate) resources: BTreeMap<String, ResourceBinding>,

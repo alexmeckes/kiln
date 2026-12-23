@@ -347,6 +347,21 @@ impl Plugin for PhysicsNavigationPassagesPlugin {
                 diagnostics
             },
         )?;
+        b.model_registry_mut()
+            .declare_builtin_scene_validator_reads(
+                "engine.physics.navigation_passages@1",
+                &[],
+                &[(&[NAVIGATION_PASSAGE], &[NAVIGATION_PASSAGE])],
+                Some(&[NAVIGATION_PASSAGE]),
+            )?;
+        b.model_registry_mut()
+            .declare_builtin_scene_validator_watch(
+                "engine.physics.navigation_passages@1",
+                &[NAVIGATION_PASSAGE],
+                &[],
+                false,
+                false,
+            )?;
         b.register_resource(NAVIGATION_PASSAGES, Passages::default(), validate_state)?;
         b.register_resource_clock_fields::<Passages>(
             NAVIGATION_PASSAGES,

@@ -298,6 +298,46 @@ impl Plugin for PhysicsRagdollTypesPlugin {
         )?;
         b.model_registry_mut()
             .register_scene_validator("engine.ragdoll.scene@1", validate_scene)?;
+        b.model_registry_mut()
+            .declare_builtin_scene_validator_reads(
+                "engine.ragdoll.scene@1",
+                &[],
+                &[(
+                    &[RAGDOLL],
+                    &[
+                        RAGDOLL,
+                        RIG,
+                        JOINT,
+                        engine_features::TWO_BONE_IK,
+                        engine_features::FULL_BODY_IK,
+                        engine_features::JOINT_CONSTRAINT,
+                        RIGID_BODY,
+                        COLLIDER,
+                        "engine.transform3d@1",
+                        PHYSICS_JOINT,
+                    ],
+                )],
+                Some(&[RAGDOLL]),
+            )?;
+        b.model_registry_mut()
+            .declare_builtin_scene_validator_watch(
+                "engine.ragdoll.scene@1",
+                &[
+                    RAGDOLL,
+                    RIG,
+                    JOINT,
+                    engine_features::TWO_BONE_IK,
+                    engine_features::FULL_BODY_IK,
+                    engine_features::JOINT_CONSTRAINT,
+                    RIGID_BODY,
+                    COLLIDER,
+                    "engine.transform3d@1",
+                    PHYSICS_JOINT,
+                ],
+                &[],
+                true,
+                true,
+            )?;
         ragdoll_balance::register(b)?;
         ragdoll_recovery::register(b)?;
         Ok(())
