@@ -441,7 +441,6 @@ impl GpuUiRenderer {
 
     /// Upload incremental glyph atlas sub-rects and compact [`GpuUiQuad`] instance bytes.
     /// Skips redundant instance uploads when `paint_key`, `viewport`, and `atlas_uploads` match.
-    #[allow(clippy::too_many_arguments)]
     pub fn upload_frame(
         &mut self,
         viewport: [u32; 2],
@@ -575,7 +574,6 @@ impl GpuUiRenderer {
     }
 
     /// Upload and execute the instanced UI pass into the managed offscreen render target.
-    #[allow(clippy::too_many_arguments)]
     pub fn render_offscreen(
         &mut self,
         viewport: [u32; 2],
@@ -607,7 +605,6 @@ impl GpuUiRenderer {
 
     /// Render the GPU UI draw list into the offscreen target and read back RGBA8 pixels for
     /// headless GPU verification tests.
-    #[allow(clippy::too_many_arguments)]
     pub fn render_offscreen_and_readback_rgba(
         &mut self,
         viewport: [u32; 2],
@@ -941,8 +938,7 @@ mod tests {
         let (f0, _) = cpu_ui
             .render_with_projected_images_cached_dirty(
                 engine.world(),
-                width,
-                height,
+                [width, height],
                 &images,
                 &projections,
                 1,
@@ -960,8 +956,7 @@ mod tests {
             let (frame, dirty) = cpu_ui
                 .render_with_projected_images_cached_dirty(
                     engine.world(),
-                    width,
-                    height,
+                    [width, height],
                     &images,
                     &projections,
                     1,

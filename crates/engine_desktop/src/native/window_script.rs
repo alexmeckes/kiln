@@ -162,19 +162,32 @@ pub(super) fn project_trace_paths(observation: &Value, paths: &[String]) -> Valu
     Value::Object(map)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn build_trace_entry(
-    operation: Value,
-    ui_focus: Option<&str>,
-    ui_modal: Option<&str>,
-    ui_stats: Value,
-    resources: Value,
-    audio: Value,
-    tick: u64,
-    observation: Value,
-    mode: TraceMode,
-    paths: &[String],
-) -> Result<Value> {
+pub(super) struct TraceEntryInput<'a> {
+    pub(super) operation: Value,
+    pub(super) ui_focus: Option<&'a str>,
+    pub(super) ui_modal: Option<&'a str>,
+    pub(super) ui_stats: Value,
+    pub(super) resources: Value,
+    pub(super) audio: Value,
+    pub(super) tick: u64,
+    pub(super) observation: Value,
+    pub(super) mode: TraceMode,
+    pub(super) paths: &'a [String],
+}
+
+pub(super) fn build_trace_entry(input: TraceEntryInput<'_>) -> Result<Value> {
+    let TraceEntryInput {
+        operation,
+        ui_focus,
+        ui_modal,
+        ui_stats,
+        resources,
+        audio,
+        tick,
+        observation,
+        mode,
+        paths,
+    } = input;
     let mut entry = json!({
         "operation": operation,
         "ui_focus": ui_focus,

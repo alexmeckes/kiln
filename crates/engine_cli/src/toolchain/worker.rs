@@ -1,11 +1,6 @@
 //! Minimal toolchain surface for slim `engine-feedback-worker` builds (`not(feature = "full-cli")`).
 pub mod feedback;
 
-#[allow(unused_imports)]
-use engine_cli_toolchain::source_inputs::{
-    cargo_config_inputs, check_source_count, manifest_input, source_file_key, source_files,
-    visit_source_files, walk_source_files,
-};
 pub use engine_cli_toolchain::{
     BuildProfile, BuildSettings, Manifest, ManifestRuntime, has_manifest, identity, manifest,
     mini_toml,
@@ -18,7 +13,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[allow(dead_code)]
 fn artifact_path(root: &Path, path: Option<PathBuf>, kind: &str) -> Result<PathBuf, CliError> {
     let path = path.ok_or_else(|| {
         CliError::new(
@@ -43,13 +37,6 @@ fn artifact_path(root: &Path, path: Option<PathBuf>, kind: &str) -> Result<PathB
         ));
     }
     Ok(path)
-}
-
-#[allow(dead_code)]
-mod prerequisites {
-    pub(crate) fn rust_channel() -> &'static str {
-        engine_cli_toolchain::prerequisites::rust_channel()
-    }
 }
 
 mod test_suite {

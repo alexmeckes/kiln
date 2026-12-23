@@ -21,6 +21,15 @@ pub(crate) const UPLOAD_ALIGN_PIXELS_X: u32 = COPY_BYTES_PER_ROW_ALIGNMENT / 4;
 #[cfg(any(feature = "native", test))]
 pub(crate) const MAX_DIRTY_RECTS: usize = 4;
 
+#[cfg(feature = "native")]
+pub(crate) struct UiOverlayUpload<'a> {
+    pub(crate) size: [u32; 2],
+    pub(crate) base_rgba: &'a [u8],
+    pub(crate) base_paint_key: [u8; 32],
+    pub(crate) base_dirty_hints: Option<&'a [[u32; 4]]>,
+    pub(crate) hud_rect: Option<[u32; 4]>,
+}
+
 /// Host-side UI texture upload and GPU-native UI telemetry counters (strictly presentation diagnostics).
 #[cfg(any(feature = "native", test))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -49,17 +58,29 @@ const STACK_STRIP_SLOTS: usize = 64;
 /// Unchanged rows skip immediately via contiguous slice `memcmp`. When `known_x` is
 /// supplied, tiles already covered by `[kx0..=kx1]` are pruned and once `[0..=tiles_x - 1]`
 /// is covered the strip exits on the first differing row.
-#[allow(clippy::too_many_arguments)]
-fn scan_tile_strip(
-    previous: &[u8],
-    current: &[u8],
+#[derive(Clone, Copy)]
+struct TileScanGrid<'a> {
+    previous: &'a [u8],
+    current: &'a [u8],
     width: u32,
     height: u32,
     stride: usize,
     tiles_x: u32,
+}
+
+fn scan_tile_strip(
+    grid: TileScanGrid<'_>,
     ty: u32,
     known_x: Option<(u32, u32)>,
 ) -> Option<(u32, u32)> {
+    let TileScanGrid {
+        previous,
+        current,
+        width,
+        height,
+        stride,
+        tiles_x,
+    } = grid;
     let y_start = ty * TILE;
     let y_end = ((ty + 1) * TILE).min(height);
     let mut strip_differs = false;
@@ -162,6 +183,14 @@ pub(crate) fn dirty_rect(previous: &[u8], current: &[u8], size: [u32; 2]) -> Opt
     let tiles_x = width.div_ceil(TILE);
     let tiles_y = height.div_ceil(TILE);
 
+    let grid = TileScanGrid {
+        previous,
+        current,
+        width,
+        height,
+        stride,
+        tiles_x,
+    };
     let bounds = if expected >= PARALLEL_DIRTY_RECT_BYTES
         && tiles_y >= PARALLEL_DIRTY_RECT_MIN_STRIPS
     {
@@ -172,9 +201,7 @@ pub(crate) fn dirty_rect(previous: &[u8], current: &[u8], size: [u32; 2]) -> Opt
             engine_model::parallel::for_each_chunk_mut(slots, 1, |start_ty, chunk| {
                 for (offset, slot) in chunk.iter_mut().enumerate() {
                     let ty = (start_ty + offset) as u32;
-                    *slot = scan_tile_strip(
-                        previous, current, width, height, stride, tiles_x, ty, None,
-                    );
+                    *slot = scan_tile_strip(grid, ty, None);
                 }
             });
             merge_strip_bounds(slots)
@@ -183,9 +210,7 @@ pub(crate) fn dirty_rect(previous: &[u8], current: &[u8], size: [u32; 2]) -> Opt
             engine_model::parallel::for_each_chunk_mut(&mut heap_slots, 1, |start_ty, chunk| {
                 for (offset, slot) in chunk.iter_mut().enumerate() {
                     let ty = (start_ty + offset) as u32;
-                    *slot = scan_tile_strip(
-                        previous, current, width, height, stride, tiles_x, ty, None,
-                    );
+                    *slot = scan_tile_strip(grid, ty, None);
                 }
             });
             merge_strip_bounds(&heap_slots)
@@ -194,9 +219,7 @@ pub(crate) fn dirty_rect(previous: &[u8], current: &[u8], size: [u32; 2]) -> Opt
         let mut bounds: Option<[u32; 4]> = None;
         for ty in 0..tiles_y {
             let known_x = bounds.map(|[x0, x1, _, _]| (x0, x1));
-            if let Some((sx0, sx1)) = scan_tile_strip(
-                previous, current, width, height, stride, tiles_x, ty, known_x,
-            ) {
+            if let Some((sx0, sx1)) = scan_tile_strip(grid, ty, known_x) {
                 bounds = Some(match bounds {
                     Some([x0, x1, y0, y1]) => [x0.min(sx0), x1.max(sx1), y0.min(ty), y1.max(ty)],
                     None => [sx0, sx1, ty, ty],
@@ -768,53 +791,25 @@ impl DesktopUiUpload {
         }
     }
 
-    /// Upload the base UI overlay optionally composited with an F3 HUD inside
-    /// only the minimal sub-rectangle(s). Restores covered base pixels cleanly
-    /// when `hud_rect` shrinks or toggles to `None`.
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments, dead_code)]
-    pub(crate) fn upload_with_hud<F>(
-        &mut self,
-        renderer: &mut SceneRenderer,
-        size: [u32; 2],
-        base_rgba: &[u8],
-        base_paint_key: [u8; 32],
-        hud_rect: Option<[u32; 4]>,
-        scratch: &mut Vec<u8>,
-        stamp_hud: F,
-    ) -> Result<()>
-    where
-        F: FnMut(&mut [u8], [u32; 4]),
-    {
-        self.upload_with_hints_and_hud(
-            renderer,
-            size,
-            base_rgba,
-            base_paint_key,
-            None,
-            hud_rect,
-            scratch,
-            stamp_hud,
-        )
-    }
-
     /// Upload the base UI overlay using optional `NativeUi` dirty-rect hints and an optional
     /// F3 HUD overlay, tracking exact `UiUploadTelemetry` counters.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn upload_with_hints_and_hud<F>(
         &mut self,
         renderer: &mut SceneRenderer,
-        size: [u32; 2],
-        base_rgba: &[u8],
-        base_paint_key: [u8; 32],
-        base_dirty_hints: Option<&[[u32; 4]]>,
-        hud_rect: Option<[u32; 4]>,
+        upload: UiOverlayUpload<'_>,
         scratch: &mut Vec<u8>,
         mut stamp_hud: F,
     ) -> Result<()>
     where
         F: FnMut(&mut [u8], [u32; 4]),
     {
+        let UiOverlayUpload {
+            size,
+            base_rgba,
+            base_paint_key,
+            base_dirty_hints,
+            hud_rect,
+        } = upload;
         match self.decide_hud_with_hints(
             size,
             base_rgba,
@@ -1204,17 +1199,19 @@ mod tests {
     }
 
     #[cfg(feature = "native")]
-    #[allow(clippy::too_many_arguments)]
     fn apply_simulated_upload(
         cache: &mut DesktopUiUpload,
         gpu_rgba: &mut Vec<u8>,
-        size: [u32; 2],
-        base_rgba: &[u8],
-        base_paint_key: [u8; 32],
-        hints: Option<&[[u32; 4]]>,
-        hud_rect: Option<[u32; 4]>,
+        upload: UiOverlayUpload<'_>,
         mut stamp_hud: impl FnMut(&mut [u8], [u32; 4]),
     ) -> MultiHudUploadDecision {
+        let UiOverlayUpload {
+            size,
+            base_rgba,
+            base_paint_key,
+            base_dirty_hints: hints,
+            hud_rect,
+        } = upload;
         let decision =
             cache.decide_hud_with_hints(size, base_rgba, base_paint_key, hints, hud_rect);
         let stride = size[0] as usize * 4;
@@ -1322,11 +1319,13 @@ mod tests {
             let d0 = apply_simulated_upload(
                 &mut cache,
                 &mut gpu,
-                size,
-                &base,
-                key0,
-                None,
-                None,
+                UiOverlayUpload {
+                    size,
+                    base_rgba: &base,
+                    base_paint_key: key0,
+                    base_dirty_hints: None,
+                    hud_rect: None,
+                },
                 |_, _| {},
             );
             assert_eq!(d0, MultiHudUploadDecision::Full);
@@ -1339,11 +1338,13 @@ mod tests {
             let d1 = apply_simulated_upload(
                 &mut cache,
                 &mut gpu,
-                size,
-                &base,
-                key0,
-                Some(&[]),
-                None,
+                UiOverlayUpload {
+                    size,
+                    base_rgba: &base,
+                    base_paint_key: key0,
+                    base_dirty_hints: Some(&[]),
+                    hud_rect: None,
+                },
                 |_, _| {},
             );
             assert_eq!(d1, MultiHudUploadDecision::Skip);
@@ -1363,11 +1364,13 @@ mod tests {
             let d2 = apply_simulated_upload(
                 &mut cache,
                 &mut gpu,
-                size,
-                &frame2,
-                [2u8; 32],
-                Some(&[score_rect]),
-                None,
+                UiOverlayUpload {
+                    size,
+                    base_rgba: &frame2,
+                    base_paint_key: [2u8; 32],
+                    base_dirty_hints: Some(&[score_rect]),
+                    hud_rect: None,
+                },
                 |_, _| {},
             );
             let uploaded_score = cache.telemetry().bytes_uploaded - bytes_before;
@@ -1397,11 +1400,13 @@ mod tests {
             let d3 = apply_simulated_upload(
                 &mut cache,
                 &mut gpu,
-                size,
-                &frame3,
-                [3u8; 32],
-                Some(&[hp_rect, ammo_rect]),
-                None,
+                UiOverlayUpload {
+                    size,
+                    base_rgba: &frame3,
+                    base_paint_key: [3u8; 32],
+                    base_dirty_hints: Some(&[hp_rect, ammo_rect]),
+                    hud_rect: None,
+                },
                 |_, _| {},
             );
             let uploaded_dual = cache.telemetry().bytes_uploaded - bytes_before;
@@ -1459,11 +1464,13 @@ mod tests {
             apply_simulated_upload(
                 &mut cache,
                 &mut dirty_gpu,
-                size,
-                &frame_b,
-                [0u8; 32],
-                None,
-                None,
+                UiOverlayUpload {
+                    size,
+                    base_rgba: &frame_b,
+                    base_paint_key: [0u8; 32],
+                    base_dirty_hints: None,
+                    hud_rect: None,
+                },
                 |_, _| {},
             );
             let start_bytes = cache.telemetry().bytes_uploaded;
@@ -1474,11 +1481,13 @@ mod tests {
                 apply_simulated_upload(
                     &mut cache,
                     &mut dirty_gpu,
-                    size,
-                    src,
-                    key,
-                    Some(&[score_rect]),
-                    None,
+                    UiOverlayUpload {
+                        size,
+                        base_rgba: src,
+                        base_paint_key: key,
+                        base_dirty_hints: Some(&[score_rect]),
+                        hud_rect: None,
+                    },
                     |_, _| {},
                 );
             }
@@ -1492,11 +1501,13 @@ mod tests {
                 apply_simulated_upload(
                     &mut cache,
                     &mut dirty_gpu,
-                    size,
-                    &frame_b,
-                    last_key,
-                    Some(&[]),
-                    None,
+                    UiOverlayUpload {
+                        size,
+                        base_rgba: &frame_b,
+                        base_paint_key: last_key,
+                        base_dirty_hints: Some(&[]),
+                        hud_rect: None,
+                    },
                     |_, _| {},
                 );
             }

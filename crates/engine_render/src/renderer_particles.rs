@@ -244,18 +244,44 @@ impl FrameBasis {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct ParticleFilter<'f, 'a> {
+    hidden_emitters: &'f [&'f str],
+    surfaces: &'f [(&'f str, &'a engine_model::SurfaceDefinition)],
+}
+
+struct ParticleSliceOut<'a, 'b> {
+    xy: &'b mut Vec<sprites::Quad<'a>>,
+    billboards: &'b mut Vec<ParticleQuad<'a>>,
+    culled: &'b mut usize,
+    frustum_culled: &'b mut usize,
+    hidden: &'b mut usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ParticleView<'a> {
+    pub(super) camera: &'a Camera,
+    pub(super) aspect: f32,
+    pub(super) precomputed: Option<(Mat4, Option<super::gpu_bounds::FrustumPlanes>)>,
+}
+
 fn process_particle_slice<'a>(
     particles: &'a [ParticleRenderInstance],
     basis: &FrameBasis,
-    hidden_emitters: &[&str],
-    surfaces: &[(&str, &'a engine_model::SurfaceDefinition)],
-    xy_out: &mut Vec<sprites::Quad<'a>>,
-    billboards_out: &mut Vec<ParticleQuad<'a>>,
-    culled_out: &mut usize,
-    frustum_culled_out: &mut usize,
-    hidden_out: &mut usize,
+    filter: ParticleFilter<'_, 'a>,
+    out: ParticleSliceOut<'a, '_>,
 ) -> Result<(), String> {
+    let ParticleFilter {
+        hidden_emitters,
+        surfaces,
+    } = filter;
+    let ParticleSliceOut {
+        xy: xy_out,
+        billboards: billboards_out,
+        culled: culled_out,
+        frustum_culled: frustum_culled_out,
+        hidden: hidden_out,
+    } = out;
     // Particles from the same emitter are typically contiguous; cache emitter
     // lookups and validated texture IDs across consecutive instances.
     let mut cached_emitter: Option<(&str, bool, Option<&'a engine_model::SurfaceDefinition>)> =
@@ -431,9 +457,11 @@ pub(super) fn fill_frame<'a>(
 ) -> Result<(), String> {
     fill_frame_impl(
         particles,
-        camera,
-        aspect,
-        None,
+        ParticleView {
+            camera,
+            aspect,
+            precomputed: None,
+        },
         hidden_emitters,
         surfaces,
         result,
@@ -441,40 +469,29 @@ pub(super) fn fill_frame<'a>(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn fill_frame_with_view<'a>(
     particles: &'a [ParticleRenderInstance],
-    camera: &Camera,
-    aspect: f32,
-    view_projection: Mat4,
-    view_frustum: Option<super::gpu_bounds::FrustumPlanes>,
+    view: ParticleView<'_>,
     hidden_emitters: &[&str],
     surfaces: &[(&str, &'a engine_model::SurfaceDefinition)],
     result: &mut Frame<'a>,
 ) -> Result<(), String> {
-    fill_frame_impl(
-        particles,
-        camera,
-        aspect,
-        Some((view_projection, view_frustum)),
-        hidden_emitters,
-        surfaces,
-        result,
-        true,
-    )
+    fill_frame_impl(particles, view, hidden_emitters, surfaces, result, true)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn fill_frame_impl<'a>(
     particles: &'a [ParticleRenderInstance],
-    camera: &Camera,
-    aspect: f32,
-    precomputed_view: Option<(Mat4, Option<super::gpu_bounds::FrustumPlanes>)>,
+    view: ParticleView<'_>,
     hidden_emitters: &[&str],
     surfaces: &[(&str, &'a engine_model::SurfaceDefinition)],
     result: &mut Frame<'a>,
     allow_parallel: bool,
 ) -> Result<(), String> {
+    let ParticleView {
+        camera,
+        aspect,
+        precomputed: precomputed_view,
+    } = view;
     #[cfg(feature = "allocation-tracing")]
     let _preparation = crate::allocation_probe::PreparationScope::new(1);
     if particles.len() > engine_features::MAX_WORLD_PARTICLES as usize {
@@ -511,13 +528,17 @@ fn fill_frame_impl<'a>(
                     chunk.error = process_particle_slice(
                         &particles[start..end],
                         &basis,
-                        hidden_emitters,
-                        surfaces,
-                        &mut chunk.xy,
-                        &mut chunk.billboards,
-                        &mut chunk.culled,
-                        &mut chunk.frustum_culled,
-                        &mut chunk.hidden,
+                        ParticleFilter {
+                            hidden_emitters,
+                            surfaces,
+                        },
+                        ParticleSliceOut {
+                            xy: &mut chunk.xy,
+                            billboards: &mut chunk.billboards,
+                            culled: &mut chunk.culled,
+                            frustum_culled: &mut chunk.frustum_culled,
+                            hidden: &mut chunk.hidden,
+                        },
                     )
                     .err();
                 }
@@ -553,13 +574,17 @@ fn fill_frame_impl<'a>(
     process_particle_slice(
         particles,
         &basis,
-        hidden_emitters,
-        surfaces,
-        &mut result.xy,
-        &mut result.billboards,
-        &mut result.culled,
-        &mut result.frustum_culled,
-        &mut result.hidden,
+        ParticleFilter {
+            hidden_emitters,
+            surfaces,
+        },
+        ParticleSliceOut {
+            xy: &mut result.xy,
+            billboards: &mut result.billboards,
+            culled: &mut result.culled,
+            frustum_culled: &mut result.frustum_culled,
+            hidden: &mut result.hidden,
+        },
     )
 }
 
@@ -906,32 +931,17 @@ mod tests {
             frustum_culled: 0,
             hidden: 0,
         };
-        fill_frame_impl(
-            &particles,
-            &camera,
-            1.0,
-            Some((vp, Some(frustum))),
-            &hidden,
-            &[],
-            &mut seq_frame,
-            false,
-        )
-        .unwrap();
+        let view = ParticleView {
+            camera: &camera,
+            aspect: 1.0,
+            precomputed: Some((vp, Some(frustum))),
+        };
+        fill_frame_impl(&particles, view, &hidden, &[], &mut seq_frame, false).unwrap();
 
         let mut pool = particle_scratch::Pool::default();
         {
             let mut par_frame = pool.lease();
-            fill_frame_with_view(
-                &particles,
-                &camera,
-                1.0,
-                vp,
-                Some(frustum),
-                &hidden,
-                &[],
-                &mut par_frame,
-            )
-            .unwrap();
+            fill_frame_with_view(&particles, view, &hidden, &[], &mut par_frame).unwrap();
             assert_eq!(par_frame.culled, seq_frame.culled);
             assert_eq!(par_frame.frustum_culled, seq_frame.frustum_culled);
             assert_eq!(par_frame.hidden, seq_frame.hidden);
@@ -951,17 +961,7 @@ mod tests {
         let growth_after_first = pool.receipt()["growth_views"].as_u64().unwrap();
         {
             let mut par_frame = pool.lease();
-            fill_frame_with_view(
-                &particles,
-                &camera,
-                1.0,
-                vp,
-                Some(frustum),
-                &hidden,
-                &[],
-                &mut par_frame,
-            )
-            .unwrap();
+            fill_frame_with_view(&particles, view, &hidden, &[], &mut par_frame).unwrap();
             assert_eq!(par_frame.xy.len(), seq_frame.xy.len());
             assert_eq!(par_frame.billboards.len(), seq_frame.billboards.len());
         }
@@ -992,9 +992,11 @@ mod tests {
         };
         let seq_err = fill_frame_impl(
             &bad_particles,
-            &camera,
-            1.0,
-            None,
+            ParticleView {
+                camera: &camera,
+                aspect: 1.0,
+                precomputed: None,
+            },
             &hidden,
             &[],
             &mut seq_err_frame,
@@ -1002,17 +1004,8 @@ mod tests {
         )
         .unwrap_err();
         let mut par_err_frame = pool.lease();
-        let par_err = fill_frame_with_view(
-            &bad_particles,
-            &camera,
-            1.0,
-            vp,
-            Some(frustum),
-            &hidden,
-            &[],
-            &mut par_err_frame,
-        )
-        .unwrap_err();
+        let par_err = fill_frame_with_view(&bad_particles, view, &hidden, &[], &mut par_err_frame)
+            .unwrap_err();
         assert_eq!(par_err, seq_err);
     }
 }

@@ -72,6 +72,16 @@ struct SkinSlot {
     pose_revision: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SkinPoseKey<'a> {
+    pub(super) mesh_id: MeshId,
+    pub(super) mesh_node: Option<u32>,
+    pub(super) skin_index: u32,
+    pub(super) geometry_generation: u64,
+    pub(super) world: Mat4,
+    pub(super) joint_worlds: &'a [[[f32; 4]; 4]],
+}
+
 pub(super) struct SkinPool {
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -293,17 +303,15 @@ impl SkinPool {
     }
 
     /// Exact collision-free pose match check (zero heap allocations).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn matches_pose(
-        &self,
-        slot_id: usize,
-        mesh_id: MeshId,
-        mesh_node: Option<u32>,
-        skin_index: u32,
-        geometry_generation: u64,
-        world: Mat4,
-        joint_worlds: &[[[f32; 4]; 4]],
-    ) -> bool {
+    pub(super) fn matches_pose(&self, slot_id: usize, pose: SkinPoseKey<'_>) -> bool {
+        let SkinPoseKey {
+            mesh_id,
+            mesh_node,
+            skin_index,
+            geometry_generation,
+            world,
+            joint_worlds,
+        } = pose;
         let slot = &self.slots[slot_id];
         if !slot.pose_valid
             || slot.mesh_id != Some(mesh_id)
@@ -379,19 +387,21 @@ impl SkinPool {
     }
 
     /// Commit a freshly computed & validated pose and enqueue the slot for coalesced GPU upload.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn commit_pose(
         &mut self,
         slot_id: usize,
-        mesh_id: MeshId,
-        mesh_node: Option<u32>,
-        skin_index: u32,
-        geometry_generation: u64,
-        world: Mat4,
-        joint_worlds: &[[[f32; 4]; 4]],
+        pose: SkinPoseKey<'_>,
         world_bounds: Option<(Vec3, Vec3)>,
         cacheable_pose: bool,
     ) {
+        let SkinPoseKey {
+            mesh_id,
+            mesh_node,
+            skin_index,
+            geometry_generation,
+            world,
+            joint_worlds,
+        } = pose;
         let rev = self.alloc_pose_revision();
         let slot = &mut self.slots[slot_id];
         slot.mesh_id = Some(mesh_id);

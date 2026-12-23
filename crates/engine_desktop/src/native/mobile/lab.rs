@@ -42,9 +42,7 @@ use std::{
 };
 
 pub(crate) use crate::lab_core::HostPhase as Phase;
-// Called by REL-1 / REL-2's `lab.overlay_proxy`.
-#[allow(unused_imports)]
-pub(crate) use crate::lab_core::OverlayEvent;
+use crate::lab_core::OverlayEvent;
 
 /// Lifecycle events `mobile.rs` reports; the lab adds `launched`, `first_frame`, `interactive`
 /// and `run_complete` itself.
@@ -1133,11 +1131,11 @@ mod device {
         pub fn open() -> Option<Self> {
             Some(Self)
         }
-        #[allow(unused_unsafe)]
         pub fn read(&self) -> Option<&'static str> {
             use objc2_foundation::NSProcessInfo;
-            // SAFETY: plain property reads on the shared `NSProcessInfo`.
-            let state = unsafe { NSProcessInfo::processInfo().thermalState() };
+            let info = NSProcessInfo::processInfo();
+            // SAFETY: plain property read on the shared `NSProcessInfo`.
+            let state = unsafe { info.thermalState() };
             lab_core::ios_thermal_name(state.0 as i64)
         }
     }

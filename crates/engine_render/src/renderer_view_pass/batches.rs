@@ -35,11 +35,39 @@ macro_rules! emit_indirect_draw {
     }};
 }
 
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn push_indirect_op(
-    ops: &mut Vec<render_bundle::BundleDrawOp>,
-    op_batches: &mut Vec<usize>,
+pub(super) struct CameraGpuCullRequest<'a> {
+    pub(super) batches: &'a [Batch],
+    pub(super) visible_opaque: &'a [(usize, bool)],
+    pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
+    pub(super) frustum: Option<&'a gpu_bounds::FrustumPlanes>,
+    pub(super) camera_eye: Vec3,
+    pub(super) has_outline_pass: bool,
+}
+
+pub(super) struct ShadowFrustumBundleData<'a> {
+    pub(super) frustum_idx: usize,
+    pub(super) work: &'a ShadowFrustumWork,
+    pub(super) visible_shadow: &'a [(usize, bool)],
+    pub(super) batches: &'a [Batch],
+    pub(super) instances: &'a [Instance],
+    pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
+}
+
+pub(super) struct ShadowBundleScratch<'a> {
+    pub(super) visible_instances: &'a mut Vec<u32>,
+    pub(super) bundle_ops: &'a mut Vec<render_bundle::BundleDrawOp>,
+    pub(super) bundle_op_batches: &'a mut Vec<usize>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TransparentDrawTarget<'a> {
+    pub(super) material: &'a MaterialKey,
+    pub(super) material_slot: usize,
+    pub(super) soft: &'a wgpu::BindGroup,
+    pub(super) weighted: Option<oit::Phase>,
+}
+
+struct IndirectDrawSpec {
     batch_index: usize,
     program: Option<interner::ProgramId>,
     cull_back: bool,
@@ -47,9 +75,25 @@ fn push_indirect_op(
     skin: Option<usize>,
     geometry: Geometry,
     indirect_offset: u64,
+}
+
+#[inline]
+fn push_indirect_op(
+    ops: &mut Vec<render_bundle::BundleDrawOp>,
+    op_batches: &mut Vec<usize>,
+    spec: IndirectDrawSpec,
     mdi_active: bool,
     coalesced_draws: &mut u32,
 ) {
+    let IndirectDrawSpec {
+        batch_index,
+        program,
+        cull_back,
+        material_slot,
+        skin,
+        geometry,
+        indirect_offset,
+    } = spec;
     let stride = std::mem::size_of::<gpu_cull::DrawIndexedIndirectArgs>() as u64;
     if mdi_active
         && let Some(render_bundle::BundleDrawOp::Indirect {
@@ -566,16 +610,10 @@ impl SceneRenderer {
     /// Prepare GPU compute frustum culling for large intersecting opaque batches in this view,
     /// compacting visible instances and populating `DrawIndexedIndirectArgs` on GPU.
     /// Automatically no-ops on WebGL2 or constrained adapters lacking compute/indirect support.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_gpu_cull(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        batches: &[Batch],
-        visible_opaque: &[(usize, bool)],
-        instance_world_bounds: &[(Vec3, Vec3)],
-        frustum: Option<&gpu_bounds::FrustumPlanes>,
-        camera_eye: Vec3,
-        has_outline_pass: bool,
+        request: CameraGpuCullRequest<'_>,
     ) {
         let Some(mut culler) = self.gpu_cull.take() else {
             return;
@@ -584,15 +622,19 @@ impl SceneRenderer {
             &self.device,
             &self.queue,
             encoder,
-            batches,
-            visible_opaque,
-            &self.instance_buffer,
-            self.instance_buffer_generation,
-            self.instance_data_revision,
-            instance_world_bounds,
-            frustum,
-            camera_eye,
-            has_outline_pass,
+            gpu_cull::ViewCullInput {
+                batches: request.batches,
+                visible_opaque: request.visible_opaque,
+                dynamic: gpu_cull::DynamicInstanceSource {
+                    buffer: &self.instance_buffer,
+                    generation: self.instance_buffer_generation,
+                    data_revision: self.instance_data_revision,
+                    world_bounds: request.instance_world_bounds,
+                },
+                frustum: request.frustum,
+                camera_eye: request.camera_eye,
+                has_outline_pass: request.has_outline_pass,
+            },
             |geometry| self.geometry(&geometry).count,
         );
         self.gpu_cull = Some(culler);
@@ -685,13 +727,15 @@ impl SceneRenderer {
                             push_indirect_op(
                                 bundle_ops,
                                 bundle_op_batches,
-                                run_batch_idx,
-                                run_batch.material.program,
-                                run_batch.cull_back,
-                                run_batch.material_slot,
-                                run_batch.skin,
-                                geom,
-                                run_slots.offsets[lod],
+                                IndirectDrawSpec {
+                                    batch_index: run_batch_idx,
+                                    program: run_batch.material.program,
+                                    cull_back: run_batch.cull_back,
+                                    material_slot: run_batch.material_slot,
+                                    skin: run_batch.skin,
+                                    geometry: geom,
+                                    indirect_offset: run_slots.offsets[lod],
+                                },
                                 mdi_active,
                                 &mut coalesced_draws,
                             );
@@ -704,13 +748,15 @@ impl SceneRenderer {
                 push_indirect_op(
                     bundle_ops,
                     bundle_op_batches,
-                    batch_index,
-                    batch.material.program,
-                    batch.cull_back,
-                    batch.material_slot,
-                    batch.skin,
-                    batch.geometry,
-                    slots.offsets[0],
+                    IndirectDrawSpec {
+                        batch_index,
+                        program: batch.material.program,
+                        cull_back: batch.cull_back,
+                        material_slot: batch.material_slot,
+                        skin: batch.skin,
+                        geometry: batch.geometry,
+                        indirect_offset: slots.offsets[0],
+                    },
                     mdi_active,
                     &mut coalesced_draws,
                 );
@@ -957,7 +1003,6 @@ impl SceneRenderer {
     /// Prepare unified GPU compute frustum culling for all active directional cascades and
     /// local shadow-atlas faces before any shadow render pass opens.
     /// Automatically no-ops on WebGL2 or constrained adapters lacking compute/indirect support.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_shadow_gpu_cull(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -974,14 +1019,18 @@ impl SceneRenderer {
             &self.device,
             &self.queue,
             encoder,
-            batches,
-            shadow_cull_frustums,
-            shadow_frustum_visible,
-            &self.instance_buffer,
-            self.instance_buffer_generation,
-            self.instance_data_revision,
-            instance_world_bounds,
-            camera_eye,
+            gpu_cull::ShadowCullInput {
+                batches,
+                shadow_frustums: shadow_cull_frustums,
+                visible_shadow: shadow_frustum_visible,
+                dynamic: gpu_cull::DynamicInstanceSource {
+                    buffer: &self.instance_buffer,
+                    generation: self.instance_buffer_generation,
+                    data_revision: self.instance_data_revision,
+                    world_bounds: instance_world_bounds,
+                },
+                camera_eye,
+            },
             |geometry| self.geometry(&geometry).count,
         );
         self.gpu_cull = Some(culler);
@@ -992,20 +1041,25 @@ impl SceneRenderer {
     /// intersecting batches when supported, CPU `InstanceBvhForest` fallback otherwise, and
     /// cached `wgpu::RenderBundle` execution across all backends (native, WebGPU, WebGL2).
     /// Returns `(culled_draws, culled_instances)` including `work.bvh_culled_*`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_shadow_frustum_with_bundle(
         &mut self,
         pass: &mut wgpu::RenderPass<'_>,
-        frustum_idx: usize,
-        work: &ShadowFrustumWork,
-        visible_shadow: &[(usize, bool)],
-        batches: &[Batch],
-        instances: &[Instance],
-        instance_world_bounds: &[(Vec3, Vec3)],
-        visible_instances: &mut Vec<u32>,
-        bundle_ops: &mut Vec<render_bundle::BundleDrawOp>,
-        bundle_op_batches: &mut Vec<usize>,
+        data: ShadowFrustumBundleData<'_>,
+        scratch: ShadowBundleScratch<'_>,
     ) -> (u32, u32) {
+        let ShadowFrustumBundleData {
+            frustum_idx,
+            work,
+            visible_shadow,
+            batches,
+            instances,
+            instance_world_bounds,
+        } = data;
+        let ShadowBundleScratch {
+            visible_instances,
+            bundle_ops,
+            bundle_op_batches,
+        } = scratch;
         bundle_ops.clear();
         bundle_op_batches.clear();
         let mdi_active = self.gpu_cull_caps.multi_draw_indirect
@@ -1081,13 +1135,15 @@ impl SceneRenderer {
                             push_indirect_op(
                                 bundle_ops,
                                 bundle_op_batches,
-                                run_batch_idx,
-                                run_batch.material.program,
-                                false,
-                                run_batch.material_slot,
-                                run_batch.skin,
-                                geom,
-                                run_slots.offsets[lod],
+                                IndirectDrawSpec {
+                                    batch_index: run_batch_idx,
+                                    program: run_batch.material.program,
+                                    cull_back: false,
+                                    material_slot: run_batch.material_slot,
+                                    skin: run_batch.skin,
+                                    geometry: geom,
+                                    indirect_offset: run_slots.offsets[lod],
+                                },
                                 mdi_active,
                                 &mut coalesced_draws,
                             );
@@ -1099,13 +1155,15 @@ impl SceneRenderer {
                 push_indirect_op(
                     bundle_ops,
                     bundle_op_batches,
-                    batch_index,
-                    batch.material.program,
-                    false,
-                    batch.material_slot,
-                    batch.skin,
-                    batch.geometry,
-                    slots.offsets[0],
+                    IndirectDrawSpec {
+                        batch_index,
+                        program: batch.material.program,
+                        cull_back: false,
+                        material_slot: batch.material_slot,
+                        skin: batch.skin,
+                        geometry: batch.geometry,
+                        indirect_offset: slots.offsets[0],
+                    },
                     mdi_active,
                     &mut coalesced_draws,
                 );
@@ -1431,17 +1489,19 @@ impl SceneRenderer {
         }
         self.cmp_texture_key(a.toon_palette, b.toon_palette)
     }
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_trail_batch<'a>(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         chunk: &trails::Batch<'a>,
-        material: &MaterialKey,
-        material_slot: usize,
-        soft: &wgpu::BindGroup,
-        weighted: Option<oit::Phase>,
+        target: TransparentDrawTarget<'_>,
         state: &mut TransparentPassState<'a>,
     ) {
+        let TransparentDrawTarget {
+            material,
+            material_slot,
+            soft,
+            weighted,
+        } = target;
         let pipeline_key = TransparentPipelineKey::Trail {
             program: material.program,
             dimension: chunk.dimension,
@@ -1553,22 +1613,22 @@ impl SceneRenderer {
         state.vertex0 = Some(TransparentVertex0::Mesh);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_transparent<'a>(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         draw: &TransparentDraw<'a>,
         batches: &[Batch],
-        material: &MaterialKey,
-        material_slot: usize,
-        soft: &wgpu::BindGroup,
-        weighted: Option<oit::Phase>,
+        target: TransparentDrawTarget<'_>,
         state: &mut TransparentPassState<'a>,
     ) {
+        let TransparentDrawTarget {
+            material,
+            material_slot,
+            soft,
+            weighted,
+        } = target;
         match draw {
-            TransparentDraw::Trail(batch) => {
-                self.draw_trail_batch(pass, batch, material, material_slot, soft, weighted, state)
-            }
+            TransparentDraw::Trail(batch) => self.draw_trail_batch(pass, batch, target, state),
             TransparentDraw::Mesh(index) => {
                 if state.pipeline != Some(TransparentPipelineKey::Mesh) {
                     state.mesh_state = BatchPassState::default();

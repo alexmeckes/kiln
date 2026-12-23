@@ -196,6 +196,16 @@ pub struct ServiceChild {
     capture_supported: bool,
 }
 
+pub struct NetworkServiceOptions<'a> {
+    pub scene: &'a str,
+    pub tickets: &'a Path,
+    pub view: Option<&'a Path>,
+    pub proxy: Option<&'a Path>,
+    pub native_bind: Option<&'a str>,
+    pub udp_bind: Option<&'a str>,
+    pub ws_bind: Option<&'a str>,
+}
+
 impl ServiceChild {
     pub fn spawn(request: ServiceRequest<'_>, mode: ServiceMode) -> Result<Self, CliError> {
         let mut command = Command::new(request.native);
@@ -209,16 +219,9 @@ impl ServiceChild {
         Self::spawn_command(command, mode, io::stderr())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn spawn_network(
         request: ServiceRequest<'_>,
-        scene: &str,
-        tickets: &Path,
-        view: Option<&Path>,
-        proxy: Option<&Path>,
-        native_bind: Option<&str>,
-        udp_bind: Option<&str>,
-        ws_bind: Option<&str>,
+        options: NetworkServiceOptions<'_>,
     ) -> Result<Self, CliError> {
         let mut command = Command::new(request.native);
         command
@@ -226,27 +229,27 @@ impl ServiceChild {
             .arg(request.project)
             .args([
                 "--scene",
-                scene,
+                options.scene,
                 "--port",
                 &request.port.to_string(),
                 "--web",
             ])
             .arg(request.web)
             .arg("--tickets")
-            .arg(tickets);
-        if let Some(view) = view {
+            .arg(options.tickets);
+        if let Some(view) = options.view {
             command.arg("--view").arg(view);
         }
-        if let Some(proxy) = proxy {
+        if let Some(proxy) = options.proxy {
             command.arg("--proxy").arg(proxy);
         }
-        if let Some(native_bind) = native_bind {
+        if let Some(native_bind) = options.native_bind {
             command.arg("--native-bind").arg(native_bind);
         }
-        if let Some(udp_bind) = udp_bind {
+        if let Some(udp_bind) = options.udp_bind {
             command.arg("--udp-bind").arg(udp_bind);
         }
-        if let Some(ws_bind) = ws_bind {
+        if let Some(ws_bind) = options.ws_bind {
             command.arg("--ws-bind").arg(ws_bind);
         }
         super::dylib::apply_child_library_path(&mut command, request.project, request.native);

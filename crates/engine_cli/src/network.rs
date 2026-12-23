@@ -56,7 +56,21 @@ impl NetworkHttpService {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Configuration for serving a multiplayer project over HTTP plus optional native transports.
+#[derive(Clone, Copy, Debug)]
+pub struct NetworkServeConfig<'a> {
+    pub root: &'a Path,
+    pub scene: &'a str,
+    pub web: &'a Path,
+    pub port: u16,
+    pub tickets: &'a Path,
+    pub view: Option<&'a Path>,
+    pub proxy: Option<&'a Path>,
+    pub native_bind: Option<&'a str>,
+    pub udp_bind: Option<&'a str>,
+    pub ws_bind: Option<&'a str>,
+}
+
 pub fn serve_project(
     root: &Path,
     scene: &str,
@@ -66,21 +80,7 @@ pub fn serve_project(
     view: Option<&Path>,
     proxy: Option<&Path>,
 ) -> Result<Value, CliError> {
-    serve_project_with_native(root, scene, web, port, tickets, view, proxy, None)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn serve_project_with_native(
-    root: &Path,
-    scene: &str,
-    web: &Path,
-    port: u16,
-    tickets: &Path,
-    view: Option<&Path>,
-    proxy: Option<&Path>,
-    native_bind: Option<&str>,
-) -> Result<Value, CliError> {
-    serve_project_with_transports(
+    serve_project_with_all_transports(NetworkServeConfig {
         root,
         scene,
         web,
@@ -88,24 +88,16 @@ pub fn serve_project_with_native(
         tickets,
         view,
         proxy,
-        native_bind,
-        None,
-    )
+        native_bind: None,
+        udp_bind: None,
+        ws_bind: None,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn serve_project_with_transports(
-    root: &Path,
-    scene: &str,
-    web: &Path,
-    port: u16,
-    tickets: &Path,
-    view: Option<&Path>,
-    proxy: Option<&Path>,
-    native_bind: Option<&str>,
-    udp_bind: Option<&str>,
+pub fn serve_project_with_all_transports(
+    config: NetworkServeConfig<'_>,
 ) -> Result<Value, CliError> {
-    serve_project_with_all_transports(
+    let NetworkServeConfig {
         root,
         scene,
         web,
@@ -115,23 +107,8 @@ pub fn serve_project_with_transports(
         proxy,
         native_bind,
         udp_bind,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn serve_project_with_all_transports(
-    root: &Path,
-    scene: &str,
-    web: &Path,
-    port: u16,
-    tickets: &Path,
-    view: Option<&Path>,
-    proxy: Option<&Path>,
-    native_bind: Option<&str>,
-    udp_bind: Option<&str>,
-    ws_bind: Option<&str>,
-) -> Result<Value, CliError> {
+        ws_bind,
+    } = config;
     let selected_transports = usize::from(native_bind.is_some())
         + usize::from(udp_bind.is_some())
         + usize::from(ws_bind.is_some());
@@ -150,18 +127,7 @@ pub fn serve_project_with_all_transports(
         crate::network_native::NativeWsHostSpec::parse(bind, tickets.to_path_buf(), None, None)?;
     }
     if crate::toolchain::has_manifest(root) && !engine_runtime::has_application() {
-        return crate::toolchain::serve_network_project_with_all_transports(
-            root,
-            scene,
-            port,
-            tickets,
-            view,
-            proxy,
-            web,
-            native_bind,
-            udp_bind,
-            ws_bind,
-        );
+        return crate::toolchain::serve_network_project_with_all_transports(config);
     }
     let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
     let tickets_path = fs::canonicalize(tickets).map_err(|e| CliError::io(tickets, e))?;

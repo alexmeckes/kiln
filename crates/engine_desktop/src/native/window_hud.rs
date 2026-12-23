@@ -354,6 +354,14 @@ pub(super) struct PreparedPerfHud {
     clipped_rect: Option<[u32; 4]>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct PerfHudStats<'a> {
+    pub(super) frame: Option<engine_render::RenderFrameStats>,
+    pub(super) coop: Option<&'a crate::native::CoopStats>,
+    pub(super) udp_coop: Option<&'a crate::native::UdpCoopStats>,
+    pub(super) hot_reload: Option<&'a HotReloadStats>,
+}
+
 impl PreparedPerfHud {
     fn next_line_slot(&mut self) -> &mut String {
         let idx = self.line_count;
@@ -389,18 +397,21 @@ impl PreparedPerfHud {
         &self.lines
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_into(
         &mut self,
         size: [u32; 2],
         perf: &PerfOverlay,
         entities: usize,
-        frame_stats: Option<engine_render::RenderFrameStats>,
-        coop_stats: Option<&crate::native::CoopStats>,
-        udp_coop_stats: Option<&crate::native::UdpCoopStats>,
-        hot_reload_stats: Option<&HotReloadStats>,
+        stats: PerfHudStats<'_>,
     ) -> bool {
         use std::fmt::Write as _;
+
+        let PerfHudStats {
+            frame: frame_stats,
+            coop: coop_stats,
+            udp_coop: udp_coop_stats,
+            hot_reload: hot_reload_stats,
+        } = stats;
 
         let [width, height] = size;
         self.line_count = 0;
@@ -503,27 +514,14 @@ impl PreparedPerfHud {
     }
 
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare(
         size: [u32; 2],
         perf: &PerfOverlay,
         entities: usize,
-        frame_stats: Option<engine_render::RenderFrameStats>,
-        coop_stats: Option<&crate::native::CoopStats>,
-        udp_coop_stats: Option<&crate::native::UdpCoopStats>,
-        hot_reload_stats: Option<&HotReloadStats>,
+        stats: PerfHudStats<'_>,
     ) -> Option<Self> {
         let mut hud = Self::default();
-        hud.prepare_into(
-            size,
-            perf,
-            entities,
-            frame_stats,
-            coop_stats,
-            udp_coop_stats,
-            hot_reload_stats,
-        )
-        .then_some(hud)
+        hud.prepare_into(size, perf, entities, stats).then_some(hud)
     }
 
     pub(super) fn rect(&self) -> Option<[u32; 4]> {
@@ -714,16 +712,12 @@ impl PreparedPerfHud {
 /// Strictly presentation-only; safely clips to any surface size without panicking.
 /// Returns the exact clipped bounding rectangle `[x, y, w, h]` stamped, if any.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn stamp_perf_overlay(
     rgba: &mut [u8],
     size: [u32; 2],
     perf: &PerfOverlay,
     entities: usize,
-    frame_stats: Option<engine_render::RenderFrameStats>,
-    coop_stats: Option<&crate::native::CoopStats>,
-    udp_coop_stats: Option<&crate::native::UdpCoopStats>,
-    hot_reload_stats: Option<&HotReloadStats>,
+    stats: PerfHudStats<'_>,
 ) -> Option<[u32; 4]> {
     let [width, height] = size;
     if width == 0
@@ -735,15 +729,7 @@ pub(super) fn stamp_perf_overlay(
     {
         return None;
     }
-    let hud = PreparedPerfHud::prepare(
-        size,
-        perf,
-        entities,
-        frame_stats,
-        coop_stats,
-        udp_coop_stats,
-        hot_reload_stats,
-    )?;
+    let hud = PreparedPerfHud::prepare(size, perf, entities, stats)?;
     hud.stamp_into_region(rgba, [0, 0, width, height], size, perf);
     hud.rect()
 }

@@ -101,15 +101,18 @@ pub(super) struct Mixer {
     pub segment_crossings: u64,
 }
 
+// Keep already-boxed reverbs boxed so retiring them moves an 8-byte pointer
+// instead of copying the ~1 KiB struct while holding the real-time mutex.
+struct RetiredReverb {
+    _reverb: Box<super::reverb::StereoReverb>,
+}
+
 /// Retired voices/intents/reverbs returned by `Mixer::apply` so the caller drops
 /// them (and frees their `String`/`Vec`/`Arc`s) after releasing the real-time mutex.
 pub(super) struct RetiredAudio {
     _voices: Vec<Voice>,
     _intents: Vec<VoiceIntent>,
-    // Keep already-boxed reverbs boxed so retiring them moves an 8-byte pointer
-    // instead of copying the ~1 KiB struct while holding the real-time mutex.
-    #[allow(clippy::vec_box)]
-    _reverbs: Vec<Box<super::reverb::StereoReverb>>,
+    _reverbs: Vec<RetiredReverb>,
 }
 
 /// Per-voice chunk-invariant parameters hoisted out of the inner sample loop.
@@ -1024,7 +1027,7 @@ impl Mixer {
                 let dsp_changed = voice.intent.dsp != intent.dsp;
                 if seek_or_resume {
                     if let Some(old_rev) = voice.dsp.reconfigure(&intent.dsp, true) {
-                        retired_reverbs.push(old_rev);
+                        retired_reverbs.push(RetiredReverb { _reverb: old_rev });
                     }
                     voice.position = intent.position;
                     voice.ended = false;
@@ -1032,7 +1035,7 @@ impl Mixer {
                     voice.reverb_tail_remaining = 0;
                 } else if pause_changed || dsp_changed {
                     if let Some(old_rev) = voice.dsp.reconfigure(&intent.dsp, pause_changed) {
-                        retired_reverbs.push(old_rev);
+                        retired_reverbs.push(RetiredReverb { _reverb: old_rev });
                     }
                     if voice.source_finished {
                         voice.reverb_tail_remaining = 0;

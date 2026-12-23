@@ -590,10 +590,14 @@ impl NativeUi {
         images: &NativeUiImages,
         projections: &engine_features::UiWorldProjections,
     ) -> Result<&NativeUiFrame, String> {
+        let default_options = RasterOptions::default();
         self.render_raster(
             world,
-            [width, height],
-            (1., &RasterOptions::default()),
+            RasterTarget {
+                size_pt: [width, height],
+                scale: 1.,
+                options: &default_options,
+            },
             images,
             projections,
             self.presentation_started
@@ -616,10 +620,14 @@ impl NativeUi {
         projections: &engine_features::UiWorldProjections,
         world_cache_key: u64,
     ) -> Result<&NativeUiFrame, String> {
+        let default_options = RasterOptions::default();
         self.render_raster(
             world,
-            [width, height],
-            (1., &RasterOptions::default()),
+            RasterTarget {
+                size_pt: [width, height],
+                scale: 1.,
+                options: &default_options,
+            },
             images,
             projections,
             self.presentation_started
@@ -632,21 +640,23 @@ impl NativeUi {
 
     /// Host steady-state entry point returning both the painted frame and any verified
     /// incremental dirty rectangles relative to `previous_paint_key`.
-    #[allow(clippy::too_many_arguments)]
     pub fn render_with_projected_images_cached_dirty(
         &mut self,
         world: &EngineWorld,
-        width: u32,
-        height: u32,
+        size: [u32; 2],
         images: &NativeUiImages,
         projections: &engine_features::UiWorldProjections,
         world_cache_key: u64,
         previous_paint_key: Option<[u8; 32]>,
     ) -> Result<DirtyUiFrame<'_>, String> {
+        let default_options = RasterOptions::default();
         self.render_raster(
             world,
-            [width, height],
-            (1., &RasterOptions::default()),
+            RasterTarget {
+                size_pt: size,
+                scale: 1.,
+                options: &default_options,
+            },
             images,
             projections,
             self.presentation_started
@@ -673,8 +683,11 @@ impl NativeUi {
     ) -> Result<&NativeUiFrame, String> {
         self.render_raster(
             world,
-            size_pt,
-            (raster_scale, options),
+            RasterTarget {
+                size_pt,
+                scale: raster_scale,
+                options,
+            },
             images,
             projections,
             self.presentation_started
@@ -698,16 +711,28 @@ impl NativeUi {
         projections: &engine_features::UiWorldProjections,
         elapsed_ms: u64,
     ) -> Result<&NativeUiFrame, String> {
+        let default_options = RasterOptions::default();
         self.render_raster(
             world,
-            [width, height],
-            (1., &RasterOptions::default()),
+            RasterTarget {
+                size_pt: [width, height],
+                scale: 1.,
+                options: &default_options,
+            },
             images,
             projections,
             elapsed_ms,
             None,
         )
     }
+}
+
+/// Target viewport point dimensions, raster scale, and rasterization options.
+#[derive(Clone, Copy, Debug)]
+pub struct RasterTarget<'a> {
+    pub size_pt: [u32; 2],
+    pub scale: f32,
+    pub options: &'a RasterOptions,
 }
 
 fn caret_position(report: &UiTextReport, cursor: usize) -> Result<[f32; 3], String> {

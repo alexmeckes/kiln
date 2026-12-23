@@ -583,6 +583,14 @@ fn top_level_records(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(records)
 }
 
+struct RestoreDisk<'a> {
+    host: HostState,
+    last_auto: Option<LastAuto>,
+    auto: &'a SlotRead,
+    previous: &'a SlotRead,
+    superseded: Option<Superseded>,
+}
+
 pub(crate) struct Saves {
     store: Arc<SaveStore>,
     shared: Arc<Shared>,
@@ -741,7 +749,17 @@ impl Saves {
                     json,
                     save,
                 });
-                return self.restored("exact", runtime, host, last_auto, &auto, &previous, None);
+                return self.restored(
+                    "exact",
+                    runtime,
+                    RestoreDisk {
+                        host,
+                        last_auto,
+                        auto: &auto,
+                        previous: &previous,
+                        superseded: None,
+                    },
+                );
             }
             Ok(None) => {}
             Err(error) => {
@@ -774,7 +792,15 @@ impl Saves {
                             basis: Basis::Launch(Box::new(save.clone())),
                         });
                         return self.restored(
-                            path, runtime, host, last_auto, &auto, &previous, superseded,
+                            path,
+                            runtime,
+                            RestoreDisk {
+                                host,
+                                last_auto,
+                                auto: &auto,
+                                previous: &previous,
+                                superseded,
+                            },
                         );
                     }
                     Err(error) => errors.push(format!("{path}: {error}")),
@@ -785,7 +811,17 @@ impl Saves {
         let records = top_level_records(&self.dir)?;
         if records.is_empty() {
             host.run += 1;
-            return self.restored("fresh", fresh, host, None, &auto, &previous, None);
+            return self.restored(
+                "fresh",
+                fresh,
+                RestoreDisk {
+                    host,
+                    last_auto: None,
+                    auto: &auto,
+                    previous: &previous,
+                    superseded: None,
+                },
+            );
         }
         if let Some(foreign) = self.foreign_game() {
             let target = self.dir.join("foreign").join(&foreign);
@@ -804,7 +840,17 @@ impl Saves {
                 ..HostState::default()
             };
             self.previous_exit = None;
-            return self.restored("foreign", fresh, host, None, &auto, &previous, None);
+            return self.restored(
+                "foreign",
+                fresh,
+                RestoreDisk {
+                    host,
+                    last_auto: None,
+                    auto: &auto,
+                    previous: &previous,
+                    superseded: None,
+                },
+            );
         }
         let reason = if errors.is_empty() {
             "no save slot restores".to_owned()
@@ -822,16 +868,11 @@ impl Saves {
             recovery: Some(reason),
         })
     }
-    #[allow(clippy::too_many_arguments)]
     fn restored(
         &mut self,
         path: &'static str,
         runtime: PlayerRuntime,
-        host: HostState,
-        last_auto: Option<LastAuto>,
-        auto: &SlotRead,
-        previous: &SlotRead,
-        superseded: Option<Superseded>,
+        disk: RestoreDisk<'_>,
     ) -> Result<Restored> {
         self.path = path;
         self.loaded = matches!(path, "exact" | "progress" | "previous");
@@ -840,7 +881,13 @@ impl Saves {
             .loaded
             .then(|| engine_core::canonical_hash(&runtime.engine().checkpoint()?))
             .transpose()?;
-        self.init_disk(host, last_auto, auto, previous, superseded);
+        self.init_disk(
+            disk.host,
+            disk.last_auto,
+            disk.auto,
+            disk.previous,
+            disk.superseded,
+        );
         eprintln!("engine-mobile: restore_path={path}");
         Ok(Restored {
             runtime,

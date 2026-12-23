@@ -18,18 +18,43 @@ fn mat4_to_bits(m: &[[f32; 4]; 4]) -> [[u32; 4]; 4] {
     m.map(|c| c.map(f32::to_bits))
 }
 
+pub(super) struct ViewLightingInputs<'a> {
+    pub(super) exclude_view_textures: bool,
+    pub(super) presence: EntityPresence,
+    pub(super) lighting2d_active: bool,
+    pub(super) lighting2d_scratch: Option<&'a lighting2d::Uniforms>,
+}
+
+pub(super) struct ShadowSceneData<'a> {
+    pub(super) batches: &'a [Batch],
+    pub(super) instances: &'a [Instance],
+    pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
+}
+
+pub(super) struct ShadowPassScratch<'a> {
+    pub(super) visible_shadow: &'a mut Vec<(usize, bool)>,
+    pub(super) shadow_frustum_visible: &'a mut Vec<(usize, bool)>,
+    pub(super) shadow_frustums: &'a mut Vec<ShadowFrustumWork>,
+    pub(super) shadow_cull_frustums: &'a mut Vec<gpu_cull::ShadowCullFrustum>,
+    pub(super) visible_instances: &'a mut Vec<u32>,
+    pub(super) bundle_ops: &'a mut Vec<render_bundle::BundleDrawOp>,
+    pub(super) bundle_op_batches: &'a mut Vec<usize>,
+}
+
 impl SceneRenderer {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_lighting_and_uniforms(
         &mut self,
         entities: &[RenderEntity],
         mesh_particles: &[RenderEntity],
         batches: &[Batch],
-        exclude_view_textures: bool,
-        presence: EntityPresence,
-        lighting2d_active: bool,
-        lighting2d_scratch: Option<&lighting2d::Uniforms>,
+        lighting: ViewLightingInputs<'_>,
     ) -> Result<ShadowPlan, RenderError> {
+        let ViewLightingInputs {
+            exclude_view_textures,
+            presence,
+            lighting2d_active,
+            lighting2d_scratch,
+        } = lighting;
         let (lights, light_count, local_plan) = if presence.light {
             let entities_ptr = entities.as_ptr() as usize;
             let entities_len = entities.len();
@@ -367,22 +392,27 @@ impl SceneRenderer {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_shadow_passes(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         plan: &ShadowPlan,
-        batches: &[Batch],
-        instances: &[Instance],
-        instance_world_bounds: &[(Vec3, Vec3)],
-        visible_shadow: &mut Vec<(usize, bool)>,
-        shadow_frustum_visible: &mut Vec<(usize, bool)>,
-        shadow_frustums: &mut Vec<ShadowFrustumWork>,
-        shadow_cull_frustums: &mut Vec<gpu_cull::ShadowCullFrustum>,
-        visible_instances: &mut Vec<u32>,
-        bundle_ops: &mut Vec<render_bundle::BundleDrawOp>,
-        bundle_op_batches: &mut Vec<usize>,
+        scene: ShadowSceneData<'_>,
+        scratch: ShadowPassScratch<'_>,
     ) {
+        let ShadowSceneData {
+            batches,
+            instances,
+            instance_world_bounds,
+        } = scene;
+        let ShadowPassScratch {
+            visible_shadow,
+            shadow_frustum_visible,
+            shadow_frustums,
+            shadow_cull_frustums,
+            visible_instances,
+            bundle_ops,
+            bundle_op_batches,
+        } = scratch;
         self.shadow_culled_draws = 0;
         self.shadow_culled_instances = 0;
         self.local_shadow_culled_draws = 0;
@@ -773,15 +803,19 @@ impl SceneRenderer {
                         }
                         let (cd, ci) = self.draw_shadow_frustum_with_bundle(
                             &mut pass,
-                            frustum_idx,
-                            &shadow_frustums[frustum_idx],
-                            shadow_frustum_visible,
-                            batches,
-                            instances,
-                            instance_world_bounds,
-                            visible_instances,
-                            bundle_ops,
-                            bundle_op_batches,
+                            super::batches::ShadowFrustumBundleData {
+                                frustum_idx,
+                                work: &shadow_frustums[frustum_idx],
+                                visible_shadow: shadow_frustum_visible,
+                                batches,
+                                instances,
+                                instance_world_bounds,
+                            },
+                            super::batches::ShadowBundleScratch {
+                                visible_instances,
+                                bundle_ops,
+                                bundle_op_batches,
+                            },
                         );
                         culled_draws = culled_draws.saturating_add(cd);
                         culled_instances = culled_instances.saturating_add(ci);
@@ -893,15 +927,19 @@ impl SceneRenderer {
                             }
                             let (cd, ci) = self.draw_shadow_frustum_with_bundle(
                                 &mut pass,
-                                frustum_idx,
-                                &shadow_frustums[frustum_idx],
-                                shadow_frustum_visible,
-                                batches,
-                                instances,
-                                instance_world_bounds,
-                                visible_instances,
-                                bundle_ops,
-                                bundle_op_batches,
+                                super::batches::ShadowFrustumBundleData {
+                                    frustum_idx,
+                                    work: &shadow_frustums[frustum_idx],
+                                    visible_shadow: shadow_frustum_visible,
+                                    batches,
+                                    instances,
+                                    instance_world_bounds,
+                                },
+                                super::batches::ShadowBundleScratch {
+                                    visible_instances,
+                                    bundle_ops,
+                                    bundle_op_batches,
+                                },
                             );
                             local_culled_draws = local_culled_draws.saturating_add(cd);
                             local_culled_instances = local_culled_instances.saturating_add(ci);

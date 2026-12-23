@@ -1,5 +1,5 @@
 use super::texture::{Image, Sampler, Wrap};
-use engine_assets::moldpack::{CompressedTextureFormat, Ktx2Texture};
+use engine_assets::moldpack::CompressedTextureFormat;
 
 pub(super) fn wgpu_compressed_format(format: CompressedTextureFormat) -> wgpu::TextureFormat {
     match format {
@@ -36,64 +36,6 @@ pub(super) fn compressed_view_formats(
         CompressedTextureFormat::Bc7RgbaUnormSrgb => BC7_ALIASED,
         _ => &[],
     }
-}
-
-#[allow(dead_code)]
-pub(super) fn upload_compressed(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    ktx2: &Ktx2Texture,
-    view_formats_supported: bool,
-) -> (wgpu::TextureView, wgpu::TextureView) {
-    let format = wgpu_compressed_format(ktx2.format);
-    let view_formats = compressed_view_formats(ktx2.format, view_formats_supported);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Compressed KTX2 BCn material texture"),
-        size: wgpu::Extent3d {
-            width: ktx2.width,
-            height: ktx2.height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: ktx2.levels.len() as u32,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats,
-    });
-    for (level, mip) in ktx2.levels.iter().enumerate() {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: level as u32,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &mip.data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(mip.bytes_per_row),
-                rows_per_image: Some(mip.blocks_y),
-            },
-            wgpu::Extent3d {
-                width: mip.blocks_x * 4,
-                height: mip.blocks_y * 4,
-                depth_or_array_layers: 1,
-            },
-        );
-    }
-    let primary = texture.create_view(&Default::default());
-    let linear = if !view_formats.is_empty()
-        && let Some(alias_fmt) = compressed_linear_alias_format(ktx2.format)
-    {
-        texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(alias_fmt),
-            ..Default::default()
-        })
-    } else {
-        primary.clone()
-    };
-    (primary, linear)
 }
 
 pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {

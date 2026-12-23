@@ -2,17 +2,20 @@
 use super::*;
 
 impl NativeUi {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_raster(
         &mut self,
         world: &EngineWorld,
-        [width, height]: [u32; 2],
-        (raster_scale, options): (f32, &RasterOptions),
+        target: RasterTarget<'_>,
         images: &NativeUiImages,
         projections: &engine_features::UiWorldProjections,
         elapsed_ms: u64,
         world_cache_key: Option<u64>,
     ) -> Result<&NativeUiFrame, String> {
+        let RasterTarget {
+            size_pt: [width, height],
+            scale: raster_scale,
+            options,
+        } = target;
         if !raster_scale.is_finite() || raster_scale <= 0. || raster_scale > 16. {
             return Err("Native UI raster scale must be above 0 and at most 16".into());
         }
@@ -368,11 +371,13 @@ impl NativeUi {
                         world,
                         images,
                         [width, height],
-                        [raster_width, raster_height],
-                        raster_scale,
-                        &raster.1,
-                        &mut pixels,
-                        Some(dirty),
+                        paint::PaintSurface {
+                            size: [raster_width, raster_height],
+                            scale: raster_scale,
+                            options: &raster.1,
+                            pixels: &mut pixels,
+                            dirty_clip: Some(dirty),
+                        },
                     )?;
                 }
                 self.last_dirty_rects = Some(dirty_rects);
@@ -384,11 +389,13 @@ impl NativeUi {
                     world,
                     images,
                     [width, height],
-                    [raster_width, raster_height],
-                    raster_scale,
-                    &raster.1,
-                    &mut pixels,
-                    None,
+                    paint::PaintSurface {
+                        size: [raster_width, raster_height],
+                        scale: raster_scale,
+                        options: &raster.1,
+                        pixels: &mut pixels,
+                        dirty_clip: None,
+                    },
                 )?;
                 self.last_dirty_rects = None;
                 self.last_dirty_from_key = None;

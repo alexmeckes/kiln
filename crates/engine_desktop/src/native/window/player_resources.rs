@@ -78,18 +78,19 @@ impl Player {
             &pending.paths
         };
         let observation = self.runtime.observation()?;
-        let entry = build_trace_entry(
-            pending.operation,
-            self.ui.focused(),
-            self.ui.frame_modal(),
-            serde_json::to_value(self.ui.stats()).map_err(|e| e.to_string())?,
-            serde_json::to_value(self.resources.ledger.status()).map_err(|e| e.to_string())?,
-            serde_json::to_value(self.audio.stats()).map_err(|e| e.to_string())?,
-            self.runtime.engine().tick(),
+        let entry = build_trace_entry(TraceEntryInput {
+            operation: pending.operation,
+            ui_focus: self.ui.focused(),
+            ui_modal: self.ui.frame_modal(),
+            ui_stats: serde_json::to_value(self.ui.stats()).map_err(|e| e.to_string())?,
+            resources: serde_json::to_value(self.resources.ledger.status())
+                .map_err(|e| e.to_string())?,
+            audio: serde_json::to_value(self.audio.stats()).map_err(|e| e.to_string())?,
+            tick: self.runtime.engine().tick(),
             observation,
             mode,
-            active_paths,
-        )?;
+            paths: active_paths,
+        })?;
         let remaining = MAX_TRACE_BYTES.saturating_sub(self.trace_bytes);
         let size = measured_json_size(&entry, remaining);
         if self.trace.len() >= 4096 || size.is_err() {
@@ -425,15 +426,17 @@ impl Player {
                 &self.audio,
                 &self.resources.ui_images,
                 candidate.simulation().engine(),
-                self.size,
-                device.clone(),
-                !self.focused
-                    || !self.visible
-                    || candidate
-                        .simulation()
-                        .engine()
-                        .player_controls()
-                        .is_some_and(|c| c.paused),
+                PrepareDevicesConfig {
+                    size: self.size,
+                    device: device.clone(),
+                    paused: !self.focused
+                        || !self.visible
+                        || candidate
+                            .simulation()
+                            .engine()
+                            .player_controls()
+                            .is_some_and(|c| c.paused),
+                },
                 &mut self.particle_trail_cache,
             )
             .map(Some),
@@ -442,9 +445,11 @@ impl Player {
                 &self.audio,
                 &self.resources.ui_images,
                 candidate.engine(),
-                self.size,
-                device.clone(),
-                true,
+                PrepareDevicesConfig {
+                    size: self.size,
+                    device: device.clone(),
+                    paused: true,
+                },
                 &mut self.particle_trail_cache,
             )
             .map(Some),
@@ -455,9 +460,11 @@ impl Player {
                     &self.audio,
                     &self.resources.ui_images,
                     candidate.engine(),
-                    self.size,
-                    device.clone(),
-                    paused,
+                    PrepareDevicesConfig {
+                        size: self.size,
+                        device: device.clone(),
+                        paused,
+                    },
                     &mut self.particle_trail_cache,
                 )
                 .map(Some)
@@ -472,9 +479,11 @@ impl Player {
                     &self.audio,
                     &self.resources.ui_images,
                     candidate.as_ref().ok_or("Missing page candidate")?.engine(),
-                    self.size,
-                    device.clone(),
-                    paused,
+                    PrepareDevicesConfig {
+                        size: self.size,
+                        device: device.clone(),
+                        paused,
+                    },
                     &mut self.particle_trail_cache,
                 )
                 .map(Some)

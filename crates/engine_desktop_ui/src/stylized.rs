@@ -84,13 +84,15 @@ impl Canvas<'_> {
                 glyph.source[3] as f32 * scale,
             ];
             self.blit_quad(
-                atlas,
-                glyph.source.map(|v| v as f32),
-                rect,
-                tint,
+                canvas::QuadBlitSpec {
+                    image: atlas,
+                    source: glyph.source.map(|v| v as f32),
+                    rect,
+                    tint,
+                    linear,
+                    solid,
+                },
                 clip_raster,
-                linear,
-                solid,
             );
         }
         Ok(())
@@ -159,16 +161,29 @@ impl Canvas<'_> {
                 for (offset, color) in copies {
                     self.shaped_colored(
                         shaped,
-                        &face,
-                        font_id,
-                        [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
-                        clip,
-                        aliased,
-                        Some(color),
+                        canvas::ShapedTextArgs {
+                            face: &face,
+                            font_id,
+                            origin: [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
+                            clip,
+                            aliased,
+                            color_override: Some(color),
+                        },
                         outline,
                     )?;
                 }
-                self.shaped_colored(shaped, &face, font_id, origin, clip, aliased, None, outline)
+                self.shaped_colored(
+                    shaped,
+                    canvas::ShapedTextArgs {
+                        face: &face,
+                        font_id,
+                        origin,
+                        clip,
+                        aliased,
+                        color_override: None,
+                    },
+                    outline,
+                )
             })
         } else {
             canvas::with_text_scratch(|faces, outline| {

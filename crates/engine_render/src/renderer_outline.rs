@@ -122,6 +122,15 @@ fn eligible_style(entity: &RenderEntity) -> Result<Option<&engine_model::Materia
     }
     Ok(Some(style))
 }
+/// Inputs for recording the depth-aware outward silhouette outline pass.
+pub struct DrawArgs<'a> {
+    pub target: &'a Targets,
+    pub output: &'a wgpu::TextureView,
+    pub frame: &'a Frame,
+    pub params: &'a Params,
+    pub accumulation: post::Accumulation,
+}
+
 /// Readiness/admission checks do not build the 8 KiB style table or clone IDs.
 /// The bounded stack read set also rejects duplicate owners before publication.
 /// `pixel_outlines` is `render_pipeline.pixel.outlines.enabled`, which alone
@@ -503,17 +512,19 @@ impl Passes {
             crease_group,
         }
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        target: &Targets,
-        output: &wgpu::TextureView,
-        frame: &Frame,
-        params: &Params,
-        accumulation: post::Accumulation,
+        args: DrawArgs<'_>,
     ) {
+        let DrawArgs {
+            target,
+            output,
+            frame,
+            params,
+            accumulation,
+        } = args;
         let table = frame.styles.as_ref().expect("enabled outline frame");
         let active_len = frame.count();
         let active_bits: &[[u32; 4]] = bytemuck::cast_slice(&table[..active_len]);

@@ -69,8 +69,6 @@ pub mod network;
 #[cfg(feature = "full-cli")]
 pub mod network_native;
 #[cfg(feature = "full-cli")]
-mod network_proxy;
-#[cfg(feature = "full-cli")]
 pub use engine_cli_inspect::perf_fix;
 #[cfg(feature = "full-cli")]
 pub mod platform;
@@ -1473,18 +1471,20 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             )?;
             Ok(Value::Null)
         }
-        Command::NetworkServe(args) => network::serve_project_with_all_transports(
-            &args.project,
-            &args.scene,
-            &args.web,
-            args.port,
-            &args.tickets,
-            args.view.as_deref(),
-            args.proxy.as_deref(),
-            args.native_bind.as_deref(),
-            args.udp_bind.as_deref(),
-            args.ws_bind.as_deref(),
-        ),
+        Command::NetworkServe(args) => {
+            network::serve_project_with_all_transports(network::NetworkServeConfig {
+                root: &args.project,
+                scene: &args.scene,
+                web: &args.web,
+                port: args.port,
+                tickets: &args.tickets,
+                view: args.view.as_deref(),
+                proxy: args.proxy.as_deref(),
+                native_bind: args.native_bind.as_deref(),
+                udp_bind: args.udp_bind.as_deref(),
+                ws_bind: args.ws_bind.as_deref(),
+            })
+        }
         Command::CloudProgressServe(args) => cloud_progress::serve(
             &args.store,
             &args.credentials,

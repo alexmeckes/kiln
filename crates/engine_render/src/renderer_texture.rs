@@ -436,13 +436,10 @@ fn mip_2x2_linear_rows(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn mip_general_srgb_rows(
     parent_rgba: &[u8],
-    pw: usize,
-    ph: usize,
-    w: usize,
-    h: usize,
+    [pw, ph]: [usize; 2],
+    [w, h]: [usize; 2],
     start_y: usize,
     dst_band: &mut [u8],
     tables: &SrgbTables,
@@ -602,11 +599,18 @@ fn from_rgba_with_encoding_impl(
                     w * 4,
                     min_rows,
                     |start_y, band| {
-                        mip_general_srgb_rows(&parent.rgba, pw, ph, w, h, start_y, band, tables);
+                        mip_general_srgb_rows(
+                            &parent.rgba,
+                            [pw, ph],
+                            [w, h],
+                            start_y,
+                            band,
+                            tables,
+                        );
                     },
                 );
             } else {
-                mip_general_srgb_rows(&parent.rgba, pw, ph, w, h, 0, &mut rgba, tables);
+                mip_general_srgb_rows(&parent.rgba, [pw, ph], [w, h], 0, &mut rgba, tables);
             }
         } else if parallel_level {
             crate::parallel::for_each_row_band_mut(

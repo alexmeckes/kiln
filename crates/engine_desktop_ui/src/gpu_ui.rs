@@ -510,7 +510,6 @@ impl<'a> GpuQuadEmitter<'a> {
         self.quads.push(GpuUiQuad::solid(rect, clip, color));
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn push_box(
         &mut self,
@@ -547,22 +546,24 @@ impl<'a> GpuQuadEmitter<'a> {
         ));
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_glyph(
         &mut self,
-        face: &Face<'_>,
-        font_id: u64,
-        glyph: ttf_parser::GlyphId,
-        raster_origin: [f32; 2],
-        glyph_scale: f32,
-        bold: bool,
-        italic: bool,
-        aliased: bool,
-        clip_px: [f32; 4],
-        color: [f32; 4],
+        args: canvas::GlyphDrawArgs<'_>,
         outline: &mut Outline,
-        overflow_error: &'static str,
     ) -> Result<(), String> {
+        let canvas::GlyphDrawArgs {
+            face,
+            font_id,
+            glyph,
+            raster_origin,
+            glyph_scale,
+            bold,
+            italic,
+            aliased,
+            clip: clip_px,
+            color,
+            overflow_error,
+        } = args;
         if color[3] <= 0.0 {
             return Ok(());
         }
@@ -616,7 +617,6 @@ impl<'a> GpuQuadEmitter<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_text_colored(
         &mut self,
         report: &UiTextReport,
@@ -667,18 +667,20 @@ impl<'a> GpuQuadEmitter<'a> {
                 let advance = f32::from(raw_adv) * scale + report.letter_spacing;
                 if (x + advance) * s + margin_px >= clip_px[0] && x * s - margin_px <= clip_px[2] {
                     self.emit_glyph(
-                        face,
-                        font_id,
-                        glyph,
-                        [x * s, baseline_px],
-                        glyph_scale,
-                        fragment.bold,
-                        fragment.italic,
-                        aliased,
-                        clip_px,
-                        color,
+                        canvas::GlyphDrawArgs {
+                            face,
+                            font_id,
+                            glyph,
+                            raster_origin: [x * s, baseline_px],
+                            glyph_scale,
+                            bold: fragment.bold,
+                            italic: fragment.italic,
+                            aliased,
+                            clip: clip_px,
+                            color,
+                            overflow_error: "Native font glyph exceeds 8192 outline edges",
+                        },
                         outline,
-                        "Native font glyph exceeds 8192 outline edges",
                     )?;
                 }
                 x += advance;
@@ -699,39 +701,43 @@ impl<'a> GpuQuadEmitter<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_shaped_colored(
         &mut self,
         report: &engine_features::UiShapedReport,
-        face: &Face<'_>,
-        font_id: u64,
-        origin: [f32; 2],
-        clip_pt: [f32; 4],
-        aliased: bool,
-        color_override: Option<[f32; 4]>,
+        args: canvas::ShapedTextArgs<'_>,
         outline: &mut Outline,
     ) -> Result<(), String> {
+        let canvas::ShapedTextArgs {
+            face,
+            font_id,
+            origin,
+            clip: clip_pt,
+            aliased,
+            color_override,
+        } = args;
         let Some(clip_px) = clip_xywh_to_x0y0x1y1(self.raster.rect(clip_pt), self.viewport) else {
             return Ok(());
         };
         let s = self.raster.scale;
         for glyph in &report.glyphs {
             self.emit_glyph(
-                face,
-                font_id,
-                ttf_parser::GlyphId(glyph.glyph),
-                [
-                    (origin[0] + glyph.position[0]) * s,
-                    self.raster.baseline(origin[1] + glyph.position[1], aliased),
-                ],
-                glyph.scale * s,
-                false,
-                false,
-                aliased,
-                clip_px,
-                color_override.unwrap_or(glyph.color),
+                canvas::GlyphDrawArgs {
+                    face,
+                    font_id,
+                    glyph: ttf_parser::GlyphId(glyph.glyph),
+                    raster_origin: [
+                        (origin[0] + glyph.position[0]) * s,
+                        self.raster.baseline(origin[1] + glyph.position[1], aliased),
+                    ],
+                    glyph_scale: glyph.scale * s,
+                    bold: false,
+                    italic: false,
+                    aliased,
+                    clip: clip_px,
+                    color: color_override.unwrap_or(glyph.color),
+                    overflow_error: "Native shaped glyph exceeds 8192 edges",
+                },
                 outline,
-                "Native shaped glyph exceeds 8192 edges",
             )?;
         }
         for decoration in &report.decorations {
@@ -743,21 +749,23 @@ impl<'a> GpuQuadEmitter<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_styled_text_with_scratch(
         &mut self,
         text: &UiTextReport,
-        owner: (&EngineWorld, &str),
-        origin: [f32; 2],
-        clip_pt: [f32; 4],
-        paint: Option<&engine_features::UiPaint>,
+        target: TextEmitTarget<'_>,
         faces: &mut EmbeddedFaces,
         outline: &mut Outline,
     ) -> Result<(), String> {
+        let TextEmitTarget {
+            world,
+            id,
+            origin,
+            clip_pt,
+            paint,
+        } = target;
         if text.shaped.is_none() && text.fragments.is_empty() {
             return Ok(());
         }
-        let (world, id) = owner;
         let mut copies = Vec::new();
         if let Some(paint) = paint {
             let outline_offsets = paint
@@ -799,17 +807,28 @@ impl<'a> GpuQuadEmitter<'a> {
             for (offset, color) in copies {
                 self.emit_shaped_colored(
                     shaped,
-                    &face,
-                    font_id,
-                    [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
-                    clip_pt,
-                    aliased,
-                    Some(color),
+                    canvas::ShapedTextArgs {
+                        face: &face,
+                        font_id,
+                        origin: [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
+                        clip: clip_pt,
+                        aliased,
+                        color_override: Some(color),
+                    },
                     outline,
                 )?;
             }
             self.emit_shaped_colored(
-                shaped, &face, font_id, origin, clip_pt, aliased, None, outline,
+                shaped,
+                canvas::ShapedTextArgs {
+                    face: &face,
+                    font_id,
+                    origin,
+                    clip: clip_pt,
+                    aliased,
+                    color_override: None,
+                },
+                outline,
             )
         } else {
             for (offset, color) in copies {
@@ -825,6 +844,14 @@ impl<'a> GpuQuadEmitter<'a> {
             self.emit_text_colored(text, origin, clip_pt, None, faces, outline)
         }
     }
+}
+
+struct TextEmitTarget<'a> {
+    world: &'a EngineWorld,
+    id: &'a str,
+    origin: [f32; 2],
+    clip_pt: [f32; 4],
+    paint: Option<&'a engine_features::UiPaint>,
 }
 
 impl NativeUi {
@@ -845,7 +872,6 @@ impl NativeUi {
     /// When `eligible` is `false`, `quads` is empty and the caller should invoke
     /// [`Self::render_cpu_fallback_dirty`] to rasterize using the existing CPU dirty-rect path
     /// without re-running layout.
-    #[allow(clippy::too_many_arguments)]
     pub fn emit_gpu_draw_list_cached(
         &mut self,
         world: &EngineWorld,
@@ -860,10 +886,14 @@ impl NativeUi {
             .elapsed()
             .as_millis()
             .min(9_007_199_254_740_991) as u64;
+        let default_options = RasterOptions::default();
         self.emit_gpu_draw_list_inner(
             world,
-            [width, height],
-            (1.0, &RasterOptions::default()),
+            RasterTarget {
+                size_pt: [width, height],
+                scale: 1.0,
+                options: &default_options,
+            },
             images,
             projections,
             elapsed_ms,
@@ -872,13 +902,10 @@ impl NativeUi {
     }
 
     /// Scaled variant of [`Self::emit_gpu_draw_list_cached`] supporting custom raster scale & options.
-    #[allow(clippy::too_many_arguments)]
     pub fn emit_gpu_draw_list_scaled(
         &mut self,
         world: &EngineWorld,
-        size_pt: [u32; 2],
-        raster_scale: f32,
-        options: &RasterOptions,
+        target: RasterTarget<'_>,
         images: &NativeUiImages,
         projections: &engine_features::UiWorldProjections,
         world_cache_key: Option<u64>,
@@ -890,8 +917,7 @@ impl NativeUi {
             .min(9_007_199_254_740_991) as u64;
         self.emit_gpu_draw_list_inner(
             world,
-            size_pt,
-            (raster_scale, options),
+            target,
             images,
             projections,
             elapsed_ms,
@@ -899,17 +925,20 @@ impl NativeUi {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_gpu_draw_list_inner(
         &mut self,
         world: &EngineWorld,
-        [width, height]: [u32; 2],
-        (raster_scale, options): (f32, &RasterOptions),
+        target: RasterTarget<'_>,
         images: &NativeUiImages,
         projections: &engine_features::UiWorldProjections,
         elapsed_ms: u64,
         world_cache_key: Option<u64>,
     ) -> Result<GpuUiDrawListView<'_>, String> {
+        let RasterTarget {
+            size_pt: [width, height],
+            scale: raster_scale,
+            options,
+        } = target;
         if !raster_scale.is_finite() || raster_scale <= 0. || raster_scale > 16. {
             return Err("Native UI raster scale must be above 0 and at most 16".into());
         }
@@ -1578,10 +1607,13 @@ impl NativeUi {
                             }
                             emitter.emit_styled_text_with_scratch(
                                 &part_text,
-                                (world, id),
-                                [content[0] + part.rect[0], content[1] + part.rect[1]],
-                                clip,
-                                Some(&p.paint),
+                                TextEmitTarget {
+                                    world,
+                                    id,
+                                    origin: [content[0] + part.rect[0], content[1] + part.rect[1]],
+                                    clip_pt: clip,
+                                    paint: Some(&p.paint),
+                                },
                                 faces,
                                 outline,
                             )?;
@@ -1596,10 +1628,13 @@ impl NativeUi {
                     }
                     emitter.emit_styled_text_with_scratch(
                         text,
-                        (world, id),
-                        [r[0], r[1]],
-                        clip,
-                        node.paint.as_ref(),
+                        TextEmitTarget {
+                            world,
+                            id,
+                            origin: [r[0], r[1]],
+                            clip_pt: clip,
+                            paint: node.paint.as_ref(),
+                        },
                         faces,
                         outline,
                     )?;
@@ -1644,10 +1679,13 @@ impl NativeUi {
 
                 emitter.emit_styled_text_with_scratch(
                     &node.text,
-                    (world, id),
-                    origin,
-                    paint_clip,
-                    node.paint.as_ref(),
+                    TextEmitTarget {
+                        world,
+                        id,
+                        origin,
+                        clip_pt: paint_clip,
+                        paint: node.paint.as_ref(),
+                    },
                     faces,
                     outline,
                 )?;

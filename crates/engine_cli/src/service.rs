@@ -652,13 +652,15 @@ impl ProjectService {
                 };
                 let mut checked = crate::script_check::check_project_script_with_all_scenes(
                     &self.project,
-                    None,
-                    body.source.as_deref(),
-                    body.scene_path.as_deref(),
-                    body.all_scenes,
-                    body.dry_run_ticks,
-                    effective_fuel,
-                    body.params,
+                    crate::script_check::ProjectScriptCheck {
+                        file: None,
+                        source: body.source.as_deref(),
+                        scene: body.scene_path.as_deref(),
+                        all_scenes: body.all_scenes,
+                        dry_run_ticks: body.dry_run_ticks,
+                        fuel_limit: effective_fuel,
+                        params: body.params,
+                    },
                 )?;
                 if let Some(obj) = checked.as_object_mut() {
                     if let Some(report_obj) = obj.get("report").and_then(Value::as_object).cloned()

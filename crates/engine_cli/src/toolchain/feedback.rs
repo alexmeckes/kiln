@@ -374,12 +374,14 @@ fn run_cases(
     if let Some(session) = super::operation_session::active_session() {
         return session.run_feedback(
             project,
-            cases,
-            timeout_ms,
-            batch,
-            compact_passing,
-            captures,
-            validation,
+            session::FeedbackCasesRequest {
+                cases,
+                timeout_ms,
+                batch,
+                compact_passing,
+                captures,
+                validation,
+            },
         );
     }
     let started = Instant::now();

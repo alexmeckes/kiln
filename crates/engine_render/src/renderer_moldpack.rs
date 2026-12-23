@@ -1,7 +1,7 @@
 //! Bridge from `mold-runtime` `MOLDPAK1` assets and `WorldStreamer` dirty `InstanceBatch`es
 //! into Kiln's `SceneRenderer` GPU mesh, KTX2/BCn texture, and `EINS` instance table caches.
 
-use super::{Instance, PreparedMesh, SceneRenderer, Vertex, glb, material, texture};
+use super::{PreparedMesh, SceneRenderer, Vertex, glb, material, texture};
 use crate::{RenderError, error};
 use engine_assets::moldpack::{
     InstanceBatch, PackAsset, PackCompressedTexture, PackMaterial, PackSkin, parse_ktx2,
@@ -456,24 +456,6 @@ pub(super) fn convert_pack_asset(
         images,
         compressed_images,
     })
-}
-
-/// Convert a `WorldStreamer` [`InstanceBatch`] directly into Kiln GPU [`Instance`] records.
-#[allow(dead_code)]
-pub(super) fn instance_batch_to_gpu_instances(
-    batch: &InstanceBatch,
-    color: [f32; 3],
-    roughness: f32,
-    metallic: f32,
-) -> Vec<Instance> {
-    batch
-        .transforms
-        .iter()
-        .map(|raw| {
-            let mat = Mat4::from_cols_array(raw);
-            Instance::with_model(mat, color, roughness, metallic)
-        })
-        .collect()
 }
 
 /// Convert a `WorldStreamer` [`InstanceBatch`] into a validated Kiln `EINS` [`InstanceTable`],

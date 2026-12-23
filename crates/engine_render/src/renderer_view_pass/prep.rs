@@ -443,12 +443,14 @@ impl SceneRenderer {
                     pose_unchanged = !has_morph
                         && self.skin_pool.matches_pose(
                             slot_id,
-                            mesh_id,
-                            e.mesh_node,
-                            skin_index,
-                            self.geometry_generation,
-                            world,
-                            &render_skin.joint_world_matrices,
+                            skin_pool::SkinPoseKey {
+                                mesh_id,
+                                mesh_node: e.mesh_node,
+                                skin_index,
+                                geometry_generation: self.geometry_generation,
+                                world,
+                                joint_worlds: &render_skin.joint_world_matrices,
+                            },
                         );
                     if pose_unchanged {
                         skin_world_bounds = self.skin_pool.slot_world_bounds(slot_id);
@@ -747,12 +749,14 @@ impl SceneRenderer {
                         let render_skin = e.skin.as_deref().unwrap();
                         self.skin_pool.commit_pose(
                             slot_id,
-                            mesh_id,
-                            e.mesh_node,
-                            skin_index,
-                            self.geometry_generation,
-                            world,
-                            &render_skin.joint_world_matrices,
+                            skin_pool::SkinPoseKey {
+                                mesh_id,
+                                mesh_node: e.mesh_node,
+                                skin_index,
+                                geometry_generation: self.geometry_generation,
+                                world,
+                                joint_worlds: &render_skin.joint_world_matrices,
+                            },
                             skin_world_bounds,
                             !has_morph,
                         );

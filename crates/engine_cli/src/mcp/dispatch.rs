@@ -276,13 +276,15 @@ impl McpAdapter {
                     .unwrap_or_default();
                 crate::script_check::check_project_script_with_all_scenes(
                     &self.project,
-                    file.as_deref(),
-                    source.as_deref(),
-                    scene.as_deref(),
-                    all_scenes,
-                    dry_run_ticks,
-                    fuel_limit,
-                    params,
+                    crate::script_check::ProjectScriptCheck {
+                        file: file.as_deref(),
+                        source: source.as_deref(),
+                        scene: scene.as_deref(),
+                        all_scenes,
+                        dry_run_ticks,
+                        fuel_limit,
+                        params,
+                    },
                 )
             }
             "kiln_perf_audit" => {
