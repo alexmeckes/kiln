@@ -3,6 +3,7 @@
 //! Credentials stay strictly host-side: `CoopJoinConfig` redacts tickets in `Debug`
 //! and error paths, and tickets never enter simulation checkpoints or stats.
 use crate::Result;
+use engine_core::FastSnapshotRing;
 use engine_runtime::{
     Simulation,
     network::{
@@ -267,6 +268,7 @@ pub struct NativeCoopSession<T: CoopTransport> {
     simulation: Simulation,
     client: PredictedClient,
     presentation: PresentationHistory,
+    snapshots: FastSnapshotRing,
     acknowledged: Option<String>,
     sequence: u64,
     stats: CoopStats,
@@ -331,12 +333,16 @@ impl<T: CoopTransport> NativeCoopSession<T> {
             last_error: None,
         };
 
+        let mut snapshots = FastSnapshotRing::new((MAX_FUTURE_TICKS as usize).saturating_add(2));
+        let _ = snapshots.capture(simulation.engine());
+
         Ok(Self {
             transport,
             config,
             simulation,
             client,
             presentation,
+            snapshots,
             acknowledged,
             sequence,
             stats,
@@ -361,6 +367,7 @@ impl<T: CoopTransport> NativeCoopSession<T> {
         };
         self.sequence = packet.sequence;
         self.stats.predicted_tick = self.simulation.engine().tick();
+        let _ = self.snapshots.capture(self.simulation.engine());
         self.presentation.observe(self.simulation.engine());
 
         let admission = match self.transport.send_input(&self.config.ticket, packet) {
@@ -386,28 +393,23 @@ impl<T: CoopTransport> NativeCoopSession<T> {
         }
 
         let frame = self.fetch_authoritative_frame()?;
-        let authoritative = self
-            .simulation
-            .engine()
-            .restored_candidate(frame.checkpoint.clone())
-            .inspect_err(|error| {
-                self.stats.last_error = Some(error.clone());
-            })?;
         let presentation_epoch = frame.presentation_epoch;
         let frame_late_inputs = frame.late_inputs;
 
+        let presentation = &mut self.presentation;
         let report = self
             .client
-            .receive(&mut self.simulation, frame)
+            .receive_with_authoritative(&mut self.simulation, frame, |authoritative| {
+                presentation.network_observe(authoritative, presentation_epoch);
+            })
             .inspect_err(|error| {
                 self.stats.last_error = Some(error.clone());
             })?;
 
         if !report.ignored {
             self.presentation
-                .network_observe(&authoritative, presentation_epoch);
-            self.presentation
                 .network_reconciled(self.simulation.engine());
+            let _ = self.snapshots.capture(self.simulation.engine());
         }
 
         self.acknowledged = self.client.acknowledged_frame().ok();
@@ -479,6 +481,12 @@ impl<T: CoopTransport> NativeCoopSession<T> {
 
     pub fn presentation(&self) -> &PresentationHistory {
         &self.presentation
+    }
+
+    /// Bounded in-memory [`FastSnapshotRing`] capturing predicted and reconciled states
+    /// without JSON serialization.
+    pub fn snapshot_ring(&self) -> &FastSnapshotRing {
+        &self.snapshots
     }
 
     pub fn presentation_mut(&mut self) -> &mut PresentationHistory {
@@ -886,6 +894,12 @@ mod tests {
         assert_eq!(bob.stats().last_error, None);
         assert!(alice.sequence() == 24);
         assert!(bob.sequence() == 24);
+        assert!(!alice.snapshot_ring().is_empty());
+        assert!(!bob.snapshot_ring().is_empty());
+        assert_eq!(
+            alice.snapshot_ring().latest().unwrap().tick(),
+            alice.simulation().engine().tick()
+        );
 
         // PresentationHistory tracked authoritative remote frames cleanly
         alice.set_render_elapsed(0.016).unwrap();

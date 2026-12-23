@@ -12,7 +12,7 @@ use std::io::Write as _;
 const SAFE_INT: u64 = 9_007_199_254_740_991;
 const SAFE_INT_I64: i64 = 9_007_199_254_740_991;
 const SAFE_INT_F64: f64 = 9_007_199_254_740_991.0;
-const WIRE_ERROR: &str =
+pub(super) const WIRE_ERROR: &str =
     "Integer exceeds JavaScript safe range; use a decimal-string serde adapter";
 
 #[derive(Debug)]
@@ -139,6 +139,41 @@ impl CanonicalEncoder {
         }
     }
 
+    fn new_buffered() -> Self {
+        let scratch = CANONICAL_SCRATCH
+            .try_with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Self {
+            digest: Sha256::new(),
+            out: [0u8; 4096],
+            out_len: 0,
+            buf: scratch.buf,
+            buf_depth: 1,
+            entry_spans: scratch.entry_spans,
+            reorder_scratch: scratch.reorder_scratch,
+            wire_error: false,
+        }
+    }
+
+    #[inline]
+    pub(super) fn reset_buffered(&mut self) {
+        self.buf.clear();
+        self.entry_spans.clear();
+        self.wire_error = false;
+    }
+
+    #[inline]
+    pub(super) fn buffered_bytes(&self) -> &[u8] {
+        &self.buf
+    }
+
+    #[inline]
+    pub(super) fn has_wire_error(&self) -> bool {
+        self.wire_error
+    }
+
     #[inline]
     fn flush_out(&mut self) {
         if self.out_len > 0 {
@@ -148,7 +183,7 @@ impl CanonicalEncoder {
     }
 
     #[inline]
-    fn write_direct(&mut self, bytes: &[u8]) {
+    pub(super) fn write_direct(&mut self, bytes: &[u8]) {
         write_direct_raw(&mut self.digest, &mut self.out, &mut self.out_len, bytes);
     }
 

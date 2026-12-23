@@ -1739,6 +1739,13 @@ impl Engine {
         canonical_hash::state::hash(self)
     }
 
+    /// Full uncached reference digest for parity verification and paired benchmarks.
+    /// Always 100% bit-identical to [`Self::state_hash`].
+    #[doc(hidden)]
+    pub fn state_hash_uncached(&self) -> Result<String, String> {
+        canonical_hash::state::hash_uncached(self)
+    }
+
     fn hash_snapshot_state(
         &self,
         scene: &Scene,
