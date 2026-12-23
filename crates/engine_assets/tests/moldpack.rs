@@ -120,7 +120,12 @@ fn ktx2_parse_and_cpu_fallback_decode_bc1_bc4_bc5() {
 
     let rgba = decode_bc1_to_rgba8(8, 8, &parsed.levels[0].data).unwrap();
     assert_eq!(rgba.len(), 8 * 8 * 4);
-    assert!(rgba.chunks_exact(4).all(|px| px == [255, 255, 255, 255]));
+    assert!(
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [255, 255, 255, 255])
+    );
 
     // BC1 3-color + transparent punch-through mode (c0 <= c1, code 3 -> [0,0,0,0])
     let mut bc1_alpha = [0u8; 8];
@@ -128,7 +133,13 @@ fn ktx2_parse_and_cpu_fallback_decode_bc1_bc4_bc5() {
     bc1_alpha[2..4].copy_from_slice(&0xFFFFu16.to_le_bytes());
     bc1_alpha[4..8].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // all index 3
     let alpha_rgba = decode_bc1_to_rgba8(4, 4, &bc1_alpha).unwrap();
-    assert!(alpha_rgba.chunks_exact(4).all(|px| px == [0, 0, 0, 0]));
+    assert!(
+        alpha_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [0, 0, 0, 0])
+    );
 
     // BC4 single-channel AO (r0 = 200, r1 = 100, all indices = 0 -> [200, 200, 200, 255])
     let bc4_block = [200u8, 100, 0, 0, 0, 0, 0, 0];
@@ -138,8 +149,10 @@ fn ktx2_parse_and_cpu_fallback_decode_bc1_bc4_bc5() {
     let rgba_bc4 = decode_bc4_to_rgba8(4, 4, &parsed_bc4.levels[0].data).unwrap();
     assert!(
         rgba_bc4
-            .chunks_exact(4)
-            .all(|px| px == [200, 200, 200, 255])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [200, 200, 200, 255])
     );
 
     // BC5 flat tangent normal (r=128, g=128 -> reconstructed Z ~= 255)
@@ -154,7 +167,9 @@ fn ktx2_parse_and_cpu_fallback_decode_bc1_bc4_bc5() {
     let rgba_bc5 = decode_bc5_to_rgba8(4, 4, &parsed_bc5.levels[0].data).unwrap();
     assert!(
         rgba_bc5
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|px| px[0] == 128 && px[1] == 128 && px[2] >= 254 && px[3] == 255)
     );
 
@@ -473,7 +488,13 @@ fn ktx2_parse_and_cpu_fallback_decode_bc7_all_modes() {
 
     // 6. Reserved BC7 block (low byte 0x00) decodes cleanly to transparent black.
     let reserved = decode_bc7_to_rgba8(4, 4, &[0u8; 16]).unwrap();
-    assert!(reserved.chunks_exact(4).all(|px| px == [0, 0, 0, 0]));
+    assert!(
+        reserved
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [0, 0, 0, 0])
+    );
 }
 
 #[test]

@@ -104,7 +104,9 @@ export async function fetchMoldPackRanges(session, packUrl, ranges, options = {}
     const bytes = await readBounded(response, len);
     const slice = response.status === 200 ? bytes.subarray(offset, offset + len) : bytes;
     if (slice.byteLength !== len)
-      throw new Error(`MOLDPAK1 range ${offset}-${end} returned ${slice.byteLength} bytes (expected ${len})`);
+      throw new Error(
+        `MOLDPAK1 range ${offset}-${end} returned ${slice.byteLength} bytes (expected ${len})`,
+      );
     total += slice.byteLength;
     if (total > maxBytes) throw new Error('MOLDPAK1 range fetch exceeded byte budget');
     session.ingest_range(BigInt(offset), slice);
