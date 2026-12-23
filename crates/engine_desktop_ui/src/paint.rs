@@ -336,19 +336,29 @@ pub(super) fn drag_feedback_bounds_raster(
     layout_rect_to_raster_bounds(clipped, raster, raster_size)
 }
 
+pub(super) struct PaintSurface<'a> {
+    pub(super) size: [u32; 2],
+    pub(super) scale: f32,
+    pub(super) options: &'a RasterOptions,
+    pub(super) pixels: &'a mut [u8],
+    pub(super) dirty_clip: Option<[u32; 4]>,
+}
+
 impl NativeUi {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_frame_pixels(
         &self,
         world: &EngineWorld,
         images: &NativeUiImages,
         [width, height]: [u32; 2],
-        [raster_width, raster_height]: [u32; 2],
-        raster_scale: f32,
-        options: &RasterOptions,
-        pixels: &mut [u8],
-        dirty_clip: Option<[u32; 4]>,
+        surface: PaintSurface<'_>,
     ) -> Result<(), String> {
+        let PaintSurface {
+            size: [raster_width, raster_height],
+            scale: raster_scale,
+            options,
+            pixels,
+            dirty_clip,
+        } = surface;
         enum PaintOrder<'a> {
             Direct(std::collections::btree_map::Iter<'a, String, Node>),
             Sorted(std::vec::IntoIter<(&'a String, &'a Node)>),

@@ -385,7 +385,9 @@ fn span_blender_matches_scalar_pixel_blending_bit_exact() {
 
 #[test]
 fn rect_and_clear_early_outs_and_clipped_spans_match_scalar_reference() {
-    use super::canvas::{blend_pixel_unchecked, clear_region_band, fill_rect_band};
+    use super::canvas::{
+        BandSlice, MaskContext, blend_pixel_unchecked, clear_region_band, fill_rect_band,
+    };
 
     const W: u32 = 40;
     const H: u32 = 24;
@@ -439,43 +441,49 @@ fn rect_and_clear_early_outs_and_clipped_spans_match_scalar_reference() {
         }
         // Direct band early-outs on empty/out-of-range inputs must also be no-ops.
         fill_rect_band(
-            canvas.pixels,
-            W as usize * 4,
-            0,
-            10,
-            10,
-            10.,
-            20.,
-            0.,
-            10.,
+            BandSlice {
+                band: canvas.pixels,
+                row_stride: W as usize * 4,
+                start_y: 0,
+                left: 10,
+                right: 10,
+            },
+            [10., 20., 0., 10.],
             [1., 1., 1., 1.],
-            &[],
-            1.0,
+            MaskContext {
+                masks: &[],
+                scale: 1.0,
+            },
         );
         fill_rect_band(
-            canvas.pixels,
-            W as usize * 4,
-            0,
-            0,
-            W,
-            0.,
-            10.,
-            H as f32 + 2.,
-            H as f32 + 8.,
+            BandSlice {
+                band: canvas.pixels,
+                row_stride: W as usize * 4,
+                start_y: 0,
+                left: 0,
+                right: W,
+            },
+            [0., 10., H as f32 + 2., H as f32 + 8.],
             [1., 1., 1., 1.],
-            &[],
-            1.0,
+            MaskContext {
+                masks: &[],
+                scale: 1.0,
+            },
         );
         clear_region_band(
-            canvas.pixels,
-            W as usize * 4,
-            0,
-            0,
-            W,
+            BandSlice {
+                band: canvas.pixels,
+                row_stride: W as usize * 4,
+                start_y: 0,
+                left: 0,
+                right: W,
+            },
             [2., 2., 0., 4.],
             full_clip,
-            &[],
-            1.0,
+            MaskContext {
+                masks: &[],
+                scale: 1.0,
+            },
         );
     }
     assert_eq!(
@@ -712,18 +720,20 @@ fn wave44_cached_glyph_blitting_matches_uncached_outline_bit_exact() {
                 let glyph = face.glyph_index(ch).unwrap();
                 canvas
                     .draw_glyph_cached(
-                        face,
-                        font_id,
-                        glyph,
-                        [x, y],
-                        scale,
-                        bold,
-                        italic,
-                        aliased,
-                        clip,
-                        color,
+                        super::canvas::GlyphDrawArgs {
+                            face,
+                            font_id,
+                            glyph,
+                            raster_origin: [x, y],
+                            glyph_scale: scale,
+                            bold,
+                            italic,
+                            aliased,
+                            clip,
+                            color,
+                            overflow_error: "overflow",
+                        },
                         outline,
-                        "overflow",
                     )
                     .unwrap();
                 x += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale;
@@ -855,7 +865,8 @@ fn wave44_glyph_cache_bounded_lru_eviction_and_caps_are_deterministic() {
 #[test]
 fn wave49_masked_row_span_and_rect_clear_match_scalar_reference_bit_exact() {
     use super::canvas::{
-        blend_pixel_unchecked, clear_region_band, fill_rect_band, masked_row_span,
+        BandSlice, MaskContext, blend_pixel_unchecked, clear_region_band, fill_rect_band,
+        masked_row_span,
     };
 
     const W: u32 = 96;
@@ -1012,18 +1023,16 @@ fn wave49_masked_row_span_and_rect_clear_match_scalar_reference_bit_exact() {
                 let mut fast = seed.clone();
                 let mut reference = seed.clone();
                 fill_rect_band(
-                    &mut fast,
-                    W as usize * 4,
-                    0,
-                    0,
-                    W,
-                    x0,
-                    x1,
-                    y0,
-                    y1,
+                    BandSlice {
+                        band: &mut fast,
+                        row_stride: W as usize * 4,
+                        start_y: 0,
+                        left: 0,
+                        right: W,
+                    },
+                    [x0, x1, y0, y1],
                     color,
-                    masks,
-                    scale,
+                    MaskContext { masks, scale },
                 );
                 for py in 0..H {
                     let vertical = ((py as f32 + 1.).min(y1) - (py as f32).max(y0)).clamp(0., 1.);
@@ -1057,7 +1066,18 @@ fn wave49_masked_row_span_and_rect_clear_match_scalar_reference_bit_exact() {
             let clip = [10.5f32, 8.0, 74.0, 46.0];
             let mut fast = seed.clone();
             let mut reference = seed.clone();
-            clear_region_band(&mut fast, W as usize * 4, 0, 0, W, rect, clip, masks, scale);
+            clear_region_band(
+                BandSlice {
+                    band: &mut fast,
+                    row_stride: W as usize * 4,
+                    start_y: 0,
+                    left: 0,
+                    right: W,
+                },
+                rect,
+                clip,
+                MaskContext { masks, scale },
+            );
             for py in 0..H {
                 for px in 0..W {
                     let pt = [px as f32 + 0.5, py as f32 + 0.5];
@@ -1080,7 +1100,10 @@ fn wave49_masked_row_span_and_rect_clear_match_scalar_reference_bit_exact() {
 
 #[test]
 fn wave49_masked_and_nine_slice_blit_quad_and_glyph_match_scalar_reference_bit_exact() {
-    use super::canvas::{CachedGlyphMask, blend_pixel_unchecked, blit_quad_band};
+    use super::canvas::{
+        BandSlice, CachedGlyphMask, MaskContext, QuadBlitSpec, blend_pixel_unchecked,
+        blit_quad_band,
+    };
 
     const W: u32 = 80;
     const H: u32 = 48;
@@ -1149,23 +1172,23 @@ fn wave49_masked_and_nine_slice_blit_quad_and_glyph_match_scalar_reference_bit_e
         let mut fast = seed.clone();
         let mut reference = seed.clone();
         blit_quad_band(
-            &mut fast,
-            W as usize * 4,
-            0,
-            0,
-            W,
-            x0,
-            x1,
-            y0,
-            y1,
-            rect,
-            &image,
-            source,
-            tint,
-            false,
-            solid,
-            masks,
-            1.0,
+            BandSlice {
+                band: &mut fast,
+                row_stride: W as usize * 4,
+                start_y: 0,
+                left: 0,
+                right: W,
+            },
+            [x0, x1, y0, y1],
+            QuadBlitSpec {
+                image: &image,
+                source,
+                rect,
+                tint,
+                linear: false,
+                solid,
+            },
+            MaskContext { masks, scale: 1.0 },
         );
         let inv_w = 1. / rect[2];
         let inv_h = 1. / rect[3];

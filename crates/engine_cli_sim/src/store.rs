@@ -23,7 +23,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 pub use engine_cli_core::{
     MAX_DOCUMENT_BYTES, atomic_write, atomic_write_new, digest, read_bounded,
 };
-#[allow(unused_imports)]
 pub use engine_cli_core::{
     atomic_copy_and_hash_new, atomic_write_json_bounded, atomic_write_with, bounded_file_digest,
     create_durable_directory, file_digest, history_file_exists, json_byte_len, json_digest,
@@ -31,6 +30,19 @@ pub use engine_cli_core::{
 };
 
 pub const MAX_OPERATIONS: usize = 1000;
+
+struct CommitParams<'a> {
+    before_bytes: Vec<u8>,
+    before_document_id: String,
+    before_document_revision: String,
+    after: LoadedSceneModel,
+    after_bytes: Vec<u8>,
+    request_id: String,
+    request_digest: String,
+    kind: &'a str,
+    undo_of: Option<String>,
+    validate_registry: bool,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1217,18 +1229,18 @@ impl SceneStore {
                 "operation_count": request.params.operations.len(),
             }));
         }
-        self.commit(
+        self.commit(CommitParams {
             before_bytes,
-            document_id,
-            document_revision,
+            before_document_id: document_id,
+            before_document_revision: document_revision,
             after,
-            bytes,
-            request.request_id,
+            after_bytes: bytes,
+            request_id: request.request_id,
             request_digest,
-            "apply",
-            None,
-            !builtin_source,
-        )
+            kind: "apply",
+            undo_of: None,
+            validate_registry: !builtin_source,
+        })
     }
 
     pub fn undo(&mut self, transaction_id: &str, request_id: String) -> Result<Value, CliError> {
@@ -1275,34 +1287,33 @@ impl SceneStore {
             ));
         }
         let restored = load_scene_model(&before)?;
-        self.commit(
-            current.bytes,
-            current.document_id,
-            current.document_revision,
-            restored,
-            before,
+        self.commit(CommitParams {
+            before_bytes: current.bytes,
+            before_document_id: current.document_id,
+            before_document_revision: current.document_revision,
+            after: restored,
+            after_bytes: before,
             request_id,
             request_digest,
-            "undo",
-            Some(transaction_id),
-            true,
-        )
+            kind: "undo",
+            undo_of: Some(transaction_id),
+            validate_registry: true,
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn commit(
-        &mut self,
-        before_bytes: Vec<u8>,
-        before_document_id: String,
-        before_document_revision: String,
-        after: LoadedSceneModel,
-        after_bytes: Vec<u8>,
-        request_id: String,
-        request_digest: String,
-        kind: &str,
-        undo_of: Option<String>,
-        validate_registry: bool,
-    ) -> Result<Value, CliError> {
+    fn commit(&mut self, params: CommitParams<'_>) -> Result<Value, CliError> {
+        let CommitParams {
+            before_bytes,
+            before_document_id,
+            before_document_revision,
+            after,
+            after_bytes,
+            request_id,
+            request_digest,
+            kind,
+            undo_of,
+            validate_registry,
+        } = params;
         let transaction_id = Uuid::new_v4().to_string();
         let folder = self.transaction_path(&transaction_id)?;
         #[cfg_attr(not(unix), allow(unused_mut))]
@@ -1784,6 +1795,7 @@ mod contextual_recovery_tests {
         assert_eq!(err.code, "field_not_found");
         assert_eq!(err.details["reason"], "pointer_not_found");
         assert_eq!(err.details["ancestor_pointer"], "");
+        #[cfg(feature = "full")]
         assert!(
             err.details["suggestions"]
                 .as_array()
@@ -1805,6 +1817,7 @@ mod contextual_recovery_tests {
             ))
             .unwrap_err();
         assert_eq!(err.code, "component_not_found");
+        #[cfg(feature = "full")]
         assert!(
             err.details["suggestions"]
                 .as_array()

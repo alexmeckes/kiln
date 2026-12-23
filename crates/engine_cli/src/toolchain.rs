@@ -27,23 +27,19 @@ pub(crate) use engine_cli_toolchain::{
     BuildSelectionGuard, build_native_player, desktop, guard_build_selection,
     observe_current_build, observe_current_native_build, prerequisites,
 };
-#[allow(unused_imports)]
 use engine_cli_toolchain::{
-    PhaseProgress, artifact_path, bindgen_args, bindgen_package, cache_seed, canonical_or_raw,
-    cargo::{self, CargoArtifacts, CargoPhase, run_cargo},
-    copy_tree, emit, executable_name, find_historical_native_publication,
-    find_historical_publication, identity, mini_toml, native_build,
-    native_only_publication_identity, output, packaging, physics_selection, progress, publication,
-    published_inputs, refresh_status_from_inputs, require_source_hash, require_unchanged_inputs,
-    resolve_sdk_root_from, save_failed_status, save_profile_status, save_status,
-    saved_profile_status, saved_status, scaffold as scaffold_mod, selected_profile, source_files,
-    source_inputs, target_directory, validate_dependency_roots, verified_build,
-    verified_native_build, verify_bridge, verify_current_status, verify_current_status_inner,
-    verify_publication, verify_publication_metadata, wasm_opt,
+    PhaseProgress, artifact_path,
+    cargo::{self, CargoPhase, run_cargo},
+    executable_name, identity, native_build, output, physics_selection, progress, published_inputs,
+    require_unchanged_inputs, saved_profile_status, saved_status, selected_profile, source_files,
+    verified_build, verified_native_build, verify_current_status, verify_current_status_inner,
 };
 #[cfg(test)]
 use engine_cli_toolchain::{
-    cargo_config_inputs, manifest_input, metadata_path, publication_identity,
+    bindgen_args, cargo::CargoArtifacts, cargo_config_inputs, find_historical_native_publication,
+    find_historical_publication, manifest_input, metadata_path, native_only_publication_identity,
+    publication, publication_identity, refresh_status_from_inputs, resolve_sdk_root_from,
+    save_failed_status, save_profile_status, save_status, target_directory,
 };
 
 use bridge::call_application;
@@ -56,19 +52,17 @@ use serve::BuildObservations;
 pub(crate) use serve::ReloadStatus;
 pub use serve::{
     dev, reload_status, serve_network_project, serve_network_project_with_all_transports,
-    serve_network_project_with_native, serve_network_project_with_transports, serve_project,
+    serve_project,
 };
-use service_process::{ServiceChild, ServiceMode, ServiceRequest};
+use service_process::{NetworkServiceOptions, ServiceChild, ServiceMode, ServiceRequest};
 pub use test_suite::TestOptions;
 
-#[allow(unused_imports)]
 use crate::{
     Cli, CliError, Command,
-    project::{Project, confined_path},
-    store::{atomic_write, atomic_write_new, digest, read_bounded},
+    project::Project,
+    store::{atomic_write_new, digest, read_bounded},
 };
 use serde_json::{Value, json};
-#[allow(unused_imports)]
 use std::{
     collections::BTreeMap,
     fs,

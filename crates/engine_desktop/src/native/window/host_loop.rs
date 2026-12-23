@@ -37,7 +37,6 @@ pub(super) fn gamepads_are_idle(
         && !input.has_gamepad_samples()
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn sync_gamepad_ui_and_input(
     focus_scratch: &mut FocusScratch,
     controller_ui: &mut ControllerUi,

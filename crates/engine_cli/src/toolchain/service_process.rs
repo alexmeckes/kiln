@@ -1,4 +1,6 @@
-pub(super) use engine_cli_toolchain::service_process::{ServiceChild, ServiceMode, ServiceRequest};
+pub(super) use engine_cli_toolchain::service_process::{
+    NetworkServiceOptions, ServiceChild, ServiceMode, ServiceRequest,
+};
 
 #[cfg(test)]
 mod tests {

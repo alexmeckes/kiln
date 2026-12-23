@@ -324,6 +324,14 @@ fn excluded_name(name: &str, excluded: &BTreeSet<String>) -> bool {
         })
 }
 
+struct WalkPolicy<'a> {
+    source: &'a Path,
+    excluded: &'a BTreeSet<String>,
+    max_bytes: u64,
+    max_files: usize,
+    source_device: u64,
+}
+
 impl CopyPlan {
     fn collect(
         &mut self,
@@ -347,32 +355,26 @@ impl CopyPlan {
         };
         #[cfg(not(unix))]
         let source_device = 0_u64;
-        self.walk(
+        let policy = WalkPolicy {
             source,
-            relative,
             excluded,
             max_bytes,
             max_files,
-            true,
             source_device,
-        )
+        };
+        self.walk(&policy, relative, true)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn walk(
         &mut self,
-        source: &Path,
+        policy: &WalkPolicy<'_>,
         relative: &Path,
-        excluded: &BTreeSet<String>,
-        max_bytes: u64,
-        max_files: usize,
         slice_root: bool,
-        source_device: u64,
     ) -> Result<(), CliError> {
         if relative.components().count() > MAX_DEPTH {
             return Err(skip("cache_seed_scan_budget"));
         }
-        let path = source.join(relative);
+        let path = policy.source.join(relative);
         for entry in fs::read_dir(&path).map_err(|error| CliError::io(&path, error))? {
             let entry = entry.map_err(|error| CliError::io(&path, error))?;
             self.entries += 1;
@@ -380,7 +382,7 @@ impl CopyPlan {
                 return Err(skip("cache_seed_scan_budget"));
             }
             let name = entry.file_name();
-            if slice_root && excluded_name(&name.to_string_lossy(), excluded) {
+            if slice_root && excluded_name(&name.to_string_lossy(), policy.excluded) {
                 continue;
             }
             let relative = relative.join(name);
@@ -389,31 +391,23 @@ impl CopyPlan {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                if source_device != metadata.dev() {
+                if policy.source_device != metadata.dev() {
                     return Err(skip("cache_seed_mounted_directory"));
                 }
             }
             #[cfg(not(unix))]
-            let _ = source_device;
+            let _ = policy.source_device;
             if metadata.file_type().is_symlink() {
                 return Err(skip("cache_seed_symlink"));
             }
             if metadata.is_dir() {
-                self.walk(
-                    source,
-                    &relative,
-                    excluded,
-                    max_bytes,
-                    max_files,
-                    false,
-                    source_device,
-                )?;
+                self.walk(policy, &relative, false)?;
             } else if metadata.is_file() {
                 self.bytes = self
                     .bytes
                     .checked_add(metadata.len())
                     .ok_or_else(|| skip("cache_seed_budget"))?;
-                if self.bytes > max_bytes || self.files.len() >= max_files {
+                if self.bytes > policy.max_bytes || self.files.len() >= policy.max_files {
                     return Err(skip("cache_seed_budget"));
                 }
                 self.files.push((relative, metadata.len()));

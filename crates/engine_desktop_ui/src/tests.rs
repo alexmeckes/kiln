@@ -1,4 +1,6 @@
-use super::canvas::{blit_quad_band, clear_region_band, fill_rect_band};
+use super::canvas::{
+    BandSlice, MaskContext, QuadBlitSpec, blit_quad_band, clear_region_band, fill_rect_band,
+};
 use super::*;
 use engine_core::EngineBuilder;
 use engine_features::resolve_world_ui_layout;
@@ -967,18 +969,19 @@ fn parallel_canvas_rasterization_matches_sequential_bit_exact() {
         let y0 = rect[1].max(clip[1]);
         let y1 = (rect[1] + rect[3]).min(clip[1] + clip[3]);
         fill_rect_band(
-            &mut seq_buf[(y as usize * row_stride)..(end_y as usize * row_stride)],
-            row_stride,
-            y,
-            x,
-            end_x,
-            x0,
-            x1,
-            y0,
-            y1,
+            BandSlice {
+                band: &mut seq_buf[(y as usize * row_stride)..(end_y as usize * row_stride)],
+                row_stride,
+                start_y: y,
+                left: x,
+                right: end_x,
+            },
+            [x0, x1, y0, y1],
             color,
-            active_masks,
-            1.0,
+            MaskContext {
+                masks: active_masks,
+                scale: 1.0,
+            },
         );
         assert_eq!(
             par_buf, seq_buf,
@@ -1017,15 +1020,19 @@ fn parallel_canvas_rasterization_matches_sequential_bit_exact() {
             .max(0.)
             .ceil() as u32;
         clear_region_band(
-            &mut seq_buf[(top as usize * row_stride)..(bottom as usize * row_stride)],
-            row_stride,
-            top,
-            left,
-            right,
+            BandSlice {
+                band: &mut seq_buf[(top as usize * row_stride)..(bottom as usize * row_stride)],
+                row_stride,
+                start_y: top,
+                left,
+                right,
+            },
             rect,
             clip,
-            &masks,
-            1.0,
+            MaskContext {
+                masks: &masks,
+                scale: 1.0,
+            },
         );
         assert_eq!(par_buf, seq_buf, "parallel clear_region mismatch");
     }
@@ -1069,7 +1076,15 @@ fn parallel_canvas_rasterization_matches_sequential_bit_exact() {
             },
             dirty_clip: None,
         };
-        canvas.blit_quad(&image, source, rect, tint, clip, linear, solid);
+        let quad = QuadBlitSpec {
+            image: &image,
+            source,
+            rect,
+            tint,
+            linear,
+            solid,
+        };
+        canvas.blit_quad(quad, clip);
 
         let [x, y, ex, ey] = canvas.bounds(rect, clip);
         let x0 = rect[0].max(clip[0]);
@@ -1077,23 +1092,19 @@ fn parallel_canvas_rasterization_matches_sequential_bit_exact() {
         let y0 = rect[1].max(clip[1]);
         let y1 = (rect[1] + rect[3]).min(clip[1] + clip[3]);
         blit_quad_band(
-            &mut seq_buf[(y as usize * row_stride)..(ey as usize * row_stride)],
-            row_stride,
-            y,
-            x,
-            ex,
-            x0,
-            x1,
-            y0,
-            y1,
-            rect,
-            &image,
-            source,
-            tint,
-            linear,
-            solid,
-            active_masks,
-            1.0,
+            BandSlice {
+                band: &mut seq_buf[(y as usize * row_stride)..(ey as usize * row_stride)],
+                row_stride,
+                start_y: y,
+                left: x,
+                right: ex,
+            },
+            [x0, x1, y0, y1],
+            quad,
+            MaskContext {
+                masks: active_masks,
+                scale: 1.0,
+            },
         );
         assert_eq!(
             par_buf, seq_buf,

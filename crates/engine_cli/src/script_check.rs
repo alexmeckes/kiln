@@ -28,27 +28,31 @@ pub fn check_project_script(
     )
 }
 
+/// Options for single-target or whole-project (`all_scenes`) script checks.
+pub struct ProjectScriptCheck<'a> {
+    pub file: Option<&'a str>,
+    pub source: Option<&'a str>,
+    pub scene: Option<&'a str>,
+    pub all_scenes: bool,
+    pub dry_run_ticks: u32,
+    pub fuel_limit: Option<u32>,
+    pub params: BTreeMap<String, ScriptValue>,
+}
+
 /// MCP/HTTP entrypoint supporting single-target or whole-project (`all_scenes`) script checks.
-#[allow(clippy::too_many_arguments)]
 pub fn check_project_script_with_all_scenes(
     project: &Project,
-    file: Option<&str>,
-    source: Option<&str>,
-    scene: Option<&str>,
-    all_scenes: bool,
-    dry_run_ticks: u32,
-    fuel_limit: Option<u32>,
-    params: BTreeMap<String, ScriptValue>,
+    request: ProjectScriptCheck<'_>,
 ) -> Result<Value, CliError> {
     check_project_script_with_all_scenes_at_root(
         project.root(),
-        file,
-        source,
-        scene,
-        all_scenes,
-        dry_run_ticks,
-        fuel_limit,
-        params,
+        request.file,
+        request.source,
+        request.scene,
+        request.all_scenes,
+        request.dry_run_ticks,
+        request.fuel_limit,
+        request.params,
     )
 }
 

@@ -293,10 +293,7 @@ fn clock_fact(sample: &EhClockSample) -> Option<ClockSample> {
         if c == 0 {
             break;
         }
-        #[allow(clippy::unnecessary_cast)]
-        {
-            id_buf[id_len] = c as u8;
-        }
+        id_buf[id_len] = c.to_ne_bytes()[0];
         id_len += 1;
     }
     let id = &id_buf[..id_len];

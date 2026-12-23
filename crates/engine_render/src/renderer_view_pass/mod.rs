@@ -18,20 +18,23 @@ use prep::{
     MaterialResolveBuffers, MeshCollectBuffers, OpaqueBatchBuffers, TransparentBuildBuffers,
 };
 
+pub(super) struct ViewDrawRequest<'a> {
+    pub(super) entities: &'a [RenderEntity],
+    pub(super) particle_instances: &'a [engine_features::ParticleRenderInstance],
+    pub(super) trail_strips: &'a [engine_features::TrailRenderStrip],
+    pub(super) target: &'a post::Target,
+    pub(super) settings: &'a engine_model::PostProcessSettings,
+    pub(super) exclude_view_textures: bool,
+    pub(super) pre_debug: Option<&'a debug::Frame>,
+    pub(super) presence: EntityPresence,
+    pub(super) multi_view: bool,
+    pub(super) submit_now: bool,
+}
+
 impl SceneRenderer {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_view(
         &mut self,
-        entities: &[RenderEntity],
-        particle_instances: &[engine_features::ParticleRenderInstance],
-        trail_strips: &[engine_features::TrailRenderStrip],
-        target: &post::Target,
-        settings: &engine_model::PostProcessSettings,
-        exclude_view_textures: bool,
-        pre_debug: Option<&debug::Frame>,
-        presence: EntityPresence,
-        multi_view: bool,
-        submit_now: bool,
+        request: ViewDrawRequest<'_>,
     ) -> Result<Option<wgpu::CommandEncoder>, RenderError> {
         // Every Result exit returns cleared, bounded storage to the renderer.
         // GPU writes copy these owned values; no borrowed scene data survives.
@@ -40,7 +43,20 @@ impl SceneRenderer {
             particles: std::mem::take(&mut self.particle_scratch),
             containers: std::mem::take(&mut self.view_containers),
         };
-        let result = self.draw_view_staged(
+        let result = self.draw_view_staged(request, &mut buffers);
+        buffers.containers.recycle();
+        self.cpu_staging.finish(buffers.uploads, result.is_ok());
+        self.particle_scratch = buffers.particles;
+        self.view_containers = buffers.containers;
+        result
+    }
+
+    fn draw_view_staged<'a>(
+        &mut self,
+        request: ViewDrawRequest<'a>,
+        staging: &mut ViewScratch,
+    ) -> Result<Option<wgpu::CommandEncoder>, RenderError> {
+        let ViewDrawRequest {
             entities,
             particle_instances,
             trail_strips,
@@ -51,30 +67,7 @@ impl SceneRenderer {
             presence,
             multi_view,
             submit_now,
-            &mut buffers,
-        );
-        buffers.containers.recycle();
-        self.cpu_staging.finish(buffers.uploads, result.is_ok());
-        self.particle_scratch = buffers.particles;
-        self.view_containers = buffers.containers;
-        result
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_view_staged<'a>(
-        &mut self,
-        entities: &'a [RenderEntity],
-        particle_instances: &'a [engine_features::ParticleRenderInstance],
-        trail_strips: &'a [engine_features::TrailRenderStrip],
-        target: &post::Target,
-        settings: &engine_model::PostProcessSettings,
-        exclude_view_textures: bool,
-        pre_debug: Option<&debug::Frame>,
-        presence: EntityPresence,
-        multi_view: bool,
-        submit_now: bool,
-        staging: &mut ViewScratch,
-    ) -> Result<Option<wgpu::CommandEncoder>, RenderError> {
+        } = request;
         #[cfg(feature = "allocation-tracing")]
         let mut work = crate::allocation_probe::Scope::new();
         // Use the exact padded/snapped projection used by this view's shaders.
@@ -316,10 +309,11 @@ impl SceneRenderer {
         if !particle_instances.is_empty() {
             particles::fill_frame_with_view(
                 particle_instances,
-                &view_camera,
-                view_aspect,
-                view_projection,
-                view_frustum,
+                particles::ParticleView {
+                    camera: &view_camera,
+                    aspect: view_aspect,
+                    precomputed: Some((view_projection, view_frustum)),
+                },
                 &hidden_emitters,
                 &effect_surfaces,
                 &mut particle_frame,
@@ -641,10 +635,12 @@ impl SceneRenderer {
             entities,
             mesh_particles,
             batches,
-            exclude_view_textures,
-            presence,
-            lighting2d_active,
-            staging.containers.lighting2d_scratch.as_deref(),
+            shadows::ViewLightingInputs {
+                exclude_view_textures,
+                presence,
+                lighting2d_active,
+                lighting2d_scratch: staging.containers.lighting2d_scratch.as_deref(),
+            },
         )?;
         let lines = &mut staging.containers.lines;
         let grid_count = self.fill_editor_lines(entities, exclude_view_textures, lines);
@@ -706,16 +702,20 @@ impl SceneRenderer {
         self.encode_shadow_passes(
             &mut encoder,
             &shadow_plan,
-            batches,
-            instances,
-            &staging.containers.instance_world_bounds,
-            &mut staging.containers.visible_shadow_batches,
-            &mut staging.containers.shadow_frustum_visible,
-            &mut staging.containers.shadow_frustums,
-            &mut staging.containers.shadow_cull_frustums,
-            &mut staging.containers.visible_instances,
-            &mut staging.containers.bundle_ops,
-            &mut staging.containers.bundle_op_batches,
+            shadows::ShadowSceneData {
+                batches,
+                instances,
+                instance_world_bounds: &staging.containers.instance_world_bounds,
+            },
+            shadows::ShadowPassScratch {
+                visible_shadow: &mut staging.containers.visible_shadow_batches,
+                shadow_frustum_visible: &mut staging.containers.shadow_frustum_visible,
+                shadow_frustums: &mut staging.containers.shadow_frustums,
+                shadow_cull_frustums: &mut staging.containers.shadow_cull_frustums,
+                visible_instances: &mut staging.containers.visible_instances,
+                bundle_ops: &mut staging.containers.bundle_ops,
+                bundle_op_batches: &mut staging.containers.bundle_op_batches,
+            },
         );
         target.soft.update(
             &self.queue,
@@ -744,12 +744,14 @@ impl SceneRenderer {
         };
         self.prepare_gpu_cull(
             &mut encoder,
-            batches,
-            visible_opaque,
-            &staging.containers.instance_world_bounds,
-            camera_frustum.as_ref(),
-            view_camera.eye(),
-            target.outline.is_some(),
+            batches::CameraGpuCullRequest {
+                batches,
+                visible_opaque,
+                instance_world_bounds: &staging.containers.instance_world_bounds,
+                frustum: camera_frustum.as_ref(),
+                camera_eye: view_camera.eye(),
+                has_outline_pass: target.outline.is_some(),
+            },
         );
         self.encode_opaque_prepass(
             &mut encoder,
@@ -929,12 +931,14 @@ impl SceneRenderer {
             }
             self.skin_pool.commit_pose(
                 work.slot_id,
-                work.mesh_id,
-                e.mesh_node,
-                work.skin_index,
-                self.geometry_generation,
-                work.world,
-                &render_skin.joint_world_matrices,
+                skin_pool::SkinPoseKey {
+                    mesh_id: work.mesh_id,
+                    mesh_node: e.mesh_node,
+                    skin_index: work.skin_index,
+                    geometry_generation: self.geometry_generation,
+                    world: work.world,
+                    joint_worlds: &render_skin.joint_world_matrices,
+                },
                 work.world_bounds,
                 !work.morphed,
             );

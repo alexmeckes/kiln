@@ -13,13 +13,11 @@ pub use engine_cli_core::{
 };
 
 pub(crate) mod store {
-    #[allow(unused_imports)]
+    #[cfg(feature = "full")]
     pub use engine_cli_core::{
-        MAX_DOCUMENT_BYTES, atomic_copy_and_hash_new, atomic_write, atomic_write_json_bounded,
-        atomic_write_new, bounded_file_digest, create_durable_directory, digest, file_digest,
-        history_file_exists, json_byte_len, json_digest, json_digest_and_len, read_bounded,
-        sync_directory, sync_file,
+        atomic_write, atomic_write_new, file_digest, json_byte_len, json_digest,
     };
+    pub use engine_cli_core::{bounded_file_digest, digest, read_bounded};
 }
 
 #[cfg(feature = "full")]

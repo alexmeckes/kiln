@@ -804,18 +804,69 @@ pub(super) fn masked_row_span(
     Some((lo, hi))
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct BandSlice<'a> {
+    pub(super) band: &'a mut [u8],
+    pub(super) row_stride: usize,
+    pub(super) start_y: u32,
+    pub(super) left: u32,
+    pub(super) right: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct MaskContext<'a> {
+    pub(super) masks: &'a [engine_features::UiResolvedMask],
+    pub(super) scale: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct QuadBlitSpec<'a> {
+    pub(super) image: &'a NativeUiImage,
+    pub(super) source: [f32; 4],
+    pub(super) rect: [f32; 4],
+    pub(super) tint: [f32; 4],
+    pub(super) linear: bool,
+    pub(super) solid: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct GlyphDrawArgs<'a> {
+    pub(super) face: &'a Face<'a>,
+    pub(super) font_id: u64,
+    pub(super) glyph: ttf_parser::GlyphId,
+    pub(super) raster_origin: [f32; 2],
+    pub(super) glyph_scale: f32,
+    pub(super) bold: bool,
+    pub(super) italic: bool,
+    pub(super) aliased: bool,
+    pub(super) clip: [f32; 4],
+    pub(super) color: [f32; 4],
+    pub(super) overflow_error: &'static str,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ShapedTextArgs<'a> {
+    pub(super) face: &'a Face<'a>,
+    pub(super) font_id: u64,
+    pub(super) origin: [f32; 2],
+    pub(super) clip: [f32; 4],
+    pub(super) aliased: bool,
+    pub(super) color_override: Option<[f32; 4]>,
+}
+
 pub(super) fn clear_region_band(
-    band: &mut [u8],
-    row_stride: usize,
-    start_y: u32,
-    left: u32,
-    right: u32,
+    target: BandSlice<'_>,
     rect: [f32; 4],
     clip: [f32; 4],
-    masks: &[engine_features::UiResolvedMask],
-    scale: f32,
+    mask: MaskContext<'_>,
 ) {
+    let BandSlice {
+        band,
+        row_stride,
+        start_y,
+        left,
+        right,
+    } = target;
+    let MaskContext { masks, scale } = mask;
     if row_stride == 0
         || band.is_empty()
         || left >= right
@@ -901,21 +952,21 @@ pub(super) fn clear_region_band(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn fill_rect_band(
-    band: &mut [u8],
-    row_stride: usize,
-    start_y: u32,
-    x: u32,
-    end_x: u32,
-    x0: f32,
-    x1: f32,
-    y0: f32,
-    y1: f32,
+    target: BandSlice<'_>,
+    bounds: [f32; 4],
     color: [f32; 4],
-    masks: &[engine_features::UiResolvedMask],
-    scale: f32,
+    mask: MaskContext<'_>,
 ) {
+    let BandSlice {
+        band,
+        row_stride,
+        start_y,
+        left: x,
+        right: end_x,
+    } = target;
+    let [x0, x1, y0, y1] = bounds;
+    let MaskContext { masks, scale } = mask;
     if row_stride == 0 || band.is_empty() || x >= end_x || !(x1 > x0 && y1 > y0 && color[3] > 0.) {
         return;
     }
@@ -985,26 +1036,29 @@ pub(super) fn fill_rect_band(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn blit_quad_band(
-    band: &mut [u8],
-    row_stride: usize,
-    start_y: u32,
-    x: u32,
-    ex: u32,
-    x0: f32,
-    x1: f32,
-    y0: f32,
-    y1: f32,
-    rect: [f32; 4],
-    image: &NativeUiImage,
-    source: [f32; 4],
-    tint: [f32; 4],
-    linear: bool,
-    solid: bool,
-    masks: &[engine_features::UiResolvedMask],
-    scale: f32,
+    target: BandSlice<'_>,
+    bounds: [f32; 4],
+    quad: QuadBlitSpec<'_>,
+    mask: MaskContext<'_>,
 ) {
+    let BandSlice {
+        band,
+        row_stride,
+        start_y,
+        left: x,
+        right: ex,
+    } = target;
+    let [x0, x1, y0, y1] = bounds;
+    let QuadBlitSpec {
+        image,
+        source,
+        rect,
+        tint,
+        linear,
+        solid,
+    } = quad;
+    let MaskContext { masks, scale } = mask;
     if row_stride == 0
         || band.is_empty()
         || x >= ex
@@ -1261,6 +1315,7 @@ impl Canvas<'_> {
         let masks = self.masks;
         let scale = self.raster.scale;
         let band = &mut self.pixels[(top as usize * row_stride)..(bottom as usize * row_stride)];
+        let mask = MaskContext { masks, scale };
         if rows >= PARALLEL_UI_MIN_ROWS && rows.saturating_mul(cols) >= PARALLEL_UI_PIXELS {
             engine_features::parallel::for_each_row_band_mut(
                 band,
@@ -1268,20 +1323,32 @@ impl Canvas<'_> {
                 PARALLEL_UI_MIN_ROWS,
                 |local_row, sub_band| {
                     clear_region_band(
-                        sub_band,
-                        row_stride,
-                        top + local_row as u32,
-                        left,
-                        right,
+                        BandSlice {
+                            band: sub_band,
+                            row_stride,
+                            start_y: top + local_row as u32,
+                            left,
+                            right,
+                        },
                         rect,
                         clip,
-                        masks,
-                        scale,
+                        mask,
                     );
                 },
             );
         } else {
-            clear_region_band(band, row_stride, top, left, right, rect, clip, masks, scale);
+            clear_region_band(
+                BandSlice {
+                    band,
+                    row_stride,
+                    start_y: top,
+                    left,
+                    right,
+                },
+                rect,
+                clip,
+                mask,
+            );
         }
     }
 
@@ -1336,6 +1403,8 @@ impl Canvas<'_> {
         let masks = self.masks;
         let scale = self.raster.scale;
         let band = &mut self.pixels[(y as usize * row_stride)..(end_y as usize * row_stride)];
+        let bounds = [x0, x1, y0, y1];
+        let mask = MaskContext { masks, scale };
         if rows >= PARALLEL_UI_MIN_ROWS && rows.saturating_mul(cols) >= PARALLEL_UI_PIXELS {
             engine_features::parallel::for_each_row_band_mut(
                 band,
@@ -1343,24 +1412,31 @@ impl Canvas<'_> {
                 PARALLEL_UI_MIN_ROWS,
                 |local_row, sub_band| {
                     fill_rect_band(
-                        sub_band,
-                        row_stride,
-                        y + local_row as u32,
-                        x,
-                        end_x,
-                        x0,
-                        x1,
-                        y0,
-                        y1,
+                        BandSlice {
+                            band: sub_band,
+                            row_stride,
+                            start_y: y + local_row as u32,
+                            left: x,
+                            right: end_x,
+                        },
+                        bounds,
                         color,
-                        masks,
-                        scale,
+                        mask,
                     );
                 },
             );
         } else {
             fill_rect_band(
-                band, row_stride, y, x, end_x, x0, x1, y0, y1, color, masks, scale,
+                BandSlice {
+                    band,
+                    row_stride,
+                    start_y: y,
+                    left: x,
+                    right: end_x,
+                },
+                bounds,
+                color,
+                mask,
             );
         }
     }
@@ -1404,28 +1480,28 @@ impl Canvas<'_> {
         for quad in &report.quads {
             let [qx, qy, w, h] = quad.rect;
             self.blit_quad(
-                image,
-                quad.source,
-                [origin[0] + qx, origin[1] + qy, w, h],
-                report.tint,
+                QuadBlitSpec {
+                    image,
+                    source: quad.source,
+                    rect: [origin[0] + qx, origin[1] + qy, w, h],
+                    tint: report.tint,
+                    linear,
+                    solid,
+                },
                 clip,
-                linear,
-                solid,
             );
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn blit_quad(
-        &mut self,
-        image: &NativeUiImage,
-        source: [f32; 4],
-        rect: [f32; 4],
-        tint: [f32; 4],
-        clip_raster: [f32; 4],
-        linear: bool,
-        solid: bool,
-    ) {
+    pub(super) fn blit_quad(&mut self, quad: QuadBlitSpec<'_>, clip_raster: [f32; 4]) {
+        let QuadBlitSpec {
+            image,
+            source,
+            rect,
+            tint,
+            linear,
+            solid,
+        } = quad;
         if !(tint[3] > 0.
             && rect[2] > 0.
             && rect[3] > 0.
@@ -1460,6 +1536,16 @@ impl Canvas<'_> {
         let masks = self.masks;
         let scale = self.raster.scale;
         let band = &mut self.pixels[(y as usize * row_stride)..(ey as usize * row_stride)];
+        let bounds = [x0, x1, y0, y1];
+        let raster_quad = QuadBlitSpec {
+            image,
+            source,
+            rect,
+            tint,
+            linear,
+            solid,
+        };
+        let mask = MaskContext { masks, scale };
         if rows >= PARALLEL_UI_MIN_ROWS && rows.saturating_mul(cols) >= PARALLEL_UI_PIXELS {
             engine_features::parallel::for_each_row_band_mut(
                 band,
@@ -1467,30 +1553,31 @@ impl Canvas<'_> {
                 PARALLEL_UI_MIN_ROWS,
                 |local_row, sub_band| {
                     blit_quad_band(
-                        sub_band,
-                        row_stride,
-                        y + local_row as u32,
-                        x,
-                        ex,
-                        x0,
-                        x1,
-                        y0,
-                        y1,
-                        rect,
-                        image,
-                        source,
-                        tint,
-                        linear,
-                        solid,
-                        masks,
-                        scale,
+                        BandSlice {
+                            band: sub_band,
+                            row_stride,
+                            start_y: y + local_row as u32,
+                            left: x,
+                            right: ex,
+                        },
+                        bounds,
+                        raster_quad,
+                        mask,
                     );
                 },
             );
         } else {
             blit_quad_band(
-                band, row_stride, y, x, ex, x0, x1, y0, y1, rect, image, source, tint, linear,
-                solid, masks, scale,
+                BandSlice {
+                    band,
+                    row_stride,
+                    start_y: y,
+                    left: x,
+                    right: ex,
+                },
+                bounds,
+                raster_quad,
+                mask,
             );
         }
     }
@@ -1619,22 +1706,24 @@ impl Canvas<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_glyph_cached(
         &mut self,
-        face: &Face<'_>,
-        font_id: u64,
-        glyph: ttf_parser::GlyphId,
-        raster_origin: [f32; 2],
-        glyph_scale: f32,
-        bold: bool,
-        italic: bool,
-        aliased: bool,
-        clip: [f32; 4],
-        color: [f32; 4],
+        args: GlyphDrawArgs<'_>,
         outline: &mut Outline,
-        overflow_error: &'static str,
     ) -> Result<(), String> {
+        let GlyphDrawArgs {
+            face,
+            font_id,
+            glyph,
+            raster_origin,
+            glyph_scale,
+            bold,
+            italic,
+            aliased,
+            clip,
+            color,
+            overflow_error,
+        } = args;
         let (anchor_x, sub_x, frac_x) = split_subpixel(raster_origin[0]);
         let (anchor_y, sub_y, frac_y) = split_subpixel(raster_origin[1]);
         let clip_raster = self.raster.rect(clip);
@@ -1707,36 +1796,40 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn shaped_colored(
         &mut self,
         report: &engine_features::UiShapedReport,
-        face: &Face<'_>,
-        font_id: u64,
-        origin: [f32; 2],
-        clip: [f32; 4],
-        aliased: bool,
-        color_override: Option<[f32; 4]>,
+        args: ShapedTextArgs<'_>,
         outline: &mut Outline,
     ) -> Result<(), String> {
+        let ShapedTextArgs {
+            face,
+            font_id,
+            origin,
+            clip,
+            aliased,
+            color_override,
+        } = args;
         let s = self.raster.scale;
         for glyph in &report.glyphs {
             self.draw_glyph_cached(
-                face,
-                font_id,
-                ttf_parser::GlyphId(glyph.glyph),
-                [
-                    (origin[0] + glyph.position[0]) * s,
-                    self.raster.baseline(origin[1] + glyph.position[1], aliased),
-                ],
-                glyph.scale * s,
-                false,
-                false,
-                aliased,
-                clip,
-                color_override.unwrap_or(glyph.color),
+                GlyphDrawArgs {
+                    face,
+                    font_id,
+                    glyph: ttf_parser::GlyphId(glyph.glyph),
+                    raster_origin: [
+                        (origin[0] + glyph.position[0]) * s,
+                        self.raster.baseline(origin[1] + glyph.position[1], aliased),
+                    ],
+                    glyph_scale: glyph.scale * s,
+                    bold: false,
+                    italic: false,
+                    aliased,
+                    clip,
+                    color: color_override.unwrap_or(glyph.color),
+                    overflow_error: "Native shaped glyph exceeds 8192 edges",
+                },
                 outline,
-                "Native shaped glyph exceeds 8192 edges",
             )?;
         }
         for decoration in &report.decorations {
@@ -1791,18 +1884,20 @@ impl Canvas<'_> {
                     .or_else(|| face.glyph_index('\u{fffd}'))
                     .ok_or("Native font has no replacement glyph")?;
                 self.draw_glyph_cached(
-                    face,
-                    font_id,
-                    glyph,
-                    [x * s, self.raster.baseline(baseline, aliased)],
-                    scale * s,
-                    fragment.bold,
-                    fragment.italic,
-                    aliased,
-                    clip,
-                    color,
+                    GlyphDrawArgs {
+                        face,
+                        font_id,
+                        glyph,
+                        raster_origin: [x * s, self.raster.baseline(baseline, aliased)],
+                        glyph_scale: scale * s,
+                        bold: fragment.bold,
+                        italic: fragment.italic,
+                        aliased,
+                        clip,
+                        color,
+                        overflow_error: "Native font glyph exceeds 8192 outline edges",
+                    },
                     outline,
-                    "Native font glyph exceeds 8192 outline edges",
                 )?;
                 x += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale
                     + report.letter_spacing;

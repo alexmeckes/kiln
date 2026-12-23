@@ -117,7 +117,6 @@ impl AllocationKey {
         }
     }
     /// Zero-allocation equivalence check against a live configuration and outline requirements.
-    #[allow(clippy::too_many_arguments)]
     pub fn matches(
         &self,
         config: &RenderPipeline,
@@ -186,21 +185,7 @@ impl AllocationKey {
     }
     /// `TransparencyMode` does not derive `Ord` or `Hash`, and `engine_model` is
     /// not edited here; the exhaustive match keeps both consistent with `Eq`.
-    #[allow(clippy::type_complexity)]
-    fn order(
-        &self,
-    ) -> (
-        [u32; 2],
-        [u32; 2],
-        ([u32; 2], u32, Option<[u32; 2]>, u64, Option<FitInputs>),
-        bool,
-        Accumulation,
-        u8,
-        (bool, bool),
-        bool,
-        u32,
-        &[(String, [u32; 2])],
-    ) {
+    fn order(&self) -> AllocationOrder<'_> {
         let transparency = match self.transparency {
             TransparencyMode::Sorted => 0,
             TransparencyMode::Weighted => 1,
@@ -225,6 +210,19 @@ impl AllocationKey {
         )
     }
 }
+type AllocationOrder<'a> = (
+    [u32; 2],
+    [u32; 2],
+    ([u32; 2], u32, Option<[u32; 2]>, u64, Option<FitInputs>),
+    bool,
+    Accumulation,
+    u8,
+    (bool, bool),
+    bool,
+    u32,
+    &'a [(String, [u32; 2])],
+);
+
 impl Ord for AllocationKey {
     fn cmp(&self, other: &Self) -> Ordering {
         self.order().cmp(&other.order())

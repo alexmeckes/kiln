@@ -609,8 +609,7 @@ impl Player {
             let prev_upload_key = self.ui_upload.last_paint_key();
             let (frame, ui_dirty_rects) = self.ui.render_with_projected_images_cached_dirty(
                 engine.world(),
-                self.size[0],
-                self.size[1],
+                self.size,
                 &self.resources.ui_images,
                 &projections,
                 ui_world_key,
@@ -635,21 +634,25 @@ impl Player {
                     overlay.size,
                     &self.perf_overlay,
                     engine.presentation_ref().len(),
-                    Some(stats),
-                    self.runtime.coop_stats(),
-                    self.runtime.udp_coop_stats(),
-                    self.hot_reloader.as_ref().map(SceneHotReloader::stats),
+                    PerfHudStats {
+                        frame: Some(stats),
+                        coop: self.runtime.coop_stats(),
+                        udp_coop: self.runtime.udp_coop_stats(),
+                        hot_reload: self.hot_reloader.as_ref().map(SceneHotReloader::stats),
+                    },
                 );
                 let hud_rect = ready.then(|| self.perf_hud.rect()).flatten();
                 let perf_ref = &self.perf_overlay;
                 let hud_ref = &self.perf_hud;
                 self.ui_upload.upload_with_hints_and_hud(
                     &mut self.renderer,
-                    overlay.size,
-                    &overlay.rgba,
-                    frame.paint_key,
-                    dirty_hints,
-                    hud_rect,
+                    crate::native::ui_upload::UiOverlayUpload {
+                        size: overlay.size,
+                        base_rgba: &overlay.rgba,
+                        base_paint_key: frame.paint_key,
+                        base_dirty_hints: dirty_hints,
+                        hud_rect,
+                    },
                     &mut self.perf_overlay_scratch,
                     |buf, rect| {
                         if ready {
@@ -663,11 +666,13 @@ impl Player {
                 }
                 self.ui_upload.upload_with_hints_and_hud(
                     &mut self.renderer,
-                    overlay.size,
-                    &overlay.rgba,
-                    frame.paint_key,
-                    dirty_hints,
-                    None,
+                    crate::native::ui_upload::UiOverlayUpload {
+                        size: overlay.size,
+                        base_rgba: &overlay.rgba,
+                        base_paint_key: frame.paint_key,
+                        base_dirty_hints: dirty_hints,
+                        hud_rect: None,
+                    },
                     &mut self.perf_overlay_scratch,
                     |_, _| {},
                 )?;

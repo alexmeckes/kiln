@@ -133,10 +133,12 @@ pub fn execute_project(project: &Project, request: WhyRequest) -> Result<Value, 
         seed,
         &actions,
         device_inputs.as_deref(),
-        tick,
-        &request.pointer,
-        request.lookback,
-        request.depth,
+        engine_cli_sim::why::ExplainQuery {
+            target_tick: tick,
+            pointer: &request.pointer,
+            lookback: request.lookback,
+            depth: request.depth,
+        },
     )?;
     report["source"] = json!({
         "scene": scene_rel,

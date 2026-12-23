@@ -45,10 +45,12 @@ use hud::{
     PERF_SPARKLINE_RED, PERF_SPARKLINE_REF_LINE, PERF_SPARKLINE_YELLOW, format_coop_hud_line,
     format_udp_coop_hud_lines, present_mode_short_tag, stamp_perf_overlay,
 };
-use hud::{PerfOverlay, PreparedPerfHud, frame_time_stats_json};
+use hud::{PerfHudStats, PerfOverlay, PreparedPerfHud, frame_time_stats_json};
 #[cfg(test)]
 use script::parse_script_bytes;
-use script::{Operation, build_trace_entry, measured_json_size, read_script, write_report};
+use script::{
+    Operation, TraceEntryInput, build_trace_entry, measured_json_size, read_script, write_report,
+};
 const FIXED_DT: f64 = 1. / engine_core::TICK_HZ as f64;
 // A square at this logical size fits the overlay's 32 MiB budget. Physical
 // framebuffer dimensions remain independent, including Retina/HiDPI displays.
@@ -238,17 +240,25 @@ impl ParticleTrailCache {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PrepareDevicesConfig {
+    size: [u32; 2],
+    device: engine_features::UiLayoutDevice,
+    paused: bool,
+}
+
 fn prepare_devices(
     renderer: &mut SceneRenderer,
     audio: &NativeAudio,
     images: &crate::native_ui::NativeUiImages,
     engine: &Engine,
-    size: [u32; 2],
-    device: engine_features::UiLayoutDevice,
-    paused: bool,
+    config: PrepareDevicesConfig,
     particle_trail_cache: &mut ParticleTrailCache,
 ) -> Result<PreparedDevices> {
+    let PrepareDevicesConfig {
+        size,
+        device,
+        paused,
+    } = config;
     NativeUi::validate(engine.world())?;
     NativeInput::validate(engine.world())?;
     let prepared_audio = audio.prepare(engine.world(), FIXED_DT, paused)?;
@@ -631,9 +641,11 @@ pub(super) fn run(
         &audio,
         &resources.ui_images,
         runtime.engine(),
-        size,
-        ui_device(&window, None, initial_pixel_fit),
-        runtime.paused(),
+        PrepareDevicesConfig {
+            size,
+            device: ui_device(&window, None, initial_pixel_fit),
+            paused: runtime.paused(),
+        },
         &mut particle_trail_cache,
     )?;
     let capture_trace = script.is_some() || options.report.is_some();

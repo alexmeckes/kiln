@@ -324,11 +324,13 @@ impl SceneRenderer {
             self.post_passes.outline.draw(
                 &self.queue,
                 encoder,
-                outlines,
-                &ctx.target.scene,
-                &self.outline_frame,
-                &params,
-                self.active_accumulation,
+                outline::DrawArgs {
+                    target: outlines,
+                    output: &ctx.target.scene,
+                    frame: &self.outline_frame,
+                    params: &params,
+                    accumulation: self.active_accumulation,
+                },
             );
             self.outline_params = Some(params);
             self.outline_pass_count += 1;
@@ -471,10 +473,12 @@ impl SceneRenderer {
                         &mut pass,
                         draw,
                         ctx.batches,
-                        material,
-                        material_slot,
-                        soft_group,
-                        Some(phase),
+                        super::batches::TransparentDrawTarget {
+                            material,
+                            material_slot,
+                            soft: soft_group,
+                            weighted: Some(phase),
+                        },
                         &mut state,
                     );
                 }
@@ -622,10 +626,12 @@ impl SceneRenderer {
                     pass,
                     draw,
                     ctx.batches,
-                    material,
-                    material_slot,
-                    soft_group,
-                    None,
+                    super::batches::TransparentDrawTarget {
+                        material,
+                        material_slot,
+                        soft: soft_group,
+                        weighted: None,
+                    },
                     &mut transparent_state,
                 );
             }
@@ -642,10 +648,12 @@ impl SceneRenderer {
                     self.draw_trail_batch(
                         pass,
                         &batch,
-                        material,
-                        material_slot,
-                        soft_group,
-                        None,
+                        super::batches::TransparentDrawTarget {
+                            material,
+                            material_slot,
+                            soft: soft_group,
+                            weighted: None,
+                        },
                         &mut xy_trail_state,
                     );
                     xy_quad_pipeline = None;

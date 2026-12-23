@@ -55,6 +55,15 @@ pub(super) struct PendingUpload {
     views: BTreeMap<(usize, bool), wgpu::TextureView>,
     output: Output,
 }
+pub(super) struct MeshUploadMeta {
+    pub(super) metadata: String,
+    pub(super) bytes: usize,
+    pub(super) resident_bytes: usize,
+    pub(super) texture_bytes: usize,
+    pub(super) aliased: bool,
+    pub(super) bc_textures_supported: bool,
+}
+
 impl PendingUpload {
     fn image_work(key: usize, image: texture::Image, srgb: bool, aliased: bool) -> Work {
         Work::Image(ImageWork {
@@ -136,18 +145,20 @@ impl PendingUpload {
             },
         })
     }
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn mesh(
         id: &str,
-        metadata: String,
         parsed: glb::ImportedAsset,
         bounds: Vec<(Vec3, Vec3)>,
-        bytes: usize,
-        resident_bytes: usize,
-        texture_bytes: usize,
-        aliased: bool,
-        bc_textures_supported: bool,
+        meta: MeshUploadMeta,
     ) -> Result<Self, String> {
+        let MeshUploadMeta {
+            metadata,
+            bytes,
+            resident_bytes,
+            texture_bytes,
+            aliased,
+            bc_textures_supported,
+        } = meta;
         let mut work = VecDeque::with_capacity(
             (parsed.images.len() + parsed.compressed_images.len()) * if aliased { 1 } else { 2 }
                 + parsed.primitives.len(),

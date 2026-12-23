@@ -207,14 +207,16 @@ impl SceneRenderer {
         self.pending_upload = Some(
             upload::PendingUpload::mesh(
                 asset_id,
-                metadata,
                 parsed,
                 bounds,
-                source_bytes,
-                resident_bytes,
-                texture_bytes,
-                self.view_formats_supported,
-                self.bc_textures_supported,
+                upload::MeshUploadMeta {
+                    metadata,
+                    bytes: source_bytes,
+                    resident_bytes,
+                    texture_bytes,
+                    aliased: self.view_formats_supported,
+                    bc_textures_supported: self.bc_textures_supported,
+                },
             )
             .map_err(error)?,
         );
@@ -971,31 +973,33 @@ impl SceneRenderer {
             let binding = material_gpu::bind(
                 &self.device,
                 &self.material_layout,
-                maps,
-                material_gpu::Parameters {
-                    emissive_normal: values[..4].try_into().unwrap(),
-                    alpha: values[4..8].try_into().unwrap(),
-                    occlusion: values[8..12].try_into().unwrap(),
-                    transforms: std::array::from_fn(|i| {
-                        values[12 + i * 8..20 + i * 8].try_into().unwrap()
+                material_gpu::MaterialBindInputs {
+                    maps,
+                    parameters: material_gpu::Parameters {
+                        emissive_normal: values[..4].try_into().unwrap(),
+                        alpha: values[4..8].try_into().unwrap(),
+                        occlusion: values[8..12].try_into().unwrap(),
+                        transforms: std::array::from_fn(|i| {
+                            values[12 + i * 8..20 + i * 8].try_into().unwrap()
+                        }),
+                    },
+                    program_maps,
+                    program_parameters: std::array::from_fn(|slot| {
+                        std::array::from_fn(|channel| {
+                            f32::from_bits(key.program_parameters[slot * 4 + channel])
+                        })
                     }),
-                },
-                program_maps,
-                std::array::from_fn(|slot| {
-                    std::array::from_fn(|channel| {
-                        f32::from_bits(key.program_parameters[slot * 4 + channel])
-                    })
-                }),
-                material_gpu::ToonBinding {
-                    palette: &self.texture_maps(key.toon_palette).srgb,
-                    parameters: key.toon_parameters.map(f32::from_bits),
-                },
-                material_gpu::EnvironmentBinding {
-                    maps: [
-                        (&environment_map.srgb, &self.environment_sampler),
-                        (&lightmap.srgb, &lightmap.sampler),
-                    ],
-                    parameters: key.environment_parameters.map(f32::from_bits),
+                    toon: material_gpu::ToonBinding {
+                        palette: &self.texture_maps(key.toon_palette).srgb,
+                        parameters: key.toon_parameters.map(f32::from_bits),
+                    },
+                    environment: material_gpu::EnvironmentBinding {
+                        maps: [
+                            (&environment_map.srgb, &self.environment_sampler),
+                            (&lightmap.srgb, &lightmap.sampler),
+                        ],
+                        parameters: key.environment_parameters.map(f32::from_bits),
+                    },
                 },
             );
             self.material_binding_creations = self.material_binding_creations.saturating_add(1);

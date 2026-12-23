@@ -175,17 +175,28 @@ fn uniform_buffer(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct MaterialBindInputs<'a> {
+    pub(super) maps: [(&'a wgpu::TextureView, &'a wgpu::Sampler); 5],
+    pub(super) parameters: Parameters,
+    pub(super) program_maps: [(&'a wgpu::TextureView, &'a wgpu::Sampler); 4],
+    pub(super) program_parameters: [[f32; 4]; 16],
+    pub(super) toon: ToonBinding<'a>,
+    pub(super) environment: EnvironmentBinding<'a>,
+}
+
 pub(super) fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    maps: [(&wgpu::TextureView, &wgpu::Sampler); 5],
-    parameters: Parameters,
-    program_maps: [(&wgpu::TextureView, &wgpu::Sampler); 4],
-    program_parameters: [[f32; 4]; 16],
-    toon: ToonBinding<'_>,
-    environment: EnvironmentBinding<'_>,
+    inputs: MaterialBindInputs<'_>,
 ) -> Binding {
+    let MaterialBindInputs {
+        maps,
+        parameters,
+        program_maps,
+        program_parameters,
+        toon,
+        environment,
+    } = inputs;
     let buffer = uniform_buffer(
         device,
         "Reusable material factors",

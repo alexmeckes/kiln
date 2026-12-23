@@ -516,16 +516,11 @@ impl ViewClip {
     /// (`x_axis = (xx, xy, 0, 0)`, `y_axis = (yx, yy, 0, 0)`, `w_axis = (tx, ty, z, 1)`),
     /// skipping zero Z/W column multiplies while remaining bit-exact to `quad_visible`.
     #[inline]
-    #[allow(clippy::too_many_arguments)]
     fn quad_visible_2d_rotated(
         &self,
-        tx: f32,
-        ty: f32,
-        z: f32,
-        xx: f32,
-        xy: f32,
-        yx: f32,
-        yy: f32,
+        [tx, ty, z]: [f32; 3],
+        [xx, xy]: [f32; 2],
+        [yx, yy]: [f32; 2],
     ) -> bool {
         if let Some(ortho) = self.ortho {
             let min_x = tx + xx.min(0.) + yx.min(0.);
@@ -740,20 +735,31 @@ const PARALLEL_BATCH_MIN_CHUNK: usize = 256;
 const PARALLEL_ENTITY_SPRITE_THRESHOLD: usize = 512;
 const PARALLEL_ENTITY_SPRITE_MIN_CHUNK: usize = 128;
 
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn push_batch_instance<'a>(
-    inst: &engine_model::SpriteInstance2d,
-    current_index: usize,
+#[derive(Clone, Copy)]
+struct BatchInstanceStyle<'a> {
     texture: Option<&'a str>,
     additive: bool,
     linear: bool,
     layer: i32,
     view_clip: Option<ViewClip>,
+}
+
+#[inline]
+fn push_batch_instance<'a>(
+    inst: &engine_model::SpriteInstance2d,
+    current_index: usize,
+    style: BatchInstanceStyle<'a>,
     out: &mut Vec<Quad<'a>>,
     tested: &mut usize,
     culled: &mut usize,
 ) {
+    let BatchInstanceStyle {
+        texture,
+        additive,
+        linear,
+        layer,
+        view_clip,
+    } = style;
     if inst.tint[3] <= 0. {
         return;
     }
@@ -785,7 +791,9 @@ fn push_batch_instance<'a>(
         let tx = inst.position[0] + cos * ox - sin * oy;
         let ty = inst.position[1] + sin * ox + cos * oy;
         let z = inst.position[2];
-        if view_clip.is_some_and(|clip| !clip.quad_visible_2d_rotated(tx, ty, z, xx, xy, yx, yy)) {
+        if view_clip
+            .is_some_and(|clip| !clip.quad_visible_2d_rotated([tx, ty, z], [xx, xy], [yx, yy]))
+        {
             *culled += 1;
             return;
         }
@@ -935,15 +943,18 @@ fn append_validated_batch_quads_impl<'a>(
                         }
                         let mut tested = 0usize;
                         let mut culled = 0usize;
+                        let style = BatchInstanceStyle {
+                            texture,
+                            additive,
+                            linear,
+                            layer,
+                            view_clip,
+                        };
                         for (i, inst) in instances[start..end].iter().enumerate() {
                             push_batch_instance(
                                 inst,
                                 base_index + start + i,
-                                texture,
-                                additive,
-                                linear,
-                                layer,
-                                view_clip,
+                                style,
                                 local_quads,
                                 &mut tested,
                                 &mut culled,
@@ -963,17 +974,20 @@ fn append_validated_batch_quads_impl<'a>(
                 local_quads.clear();
             }
         } else {
+            let style = BatchInstanceStyle {
+                texture,
+                additive,
+                linear,
+                layer,
+                view_clip,
+            };
             for inst in &batch.instances {
                 let current_index = quad_index;
                 quad_index += 1;
                 push_batch_instance(
                     inst,
                     current_index,
-                    texture,
-                    additive,
-                    linear,
-                    layer,
-                    view_clip,
+                    style,
                     quads,
                     &mut statistics.tested_quads,
                     &mut statistics.culled_sprites,
@@ -1877,7 +1891,7 @@ mod tests {
                 glam::Vec4::new(tx, ty, z, 1.),
             );
             assert_eq!(
-                view_clip.quad_visible_2d_rotated(tx, ty, z, xx, xy, yx, yy),
+                view_clip.quad_visible_2d_rotated([tx, ty, z], [xx, xy], [yx, yy]),
                 view_clip.quad_visible(model),
                 "case {i}"
             );
@@ -1980,8 +1994,8 @@ mod tests {
             let (s, c) = angle.sin_cos();
             let (xx, xy, yx, yy) = (c * sx, s * sx, -s * sy, c * sy);
             assert_eq!(
-                fast_clip.quad_visible_2d_rotated(x0, y0, z, xx, xy, yx, yy),
-                slow_clip.quad_visible_2d_rotated(x0, y0, z, xx, xy, yx, yy),
+                fast_clip.quad_visible_2d_rotated([x0, y0, z], [xx, xy], [yx, yy]),
+                slow_clip.quad_visible_2d_rotated([x0, y0, z], [xx, xy], [yx, yy]),
                 "rotated mismatch at ({x0}, {y0}, {z}, angle={angle})"
             );
             let model = Mat4::from_cols(

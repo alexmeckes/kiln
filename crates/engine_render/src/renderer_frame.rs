@@ -344,18 +344,18 @@ impl SceneRenderer {
                 let before = self.post_pass_count;
                 let view_debug = matches!(source_entities, std::borrow::Cow::Borrowed(_))
                     .then_some(&frame_debug);
-                self.draw_view(
-                    &source_entities,
-                    particles,
-                    trails,
+                self.draw_view(view_pass::ViewDrawRequest {
+                    entities: &source_entities,
+                    particle_instances: particles,
+                    trail_strips: trails,
                     target,
-                    &config.post,
+                    settings: &config.post,
                     exclude_view_textures,
-                    view_debug,
+                    pre_debug: view_debug,
                     presence,
                     multi_view,
-                    true,
-                )?;
+                    submit_now: true,
+                })?;
                 if let Some(slot) = self.view_receipts.get_mut(view_receipt_count) {
                     if slot.id != view.id {
                         slot.id.clear();
@@ -435,18 +435,18 @@ impl SceneRenderer {
                 || (frame_debug.depth.is_empty() && frame_debug.overlay.is_empty()))
             .then_some(&frame_debug);
             let encoder = self
-                .draw_view(
-                    &primary_entities,
-                    particles,
-                    trails,
-                    &prepared.primary,
-                    &config.post,
-                    false,
-                    primary_debug,
+                .draw_view(view_pass::ViewDrawRequest {
+                    entities: &primary_entities,
+                    particle_instances: particles,
+                    trail_strips: trails,
+                    target: &prepared.primary,
+                    settings: &config.post,
+                    exclude_view_textures: false,
+                    pre_debug: primary_debug,
                     presence,
                     multi_view,
-                    false,
-                )?
+                    submit_now: false,
+                })?
                 .expect("primary view returns open command encoder");
             Ok(encoder)
         })();
@@ -543,8 +543,10 @@ impl SceneRenderer {
                     over: linear_view.as_ref().unwrap_or(&view),
                     compensation: self.primary_compensation(),
                 },
-                &view,
-                surface,
+                compose::PixelOutput {
+                    view: &view,
+                    size: surface,
+                },
             );
         } else {
             self.post_passes.compose.draw(
@@ -552,9 +554,11 @@ impl SceneRenderer {
                 &mut encoder,
                 &prepared.compose,
                 &config,
-                &view,
-                surface,
-                self.primary_compensation(),
+                compose::ComposeTarget {
+                    output: &view,
+                    size: surface,
+                    compensation: self.primary_compensation(),
+                },
             );
         }
         self.ui_views

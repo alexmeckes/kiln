@@ -249,18 +249,18 @@ fn build_trace_entry_digest_and_paths_avoid_full_state_bloat() {
         "session": null
     });
     let paths = vec!["/checkpoint/tick".to_owned()];
-    let digest_entry = build_trace_entry(
-        json!({"op": "step"}),
-        None,
-        None,
-        json!({}),
-        json!({}),
-        json!({}),
-        42,
-        observation.clone(),
-        TraceMode::Digest,
-        &paths,
-    )
+    let digest_entry = build_trace_entry(TraceEntryInput {
+        operation: json!({"op": "step"}),
+        ui_focus: None,
+        ui_modal: None,
+        ui_stats: json!({}),
+        resources: json!({}),
+        audio: json!({}),
+        tick: 42,
+        observation: observation.clone(),
+        mode: TraceMode::Digest,
+        paths: &paths,
+    })
     .unwrap();
     assert!(digest_entry.get("state").is_none());
     assert_eq!(digest_entry["tick"], 42);
@@ -272,18 +272,18 @@ fn build_trace_entry_digest_and_paths_avoid_full_state_bloat() {
         "digest entry should stay tiny: {digest_bytes}"
     );
 
-    let full_entry = build_trace_entry(
-        json!({"op": "step"}),
-        None,
-        None,
-        json!({}),
-        json!({}),
-        json!({}),
-        42,
+    let full_entry = build_trace_entry(TraceEntryInput {
+        operation: json!({"op": "step"}),
+        ui_focus: None,
+        ui_modal: None,
+        ui_stats: json!({}),
+        resources: json!({}),
+        audio: json!({}),
+        tick: 42,
         observation,
-        TraceMode::Full,
-        &[],
-    )
+        mode: TraceMode::Full,
+        paths: &[],
+    })
     .unwrap();
     assert!(full_entry.get("state").is_some());
 }
@@ -320,9 +320,9 @@ fn stamp_perf_overlay_renders_within_bounds_and_handles_tiny_surfaces() {
 
     // Tiny surfaces must not panic.
     let mut tiny = vec![0u8; 4];
-    stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5, None, None, None, None);
+    stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5, PerfHudStats::default());
     let mut empty = Vec::new();
-    stamp_perf_overlay(&mut empty, [0, 0], &perf, 0, None, None, None, None);
+    stamp_perf_overlay(&mut empty, [0, 0], &perf, 0, PerfHudStats::default());
 
     // Standard surface receives HUD background, bitmap glyphs, 16.7ms reference line,
     // and green/yellow/red sparkline bars.
@@ -333,19 +333,19 @@ fn stamp_perf_overlay_renders_within_bounds_and_handles_tiny_surfaces() {
         size,
         &perf,
         1497,
-        Some(engine_render::RenderFrameStats {
-            sprite_quads: 4000,
-            culled_sprites: 120,
-            sprite_batches: 3,
-            ui_upload_mode: engine_render::UiUploadMode::Partial,
-            ui_upload_bytes: 16384,
-            ui_overlay_uploads: 5,
-            present_mode: "fifo",
-            backend: "Dx12",
-        }),
-        None,
-        None,
-        None,
+        PerfHudStats {
+            frame: Some(engine_render::RenderFrameStats {
+                sprite_quads: 4000,
+                culled_sprites: 120,
+                sprite_batches: 3,
+                ui_upload_mode: engine_render::UiUploadMode::Partial,
+                ui_upload_bytes: 16384,
+                ui_overlay_uploads: 5,
+                present_mode: "fifo",
+                backend: "Dx12",
+            }),
+            ..Default::default()
+        },
     );
     let (pixels, _) = rgba.as_chunks::<4>();
     let non_zero_pixels = pixels.iter().filter(|px| px[3] > 0).count();
@@ -433,16 +433,16 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
     let size = [420, 160];
     let mut without_coop = vec![0u8; (size[0] * size[1] * 4) as usize];
     let mut with_coop = vec![0u8; (size[0] * size[1] * 4) as usize];
-    stamp_perf_overlay(&mut without_coop, size, &perf, 12, None, None, None, None);
+    stamp_perf_overlay(&mut without_coop, size, &perf, 12, PerfHudStats::default());
     stamp_perf_overlay(
         &mut with_coop,
         size,
         &perf,
         12,
-        None,
-        Some(&stats),
-        None,
-        None,
+        PerfHudStats {
+            coop: Some(&stats),
+            ..Default::default()
+        },
     );
 
     let count_glyphs = |buf: &[u8]| {
@@ -459,7 +459,16 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
 
     // Tiny surface with co-op stats must not panic
     let mut tiny = vec![0u8; 4];
-    stamp_perf_overlay(&mut tiny, [1, 1], &perf, 1, None, Some(&stats), None, None);
+    stamp_perf_overlay(
+        &mut tiny,
+        [1, 1],
+        &perf,
+        1,
+        PerfHudStats {
+            coop: Some(&stats),
+            ..Default::default()
+        },
+    );
 
     // UDP + rollback HUD lines format cleanly and stamp additional glyph pixels
     let udp_stats = super::super::UdpCoopStats {
@@ -489,10 +498,10 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
         size,
         &perf,
         12,
-        None,
-        None,
-        Some(&udp_stats),
-        None,
+        PerfHudStats {
+            udp_coop: Some(&udp_stats),
+            ..Default::default()
+        },
     );
     assert!(
         count_glyphs(&with_udp) > count_glyphs(&without_coop),
@@ -503,10 +512,10 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
         [1, 1],
         &perf,
         1,
-        None,
-        None,
-        Some(&udp_stats),
-        None,
+        PerfHudStats {
+            udp_coop: Some(&udp_stats),
+            ..Default::default()
+        },
     );
 
     // Hot-reload HUD line formats cleanly and stamps additional glyph pixels
@@ -527,10 +536,10 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
         size,
         &perf,
         12,
-        None,
-        None,
-        None,
-        Some(&reload_stats),
+        PerfHudStats {
+            hot_reload: Some(&reload_stats),
+            ..Default::default()
+        },
     );
     assert!(
         count_glyphs(&with_reload) > count_glyphs(&without_coop),
@@ -541,10 +550,10 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
         [1, 1],
         &perf,
         1,
-        None,
-        None,
-        None,
-        Some(&reload_stats),
+        PerfHudStats {
+            hot_reload: Some(&reload_stats),
+            ..Default::default()
+        },
     );
 }
 
@@ -605,10 +614,10 @@ fn prepared_perf_hud_subrect_matches_full_surface_stamp_bit_for_bit() {
     }
 
     let mut full = base.clone();
-    let full_rect = stamp_perf_overlay(&mut full, size, &perf, 42, None, None, None, None)
+    let full_rect = stamp_perf_overlay(&mut full, size, &perf, 42, PerfHudStats::default())
         .expect("HUD rect on 1280x720");
 
-    let prepared = PreparedPerfHud::prepare(size, &perf, 42, None, None, None, None).unwrap();
+    let prepared = PreparedPerfHud::prepare(size, &perf, 42, PerfHudStats::default()).unwrap();
     assert_eq!(prepared.rect(), Some(full_rect));
 
     let mut sub = Vec::new();
@@ -745,10 +754,12 @@ fn frame_time_stats_json_and_hud_percentile_line_with_present_mode_tags() {
         backend: "Dx12",
     };
     let mut full = base.clone();
-    let full_rect =
-        stamp_perf_overlay(&mut full, size, &perf, 32, Some(stats), None, None, None).unwrap();
-    let prepared =
-        PreparedPerfHud::prepare(size, &perf, 32, Some(stats), None, None, None).unwrap();
+    let hud_stats = PerfHudStats {
+        frame: Some(stats),
+        ..Default::default()
+    };
+    let full_rect = stamp_perf_overlay(&mut full, size, &perf, 32, hud_stats).unwrap();
+    let prepared = PreparedPerfHud::prepare(size, &perf, 32, hud_stats).unwrap();
     assert_eq!(prepared.rect(), Some(full_rect));
 
     let mut sub = Vec::new();
@@ -981,25 +992,14 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
 
     // Warm all 8 line slots once.
     let mut hud = PreparedPerfHud::default();
-    assert!(hud.prepare_into(
-        [1280, 720],
-        &perf,
-        64,
-        Some(render_stats),
-        Some(&coop),
-        Some(&udp),
-        Some(&reload),
-    ));
-    let reference = PreparedPerfHud::prepare(
-        [1280, 720],
-        &perf,
-        64,
-        Some(render_stats),
-        Some(&coop),
-        Some(&udp),
-        Some(&reload),
-    )
-    .unwrap();
+    let full_stats = PerfHudStats {
+        frame: Some(render_stats),
+        coop: Some(&coop),
+        udp_coop: Some(&udp),
+        hot_reload: Some(&reload),
+    };
+    assert!(hud.prepare_into([1280, 720], &perf, 64, full_stats));
+    let reference = PreparedPerfHud::prepare([1280, 720], &perf, 64, full_stats).unwrap();
     assert_eq!(hud.active_lines(), reference.active_lines());
     assert_eq!(hud.rect(), reference.rect());
     assert_eq!(hud.active_lines().len(), 8);
@@ -1077,25 +1077,15 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
         let u_stats = use_optional.then_some(&cur_udp);
         let r_stats = use_optional.then_some(&cur_reload);
 
-        assert!(hud.prepare_into(
-            [1280, 720],
-            &perf,
-            (32 + frame) as usize,
-            f_stats,
-            c_stats,
-            u_stats,
-            r_stats,
-        ));
-        let expected = PreparedPerfHud::prepare(
-            [1280, 720],
-            &perf,
-            (32 + frame) as usize,
-            f_stats,
-            c_stats,
-            u_stats,
-            r_stats,
-        )
-        .unwrap();
+        let hud_stats = PerfHudStats {
+            frame: f_stats,
+            coop: c_stats,
+            udp_coop: u_stats,
+            hot_reload: r_stats,
+        };
+        assert!(hud.prepare_into([1280, 720], &perf, (32 + frame) as usize, hud_stats));
+        let expected =
+            PreparedPerfHud::prepare([1280, 720], &perf, (32 + frame) as usize, hud_stats).unwrap();
         assert_eq!(hud.active_lines(), expected.active_lines());
         assert_eq!(hud.rect(), expected.rect());
         assert_eq!(hud.slot_buffers().as_ptr(), vec_ptr);
@@ -1110,10 +1100,10 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
     }
 
     // Zero-size surface returns false cleanly and preserves buffers for subsequent frames.
-    assert!(!hud.prepare_into([0, 0], &perf, 10, None, None, None, None));
+    assert!(!hud.prepare_into([0, 0], &perf, 10, PerfHudStats::default()));
     assert_eq!(hud.rect(), None);
     assert!(hud.active_lines().is_empty());
-    assert!(hud.prepare_into([800, 600], &perf, 10, None, None, None, None));
+    assert!(hud.prepare_into([800, 600], &perf, 10, PerfHudStats::default()));
     assert_eq!(hud.slot_buffers().as_ptr(), vec_ptr);
     for (idx, &(ptr, cap)) in slot_ptrs_and_caps.iter().enumerate() {
         assert_eq!(hud.slot_buffers()[idx].as_ptr(), ptr);
@@ -1332,7 +1322,15 @@ fn prepared_perf_hud_formats_culled_sprites_without_reallocation_and_omits_when_
     };
 
     let mut hud = PreparedPerfHud::default();
-    assert!(hud.prepare_into([1280, 720], &perf, 32, Some(base_stats), None, None, None,));
+    assert!(hud.prepare_into(
+        [1280, 720],
+        &perf,
+        32,
+        PerfHudStats {
+            frame: Some(base_stats),
+            ..Default::default()
+        },
+    ));
     assert_eq!(hud.active_lines()[3], "Q   128 B   4 UI PART   16K");
 
     let vec_ptr = hud.slot_buffers().as_ptr();
@@ -1347,7 +1345,15 @@ fn prepared_perf_hud_formats_culled_sprites_without_reallocation_and_omits_when_
             culled_sprites: culled,
             ..base_stats
         };
-        assert!(hud.prepare_into([1280, 720], &perf, 32, Some(stats), None, None, None,));
+        assert!(hud.prepare_into(
+            [1280, 720],
+            &perf,
+            32,
+            PerfHudStats {
+                frame: Some(stats),
+                ..Default::default()
+            },
+        ));
         if culled == 0 {
             assert_eq!(hud.active_lines()[3], "Q   128 B   4 UI PART   16K");
         } else {
@@ -1409,8 +1415,16 @@ fn wave49_perf_hud_span_stamping_matches_scalar_reference_bit_exact() {
         ([1280, 720], [30, 24, 180, 90]),
         ([40, 30], [0, 0, 40, 30]),
     ] {
-        let hud =
-            PreparedPerfHud::prepare(full_size, &perf, 512, Some(stats), None, None, None).unwrap();
+        let hud = PreparedPerfHud::prepare(
+            full_size,
+            &perf,
+            512,
+            PerfHudStats {
+                frame: Some(stats),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let [rx, ry, rw, rh] = region_rect;
         let mut seed = vec![0u8; (rw * rh * 4) as usize];
         for (i, px) in seed.as_chunks_mut::<4>().0.iter_mut().enumerate() {

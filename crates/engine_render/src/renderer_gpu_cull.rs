@@ -514,31 +514,39 @@ impl CullLane {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn finish_dispatch(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        gpu: (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
-        bind_group_layout: &wgpu::BindGroupLayout,
-        cull_pipeline: &wgpu::ComputePipeline,
-        scan_pipeline: &wgpu::ComputePipeline,
-        scatter_pipeline: &wgpu::ComputePipeline,
+        pipelines: DispatchPipelines<'_>,
         batches: &[Batch],
-        dynamic_instance_buffer: &wgpu::Buffer,
-        dynamic_aabb_buffer: &wgpu::Buffer,
-        dynamic_aabb_generation: u64,
-        dynamic_instance_gen: u64,
-        dynamic_instance_data_revision: u64,
-        dynamic_aabb_data_revision: u64,
-        total_compacted_needed: usize,
-        indirect_slot: u32,
-        max_group_scratch_needed: usize,
-        total_input_instances: u32,
-        lod_batches: u32,
-        lod_instances: u32,
-        pass_label: &str,
+        dynamic: DispatchDynamicBuffers<'_>,
+        counts: DispatchCounts<'_>,
     ) {
+        let (device, queue) = gpu;
+        let DispatchPipelines {
+            bind_group_layout,
+            cull: cull_pipeline,
+            scan: scan_pipeline,
+            scatter: scatter_pipeline,
+        } = pipelines;
+        let DispatchDynamicBuffers {
+            instance_buffer: dynamic_instance_buffer,
+            aabb_buffer: dynamic_aabb_buffer,
+            aabb_generation: dynamic_aabb_generation,
+            instance_gen: dynamic_instance_gen,
+            instance_data_revision: dynamic_instance_data_revision,
+            aabb_data_revision: dynamic_aabb_data_revision,
+        } = dynamic;
+        let DispatchCounts {
+            total_compacted_needed,
+            indirect_slot,
+            max_group_scratch_needed,
+            total_input_instances,
+            lod_batches,
+            lod_instances,
+            pass_label,
+        } = counts;
         // Grow GPU buffers lazily with power-of-two sizing.
         let mut output_reallocated = false;
         if total_compacted_needed > self.compacted_capacity {
@@ -1123,25 +1131,30 @@ impl GpuCuller {
     /// batches eligible for GPU compute frustum culling & distance LOD selection, upload
     /// changed metadata/AABBs, and record one compute pass that deterministically compacts
     /// visible instances and populates contiguous `DrawIndexedIndirectArgs`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_view<F>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        batches: &[Batch],
-        visible_opaque: &[(usize, bool)],
-        dynamic_instance_buffer: &wgpu::Buffer,
-        dynamic_instance_gen: u64,
-        dynamic_instance_data_revision: u64,
-        instance_world_bounds: &[(Vec3, Vec3)],
-        frustum: Option<&gpu_bounds::FrustumPlanes>,
-        camera_eye: Vec3,
-        has_outline_pass: bool,
+        input: ViewCullInput<'_>,
         index_count_for: F,
     ) where
         F: Fn(Geometry) -> u32,
     {
+        let ViewCullInput {
+            batches,
+            visible_opaque,
+            dynamic:
+                DynamicInstanceSource {
+                    buffer: dynamic_instance_buffer,
+                    generation: dynamic_instance_gen,
+                    data_revision: dynamic_instance_data_revision,
+                    world_bounds: instance_world_bounds,
+                },
+            frustum,
+            camera_eye,
+            has_outline_pass,
+        } = input;
         self.batch_indirect_slots.clear();
         self.camera.last_view_batches = 0;
         self.camera.last_view_input_instances = 0;
@@ -1372,27 +1385,32 @@ impl GpuCuller {
         };
 
         self.camera.finish_dispatch(
-            device,
-            queue,
+            (device, queue),
             encoder,
-            &self.bind_group_layout,
-            &self.cull_pipeline,
-            &self.scan_pipeline,
-            &self.scatter_pipeline,
+            DispatchPipelines {
+                bind_group_layout: &self.bind_group_layout,
+                cull: &self.cull_pipeline,
+                scan: &self.scan_pipeline,
+                scatter: &self.scatter_pipeline,
+            },
             batches,
-            dynamic_instance_buffer,
-            &self.dynamic_aabb_buffer,
-            self.dynamic_aabb_generation,
-            dyn_gen,
-            dyn_rev,
-            aabb_rev,
-            total_compacted_needed,
-            indirect_slot,
-            max_group_scratch_needed,
-            total_input_instances,
-            lod_batches,
-            lod_instances,
-            "GPU frustum culling, distance LOD, and indirect compaction",
+            DispatchDynamicBuffers {
+                instance_buffer: dynamic_instance_buffer,
+                aabb_buffer: &self.dynamic_aabb_buffer,
+                aabb_generation: self.dynamic_aabb_generation,
+                instance_gen: dyn_gen,
+                instance_data_revision: dyn_rev,
+                aabb_data_revision: aabb_rev,
+            },
+            DispatchCounts {
+                total_compacted_needed,
+                indirect_slot,
+                max_group_scratch_needed,
+                total_input_instances,
+                lod_batches,
+                lod_instances,
+                pass_label: "GPU frustum culling, distance LOD, and indirect compaction",
+            },
         );
     }
 
@@ -1400,24 +1418,29 @@ impl GpuCuller {
     /// for large intersecting shadow-caster batches (`>= 512` instances) and multi-LOD caster
     /// batches and record ONE unified compute pass populating disjoint compacted slices and
     /// contiguous `DrawIndexedIndirectArgs` before any shadow render pass opens.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_shadow_passes<F>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        batches: &[Batch],
-        shadow_frustums: &[ShadowCullFrustum],
-        visible_shadow: &[(usize, bool)],
-        dynamic_instance_buffer: &wgpu::Buffer,
-        dynamic_instance_gen: u64,
-        dynamic_instance_data_revision: u64,
-        instance_world_bounds: &[(Vec3, Vec3)],
-        camera_eye: Vec3,
+        input: ShadowCullInput<'_>,
         index_count_for: F,
     ) where
         F: Fn(Geometry) -> u32,
     {
+        let ShadowCullInput {
+            batches,
+            shadow_frustums,
+            visible_shadow,
+            dynamic:
+                DynamicInstanceSource {
+                    buffer: dynamic_instance_buffer,
+                    generation: dynamic_instance_gen,
+                    data_revision: dynamic_instance_data_revision,
+                    world_bounds: instance_world_bounds,
+                },
+            camera_eye,
+        } = input;
         self.shadow_indirect_slots.clear();
         self.shadow_batch_stride = 0;
         self.shadow.last_view_batches = 0;
@@ -1651,29 +1674,84 @@ impl GpuCuller {
         };
 
         self.shadow.finish_dispatch(
-            device,
-            queue,
+            (device, queue),
             encoder,
-            &self.bind_group_layout,
-            &self.cull_pipeline,
-            &self.scan_pipeline,
-            &self.scatter_pipeline,
+            DispatchPipelines {
+                bind_group_layout: &self.bind_group_layout,
+                cull: &self.cull_pipeline,
+                scan: &self.scan_pipeline,
+                scatter: &self.scatter_pipeline,
+            },
             batches,
-            dynamic_instance_buffer,
-            &self.dynamic_aabb_buffer,
-            self.dynamic_aabb_generation,
-            dyn_gen,
-            dyn_rev,
-            aabb_rev,
-            total_compacted_needed,
-            indirect_slot,
-            max_group_scratch_needed,
-            total_input_instances,
-            lod_batches,
-            lod_instances,
-            "GPU shadow frustum culling, distance LOD, and indirect compaction",
+            DispatchDynamicBuffers {
+                instance_buffer: dynamic_instance_buffer,
+                aabb_buffer: &self.dynamic_aabb_buffer,
+                aabb_generation: self.dynamic_aabb_generation,
+                instance_gen: dyn_gen,
+                instance_data_revision: dyn_rev,
+                aabb_data_revision: aabb_rev,
+            },
+            DispatchCounts {
+                total_compacted_needed,
+                indirect_slot,
+                max_group_scratch_needed,
+                total_input_instances,
+                lod_batches,
+                lod_instances,
+                pass_label: "GPU shadow frustum culling, distance LOD, and indirect compaction",
+            },
         );
     }
+}
+
+struct DispatchPipelines<'a> {
+    bind_group_layout: &'a wgpu::BindGroupLayout,
+    cull: &'a wgpu::ComputePipeline,
+    scan: &'a wgpu::ComputePipeline,
+    scatter: &'a wgpu::ComputePipeline,
+}
+
+pub(super) struct DynamicInstanceSource<'a> {
+    pub(super) buffer: &'a wgpu::Buffer,
+    pub(super) generation: u64,
+    pub(super) data_revision: u64,
+    pub(super) world_bounds: &'a [(Vec3, Vec3)],
+}
+
+struct DispatchDynamicBuffers<'a> {
+    instance_buffer: &'a wgpu::Buffer,
+    aabb_buffer: &'a wgpu::Buffer,
+    aabb_generation: u64,
+    instance_gen: u64,
+    instance_data_revision: u64,
+    aabb_data_revision: u64,
+}
+
+struct DispatchCounts<'a> {
+    total_compacted_needed: usize,
+    indirect_slot: u32,
+    max_group_scratch_needed: usize,
+    total_input_instances: u32,
+    lod_batches: u32,
+    lod_instances: u32,
+    pass_label: &'a str,
+}
+
+pub(super) struct ViewCullInput<'a> {
+    pub(super) batches: &'a [Batch],
+    pub(super) visible_opaque: &'a [(usize, bool)],
+    pub(super) dynamic: DynamicInstanceSource<'a>,
+    pub(super) frustum: Option<&'a gpu_bounds::FrustumPlanes>,
+    pub(super) camera_eye: Vec3,
+    pub(super) has_outline_pass: bool,
+}
+
+pub(super) struct ShadowCullInput<'a> {
+    pub(super) batches: &'a [Batch],
+    pub(super) shadow_frustums: &'a [ShadowCullFrustum],
+    pub(super) visible_shadow: &'a [(usize, bool)],
+    pub(super) dynamic: DynamicInstanceSource<'a>,
+    pub(super) camera_eye: Vec3,
 }
 
 #[cfg(test)]

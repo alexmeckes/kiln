@@ -164,26 +164,33 @@ pub fn explain_worker(
         },
         &request.actions,
         request.device_inputs.as_deref(),
-        explain.tick,
-        &explain.pointer,
-        explain.lookback,
-        explain.depth,
+        ExplainQuery {
+            target_tick: explain.tick,
+            pointer: &explain.pointer,
+            lookback: explain.lookback,
+            depth: explain.depth,
+        },
     )
+}
+
+/// Target tick, pointer, and causal traversal bounds for a `why` explanation.
+#[derive(Clone, Copy, Debug)]
+pub struct ExplainQuery<'a> {
+    pub target_tick: u64,
+    pub pointer: &'a str,
+    pub lookback: usize,
+    pub depth: usize,
 }
 
 /// Run retroactive causal explanation in-process on an arbitrary parsed `Scene`.
 /// Automatically enables `ScriptPlugin` when the scene contains `engine.script@1` entities
 /// and no custom application factory is installed.
-#[allow(clippy::too_many_arguments)]
 pub fn explain_scene_in_process(
     scene: &Scene,
     seed: u64,
     actions: &[InputState],
     device_inputs: Option<&[engine_features::InputSample]>,
-    target_tick: u64,
-    pointer: &str,
-    lookback: usize,
-    depth: usize,
+    query: ExplainQuery<'_>,
 ) -> Result<Value, CliError> {
     let scene_a = scene.clone();
     let scene_b = scene.clone();
@@ -192,15 +199,11 @@ pub fn explain_scene_in_process(
         move |cp| Simulation::from_checkpoint(scene_b.clone(), cp).map(Simulation::into_engine),
         actions,
         device_inputs,
-        target_tick,
-        pointer,
-        lookback,
-        depth,
+        query,
     )
 }
 
 /// Direct engine-level causal explainer for unit/integration tests and custom `EngineBuilder`s.
-#[allow(clippy::too_many_arguments)]
 pub fn explain_with_engine_factory(
     build_initial: impl Fn() -> Result<Engine, String>,
     restore_checkpoint: impl Fn(Checkpoint) -> Result<Engine, String>,
@@ -216,24 +219,28 @@ pub fn explain_with_engine_factory(
         restore_checkpoint,
         actions,
         None,
-        target_tick,
-        pointer,
-        lookback,
-        depth,
+        ExplainQuery {
+            target_tick,
+            pointer,
+            lookback,
+            depth,
+        },
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn explain_with_closures(
     build_initial: impl Fn() -> Result<Engine, String>,
     _restore_checkpoint: impl Fn(Checkpoint) -> Result<Engine, String>,
     actions: &[InputState],
     device_inputs: Option<&[engine_features::InputSample]>,
-    target_tick: u64,
-    pointer: &str,
-    lookback: usize,
-    depth: usize,
+    query: ExplainQuery<'_>,
 ) -> Result<Value, CliError> {
+    let ExplainQuery {
+        target_tick,
+        pointer,
+        lookback,
+        depth,
+    } = query;
     let mut engine = build_initial().map_err(crate::runtime_error)?;
 
     if target_tick == 0 {
@@ -408,8 +415,10 @@ fn explain_with_closures(
             &mut engine,
             &build_initial,
             &sparse_snapshots,
-            actions,
-            device_inputs,
+            ReplayInputs {
+                actions,
+                device_inputs,
+            },
             pre_change_tick,
             cmd.command_id,
         )?;
@@ -451,16 +460,23 @@ fn rewind_engine_to_tick(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ReplayInputs<'a> {
+    actions: &'a [InputState],
+    device_inputs: Option<&'a [engine_features::InputSample]>,
+}
+
 fn find_deferred_enqueuer(
     engine: &mut Engine,
     build_initial: &impl Fn() -> Result<Engine, String>,
     snapshots: &[(u64, FastSnapshot)],
-    actions: &[InputState],
-    device_inputs: Option<&[engine_features::InputSample]>,
+    inputs: ReplayInputs<'_>,
     search_up_to_tick: u64,
     command_id: u64,
 ) -> Result<Option<(u64, String, usize, Value)>, CliError> {
+    let ReplayInputs {
+        actions,
+        device_inputs,
+    } = inputs;
     // Walk back up to 8 ticks to find the tick & system that enqueued `command_id`.
     let earliest = search_up_to_tick.saturating_sub(8).max(1);
     for tick in (earliest..=search_up_to_tick).rev() {

@@ -104,14 +104,16 @@ pub fn invoke_json<T: serde::Serialize>(
     control: Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
 ) -> Result<Value, CliError> {
     invoke_json_inner(
-        executable,
-        expected_hash,
-        worker_command,
-        request,
-        timeout_ms,
-        maximum_timeout_ms,
+        WorkerInvocation {
+            executable,
+            expected_hash,
+            worker_command,
+            request,
+            timeout_ms,
+            maximum_timeout_ms,
+            verify_before_spawn: true,
+        },
         control,
-        true,
     )
 }
 
@@ -127,28 +129,42 @@ pub fn invoke_json_preverified<T: serde::Serialize>(
     control: Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
 ) -> Result<Value, CliError> {
     invoke_json_inner(
+        WorkerInvocation {
+            executable,
+            expected_hash,
+            worker_command,
+            request,
+            timeout_ms,
+            maximum_timeout_ms,
+            verify_before_spawn: false,
+        },
+        control,
+    )
+}
+
+struct WorkerInvocation<'a, T> {
+    executable: &'a Path,
+    expected_hash: &'a str,
+    worker_command: &'a str,
+    request: &'a T,
+    timeout_ms: u64,
+    maximum_timeout_ms: u64,
+    verify_before_spawn: bool,
+}
+
+fn invoke_json_inner<T: serde::Serialize>(
+    invocation: WorkerInvocation<'_, T>,
+    mut control: Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
+) -> Result<Value, CliError> {
+    let WorkerInvocation {
         executable,
         expected_hash,
         worker_command,
         request,
         timeout_ms,
         maximum_timeout_ms,
-        control,
-        false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn invoke_json_inner<T: serde::Serialize>(
-    executable: &Path,
-    expected_hash: &str,
-    worker_command: &str,
-    request: &T,
-    timeout_ms: u64,
-    maximum_timeout_ms: u64,
-    mut control: Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
-    verify_before_spawn: bool,
-) -> Result<Value, CliError> {
+        verify_before_spawn,
+    } = invocation;
     if !(100..=maximum_timeout_ms).contains(&timeout_ms) {
         return Err(error(
             "invalid_timeout",

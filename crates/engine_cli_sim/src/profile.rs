@@ -832,20 +832,32 @@ fn measure_session_step(
     }
 }
 
+struct ReferenceEvidence<'a> {
+    result: &'a Value,
+    snapshot_digest: Option<&'a str>,
+    presentation_hash: Option<&'a str>,
+}
+
+struct ProfileAccumulators<'a> {
+    measurements: &'a mut Measurements,
+    validation: &'a mut ValidationStats,
+    presentation: &'a mut PresentationStats,
+}
+
 /// Run one fresh measured execution. ScenarioRun remains responsible for fault
 /// admission and final assertions, so profiling cannot change scenario semantics.
-#[allow(clippy::too_many_arguments)]
 fn measure_run(
     prepared: &PreparedScenario,
     run_index: u32,
     request: &ProfileRequest,
-    reference: &Value,
-    reference_snapshot_digest: Option<&str>,
-    reference_presentation_hash: Option<&str>,
-    measurements: &mut Measurements,
-    validation: &mut ValidationStats,
-    presentation: &mut PresentationStats,
+    reference: &ReferenceEvidence<'_>,
+    accumulators: &mut ProfileAccumulators<'_>,
 ) -> Result<(Value, bool), CliError> {
+    let ProfileAccumulators {
+        measurements,
+        validation,
+        presentation,
+    } = accumulators;
     let initialization = Instant::now();
     let mut run = prepared.start()?;
     let options = ProfileOptions {
@@ -914,9 +926,9 @@ fn measure_run(
     let observation = Instant::now();
     let result = run.finish_for_profile(
         &prepared.request,
-        reference,
-        reference_snapshot_digest,
-        reference_presentation_hash,
+        reference.result,
+        reference.snapshot_digest,
+        reference.presentation_hash,
     )?;
     measurements.add(
         "outside_tick.observation_and_assertions",
@@ -994,12 +1006,16 @@ pub fn run_pinned(
             &prepared,
             run_index,
             &request,
-            &reference,
-            reference_snapshot_digest,
-            reference_presentation_hash.as_deref(),
-            &mut measurements,
-            &mut validation,
-            &mut presentation,
+            &ReferenceEvidence {
+                result: &reference,
+                snapshot_digest: reference_snapshot_digest,
+                presentation_hash: reference_presentation_hash.as_deref(),
+            },
+            &mut ProfileAccumulators {
+                measurements: &mut measurements,
+                validation: &mut validation,
+                presentation: &mut presentation,
+            },
         )?;
         let wall_ms = elapsed(run_wall_start);
         let cpu_after = cpu_time();

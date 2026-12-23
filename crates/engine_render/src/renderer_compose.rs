@@ -21,6 +21,19 @@ use std::{
     rc::Rc,
 };
 
+/// Target surface view, dimensions, and sub-pixel compensation for display composition.
+pub struct ComposeTarget<'a> {
+    pub output: &'a wgpu::TextureView,
+    pub size: [u32; 2],
+    pub compensation: [f32; 2],
+}
+
+/// Target surface view and dimensions for pixel-mode display composition.
+pub struct PixelOutput<'a> {
+    pub view: &'a wgpu::TextureView,
+    pub size: [u32; 2],
+}
+
 /// Mirrors `ComposeSettings` in `compose.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
@@ -264,17 +277,19 @@ impl Compose {
     /// Blend the primary view and the live configuration's views into the
     /// composition target, then encode it to `output`. `config` is the active
     /// configuration, whose view list matches the prepared targets' allocation key.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         bindings: &Bindings,
         config: &RenderPipeline,
-        output: &wgpu::TextureView,
-        size: [u32; 2],
-        compensation: [f32; 2],
+        target: ComposeTarget<'_>,
     ) {
+        let ComposeTarget {
+            output,
+            size,
+            compensation,
+        } = target;
         let composition = bindings
             .composition
             .as_ref()
@@ -462,7 +477,6 @@ impl Compose {
     /// at their `pixel_rect` (offset by the overscan), write the internal image to
     /// `output` ×k with nearest filtering (or sharp-bilinear when `fit.sharp`) with
     /// bars of `backdrop`, then blend the `rect` views over the surface.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_pixel(
         &self,
         queue: &wgpu::Queue,
@@ -470,9 +484,9 @@ impl Compose {
         bindings: &Bindings,
         config: &RenderPipeline,
         pixel: &PixelDraw,
-        output: &wgpu::TextureView,
-        size: [u32; 2],
+        target: PixelOutput<'_>,
     ) {
+        let PixelOutput { view: output, size } = target;
         let PixelDraw { settings, fit, .. } = pixel;
         let m = pixel.fit.overscan;
         if !config.views.is_empty() {

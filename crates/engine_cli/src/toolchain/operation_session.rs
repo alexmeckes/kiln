@@ -424,16 +424,10 @@ impl OperationSession {
 
     /// Run single or batched native feedback through a lazily-created warm
     /// `feedback::session::Session` keyed per canonical project root.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_feedback(
         &self,
         project: &crate::project::Project,
-        cases: Vec<super::feedback::FeedbackCase>,
-        timeout_ms: u64,
-        batch: bool,
-        compact_passing: bool,
-        captures: Vec<super::feedback::FeedbackCapture>,
-        validation: engine_core::ValidationPolicy,
+        request: super::feedback::session::FeedbackCasesRequest,
     ) -> Result<Value, CliError> {
         let key = canonical_key(project.root());
         let entry = {
@@ -448,15 +442,7 @@ impl OperationSession {
         let mut session = entry
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        session.check_cases(
-            project,
-            cases,
-            timeout_ms,
-            batch,
-            compact_passing,
-            captures,
-            validation,
-        )
+        session.check_cases(project, request)
     }
 
     /// Execute `operation` on a warm worker pinned to `(build_id, native)`.

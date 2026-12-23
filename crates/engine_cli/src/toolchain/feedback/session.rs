@@ -30,6 +30,16 @@ use std::{
 };
 
 #[cfg(feature = "full-cli")]
+pub(crate) struct FeedbackCasesRequest {
+    pub(crate) cases: Vec<FeedbackCase>,
+    pub(crate) timeout_ms: u64,
+    pub(crate) batch: bool,
+    pub(crate) compact_passing: bool,
+    pub(crate) captures: Vec<super::FeedbackCapture>,
+    pub(crate) validation: engine_core::ValidationPolicy,
+}
+
+#[cfg(feature = "full-cli")]
 #[derive(Serialize)]
 struct OkReply<'a> {
     ok: bool,
@@ -133,31 +143,35 @@ impl Session {
         super::capture::validate(&request.captures, request.scenario.ticks)?;
         let mut result = self.check_cases(
             project,
-            vec![FeedbackCase {
-                id: "scenario".into(),
-                scenario: request.scenario,
-            }],
-            request.timeout_ms,
-            false,
-            false,
-            request.captures,
-            request.validation,
+            FeedbackCasesRequest {
+                cases: vec![FeedbackCase {
+                    id: "scenario".into(),
+                    scenario: request.scenario,
+                }],
+                timeout_ms: request.timeout_ms,
+                batch: false,
+                compact_passing: false,
+                captures: request.captures,
+                validation: request.validation,
+            },
         )?;
         result["scope"] = json!("native_feedback_session");
         Ok(result)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn check_cases(
         &mut self,
         project: &Project,
-        cases: Vec<FeedbackCase>,
-        timeout_ms: u64,
-        batch: bool,
-        compact_passing: bool,
-        captures: Vec<super::FeedbackCapture>,
-        validation: engine_core::ValidationPolicy,
+        request: FeedbackCasesRequest,
     ) -> Result<Value, CliError> {
+        let FeedbackCasesRequest {
+            cases,
+            timeout_ms,
+            batch,
+            compact_passing,
+            captures,
+            validation,
+        } = request;
         super::require_manifest(project)?;
         let purpose = if !captures.is_empty() {
             native_build::NativeUse::Capture
