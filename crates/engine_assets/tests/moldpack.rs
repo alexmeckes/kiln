@@ -710,11 +710,10 @@ fn ktx2_parse_and_cpu_fallback_decode_etc2_all_modes() {
     let diff_hi: u32 = (16u32 << 27)
         | (2u32 << 24)
         | (10u32 << 19)
-        | ((6u32) << 16) // -2 in 3-bit two's complement = 0b110 = 6
+        | (6u32 << 16) // -2 in 3-bit two's complement = 0b110 = 6
         | (20u32 << 11)
         | (1u32 << 8)
-        | (0u32 << 5) // t1 = 0 (+2/+8/-2/-8)
-        | (0u32 << 2) // t2 = 0
+        // t1 = 0 (+2/+8/-2/-8), t2 = 0
         | (1u32 << 1) // diff = 1
         | 1u32; // flip = 1
     let mut diff_sels = [0u8; 16];
@@ -748,8 +747,7 @@ fn ktx2_parse_and_cpu_fallback_decode_etc2_all_modes() {
         | (r1a << 59)
         | (u64::from(dr_sign) << 58)
         | (r1b << 56)
-        | (0u64 << 52) // g1 = 0
-        | (0u64 << 48) // b1 = 0
+        // g1 = 0, b1 = 0
         | (4u64 << 44) // r2 = 4 -> 68
         | (8u64 << 40) // g2 = 8 -> 136
         | (12u64 << 36) // b2 = 12 -> 204
@@ -787,7 +785,7 @@ fn ktx2_parse_and_cpu_fallback_decode_etc2_all_modes() {
         | (r2_4 << 43)
         | (g2_4 << 39)
         | (b2_4 << 35)
-        | (0u64 << 34) // da = 0
+        // da = 0
         | (1u64 << 33) // diff = 1
         | (1u64 << 32) // db = 1
         | u64::from(pack_etc2_test_selectors(&h_sels));
