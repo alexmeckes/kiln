@@ -7,6 +7,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use crate::moldpack_skin::{
+    BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose, MoldPackAnimBlender,
+    MoldPackBoneSockets, MoldPackPoseEvaluator, ResolvedSocketTransform, slerp_quat,
+};
 pub use mold_runtime::{
     AlphaMode, BoneCapsule, CapsuleSweepHit, CharacterAnimator, ClearcoatSpec, Clip, ClipEvent,
     ClipEventKind, Frame, Frustum, InstanceBatch, JointLimit, MOLDPAK_FLAG_CLIP_EVENTS,
