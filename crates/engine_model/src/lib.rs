@@ -95,10 +95,10 @@ mod registry;
 mod validation;
 pub use registry::{
     ComponentRegistry, LiveComponentValidation, RuntimeComponentRegistration,
-    SceneValidatorRegistrations, SceneValidatorWatch, builtin_registry, default_registry,
-    schema_catalog, validate_optional_field_asset_ref, validate_required_field_asset_ref,
-    validate_shape_color, validate_sprite_fields, validate_sprite_texture_asset_ref,
-    validate_transform_fields,
+    SceneValidatorRegistrations, SceneValidatorWatch, SpriteFieldValues, builtin_registry,
+    default_registry, schema_catalog, validate_optional_field_asset_ref,
+    validate_required_field_asset_ref, validate_shape_color, validate_sprite_fields,
+    validate_sprite_texture_asset_ref, validate_transform_fields,
 };
 use registry::{ComponentSpec, LiveAssetRefValidator, SceneValidatorCallback};
 pub mod validation_helpers;
@@ -108,7 +108,7 @@ mod validation_equivalence;
 pub use presentation2d::{
     Camera2d, MAX_2D_QUADS, MAX_SPRITE_BATCHES2D, MAX_SPRITE_TINT_RGB, SPRITE_BATCHES2D, Sprite,
     SpriteAlpha, SpriteBatch2d, SpriteBatches2d, SpriteBlend, SpriteDepth, SpriteInstance2d,
-    SpriteOrientation, Tilemap, interpolate_sprite_batches,
+    SpriteOrientation, Tilemap, TilemapFieldValues, interpolate_sprite_batches,
     interpolate_sprite_batches_validated_into, validate_camera2d_fields, validate_sprite_geometry,
     validate_tilemap_fields,
 };

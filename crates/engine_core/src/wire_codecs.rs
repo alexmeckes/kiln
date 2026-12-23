@@ -157,16 +157,16 @@ pub(crate) fn validate_live_sprite(
         return None;
     }
     Some(
-        engine_model::validate_sprite_fields(
-            &s.texture,
-            &s.tint,
-            s.layer,
-            &s.filter,
-            s.pixel_scale,
-            &s.size,
-            &s.anchor,
-            &s.uv_rect,
-        )
+        engine_model::validate_sprite_fields(engine_model::SpriteFieldValues {
+            texture: &s.texture,
+            tint: &s.tint,
+            layer: s.layer,
+            filter: &s.filter,
+            pixel_scale: s.pixel_scale,
+            size: &s.size,
+            anchor: &s.anchor,
+            uv_rect: &s.uv_rect,
+        })
         .err()
         .map(|error| {
             vec![engine_model::Diagnostic::new(
@@ -238,17 +238,17 @@ pub(crate) fn validate_live_tilemap(
         return None;
     }
     Some(
-        engine_model::validate_tilemap_fields(
-            &t.texture,
-            &t.tint,
-            t.layer,
-            &t.filter,
-            &t.tile_size,
-            t.atlas_columns,
-            t.atlas_rows,
-            t.columns,
-            &t.tiles,
-        )
+        engine_model::validate_tilemap_fields(engine_model::TilemapFieldValues {
+            texture: &t.texture,
+            tint: &t.tint,
+            layer: t.layer,
+            filter: &t.filter,
+            tile_size: &t.tile_size,
+            atlas_columns: t.atlas_columns,
+            atlas_rows: t.atlas_rows,
+            columns: t.columns,
+            tiles: &t.tiles,
+        })
         .err()
         .map(|error| {
             vec![engine_model::Diagnostic::new(

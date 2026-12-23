@@ -445,20 +445,20 @@ pub(crate) fn read(
             }
             let world = Mat4::from_cols_array_2d(&asset.nodes[node.index()].world_matrix);
             let skin_joint_count = skin.map(|idx| asset.skins[idx].joints.len());
-            let (vertices, normalized_weights) = build_validated_vertices(
+            let source = PrimitiveVertexSource {
                 mesh_idx,
                 prim_idx,
                 world,
                 skin_joint_count,
-                &positions,
-                &normals,
-                tangents.as_deref(),
-                uvs.as_deref(),
-                uvs1.as_deref(),
-                joints.as_deref(),
-                weights.as_deref(),
-                true,
-            )?;
+                positions: &positions,
+                normals: &normals,
+                tangents: tangents.as_deref(),
+                uvs: uvs.as_deref(),
+                uvs1: uvs1.as_deref(),
+                joints: joints.as_deref(),
+                weights: weights.as_deref(),
+            };
+            let (vertices, normalized_weights) = build_validated_vertices(&source, true)?;
             if normalized_weights {
                 asset.warnings.push(Diagnostic::primitive(
                     "normalized_weights",
@@ -488,22 +488,39 @@ pub(crate) fn read(
 const PARALLEL_VERTEX_THRESHOLD: usize = 2_048;
 const PARALLEL_VERTEX_MIN_CHUNK: usize = 512;
 
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn validate_single_vertex(
+#[derive(Clone, Copy)]
+struct PrimitiveVertexSource<'a> {
     mesh_idx: usize,
     prim_idx: usize,
-    i: usize,
     world: Mat4,
     skin_joint_count: Option<usize>,
-    positions: &[[f32; 3]],
-    normals: &[Vec3],
-    tangents: Option<&[[f32; 4]]>,
-    uvs: Option<&[[f32; 2]]>,
-    uvs1: Option<&[[f32; 2]]>,
-    joints: Option<&[[u16; 4]]>,
-    weights: Option<&[[f32; 4]]>,
+    positions: &'a [[f32; 3]],
+    normals: &'a [Vec3],
+    tangents: Option<&'a [[f32; 4]]>,
+    uvs: Option<&'a [[f32; 2]]>,
+    uvs1: Option<&'a [[f32; 2]]>,
+    joints: Option<&'a [[u16; 4]]>,
+    weights: Option<&'a [[f32; 4]]>,
+}
+
+#[inline]
+fn validate_single_vertex(
+    src: &PrimitiveVertexSource<'_>,
+    i: usize,
 ) -> ParseResult<(Vertex, bool)> {
+    let PrimitiveVertexSource {
+        mesh_idx,
+        prim_idx,
+        world,
+        skin_joint_count,
+        positions,
+        normals,
+        tangents,
+        uvs,
+        uvs1,
+        joints,
+        weights,
+    } = *src;
     let position = Vec3::from_array(positions[i]);
     let normal = normals[i];
     let tangent = if let Some(tangents) = tangents {
@@ -610,22 +627,11 @@ fn validate_single_vertex(
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_validated_vertices(
-    mesh_idx: usize,
-    prim_idx: usize,
-    world: Mat4,
-    skin_joint_count: Option<usize>,
-    positions: &[[f32; 3]],
-    normals: &[Vec3],
-    tangents: Option<&[[f32; 4]]>,
-    uvs: Option<&[[f32; 2]]>,
-    uvs1: Option<&[[f32; 2]]>,
-    joints: Option<&[[u16; 4]]>,
-    weights: Option<&[[f32; 4]]>,
+    src: &PrimitiveVertexSource<'_>,
     allow_parallel: bool,
 ) -> ParseResult<(Vec<Vertex>, bool)> {
-    let count = positions.len();
+    let count = src.positions.len();
     if allow_parallel && count >= PARALLEL_VERTEX_THRESHOLD && crate::parallel::worker_count() > 1 {
         let chunks = crate::parallel::try_map_chunks(
             count,
@@ -634,20 +640,7 @@ fn build_validated_vertices(
                 let mut local = Vec::with_capacity(end - start);
                 let mut local_norm = false;
                 for i in start..end {
-                    let (vertex, norm) = validate_single_vertex(
-                        mesh_idx,
-                        prim_idx,
-                        i,
-                        world,
-                        skin_joint_count,
-                        positions,
-                        normals,
-                        tangents,
-                        uvs,
-                        uvs1,
-                        joints,
-                        weights,
-                    )?;
+                    let (vertex, norm) = validate_single_vertex(src, i)?;
                     local_norm |= norm;
                     local.push(vertex);
                 }
@@ -666,20 +659,7 @@ fn build_validated_vertices(
     let mut vertices = Vec::with_capacity(count);
     let mut normalized_weights = false;
     for i in 0..count {
-        let (vertex, norm) = validate_single_vertex(
-            mesh_idx,
-            prim_idx,
-            i,
-            world,
-            skin_joint_count,
-            positions,
-            normals,
-            tangents,
-            uvs,
-            uvs1,
-            joints,
-            weights,
-        )?;
+        let (vertex, norm) = validate_single_vertex(src, i)?;
         normalized_weights |= norm;
         vertices.push(vertex);
     }
@@ -973,36 +953,21 @@ mod tests {
         weights[3_000] = [0.6, 0.6, 0.0, 0.0]; // triggers normalized_weights
 
         let world = Mat4::from_translation(Vec3::new(1.0, 2.0, -3.0));
-        let (seq_verts, seq_norm) = build_validated_vertices(
-            0,
-            0,
+        let source = PrimitiveVertexSource {
+            mesh_idx: 0,
+            prim_idx: 0,
             world,
-            Some(8),
-            &positions,
-            &normals,
-            Some(&tangents),
-            Some(&uvs),
-            None,
-            Some(&joints),
-            Some(&weights),
-            false,
-        )
-        .unwrap();
-        let (par_verts, par_norm) = build_validated_vertices(
-            0,
-            0,
-            world,
-            Some(8),
-            &positions,
-            &normals,
-            Some(&tangents),
-            Some(&uvs),
-            None,
-            Some(&joints),
-            Some(&weights),
-            true,
-        )
-        .unwrap();
+            skin_joint_count: Some(8),
+            positions: &positions,
+            normals: &normals,
+            tangents: Some(&tangents),
+            uvs: Some(&uvs),
+            uvs1: None,
+            joints: Some(&joints),
+            weights: Some(&weights),
+        };
+        let (seq_verts, seq_norm) = build_validated_vertices(&source, false).unwrap();
+        let (par_verts, par_norm) = build_validated_vertices(&source, true).unwrap();
         assert_eq!(par_norm, seq_norm);
         assert!(par_norm);
         assert_eq!(par_verts.len(), seq_verts.len());
@@ -1015,39 +980,15 @@ mod tests {
         }
 
         // Exact first-error diagnostic priority: vertex 600 must beat vertex 2400
-        let mut bad_joints = joints;
+        let mut bad_joints = joints.clone();
         bad_joints[600][0] = 99;
         bad_joints[2400][0] = 88;
-        let seq_err = build_validated_vertices(
-            0,
-            0,
-            world,
-            Some(8),
-            &positions,
-            &normals,
-            Some(&tangents),
-            Some(&uvs),
-            None,
-            Some(&bad_joints),
-            Some(&weights),
-            false,
-        )
-        .unwrap_err();
-        let par_err = build_validated_vertices(
-            0,
-            0,
-            world,
-            Some(8),
-            &positions,
-            &normals,
-            Some(&tangents),
-            Some(&uvs),
-            None,
-            Some(&bad_joints),
-            Some(&weights),
-            true,
-        )
-        .unwrap_err();
+        let bad_source = PrimitiveVertexSource {
+            joints: Some(&bad_joints),
+            ..source
+        };
+        let seq_err = build_validated_vertices(&bad_source, false).unwrap_err();
+        let par_err = build_validated_vertices(&bad_source, true).unwrap_err();
         assert_eq!(par_err, seq_err);
         assert!(par_err.path.contains("/vertices/600"), "{par_err:?}");
     }
