@@ -1,5 +1,5 @@
 //! Bounded `MOLDPAK1` binary asset loader, HTTP-Range cache `PackSource`,
-//! and `#![forbid(unsafe_code)]` KTX2 BC1/BC4/BC5/BC7 parser + CPU fallback decoder.
+//! and `#![forbid(unsafe_code)]` KTX2 BC1/BC4/BC5/BC7/ETC2 parser + CPU fallback decoder.
 //!
 //! All math in this module avoids host `std` float transcendentals so native and
 //! `wasm32-unknown-unknown` builds stay deterministic under Kiln's math policy.
@@ -52,6 +52,8 @@ pub const VK_FORMAT_BC4_UNORM_BLOCK: u32 = 139;
 pub const VK_FORMAT_BC5_UNORM_BLOCK: u32 = 141;
 pub const VK_FORMAT_BC7_UNORM_BLOCK: u32 = 145;
 pub const VK_FORMAT_BC7_SRGB_BLOCK: u32 = 146;
+pub const VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK: u32 = 147;
+pub const VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK: u32 = 148;
 
 /// Fully decoded `MOLDPAK1` archive including optional world physics/nav and KTX2 sections.
 #[derive(Clone, Debug, PartialEq)]
@@ -449,20 +451,52 @@ pub enum CompressedTextureFormat {
     Bc5RgUnorm,
     Bc7RgbaUnormSrgb,
     Bc7RgbaUnorm,
+    Etc2Rgb8UnormSrgb,
+    Etc2Rgb8Unorm,
 }
 
 impl CompressedTextureFormat {
-    /// Bytes per 4x4 texel block (`8` for BC1/BC4, `16` for BC5/BC7).
+    /// Bytes per 4x4 texel block (`8` for BC1/BC4/ETC2, `16` for BC5/BC7).
     pub const fn block_bytes(self) -> u32 {
         match self {
-            Self::Bc1RgbaUnormSrgb | Self::Bc1RgbaUnorm | Self::Bc4RUnorm => 8,
+            Self::Bc1RgbaUnormSrgb
+            | Self::Bc1RgbaUnorm
+            | Self::Bc4RUnorm
+            | Self::Etc2Rgb8UnormSrgb
+            | Self::Etc2Rgb8Unorm => 8,
             Self::Bc5RgUnorm | Self::Bc7RgbaUnormSrgb | Self::Bc7RgbaUnorm => 16,
         }
     }
 
     /// `true` when texels are sRGB-encoded color rather than linear data.
     pub const fn is_srgb(self) -> bool {
-        matches!(self, Self::Bc1RgbaUnormSrgb | Self::Bc7RgbaUnormSrgb)
+        matches!(
+            self,
+            Self::Bc1RgbaUnormSrgb | Self::Bc7RgbaUnormSrgb | Self::Etc2Rgb8UnormSrgb
+        )
+    }
+
+    /// `true` when the format requires `wgpu::Features::TEXTURE_COMPRESSION_ETC2`.
+    pub const fn is_etc2(self) -> bool {
+        matches!(self, Self::Etc2Rgb8UnormSrgb | Self::Etc2Rgb8Unorm)
+    }
+
+    /// `true` when the format requires `wgpu::Features::TEXTURE_COMPRESSION_BC`.
+    pub const fn is_bc(self) -> bool {
+        !self.is_etc2()
+    }
+
+    /// `true` when the active GPU device advertises native support for this format family.
+    pub const fn supported_by_gpu(
+        self,
+        bc_textures_supported: bool,
+        etc2_textures_supported: bool,
+    ) -> bool {
+        if self.is_etc2() {
+            etc2_textures_supported
+        } else {
+            bc_textures_supported
+        }
     }
 
     /// Corresponding Vulkan format constant.
@@ -474,10 +508,12 @@ impl CompressedTextureFormat {
             Self::Bc5RgUnorm => VK_FORMAT_BC5_UNORM_BLOCK,
             Self::Bc7RgbaUnormSrgb => VK_FORMAT_BC7_SRGB_BLOCK,
             Self::Bc7RgbaUnorm => VK_FORMAT_BC7_UNORM_BLOCK,
+            Self::Etc2Rgb8UnormSrgb => VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK,
+            Self::Etc2Rgb8Unorm => VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK,
         }
     }
 
-    /// Parse a supported Vulkan BC1/BC4/BC5/BC7 format code.
+    /// Parse a supported Vulkan BC1/BC4/BC5/BC7/ETC2 format code.
     pub fn from_vk_format(vk_format: u32) -> Result<Self, String> {
         match vk_format {
             VK_FORMAT_BC1_RGB_SRGB_BLOCK | VK_FORMAT_BC1_RGBA_SRGB_BLOCK => {
@@ -490,6 +526,8 @@ impl CompressedTextureFormat {
             VK_FORMAT_BC5_UNORM_BLOCK => Ok(Self::Bc5RgUnorm),
             VK_FORMAT_BC7_SRGB_BLOCK => Ok(Self::Bc7RgbaUnormSrgb),
             VK_FORMAT_BC7_UNORM_BLOCK => Ok(Self::Bc7RgbaUnorm),
+            VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK => Ok(Self::Etc2Rgb8UnormSrgb),
+            VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK => Ok(Self::Etc2Rgb8Unorm),
             other => Err(format!("Unsupported KTX2 vkFormat {other}")),
         }
     }
@@ -1299,7 +1337,324 @@ pub fn decode_bc7_to_rgba8(width: u32, height: u32, blocks: &[u8]) -> Result<Vec
     Ok(out)
 }
 
-/// Decode one [`Ktx2MipLevel`] to tightly packed RGBA8 pixels for GPUs without `TEXTURE_COMPRESSION_BC`.
+/// Khronos ETC1/ETC2 modifier tables indexed by `[table_idx][selector]` where
+/// `selector = (msb << 1) | lsb` (`0 => +small, 1 => +large, 2 => -small, 3 => -large`).
+const ETC2_MODIFIER_TABLE: [[i32; 4]; 8] = [
+    [2, 8, -2, -8],
+    [5, 17, -5, -17],
+    [9, 29, -9, -29],
+    [13, 42, -13, -42],
+    [18, 60, -18, -60],
+    [24, 80, -24, -80],
+    [33, 106, -33, -106],
+    [47, 183, -47, -183],
+];
+
+/// Khronos ETC2 T-mode and H-mode distance table.
+const ETC2_TH_DISTANCES: [i32; 8] = [3, 6, 11, 16, 23, 32, 41, 64];
+
+#[inline]
+fn etc2_sign_extend_3(v: u32) -> i32 {
+    let v = (v & 0x7) as i32;
+    if v >= 4 { v - 8 } else { v }
+}
+
+#[inline]
+fn etc2_extend_4_to_8(v: u8) -> u8 {
+    let v = v & 0xF;
+    (v << 4) | v
+}
+
+#[inline]
+fn etc2_extend_5_to_8(v: u8) -> u8 {
+    let v = v & 0x1F;
+    (v << 3) | (v >> 2)
+}
+
+#[inline]
+fn etc2_extend_6_to_8(v: u8) -> u8 {
+    let v = v & 0x3F;
+    (v << 2) | (v >> 4)
+}
+
+#[inline]
+fn etc2_extend_7_to_8(v: u8) -> u8 {
+    let v = v & 0x7F;
+    (v << 1) | (v >> 6)
+}
+
+#[inline]
+fn etc2_clamp_u8(v: i32) -> u8 {
+    v.clamp(0, 255) as u8
+}
+
+#[inline]
+fn etc2_pixel_selector(lo: u32, x: usize, y: usize) -> usize {
+    let col_idx = x * 4 + y;
+    let lsb = (lo >> col_idx) & 1;
+    let msb = (lo >> (col_idx + 16)) & 1;
+    ((msb << 1) | lsb) as usize
+}
+
+/// Pure-integer Khronos ETC2 RGB8 block decoder covering all 5 hardware modes:
+/// Individual, Differential, T-mode, H-mode, and Planar (alpha = 255).
+fn decode_etc2_block_rgba(block: &[u8; 8]) -> [[u8; 4]; 16] {
+    let word = u64::from_be_bytes(*block);
+    let hi = (word >> 32) as u32;
+    let lo = word as u32;
+    let diff = (hi >> 1) & 1;
+
+    let mut out = [[0, 0, 0, 255]; 16];
+
+    if diff == 0 {
+        // Individual mode (4:4:4 per subblock)
+        let c1 = [
+            etc2_extend_4_to_8(((hi >> 28) & 0xF) as u8),
+            etc2_extend_4_to_8(((hi >> 20) & 0xF) as u8),
+            etc2_extend_4_to_8(((hi >> 12) & 0xF) as u8),
+        ];
+        let c2 = [
+            etc2_extend_4_to_8(((hi >> 24) & 0xF) as u8),
+            etc2_extend_4_to_8(((hi >> 16) & 0xF) as u8),
+            etc2_extend_4_to_8(((hi >> 8) & 0xF) as u8),
+        ];
+        let t1 = ((hi >> 5) & 0x7) as usize;
+        let t2 = ((hi >> 2) & 0x7) as usize;
+        let flip = (hi & 1) != 0;
+        for y in 0..4usize {
+            for x in 0..4usize {
+                let sel = etc2_pixel_selector(lo, x, y);
+                let in_second = if flip { y >= 2 } else { x >= 2 };
+                let (base, tab) = if in_second { (c2, t2) } else { (c1, t1) };
+                let m = ETC2_MODIFIER_TABLE[tab][sel];
+                out[y * 4 + x] = [
+                    etc2_clamp_u8(i32::from(base[0]) + m),
+                    etc2_clamp_u8(i32::from(base[1]) + m),
+                    etc2_clamp_u8(i32::from(base[2]) + m),
+                    255,
+                ];
+            }
+        }
+        return out;
+    }
+
+    let r1 = ((hi >> 27) & 0x1F) as i32;
+    let dr = etc2_sign_extend_3((hi >> 24) & 0x7);
+    if !(0..=31).contains(&(r1 + dr)) {
+        // T-mode (red overflow)
+        let r1a = ((word >> 59) & 0x3) as u8;
+        let r1b = ((word >> 56) & 0x3) as u8;
+        let c0 = [
+            etc2_extend_4_to_8((r1a << 2) | r1b),
+            etc2_extend_4_to_8(((word >> 52) & 0xF) as u8),
+            etc2_extend_4_to_8(((word >> 48) & 0xF) as u8),
+        ];
+        let c1 = [
+            etc2_extend_4_to_8(((word >> 44) & 0xF) as u8),
+            etc2_extend_4_to_8(((word >> 40) & 0xF) as u8),
+            etc2_extend_4_to_8(((word >> 36) & 0xF) as u8),
+        ];
+        let da = ((word >> 34) & 0x3) as usize;
+        let db = ((word >> 32) & 0x1) as usize;
+        let d = ETC2_TH_DISTANCES[(da << 1) | db];
+        let pal = [
+            [c0[0], c0[1], c0[2], 255],
+            [
+                etc2_clamp_u8(i32::from(c1[0]) + d),
+                etc2_clamp_u8(i32::from(c1[1]) + d),
+                etc2_clamp_u8(i32::from(c1[2]) + d),
+                255,
+            ],
+            [c1[0], c1[1], c1[2], 255],
+            [
+                etc2_clamp_u8(i32::from(c1[0]) - d),
+                etc2_clamp_u8(i32::from(c1[1]) - d),
+                etc2_clamp_u8(i32::from(c1[2]) - d),
+                255,
+            ],
+        ];
+        for y in 0..4usize {
+            for x in 0..4usize {
+                out[y * 4 + x] = pal[etc2_pixel_selector(lo, x, y)];
+            }
+        }
+        return out;
+    }
+
+    let g1 = ((hi >> 19) & 0x1F) as i32;
+    let dg = etc2_sign_extend_3((hi >> 16) & 0x7);
+    if !(0..=31).contains(&(g1 + dg)) {
+        // H-mode (green overflow)
+        let r1_4 = ((word >> 59) & 0xF) as u8;
+        let g1a = ((word >> 56) & 0x7) as u8;
+        let g1b = ((word >> 52) & 0x1) as u8;
+        let g1_4 = (g1a << 1) | g1b;
+        let b1a = ((word >> 51) & 0x1) as u8;
+        let b1b = ((word >> 47) & 0x7) as u8;
+        let b1_4 = (b1a << 3) | b1b;
+        let r2_4 = ((word >> 43) & 0xF) as u8;
+        let g2_4 = ((word >> 39) & 0xF) as u8;
+        let b2_4 = ((word >> 35) & 0xF) as u8;
+        let da = ((word >> 34) & 0x1) as usize;
+        let db = ((word >> 32) & 0x1) as usize;
+        let val1 = (u16::from(r1_4) << 8) | (u16::from(g1_4) << 4) | u16::from(b1_4);
+        let val2 = (u16::from(r2_4) << 8) | (u16::from(g2_4) << 4) | u16::from(b2_4);
+        let dc = usize::from(val1 >= val2);
+        let d = ETC2_TH_DISTANCES[(da << 2) | (db << 1) | dc];
+
+        let c0 = [
+            etc2_extend_4_to_8(r1_4),
+            etc2_extend_4_to_8(g1_4),
+            etc2_extend_4_to_8(b1_4),
+        ];
+        let c1 = [
+            etc2_extend_4_to_8(r2_4),
+            etc2_extend_4_to_8(g2_4),
+            etc2_extend_4_to_8(b2_4),
+        ];
+        let pal = [
+            [
+                etc2_clamp_u8(i32::from(c0[0]) + d),
+                etc2_clamp_u8(i32::from(c0[1]) + d),
+                etc2_clamp_u8(i32::from(c0[2]) + d),
+                255,
+            ],
+            [
+                etc2_clamp_u8(i32::from(c0[0]) - d),
+                etc2_clamp_u8(i32::from(c0[1]) - d),
+                etc2_clamp_u8(i32::from(c0[2]) - d),
+                255,
+            ],
+            [
+                etc2_clamp_u8(i32::from(c1[0]) + d),
+                etc2_clamp_u8(i32::from(c1[1]) + d),
+                etc2_clamp_u8(i32::from(c1[2]) + d),
+                255,
+            ],
+            [
+                etc2_clamp_u8(i32::from(c1[0]) - d),
+                etc2_clamp_u8(i32::from(c1[1]) - d),
+                etc2_clamp_u8(i32::from(c1[2]) - d),
+                255,
+            ],
+        ];
+        for y in 0..4usize {
+            for x in 0..4usize {
+                out[y * 4 + x] = pal[etc2_pixel_selector(lo, x, y)];
+            }
+        }
+        return out;
+    }
+
+    let b1 = ((hi >> 11) & 0x1F) as i32;
+    let db = etc2_sign_extend_3((hi >> 8) & 0x7);
+    if !(0..=31).contains(&(b1 + db)) {
+        // Planar mode (blue overflow)
+        let ro = i32::from(etc2_extend_6_to_8(((word >> 57) & 0x3F) as u8));
+        let go1 = ((word >> 56) & 0x1) as u8;
+        let go2 = ((word >> 49) & 0x3F) as u8;
+        let go = i32::from(etc2_extend_7_to_8((go1 << 6) | go2));
+        let bo1 = ((word >> 48) & 0x1) as u8;
+        let bo2 = ((word >> 43) & 0x3) as u8;
+        let bo3 = ((word >> 39) & 0x7) as u8;
+        let bo = i32::from(etc2_extend_6_to_8((bo1 << 5) | (bo2 << 3) | bo3));
+        let rh1 = ((word >> 34) & 0x1F) as u8;
+        let rh2 = ((word >> 32) & 0x1) as u8;
+        let rh = i32::from(etc2_extend_6_to_8((rh1 << 1) | rh2));
+        let gh = i32::from(etc2_extend_7_to_8(((word >> 25) & 0x7F) as u8));
+        let bh = i32::from(etc2_extend_6_to_8(((word >> 19) & 0x3F) as u8));
+        let rv = i32::from(etc2_extend_6_to_8(((word >> 13) & 0x3F) as u8));
+        let gv = i32::from(etc2_extend_7_to_8(((word >> 6) & 0x7F) as u8));
+        let bv = i32::from(etc2_extend_6_to_8((word & 0x3F) as u8));
+        for y in 0..4i32 {
+            for x in 0..4i32 {
+                let r = (x * (rh - ro) + y * (rv - ro) + 4 * ro + 2) >> 2;
+                let g = (x * (gh - go) + y * (gv - go) + 4 * go + 2) >> 2;
+                let b = (x * (bh - bo) + y * (bv - bo) + 4 * bo + 2) >> 2;
+                out[(y * 4 + x) as usize] =
+                    [etc2_clamp_u8(r), etc2_clamp_u8(g), etc2_clamp_u8(b), 255];
+            }
+        }
+        return out;
+    }
+
+    // Differential mode (5:5:5 base + signed 3-bit delta)
+    let c1 = [
+        etc2_extend_5_to_8(r1 as u8),
+        etc2_extend_5_to_8(g1 as u8),
+        etc2_extend_5_to_8(b1 as u8),
+    ];
+    let c2 = [
+        etc2_extend_5_to_8((r1 + dr) as u8),
+        etc2_extend_5_to_8((g1 + dg) as u8),
+        etc2_extend_5_to_8((b1 + db) as u8),
+    ];
+    let t1 = ((hi >> 5) & 0x7) as usize;
+    let t2 = ((hi >> 2) & 0x7) as usize;
+    let flip = (hi & 1) != 0;
+    for y in 0..4usize {
+        for x in 0..4usize {
+            let sel = etc2_pixel_selector(lo, x, y);
+            let in_second = if flip { y >= 2 } else { x >= 2 };
+            let (base, tab) = if in_second { (c2, t2) } else { (c1, t1) };
+            let m = ETC2_MODIFIER_TABLE[tab][sel];
+            out[y * 4 + x] = [
+                etc2_clamp_u8(i32::from(base[0]) + m),
+                etc2_clamp_u8(i32::from(base[1]) + m),
+                etc2_clamp_u8(i32::from(base[2]) + m),
+                255,
+            ];
+        }
+    }
+    out
+}
+
+/// CPU fallback decoder: Khronos ETC2 RGB8 (`8 B / 4x4 block`) -> tightly packed RGBA8 pixels.
+///
+/// Decodes all 5 Khronos ETC2 RGB8 hardware modes (Individual, Differential, T-mode, H-mode, and
+/// Planar) using purely integer arithmetic (`#![forbid(unsafe_code)]`, alpha = 255).
+pub fn decode_etc2_to_rgba8(width: u32, height: u32, blocks: &[u8]) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("ETC2 decode requires nonzero dimensions".into());
+    }
+    let bx_count = width.div_ceil(4) as usize;
+    let by_count = height.div_ceil(4) as usize;
+    let expected = bx_count * by_count * 8;
+    if blocks.len() != expected {
+        return Err(format!(
+            "ETC2 block buffer length {} != expected {expected} for {width}x{height}",
+            blocks.len()
+        ));
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let mut out = vec![0u8; w * h * 4];
+    for by in 0..by_count {
+        for bx in 0..bx_count {
+            let off = (by * bx_count + bx) * 8;
+            let mut blk = [0u8; 8];
+            blk.copy_from_slice(&blocks[off..off + 8]);
+            let pixels = decode_etc2_block_rgba(&blk);
+            for py in 0..4 {
+                let dy = by * 4 + py;
+                if dy >= h {
+                    continue;
+                }
+                for px in 0..4 {
+                    let dx = bx * 4 + px;
+                    if dx >= w {
+                        continue;
+                    }
+                    let dst = (dy * w + dx) * 4;
+                    out[dst..dst + 4].copy_from_slice(&pixels[py * 4 + px]);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Decode one [`Ktx2MipLevel`] to tightly packed RGBA8 pixels for GPUs without native BC/ETC2 support.
 pub fn decode_ktx2_mip_to_rgba8(
     format: CompressedTextureFormat,
     level: &Ktx2MipLevel,
@@ -1316,6 +1671,9 @@ pub fn decode_ktx2_mip_to_rgba8(
         }
         CompressedTextureFormat::Bc7RgbaUnormSrgb | CompressedTextureFormat::Bc7RgbaUnorm => {
             decode_bc7_to_rgba8(level.width, level.height, &level.data)
+        }
+        CompressedTextureFormat::Etc2Rgb8UnormSrgb | CompressedTextureFormat::Etc2Rgb8Unorm => {
+            decode_etc2_to_rgba8(level.width, level.height, &level.data)
         }
     }
 }

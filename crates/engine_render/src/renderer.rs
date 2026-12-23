@@ -217,11 +217,28 @@ impl PreparedMesh {
         compressed_textures: &[engine_assets::moldpack::PackCompressedTexture],
         bc_textures_supported: bool,
     ) -> Result<Self, String> {
+        Self::from_moldpack_asset_with_features(
+            asset,
+            lod_index,
+            compressed_textures,
+            bc_textures_supported,
+            false,
+        )
+    }
+
+    pub fn from_moldpack_asset_with_features(
+        asset: &engine_assets::moldpack::PackAsset,
+        lod_index: usize,
+        compressed_textures: &[engine_assets::moldpack::PackCompressedTexture],
+        bc_textures_supported: bool,
+        etc2_textures_supported: bool,
+    ) -> Result<Self, String> {
         let parsed = moldpack::convert_pack_asset(
             asset,
             lod_index,
             compressed_textures,
             bc_textures_supported,
+            etc2_textures_supported,
         )?;
         let source_bytes = parsed
             .primitives
@@ -449,6 +466,7 @@ pub struct SceneRenderer {
     hdr_supported: bool,
     view_formats_supported: bool,
     bc_textures_supported: bool,
+    etc2_textures_supported: bool,
     active_hdr: bool,
     active_accumulation: post::Accumulation,
     /// The LUT grade of the draw in progress, resolved once from its configuration.
