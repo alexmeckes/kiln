@@ -71,7 +71,16 @@ mod material_cache;
 mod material_gpu;
 #[path = "renderer_moldpack.rs"]
 mod moldpack;
-pub use moldpack::MoldPackBatchCache;
+pub use moldpack::{
+    BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose, MoldPackAnimBlender,
+    MoldPackBatchCache, MoldPackBoneSockets, MoldPackPoseEvaluator, MoldPackReloadReport,
+    ResolvedSocketTransform, build_moldpack_character_entities, moldpack_skinned_render_entity,
+    moldpack_socket_render_entities,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use moldpack::{
+    MoldPackCaptureConfig, MoldPackFrameDelta, MoldPackVisualCapture, compare_moldpack_captures,
+};
 #[path = "renderer_morph.rs"]
 mod morph;
 #[path = "renderer_oit.rs"]

@@ -10,6 +10,7 @@ mod animation;
 pub mod audio;
 pub mod material_program;
 pub mod moldpack;
+pub mod moldpack_skin;
 pub mod parallel;
 pub mod resource_loading;
 pub use material_program::*;

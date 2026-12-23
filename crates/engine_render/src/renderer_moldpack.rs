@@ -3,9 +3,15 @@
 
 use super::{PreparedMesh, SceneRenderer, Vertex, glb, material, texture};
 use crate::{RenderError, error};
-use engine_assets::moldpack::{
-    InstanceBatch, PackAsset, PackCompressedTexture, PackMaterial, PackSkin, parse_ktx2,
+pub use engine_assets::moldpack::{
+    BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose, MoldPackAnimBlender,
+    MoldPackBoneSockets, MoldPackPoseEvaluator, ResolvedSocketTransform,
 };
+use engine_assets::moldpack::{
+    InstanceBatch, PackAsset, PackCompressedTexture, PackMaterial, PackSkin, load_moldpack_bytes,
+    parse_ktx2,
+};
+use engine_core::{RenderEntity, RenderSkin};
 use engine_model::instances::{InstanceRecord, InstanceTable};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use sha2::Digest;
@@ -537,6 +543,19 @@ impl MoldPackBatchCache {
         self.batches.values().all(BTreeMap::is_empty)
     }
 
+    /// Invalidate cached instance batches for a single `asset_name` (used during live hot-reload).
+    /// Returns the number of cached LOD entries evicted.
+    pub fn invalidate_asset(&mut self, asset_name: &str) -> usize {
+        self.batches.remove(asset_name).map_or(0, |lods| lods.len())
+    }
+
+    /// Invalidate all tracked instance batches without releasing scratch capacity.
+    pub fn invalidate_all(&mut self) -> usize {
+        let count = self.len();
+        self.batches.clear();
+        count
+    }
+
     /// Look up the currently uploaded Kiln `EINS` table SHA-256 ID and instance count for a batch
     /// with zero heap allocations.
     pub fn table_id(&self, asset_name: &str, lod_index: usize) -> Option<(&str, usize)> {
@@ -608,6 +627,233 @@ impl MoldPackBatchCache {
     }
 }
 
+/// Result of an atomic in-place `.moldpack` hot-reload on [`SceneRenderer`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoldPackReloadReport {
+    pub reloaded_assets: Vec<String>,
+    pub geometry_generation: u64,
+    pub invalidated_batches: usize,
+}
+
+/// Build a Kiln [`RenderEntity`] for a GPU-skinned `MOLDPAK1` asset using a pose evaluated by
+/// [`MoldPackPoseEvaluator`] or [`MoldPackAnimBlender`].
+pub fn moldpack_skinned_render_entity(
+    entity_id: &str,
+    asset_id: &str,
+    transform: &engine_assets::NodeTransform,
+    pose: &EvaluatedPose,
+) -> RenderEntity {
+    let entity_world = transform.matrix();
+    let joint_world_matrices = pose.joint_world_matrices_for_entity(entity_world);
+    let mut entity =
+        base_moldpack_render_entity(entity_id, asset_id, transform, Some(entity_world));
+    entity.mesh_node = Some(0);
+    entity.skin = Some(Box::new(RenderSkin {
+        skin_index: 0,
+        joint_world_matrices,
+    }));
+    entity
+}
+
+/// Build Kiln [`RenderEntity`] items for every resolved bone-socket attachment (weapons, shields,
+/// helmets, armor pieces) tracking live animated bones.
+pub fn moldpack_socket_render_entities(resolved: &[ResolvedSocketTransform]) -> Vec<RenderEntity> {
+    resolved
+        .iter()
+        .map(|att| {
+            let transform = engine_assets::NodeTransform {
+                translation: att.translation,
+                rotation: att.rotation,
+                scale: att.scale,
+            };
+            let entity_id = format!("{}:socket:{}", att.owner_id, att.attachment_id);
+            base_moldpack_render_entity(
+                &entity_id,
+                &att.child_asset_id,
+                &transform,
+                Some(att.world_matrix),
+            )
+        })
+        .collect()
+}
+
+/// Build the complete [`RenderEntity`] list for a GPU-skinned `MOLDPAK1` character plus all
+/// socket-attached props bound in [`MoldPackBoneSockets`].
+pub fn build_moldpack_character_entities(
+    owner_id: &str,
+    character_asset_id: &str,
+    transform: &engine_assets::NodeTransform,
+    evaluator: &MoldPackPoseEvaluator,
+    pose: &EvaluatedPose,
+    sockets: &MoldPackBoneSockets,
+) -> Vec<RenderEntity> {
+    let owner_world = transform.matrix();
+    let resolved = sockets.resolve_owner_attachments(owner_id, evaluator, pose, owner_world);
+    let mut entities = Vec::with_capacity(1 + resolved.len());
+    entities.push(moldpack_skinned_render_entity(
+        owner_id,
+        character_asset_id,
+        transform,
+        pose,
+    ));
+    entities.extend(moldpack_socket_render_entities(&resolved));
+    entities
+}
+
+fn base_moldpack_render_entity(
+    entity_id: &str,
+    asset_id: &str,
+    transform: &engine_assets::NodeTransform,
+    world_matrix: Option<[[f32; 4]; 4]>,
+) -> RenderEntity {
+    RenderEntity {
+        id: entity_id.to_owned(),
+        label: entity_id.to_owned(),
+        kind: "mesh".to_owned(),
+        translation: transform.translation,
+        rotation: transform.rotation,
+        scale: transform.scale,
+        color: [1.0, 1.0, 1.0],
+        role: "actor".to_owned(),
+        active: true,
+        mesh_id: Some(asset_id.to_owned()),
+        procedural_mesh: None,
+        instance_set: None,
+        instance_burst: None,
+        gpu_particle_emitter: None,
+        gpu_particle_state: None,
+        terrain: None,
+        environment_lighting: None,
+        reflection_probe: None,
+        lightmap: None,
+        debug_draw: None,
+        decal: None,
+        mesh_node: None,
+        skin: None,
+        sprite_skin: None,
+        morph_weights: None,
+        roughness: 0.5,
+        metallic: 0.0,
+        material_override: false,
+        color_texture: None,
+        material_features: None,
+        surface: None,
+        render_pipeline: None,
+        view_texture: None,
+        light: None,
+        light2d: None,
+        light2d_environment: None,
+        light2d_receiver: None,
+        light2d_occluder: None,
+        lod: None,
+        mesh_lod: None,
+        pixel_snap: None,
+        dither_fade: None,
+        world_matrix,
+        sprite: None,
+        tilemap: None,
+        camera2d: None,
+    }
+}
+
+/// Camera and lighting configuration for deterministic headless `.moldpack` visual captures.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoldPackCaptureConfig {
+    pub target: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+    pub fov_y: f32,
+    pub shadows: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for MoldPackCaptureConfig {
+    fn default() -> Self {
+        Self {
+            target: [0.0, 1.0, 0.0],
+            yaw: 0.25,
+            pitch: 0.15,
+            distance: 4.5,
+            fov_y: 0.8,
+            shadows: false,
+        }
+    }
+}
+
+/// Deterministic headless RGBA8 + PNG render capture of a `.moldpack` scene.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub struct MoldPackVisualCapture {
+    pub frame: super::CapturedFrame,
+    pub png_bytes: Vec<u8>,
+    pub pixel_sha256: String,
+    pub non_background_pixels: usize,
+    /// `[min_x, min_y, max_x, max_y]` inclusive silhouette bounding box over foreground pixels.
+    pub silhouette_bounds: Option<[u32; 4]>,
+}
+
+/// Quantitative pixel difference between two headless `.moldpack` visual captures.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoldPackFrameDelta {
+    pub changed_pixels: usize,
+    pub mean_abs_rgb_diff: f32,
+    pub max_channel_diff: u8,
+    pub sha256_a: String,
+    pub sha256_b: String,
+}
+
+/// Compare two same-sized headless `.moldpack` captures and report pixel-level frame delta.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn compare_moldpack_captures(
+    a: &MoldPackVisualCapture,
+    b: &MoldPackVisualCapture,
+) -> Result<MoldPackFrameDelta, RenderError> {
+    if a.frame.width != b.frame.width || a.frame.height != b.frame.height {
+        return Err(error(
+            "MoldPackVisualCapture comparison requires identical frame dimensions",
+        ));
+    }
+    let pixel_count = (a.frame.width as usize) * (a.frame.height as usize);
+    let mut changed_pixels = 0usize;
+    let mut sum_abs_rgb = 0u64;
+    let mut max_channel_diff = 0u8;
+    for (pa, pb) in a
+        .frame
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.frame.rgba.as_chunks::<4>().0.iter())
+    {
+        let dr = pa[0].abs_diff(pb[0]);
+        let dg = pa[1].abs_diff(pb[1]);
+        let db = pa[2].abs_diff(pb[2]);
+        let m = dr.max(dg).max(db);
+        if m > 0 {
+            changed_pixels += 1;
+        }
+        if m > max_channel_diff {
+            max_channel_diff = m;
+        }
+        sum_abs_rgb += u64::from(dr) + u64::from(dg) + u64::from(db);
+    }
+    let mean_abs_rgb_diff = if pixel_count > 0 {
+        sum_abs_rgb as f32 / (pixel_count as f32 * 3.0)
+    } else {
+        0.0
+    };
+    Ok(MoldPackFrameDelta {
+        changed_pixels,
+        mean_abs_rgb_diff,
+        max_channel_diff,
+        sha256_a: a.pixel_sha256.clone(),
+        sha256_b: b.pixel_sha256.clone(),
+    })
+}
+
 impl SceneRenderer {
     /// Returns `true` when the active GPU device enabled `wgpu::Features::TEXTURE_COMPRESSION_BC`.
     pub fn bc_textures_supported(&self) -> bool {
@@ -639,6 +885,130 @@ impl SceneRenderer {
         self.import_prepared_mesh(asset_id, prepared)
     }
 
+    /// Atomically hot-reload one `MOLDPAK1` [`PackAsset`] in-place under `asset_id` without
+    /// tearing down the renderer or leaking old GPU resources.
+    ///
+    /// Validation and CPU preparation complete before mutating live renderer state; if GPU
+    /// upload fails (for example, exceeding adapter limits or budgets), the previous resident
+    /// asset is restored intact.
+    pub fn reload_moldpack_asset(
+        &mut self,
+        asset_id: &str,
+        asset: &PackAsset,
+        lod_index: usize,
+        compressed_textures: &[PackCompressedTexture],
+        batch_cache: Option<&mut MoldPackBatchCache>,
+    ) -> Result<MoldPackReloadReport, RenderError> {
+        self.require_upload_idle()?;
+        let prepared = PreparedMesh::from_moldpack_asset_with_features(
+            asset,
+            lod_index,
+            compressed_textures,
+            self.bc_textures_supported,
+            self.etc2_textures_supported,
+        )
+        .map_err(error)?;
+
+        let previous = self.assets.remove(asset_id);
+        match self.import_prepared_mesh(asset_id, prepared) {
+            Ok(_) => {
+                drop(previous);
+                let invalidated_batches =
+                    batch_cache.map_or(0, |cache| cache.invalidate_asset(&asset.name));
+                Ok(MoldPackReloadReport {
+                    reloaded_assets: vec![asset_id.to_owned()],
+                    geometry_generation: self.geometry_generation,
+                    invalidated_batches,
+                })
+            }
+            Err(err) => {
+                if let Some(prev) = previous {
+                    self.assets.insert(asset_id.to_owned(), prev);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Atomically decode and hot-reload all assets mapped in `asset_ids_by_name` from updated
+    /// `.moldpack` bytes in-place without tearing down the renderer.
+    ///
+    /// Every mapped asset is decoded and validated before any live renderer cache entry is
+    /// replaced; on any error, all previously loaded assets remain intact.
+    pub fn reload_moldpack_bytes(
+        &mut self,
+        bytes: &[u8],
+        asset_ids_by_name: &BTreeMap<String, String>,
+        lod_index: usize,
+        mut batch_cache: Option<&mut MoldPackBatchCache>,
+    ) -> Result<MoldPackReloadReport, RenderError> {
+        self.require_upload_idle()?;
+        let loaded = load_moldpack_bytes(bytes).map_err(error)?;
+
+        // Stage 1: Validate & prepare every target asset off-renderer before mutating state.
+        let mut staged: Vec<(String, String, PreparedMesh)> =
+            Vec::with_capacity(asset_ids_by_name.len());
+        for (asset_name, asset_id) in asset_ids_by_name {
+            let asset = loaded
+                .pack
+                .assets
+                .iter()
+                .find(|a| &a.name == asset_name)
+                .ok_or_else(|| {
+                    error(format!(
+                        "Hot-reload MOLDPAK1 archive does not contain asset '{asset_name}'"
+                    ))
+                })?;
+            let prepared = PreparedMesh::from_moldpack_asset_with_features(
+                asset,
+                lod_index,
+                &loaded.compressed_textures,
+                self.bc_textures_supported,
+                self.etc2_textures_supported,
+            )
+            .map_err(error)?;
+            staged.push((asset_name.clone(), asset_id.clone(), prepared));
+        }
+
+        // Stage 2: Swap assets in-place with full rollback if any upload fails.
+        let mut stashed = Vec::with_capacity(staged.len());
+        let mut reloaded_assets = Vec::with_capacity(staged.len());
+        let mut invalidated_batches = 0usize;
+
+        for (asset_name, asset_id, prepared) in staged {
+            let previous = self.assets.remove(&asset_id);
+            match self.import_prepared_mesh(&asset_id, prepared) {
+                Ok(_) => {
+                    stashed.push((asset_id.clone(), previous));
+                    reloaded_assets.push(asset_id);
+                    if let Some(cache) = batch_cache.as_deref_mut() {
+                        invalidated_batches += cache.invalidate_asset(&asset_name);
+                    }
+                }
+                Err(err) => {
+                    if let Some(prev) = previous {
+                        self.assets.insert(asset_id, prev);
+                    }
+                    for (prev_id, prev_asset) in stashed.into_iter().rev() {
+                        if let Some(prev) = prev_asset {
+                            self.assets.insert(prev_id, prev);
+                        } else {
+                            self.assets.remove(&prev_id);
+                        }
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
+        drop(stashed);
+        Ok(MoldPackReloadReport {
+            reloaded_assets,
+            geometry_generation: self.geometry_generation,
+            invalidated_batches,
+        })
+    }
+
     /// Upload a `WorldStreamer` [`InstanceBatch`] into Kiln's `EINS` instance table cache only
     /// when `batch.dirty` or its monotonic generation has advanced (zero-alloc on clean frames).
     pub fn import_moldpack_instance_batch(
@@ -655,6 +1025,82 @@ impl SceneRenderer {
         };
         self.import_instance_table(&id, &bytes)?;
         Ok(Some((id, count)))
+    }
+
+    /// Configure camera and environment for deterministic headless `.moldpack` visual captures.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn configure_moldpack_capture(
+        &mut self,
+        config: &MoldPackCaptureConfig,
+    ) -> Result<(), RenderError> {
+        self.set_grid(false);
+        self.set_gizmos(false);
+        self.set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": config.target,
+                "yaw": config.yaw,
+                "pitch": config.pitch,
+                "distance": config.distance,
+                "ortho_height": config.distance,
+                "fov_y": config.fov_y,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )?;
+        self.set_environment(
+            &serde_json::json!({
+                "shadows": config.shadows,
+                "fog_density": 0.0
+            })
+            .to_string(),
+        )?;
+        Ok(())
+    }
+
+    /// Render `entities` headlessly, read back RGBA8 + PNG bytes, and compute deterministic
+    /// foreground silhouette bounds relative to the clear background color.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture_moldpack_frame(
+        &mut self,
+        entities: &[RenderEntity],
+    ) -> Result<MoldPackVisualCapture, RenderError> {
+        self.draw_entities(entities, &[])?;
+        let frame = self.capture_rgba()?;
+        let png_bytes = frame.png_bytes()?;
+        let pixel_sha256 = frame.pixel_sha256();
+        let bg = [frame.rgba[0], frame.rgba[1], frame.rgba[2]];
+        let mut non_background_pixels = 0usize;
+        let mut min_x = u32::MAX;
+        let mut min_y = u32::MAX;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+
+        for y in 0..frame.height {
+            for x in 0..frame.width {
+                let idx = ((y * frame.width + x) * 4) as usize;
+                let dr = frame.rgba[idx].abs_diff(bg[0]);
+                let dg = frame.rgba[idx + 1].abs_diff(bg[1]);
+                let db = frame.rgba[idx + 2].abs_diff(bg[2]);
+                if dr.max(dg).max(db) > 4 {
+                    non_background_pixels += 1;
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        let silhouette_bounds = (non_background_pixels > 0).then_some([min_x, min_y, max_x, max_y]);
+
+        Ok(MoldPackVisualCapture {
+            frame,
+            png_bytes,
+            pixel_sha256,
+            non_background_pixels,
+            silhouette_bounds,
+        })
     }
 }
 
@@ -1339,6 +1785,522 @@ mod tests {
         }
         assert_eq!(renderer.render_bundle_misses(), misses_after_first);
         assert_eq!(renderer.render_bundle_hits(), hits_after_first + 4);
+        assert!(renderer.fault.lock().unwrap().is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn make_box_mesh(name: &str, min: [f32; 3], max: [f32; 3]) -> PackMesh {
+        let [x0, y0, z0] = min;
+        let [x1, y1, z1] = max;
+        let positions = vec![
+            // +Z
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+            // -Z
+            [x1, y0, z0],
+            [x0, y0, z0],
+            [x0, y1, z0],
+            [x1, y1, z0],
+            // +X
+            [x1, y0, z1],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x1, y1, z1],
+            // -X
+            [x0, y0, z0],
+            [x0, y0, z1],
+            [x0, y1, z1],
+            [x0, y1, z0],
+            // +Y
+            [x0, y1, z1],
+            [x1, y1, z1],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            // -Y
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y0, z1],
+            [x0, y0, z1],
+        ];
+        let normals = vec![
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, -1.0, 0.0],
+        ];
+        let mut indices = Vec::with_capacity(36);
+        for f in 0..6u32 {
+            let b = f * 4;
+            indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+        }
+        let uvs = vec![[0.0, 0.0]; positions.len()];
+        let tangents = vec![[1.0, 0.0, 0.0, 1.0]; positions.len()];
+        PackMesh {
+            name: name.into(),
+            lod_level: 0,
+            positions,
+            normals,
+            uvs,
+            tangents,
+            colors: Vec::new(),
+            indices: indices.clone(),
+            submeshes: vec![PackSubMesh {
+                material_index: 0,
+                material_slot: 0,
+                index_offset: 0,
+                index_count: indices.len() as u32,
+            }],
+            bounds: (min, max),
+            max_distance_error: 0.0,
+            max_normal_error_deg: 0.0,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn make_animated_character_pack_asset(color: [f32; 4]) -> PackAsset {
+        use engine_assets::moldpack::{Clip, Frame, PackSocket, Pose, PoseKey};
+
+        let id_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let rot_z = |angle: f32| {
+            let (s, c) = angle.sin_cos();
+            [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
+        };
+
+        // 4 bones: root (0,0,0) -> spine (0,0.8,0) -> arm_r (0.45,0.5,0) -> hand_r (0.55,0,0)
+        let rest_t = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.8, 0.0],
+            [0.45, 0.5, 0.0],
+            [0.55, 0.0, 0.0],
+        ];
+        let parents: [Option<u32>; 4] = [None, Some(0), Some(1), Some(2)];
+        let names = ["root", "spine", "arm_r", "hand_r"];
+        let mut world = Vec::new();
+        let mut bones = Vec::new();
+        for i in 0..4 {
+            let local = Mat4::from_translation(Vec3::from_array(rest_t[i]));
+            let w = match parents[i] {
+                Some(p) => world[p as usize] * local,
+                None => local,
+            };
+            world.push(w);
+            bones.push(PackBone {
+                index: i as u32,
+                name: names[i].into(),
+                parent: parents[i],
+                rest_translation: rest_t[i],
+                rest_rotation: id_rot,
+                inverse_bind_matrix: w.inverse().to_cols_array(),
+            });
+        }
+
+        // Torso box bound to spine (bone 1) + arm box bound to arm_r/hand_r (bones 2/3).
+        let torso = make_box_mesh("torso", [-0.35, 0.0, -0.25], [0.35, 1.45, 0.25]);
+        let arm = make_box_mesh("arm", [0.35, 1.12, -0.14], [1.10, 1.42, 0.14]);
+        let torso_verts = torso.positions.len();
+        let arm_verts = arm.positions.len();
+        let mut positions = torso.positions;
+        positions.extend(arm.positions);
+        let mut normals = torso.normals;
+        normals.extend(arm.normals);
+        let mut indices = torso.indices;
+        indices.extend(arm.indices.into_iter().map(|i| i + torso_verts as u32));
+        let mut joints = vec![[1u16, 0, 0, 0]; torso_verts];
+        joints.extend(vec![[2u16, 3, 0, 0]; arm_verts]);
+        let mut weights = vec![[1.0f32, 0.0, 0.0, 0.0]; torso_verts];
+        weights.extend(vec![[0.6f32, 0.4, 0.0, 0.0]; arm_verts]);
+
+        let rest_frames = || {
+            rest_t
+                .iter()
+                .map(|&t| Frame {
+                    translation: t,
+                    rotation: id_rot,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut swing_frames = rest_frames();
+        swing_frames[1].rotation = rot_z(0.28);
+        swing_frames[2].rotation = rot_z(1.15);
+        swing_frames[3].rotation = rot_z(0.55);
+
+        let skin = PackSkin {
+            bones,
+            joints,
+            weights,
+            morph_targets: Vec::new(),
+            clips: vec![
+                Clip {
+                    name: "idle".into(),
+                    keys: vec![
+                        PoseKey {
+                            time: 0.0,
+                            pose: Pose {
+                                local_transforms: rest_frames(),
+                                morph_weights: BTreeMap::new(),
+                            },
+                        },
+                        PoseKey {
+                            time: 1.0,
+                            pose: Pose {
+                                local_transforms: rest_frames(),
+                                morph_weights: BTreeMap::new(),
+                            },
+                        },
+                    ],
+                    events: Vec::new(),
+                },
+                Clip {
+                    name: "attack".into(),
+                    keys: vec![
+                        PoseKey {
+                            time: 0.0,
+                            pose: Pose {
+                                local_transforms: rest_frames(),
+                                morph_weights: BTreeMap::new(),
+                            },
+                        },
+                        PoseKey {
+                            time: 0.5,
+                            pose: Pose {
+                                local_transforms: swing_frames,
+                                morph_weights: BTreeMap::new(),
+                            },
+                        },
+                        PoseKey {
+                            time: 1.0,
+                            pose: Pose {
+                                local_transforms: rest_frames(),
+                                morph_weights: BTreeMap::new(),
+                            },
+                        },
+                    ],
+                    events: Vec::new(),
+                },
+            ],
+            ragdoll_capsules: Vec::new(),
+            sockets: vec![PackSocket {
+                name: "weapon_hand_r".into(),
+                bone_index: 3,
+                bone_name: "hand_r".into(),
+                local_translation: [0.05, 0.0, 0.0],
+                local_rotation_quat: [0.0, 0.0, 0.0, 1.0],
+            }],
+        };
+
+        let uvs = vec![[0.0, 0.0]; positions.len()];
+        let tangents = vec![[1.0, 0.0, 0.0, 1.0]; positions.len()];
+        PackAsset {
+            name: "hero_skinned".into(),
+            materials: vec![PackMaterial {
+                name: Some("hero_armor".into()),
+                base_color: color,
+                metallic: 0.25,
+                roughness: 0.45,
+                ..PackMaterial::default()
+            }],
+            textures: Vec::new(),
+            lods: vec![PackMesh {
+                name: "hero_skinned_lod0".into(),
+                lod_level: 0,
+                positions,
+                normals,
+                uvs,
+                tangents,
+                colors: Vec::new(),
+                indices: indices.clone(),
+                submeshes: vec![PackSubMesh {
+                    material_index: 0,
+                    material_slot: 0,
+                    index_offset: 0,
+                    index_count: indices.len() as u32,
+                }],
+                bounds: ([-0.35, 0.0, -0.25], [1.10, 1.45, 0.25]),
+                max_distance_error: 0.0,
+                max_normal_error_deg: 0.0,
+            }],
+            colliders: Vec::new(),
+            skin: Some(skin),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn make_weapon_pack_asset(color: [f32; 4]) -> PackAsset {
+        PackAsset {
+            name: "socket_sword".into(),
+            materials: vec![PackMaterial {
+                name: Some("sword_steel".into()),
+                base_color: color,
+                metallic: 0.65,
+                roughness: 0.25,
+                ..PackMaterial::default()
+            }],
+            textures: Vec::new(),
+            lods: vec![make_box_mesh(
+                "socket_sword_lod0",
+                [-0.08, 0.0, -0.06],
+                [0.08, 0.95, 0.06],
+            )],
+            colliders: Vec::new(),
+            skin: None,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn moldpack_live_gpu_skinning_bone_sockets_and_headless_visual_capture_delta() {
+        let Ok(mut renderer) =
+            pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        else {
+            return;
+        };
+        renderer
+            .configure_moldpack_capture(&MoldPackCaptureConfig {
+                target: [0.35, 1.0, 0.0],
+                yaw: 0.0,
+                pitch: 0.12,
+                distance: 4.2,
+                fov_y: 0.85,
+                shadows: false,
+            })
+            .unwrap();
+
+        let hero_id = format!("{:064x}", 0x5100_u64);
+        let sword_id = format!("{:064x}", 0x5101_u64);
+        let hero_asset = make_animated_character_pack_asset([0.22, 0.52, 0.82, 1.0]);
+        let sword_asset = make_weapon_pack_asset([0.92, 0.78, 0.25, 1.0]);
+        renderer
+            .import_moldpack_asset(&hero_id, &hero_asset, 0, &[])
+            .unwrap();
+        renderer
+            .import_moldpack_asset(&sword_id, &sword_asset, 0, &[])
+            .unwrap();
+
+        let evaluator =
+            MoldPackPoseEvaluator::from_pack_skin(hero_asset.skin.as_ref().unwrap()).unwrap();
+        let blender = MoldPackAnimBlender::new(evaluator.clone());
+
+        let mut sockets = MoldPackBoneSockets::new();
+        sockets
+            .attach_to_bone_socket(
+                "hero-actor",
+                "main_hand_sword",
+                "weapon_hand_r",
+                engine_assets::NodeTransform {
+                    translation: [0.0, 0.0, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                },
+                &sword_id,
+            )
+            .unwrap();
+
+        let hero_tf = engine_assets::NodeTransform {
+            translation: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+
+        // Frame A at t=0.0 (idle/attack start)
+        let pose_t0 = evaluator.evaluate_clip("attack", 0.0, true).unwrap();
+        let entities_t0 = build_moldpack_character_entities(
+            "hero-actor",
+            &hero_id,
+            &hero_tf,
+            &evaluator,
+            &pose_t0,
+            &sockets,
+        );
+        assert_eq!(entities_t0.len(), 2);
+        pollster::block_on(
+            renderer
+                .prepare_scene_render_pipeline(&entities_t0)
+                .unwrap(),
+        )
+        .unwrap();
+        let cap_t0 = renderer.capture_moldpack_frame(&entities_t0).unwrap();
+
+        // Confirm valid PNG header, non-blank output, valid silhouette, and exact GPU skin upload bytes.
+        assert!(cap_t0.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(
+            cap_t0.non_background_pixels > 200,
+            "t=0.0 capture must be visibly non-blank (got {} fg pixels)",
+            cap_t0.non_background_pixels
+        );
+        let bounds_t0 = cap_t0
+            .silhouette_bounds
+            .expect("t=0.0 capture must have valid silhouette bounds");
+        assert!(bounds_t0[0] < bounds_t0[2] && bounds_t0[1] < bounds_t0[3]);
+        let caps_t0: serde_json::Value =
+            serde_json::from_str(&renderer.capabilities_json()).unwrap();
+        assert_eq!(caps_t0["skinning"]["skin_palettes_uploaded"], 1);
+        assert_eq!(caps_t0["skinning"]["skin_bytes_uploaded"], (4 * 64) as u64);
+
+        // Frame B at t=0.5 (blended idle->attack peak swing)
+        let pose_t5 = blender
+            .crossfade_clips("idle", 0.5, true, "attack", 0.5, true, 0.9)
+            .unwrap();
+        let entities_t5 = build_moldpack_character_entities(
+            "hero-actor",
+            &hero_id,
+            &hero_tf,
+            &evaluator,
+            &pose_t5,
+            &sockets,
+        );
+        let cap_t5 = renderer.capture_moldpack_frame(&entities_t5).unwrap();
+        assert!(cap_t5.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(cap_t5.non_background_pixels > 200);
+        let bounds_t5 = cap_t5
+            .silhouette_bounds
+            .expect("t=0.5 capture must have valid silhouette bounds");
+        assert!(bounds_t5[0] < bounds_t5[2] && bounds_t5[1] < bounds_t5[3]);
+
+        // Measurable visual frame delta between animation timestamps t=0.0 and t=0.5!
+        let delta = compare_moldpack_captures(&cap_t0, &cap_t5).unwrap();
+        assert_ne!(delta.sha256_a, delta.sha256_b);
+        assert!(
+            delta.changed_pixels > 100,
+            "t=0.0 vs t=0.5 skinned animation + socket swing must produce measurable frame delta: {delta:?}"
+        );
+        assert!(
+            delta.mean_abs_rgb_diff > 0.3,
+            "mean RGB diff must be clearly measurable: {delta:?}"
+        );
+        assert!(renderer.fault.lock().unwrap().is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn moldpack_hot_reload_replaces_asset_atomically_updates_pixels_and_leaks_zero_resources() {
+        let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([96, 96]))
+        else {
+            return;
+        };
+        renderer
+            .configure_moldpack_capture(&MoldPackCaptureConfig {
+                target: [0.0, 0.5, 0.0],
+                yaw: 0.0,
+                pitch: 0.1,
+                distance: 3.0,
+                fov_y: 0.8,
+                shadows: false,
+            })
+            .unwrap();
+
+        let prop_id = format!("{:064x}", 0x6200_u64);
+        let asset_v1 = make_weapon_pack_asset([0.15, 0.25, 0.90, 1.0]);
+        renderer
+            .import_moldpack_asset(&prop_id, &asset_v1, 0, &[])
+            .unwrap();
+        let initial_asset_count = renderer.assets.len();
+
+        let mut cache = MoldPackBatchCache::new();
+        let batch = InstanceBatch {
+            asset_name: "socket_sword".into(),
+            lod_index: 0,
+            transforms: vec![Mat4::IDENTITY.to_cols_array()],
+            generation: 1,
+            dirty: true,
+        };
+        assert!(
+            renderer
+                .import_moldpack_instance_batch(&batch, &mut cache)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(cache.len(), 1);
+
+        let tf = engine_assets::NodeTransform {
+            translation: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let entities = [base_moldpack_render_entity("prop", &prop_id, &tf, None)];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        let cap_v1 = renderer.capture_moldpack_frame(&entities).unwrap();
+        assert!(cap_v1.non_background_pixels > 50);
+
+        // 1. Failed hot-reload (corrupt bytes) must roll back cleanly without touching live asset!
+        let mut map = BTreeMap::new();
+        map.insert("socket_sword".to_owned(), prop_id.clone());
+        assert!(
+            renderer
+                .reload_moldpack_bytes(b"NOT_A_MOLDPACK", &map, 0, Some(&mut cache))
+                .is_err()
+        );
+        assert_eq!(renderer.assets.len(), initial_asset_count);
+        assert_eq!(cache.len(), 1);
+        let cap_after_err = renderer.capture_moldpack_frame(&entities).unwrap();
+        assert_eq!(cap_after_err.pixel_sha256, cap_v1.pixel_sha256);
+
+        // 2. Repeated atomic hot-reloads via reload_moldpack_bytes & reload_moldpack_asset:
+        //    zero resource growth, monotonic geometry_generation, batch cache invalidation, and visible pixel update!
+        let mut prev_gen = renderer.geometry_generation;
+        let colors = [
+            [0.95, 0.20, 0.15, 1.0],
+            [0.15, 0.90, 0.25, 1.0],
+            [0.95, 0.85, 0.15, 1.0],
+        ];
+        for (idx, color) in colors.into_iter().enumerate() {
+            let updated_asset = make_weapon_pack_asset(color);
+            let report = if idx % 2 == 0 {
+                let pack = engine_assets::moldpack::MoldPack {
+                    assets: vec![updated_asset],
+                    scenes: Vec::new(),
+                };
+                let bytes = pack.to_bytes().unwrap();
+                renderer
+                    .reload_moldpack_bytes(&bytes, &map, 0, Some(&mut cache))
+                    .unwrap()
+            } else {
+                renderer
+                    .reload_moldpack_asset(&prop_id, &updated_asset, 0, &[], Some(&mut cache))
+                    .unwrap()
+            };
+            assert_eq!(report.reloaded_assets, vec![prop_id.clone()]);
+            assert!(report.geometry_generation > prev_gen);
+            prev_gen = report.geometry_generation;
+            assert_eq!(
+                renderer.assets.len(),
+                initial_asset_count,
+                "in-place hot-reload must not leak or duplicate asset entries"
+            );
+            if idx == 0 {
+                assert_eq!(report.invalidated_batches, 1);
+                assert!(cache.is_empty());
+            }
+        }
+
+        let cap_v_final = renderer.capture_moldpack_frame(&entities).unwrap();
+        let delta = compare_moldpack_captures(&cap_v1, &cap_v_final).unwrap();
+        assert_ne!(delta.sha256_a, delta.sha256_b);
+        assert!(
+            delta.changed_pixels > 50,
+            "hot-reloaded material color must visibly update rendered pixels: {delta:?}"
+        );
         assert!(renderer.fault.lock().unwrap().is_none());
     }
 }

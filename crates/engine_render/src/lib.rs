@@ -23,8 +23,12 @@ mod renderer_tests;
 pub use platform::{Admission, RenderError};
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 pub use renderer::{
-    MoldPackBatchCache, PreparedMesh, PreparedTexture, RenderAssetRefs, RenderFrameStats,
-    RenderStatus, SceneRenderer, UiUploadMode, UploadProgress,
+    BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose, MoldPackAnimBlender,
+    MoldPackBatchCache, MoldPackBoneSockets, MoldPackPoseEvaluator, MoldPackReloadReport,
+    PreparedMesh, PreparedTexture, RenderAssetRefs, RenderFrameStats, RenderStatus,
+    ResolvedSocketTransform, SceneRenderer, UiUploadMode, UploadProgress,
+    build_moldpack_character_entities, moldpack_skinned_render_entity,
+    moldpack_socket_render_entities,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -130,7 +134,10 @@ fn error<E: IntoRenderError>(message: E) -> RenderError {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
-pub use renderer::{CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE, OutlinePrepass};
+pub use renderer::{
+    CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE, MoldPackCaptureConfig, MoldPackFrameDelta,
+    MoldPackVisualCapture, OutlinePrepass, compare_moldpack_captures,
+};
 
 #[cfg(feature = "allocation-tracing")]
 pub mod allocation_probe;
