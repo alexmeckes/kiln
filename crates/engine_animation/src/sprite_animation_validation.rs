@@ -5,45 +5,64 @@ use engine_model::{Diagnostic, ValidationContext};
 pub fn sprite_animation_source_hash(source: &SpriteAnimation) -> Result<String, String> {
     engine_core::canonical_hash(&("engine-sprite-animation-v1", source))
 }
+const MAX_CACHED_SOURCES: usize = 16;
+
 thread_local! {
-    /// Pure 1-entry thread-local memo mapping a validated `SpriteAnimation` to
-    /// its deterministic SHA-256 digest. Pure function of `SpriteAnimation`:
-    /// only caches values that have passed `validate_sprite_animation` and
-    /// never affects state, snapshots, or checkpoints.
-    static LAST_VALID_SOURCE: std::cell::RefCell<Option<(SpriteAnimation, String)>> =
-        const { std::cell::RefCell::new(None) };
+    /// Bounded thread-local LRU memo mapping validated `SpriteAnimation`
+    /// definitions to their deterministic SHA-256 digests. Pure function of
+    /// `SpriteAnimation`: only caches values that have passed
+    /// `validate_sprite_animation` and never affects state, snapshots, or
+    /// checkpoints.
+    static LAST_VALID_SOURCES: std::cell::RefCell<Vec<(SpriteAnimation, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 pub(super) fn with_cached_source_hash<R>(
     source: &SpriteAnimation,
     f: impl FnOnce(&str) -> Result<R, String>,
 ) -> Result<R, String> {
-    LAST_VALID_SOURCE.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let matches = slot.as_ref().is_some_and(|(cached, _)| cached == source);
-        if !matches {
-            validate_sprite_animation(source)?;
-            let hash = sprite_animation_source_hash(source)?;
-            *slot = Some((source.clone(), hash));
+    LAST_VALID_SOURCES.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(pos) = cache.iter().position(|(cached, _)| cached == source) {
+            if pos != 0 {
+                cache[..=pos].rotate_right(1);
+            }
+            return f(&cache[0].1);
         }
-        f(&slot.as_ref().unwrap().1)
+        validate_sprite_animation(source)?;
+        let hash = sprite_animation_source_hash(source)?;
+        if cache.len() >= MAX_CACHED_SOURCES {
+            cache.pop();
+        }
+        cache.insert(0, (source.clone(), hash));
+        f(&cache[0].1)
     })
 }
-/// One caller-local source memo. Exact typed equality permits reuse only within
-/// this immutable observation or serial pass. Nothing survives a tick/draw or
-/// enters a checkpoint, and every actor's state is checked against the digest.
-#[derive(Default)]
+/// Zero-allocation caller-local scratch holding the last resolved SHA-256 hex
+/// digest on the stack so loops never clone `SpriteAnimation` or allocate a
+/// `String` on cache hits in `LAST_VALID_SOURCES`.
 pub(super) struct SourceMemo {
-    source: Option<SpriteAnimation>,
-    hash: String,
+    hash_buf: [u8; 64],
+    hash_len: usize,
+}
+impl Default for SourceMemo {
+    fn default() -> Self {
+        Self {
+            hash_buf: [0; 64],
+            hash_len: 0,
+        }
+    }
 }
 impl SourceMemo {
     pub fn hash(&mut self, source: &SpriteAnimation) -> Result<&str, String> {
-        if self.source.as_ref() != Some(source) {
-            let hash = with_cached_source_hash(source, |hash| Ok(hash.to_owned()))?;
-            self.source = Some(source.clone());
-            self.hash = hash;
-        }
-        Ok(&self.hash)
+        let len = with_cached_source_hash(source, |hash| {
+            let bytes = hash.as_bytes();
+            debug_assert!(bytes.len() <= self.hash_buf.len());
+            self.hash_buf[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
+        })?;
+        self.hash_len = len;
+        Ok(std::str::from_utf8(&self.hash_buf[..self.hash_len])
+            .expect("canonical SHA-256 hex is valid UTF-8"))
     }
 }
 fn name(value: &str) -> bool {

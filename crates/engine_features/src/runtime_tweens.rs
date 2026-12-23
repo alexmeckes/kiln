@@ -378,14 +378,15 @@ fn update_domain<const INDEX: usize>(
     update(world, Some(&domain))
 }
 fn update(world: &mut EngineWorld, domain: Option<&str>) -> Result<(), String> {
+    if world.extension::<SequenceTargetRegistry>().is_none() {
+        return Err("Missing tween target registry".into());
+    }
+    let state = world.resource::<Tweens>().ok_or("Missing runtime tweens")?;
+    if state.entries.is_empty() {
+        return Ok(());
+    }
+    let entries = state.entries.values().cloned().collect::<Vec<_>>();
     let registry = targets(world)?;
-    let entries = world
-        .resource::<Tweens>()
-        .ok_or("Missing runtime tweens")?
-        .entries
-        .values()
-        .cloned()
-        .collect::<Vec<_>>();
     for mut entry in entries {
         if world.entity_lifetime(&entry.owner.entity_id).as_ref() != Some(&entry.owner) {
             world
