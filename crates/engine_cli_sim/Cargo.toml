@@ -5,7 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-default = []
+default = ["physics3d", "physics2d", "text-shaping"]
+physics3d = ["engine_runtime/physics3d"]
+physics2d = ["engine_runtime/physics2d"]
+text-shaping = ["engine_runtime/text-shaping"]
 platform-mock = ["dep:engine_platform", "dep:engine_platform_host"]
 full = [
     "engine_cli_core/clap",
