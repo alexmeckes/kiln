@@ -221,6 +221,17 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         Some(span),
                     ));
                 }
+                let lit_idx = match args[0] {
+                    VmValue::LitStr(idx) => u16::try_from(idx).ok(),
+                    _ => None,
+                };
+                if let Some(ready) = self
+                    .host
+                    .cooldown_ready_fast(lit_idx, cd_name, interval as u64)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?
+                {
+                    return Ok(VmValue::Bool(ready));
+                }
                 // Reuse scratch key buffer to avoid per-call heap allocation.
                 self.scratch.key_buf.clear();
                 let _ = write!(
@@ -247,7 +258,14 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
             }
             WorldBuiltin::GetVar => {
                 let key = expect_key_arg(name, args, strings, owned, span)?;
-                if let Some(val) = self.host.get_var(key) {
+                let val = if let VmValue::LitStr(idx) = args[0]
+                    && let Ok(lit_idx) = u16::try_from(idx)
+                {
+                    self.host.get_var_lit(lit_idx, key)
+                } else {
+                    self.host.get_var(key)
+                };
+                if let Some(val) = val {
                     Ok(VmValue::from_script(val, &mut self.scratch.owned_strings))
                 } else {
                     Ok(args.get(1).copied().unwrap_or(VmValue::Null))
@@ -263,7 +281,14 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         Some(span),
                     )
                 })?;
-                if let Some(val) = self.host.get_global(key).or_else(|| self.host.get_var(key)) {
+                let val = if let VmValue::LitStr(idx) = args[0]
+                    && let Ok(lit_idx) = u16::try_from(idx)
+                {
+                    self.host.get_var_or_lit(lit_idx, key)
+                } else {
+                    self.host.get_global(key).or_else(|| self.host.get_var(key))
+                };
+                if let Some(val) = val {
                     Ok(VmValue::from_script(val, &mut self.scratch.owned_strings))
                 } else {
                     Ok(args[1])
@@ -280,14 +305,26 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     )
                 })?;
                 let val = args[1].to_script_canonical(strings, owned);
-                self.host
-                    .set_var(key, val)
-                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                let res = if let VmValue::LitStr(idx) = args[0]
+                    && let Ok(lit_idx) = u16::try_from(idx)
+                {
+                    self.host.set_var_lit(lit_idx, key, val)
+                } else {
+                    self.host.set_var(key, val)
+                };
+                res.map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(VmValue::Null)
             }
             WorldBuiltin::GetGlobal | WorldBuiltin::GameGet => {
                 let key = expect_key_arg(name, args, strings, owned, span)?;
-                if let Some(val) = self.host.get_global(key) {
+                let val = if let VmValue::LitStr(idx) = args[0]
+                    && let Ok(lit_idx) = u16::try_from(idx)
+                {
+                    self.host.get_global_lit(lit_idx, key)
+                } else {
+                    self.host.get_global(key)
+                };
+                if let Some(val) = val {
                     Ok(VmValue::from_script(val, &mut self.scratch.owned_strings))
                 } else {
                     Ok(args.get(1).copied().unwrap_or(VmValue::Null))
@@ -304,9 +341,14 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     )
                 })?;
                 let val = args[1].to_script_canonical(strings, owned);
-                self.host
-                    .set_global(key, val)
-                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                let res = if let VmValue::LitStr(idx) = args[0]
+                    && let Ok(lit_idx) = u16::try_from(idx)
+                {
+                    self.host.set_global_lit(lit_idx, key, val)
+                } else {
+                    self.host.set_global(key, val)
+                };
+                res.map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(VmValue::Null)
             }
             WorldBuiltin::GameAdd => {

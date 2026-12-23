@@ -11,13 +11,20 @@ const MIN_RELATIVE_AREA: f64 = 1e-8;
 
 /// Positive coefficients in ascending authored sample-index order. Pairwise
 /// interpolation consumes this same sequence for poses and motion deltas.
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Selection {
-    pub contributors: Vec<(usize, f32)>,
+    contributors: [(usize, f32); 3],
+    len: usize,
 }
 impl Selection {
+    #[inline]
+    pub(super) fn as_slice(&self) -> &[(usize, f32)] {
+        &self.contributors[..self.len]
+    }
     fn vertex(index: usize) -> Self {
         Self {
-            contributors: vec![(index, 1.)],
+            contributors: [(index, 1.), (0, 0.), (0, 0.)],
+            len: 1,
         }
     }
     fn edge(edge: Edge, amount: f64) -> Self {
@@ -28,7 +35,8 @@ impl Selection {
             Self::vertex(edge[1])
         } else {
             Self {
-                contributors: vec![(edge[0], 1. - t), (edge[1], t)],
+                contributors: [(edge[0], 1. - t), (edge[1], t), (0, 0.)],
+                len: 2,
             }
         }
     }
@@ -254,25 +262,46 @@ pub(super) fn select(samples: &[BlendSample2d], triangles: &[[usize; 3]], p: Poi
     if let Some(index) = samples.iter().position(|sample| point(sample) == p) {
         return Selection::vertex(index);
     }
-    let mut edge_counts = BTreeMap::<Edge, usize>::new();
+    // Bounded by MAX_TRIANGLES = 32 -> at most 96 directed edges; sort and count on stack.
+    let mut raw_edges = [[0usize; 2]; 96];
+    let mut raw_edge_len = 0usize;
     for triangle in triangles {
         for [a, b] in edges(*triangle) {
-            *edge_counts.entry(sorted_edge(a, b)).or_default() += 1;
+            raw_edges[raw_edge_len] = sorted_edge(a, b);
+            raw_edge_len += 1;
         }
     }
-    for edge in edge_counts.keys() {
+    raw_edges[..raw_edge_len].sort_unstable();
+    let mut unique_edges = [([0usize; 2], 0u8); 96];
+    let mut unique_len = 0usize;
+    let mut i = 0usize;
+    while i < raw_edge_len {
+        let edge = raw_edges[i];
+        let mut count = 1u8;
+        i += 1;
+        while i < raw_edge_len && raw_edges[i] == edge {
+            count = count.saturating_add(1);
+            i += 1;
+        }
+        unique_edges[unique_len] = (edge, count);
+        unique_len += 1;
+    }
+    for &(edge, _) in &unique_edges[..unique_len] {
         let a = point(&samples[edge[0]]);
         let b = point(&samples[edge[1]]);
         if on_segment(p, a, b) {
-            return Selection::edge(*edge, projection(p, a, b).0);
+            return Selection::edge(edge, projection(p, a, b).0);
         }
     }
-    let mut ordered = triangles.to_vec();
-    for triangle in &mut ordered {
-        triangle.sort();
+    let mut ordered = [[0usize; 3]; 32];
+    let tri_len = triangles.len();
+    for (dst, &tri) in ordered[..tri_len].iter_mut().zip(triangles.iter()) {
+        let mut t = tri;
+        t.sort_unstable();
+        *dst = t;
     }
-    ordered.sort();
-    for triangle in ordered {
+    ordered[..tri_len].sort_unstable();
+    for &triangle in &ordered[..tri_len] {
         let [a, b, c] = triangle.map(|id| point(&samples[id]));
         let area = orient(a, b, c);
         let weights = [
@@ -282,21 +311,22 @@ pub(super) fn select(samples: &[BlendSample2d], triangles: &[[usize; 3]], p: Poi
         ];
         if weights.iter().all(|weight| *weight >= 0.) {
             let total: f64 = weights.iter().sum();
-            let contributors = triangle
-                .into_iter()
-                .zip(weights)
-                .filter_map(|(index, weight)| {
-                    let weight = (weight / total) as f32;
-                    (weight > 0.).then_some((index, weight))
-                })
-                .collect();
-            return Selection { contributors };
+            let mut contributors = [(0usize, 0.0f32); 3];
+            let mut len = 0usize;
+            for (index, weight) in triangle.into_iter().zip(weights) {
+                let weight = (weight / total) as f32;
+                if weight > 0. {
+                    contributors[len] = (index, weight);
+                    len += 1;
+                }
+            }
+            return Selection { contributors, len };
         }
     }
     // Convex admission makes the nearest point unique. Equal endpoint distances
     // still use lexicographic edge indices as an explicit deterministic tie-break.
     let mut nearest = None;
-    for (edge, count) in edge_counts {
+    for &(edge, count) in &unique_edges[..unique_len] {
         if count != 1 {
             continue;
         }

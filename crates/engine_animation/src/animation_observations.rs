@@ -1,5 +1,5 @@
 use crate::{AnimationController, AnimationControllerEventKind, Rig, SpriteAnimation};
-use engine_core::{Component, EngineBuilder, EngineWorld, MAX_TICK};
+use engine_core::{Component, EngineBuilder, EngineWorld, EntityHandle, MAX_TICK};
 use engine_model::{Diagnostic, ValidationContext};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -215,8 +215,38 @@ pub fn begin_frame(
     id: &str,
     producer: AnimationProducer,
 ) -> Result<(), String> {
+    if let Some(handle) = world.entity_handle(id) {
+        return begin_frame_by_handle(world, handle, producer);
+    }
     let tick = world.tick();
-    let (has_obs, has_stream) = match world.get::<AnimationObservations>(id) {
+    let hash = source_hash(world, id, producer)?;
+    world.insert(id, AnimationObservations::default())?;
+    let stream = world
+        .get_mut::<AnimationObservations>(id)
+        .unwrap()
+        .streams
+        .entry(producer)
+        .or_insert_with(|| AnimationObservationStream {
+            source_hash: hash,
+            frames: Vec::new(),
+        });
+    if stream.frames.len() == 2 {
+        stream.frames.remove(0);
+    }
+    stream.frames.push(AnimationObservationFrame {
+        tick,
+        occurrences: Vec::new(),
+    });
+    Ok(())
+}
+
+pub(crate) fn begin_frame_by_handle(
+    world: &mut EngineWorld,
+    handle: EntityHandle,
+    producer: AnimationProducer,
+) -> Result<(), String> {
+    let tick = world.tick();
+    let (has_obs, has_stream) = match world.get_by_handle::<AnimationObservations>(handle) {
         Some(value) => match value.streams.get(&producer) {
             Some(stream) => {
                 if stream.frames.last().is_some_and(|frame| frame.tick == tick) {
@@ -230,7 +260,7 @@ pub fn begin_frame(
     };
     if has_stream {
         let stream = world
-            .get_mut::<AnimationObservations>(id)
+            .get_mut_by_handle::<AnimationObservations>(handle)
             .unwrap()
             .streams
             .get_mut(&producer)
@@ -252,12 +282,16 @@ pub fn begin_frame(
         });
         return Ok(());
     }
-    let hash = source_hash(world, id, producer)?;
+    let id = world
+        .entity_id(handle)
+        .ok_or("Unknown entity for animation observation")?
+        .to_owned();
+    let hash = source_hash(world, &id, producer)?;
     if !has_obs {
-        world.insert(id, AnimationObservations::default())?;
+        world.insert(&id, AnimationObservations::default())?;
     }
     let stream = world
-        .get_mut::<AnimationObservations>(id)
+        .get_mut_by_handle::<AnimationObservations>(handle)
         .unwrap()
         .streams
         .entry(producer)
