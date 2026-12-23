@@ -3,8 +3,8 @@
 
 use super::cli::{BotPolicyKind, PlaytestRequest, validate_request};
 use super::config::{
-    ResolvedConfig, build_simulation, project_plane, resolve_config, resolve_scene_path,
-    to_grid_cell,
+    LossPointerKind, ResolvedConfig, build_episode_simulation, project_plane, resolve_config,
+    resolve_scene_path, to_grid_cell,
 };
 use super::policies::BotEpisodeState;
 use super::telemetry::{
@@ -17,11 +17,12 @@ use crate::project::Project;
 use crate::scenario::read_engine_pointer;
 use crate::store::SceneStore;
 use engine_core::{Engine, Transform};
+use engine_features::script_vm::{ScriptState, ScriptValue};
 use engine_model::Scene;
 use engine_model::parallel::ParallelPool;
 use engine_runtime::ApplicationFactory;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 #[derive(Clone, Debug)]
@@ -188,11 +189,11 @@ fn run_single_episode(
     seed: u64,
     factory: Option<ApplicationFactory>,
 ) -> Result<EpisodeResult, String> {
-    let mut sim = build_simulation(scene, seed, factory)?;
+    let mut sim = build_episode_simulation(scene, seed, factory, config.disable_presentation)?;
     let mut rng = DeterministicRng::from_seed(seed, policy.salt());
-    let mut bot_state = BotEpisodeState::new(config.hold_ticks);
+    let mut bot_state = BotEpisodeState::new(policy, config.hold_ticks);
 
-    let mut visited_cells: BTreeMap<(i32, i32), u32> = BTreeMap::new();
+    let mut visited_cells: HashMap<(i32, i32), u32> = HashMap::new();
     let mut target_min_dist: Vec<f32> = vec![f32::INFINITY; config.reach_targets.len()];
     let mut action_ticks: BTreeMap<String, u64> = BTreeMap::new();
     let mut total_active_action_ticks: u64 = 0;
@@ -203,7 +204,7 @@ fn run_single_episode(
     let mut final_score: Option<f64> = None;
 
     // Sample initial position & target distances at tick 0.
-    observe_spatial(
+    let mut player_spatial = observe_spatial(
         sim.engine(),
         config,
         &mut visited_cells,
@@ -213,19 +214,43 @@ fn run_single_episode(
         &mut longest_stall,
     );
 
+    let score_script_key = config
+        .score_pointer
+        .as_deref()
+        .and_then(parse_script_global_pointer);
+    let win_script_key = config
+        .win_pointer
+        .as_deref()
+        .and_then(parse_script_global_pointer);
+    let loss_script_key = config
+        .loss_pointer
+        .as_deref()
+        .and_then(parse_script_global_pointer);
+
     let mut outcome = EpisodeOutcomeKind::Timeout;
     let mut ticks_completed: u32 = 0;
     let mut fault_msg: Option<String> = None;
 
     for tick in 0..config.max_ticks {
-        let input = bot_state.next_input(policy, tick, sim.engine(), config, &mut rng);
+        let input = bot_state.prepare_input(
+            tick,
+            player_spatial,
+            &visited_cells,
+            sim.engine(),
+            config,
+            &mut rng,
+        );
         for (name, val) in &input.actions {
             if val.abs() > 1e-4 {
-                *action_ticks.entry(name.clone()).or_insert(0) += 1;
+                if let Some(count) = action_ticks.get_mut(name.as_str()) {
+                    *count += 1;
+                } else {
+                    action_ticks.insert(name.clone(), 1);
+                }
                 total_active_action_ticks += 1;
             }
         }
-        if let Err(err) = sim.engine_mut().step(input) {
+        if let Err(err) = sim.engine_mut().step_reusing_input(input) {
             ticks_completed = tick + 1;
             outcome = EpisodeOutcomeKind::Fault;
             fault_msg = Some(err);
@@ -233,7 +258,7 @@ fn run_single_episode(
         }
         ticks_completed = tick + 1;
 
-        observe_spatial(
+        player_spatial = observe_spatial(
             sim.engine(),
             config,
             &mut visited_cells,
@@ -243,30 +268,62 @@ fn run_single_episode(
             &mut longest_stall,
         );
 
-        let mut cached_hash = None;
-        if let Some(score_ptr) = config.score_pointer.as_deref()
-            && let Some(val) = read_pointer_fast(sim.engine(), &mut cached_hash, score_ptr)?
+        let mut reader = TickPointerReader::default();
+        if let Some(key) = score_script_key.as_deref() {
+            if let Some(sv) = read_script_global(sim.engine(), key)
+                && let Some(num) = sv.as_f64()
+                && num.is_finite()
+            {
+                final_score = Some(num);
+            }
+        } else if let Some(score_ptr) = config.score_pointer.as_deref()
+            && let Some(val) = reader.read(sim.engine(), score_ptr)?
             && let Some(num) = val.as_f64()
             && num.is_finite()
         {
             final_score = Some(num);
         }
 
-        if let Some(win_ptr) = config.win_pointer.as_deref()
-            && let Some(val) = read_pointer_fast(sim.engine(), &mut cached_hash, win_ptr)?
+        if let Some(key) = win_script_key.as_deref() {
+            if let Some(sv) = read_script_global(sim.engine(), key)
+                && matches_win_script_value(sv, config.win_value.as_ref())
+            {
+                outcome = EpisodeOutcomeKind::Win;
+                break;
+            }
+        } else if let Some(win_ptr) = config.win_pointer.as_deref()
+            && let Some(val) = reader.read(sim.engine(), win_ptr)?
             && matches_win_condition(&val, config.win_value.as_ref())
         {
             outcome = EpisodeOutcomeKind::Win;
             break;
         }
 
-        if let Some(loss_ptr) = config.loss_pointer.as_deref()
-            && let Some(val) = read_pointer_fast(sim.engine(), &mut cached_hash, loss_ptr)?
-            && matches_loss_condition(loss_ptr, &val, config.loss_value.as_ref())
+        if let Some(key) = loss_script_key.as_deref() {
+            if let Some(sv) = read_script_global(sim.engine(), key)
+                && matches_loss_script_value(
+                    config.loss_pointer_kind,
+                    sv,
+                    config.loss_value.as_ref(),
+                )
+            {
+                outcome = EpisodeOutcomeKind::Loss;
+                break;
+            }
+        } else if let Some(loss_ptr) = config.loss_pointer.as_deref()
+            && let Some(val) = reader.read(sim.engine(), loss_ptr)?
+            && matches_loss_condition(config.loss_pointer_kind, &val, config.loss_value.as_ref())
         {
             outcome = EpisodeOutcomeKind::Loss;
             break;
         }
+    }
+
+    if outcome != EpisodeOutcomeKind::Fault
+        && let Err(err) = sim.engine_mut().validate_full()
+    {
+        outcome = EpisodeOutcomeKind::Fault;
+        fault_msg = Some(err);
     }
 
     Ok(EpisodeResult {
@@ -276,24 +333,152 @@ fn run_single_episode(
         final_score,
         fault: fault_msg,
         longest_stall_ticks: longest_stall,
-        visited_cells,
+        visited_cells: visited_cells.into_iter().collect(),
         target_min_dist,
         action_ticks,
         total_active_action_ticks,
     })
 }
 
-fn read_pointer_fast(
-    engine: &Engine,
-    cached_hash: &mut Option<String>,
-    pointer: &str,
-) -> Result<Option<Value>, String> {
-    match read_engine_pointer(engine, cached_hash, pointer)? {
-        Some(opt) => Ok(opt),
-        None => {
-            let snap = engine.snapshot()?;
-            let val = serde_json::to_value(&snap).map_err(|e| e.to_string())?;
-            Ok(val.pointer(pointer).cloned())
+const SCRIPT_GLOBAL_PREFIX: &str = "/resources/engine.script_state@1/globals/";
+
+fn parse_script_global_pointer(pointer: &str) -> Option<String> {
+    let raw_key = pointer.strip_prefix(SCRIPT_GLOBAL_PREFIX)?;
+    if raw_key.is_empty() || raw_key.contains('/') {
+        return None;
+    }
+    Some(raw_key.replace("~1", "/").replace("~0", "~"))
+}
+
+fn read_script_global<'a>(engine: &'a Engine, key: &str) -> Option<&'a ScriptValue> {
+    engine.world().resource::<ScriptState>()?.globals.get(key)
+}
+
+fn script_value_to_json(value: &ScriptValue) -> Value {
+    match value {
+        ScriptValue::Null => Value::Null,
+        ScriptValue::Bool(b) => Value::Bool(*b),
+        ScriptValue::Int(i) => Value::from(*i),
+        ScriptValue::Float(f) => serde_json::Number::from_f64(*f)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        ScriptValue::Str(s) => Value::String(s.clone()),
+        ScriptValue::Vec2(v) => json!([v[0], v[1]]),
+        ScriptValue::Vec3(v) => json!([v[0], v[1], v[2]]),
+    }
+}
+
+fn is_win_word(s: &str) -> bool {
+    s.eq_ignore_ascii_case("win")
+        || s.eq_ignore_ascii_case("won")
+        || s.eq_ignore_ascii_case("victory")
+        || s.eq_ignore_ascii_case("complete")
+        || s.eq_ignore_ascii_case("completed")
+        || s.eq_ignore_ascii_case("cleared")
+        || s.eq_ignore_ascii_case("escaped")
+}
+
+fn is_loss_word(s: &str) -> bool {
+    s.eq_ignore_ascii_case("loss")
+        || s.eq_ignore_ascii_case("lost")
+        || s.eq_ignore_ascii_case("lose")
+        || s.eq_ignore_ascii_case("defeat")
+        || s.eq_ignore_ascii_case("defeated")
+        || s.eq_ignore_ascii_case("dead")
+        || s.eq_ignore_ascii_case("fallen")
+        || s.eq_ignore_ascii_case("game_over")
+        || s.eq_ignore_ascii_case("failed")
+}
+
+#[inline]
+fn is_numeric_loss(kind: LossPointerKind, value: f64) -> bool {
+    match kind {
+        LossPointerKind::Vital => value <= 0.0,
+        LossPointerKind::Flag => value > 0.0,
+        LossPointerKind::Other => false,
+    }
+}
+
+fn matches_win_script_value(value: &ScriptValue, expected: Option<&Value>) -> bool {
+    if let Some(exp) = expected {
+        return script_value_to_json(value) == *exp;
+    }
+    match value {
+        ScriptValue::Bool(b) => *b,
+        ScriptValue::Str(s) => is_win_word(s),
+        ScriptValue::Int(i) => *i > 0,
+        ScriptValue::Float(f) => *f > 0.0,
+        _ => false,
+    }
+}
+
+fn matches_loss_script_value(
+    kind: LossPointerKind,
+    value: &ScriptValue,
+    expected: Option<&Value>,
+) -> bool {
+    if let Some(exp) = expected {
+        return script_value_to_json(value) == *exp;
+    }
+    match value {
+        ScriptValue::Bool(b) => *b,
+        ScriptValue::Str(s) => is_loss_word(s),
+        ScriptValue::Int(i) => is_numeric_loss(kind, *i as f64),
+        ScriptValue::Float(f) => is_numeric_loss(kind, *f),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct TickPointerReader {
+    cached_hash: Option<String>,
+    cached_resource: Option<(String, Option<Value>)>,
+}
+
+impl TickPointerReader {
+    fn read(&mut self, engine: &Engine, pointer: &str) -> Result<Option<Value>, String> {
+        if let Some(rest) = pointer.strip_prefix("/resources/") {
+            let (raw_res, sub) = match rest.find('/') {
+                Some(idx) => (&rest[..idx], &rest[idx..]),
+                None => (rest, ""),
+            };
+            let res_name = raw_res.replace("~1", "/").replace("~0", "~");
+            let cached_matches = self
+                .cached_resource
+                .as_ref()
+                .is_some_and(|(name, _)| *name == res_name);
+            if !cached_matches {
+                let res_val = match engine.world().checked_resource_json(&res_name) {
+                    Ok(val) => Some(val),
+                    Err(msg)
+                        if msg.starts_with("Unknown resource ")
+                            || msg.starts_with("Missing resource ") =>
+                    {
+                        None
+                    }
+                    Err(other) => return Err(other),
+                };
+                self.cached_resource = Some((res_name, res_val));
+            }
+            return Ok(self
+                .cached_resource
+                .as_ref()
+                .and_then(|(_, opt)| opt.as_ref())
+                .and_then(|v| {
+                    if sub.is_empty() {
+                        Some(v.clone())
+                    } else {
+                        v.pointer(sub).cloned()
+                    }
+                }));
+        }
+        match read_engine_pointer(engine, &mut self.cached_hash, pointer)? {
+            Some(opt) => Ok(opt),
+            None => {
+                let snap = engine.snapshot()?;
+                let val = serde_json::to_value(&snap).map_err(|e| e.to_string())?;
+                Ok(val.pointer(pointer).cloned())
+            }
         }
     }
 }
@@ -304,41 +489,20 @@ fn matches_win_condition(value: &Value, expected: Option<&Value>) -> bool {
     }
     match value {
         Value::Bool(b) => *b,
-        Value::String(s) => {
-            let lower = s.to_ascii_lowercase();
-            matches!(
-                lower.as_str(),
-                "win" | "won" | "victory" | "complete" | "completed" | "cleared"
-            )
-        }
+        Value::String(s) => is_win_word(s),
         Value::Number(n) => n.as_f64().is_some_and(|v| v > 0.0),
         _ => false,
     }
 }
 
-fn matches_loss_condition(pointer: &str, value: &Value, expected: Option<&Value>) -> bool {
+fn matches_loss_condition(kind: LossPointerKind, value: &Value, expected: Option<&Value>) -> bool {
     if let Some(exp) = expected {
         return value == exp;
     }
     match value {
         Value::Bool(b) => *b,
-        Value::String(s) => {
-            let lower = s.to_ascii_lowercase();
-            matches!(
-                lower.as_str(),
-                "loss" | "lost" | "lose" | "defeat" | "defeated" | "dead" | "game_over" | "failed"
-            )
-        }
-        Value::Number(n) => {
-            let lower = pointer.to_ascii_lowercase();
-            let is_vital = lower.ends_with("/hp")
-                || lower.ends_with("/health")
-                || lower.ends_with("/player_health")
-                || lower.ends_with("/lives")
-                || lower.ends_with("/shields")
-                || lower.ends_with("/player_shields");
-            is_vital && n.as_f64().is_some_and(|v| v <= 0.0)
-        }
+        Value::String(s) => is_loss_word(s),
+        Value::Number(n) => n.as_f64().is_some_and(|v| is_numeric_loss(kind, v)),
         _ => false,
     }
 }
@@ -346,21 +510,17 @@ fn matches_loss_condition(pointer: &str, value: &Value, expected: Option<&Value>
 fn observe_spatial(
     engine: &Engine,
     config: &ResolvedConfig,
-    visited_cells: &mut BTreeMap<(i32, i32), u32>,
+    visited_cells: &mut HashMap<(i32, i32), u32>,
     target_min_dist: &mut [f32],
     last_pos: &mut Option<[f32; 2]>,
     current_stall: &mut u32,
     longest_stall: &mut u32,
-) {
-    let Some(player_id) = config.player_entity.as_deref() else {
-        return;
-    };
-    let Some(tf) = engine.world().get::<Transform>(player_id) else {
-        return;
-    };
+) -> Option<((i32, i32), [f32; 2])> {
+    let player_id = config.player_entity.as_deref()?;
+    let tf = engine.world().get::<Transform>(player_id)?;
     let pos = tf.translation;
     if !pos.iter().all(|v| v.is_finite()) {
-        return;
+        return None;
     }
     let cell = to_grid_cell(pos, config.plane, config.cell_size);
     *visited_cells.entry(cell).or_insert(0) += 1;
@@ -397,4 +557,5 @@ fn observe_spatial(
             target_min_dist[idx] = dist;
         }
     }
+    Some((cell, plane_pos))
 }

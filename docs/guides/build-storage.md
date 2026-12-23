@@ -32,25 +32,33 @@ dependencies already downloaded, add `--offline` to both commands.
   tests and exports. Use `engine.toml` `[build].jobs` (1–64) to change the limit;
   caller `CARGO_BUILD_JOBS` does not invalidate a publication. Direct Cargo commands
   still need their own job limit. See [stable settings](../architecture/build-identities.md#stable-project-build-settings).
-- Engine-managed Cargo children take their private target as `--target-dir` and
-  no `CARGO_TARGET_DIR` variable, so a `RUSTC_WRAPPER` compiler cache such as
-  sccache can reuse its entries when a project keeps its target path. Between two
-  project directories sharing stops at target paths compiled into artifacts:
-  `serde_core` embeds its `OUT_DIR`, so every crate built against it recompiles,
-  which includes every `engine_*` crate; on macOS a proc-macro records its output
-  path as its install name, so crates that use one directly recompile too. With
-  sccache 0.19, `engine build --profile dev` of a second scaffolded game hit
-  264 of 389 cacheable requests (68 %), none of them `engine_*` crates. `RUSTC_WRAPPER`
-  stays an identity input, so the wrapper must be the same in every shell that
-  builds one project. `ENGINE_BUILD_JOBS=N` raises one command's Cargo jobs
-  without changing identity (see [stable settings](../architecture/build-identities.md#stable-project-build-settings)).
-- Keep one warm `.engine/target` per active game. Manifest project builds,
-  native feedback, Rust tests and the CLI package cache migration put Cargo's
-  intermediate libraries, fingerprints and incremental state in that same
-  directory. This also applies when a shell sets `CARGO_BUILD_BUILD_DIR` or a
-  Cargo config specifies `build.build-dir`. Dependency discovery can keep its
-  small rustc version cache in `.engine/.rustc_info.json`. Use `engine verify --mode iteration`
-  during edits and full verification at acceptance boundaries.
+- Engine-managed Cargo children keep each project's final binaries and
+  publications strictly isolated under `.engine/target` (`--target-dir`, with
+  `CARGO_TARGET_DIR` removed) while sharing intermediate dependency crates
+  (`deps/`, `build/`, `.fingerprint/`) in an SDK-scoped `build.build-dir`
+  (`<sdk>/.engine-cache/build` when the SDK checkout is writable, falling back
+  to the OS cache directory `$XDG_CACHE_HOME/kiln/build-cache/<sdk-hash>`,
+  `~/Library/Caches/kiln/build-cache/<sdk-hash>`, or
+  `%LOCALAPPDATA%\kiln\build-cache\<sdk-hash>`, and finally `.engine/target` if
+  neither is writable). Sharing the SDK `build.build-dir` gives every game on
+  the same SDK identical `OUT_DIR` and proc-macro paths so `serde_core`,
+  proc-macros, and all `engine_*` crates are reused across projects instead of
+  recompiled from scratch. Set `ENGINE_ISOLATED_BUILD_DIR=1` to keep a
+  project's intermediates inside `.engine/target`. `CARGO_BUILD_BUILD_DIR` from
+  a caller's shell is stripped and ignored for build identity. On Linux, host
+  native builds auto-detect `mold` or `lld` on `PATH` when no custom linker or
+  `RUSTFLAGS` are configured (opt out with `ENGINE_DISABLE_FAST_LINKER=1`).
+  `RUSTC_WRAPPER` stays an identity input, so the wrapper must be the same in
+  every shell that builds one project. `ENGINE_BUILD_JOBS=N` raises one
+  command's Cargo jobs without changing identity (see
+  [stable settings](../architecture/build-identities.md#stable-project-build-settings)).
+- Keep one warm `.engine/target` per active game for final project binaries;
+  shared intermediates live in `<sdk>/.engine-cache/build` (or the OS cache
+  fallback) and are never removed by per-project `clean-build-artifacts.py`
+  runs (delete `<sdk>/.engine-cache/build` offline to reset the shared cache).
+  Dependency discovery keeps its small rustc version cache in
+  `.engine/.rustc_info.json`. Use `engine verify --mode iteration` during edits
+  and full verification at acceptance boundaries.
 - Keep the SDK's `target` while actively developing; inspect its size at task
   completion. At 8 GiB, inventory generated directories and decide which are
   unused after Cargo, services and proof children stop. Prune only explicitly

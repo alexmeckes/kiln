@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "physical_characters.rs"]
 mod original;
 use engine_core::{EngineBuilder, InputState, SystemDescriptor};

@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../../engine_runtime/examples/support/interaction_recipe.rs"]
 mod fixture;
 use engine_cli::{character::CharacterRequest, discovery::DiscoveryRequest, project::Project};

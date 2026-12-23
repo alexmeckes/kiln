@@ -1,6 +1,5 @@
 //! Trail histories retain their fixed clock through real world admission. Only
 //! the authored sample target is a live entity dependency.
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod layers;
 

@@ -1,4 +1,5 @@
 //! Small dimensional kinematic pusher and crate; no game or device dependency.
+#![allow(dead_code)]
 use engine_core::kinematic_commands::*;
 use engine_core::{Engine, EngineBuilder, EngineWorld, InputState, Transform};
 use engine_model::Scene;

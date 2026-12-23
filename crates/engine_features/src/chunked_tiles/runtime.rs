@@ -51,7 +51,7 @@ pub(super) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         owners += 1;
         let result: Result<(), String> = (|| {
             let source: ChunkedLevelMap =
-                serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+                serde::Deserialize::deserialize(v).map_err(|e| e.to_string())?;
             validate_chunked_level_map(&source)?;
             source_cells += source.chunks.values().map(Vec::len).sum::<usize>();
             let pose: Transform = serde_json::from_value(
@@ -79,7 +79,7 @@ pub(super) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
             }
             if let Some(v) = e.components.get(CHUNK_STREAM_STATE) {
                 let state: ChunkStreamState =
-                    serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+                    serde::Deserialize::deserialize(v).map_err(|e| e.to_string())?;
                 cached_bytes += state.pages.values().map(String::len).sum::<usize>();
                 source_cells +=
                     state.pages.len() * (source.chunk_size[0] * source.chunk_size[1]) as usize;

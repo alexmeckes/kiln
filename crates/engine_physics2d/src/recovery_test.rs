@@ -1,8 +1,5 @@
 //! Bounded hypothetical separation. Sampling and suggestions never publish writes.
-use engine_core::{
-    EngineWorld, Transform, deferred_commands::EntityLifetime, kinematic_commands::KinematicPose,
-    recovery_test::*,
-};
+use engine_core::{EngineWorld, Transform, deferred_commands::EntityLifetime, recovery_test::*};
 use rapier2d::{
     parry::{bounding_volume::BoundingVolume, query::contact},
     prelude::*,
@@ -18,103 +15,19 @@ pub fn test_recovery(
 ) -> Result<RecoveryTestResult, String> {
     request.validate::<2>()?;
     let state = crate::motion_test::admitted_state(world, target)?;
-    let mut pose = crate::geometry::pose(&Transform {
-        translation: request.from.translation,
-        rotation: request.from.rotation,
-        ..Default::default()
-    });
-    let mut pair_tests = 0;
-    let mut contacts = sample(
-        state,
-        &target.entity_id,
-        pose,
-        request.clearance,
-        &mut pair_tests,
-    )?;
-    let initial_contacts = contacts.clone();
-    let mut iterations = 0;
-    let mut distance_used = 0.;
-    let mut status = RecoveryStatus::IterationLimit;
-    loop {
-        if contacts
-            .iter()
-            .all(|c| request.clearance - c.separation <= RECOVERY_TOLERANCE)
-        {
-            status = RecoveryStatus::Satisfied;
-            break;
-        }
-        if iterations == request.max_iterations {
-            break;
-        }
-        let remaining = request.max_distance - distance_used;
-        if remaining <= 0. {
-            status = RecoveryStatus::DistanceLimit;
-            break;
-        }
-        // Project each sampled separating plane in stable UUID/part order. A new
-        // sample after every step catches conflicting planes and newly met shapes.
-        let mut delta = Vector::ZERO;
-        for c in &contacts {
-            let normal = Vector::new(c.normal[0], c.normal[1]);
-            let deficit = request.clearance - c.separation - normal.dot(delta);
-            if deficit > RECOVERY_TOLERANCE {
-                delta += normal * deficit;
-            }
-        }
-        let length = delta.length();
-        if !length.is_finite() {
-            return Err("Recovery correction is nonfinite".into());
-        }
-        if length == 0. {
-            status = RecoveryStatus::Stalled;
-            break;
-        }
-        if length > remaining {
-            delta *= remaining / length;
-        }
-        let mut next = pose;
-        next.translation += delta;
-        if next.translation.abs().max_element() > 100000. {
-            status = RecoveryStatus::PositionLimit;
-            break;
-        }
-        let actual = (next.translation - pose.translation).length();
-        if actual == 0. {
-            status = RecoveryStatus::Stalled;
-            break;
-        }
-        // Enforce the actual rounded path budget, not just the proposed vector.
-        if distance_used + actual > request.max_distance {
-            status = RecoveryStatus::DistanceLimit;
-            break;
-        }
-        pose = next;
-        distance_used += actual;
-        iterations += 1;
-        contacts = sample(
+    solve_recovery::<2>(target, request, |translation, pair_tests| {
+        let pose = crate::geometry::pose(&Transform {
+            translation,
+            rotation: request.from.rotation,
+            ..Default::default()
+        });
+        sample(
             state,
             &target.entity_id,
             pose,
             request.clearance,
-            &mut pair_tests,
-        )?;
-    }
-    let translation = [pose.translation.x, pose.translation.y, 0.];
-    Ok(RecoveryTestResult {
-        target: target.clone(),
-        from: request.from.clone(),
-        end: KinematicPose {
-            translation,
-            rotation: request.from.rotation,
-        },
-        correction: std::array::from_fn(|i| translation[i] - request.from.translation[i]),
-        initial_contacts,
-        remaining_contacts: contacts,
-        status,
-        unresolved: status != RecoveryStatus::Satisfied,
-        iterations,
-        distance_used,
-        pair_tests,
+            pair_tests,
+        )
     })
 }
 fn sample(

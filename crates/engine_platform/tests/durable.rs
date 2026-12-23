@@ -599,7 +599,7 @@ fn capture_prepare_seed_roundtrip() {
     assert!(validate(2, section_value(&save)).is_err());
 }
 
-/// EI-369: a save holding remote-config keys and an experiment that a game update dropped
+/// A save holding remote-config keys and an experiment that a game update dropped
 /// still loads. The stale entries stay in the snapshots (durable data is never rewritten
 /// by a build) but are inert: reads look up declared keys only.
 #[test]

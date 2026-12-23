@@ -37,11 +37,11 @@ impl BackgroundModels {
         }
         let _ = engine_core::canonical_hash(&descriptor)?;
         let check = Arc::new(move |v: &Value| {
-            let typed = serde_json::from_value::<T>(v.clone()).map_err(|e| e.to_string())?;
+            let typed = <T as serde::Deserialize>::deserialize(v).map_err(|e| e.to_string())?;
             validate(&typed)
         });
         let run = Arc::new(move |v: &Value, ticks: u32| {
-            let typed = serde_json::from_value::<T>(v.clone()).map_err(|e| e.to_string())?;
+            let typed = <T as serde::Deserialize>::deserialize(v).map_err(|e| e.to_string())?;
             validate(&typed)?;
             let result = advance(&typed, ticks)?;
             validate(&result)?;

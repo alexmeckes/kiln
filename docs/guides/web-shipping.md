@@ -22,7 +22,7 @@ The same `player.js` runs both shells. The page selects the shell with
 
 `playtest-recorder.js` stays because every tick goes through
 `playtest.recorder.step(simulation, input)`; under `ship` the player creates the
-recorder without a panel, so WEB-6 can replay its frames. The export manifest gains
+recorder without a panel, so the web platform slice can replay its frames. The export manifest gains
 `"shell": "ship"`; dev manifests are byte-identical to before. `web/ship/index.html`
 uses the export layout's relative paths, so it is not served in place from `web/`.
 
@@ -50,7 +50,7 @@ coordinates" step of [world-anchored UI](../architecture/mobile-hosts.md#world-a
 (`ResizeObserver` `devicePixelContentBoxSize` where supported, otherwise
 `round(css × devicePixelRatio)`), each axis clamped by the renderer's
 `max_texture_dimension`. It is re-applied on every resize and `devicePixelRatio`
-change. This replaces the dev player's `min(devicePixelRatio, 2)` cap (EI-034) for the
+change. This replaces the dev player's `min(devicePixelRatio, 2)` cap for the
 ship shell: games with `render_pipeline.pixel` get their
 [integer fit](../architecture/pixel-presentation.md#integer-fit) from the renderer and need the real
 device size. The compositor's snapped box matters where css size times the ratio is
@@ -63,7 +63,7 @@ canvas box snaps to 412.19 × 915.05 css pixels). WebKit has no
 `devicePixelContentBoxSize`; it takes the fallback, 1170 × 2532 at DPR 3. Chromium's
 CDP device-scale emulation (Playwright's `deviceScaleFactor` on its own) sets
 `devicePixelRatio` but reports the device-pixel box at css size, which would give a
-css-sized backing store (EI-095), so `check-ship-shell.mjs` launches Chromium once per
+css-sized backing store, so `check-ship-shell.mjs` launches Chromium once per
 ratio with `--force-device-scale-factor`. Its expected size is css size times
 `devicePixelRatio` (within 1 px of snapping), never the observer's own value.
 
@@ -96,7 +96,7 @@ restores from the last good save ([Persistence](#persistence)). After a Wasm tra
 (`wasm32-unknown-unknown` aborts on panic) every later call on the simulation throws, so
 that flush writes nothing and the last completed save is the one restored.
 
-**Throttle (PX-16).** Hidden pages draw nothing and tick nothing: the browser stops
+**Throttle.** Hidden pages draw nothing and tick nothing: the browser stops
 `requestAnimationFrame`, `draw()` admits no simulation time while `document.hidden`, and
 `visibilitychange` suspends the shared Rust `WasmFramePacer` (`crates/engine_web/src/frame_pacer.rs`)
 alongside `resetClock('visibility', true)`. In the ship shell (excluding `?measure=1` and the dev
@@ -107,7 +107,7 @@ still advance the fixed 60 Hz simulation at exact parity capped by `tick_cap(t) 
 pointer, wheel, drag, and gamepad activity wake the pacer to 60 Hz immediately; `GameHostUi`
 tracks `lastChanged` across rendered layout reports for the two-consecutive-changed-frame animation
 hold; games may opt into `engine.presentation_activity@1`; `navigator.getBattery()` feeds
-`low_power`; and EN-35 holds 60 Hz after launch or resume until the first presented frame.
+`low_power`; and the pacer holds 60 Hz after launch or resume until the first presented frame.
 `window.enginePlayer.progress().pacer` and `profile().pacer` expose `report_json()` without
 changing the top-level `enginePlayer` keys.
 
@@ -121,7 +121,7 @@ dev player keeps its manual buttons and is unchanged.
 **Storage.** The `rust-engine-saves` database, keys under `ship:<app_id>:`. Web exports
 carry no app id yet, so the id is `manifest.app_id` when present and otherwise the
 directory the page is served from (two builds served at one path share their saves);
-WEB-4's wrapper supplies a real one.
+the Capacitor WebView wrapper supplies a real one.
 
 | Name | Holds |
 | --- | --- |
@@ -174,7 +174,7 @@ steps of a frame with the milliseconds that frame admitted while visible and pla
 paused, hidden and loading frames pass 0. Every 10 s of active time the exact slot is
 written, every 60 s the next ring slot too (one pass, one generation, so a reload after a
 pass restores exactly); `flush(reason)` writes both now on `visibilitychange` to hidden and
-`pagehide`, before the fatal screen reloads, and for platform `persistence.flush` requests (PS-8). `pagehide` is best
+`pagehide`, before the fatal screen reloads, and for platform `persistence.flush` requests. `pagehide` is best
 effort: the browser may end the page first, so hidden is the reliable trigger. A write in
 flight is never doubled (the timer stays due and the next frame retries), a `flush` queues
 behind it, and nothing is captured while a player operation replaces the simulation.
@@ -190,7 +190,7 @@ covered; the handle is the opened `IDBDatabase` itself with only its `transactio
 shadowed, so `close()` and the rest still work), and resolves a write only at the
 transaction's `oncomplete`. A browser that does not know the option ignores it.
 `persistence.on('progressCommitted', ({slot, slotIndex, generation, tick, json}))` fires only after a
-progress write completed; PS-8 connects it to `PlatformHost::committed`, along with
+progress write completed; the web platform bridge connects it to `PlatformHost::committed`, along with
 `restorableSlots` after restore/`startNew` and `slotRetired` on live ring eviction. The exact slot is
 never the commit basis.
 
@@ -257,9 +257,9 @@ lane enforces at most 8 platform messages and 16 KiB and validates every append.
 steps (`needs_paused_steps`) carry the batch too; when a kernel-paused world is not otherwise
 stepping and `WasmPlatformHost::neutral_step_due` is true, the frame loop runs one neutral
 paused step per host frame (K3) so queued platform facts, consent answers and flush completions
-reach the simulation without advancing gameplay ticks (PS-8).
+reach the simulation without advancing gameplay ticks.
 
-**The consent sheet (EI-031).** The driver dispatches `consent.gather` (the launch gather is
+**The consent sheet.** The driver dispatches `consent.gather` (the launch gather is
 an internal request with an id from `2^60`) and `consent.privacy_options`; the provider turns
 them into `sheet` messages and `platform-slice.js` shows `consent.sheet_text` in a dialog
 (`#consent-sheet`) with Decline and Accept buttons, plus Close for the privacy options. The
@@ -355,7 +355,7 @@ which starts the recorder before the first step.
 It returns `{ fatal(error), setSplash(visible), fit() }`. `fit()` applies the backing
 store once the renderer exists; the observer applies it afterwards. `mountShip` also
 replaces `host.projectWorldPoints` (see Layout), so it must run before the first frame. `api.persistence`
-(WEB-2) is the object of [Persistence](#persistence); `api.platform` (WEB-6) is the started [platform slice](#platform) or null, read through a getter because the slice is created after the page mounts; neither renames a key.
+is the object of [Persistence](#persistence); `api.platform` is the started [platform slice](#platform) or null, read through a getter because the slice is created after the page mounts; neither renames a key.
 
 ## Checks
 
@@ -387,7 +387,7 @@ replaces `host.projectWorldPoints` (see Layout), so it must run before the first
   and each records that a 2 s real-time sleep leaves `performance.now()` unchanged;
   `clock_premise` shows that check fails without the pause. It writes the endpoint's
   received log per case, `report.json` (with the measured per-step cost of the slice) and
-  failure screenshots. Needs `target/debug/engine`, `web/pkg`, Chromium and I-3/I-4.
+  failure screenshots. Needs `target/debug/engine`, `web/pkg`, Chromium, `wasm-bindgen`, and Playwright browsers.
 - `node scripts/check-analytics-withdrawal.mjs` exercises the uploader in Chromium with
   real IndexedDB. It withdraws consent with writes pending, grants consent again, reloads
   the page, and checks delivery both after reload and from a second open tab. No game build is required.
@@ -401,8 +401,8 @@ replaces `host.projectWorldPoints` (see Layout), so it must run before the first
   stubs `requestAnimationFrame` to stand in for a backgrounded page and checks the first
   visible frame runs at most the 4-tick clamp. The back case
   with a modal open runs only with `--modal-export DIR`, a ship export of
-  `scripts/prepare-mobile-fixture.py --modal`. Needs the developer installs I-3
-  (wasm-bindgen) and I-4 (Playwright browsers).
+  `scripts/prepare-mobile-fixture.py --modal`. Needs `wasm-bindgen`
+  and Playwright browsers installed locally.
 - `node scripts/check-ship-persistence.mjs --game-upgrade DIR --web WEB --output NEW_DIR
   [--backend webgl|webgpu] [--browser chromium,webkit]`: Playwright on two ship exports of
   an application whose progress contract changes between builds (DIR is the output of
@@ -425,7 +425,7 @@ replaces `host.projectWorldPoints` (see Layout), so it must run before the first
 
 IndexedDB durability across a real power loss or process kill (the strict hint is
 requested and its report recorded per browser; neither the fake database nor Playwright
-establishes that data reached the disk), persistence in a Capacitor WebView (WEB-4), two
+establishes that data reached the disk), persistence in a Capacitor WebView, two
 tabs on one origin (they share the store and the last writer wins), and the physical
 behaviour of `pagehide`. The device-pixel box and backing store on physical phones (the Playwright figures above
 come from emulated ratios), the sentinel on physical Chrome and Safari history
@@ -435,7 +435,7 @@ against mocked boxes), and audible output. Neither the DOM mocks nor the Playwri
 runs establish them.
 
 The platform slice has run only against the local fixture endpoint in Chromium: a real
-endpoint (U-10, HK-22b), the wording of `consent.sheet_text`, sheet buttons in other
+endpoint, the wording of `consent.sheet_text`, sheet buttons in other
 languages, WebKit and physical phones are not established. A crash between an effect leaving
 the driver and its IndexedDB commit loses that event (effects are fire-and-forget).
 Durability of the queue across a power loss has the same limit as the saves above.

@@ -2,7 +2,7 @@
 
 For a game edit, identify the application, choose an existing regression scenario,
 then make the change. For an engine change, start with the [contributor instructions](../../AGENTS.md)
-and the [code map](../history/code-map.md#where-to-make-a-change). To start a game from scratch, use the
+and the [code map](../../ARCHITECTURE.md). To start a game from scratch, use the
 [independent project template](../../README.md#create-an-independent-game) or
 genre starter templates via `kiln new --template game|3d-action|2d-horde|2d-tactics`
 (each configured with `opt-level = 3` / thin LTO release profiles, unused
@@ -30,7 +30,7 @@ SCENE=scenes/main.scene.json
 ```
 
 Build a missing CLI with `cargo build -p engine_cli --locked -j2`. Pass `--compact`
-(before any subcommand, or after subcommands that support it like `context`, `scene-diff`, `set`, `health`, `find`, `schema`), `--compact-json` (anywhere), or `ENGINE_CLI_COMPACT=1`
+(before any subcommand, or after Core subcommands including `new`, `context`, `health`, `find`, `schema`, `inspect`, `set`, `see`, `playtest`, `why`, `feedback`, `scenario`, `discover`, `apply`, `scene-diff`, `project`, `test-suite`, `build-status`), `--compact-json` (anywhere), or `ENGINE_CLI_COMPACT=1`
 for single-line JSON output. For instant (`<10 ms`) AI onboarding, run
 `kiln context --project "$PROJECT" --compact` (optional `--scene <REL_PATH>`
 override and `--max-entities N`, default `64`; also MCP `kiln_project_context`
@@ -46,12 +46,12 @@ when you only need one slice. On `inspect`, pass `--summary` for guards plus a
 compact entity directory, or `--entity-id UUID` to filter specific entities. The
 commands above inspect the project without compiling the game or running startup.
 
-*(Note: MCP exposes canonical `kiln_*` tool names in `tools/list`; all legacy `engine_*` tool names remain accepted as aliases.)*
+*(Note: MCP exposes canonical `kiln_*` tool names in `tools/list`; shorthand aliases `kiln_context`, `kiln_health`, `kiln_find`, and `kiln_budget` plus all legacy `engine_*` tool names remain accepted on `tools/call`.)*
 
 | Read this result | Use it for |
 | --- | --- |
 | `build-status` → `invalidation`, `rebuild_plan` | See which inputs changed and whether the next operation needs a build. |
-| `test-suite` → `cases[].path` | Pick a declared scenario that exercises the edit. Scenario request paths passed to the CLI resolve from the shell's working directory. |
+| `test-suite` → `cases[].path` | Pick a declared scenario that exercises the edit. Relative `--request` paths resolve from the current working directory first and fall back to `--project`. |
 | `inspect` → `document_revision`, `validation_catalog`, `registry_validation.status` | Observe authored values and stable entity UUIDs. A stale or missing build returns a source revision with a null catalog. Build and inspect again before preparing a guarded edit; reconsider any source changes. |
 
 For native feedback you can go straight to the scenario. For fast native-only
@@ -74,7 +74,7 @@ can invalidate saves tied to the old simulation identity.
 
 ## Check feature availability
 
-[Implementation status](../history/implementation-status.md) describes the SDK. The game's
+Implementation status describes the SDK. The game's
 Rust factory selects the plugins and contracts that `discover` can return. For
 example, a game using BigNum must register `enable_big_numbers()`. The following
 request searches the selected registry without running startup:
@@ -221,7 +221,7 @@ If a scene edit recompiles Rust, check whether a test embeds the authored JSON.
 | <a id="compatibility-inputs-and-evidence"></a>Work with the bundled arena | [Compatibility inputs](agent-workflows.md#compatibility-inputs-and-evidence), [arena isolation](../architecture/arena-isolation.md) |
 | <a id="browser-observations"></a>Inspect a browser game | [Runtime state and sampled presentation](agent-workflows.md#browser-observations) |
 | <a id="independent-projects-and-builds"></a>Select or build an application | [Build profiles, implicit builds and cache reuse](agent-workflows.md#independent-projects-and-builds) |
-| <a id="reusable-content"></a>Compose reusable content | [Prefabs, characters and tiles](agent-workflows.md#reusable-content), [timed switch and gate](../history/timed-gate-trial.md) |
+| <a id="reusable-content"></a>Compose reusable content | [Prefabs, characters and tiles](agent-workflows.md#reusable-content), timed switch and gate |
 | <a id="consistent-player-controls"></a>Wire pause, resume and saves | [Player controls](../architecture/player-controls.md), [cross-version progress](../architecture/progress-saves.md) |
 | <a id="platform-services"></a>Inspect a platform integration | [Platform catalog, bindings and mock simulation](../architecture/platform-services.md#agent-discovery) |
 | <a id="verify-the-intended-player"></a>Verify a shipping target | [Web and native macOS acceptance](game-verification.md#target-selection) |

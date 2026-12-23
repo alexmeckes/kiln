@@ -1,5 +1,4 @@
 //! Reuses the lifecycle prefab; no game, device, assets or private build cache.
-#[allow(dead_code)]
 #[path = "entity_lifecycle.rs"]
 pub mod lifecycle;
 use engine_core::{

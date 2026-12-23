@@ -52,7 +52,7 @@ fn uuid(id: &str) -> bool {
 }
 fn value_valid(value: &Value) -> Result<(), String> {
     let _ = canonical_hash(value)?;
-    if serde_json::to_vec(value).map_err(|e| e.to_string())?.len() > 16 * 1024 {
+    if crate::json_exceeds_limit(value, 16 * 1024)? {
         return Err("Each background model value is limited to 16 KiB".into());
     }
     Ok(())
@@ -102,7 +102,7 @@ pub fn validate_state(state: &BackgroundState) -> Result<(), String> {
             return Err("Invalid background pending time, loaded membership or revision".into());
         }
     }
-    if serde_json::to_vec(state).map_err(|e| e.to_string())?.len() > MAX_STATE_BYTES {
+    if crate::json_exceeds_limit(state, MAX_STATE_BYTES)? {
         return Err("Background session state exceeds 512 KiB".into());
     }
     Ok(())
@@ -223,33 +223,71 @@ fn membership(world: &EngineWorld, state: &mut BackgroundState) -> Result<(), St
     Ok(())
 }
 fn reconcile(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    let mut state = world
+    let is_empty = world
         .resource::<BackgroundState>()
         .ok_or("Missing background state")?
-        .clone();
-    if state.world_id.is_empty() {
-        if !world.query::<WorldBackground>().is_empty() {
+        .world_id
+        .is_empty();
+    if is_empty {
+        if world.has_component_type::<WorldBackground>()
+            && world.iter::<WorldBackground>().next().is_some()
+        {
             return Err("Background policy requires WorldSession admission".into());
         }
         return Ok(());
     }
+    let mut state = world.resource::<BackgroundState>().unwrap().clone();
     membership(world, &mut state)?;
     validate_state(&state)?;
     *world.resource_mut::<BackgroundState>().unwrap() = state;
     Ok(())
 }
-fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    let mut state = world
+fn is_active(world: &EngineWorld, _: &TickContext) -> bool {
+    world
         .resource::<BackgroundState>()
-        .ok_or("Missing background state")?
-        .clone();
-    if state.world_id.is_empty() {
+        .is_none_or(|state| !state.world_id.is_empty())
+}
+fn membership_read(
+    world: &engine_core::ReadWorld<'_>,
+    state: &mut BackgroundState,
+) -> Result<(), String> {
+    let context = world
+        .resource::<SessionContext>()?
+        .ok_or("Missing session context")?;
+    let layers = world
+        .resource::<SceneLayerState>()?
+        .ok_or("Missing layer state")?;
+    if context.world_id != state.world_id {
+        return Err("Background models require their owning world session".into());
+    }
+    let models = world
+        .extension::<BackgroundModels>()
+        .ok_or("Missing background models")?;
+    for (id, record) in &mut state.regions {
+        let loaded = id == &context.scene_id || layers.loaded.contains(id);
+        if loaded && !record.loaded {
+            flush(models, &state.source.regions[id], record)?;
+        }
+        record.loaded = loaded;
+    }
+    Ok(())
+}
+fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    let retained = world
+        .resource::<BackgroundState>()?
+        .ok_or("Missing background state")?;
+    if retained.world_id.is_empty() {
         return Ok(());
     }
+    let mut state = retained.clone();
     if state.completed_tick != Some(context.tick) {
         return Err("Background model clock differs from continuous session clock".into());
     }
-    membership(world, &mut state)?;
+    membership_read(world, &mut state)?;
     let models = world
         .extension::<BackgroundModels>()
         .ok_or("Missing background models")?;
@@ -263,8 +301,7 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
     }
     state.completed_tick = Some(context.tick + 1);
     validate_state(&state)?;
-    *world.resource_mut::<BackgroundState>().unwrap() = state;
-    Ok(())
+    out.set_resource(state)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let state = world
@@ -272,7 +309,9 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         .ok_or("Missing background state")?;
     validate_state(state)?;
     if state.world_id.is_empty() {
-        if !world.query::<WorldBackground>().is_empty() {
+        if world.has_component_type::<WorldBackground>()
+            && world.iter::<WorldBackground>().next().is_some()
+        {
             return Err("Authored background policy lacks session state".into());
         }
         return Ok(());
@@ -323,7 +362,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 .iter()
                 .filter_map(|(id, entity)| {
                     let value = entity.components.get(WORLD_BACKGROUND)?;
-                    let source: WorldBackground = serde_json::from_value(value.clone()).ok()?;
+                    let source: WorldBackground = serde::Deserialize::deserialize(value).ok()?;
                     for region in source.regions.values() {
                         if let Err(error) = models.validate(&region.model, &region.initial) {
                             return Some(engine_model::Diagnostic::new(
@@ -336,7 +375,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                     let graph = entity
                         .components
                         .get(WORLD)
-                        .and_then(|v| serde_json::from_value::<WorldDefinition>(v.clone()).ok());
+                        .and_then(|v| <WorldDefinition as serde::Deserialize>::deserialize(v).ok());
                     graph
                         .as_ref()
                         .is_none_or(|graph| {
@@ -372,11 +411,14 @@ pub(crate) fn install(builder: &mut EngineBuilder) -> Result<(), String> {
             .writes(BACKGROUND_STATE),
         reconcile,
     )?;
-    builder.add_system(
+    builder.add_parallel_write_system_when(
         SystemDescriptor::new("background.update")
             .before("features.behavior")
+            .reads(crate::SESSION_CONTEXT)
+            .reads(crate::LAYER_STATE)
             .writes(BACKGROUND_STATE),
-        update,
+        is_active,
+        update_parallel,
     )?;
     builder.add_restore_validator(validate_world);
     Ok(())

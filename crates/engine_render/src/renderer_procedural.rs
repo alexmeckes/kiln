@@ -71,10 +71,15 @@ impl SceneRenderer {
                 )
             })
             .collect();
+        let prev_len = self.procedural_meshes.len();
         self.procedural_meshes
             .retain(|key, _| sources.contains_key(key));
+        let changed = self.procedural_meshes.len() != prev_len || !pending.is_empty();
         for (key, mesh) in pending {
             self.procedural_meshes.insert(key, mesh);
+        }
+        if changed {
+            self.geometry_generation = self.geometry_generation.wrapping_add(1);
         }
         Ok(())
     }

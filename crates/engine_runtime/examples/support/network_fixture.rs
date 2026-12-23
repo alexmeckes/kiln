@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, SystemDescriptor, Transform};
 use engine_runtime::{Simulation, network::*};
 use serde_json::{Value, json};

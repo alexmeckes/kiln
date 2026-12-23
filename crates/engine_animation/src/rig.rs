@@ -103,49 +103,120 @@ pub(crate) fn validate_pose(pose: &Transform) -> Result<(), String> {
     }
     Ok(())
 }
+const SAFE_WIRE_F32_LIMIT: f32 = 9_007_199_254_740_992.0_f32;
+const SAFE_WIRE_U64_LIMIT: u64 = 9_007_199_254_740_991;
+const MAX_FLAT_RIG_JOINTS_CAP: usize = 32 * MAX_JOINTS;
+
+std::thread_local! {
+    static RIG_VALIDATE_TRACK_INDICES: std::cell::RefCell<Vec<usize>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static FLAT_RIG_JOINTS_SCRATCH: std::cell::RefCell<FlatRigJoints> =
+        std::cell::RefCell::new(FlatRigJoints::default());
+    static RIG_UPDATE_SCRATCH: std::cell::RefCell<RigUpdateScratch> =
+        std::cell::RefCell::new(RigUpdateScratch::default());
+}
+
+#[inline]
+fn transform_runtime_eligible(t: &Transform) -> bool {
+    t.translation
+        .iter()
+        .chain(&t.rotation)
+        .chain(&t.scale)
+        .all(|v| v.abs() < SAFE_WIRE_F32_LIMIT)
+}
+
+fn joint_runtime_eligible(joint: &Joint) -> bool {
+    transform_runtime_eligible(&joint.rest)
+}
+
+fn rig_state_runtime_eligible(state: &RigState) -> bool {
+    state.cycles <= SAFE_WIRE_U64_LIMIT
+        && state
+            .blend
+            .as_ref()
+            .is_none_or(|blend| blend.from_pose.values().all(transform_runtime_eligible))
+}
+
 pub fn validate_rig_clips(clips: &BTreeMap<String, RigClip>) -> Result<(), String> {
     if clips.is_empty() || clips.len() > 32 {
         return Err("A rig requires 1..32 named clips".into());
     }
     let mut total_keys = 0;
-    for (name, clip) in clips {
-        if !valid_name(name) || clip.tracks.len() > MAX_JOINTS * 3 {
-            return Err("Invalid rig clip name or track count".into());
-        }
-        crate::animation::validate_markers(&clip.markers, clip.duration_ticks)?;
-        let mut targets = BTreeSet::new();
-        // The existing animation validator owns keyframe/marker bounds and interpolation types.
-        // Validate each track separately because different joints may share a property.
-        if clip.tracks.is_empty() {
-            return Err("Rig clips require at least one joint track".into());
-        }
-        for track in &clip.tracks {
-            if !valid_name(&track.joint)
-                || !matches!(
+    let mut indices = RIG_VALIDATE_TRACK_INDICES.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default()
+    });
+    let result = (|| {
+        for (name, clip) in clips {
+            if !valid_name(name) || clip.tracks.len() > MAX_JOINTS * 3 {
+                return Err("Invalid rig clip name or track count".into());
+            }
+            crate::animation::validate_markers(&clip.markers, clip.duration_ticks)?;
+            // The existing animation validator owns keyframe/marker bounds and interpolation types.
+            // Validate each track separately because different joints may share a property.
+            if clip.tracks.is_empty() {
+                return Err("Rig clips require at least one joint track".into());
+            }
+            for track in &clip.tracks {
+                if !valid_name(&track.joint)
+                    || !matches!(
+                        track.property,
+                        AnimationProperty::Translation
+                            | AnimationProperty::Rotation
+                            | AnimationProperty::Scale
+                    )
+                {
+                    return Err(
+                        "Rig tracks require unique joint/property targets and transform properties"
+                            .into(),
+                    );
+                }
+                total_keys += track.keys.len();
+                if total_keys > MAX_RIG_KEYS {
+                    return Err("Rig exceeds 131072 authored keyframes; the scene's 8 MiB input limit also applies".into());
+                }
+                crate::animation::validate_track_keys(
                     track.property,
-                    AnimationProperty::Translation
-                        | AnimationProperty::Rotation
-                        | AnimationProperty::Scale
-                )
-                || !targets.insert((&track.joint, track.property))
-            {
-                return Err(
-                    "Rig tracks require unique joint/property targets and transform properties"
-                        .into(),
-                );
+                    &track.keys,
+                    clip.duration_ticks,
+                )?;
             }
-            total_keys += track.keys.len();
-            if total_keys > MAX_RIG_KEYS {
-                return Err("Rig exceeds 131072 authored keyframes; the scene's 8 MiB input limit also applies".into());
+            if clip.tracks.len() > 1 {
+                indices.clear();
+                indices.extend(0..clip.tracks.len());
+                indices.sort_unstable_by(|&a, &b| {
+                    let ta = &clip.tracks[a];
+                    let tb = &clip.tracks[b];
+                    ta.joint
+                        .as_str()
+                        .cmp(tb.joint.as_str())
+                        .then_with(|| ta.property.cmp(&tb.property))
+                });
+                if indices.windows(2).any(|w| {
+                    let ta = &clip.tracks[w[0]];
+                    let tb = &clip.tracks[w[1]];
+                    ta.joint == tb.joint && ta.property == tb.property
+                }) {
+                    return Err(
+                        "Rig tracks require unique joint/property targets and transform properties"
+                            .into(),
+                    );
+                }
             }
-            crate::animation::validate_track_keys(
-                track.property,
-                &track.keys,
-                clip.duration_ticks,
-            )?;
         }
+        Ok(())
+    })();
+    indices.clear();
+    if indices.capacity() > MAX_JOINTS * 3 {
+        indices.shrink_to(MAX_JOINTS * 3);
     }
-    Ok(())
+    RIG_VALIDATE_TRACK_INDICES.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = indices;
+        }
+    });
+    result
 }
 
 pub fn parse_rig_clips_asset(bytes: &[u8]) -> Result<RigClipsAsset, String> {
@@ -348,6 +419,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "rest":{"type":"engine.transform3d@1"}
         }
     }), validate_joint)?;
+    builder.enable_runtime_component_validation::<Joint>(JOINT, joint_runtime_eligible)?;
+    builder.enable_runtime_component_hash::<Joint>(JOINT)?;
     builder.register_component::<RigState>(RIG_STATE, json!({
         "scope":"runtime","requires":[RIG],
         "description":"Checkpointed playback. Crossfades capture current local pose, including interrupted blends; incoming clip advances while blending. Pausing freezes both timelines. Same-clip play is a no-op; restart is explicit.",
@@ -364,6 +437,9 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             }}
         }
     }), validate_rig_state)?;
+    builder
+        .enable_runtime_component_validation::<RigState>(RIG_STATE, rig_state_runtime_eligible)?;
+    builder.enable_runtime_component_hash::<RigState>(RIG_STATE)?;
     let registry = builder.model_registry_mut();
     registry.cache_component_decode::<Rig>(RIG)?;
     registry.cache_component_decode::<Joint>(JOINT)?;
@@ -487,13 +563,46 @@ fn runtime_validation_checks_every_rig_key_scalar() {
     }
 }
 
+pub(crate) enum ValidationJoint<'a> {
+    Live(&'a Joint),
+    Decoded(std::rc::Rc<Joint>),
+}
+
+impl std::ops::Deref for ValidationJoint<'_> {
+    type Target = Joint;
+
+    fn deref(&self) -> &Joint {
+        match self {
+            Self::Live(joint) => joint,
+            Self::Decoded(joint) => joint,
+        }
+    }
+}
+
+pub(crate) fn validation_joint<'a>(
+    context: &'a ValidationContext<'_>,
+    id: &str,
+) -> Result<Option<ValidationJoint<'a>>, String> {
+    if let Some(joint) = context.runtime_component::<Joint>(id, JOINT) {
+        return Ok(Some(ValidationJoint::Live(joint)));
+    }
+    Ok(context
+        .decode::<Joint>(id, JOINT)?
+        .map(ValidationJoint::Decoded))
+}
+
 fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
     let scene = context.scene();
     let mut errors = Vec::new();
-    let rigs: BTreeMap<_, _> = scene
+    let rigs: BTreeMap<&str, ValidationRig<'_>> = scene
         .entities
         .keys()
-        .filter_map(|id| validation_rig(context, id).ok().flatten().map(|r| (id, r)))
+        .filter_map(|id| {
+            validation_rig(context, id)
+                .ok()
+                .flatten()
+                .map(|r| (id.as_str(), r))
+        })
         .collect();
     if rigs.len() > 32 {
         errors.push(Diagnostic::new(
@@ -502,37 +611,43 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             "At most 32 rigs per scene",
         ));
     }
-    let mut joint_names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (id, entity) in &scene.entities {
-        let Some(joint) = context.decode::<Joint>(id, JOINT).ok().flatten() else {
-            continue;
-        };
-        let path = format!("/entities/{id}/components/{JOINT}");
-        let names = joint_names.entry(joint.rig.clone()).or_default();
-        if !names.insert(joint.name.clone()) || names.len() > MAX_JOINTS {
+    let decoded_joints: Vec<(&str, &engine_model::EntityDef, ValidationJoint<'_>)> = scene
+        .entities
+        .iter()
+        .filter_map(|(id, entity)| {
+            validation_joint(context, id)
+                .ok()
+                .flatten()
+                .map(|joint| (id.as_str(), entity, joint))
+        })
+        .collect();
+    let mut joint_names: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (id, entity, joint) in &decoded_joints {
+        let names = joint_names.entry(joint.rig.as_str()).or_default();
+        if !names.insert(joint.name.as_str()) || names.len() > MAX_JOINTS {
             errors.push(Diagnostic::new(
                 "rig_joint_identity",
-                &path,
+                format!("/entities/{id}/components/{JOINT}"),
                 "Joint names must be unique; at most 128 joints per rig",
             ));
         }
-        let mut parent = entity.parent.as_ref();
+        let mut parent = entity.parent.as_deref();
         let mut seen = BTreeSet::new();
         let mut descendant = false;
         while let Some(p) = parent {
             if !seen.insert(p) {
                 break;
             }
-            if p == &joint.rig {
+            if p == joint.rig.as_str() {
                 descendant = true;
                 break;
             }
-            parent = scene.entities.get(p).and_then(|e| e.parent.as_ref());
+            parent = scene.entities.get(p).and_then(|e| e.parent.as_deref());
         }
-        if !rigs.contains_key(&joint.rig) || !descendant {
+        if !rigs.contains_key(joint.rig.as_str()) || !descendant {
             errors.push(Diagnostic::new(
                 "rig_hierarchy",
-                &path,
+                format!("/entities/{id}/components/{JOINT}"),
                 "Joint must descend from its existing rig entity",
             ));
         }
@@ -547,23 +662,23 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
         {
             errors.push(Diagnostic::new(
                 "rig_authority",
-                &path,
+                format!("/entities/{id}/components/{JOINT}"),
                 "Joint transforms cannot also have self-animation or physics authority",
             ));
         }
     }
     for (id, rig) in rigs {
-        if rig_raw_clips_explicitly_empty(context, id) {
+        if rig.clips.is_empty() && rig_raw_clips_explicitly_empty(context, id) {
             errors.push(Diagnostic::new(
                 "rig_clips_empty",
                 format!("/entities/{id}/components/{RIG}"),
                 "A rig requires 1..32 named clips",
             ));
         }
-        let names = joint_names.get(id.as_str());
+        let names = joint_names.get(id);
         for clip in rig.clips.values() {
             for track in &clip.tracks {
-                if !names.is_some_and(|names| names.contains(&track.joint)) {
+                if !names.is_some_and(|names| names.contains(track.joint.as_str())) {
                     errors.push(Diagnostic::new(
                         "rig_track_target",
                         format!("/entities/{id}/components/{RIG}"),
@@ -584,6 +699,129 @@ pub(crate) fn joints(world: &EngineWorld, rig_id: &str) -> RigJoints {
         .map(|(id, joint)| (joint.name.clone(), (id.to_owned(), joint.rest.clone())))
         .collect()
 }
+pub(crate) struct FlatRigJoint {
+    pub(crate) rig_id: String,
+    pub(crate) name: String,
+    pub(crate) entity_id: String,
+    pub(crate) rest: Transform,
+}
+
+/// Pooled, flat `(rig_id, name)`-sorted joint table eliminating per-tick
+/// `BTreeMap<String, BTreeMap<String, (String, Transform)>>` and `String` allocations.
+#[derive(Default)]
+pub(crate) struct FlatRigJoints {
+    entries: Vec<FlatRigJoint>,
+    count: usize,
+    groups: Vec<std::ops::Range<usize>>,
+}
+
+impl FlatRigJoints {
+    pub(crate) fn populate_from_world(&mut self, world: &EngineWorld) {
+        self.count = 0;
+        self.groups.clear();
+        if !world.has_component_type::<Joint>() {
+            return;
+        }
+        for (id, joint) in world.iter::<Joint>() {
+            if let Some(slot) = self.entries.get_mut(self.count) {
+                slot.rig_id.clear();
+                slot.rig_id.push_str(&joint.rig);
+                slot.name.clear();
+                slot.name.push_str(&joint.name);
+                slot.entity_id.clear();
+                slot.entity_id.push_str(id);
+                slot.rest = joint.rest.clone();
+            } else {
+                self.entries.push(FlatRigJoint {
+                    rig_id: joint.rig.clone(),
+                    name: joint.name.clone(),
+                    entity_id: id.to_owned(),
+                    rest: joint.rest.clone(),
+                });
+            }
+            self.count += 1;
+        }
+        let active = &mut self.entries[..self.count];
+        active.sort_unstable_by(|a, b| {
+            a.rig_id
+                .as_str()
+                .cmp(b.rig_id.as_str())
+                .then_with(|| a.name.as_str().cmp(b.name.as_str()))
+        });
+        let mut start = 0usize;
+        while start < self.count {
+            let rig = self.entries[start].rig_id.as_str();
+            let mut end = start + 1;
+            while end < self.count && self.entries[end].rig_id.as_str() == rig {
+                end += 1;
+            }
+            self.groups.push(start..end);
+            start = end;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn joints_for(&self, rig_id: &str) -> &[FlatRigJoint] {
+        let entries = &self.entries[..self.count];
+        match self
+            .groups
+            .binary_search_by(|r| entries[r.start].rig_id.as_str().cmp(rig_id))
+        {
+            Ok(idx) => &entries[self.groups[idx].clone()],
+            Err(_) => &[],
+        }
+    }
+
+    fn cap(&mut self) {
+        self.count = 0;
+        self.groups.clear();
+        if self.entries.len() > MAX_FLAT_RIG_JOINTS_CAP {
+            self.entries.truncate(MAX_FLAT_RIG_JOINTS_CAP);
+        }
+        if self.entries.capacity() > MAX_FLAT_RIG_JOINTS_CAP {
+            self.entries.shrink_to(MAX_FLAT_RIG_JOINTS_CAP);
+        }
+        if self.groups.capacity() > 64 {
+            self.groups.shrink_to(64);
+        }
+    }
+}
+
+pub(crate) fn take_flat_rig_joints(world: &EngineWorld) -> FlatRigJoints {
+    let mut flat = FLAT_RIG_JOINTS_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default()
+    });
+    flat.populate_from_world(world);
+    flat
+}
+
+pub(crate) fn return_flat_rig_joints(mut flat: FlatRigJoints) {
+    flat.cap();
+    FLAT_RIG_JOINTS_SCRATCH.with(|cell| {
+        if let Ok(mut s) = cell.try_borrow_mut() {
+            *s = flat;
+        }
+    });
+}
+
+#[derive(Default)]
+struct RigUpdateScratch {
+    rig_ids: Vec<String>,
+    poses: Vec<Transform>,
+}
+
+fn push_reused_rig_id(vec: &mut Vec<String>, count: &mut usize, id: &str) {
+    if let Some(slot) = vec.get_mut(*count) {
+        slot.clear();
+        slot.push_str(id);
+    } else {
+        vec.push(id.to_owned());
+    }
+    *count += 1;
+}
+
 pub(crate) fn joints_by_rig(world: &EngineWorld) -> BTreeMap<String, RigJoints> {
     let mut by_rig: BTreeMap<String, RigJoints> = BTreeMap::new();
     for (id, joint) in world.iter::<Joint>() {
@@ -666,14 +904,33 @@ pub(crate) fn apply_clip_tracks_into_slice(
         let idx = joint_names
             .binary_search(&track.joint.as_str())
             .map_err(|_| "Rig track names a missing joint")?;
-        let pose = &mut dst[idx];
-        let value = crate::animation::sample_keyframes(track.property, &track.keys, tick);
-        match track.property {
-            AnimationProperty::Translation => pose.translation = value.try_into().unwrap(),
-            AnimationProperty::Rotation => pose.rotation = value.try_into().unwrap(),
-            AnimationProperty::Scale => pose.scale = value.try_into().unwrap(),
-            _ => return Err("Rig clips only animate transforms".into()),
-        }
+        crate::animation::sample_keyframes_into_transform(
+            track.property,
+            &track.keys,
+            tick,
+            &mut dst[idx],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_clip_tracks_into_slice_flat(
+    joints: &[FlatRigJoint],
+    dst: &mut [Transform],
+    clip: &RigClip,
+    tick: u32,
+) -> Result<(), String> {
+    debug_assert_eq!(joints.len(), dst.len());
+    for track in &clip.tracks {
+        let idx = joints
+            .binary_search_by(|j| j.name.as_str().cmp(track.joint.as_str()))
+            .map_err(|_| "Rig track names a missing joint")?;
+        crate::animation::sample_keyframes_into_transform(
+            track.property,
+            &track.keys,
+            tick,
+            &mut dst[idx],
+        )?;
     }
     Ok(())
 }
@@ -1055,81 +1312,6 @@ struct PendingRigStep {
     events: PendingRigEvents,
 }
 
-fn prepare_rig_step(
-    world: &mut EngineWorld,
-    id: &str,
-    rig_joints: &RigJoints,
-) -> Result<Option<PendingRigStep>, String> {
-    ensure_state_with_joints(world, id, rig_joints)?;
-    behavior_animation::begin_frame(world, id, AnimationProducer::Rig)?;
-    {
-        let state = world.get::<RigState>(id).unwrap();
-        // Mutable game-system edits must fail before bounded clock arithmetic,
-        // including while paused; do not accidentally heal invalid fade state.
-        validate_rig_state(state)?;
-        validate_rig(world.get::<Rig>(id).ok_or("Rig state requires Rig")?)?;
-        if !state.playing || !world.is_entity_active(id) {
-            return Ok(None);
-        }
-    }
-    let mut state = world.get::<RigState>(id).unwrap().clone();
-    let rig = world.get::<Rig>(id).unwrap();
-    let clip = rig
-        .clips
-        .get(state.clip.as_ref().ok_or("Playing rig has no clip")?)
-        .ok_or("Unknown rig clip")?;
-    // Do not wrap or clamp a malformed live clock into a valid one.
-    if state.position_ticks > clip.duration_ticks {
-        return Err("Rig state exceeds clip duration".into());
-    }
-    let previous = state.position_ticks;
-    let next = previous.saturating_add(1);
-    let looped = clip.looped && next >= clip.duration_ticks;
-    if looped {
-        state.position_ticks = 0;
-        state.cycles = state
-            .cycles
-            .checked_add(1)
-            .filter(|v| *v <= engine_core::MAX_TICK)
-            .ok_or("Rig cycle limit")?;
-    } else {
-        state.position_ticks = next.min(clip.duration_ticks);
-    }
-    if let Some(blend) = &mut state.blend {
-        blend.elapsed_ticks += 1;
-        if blend.elapsed_ticks >= blend.duration_ticks {
-            state.blend = None;
-        }
-    }
-    // A short one-shot may reach its endpoint before a long crossfade completes.
-    // Hold the destination endpoint until the fade finishes, then stop.
-    if !clip.looped && state.position_ticks == clip.duration_ticks && state.blend.is_none() {
-        state.playing = false;
-    }
-    let markers: Vec<_> = clip
-        .markers
-        .iter()
-        .filter(|marker| {
-            (marker.tick > previous && marker.tick <= next.min(clip.duration_ticks))
-                || (looped && marker.tick == 0)
-        })
-        .map(|marker| marker.name.clone())
-        .collect();
-    let finished = !state.playing;
-    let needs_clip_name = !markers.is_empty() || looped || finished;
-    let clip_name = needs_clip_name.then(|| state.clip.clone()).flatten();
-    Ok(Some(PendingRigStep {
-        state,
-        events: PendingRigEvents {
-            id: id.to_owned(),
-            markers,
-            looped,
-            finished,
-            clip_name,
-        },
-    }))
-}
-
 fn finish_rig_events(world: &mut EngineWorld, events: PendingRigEvents) -> Result<(), String> {
     let PendingRigEvents {
         id,
@@ -1190,104 +1372,357 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     update_with_mode(world, true)
 }
 
+fn base_poses_into_vec_flat(
+    rig: &Rig,
+    state: &RigState,
+    joints: &[FlatRigJoint],
+    out: &mut Vec<Transform>,
+    rig_validated: bool,
+) -> Result<(), String> {
+    if !rig_validated {
+        validate_rig(rig)?;
+    }
+    if rig.clips.is_empty() {
+        return Err("Rig clips_asset must be hydrated before runtime playback".into());
+    }
+    validate_rig_state(state)?;
+    out.clear();
+    out.reserve(joints.len());
+    for joint in joints {
+        validate_pose(&joint.rest)?;
+        out.push(joint.rest.clone());
+    }
+    if let Some(name) = &state.clip {
+        let clip = rig
+            .clips
+            .get(name)
+            .ok_or("Rig state names an unknown clip")?;
+        if state.position_ticks > clip.duration_ticks {
+            return Err("Rig state exceeds clip duration".into());
+        }
+        apply_clip_tracks_into_slice_flat(joints, out, clip, state.position_ticks)?;
+    }
+    if let Some(blend) = &state.blend {
+        if joints.len() != blend.from_pose.len()
+            || !joints
+                .iter()
+                .map(|j| j.name.as_str())
+                .eq(blend.from_pose.keys().map(String::as_str))
+        {
+            return Err("Crossfade source must contain every rig joint exactly".into());
+        }
+        let amount = blend.elapsed_ticks as f32 / blend.duration_ticks as f32;
+        for (pose, from) in out.iter_mut().zip(blend.from_pose.values()) {
+            *pose = blend_pose(from, pose, amount);
+        }
+    }
+    Ok(())
+}
+
+fn ensure_state_with_flat_joints(
+    world: &mut EngineWorld,
+    id: &str,
+    joints: &[FlatRigJoint],
+    poses: &mut Vec<Transform>,
+) -> Result<(), String> {
+    if world.get::<crate::AnimationBlendGraph>(id).is_some()
+        || crate::animation_controller::owns(world, id)
+    {
+        return Err("Rig playback is owned by its animation blend graph".into());
+    }
+    if world.get::<RigState>(id).is_none() {
+        let rig = world.get::<Rig>(id).ok_or("Entity has no rig")?;
+        if rig.clips.is_empty() {
+            return Err("Rig clips_asset must be hydrated before runtime playback".into());
+        }
+        let state = RigState {
+            clip: rig.autoplay.clone(),
+            playing: rig.autoplay.is_some(),
+            ..Default::default()
+        };
+        sample_rig_state_with_flat_scratch(world, id, state, joints, false, poses)?;
+    }
+    Ok(())
+}
+
+fn sample_rig_state_with_flat_scratch(
+    world: &mut EngineWorld,
+    id: &str,
+    state: RigState,
+    joints: &[FlatRigJoint],
+    rig_validated: bool,
+    poses: &mut Vec<Transform>,
+) -> Result<(), String> {
+    if world.get::<crate::AnimationBlendGraph>(id).is_some()
+        || crate::animation_controller::owns(world, id)
+    {
+        return Err("Rig playback is owned by its animation blend graph".into());
+    }
+    let rig = world.get::<Rig>(id).ok_or("Entity has no rig")?;
+    base_poses_into_vec_flat(rig, &state, joints, poses, rig_validated)?;
+    commit_rig_state_with_slice_flat(world, id, state, poses, joints)
+}
+
+fn commit_rig_state_with_slice_flat(
+    world: &mut EngineWorld,
+    id: &str,
+    state: RigState,
+    poses: &[Transform],
+    joints: &[FlatRigJoint],
+) -> Result<(), String> {
+    if world.get::<crate::AnimationBlendGraph>(id).is_some()
+        || crate::animation_controller::owns(world, id)
+    {
+        return Err("Rig playback is owned by its animation blend graph".into());
+    }
+    if crate::ik::owns_rig(world, id) {
+        let pose_map: BTreeMap<String, Transform> = joints
+            .iter()
+            .zip(poses.iter().cloned())
+            .map(|(j, pose)| (j.name.clone(), pose))
+            .collect();
+        let rig_joints: RigJoints = joints
+            .iter()
+            .map(|j| (j.name.clone(), (j.entity_id.clone(), j.rest.clone())))
+            .collect();
+        return commit_rig_state_with_poses(world, id, state, pose_map, &rig_joints);
+    }
+    for joint in joints {
+        if world.get::<Transform>(&joint.entity_id).is_none() {
+            return Err("Joint transform is missing".into());
+        }
+    }
+    if let Some(current) = world.get_mut::<RigState>(id) {
+        *current = state;
+    } else {
+        world.insert(id, state)?;
+    }
+    for (joint, pose) in joints.iter().zip(poses.iter()) {
+        *world.get_mut::<Transform>(&joint.entity_id).unwrap() = pose.clone();
+    }
+    Ok(())
+}
+
+fn prepare_rig_step_flat(
+    world: &mut EngineWorld,
+    id: &str,
+    rig_joints: &[FlatRigJoint],
+    poses: &mut Vec<Transform>,
+) -> Result<Option<PendingRigStep>, String> {
+    ensure_state_with_flat_joints(world, id, rig_joints, poses)?;
+    behavior_animation::begin_frame(world, id, AnimationProducer::Rig)?;
+    {
+        let state = world.get::<RigState>(id).unwrap();
+        validate_rig_state(state)?;
+        validate_rig(world.get::<Rig>(id).ok_or("Rig state requires Rig")?)?;
+        if !state.playing || !world.is_entity_active(id) {
+            return Ok(None);
+        }
+    }
+    let mut state = world.get::<RigState>(id).unwrap().clone();
+    let rig = world.get::<Rig>(id).unwrap();
+    let clip = rig
+        .clips
+        .get(state.clip.as_ref().ok_or("Playing rig has no clip")?)
+        .ok_or("Unknown rig clip")?;
+    if state.position_ticks > clip.duration_ticks {
+        return Err("Rig state exceeds clip duration".into());
+    }
+    let previous = state.position_ticks;
+    let next = previous.saturating_add(1);
+    let looped = clip.looped && next >= clip.duration_ticks;
+    if looped {
+        state.position_ticks = 0;
+        state.cycles = state
+            .cycles
+            .checked_add(1)
+            .filter(|v| *v <= engine_core::MAX_TICK)
+            .ok_or("Rig cycle limit")?;
+    } else {
+        state.position_ticks = next.min(clip.duration_ticks);
+    }
+    if let Some(blend) = &mut state.blend {
+        blend.elapsed_ticks += 1;
+        if blend.elapsed_ticks >= blend.duration_ticks {
+            state.blend = None;
+        }
+    }
+    if !clip.looped && state.position_ticks == clip.duration_ticks && state.blend.is_none() {
+        state.playing = false;
+    }
+    let markers: Vec<_> = if clip.markers.is_empty() {
+        Vec::new()
+    } else {
+        clip.markers
+            .iter()
+            .filter(|marker| {
+                (marker.tick > previous && marker.tick <= next.min(clip.duration_ticks))
+                    || (looped && marker.tick == 0)
+            })
+            .map(|marker| marker.name.clone())
+            .collect()
+    };
+    let finished = !state.playing;
+    let needs_clip_name = !markers.is_empty() || looped || finished;
+    let clip_name = needs_clip_name.then(|| state.clip.clone()).flatten();
+    Ok(Some(PendingRigStep {
+        state,
+        events: PendingRigEvents {
+            id: id.to_owned(),
+            markers,
+            looped,
+            finished,
+            clip_name,
+        },
+    }))
+}
+
 fn update_with_mode(world: &mut EngineWorld, parallel: bool) -> Result<(), String> {
     if !world.has_component_type::<Rig>() {
         return Ok(());
     }
     let has_blend = world.has_component_type::<crate::AnimationBlendGraph>();
     let has_controller = world.has_component_type::<crate::AnimationController>();
-    let rig_ids: Vec<String> = world
-        .iter_views_with::<Rig>()
-        .filter_map(|(view, _)| {
-            let id = view.id();
-            if (has_blend && view.get::<crate::AnimationBlendGraph>().is_some())
-                || (has_controller && view.get::<crate::AnimationController>().is_some())
-            {
-                None
-            } else {
-                Some(id.to_owned())
+    let mut update_scratch = RIG_UPDATE_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default()
+    });
+    let mut rig_count = 0usize;
+    for (view, _) in world.iter_views_with::<Rig>() {
+        if (has_blend && view.get::<crate::AnimationBlendGraph>().is_some())
+            || (has_controller && view.get::<crate::AnimationController>().is_some())
+        {
+            continue;
+        }
+        push_reused_rig_id(&mut update_scratch.rig_ids, &mut rig_count, view.id());
+    }
+    if rig_count == 0 {
+        if update_scratch.rig_ids.len() > 64 {
+            update_scratch.rig_ids.truncate(64);
+            update_scratch.rig_ids.shrink_to(64);
+        }
+        RIG_UPDATE_SCRATCH.with(|cell| {
+            if let Ok(mut s) = cell.try_borrow_mut() {
+                *s = update_scratch;
             }
-        })
-        .collect();
-    if rig_ids.is_empty() {
+        });
         return Ok(());
     }
-    let by_rig = joints_by_rig(world);
-    let empty_joints = RigJoints::new();
-    let use_parallel =
-        parallel && rig_ids.len() >= PARALLEL_RIG_THRESHOLD && crate::parallel::worker_count() > 1;
-    if !use_parallel {
-        let mut scratch = RigPoseScratch::default();
-        for id in rig_ids {
-            let rig_joints = by_rig.get(&id).unwrap_or(&empty_joints);
-            let Some(step) = prepare_rig_step(world, &id, rig_joints)? else {
-                continue;
-            };
-            sample_rig_state_with_scratch(world, &id, step.state, rig_joints, true, &mut scratch)?;
-            finish_rig_events(world, step.events)?;
+    let flat_joints = take_flat_rig_joints(world);
+    let result = (|| -> Result<(), String> {
+        let rig_ids = &update_scratch.rig_ids[..rig_count];
+        let use_parallel =
+            parallel && rig_count >= PARALLEL_RIG_THRESHOLD && crate::parallel::worker_count() > 1;
+        if !use_parallel {
+            for id in rig_ids {
+                let rig_joints = flat_joints.joints_for(id);
+                let Some(step) =
+                    prepare_rig_step_flat(world, id, rig_joints, &mut update_scratch.poses)?
+                else {
+                    continue;
+                };
+                sample_rig_state_with_flat_scratch(
+                    world,
+                    id,
+                    step.state,
+                    rig_joints,
+                    true,
+                    &mut update_scratch.poses,
+                )?;
+                finish_rig_events(world, step.events)?;
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
 
-    // Phase 1: sequential validation, initialization, and clock/marker advancement in UUID order.
-    let mut pending = Vec::with_capacity(rig_ids.len());
-    for id in rig_ids {
-        let rig_joints = by_rig.get(&id).unwrap_or(&empty_joints);
-        if let Some(step) = prepare_rig_step(world, &id, rig_joints)? {
-            pending.push(step);
+        // Phase 1: sequential validation, initialization, and clock/marker advancement in UUID order.
+        let mut pending = Vec::with_capacity(rig_count);
+        for id in rig_ids {
+            let rig_joints = flat_joints.joints_for(id);
+            if let Some(step) =
+                prepare_rig_step_flat(world, id, rig_joints, &mut update_scratch.poses)?
+            {
+                pending.push(step);
+            }
         }
-    }
-    if pending.is_empty() {
-        return Ok(());
-    }
-    if pending.len() < PARALLEL_RIG_THRESHOLD {
-        let mut scratch = RigPoseScratch::default();
-        for step in pending {
-            let rig_joints = by_rig.get(&step.events.id).unwrap_or(&empty_joints);
-            sample_rig_state_with_scratch(
+        if pending.is_empty() {
+            return Ok(());
+        }
+        if pending.len() < PARALLEL_RIG_THRESHOLD {
+            for step in pending {
+                let rig_joints = flat_joints.joints_for(&step.events.id);
+                sample_rig_state_with_flat_scratch(
+                    world,
+                    &step.events.id,
+                    step.state,
+                    rig_joints,
+                    true,
+                    &mut update_scratch.poses,
+                )?;
+                finish_rig_events(world, step.events)?;
+            }
+            return Ok(());
+        }
+
+        // Phase 2: evaluate independent rig base poses concurrently into disjoint output slices.
+        let mut evaluated: Vec<Option<Vec<Transform>>> = vec![None; pending.len()];
+        {
+            let mut inputs = Vec::with_capacity(pending.len());
+            for step in &pending {
+                let rig = world
+                    .get::<Rig>(&step.events.id)
+                    .ok_or("Entity has no rig")?;
+                let rig_joints = flat_joints.joints_for(&step.events.id);
+                inputs.push((rig, rig_joints));
+            }
+            crate::parallel::try_for_each_chunk_mut(&mut evaluated, 2, |start, out_chunk| {
+                for (offset, slot) in out_chunk.iter_mut().enumerate() {
+                    let idx = start + offset;
+                    let (rig, rig_joints) = inputs[idx];
+                    let mut poses = Vec::with_capacity(rig_joints.len());
+                    base_poses_into_vec_flat(
+                        rig,
+                        &pending[idx].state,
+                        rig_joints,
+                        &mut poses,
+                        true,
+                    )?;
+                    *slot = Some(poses);
+                }
+                Ok::<(), String>(())
+            })?;
+        }
+
+        // Phase 3: sequential IK modifiers, world writes, and event emission in ascending UUID order.
+        for (step, poses_opt) in pending.into_iter().zip(evaluated) {
+            let rig_joints = flat_joints.joints_for(&step.events.id);
+            let poses = poses_opt.expect("evaluated rig poses");
+            commit_rig_state_with_slice_flat(
                 world,
                 &step.events.id,
                 step.state,
+                &poses,
                 rig_joints,
-                true,
-                &mut scratch,
             )?;
             finish_rig_events(world, step.events)?;
         }
-        return Ok(());
+        Ok(())
+    })();
+    return_flat_rig_joints(flat_joints);
+    update_scratch.poses.clear();
+    if update_scratch.poses.capacity() > MAX_JOINTS {
+        update_scratch.poses.shrink_to(MAX_JOINTS);
     }
-
-    // Phase 2: evaluate independent rig base poses concurrently into disjoint output slices.
-    let mut evaluated: Vec<Option<Vec<Transform>>> = vec![None; pending.len()];
-    {
-        let mut inputs = Vec::with_capacity(pending.len());
-        for step in &pending {
-            let rig = world
-                .get::<Rig>(&step.events.id)
-                .ok_or("Entity has no rig")?;
-            let rig_joints = by_rig.get(&step.events.id).unwrap_or(&empty_joints);
-            inputs.push((rig, rig_joints));
+    if update_scratch.rig_ids.len() > 64 {
+        update_scratch.rig_ids.truncate(64);
+        update_scratch.rig_ids.shrink_to(64);
+    }
+    RIG_UPDATE_SCRATCH.with(|cell| {
+        if let Ok(mut s) = cell.try_borrow_mut() {
+            *s = update_scratch;
         }
-        crate::parallel::try_for_each_chunk_mut(&mut evaluated, 2, |start, out_chunk| {
-            for (offset, slot) in out_chunk.iter_mut().enumerate() {
-                let idx = start + offset;
-                let (rig, rig_joints) = inputs[idx];
-                let mut poses = Vec::with_capacity(rig_joints.len());
-                base_poses_into_vec(rig, &pending[idx].state, rig_joints, &mut poses, true)?;
-                *slot = Some(poses);
-            }
-            Ok::<(), String>(())
-        })?;
-    }
-
-    // Phase 3: sequential IK modifiers, world writes, and event emission in ascending UUID order.
-    for (step, poses_opt) in pending.into_iter().zip(evaluated) {
-        let rig_joints = by_rig.get(&step.events.id).unwrap_or(&empty_joints);
-        let poses = poses_opt.expect("evaluated rig poses");
-        commit_rig_state_with_slice(world, &step.events.id, step.state, &poses, rig_joints)?;
-        finish_rig_events(world, step.events)?;
-    }
-    Ok(())
+    });
+    result
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if !world.has_component_type::<Rig>() {

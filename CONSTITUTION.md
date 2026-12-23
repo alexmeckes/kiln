@@ -93,9 +93,8 @@ If a proposal fails one of these checks, redesign it before shipping rather than
 - **Contributor & Agent Operating Rules**: [`AGENTS.md`](AGENTS.md)
 - **Engineering Map & Crate Layers**: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - **Layer & Dependency Policy**: [`docs/architecture/architecture.md`](docs/architecture/architecture.md) & [`docs/architecture.json`](docs/architecture.json)
-- **Subsystem Owners & Verification Routes**: [`docs/history/code-map.md`](docs/history/code-map.md)
+- **Documentation Index**: [`docs/README.md`](docs/README.md)
 - **Domain Invariants**: [`docs/architecture/engine-contracts.md`](docs/architecture/engine-contracts.md)
-- **Implementation Reality**: [`docs/history/implementation-status.md`](docs/history/implementation-status.md)
-- **Performance Evidence & Budgets**: [`docs/history/performance.md`](docs/history/performance.md) & [`docs/reference/benchmarks.md`](docs/reference/benchmarks.md)
+- **Performance Benchmarks & Budgets**: [`docs/reference/benchmarks.md`](docs/reference/benchmarks.md)
 
 **Amendments**: This constitution is living, not sacred dogma—but changes to core principles or non-goals must be made **explicitly** in a reviewed commit to `CONSTITUTION.md` (alongside any required updates to `docs/architecture.json` or `AGENTS.md`), never through quiet drift.

@@ -1,9 +1,7 @@
 //! Independent engine contracts: sampled pose modifiers, explicit blended event
 //! streams and mesh weight playback. No game rules or renderer are involved.
-#[allow(dead_code)]
 #[path = "support/controller_conformance.rs"]
 mod controller;
-#[allow(dead_code)]
 #[path = "support/ik_demo.rs"]
 mod ik;
 use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};

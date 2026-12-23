@@ -362,4 +362,4 @@ preview phases and restored rendering against the fresh Rust fixture. The older
 See the [script prerequisites](../../scripts/README.md#trails-and-ribbon-effects).
 
 Recorded build hashes, commands, browser scope and known limits are in
-[sequence acceptance](../evidence/sequences-acceptance.json).
+sequence acceptance.

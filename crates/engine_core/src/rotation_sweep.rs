@@ -197,3 +197,181 @@ impl RotationSweepResult {
         w.validate_entity_lifetime_history(&self.request.b.body)
     }
 }
+
+/// Dimension-neutral closest contact sample returned by a physics backend.
+#[doc(hidden)]
+pub struct ContactSample {
+    pub dist: f32,
+    pub point_a: [f32; 3],
+    pub point_b: [f32; 3],
+    pub normal_a: [f32; 3],
+    pub normal_b: [f32; 3],
+}
+
+/// Shared conservative advancement driver over convex child pairs for 2D and 3D adapters.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_rotation_sweep<const D: u8>(
+    request: &RotationSweep,
+    a_radii: &[f32],
+    b_radii: &[f32],
+    mut bounds_intersect: impl FnMut(usize, usize) -> bool,
+    mut sample_contact: impl FnMut(
+        usize,
+        usize,
+        &KinematicPose,
+        &KinematicPose,
+        f32,
+    ) -> Result<Option<ContactSample>, String>,
+    mut sample_support: impl FnMut(
+        usize,
+        usize,
+        f32,
+        glam::DVec3,
+        glam::DVec3,
+        f64,
+    ) -> (
+        Option<crate::contact_separation::SupportMotion>,
+        Option<crate::contact_separation::SupportMotion>,
+    ),
+) -> Result<RotationSweepResult, String> {
+    let mut result = RotationSweepResult {
+        request: request.clone(),
+        filtered: None,
+        hit: None,
+        pair_tests: 0,
+        samples: 0,
+    };
+    let relative_speed = if D == 2 {
+        (glam::Vec2::new(request.b.displacement[0], request.b.displacement[1])
+            - glam::Vec2::new(request.a.displacement[0], request.a.displacement[1]))
+        .length()
+    } else {
+        (Vec3::from_array(request.b.displacement) - Vec3::from_array(request.a.displacement))
+            .length()
+    };
+    for (ia, &ra) in a_radii.iter().enumerate() {
+        for (ib, &rb) in b_radii.iter().enumerate() {
+            if result.pair_tests == request.max_pair_tests {
+                return Err("Rotation sweep pair-test budget exceeded".into());
+            }
+            result.pair_tests += 1;
+            if !bounds_intersect(ia, ib) {
+                continue;
+            }
+            // Every shape point moves no faster than pivot translation plus angular
+            // travel times its maximum pivot radius. This bounds distance reduction
+            // over the WHOLE curved interval, including full turns with identical ends.
+            let speed = (relative_speed + request.a.angle.abs() * ra + request.b.angle.abs() * rb)
+                * 1.00001;
+            if !speed.is_finite() {
+                return Err("Rotation sweep speed bound is nonfinite".into());
+            }
+            let mut fraction = 0.;
+            loop {
+                if result.samples == request.max_samples {
+                    return Err("Rotation sweep sample budget exceeded".into());
+                }
+                result.samples += 1;
+                let pose_a = request.a.pose_at(fraction);
+                let pose_b = request.b.pose_at(fraction);
+                let closure = speed * (1. - fraction);
+                // None proves the remaining bounded motion cannot close the gap.
+                let Some(h) =
+                    sample_contact(ia, ib, &pose_a, &pose_b, closure + ROTATION_SWEEP_TOLERANCE)?
+                else {
+                    break;
+                };
+                if !h.dist.is_finite() {
+                    return Err("Rotation sweep distance is nonfinite".into());
+                }
+                if fraction != 0. && h.dist < -ROTATION_SWEEP_TOLERANCE {
+                    return Err("Rotation sweep lost conservative numerical progress".into());
+                }
+                if h.dist <= ROTATION_SWEEP_TOLERANCE {
+                    if h.dist >= 0.
+                        && request.initial_contact == InitialContact::AllowSeparation
+                        && fraction < 1.
+                        && (request.a.displacement != [0.; 3]
+                            || request.b.displacement != [0.; 3]
+                            || request.a.angle != 0.
+                            || request.b.angle != 0.)
+                    {
+                        let normal = glam::DVec3::from_array(h.normal_a.map(f64::from)).normalize();
+                        let origin = (Vec3::from_array(pose_a.translation)
+                            + Quat::from_array(pose_a.rotation).normalize()
+                                * Vec3::from_array(request.a.pivot))
+                        .as_dvec3();
+                        let plane_speed = normal.dot(
+                            (Vec3::from_array(request.a.displacement).as_dvec3()
+                                + Vec3::from_array(request.b.displacement).as_dvec3())
+                                * 0.5,
+                        );
+                        if let (Some(sa), Some(sb)) =
+                            sample_support(ia, ib, fraction, normal, origin, plane_speed)
+                            && let Some(span) = crate::contact_separation::certified_prefix(
+                                &sa,
+                                &sb,
+                                1. - fraction,
+                                [
+                                    normal.dot(Vec3::from_array(request.b.displacement).as_dvec3())
+                                        - plane_speed,
+                                    0.,
+                                    normal.dot(Vec3::from_array(request.a.displacement).as_dvec3())
+                                        - plane_speed,
+                                ],
+                                &mut result.samples,
+                                request.max_samples,
+                            )?
+                        {
+                            let mut next = (fraction + span).min(1.);
+                            if next - fraction > span {
+                                next = next.next_down();
+                            }
+                            if next == 1. {
+                                break;
+                            }
+                            if next > fraction {
+                                fraction = next;
+                                continue;
+                            }
+                        }
+                    }
+                    let hit = RotationSweepHit {
+                        fraction,
+                        pose_a,
+                        pose_b,
+                        point_a: h.point_a,
+                        point_b: h.point_b,
+                        normal_a: h.normal_a,
+                        normal_b: h.normal_b,
+                        part_a: ia as u32,
+                        part_b: ib as u32,
+                        separation: h.dist,
+                        penetrating: fraction == 0. && h.dist < 0.,
+                    };
+                    if result
+                        .hit
+                        .as_ref()
+                        .is_none_or(|old| fraction < old.fraction)
+                    {
+                        result.hit = Some(hit);
+                    }
+                    break;
+                }
+                if speed == 0. || fraction == 1. || h.dist > closure + ROTATION_SWEEP_TOLERANCE {
+                    break;
+                }
+                // Keep a safety fraction of the provably contact-free interval. Never
+                // jump a fixed angular subdivision or infer clearance from endpoints.
+                let next = (fraction + 0.9 * h.dist / speed).min(1.);
+                if !next.is_finite() || next <= fraction {
+                    return Err("Rotation sweep numerical progress stalled".into());
+                }
+                fraction = next;
+            }
+        }
+    }
+    result.validate::<D>()?;
+    Ok(result)
+}

@@ -1,8 +1,8 @@
-//! Frame pacing (H2, H12, H17): a thin adapter over PX-16's `FramePacer`. It adds no rate,
+//! Frame pacing (H2, H12, H17): a thin adapter over `FramePacer`. It adds no rate,
 //! hold or floor of its own; it maps the host's inputs (E1, touch, lifecycle, the game's hint,
 //! UI motion) onto the pacer and its one rate back out as C4's `[r; 3]`.
 //!
-//! One exception (EN-35, EI-868): from launch and from every return to an awake state it holds
+//! One exception: from launch and from every return to an awake state it holds
 //! the pacer Active until the first presented frame, and that frame counts as a touch, so the
 //! 2 s touch hold and the Deep-idle clock run from it. Only the host knows a frame presented.
 use super::ffi::{EH_ENV_LOW_POWER, EhEnvironment};
@@ -20,7 +20,7 @@ pub(crate) struct Pacing {
     last_vsync_t: Option<f64>,
     /// `UiPaint.changed` of the previous rendered frame.
     prev_changed: bool,
-    /// EN-35: launched or woken, and nothing presented since; the pacer is held Active.
+    /// Launched or woken, and nothing presented since; the pacer is held Active.
     awaiting_draw: bool,
     /// The last `set_suspended` value, so only a wake arms `awaiting_draw`.
     suspended: bool,
@@ -54,10 +54,6 @@ impl Pacing {
     pub fn policy(&self) -> [f32; 3] {
         [self.pacer.preferred_rate(self.last_vsync_t.unwrap_or(0.)) as f32; 3]
     }
-    /// H12: the rate in Hz (never 0 on a rendered frame).
-    pub fn preferred_rate(&self, t: f64) -> u32 {
-        self.pacer.preferred_rate(t)
-    }
     /// The first touch requests the Active rate at once (C4).
     pub fn touch(&mut self, t: f64) {
         self.pacer.touch(t);
@@ -75,7 +71,7 @@ impl Pacing {
     /// Once per callback: the game's hint and, on a rendered frame, `UiPaint.changed`. UI motion
     /// is two consecutive rendered frames that changed; `None` (a Skip frame or an early return)
     /// changes nothing. Until the first presented frame after a wake the pacer stays Active; that
-    /// frame is a touch (EN-35).
+    /// frame is a touch.
     pub fn observe(&mut self, t: f64, mode: ActivityMode, ui_changed: Option<bool>) {
         if self.awaiting_draw && ui_changed.is_some() {
             self.awaiting_draw = false;
@@ -93,7 +89,7 @@ impl Pacing {
     }
     /// Any non-ACTIVE effective state (and no pending INACTIVE frame). A wake (the first
     /// `false` after `true`, launch included) holds the pacer Active until the next presented
-    /// frame, from this call on (EN-35).
+    /// frame, from this call on.
     pub fn set_suspended(&mut self, suspended: bool) {
         if self.suspended && !suspended {
             self.awaiting_draw = true;
@@ -102,7 +98,7 @@ impl Pacing {
         self.suspended = suspended;
         self.pacer.set_suspended(suspended);
     }
-    /// From `quality.apply` (H12); feeds the rate once PX-17 lands.
+    /// Applies the frame cap from `quality.apply` (H12) to the pacer rate.
     pub fn set_frame_cap(&mut self, fps: u32) {
         self.pacer.set_frame_cap(fps);
     }
@@ -222,7 +218,7 @@ mod tests {
         assert_eq!(rate(&p), 30.);
     }
 
-    /// EN-35 (EI-868): a wake holds Active (60) whatever the hint until a frame presents; that
+    /// A wake holds Active (60) whatever the hint until a frame presents; that
     /// frame is a touch, so 60 holds 2 s after it, then Idle 30. Only a wake re-arms the hold.
     #[test]
     fn ei868_arms_on_wake_and_releases_on_draw() {

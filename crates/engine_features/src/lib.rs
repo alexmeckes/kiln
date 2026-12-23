@@ -2,6 +2,44 @@
 //! Browser device APIs remain in the host; checkpointed intent lives in the kernel.
 //! Domain modules implement mechanisms; `composition/` installs the default bundle.
 #![forbid(unsafe_code)]
+
+struct JsonByteLimitCounter {
+    written: usize,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl std::io::Write for JsonByteLimitCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len());
+        if self.written > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other("json byte limit exceeded"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn json_exceeds_limit<T: serde::Serialize>(
+    value: &T,
+    limit: usize,
+) -> Result<bool, String> {
+    let mut counter = JsonByteLimitCounter {
+        written: 0,
+        limit,
+        exceeded: false,
+    };
+    match serde_json::to_writer(&mut counter, value) {
+        Ok(()) => Ok(false),
+        Err(_) if counter.exceeded => Ok(true),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 pub use engine_animation::{
     ANIMATION, ANIMATION_STATE, animation, animation_blend, animation_controller,
     animation_machine, foot_plant, full_body_ik, ik, morph_animation, motion_warp,

@@ -277,7 +277,6 @@ fn returning_persistent_groups_do_not_resurrect_deleted_children() {
     );
 }
 
-#[allow(dead_code)]
 #[path = "../../engine_physics/examples/support/navigation_advanced.rs"]
 mod advanced_navigation;
 #[test]

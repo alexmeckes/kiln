@@ -1,4 +1,5 @@
 //! Shared scene and assertions; dimensional examples supply only their plugin.
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};
 use engine_features::*;
 use engine_model::{EntityDef, Scene};

@@ -106,7 +106,7 @@ impl BigNum {
     /// `self^p`: exact finite identities first, otherwise `exp10(p × log10(self))`.
     ///
     /// Accuracy: relative error at most `1.5e-15 × max(1, |log10 result|)`, 1.5
-    /// times the other transcendentals' bound (EI-029). With `y = p × log10(self)`
+    /// times the other transcendentals' bound. With `y = p × log10(self)`
     /// the error is about `ln 10 · |y| · (ε_L + 2^-53) + ε_E`: `ε_L` is the
     /// relative error of [`BigNum::log10`] (about `1.1e-16`, up to about `2.6e-16`
     /// just below 0.5 where `exp + log10(m)` cancels), `2^-53` is the rounding of

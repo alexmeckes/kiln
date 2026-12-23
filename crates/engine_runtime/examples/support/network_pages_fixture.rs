@@ -1,7 +1,6 @@
-#[allow(dead_code)]
+#![allow(dead_code)]
 #[path = "network_world_fixture.rs"]
 pub mod base;
-#[allow(dead_code)]
 #[path = "../../../engine_physics/examples/support/terrain_stream.rs"]
 mod terrain;
 use engine_core::SystemDescriptor;

@@ -1,6 +1,6 @@
 # Kiln Documentation Index
 
-This index organizes all **224** documentation guides under `docs/` into four focused subdirectories (`guides/`, `architecture/`, `reference/`, `history/`), plus `audits/`, `drafts/`, and [`evidence/`](evidence/README.md).
+This index organizes all **189** active documentation guides under `docs/` into three focused subdirectories (`guides/`, `architecture/`, `reference/`).
 
 - Engineering map & crate layers: [`ARCHITECTURE.md`](../ARCHITECTURE.md) · machine-readable policy: [`architecture.json`](architecture.json)
 - Project mission & non-negotiables: [`CONSTITUTION.md`](../CONSTITUTION.md) · contributor guide: [`AGENTS.md`](../AGENTS.md)
@@ -11,8 +11,6 @@ This index organizes all **224** documentation guides under `docs/` into four fo
 - [Guides](#guides) (36) — `guides/`: Human and AI-agent quickstarts, workflows, recipes, Studio/debugger usage, verification, and shipping guides.
 - [Architecture & Contracts](#architecture--contracts) (35) — `architecture/`: Engine layering, determinism, ECS scheduling, persistence, multiplayer, rendering architecture, mobile ABI, and platform contracts.
 - [Subsystem & Feature Reference](#subsystem--feature-reference) (118) — `reference/`: Component schemas, benchmarks, scripting, physics, navigation, animation, UI, audio, materials, lighting, and VFX references.
-- [History, Status & Trials](#history-status--trials) (33) — `history/`: Implementation status, code map, performance logs, hot-path work notes, agent evaluation trials, and design reviews.
-- [Audits & Drafts](#audits--drafts) (2) — `audits/`, `drafts/`: Security/determinism audits and working drafts.
 
 ## Guides
 
@@ -217,48 +215,3 @@ Component schemas, benchmarks, scripting, physics, navigation, animation, UI, au
 - [Unlit materials and selectable tone mapping](reference/unlit-materials.md) — `reference/unlit-materials.md`
 - [Portable vertex programs](reference/vertex-programs.md) — `reference/vertex-programs.md`
 - [Shaped emission and timed particle bursts](reference/vfx-expansion.md) — `reference/vfx-expansion.md`
-
-## History, Status & Trials
-
-Implementation status, code map, performance logs, hot-path work notes, agent evaluation trials, and design reviews.
-
-- [Adversarial Review of the Engine Design](history/adversarial-review.md) — `history/adversarial-review.md`
-- [Independent campaign authoring and repair observations](history/agent-campaign-evaluation.md) — `history/agent-campaign-evaluation.md`
-- [Unfamiliar-agent authoring evaluation](history/agent-evaluation.md) — `history/agent-evaluation.md`
-- [Fresh-agent repair trial](history/agent-repair-evaluation.md) — `history/agent-repair-evaluation.md`
-- [Atomic batch staging measurements](history/atomic-staging-performance.md) — `history/atomic-staging-performance.md`
-- [Fast headless replay and capture](history/batch-capture.md) — `history/batch-capture.md`
-- [Character integration and repair evaluation](history/character-agent-evaluation.md) — `history/character-agent-evaluation.md`
-- [Code map for contributors and coding agents](history/code-map.md) — `history/code-map.md`
-- [Runtime composition and scaling](history/composition-scaling.md) — `history/composition-scaling.md`
-- [Decal scratch and receiver lookup](history/decal-work.md) — `history/decal-work.md`
-- [Deferred environment diagnostic JSON](history/diagnostic-work.md) — `history/diagnostic-work.md`
-- [Borrowed draw-list selection](history/draw-selection-work.md) — `history/draw-selection-work.md`
-- [Engine capability expansion acceptance](history/engine-expansion-acceptance.md) — `history/engine-expansion-acceptance.md`
-- [First project build measurements](history/first-run-builds.md) — `history/first-run-builds.md`
-- [Implementation status](history/implementation-status.md) — `history/implementation-status.md`
-- [World and multiplayer integration review](history/integration-review.md) — `history/integration-review.md`
-- [Fresh-agent interactive UI trial](history/interactive-ui-trial.md) — `history/interactive-ui-trial.md`
-- [Loot Goblins engine repair ledger](history/loot-goblins-repairs.md) — `history/loot-goblins-repairs.md`
-- [2D navigation cache lookup work](history/navigation-cache-work.md) — `history/navigation-cache-work.md`
-- [Scoped particle expansion scratch](history/particle-scratch-work.md) — `history/particle-scratch-work.md`
-- [Campaign performance milestone](history/performance-milestone.md) — `history/performance-milestone.md`
-- [Web packaging and performance evidence](history/performance.md) — `history/performance.md`
-- [Render submission work](history/render-hotpaths.md) — `history/render-hotpaths.md`
-- [Runtime and rendering primitive verification](history/runtime-rendering-verification.md) — `history/runtime-rendering-verification.md`
-- [Runtime hashing and sprite validation](history/runtime-validation-work.md) — `history/runtime-validation-work.md`
-- [Stable draw sorting work](history/sorting-work.md) — `history/sorting-work.md`
-- [CPU upload staging reuse](history/staging-work.md) — `history/staging-work.md`
-- [Fresh-agent styling trial](history/styling-authoring-trial.md) — `history/styling-authoring-trial.md`
-- [Timed ability authoring trial](history/timed-ability-trial.md) — `history/timed-ability-trial.md`
-- [Timed switch and gate: composing existing primitives](history/timed-gate-trial.md) — `history/timed-gate-trial.md`
-- [Inventory authoring trial](history/ui-inventory-trial.md) — `history/ui-inventory-trial.md`
-- [Workshop authoring-to-package trial](history/workshop-shipping-trial.md) — `history/workshop-shipping-trial.md`
-- [World authoring development trials](history/world-evaluation.md) — `history/world-evaluation.md`
-
-## Audits & Drafts
-
-Security/determinism audits and working drafts.
-
-- [PS-10 exactly-once and determinism audit](audits/ps-10-exactly-once.md) — `audits/ps-10-exactly-once.md`
-- [AGENTS.md mobile amendment (draft)](drafts/agents-mobile-amendment.md) — `drafts/agents-mobile-amendment.md`

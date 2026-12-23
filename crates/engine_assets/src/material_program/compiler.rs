@@ -29,7 +29,6 @@ pub(super) fn compile(
     ))
 }
 
-#[cfg(feature = "shader-compiler")]
 const STDLIB: &str = include_str!("stdlib.wgsl");
 #[cfg(feature = "shader-compiler")]
 const SPRITE_TYPES: &str = r#"
@@ -58,7 +57,6 @@ const SPRITE_WRAPPER: &str = r#"
     return output.base_color + vec4<f32>(output.emission, 0.0);
 }
 "#;
-#[cfg(feature = "shader-compiler")]
 const TYPES: &str = r#"
 struct VertexInput { position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, time_seconds: f32 };
 struct VertexOutput { position: vec3<f32>, normal: vec3<f32> };
@@ -83,6 +81,14 @@ fn material_default(input: MaterialInput) -> MaterialOutput {
     return MaterialOutput(input.base_color, input.emission, input.normal, input.uv);
 }
 "#;
+
+/// Static identity surface program WGSL matching `MaterialProgram::compile()` for
+/// the default passthrough shader, available even when `shader-compiler` is disabled.
+pub fn default_surface_program_wgsl() -> String {
+    format!(
+        "{TYPES}\n{STDLIB}\nfn vertex_effect(input: VertexInput) -> VertexOutput {{ return vertex_default(input); }}\nconst _engine_vertex_radius: f32 = 0.0;\nfn material_effect(input: MaterialInput) -> MaterialOutput {{ return material_default(input); }}\n"
+    )
+}
 #[cfg(feature = "shader-compiler")]
 const WRAPPER: &str = r#"
 @fragment fn _engine_program_validate(@location(0) uv: vec2<f32>, @builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {

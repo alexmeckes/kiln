@@ -114,7 +114,7 @@ and Node-Wasm compare complete checkpoint results. The browser fixture consumes
 native-generated checkpoints and renders WebGPU and WebGL frames, checking that
 presentation cannot undo the completed correction.
 
-See the [acceptance record](../evidence/camera-obstruction-acceptance.json) for the tested
+See the acceptance record for the tested
 build and evidence limits.
 
 ```sh

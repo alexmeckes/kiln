@@ -1,5 +1,4 @@
 #[path = "../../engine_features/examples/support/perception.rs"]
-#[allow(dead_code)]
 mod fixture;
 use engine_core::Plugin;
 fn builder() -> Result<engine_core::EngineBuilder, String> {

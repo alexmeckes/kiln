@@ -1,4 +1,4 @@
-//! The per-step dirty set (PX-18b, `docs/validation-policy.md` "Dirty set"; CONT-5 reuses it).
+//! The per-step dirty set (reused by both periodic validation and dirty-row presentation).
 //!
 //! Component values: bevy_ecs change ticks. Every mutable path in this crate goes through
 //! `Mut<T>` (`EngineWorld::get_mut`, typed `Write<T>` queries) or a bevy insert (insert,
@@ -33,15 +33,11 @@ struct CachedCodec {
 #[derive(Default)]
 struct ArchetypeCodecCache {
     valid: bool,
-    order_valid: bool,
     archetype_count: usize,
     component_count: usize,
     codecs: Vec<CachedCodec>,
     by_archetype: Vec<Vec<usize>>,
     populated: Vec<bool>,
-    /// Contiguous ascending-UUID entity handle list parallel to `EngineWorld::entities`,
-    /// eliminating per-tick BTreeMap pointer chasing in `compute_dirty_values`.
-    ordered_entities: Vec<Entity>,
 }
 
 #[derive(Clone, Copy)]
@@ -57,7 +53,7 @@ pub(crate) struct TickDirty {
     boundary: Tick,
     world_swapped: bool,
     structural: BTreeSet<String>,
-    touched: Vec<TypeId>,
+    touched: Vec<usize>,
     cache: ArchetypeCodecCache,
     dirty_scratch: Vec<DirtyEntry>,
     dirty_codecs: Vec<bool>,
@@ -83,16 +79,14 @@ impl TickDirty {
     pub(crate) fn mark_world_swapped(&mut self) {
         self.world_swapped = true;
         self.cache.valid = false;
-        self.cache.order_valid = false;
         self.computed = false;
     }
     pub(crate) fn mark_structural(&mut self, ids: impl IntoIterator<Item = String>) {
         self.structural.extend(ids);
-        self.cache.order_valid = false;
     }
-    pub(crate) fn touch_resource(&mut self, ty: TypeId) {
-        if !self.touched.contains(&ty) {
-            self.touched.push(ty);
+    pub(crate) fn touch_resource(&mut self, slot: usize) {
+        if !self.touched.contains(&slot) {
+            self.touched.push(slot);
         }
     }
 }
@@ -112,6 +106,7 @@ pub struct ComponentCheck {
 }
 
 /// One registered component value of the dirty set (read-only fallback for tests).
+#[cfg(test)]
 struct DirtyValue<'w> {
     id: &'w str,
     name: &'w str,
@@ -185,17 +180,7 @@ impl EngineWorld {
             cache.component_count = component_count;
             cache.valid = true;
         }
-        if !cache.order_valid || cache.ordered_entities.len() != self.entities.len() {
-            cache.ordered_entities.clear();
-            if cache.ordered_entities.capacity() > engine_model::MAX_ENTITIES * 2 {
-                cache.ordered_entities.shrink_to_fit();
-            }
-            cache.ordered_entities.reserve(self.entities.len());
-            for meta in self.entities.values() {
-                cache.ordered_entities.push(meta.entity);
-            }
-            cache.order_valid = true;
-        }
+        let ordered_entities = self.entities.ordered_ecs();
         let dirty = &mut self.tick_dirty.dirty_scratch;
         dirty.clear();
         let dirty_codecs = &mut self.tick_dirty.dirty_codecs;
@@ -203,7 +188,7 @@ impl EngineWorld {
         dirty_codecs.resize(cache.codecs.len(), false);
         let mut present = 0usize;
         if all {
-            for (entity_pos, &ent) in cache.ordered_entities.iter().enumerate() {
+            for (entity_pos, &ent) in ordered_entities.iter().enumerate() {
                 let entity = self.ecs.entity(ent);
                 let archetype = entity.archetype();
                 let arch_idx = archetype.id().index();
@@ -229,7 +214,7 @@ impl EngineWorld {
                 }
             }
         } else {
-            for (entity_pos, &ent) in cache.ordered_entities.iter().enumerate() {
+            for (entity_pos, &ent) in ordered_entities.iter().enumerate() {
                 let entity = self.ecs.entity(ent);
                 let archetype = entity.archetype();
                 let arch_idx = archetype.id().index();
@@ -281,10 +266,10 @@ impl EngineWorld {
 
     /// O(1) zero-allocation check for whether a registered resource name was touched this step.
     pub(crate) fn is_resource_touched_by_name(&self, name: &str) -> bool {
-        let Some(binding) = self.registry.resources.get(name) else {
+        let Some(&slot) = self.registry.resource_indices_by_name.get(name) else {
             return false;
         };
-        self.tick_dirty.world_swapped || self.tick_dirty.touched.contains(&binding.ty)
+        self.tick_dirty.world_swapped || self.tick_dirty.touched.contains(&slot)
     }
 
     /// Borrow the already-computed step dirty `(entity, entity_pos, component TypeId, name)`
@@ -320,7 +305,7 @@ impl EngineWorld {
                 .ecs
                 .get::<typed_queries::RuntimeEntityId>(entry.entity)
                 .expect("Live entity has RuntimeEntityId")
-                .0
+                .id
                 .as_ref();
             let name = self.tick_dirty.cache.codecs[entry.codec_idx].name.as_str();
             (id, name)
@@ -328,7 +313,7 @@ impl EngineWorld {
     }
 
     /// Read-only scan for test helpers that inspect `&EngineWorld` directly.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn dirty_values_readonly(&self) -> Vec<DirtyValue<'_>> {
         let all = self.tick_dirty.world_swapped;
         let boundary = self.tick_dirty.boundary;
@@ -371,7 +356,7 @@ impl EngineWorld {
 
     /// (entity id, component name) for every changed registered value since the previous
     /// step boundary; every value after a world swap.
-    #[cfg_attr(not(test), allow(dead_code))] // CONT-5's dirty rows read the set.
+    #[cfg(test)]
     pub(crate) fn changed_components(&self) -> impl Iterator<Item = (&str, &str)> {
         self.dirty_values_readonly()
             .into_iter()
@@ -380,11 +365,11 @@ impl EngineWorld {
 
     /// Entities with a changed registered value or a structural mark since the previous
     /// boundary that still exist, in id order; every entity after a world swap.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn changed_entities(&self) -> impl Iterator<Item = &str> {
         let mut ids: BTreeSet<&str> = self.changed_components().map(|(id, _)| id).collect();
         if self.tick_dirty.world_swapped {
-            ids.extend(self.entities.keys().map(String::as_str));
+            ids.extend(self.entities.keys());
         }
         ids.extend(
             self.tick_dirty
@@ -397,23 +382,29 @@ impl EngineWorld {
     }
 
     /// Ids marked by a structural change since the previous boundary, including despawned ids.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn structural_changes(&self) -> impl Iterator<Item = &str> {
         self.tick_dirty.structural.iter().map(String::as_str)
     }
 
+    /// Dense resource slot indices touched since the previous boundary (unsorted).
+    #[inline]
+    pub(crate) fn touched_resource_slots(&self) -> &[usize] {
+        &self.tick_dirty.touched
+    }
+
     /// Registered resources mutably borrowed or replaced since the previous boundary (all of
     /// them after a world swap), in registry name order.
+    #[cfg(test)]
     pub(crate) fn touched_resources(&self) -> impl Iterator<Item = &str> {
         let all = self.tick_dirty.world_swapped;
         self.registry
             .resources
-            .iter()
-            .filter(move |(_, binding)| all || self.tick_dirty.touched.contains(&binding.ty))
-            .map(|(name, _)| name.as_str())
+            .keys()
+            .enumerate()
+            .filter(move |(slot, _)| all || self.tick_dirty.touched.contains(slot))
+            .map(|(_, name)| name.as_str())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn world_swapped(&self) -> bool {
         self.tick_dirty.world_swapped
     }
@@ -590,7 +581,7 @@ impl EngineWorld {
                             .ecs
                             .get::<typed_queries::RuntimeEntityId>(entry.entity)
                             .expect("Live entity has RuntimeEntityId")
-                            .0
+                            .id
                             .as_ref();
                         return Err(format!(
                             "Entity {} component {}: {}",
@@ -603,11 +594,13 @@ impl EngineWorld {
             }
         }
         if self.tick_dirty.world_swapped || !self.tick_dirty.touched.is_empty() {
-            for name in self.touched_resources() {
-                report.resources.push(name.to_owned());
-                let binding = &self.registry.resources[name];
-                (binding.validate)(self.resources[name].as_ref())
-                    .map_err(|e| format!("Resource {name}: {e}"))?;
+            let all = self.tick_dirty.world_swapped;
+            for (slot, (name, binding)) in self.registry.resources.iter().enumerate() {
+                if all || self.tick_dirty.touched.contains(&slot) {
+                    report.resources.push(name.to_owned());
+                    (binding.validate)(self.resources[slot].as_ref())
+                        .map_err(|e| format!("Resource {name}: {e}"))?;
+                }
             }
         }
         Ok(())

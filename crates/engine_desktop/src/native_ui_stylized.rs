@@ -219,6 +219,7 @@ mod tests {
             height: 6,
             pixels: &mut rgba,
             raster: Raster::PLAIN,
+            dirty_clip: None,
         }
         .bitmap(&text, &images, [0., 0.], [0., 0., 6., 6.])
         .unwrap();
@@ -275,6 +276,7 @@ mod tests {
             height: 1,
             pixels: &mut rgba,
             raster: Raster::PLAIN,
+            dirty_clip: None,
         };
         canvas
             .bitmap_mode(&text, &images, [0., 0.], [0., 0., 2., 1.], true)

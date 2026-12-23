@@ -16,7 +16,10 @@ use super::post::{
 use super::program_shader;
 use bytemuck::{Pod, Zeroable};
 use engine_model::{PixelSettings, RenderPipeline, RenderView};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// Mirrors `ComposeSettings` in `compose.wgsl`.
 #[repr(C)]
@@ -58,6 +61,8 @@ pub(super) fn surface_view_formats(format: wgpu::TextureFormat) -> Vec<wgpu::Tex
     linear_view_format(format).into_iter().collect()
 }
 
+type OrderedViewList<R> = Vec<(usize, R, f32, i32)>;
+
 pub(super) struct Compose {
     layout: wgpu::BindGroupLayout,
     blend: wgpu::RenderPipeline,
@@ -73,6 +78,8 @@ pub(super) struct Compose {
     over: wgpu::RenderPipeline,
     linear: Option<wgpu::TextureFormat>,
     encode_surface: bool,
+    order_scratch: RefCell<OrderedViewList<[f32; 4]>>,
+    pixel_order_scratch: RefCell<OrderedViewList<[u32; 4]>>,
 }
 
 /// A view's source in the composition pass. Which texture it reads depends on
@@ -122,23 +129,22 @@ pub(super) struct PixelDraw<'a> {
     pub compensation: [f32; 2],
 }
 
-/// The views that have a rectangle of type `R` as `(source slot, rectangle,
-/// opacity)`, in composition order: by `order`, then id. Slot 0 is the primary view.
-fn ordered<R>(
+/// Fill `out` with the views that have a rectangle of type `R` as
+/// `(source slot, rectangle, opacity, order)`, sorted by `(order, id)`.
+fn fill_ordered<R>(
     config: &RenderPipeline,
     rectangle: impl Fn(&RenderView) -> Option<R>,
-) -> Vec<(usize, R, f32)> {
-    let mut views: Vec<_> = config
-        .views
-        .iter()
-        .enumerate()
-        .filter_map(|(index, view)| Some((view, index + 1, rectangle(view)?)))
-        .collect();
-    views.sort_by(|a, b| (a.0.order, &a.0.id).cmp(&(b.0.order, &b.0.id)));
-    views
-        .into_iter()
-        .map(|(view, slot, rect)| (slot, rect, view.opacity))
-        .collect()
+    out: &mut OrderedViewList<R>,
+) {
+    out.clear();
+    out.extend(
+        config.views.iter().enumerate().filter_map(|(index, view)| {
+            Some((index + 1, rectangle(view)?, view.opacity, view.order))
+        }),
+    );
+    out.sort_by(|a, b| {
+        (a.3, config.views[a.0 - 1].id.as_str()).cmp(&(b.3, config.views[b.0 - 1].id.as_str()))
+    });
 }
 
 impl Compose {
@@ -173,6 +179,8 @@ impl Compose {
             layout,
             linear,
             encode_surface: !surface.is_srgb(),
+            order_scratch: RefCell::new(Vec::new()),
+            pixel_order_scratch: RefCell::new(Vec::new()),
         }
     }
 
@@ -363,19 +371,26 @@ impl Compose {
             );
             composition_pass.draw(0..3, 0..1);
         } else {
-            let mut order = Vec::with_capacity(config.views.len() + 1);
-            order.push(("primary", 0, primary_rect, 1., i32::MIN));
+            let mut order = self.order_scratch.borrow_mut();
+            order.clear();
+            order.push((0, primary_rect, 1., i32::MIN));
             order.extend(config.views.iter().enumerate().filter_map(|(index, view)| {
-                Some((
-                    view.id.as_str(),
-                    index + 1,
-                    view.rect?,
-                    view.opacity,
-                    view.order,
-                ))
+                Some((index + 1, view.rect?, view.opacity, view.order))
             }));
-            order.sort_by_key(|(name, _, _, _, order)| (*order, *name));
-            for &(_, slot, _, opacity, _) in &order {
+            order.sort_by(|a, b| {
+                let name_a = if a.0 == 0 {
+                    "primary"
+                } else {
+                    config.views[a.0 - 1].id.as_str()
+                };
+                let name_b = if b.0 == 0 {
+                    "primary"
+                } else {
+                    config.views[b.0 - 1].id.as_str()
+                };
+                (a.3, name_a).cmp(&(b.3, name_b))
+            });
+            for &(slot, _, opacity, _) in order.iter() {
                 if slot == 0 {
                     bindings.sources[0].write_settings(queue, &primary_settings);
                 } else {
@@ -402,8 +417,8 @@ impl Compose {
                 ..Default::default()
             });
             composition_pass.set_pipeline(&self.blend);
-            for (_, slot, rect, _, _) in &order {
-                let source = &bindings.sources[*slot];
+            for &(slot, rect, _, _) in order.iter() {
+                let source = &bindings.sources[slot];
                 composition_pass.set_viewport(
                     rect[0] * size[0] as f32,
                     rect[1] * size[1] as f32,
@@ -461,11 +476,12 @@ impl Compose {
         let PixelDraw { settings, fit, .. } = pixel;
         let m = pixel.fit.overscan;
         if !config.views.is_empty() {
-            let pixel_views = ordered(config, |view| view.pixel_rect);
-            for (slot, rect, opacity) in &pixel_views {
-                let mut view = ComposeSettings::view(*opacity, false);
+            let mut pixel_views = self.pixel_order_scratch.borrow_mut();
+            fill_ordered(config, |view| view.pixel_rect, &mut pixel_views);
+            for &(slot, rect, opacity, _) in pixel_views.iter() {
+                let mut view = ComposeSettings::view(opacity, false);
                 view.placement = [(rect[0] + m) as f32, (rect[1] + m) as f32, 0., 0.];
-                bindings.sources[*slot].write_settings(queue, &view);
+                bindings.sources[slot].write_settings(queue, &view);
             }
             if !pixel_views.is_empty() {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -482,7 +498,7 @@ impl Compose {
                     ..Default::default()
                 });
                 pass.set_pipeline(&self.texel);
-                for (slot, rect, _) in &pixel_views {
+                for &(slot, rect, _, _) in pixel_views.iter() {
                     pass.set_viewport(
                         (rect[0] + m) as f32,
                         (rect[1] + m) as f32,
@@ -491,7 +507,7 @@ impl Compose {
                         0.,
                         1.,
                     );
-                    pass.set_bind_group(0, &bindings.sources[*slot].tone, &[]);
+                    pass.set_bind_group(0, &bindings.sources[slot].tone, &[]);
                     pass.draw(0..3, 0..1);
                 }
             }
@@ -540,15 +556,16 @@ impl Compose {
         if config.views.is_empty() {
             return;
         }
-        let rect_views = ordered(config, |view| view.rect);
+        let mut rect_views = self.order_scratch.borrow_mut();
+        fill_ordered(config, |view| view.rect, &mut rect_views);
         if rect_views.is_empty() {
             return;
         }
         // Through the sRGB view the hardware encodes the blended result; otherwise (a
         // surface with no sRGB view) the shader does, and the mix is of encoded values.
         let encode = self.linear.is_none() && self.encode_surface;
-        for (slot, _, opacity) in &rect_views {
-            bindings.sources[*slot].write_settings(queue, &ComposeSettings::view(*opacity, encode));
+        for &(slot, _, opacity, _) in rect_views.iter() {
+            bindings.sources[slot].write_settings(queue, &ComposeSettings::view(opacity, encode));
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Rect views over the pixel surface"),
@@ -564,7 +581,7 @@ impl Compose {
             ..Default::default()
         });
         pass.set_pipeline(&self.over);
-        for (slot, rect, _) in &rect_views {
+        for &(slot, rect, _, _) in rect_views.iter() {
             pass.set_viewport(
                 rect[0] * size[0] as f32,
                 rect[1] * size[1] as f32,
@@ -573,7 +590,7 @@ impl Compose {
                 0.,
                 1.,
             );
-            pass.set_bind_group(0, &bindings.sources[*slot].tone, &[]);
+            pass.set_bind_group(0, &bindings.sources[slot].tone, &[]);
             pass.draw(0..3, 0..1);
         }
     }

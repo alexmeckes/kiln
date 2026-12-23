@@ -30,7 +30,7 @@ pub type HostChannelHandler =
 
 /// Registered channels in channel-name order, which is also handler order.
 #[derive(Clone, Default)]
-pub(crate) struct HostChannels(BTreeMap<String, HostChannelHandler>);
+pub(crate) struct HostChannels(pub(crate) BTreeMap<String, HostChannelHandler>);
 
 /// `^engine\.[a-z][a-z0-9_.]*@[1-9][0-9]{0,3}$`, at most 96 bytes.
 pub fn is_host_channel_name(name: &str) -> bool {
@@ -91,6 +91,10 @@ impl Engine {
 impl HostChannels {
     fn names(&self) -> Vec<&str> {
         self.0.keys().map(String::as_str).collect()
+    }
+    #[inline]
+    pub(crate) fn contains(&self, channel: &str) -> bool {
+        self.0.contains_key(channel)
     }
 }
 

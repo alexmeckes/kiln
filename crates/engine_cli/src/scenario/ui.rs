@@ -174,6 +174,7 @@ pub(super) fn continuation_matches(original: &Value, restored: &Value, checkpoin
     super::semantic_equal(&Value::Array(eligible.cloned().collect()), restored)
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn request_schema(assertions: Value) -> Value {
     json!({"type":"array","maxItems":MAX_OBSERVATIONS,"description":"Read-only live UI at input boundaries after pause controls and checkpoint creation, before the next input. Request order is retained; total UI assertions <=128 and encoded observation requests <=64 KiB. Combined original/restored evidence <=8 MiB. Queries use shared layout without host camera projections.","items":{
         "type":"object","additionalProperties":false,"required":["at","viewport","assertions"],"properties":{

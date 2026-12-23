@@ -25,6 +25,11 @@ mod ragdoll;
 mod retarget;
 pub use engine_assets::RetargetClipSelection as ClipSelection;
 
+#[cfg(feature = "physics3d")]
+use engine_physics::RagdollFitOptions;
+#[cfg(not(feature = "physics3d"))]
+type RagdollFitOptions = Value;
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CharacterRequest {
@@ -61,7 +66,7 @@ pub enum CharacterRequest {
         document_revision: String,
         validation_catalog: String,
         #[serde(default)]
-        options: engine_physics::RagdollFitOptions,
+        options: RagdollFitOptions,
     },
     SimplifyMesh {
         asset_id: String,

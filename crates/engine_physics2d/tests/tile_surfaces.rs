@@ -1,10 +1,7 @@
-#[allow(dead_code)]
 #[path = "../examples/support/fixture.rs"]
 mod fixture;
-#[allow(dead_code)]
 #[path = "../examples/support/platforms.rs"]
 mod platforms;
-#[allow(dead_code)]
 #[path = "../examples/support/surfaces.rs"]
 mod surfaces;
 use engine_core::InputState;

@@ -1,4 +1,5 @@
 //! One shared Rust platform workload supplies native and Wasm conformance.
+#![allow(dead_code)]
 use super::fixture;
 use engine_core::{Engine, EngineBuilder, InputState, SystemDescriptor, Transform};
 use engine_model::{EntityDef, Scene};

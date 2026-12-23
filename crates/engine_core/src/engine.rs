@@ -92,12 +92,10 @@ impl LastStepRecord {
             self.touched_resource_indices.shrink_to_fit();
         }
         if !world_swapped {
-            let mut touched_iter = world.touched_resources().peekable();
-            for (idx, name) in world.registry.resources.keys().enumerate() {
-                if touched_iter.peek() == Some(&name.as_str()) {
-                    self.touched_resource_indices.push(idx);
-                    touched_iter.next();
-                }
+            let slots = world.touched_resource_slots();
+            self.touched_resource_indices.extend_from_slice(slots);
+            if self.touched_resource_indices.len() > 1 {
+                self.touched_resource_indices.sort_unstable();
             }
         }
     }
@@ -110,7 +108,7 @@ impl LastStepRecord {
             };
         }
         let mut changed_entities: Vec<String> = if self.world_swapped {
-            world.entities.keys().cloned().collect()
+            world.entities.keys().map(str::to_owned).collect()
         } else {
             let boundary = bevy_ecs::change_detection::Tick::new(self.boundary);
             let this_run = bevy_ecs::change_detection::Tick::new(self.this_run);
@@ -131,7 +129,7 @@ impl LastStepRecord {
                             .is_some_and(|ticks| ticks.is_changed(boundary, this_run))
                 });
                 if changed {
-                    out.push(id.clone());
+                    out.push(id.to_owned());
                 }
             }
             out
@@ -263,6 +261,45 @@ impl ParallelWaveScratch {
     }
 }
 
+/// Immutable per-engine flags derived once from `Registry` at build time so
+/// `Engine::step_inner` skips absent optional kernel subsystems with zero resource lookups.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StepFeatureFlags {
+    pub(crate) has_player_controls: bool,
+    pub(crate) has_host_channels: bool,
+    pub(crate) has_scopes: bool,
+    pub(crate) has_value_modifiers: bool,
+    pub(crate) has_time_domains: bool,
+    pub(crate) has_deferred_commands: bool,
+    pub(crate) has_reservations: bool,
+    pub(crate) has_runtime_jobs: bool,
+    pub(crate) has_message_boundaries: bool,
+    pub(crate) has_input_contexts: bool,
+}
+
+impl StepFeatureFlags {
+    pub(crate) fn from_registry(registry: &Registry) -> Self {
+        Self {
+            has_player_controls: registry
+                .resources
+                .contains_key("engine.player_control_latch@1"),
+            has_host_channels: !registry.host_channels.0.is_empty(),
+            has_scopes: registry.resources.contains_key(scopes::OWNERSHIP_SCOPES),
+            has_value_modifiers: registry.value_modifiers.is_some(),
+            has_time_domains: registry.resources.contains_key(time::TIME_DOMAINS),
+            has_deferred_commands: registry
+                .resources
+                .contains_key(deferred_commands::DEFERRED_COMMANDS),
+            has_reservations: registry.resources.contains_key(reservations::RESERVATIONS),
+            has_runtime_jobs: jobs::execution_enabled(registry),
+            has_message_boundaries: !registry.message_boundaries.is_empty(),
+            has_input_contexts: registry
+                .resources
+                .contains_key(input_contexts::INPUT_CONTEXTS),
+        }
+    }
+}
+
 pub struct Engine {
     pub(crate) world: EngineWorld,
     pub(crate) registry: Arc<Registry>,
@@ -285,6 +322,7 @@ pub struct Engine {
     pub(crate) parallel_systems: bool,
     pub(crate) last_wave_stats: system_access::ParallelWaveStats,
     pub(crate) wave_scratch: ParallelWaveScratch,
+    pub(crate) step_flags: StepFeatureFlags,
 }
 impl Engine {
     pub fn world(&self) -> &EngineWorld {
@@ -353,7 +391,7 @@ impl Engine {
     }
     /// Choose how steps maintain `presentation_ref`. Host configuration, never catalog
     /// identity or state, inherited by every engine built from this one. `DirtyRows` (the
-    /// default) and `PerTick` publish identical bytes; `PerTick` is the pre-CONT-5 full
+    /// default) and `PerTick` publish identical bytes; `PerTick` is the legacy full
     /// rebuild, kept as a reference and kill switch.
     pub fn set_presentation_mode(&mut self, mode: PresentationMode) {
         self.presentation.set_mode(mode);
@@ -437,7 +475,7 @@ impl Engine {
             validate_wire_numbers(&value)?;
             let resource = (binding.decode)(&value)?;
             (binding.validate)(resource.as_ref())?;
-            candidate_world.resources.insert(name.clone(), resource);
+            candidate_world.replace_resource_by_name(&name, resource);
             candidate_world.record_resource_change(&name);
         }
         edit(&mut candidate_world)?;
@@ -486,6 +524,7 @@ impl Engine {
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
             wave_scratch: ParallelWaveScratch::default(),
+            step_flags: self.step_flags,
         })
     }
 
@@ -514,15 +553,15 @@ impl Engine {
                 .map_err(|error| format!("Resource {name}: {error}"))?;
             decoded.insert(name, resource);
         }
-        let previous: BTreeMap<_, _> = decoded
+        let previous: Vec<(usize, String, Box<dyn Any + Send + Sync>)> = decoded
             .into_iter()
             .map(|(name, value)| {
-                let old = self
+                let slot = self
                     .world
-                    .resources
-                    .insert(name.clone(), value)
+                    .resource_slot_by_name(&name)
                     .expect("Replacement resource was registered and initialized");
-                (name, old)
+                let old = std::mem::replace(&mut self.world.resources[slot], value);
+                (slot, name, old)
             })
             .collect();
         let validated = (|| {
@@ -535,15 +574,17 @@ impl Engine {
         })();
         match validated {
             Ok(presentation) => {
-                for name in previous.keys() {
+                let mut had_discontinuity = false;
+                for (_, name, _) in &previous {
                     self.world.record_resource_change(name);
+                    if name == change_tracking::CHANGE_TRACKING || name == ENTITY_LIFECYCLE {
+                        had_discontinuity = true;
+                    }
                 }
                 // A valid replacement can rewind journal history or change live
                 // incarnations without a component mutation. External derived
                 // observations must establish a new baseline after publication.
-                if previous.contains_key(change_tracking::CHANGE_TRACKING)
-                    || previous.contains_key(ENTITY_LIFECYCLE)
-                {
+                if had_discontinuity {
                     self.world.mark_presentation_discontinuity();
                 }
                 self.presentation = presentation;
@@ -552,19 +593,67 @@ impl Engine {
                 Ok(())
             }
             Err(error) => {
-                self.world.resources.extend(previous);
+                for (slot, _, old) in previous {
+                    self.world.resources[slot] = old;
+                }
                 Err(error)
             }
         }
     }
     pub fn step(&mut self, input: InputState) -> Result<(), String> {
-        self.step_inner(input, None, None, None, None)
+        self.step_inner(input, false, None, None, None, None)
+            .map(|_| ())
+    }
+    #[inline]
+    fn will_mutate_input_actions(&self, input: &InputState) -> bool {
+        if self.step_flags.has_input_contexts {
+            return true;
+        }
+        if self.step_flags.has_player_controls
+            && let Some(action) = self.pause_action_name()
+            && input.actions.contains_key(action)
+        {
+            return true;
+        }
+        false
+    }
+    /// Step while recycling `input`'s action map buffer back into `*input` when the
+    /// engine does not mutate `input.actions` during admission, eliminating per-tick
+    /// `BTreeMap` and action-key `String` clones in steady-state rollouts.
+    pub fn step_reusing_input(&mut self, input: &mut InputState) -> Result<(), String> {
+        if !self.will_mutate_input_actions(input) && input.messages.is_empty() {
+            self.validate_input_actions(input)?;
+            let moved = std::mem::take(input);
+            let returned = self.step_inner(moved, true, None, None, None, None)?;
+            *input = returned;
+            Ok(())
+        } else {
+            self.step(input.clone())
+        }
+    }
+    fn validate_input_actions(&self, input: &InputState) -> Result<(), String> {
+        input.validate()?;
+        for (name, value) in &input.actions {
+            let action = self
+                .registry
+                .actions
+                .get(name)
+                .ok_or_else(|| format!("Unknown input action: {name}"))?;
+            if *value < action.minimum || *value > action.maximum {
+                return Err(format!(
+                    "Input action {name} is outside its registered range"
+                ));
+            }
+        }
+        Ok(())
     }
     /// Run the same simulation schedule while collecting bounded event provenance.
     /// Observation does not change state hashes. On failure the trace includes the failing system.
     pub fn step_traced(&mut self, input: InputState) -> (Result<(), String>, Vec<SystemTrace>) {
         let mut trace = Vec::new();
-        let result = self.step_inner(input, Some(&mut trace), None, None, None);
+        let result = self
+            .step_inner(input, false, Some(&mut trace), None, None, None)
+            .map(|_| ());
         (result, trace)
     }
     /// Observe selected registered values immediately around actual callbacks.
@@ -579,7 +668,9 @@ impl Engine {
             return (Err(error), Vec::new());
         }
         let mut trace = Vec::new();
-        let result = self.step_inner(input, Some(&mut trace), None, Some(config), None);
+        let result = self
+            .step_inner(input, false, Some(&mut trace), None, Some(config), None)
+            .map(|_| ());
         (result, trace)
     }
     /// Opt-in single-tick causal provenance recording for a target RFC 6901 snapshot pointer.
@@ -603,7 +694,9 @@ impl Engine {
             return (Err(error), empty);
         }
         let mut collector = causal_trace::CausalStepCollector::begin(self, target_pointer, &input);
-        let result = self.step_inner(input, None, None, None, Some(&mut collector));
+        let result = self
+            .step_inner(input, false, None, None, None, Some(&mut collector))
+            .map(|_| ());
         let trace = collector.finish(self);
         (result, trace)
     }
@@ -629,34 +722,30 @@ impl Engine {
         options: ProfileOptions,
     ) -> (Result<(), String>, TickProfile) {
         let mut profiler = profiling::TickProfiler::new(self.tick(), now_ms, options);
-        let result = self.step_inner(input, None, Some(&mut profiler), None, None);
+        let result = self
+            .step_inner(input, false, None, Some(&mut profiler), None, None)
+            .map(|_| ());
         let report = profiler.finish(self.tick(), &result);
         (result, report)
     }
     fn step_inner(
         &mut self,
         mut input: InputState,
+        input_prevalidated: bool,
         mut trace: Option<&mut Vec<SystemTrace>>,
         mut profiler: Option<&mut profiling::TickProfiler<'_>>,
         watch: Option<&SystemWatchConfig>,
         mut causal: Option<&mut causal_trace::CausalStepCollector>,
-    ) -> Result<(), String> {
+    ) -> Result<InputState, String> {
+        let flags = self.step_flags;
         let mut watch_budget = watch.map(system_watch::TraceBudget::new);
         profiling::observe_phase(&mut profiler, "input_admission", || {
-            input.validate()?;
-            for (name, value) in &input.actions {
-                let action = self
-                    .registry
-                    .actions
-                    .get(name)
-                    .ok_or_else(|| format!("Unknown input action: {name}"))?;
-                if *value < action.minimum || *value > action.maximum {
-                    return Err(format!(
-                        "Input action {name} is outside its registered range"
-                    ));
-                }
+            if !input_prevalidated {
+                self.validate_input_actions(&input)?;
             }
-            host_channels::check_admission(&self.registry.host_channels, &input)?;
+            if flags.has_host_channels {
+                host_channels::check_admission(&self.registry.host_channels, &input)?;
+            }
             if let Some(fault) = &self.fault {
                 return Err(format!("Session is faulted: {fault}"));
             }
@@ -667,30 +756,37 @@ impl Engine {
         })?;
         // F3: computed before the partition consumes the host-channel messages.
         let events_before = self.world.events_emitted;
-        let host_message = self.validation.is_periodic() && !input.messages.is_empty() && {
-            let channels = self.host_channels();
-            input
+        let host_message = flags.has_host_channels
+            && self.validation.is_periodic()
+            && !input.messages.is_empty()
+            && input
                 .messages
                 .iter()
-                .any(|message| channels.contains(&message.channel.as_str()))
-        };
+                .any(|message| self.registry.host_channels.contains(&message.channel));
         if let Some(c) = &mut causal {
             c.prepare_boundary(&mut self.world);
         }
-        let gameplay_admitted = self
-            .admit_player_input(&mut input)
-            .inspect_err(|error| self.fault = Some(error.clone()))?;
+        let gameplay_admitted = if flags.has_player_controls {
+            self.admit_player_input(&mut input)
+                .inspect_err(|error| self.fault = Some(error.clone()))?
+        } else {
+            true
+        };
         if let Some(c) = &mut causal {
             c.set_gameplay_admitted(gameplay_admitted);
             c.record_kernel_boundary(&mut self.world, "kernel.input_admission", None);
             c.prepare_boundary(&mut self.world);
         }
-        let host_res = host_channels::partition_and_dispatch(
-            &mut self.world,
-            &self.registry.host_channels,
-            &mut input,
-            gameplay_admitted,
-        );
+        let host_res = if flags.has_host_channels {
+            host_channels::partition_and_dispatch(
+                &mut self.world,
+                &self.registry.host_channels,
+                &mut input,
+                gameplay_admitted,
+            )
+        } else {
+            Ok(())
+        };
         if let Some(c) = &mut causal {
             c.record_kernel_boundary(
                 &mut self.world,
@@ -699,15 +795,18 @@ impl Engine {
             );
         }
         host_res.inspect_err(|error| self.fault = Some(error.clone()))?;
-        scopes::expire(&mut self.world);
-        value_modifiers::expire(&mut self.world);
-        let domain_before = time::clock_samples(&self.world);
-        if gameplay_admitted
-            && self
-                .world
-                .resource::<deferred_commands::DeferredCommands>()
-                .is_some()
-        {
+        if flags.has_scopes {
+            scopes::expire(&mut self.world);
+        }
+        if flags.has_value_modifiers {
+            value_modifiers::expire(&mut self.world);
+        }
+        let domain_before = if flags.has_time_domains {
+            time::clock_samples(&self.world)
+        } else {
+            BTreeMap::new()
+        };
+        if gameplay_admitted && flags.has_deferred_commands {
             if let Some(c) = &mut causal {
                 c.prepare_boundary(&mut self.world);
             }
@@ -725,10 +824,16 @@ impl Engine {
         }
         // Deferred destruction must close action lifetimes before any job,
         // subscription or independent timer can publish at this boundary.
-        scopes::expire(&mut self.world);
-        value_modifiers::expire(&mut self.world);
-        reservations::advance(&mut self.world);
-        if gameplay_admitted && jobs::execution_enabled(&self.registry) {
+        if flags.has_scopes {
+            scopes::expire(&mut self.world);
+        }
+        if flags.has_value_modifiers {
+            value_modifiers::expire(&mut self.world);
+        }
+        if flags.has_reservations {
+            reservations::advance(&mut self.world);
+        }
+        if gameplay_admitted && flags.has_runtime_jobs {
             if let Some(c) = &mut causal {
                 c.prepare_boundary(&mut self.world);
             }
@@ -747,24 +852,26 @@ impl Engine {
         if let Some(c) = &mut causal {
             c.prepare_boundary(&mut self.world);
         }
-        for boundary in &self.registry.message_boundaries {
-            let res = boundary(&mut self.world);
-            if let Err(error) = res {
-                if let Some(c) = &mut causal {
-                    c.record_kernel_boundary(
-                        &mut self.world,
-                        "kernel.message_boundaries",
-                        Some(error.clone()),
-                    );
+        if flags.has_message_boundaries {
+            for boundary in &self.registry.message_boundaries {
+                let res = boundary(&mut self.world);
+                if let Err(error) = res {
+                    if let Some(c) = &mut causal {
+                        c.record_kernel_boundary(
+                            &mut self.world,
+                            "kernel.message_boundaries",
+                            Some(error.clone()),
+                        );
+                    }
+                    self.fault = Some(error.clone());
+                    return Err(error);
                 }
-                self.fault = Some(error.clone());
-                return Err(error);
             }
         }
         if let Some(c) = &mut causal {
             c.record_kernel_boundary(&mut self.world, "kernel.message_boundaries", None);
         }
-        if self.world.resource::<time::TimeState>().is_some() {
+        if flags.has_time_domains {
             if let Some(c) = &mut causal {
                 c.prepare_boundary(&mut self.world);
             }
@@ -783,7 +890,11 @@ impl Engine {
         if let Some(c) = &mut causal {
             c.prepare_boundary(&mut self.world);
         }
-        let ctx_res = input_contexts::advance(&mut self.world, &mut input, gameplay_admitted);
+        let ctx_res = if flags.has_input_contexts {
+            input_contexts::advance(&mut self.world, &mut input, gameplay_admitted)
+        } else {
+            Ok(())
+        };
         if let Some(c) = &mut causal {
             c.record_kernel_boundary(
                 &mut self.world,
@@ -1008,7 +1119,7 @@ impl Engine {
             event_count,
         );
         self.world.finish_tick_dirty();
-        Ok(())
+        Ok(gameplay_context.input)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1041,6 +1152,14 @@ impl Engine {
         ) else {
             return Ok(());
         };
+        if trace.is_none()
+            && profiler.is_none()
+            && watch.is_none()
+            && causal.is_none()
+            && !system.is_active(&self.world, context.as_ref())
+        {
+            return Ok(());
+        }
         let sampling = watch_budget.as_ref().is_none_or(|budget| budget.sampling());
         if let Some(c) = causal.as_deref_mut() {
             c.prepare_boundary(&mut self.world);
@@ -1179,10 +1298,19 @@ impl Engine {
             domain_before,
             gameplay_context,
         ) else {
-            self.wave_scratch.outputs[system_idx].clear_and_cap();
+            if !self.wave_scratch.outputs[system_idx].is_empty() {
+                self.wave_scratch.outputs[system_idx].clear_and_cap();
+            }
             self.wave_scratch.pending_results[system_idx] = Some(Ok(()));
             return Ok(());
         };
+        if !system.is_active(&self.world, context.as_ref()) {
+            if !self.wave_scratch.outputs[system_idx].is_empty() {
+                self.wave_scratch.outputs[system_idx].clear_and_cap();
+            }
+            self.wave_scratch.pending_results[system_idx] = Some(Ok(()));
+            return Ok(());
+        }
         let run_result = self.systems[system_idx].invoke_parallel_into(
             &self.world,
             context.as_ref(),
@@ -1220,7 +1348,7 @@ impl Engine {
                 domain_before,
                 gameplay_context,
             ) {
-                Some(context) => {
+                Some(context) if system.is_active(&self.world, context.as_ref()) => {
                     let override_context = match context {
                         std::borrow::Cow::Borrowed(_) => None,
                         std::borrow::Cow::Owned(ctx) => Some(ctx),
@@ -1233,8 +1361,10 @@ impl Engine {
                         output,
                     });
                 }
-                None => {
-                    self.wave_scratch.outputs[system_idx].clear_and_cap();
+                _ => {
+                    if !self.wave_scratch.outputs[system_idx].is_empty() {
+                        self.wave_scratch.outputs[system_idx].clear_and_cap();
+                    }
                     self.wave_scratch.pending_results[system_idx] = Some(Ok(()));
                 }
             }
@@ -1479,22 +1609,20 @@ impl Engine {
         {
             return Err("Advance exceeds tick limits".into());
         }
-        input.validate()?;
-        for (name, value) in &input.actions {
-            let action = self
-                .registry
-                .actions
-                .get(name)
-                .ok_or_else(|| format!("Unknown input action: {name}"))?;
-            if *value < action.minimum || *value > action.maximum {
-                return Err(format!(
-                    "Input action {name} is outside its registered range"
-                ));
-            }
+        self.validate_input_actions(&input)?;
+        if ticks == 0 {
+            return Ok(());
         }
-        for _ in 0..ticks {
-            self.step(input.clone())?;
-            input.messages.clear();
+        if !self.will_mutate_input_actions(&input) {
+            for _ in 0..ticks {
+                input = self.step_inner(input, true, None, None, None, None)?;
+                input.messages.clear();
+            }
+        } else {
+            for _ in 0..ticks {
+                let _ = self.step_inner(input.clone(), true, None, None, None, None)?;
+                input.messages.clear();
+            }
         }
         Ok(())
     }
@@ -1556,7 +1684,7 @@ impl Engine {
             let b = &self.registry.resources[&name];
             let resource = (b.decode)(&value)?;
             (b.validate)(resource.as_ref())?;
-            candidate.resources.insert(name, resource);
+            candidate.replace_resource_by_name(&name, resource);
         }
         // `from_scene` already validated `cp.scene` against the model registry and
         // every resource was validated above; skip redundant full-scene re-validation
@@ -1602,6 +1730,7 @@ impl Engine {
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
             wave_scratch: ParallelWaveScratch::default(),
+            step_flags: self.step_flags,
         })
     }
     /// The authoritative digest from `snapshot()`, without projecting render entities.

@@ -1,7 +1,5 @@
-#[allow(dead_code)]
 #[path = "../examples/support/navigation_advanced.rs"]
 mod advanced;
-#[allow(dead_code)]
 #[path = "../examples/support/navigation_demo.rs"]
 mod demo;
 

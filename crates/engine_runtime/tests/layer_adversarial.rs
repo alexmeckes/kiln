@@ -1,6 +1,5 @@
 //! Coordinator ownership survives valid checksum recomputation; a checksum is
 //! an integrity observation, not permission to change layer or clock authority.
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod fixture;
 use engine_core::{InputState, Transform, canonical_hash};

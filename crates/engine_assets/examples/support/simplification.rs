@@ -1,4 +1,4 @@
-#[allow(dead_code)]
+#![allow(dead_code)]
 #[path = "../../tests/support/mod.rs"]
 pub mod support;
 use engine_assets::simplify::{SimplifyOptions, prepare};

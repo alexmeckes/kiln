@@ -60,35 +60,69 @@ details](native-player.md#build-and-export).
 
 ### Native export without the web build
 
-A native package does not need the Wasm build. `--native-only` (`native_only:
-true`) stages content with the native application alone: an independent project
+A native desktop package contains no browser runtime, so native exports
+(`--target macos`, `windows`, or `linux` with the default native backend) skip
+the Wasm and `wasm-bindgen` build **by default**: an independent project
 compiles the same private release worker and player as `engine play`, without
-Wasm, `wasm-bindgen` or a publication under `.engine/builds`; the bundled
-application stages in the exporting process without reading `--web`. The same
-route is chosen automatically when the paired build cannot be produced on this
-host: no matching `wasm-bindgen` for an independent project, or no `web/pkg` for
-the bundled one. The result reports which route ran:
+Wasm, `wasm-bindgen`, or a publication under `.engine/builds`; bundled and
+scripted projects stage content directly in the exporting process without
+reading `--web`. The result reports which route ran:
 
 ```json
-{ "web_build": { "status": "skipped", "reason": "requested" } }
+{ "web_build": { "status": "skipped", "reason": "native_backend_default" } }
 ```
 
-`reason` is `requested`, `wasm_bindgen_unavailable` or `web_build_missing`. Such a
-package's manifest records `application_build.kind: "native_export"` with the
-profile, source hash and identities it was admitted against, and no `build_id`,
-because nothing was published. While the web build is available and
-`--native-only` is absent, native export keeps the paired route and its
-`application_build.build_id`, so native/Wasm replay evidence is unchanged.
-`--native-only` is refused for web, mobile and WebView requests before any build.
+`reason` is `native_backend_default` (default for native desktop), `requested`
+(`--native-only`, retained for backwards compatibility),
+`wasm_bindgen_unavailable`, or `web_build_missing`. Such a package's manifest
+records `application_build.kind: "native_export"` with the profile, source hash
+and identities it was admitted against, and no `build_id`, because nothing was
+published. Pass `--include-web` (`include_web: true`) on native desktop exports
+to opt back into the paired native+Wasm publication route and retain
+`application_build.build_id` for cross-runtime replay evidence. Both
+`--native-only` and `--include-web` are refused for web, mobile, and WebView
+requests before any build.
+
+To scaffold a pure-native desktop Rust project with no `app_web/` member and
+zero Wasm dependencies (`wasm-bindgen`, `web-sys`, `engine_web`), run:
+
+```sh
+kiln new my-desktop-game --template 3d-action --native-only
+```
 
 The output directory must not exist. An independent project is compiled for
 release automatically; exporting preserves its selected development preview.
-The first WebView export compiles the shell into the project's isolated
-`.engine/desktop-target` cache. Independent native game exports use that same
-project-scoped cache; bundled native builds reuse SDK `target`. Further exports
-reuse Cargo's cache. Build inputs, host target triple and executable hash are
-recorded separately from the game's
-application identity. Scene locks are released before shell compilation.
+Final native executables are written under the project's private
+`.engine/desktop-target` directory (or SDK `target` for bundled/scripted
+projects), while intermediate crates (`wgpu`, `engine_render`, `engine_desktop`,
+`tao`, `cpal`, `gilrs`) share an SDK-scoped build cache at
+`<sdk>/.engine-cache/build-desktop` (falling back to the OS cache directory) so
+repeated exports and `kiln play` across multiple games reuse ~99% of compiled
+dependencies. Set `ENGINE_ISOLATED_BUILD_DIR=1` to keep intermediates strictly
+inside `.engine/desktop-target`. On Linux hosts, `mold` or `lld` is selected
+automatically unless custom linker flags or `ENGINE_DISABLE_FAST_LINKER=1` are
+set. Build inputs, host target triple and executable hash are recorded
+separately from the game's application identity. Scene locks are released before
+shell compilation.
+
+### Fast native dev linking (`engine_dylib` and optional Cranelift)
+
+For sub-second native dev iteration on Rust games:
+
+- **Dynamic library facade (`crates/engine_dylib`)**: the workspace provides an
+  opt-in `engine_dylib` crate (`crate-type = ["dylib"]`, `default-features =
+  false`, forwarding `physics3d`, `physics2d`, and `text-shaping`) that
+  re-exports `engine_core`, `engine_model`, `engine_features`, and
+  `engine_runtime`. Development builds can link dynamically against
+  `engine_dylib` (`ENGINE_DYNAMIC_LINKING`) while release and Wasm exports
+  remain statically linked.
+- **Optional Cranelift dev codegen (`ENGINE_CODEGEN_BACKEND=cranelift`)**: when
+  using a nightly Rust toolchain that ships `rustc_codegen_cranelift`, setting
+  `ENGINE_CODEGEN_BACKEND=cranelift` enables Cranelift for dev native/desktop
+  compiles (`-Z codegen-backend --config
+  profile.dev.codegen-backend="cranelift"`). It is ignored automatically on
+  toolchains without the Cranelift component and never affects release builds,
+  Wasm builds, or build identities.
 
 Open `Signal Run.app` on macOS. On Windows, run `engine-game.exe` beside its
 `desktop.json` and `player/` directory. Keep the entire Windows folder together.
@@ -223,6 +257,43 @@ and packages remain. `--fixture-project` accepts only a matching fixture from th
 check, never an ordinary `engine.toml` project. Native save/relaunch and integrity
 acceptance below remains a separate check.
 
+## Native rendering performance: dirty-rect UI uploads and high-refresh visual interpolation
+
+The native desktop player separates fixed-rate simulation ticks (`60 Hz`) from
+display presentation and avoids full-surface UI texture churn on high-resolution
+monitors (`1440p` / `4K`):
+
+- **Dirty-rect UI canvas rasterization & sub-texture uploads**:
+  - `NativeUi` tracks changed, added, removed, and focus-toggled UI nodes
+    between frames. Unchanged frames skip rasterization and GPU uploads
+    completely (`0` bytes uploaded).
+  - When only part of the HUD changes (such as a score counter or health bar),
+    `NativeUi` clears and re-rasterizes only the coalesced dirty sub-rectangle(s)
+    clipped in exact z-order, and `DesktopUiUpload` aligns sub-rectangle widths
+    to `wgpu::COPY_BYTES_PER_ROW_ALIGNMENT` (`256` bytes / `64` RGBA8 pixels)
+    while preserving exact row height, uploading only the dirty sub-rectangle(s)
+    via `queue.write_texture` (`Origin3d { x, y, z: 0 }`) instead of re-uploading
+    full `8–32 MiB` surfaces. Opposite-corner partial updates upload as disjoint
+    sub-rectangles (up to `4`) rather than falling back to a full-screen upload.
+  - Native `--report` output exposes `window.ui_upload_telemetry`
+    (`bytes_uploaded`, `dirty_rects_uploaded`, `skipped_frames`, `full_uploads`).
+- **Decoupled render-tick visual interpolation (`120–240 Hz`)**:
+  - Between fixed `60 Hz` simulation ticks, `DesktopVisualInterpolator` captures
+    previous-tick and current-tick presentation transforms and camera poses
+    strictly on the presentation side (never mutating simulation `World` or
+    affecting `state_hash()` / checkpoints).
+  - For interactive unpaused windows, the host computes
+    `alpha = (accumulator / fixed_dt).clamp(0.0, 1.0)`, linearly interpolates
+    positions and scales (`lerp`), spherically interpolates rotations
+    (shortest-arc quaternion `slerp`), and interpolates camera poses.
+  - Entities snap cleanly to their current-tick pose on spawn, teleport or
+    displacement discontinuity beyond the threshold, hierarchy/parent changes,
+    scene load/hot-reload, or chunk-page swaps.
+  - **Deterministic capture lock (`alpha = 1.0`)**: pass `--fixed-step-only`
+    (or run `--script` / `--offscreen` captures) to lock presentation strictly
+    to `alpha = 1.0`, keeping headless, smoke, and screenshot captures 100%
+    deterministic.
+
 ## Live scene hot-reload (development)
 
 During local desktop iteration, opt into live scene hot-reload on the native
@@ -288,7 +359,7 @@ The WebView application supports `--verify` for bounded JSON startup diagnostics
 without opening a window. `--smoke-report PATH --smoke-phase ready|save|restore|performance` is an
 opt-in acceptance mode using existing player controls and observations;
 `--data-dir PATH` isolates acceptance saves. It is not exposed in normal play.
-The [acceptance record](../evidence/desktop-export-acceptance.json) records a successful
+The acceptance record records a successful
 October 8, 2026 native macOS arm64 run through the public-export arena fixture.
 The real WKWebView rendered with Apple GPU/WebGL, advanced gameplay, saved, exited,
 and loaded in a new process on a different loopback port. Complete snapshots and

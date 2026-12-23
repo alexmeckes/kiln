@@ -123,7 +123,6 @@ pub(crate) struct WakeHandle {
     pending: Arc<AtomicBool>,
 }
 impl WakeHandle {
-    #[allow(dead_code)] // Rust workers call it from MH-07 (save I/O) and MH-09 (journal).
     pub fn wake(&self) {
         if !self.pending.swap(true, Ordering::AcqRel) {
             // SAFETY: C8 makes `wake` callable from any thread; `user` is the shell's own value.
@@ -267,7 +266,6 @@ impl Callbacks {
             wake: Some(inert::wake),
         })
     }
-    #[allow(dead_code)] // Rust workers (MH-07, MH-09)
     pub fn wake_handle(&self) -> WakeHandle {
         self.wake.clone()
     }
@@ -351,7 +349,6 @@ impl Callbacks {
         }
     }
     /// C5: one outbound port message for one service, at most 64 KiB.
-    #[allow(dead_code)] // MH-09 routes provider requests through it.
     pub fn service_request(&mut self, service: &str, json: &[u8]) -> Result<(), String> {
         if json.len() > Self::MAX_MESSAGE_BYTES {
             return Err("service request exceeds 64 KiB".into());
@@ -680,7 +677,7 @@ unsafe fn read_config(config: &EhConfig) -> Result<core::Config, String> {
         ))
     };
     // SAFETY: as above.
-    let (app_version, os_version, device_model, locale, modules_json, lab_request, lab_dir) = unsafe {
+    let (app_version, os_version, _device_model, locale, modules_json, lab_request, lab_dir) = unsafe {
         (
             read_str(config.app_version, "app_version", 32)?,
             read_str(config.os_version, "os_version", 32)?,
@@ -706,7 +703,6 @@ unsafe fn read_config(config: &EhConfig) -> Result<core::Config, String> {
         content,
         app_version,
         os_version,
-        device_model,
         locale,
         modules_json,
         lab_request,
@@ -1256,7 +1252,7 @@ pub unsafe fn debug_report(host: *mut EngineHost) -> Option<serde_json::Value> {
 }
 
 /// Test hook (not part of the ABI): whether the latest frame returned at a resource readiness
-/// wait (EN-35), which the dev route follows at once.
+/// wait, which the dev route follows at once.
 #[doc(hidden)]
 pub unsafe fn debug_frame_loading(host: *mut EngineHost) -> Option<bool> {
     // SAFETY: a live handle on its engine thread.

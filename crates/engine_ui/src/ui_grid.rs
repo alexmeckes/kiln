@@ -120,7 +120,7 @@ pub(crate) fn read(source: crate::ui_source::UiSource<'_>) -> Result<Option<UiGr
             .entities
             .values()
             .filter_map(|e| e.components.get(UI_GRID))
-            .map(|v| serde_json::from_value(v.clone()).map_err(|e| e.to_string()))
+            .map(|v| serde::Deserialize::deserialize(v).map_err(|e| e.to_string()))
             .collect::<Result<Vec<UiGrid>, _>>()?,
         crate::ui_source::UiSource::World(w) => w
             .query::<UiGrid>()

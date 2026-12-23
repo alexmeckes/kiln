@@ -1,4 +1,4 @@
-//! Release validation policy (PX-18b; `docs/validation-policy.md`).
+//! Release validation policy (`docs/validation-policy.md`).
 //!
 //! `Full` (the default of every engine) runs complete-world validation and every restore
 //! validator at the end of every step. `Periodic { every }` runs them only at the forced

@@ -1,6 +1,5 @@
 //! Busy-host diagnostics; deterministic work/latency checks are the assertions.
 #[path = "support/navigation_shared.rs"]
-#[allow(dead_code)]
 mod shared;
 
 #[cfg(not(target_arch = "wasm32"))]

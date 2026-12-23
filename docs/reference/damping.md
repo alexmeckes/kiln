@@ -173,8 +173,8 @@ weighted rotation copying/aiming.
 
 ## Verification
 
-The [recorded acceptance](../evidence/damping-acceptance.json) identifies the tested build,
-coverage and retained evidence for linear motion. The [angular acceptance](../evidence/angular-damping-acceptance.json)
+The recorded acceptance identifies the tested build,
+coverage and retained evidence for linear motion. The angular acceptance
 records angle/quaternion and constraint checks; neither establishes later builds.
 
 ```sh

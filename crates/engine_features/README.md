@@ -64,7 +64,7 @@ trees or arbitrary scripts. The linked contracts define the supported bounds.
 ## Focused verification
 
 Run commands from the repository root. Select the affected target first; the
-[code map](../../docs/history/code-map.md#where-to-make-a-change) and
+[code map](../../ARCHITECTURE.md) and
 [scripts guide](../../scripts/README.md) define broader checks and prerequisites.
 
 ```sh

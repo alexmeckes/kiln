@@ -116,5 +116,5 @@ and sensor admission, and forged saved coefficients/rules.
 
 It uses the shared SDK cache with two Cargo jobs and requires at least 12 GiB free.
 It creates no game or private compiler cache. This is simulation evidence, not
-rendered-pixel, device or performance evidence. The [acceptance record](../evidence/physics-materials-acceptance.json)
+rendered-pixel, device or performance evidence. The acceptance record
 identifies the checked source, artifacts and storage cleanup.

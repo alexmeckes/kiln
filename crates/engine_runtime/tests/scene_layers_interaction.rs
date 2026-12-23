@@ -1,12 +1,9 @@
 //! Additive membership retains the solver and pending observations; replacement
 //! travel retains persistent behavior components but starts a new local solver.
-#[allow(dead_code)]
 #[path = "../../engine_physics2d/examples/support/behavior_interaction.rs"]
 mod interaction2d;
-#[allow(dead_code)]
 #[path = "../../engine_physics/examples/support/behavior_interaction.rs"]
 mod interaction3d;
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod layers;
 

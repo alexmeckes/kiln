@@ -37,9 +37,14 @@ pub(super) struct MaterialTable {
     index: FastMap<MaterialKey, usize>,
     slots: Vec<Option<material_gpu::Binding>>,
     free: Vec<usize>,
+    generation: u64,
 }
 
 impl MaterialTable {
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
     #[inline]
     pub fn len(&self) -> usize {
         self.index.len()
@@ -59,6 +64,7 @@ impl MaterialTable {
             .expect("admitted material slot is live")
     }
     pub fn insert(&mut self, key: MaterialKey, binding: material_gpu::Binding) -> usize {
+        self.generation = self.generation.wrapping_add(1);
         if let Some(&slot) = self.index.get(&key) {
             self.slots[slot] = Some(binding);
             return slot;
@@ -75,6 +81,9 @@ impl MaterialTable {
         slot
     }
     pub fn clear(&mut self) {
+        if !self.index.is_empty() || !self.slots.is_empty() {
+            self.generation = self.generation.wrapping_add(1);
+        }
         self.index.clear();
         self.slots.clear();
         self.free.clear();
@@ -82,14 +91,19 @@ impl MaterialTable {
     pub fn retain(&mut self, mut predicate: impl FnMut(&MaterialKey) -> bool) {
         let slots = &mut self.slots;
         let free = &mut self.free;
+        let mut removed = false;
         self.index.retain(|key, slot| {
             let keep = predicate(key);
             if !keep {
                 slots[*slot] = None;
                 free.push(*slot);
+                removed = true;
             }
             keep
         });
+        if removed {
+            self.generation = self.generation.wrapping_add(1);
+        }
         if self.index.is_empty() {
             self.slots.clear();
             self.free.clear();
@@ -112,6 +126,7 @@ impl RetiredPool {
         self.clear();
         let slots = &mut table.slots;
         let free = &mut table.free;
+        let mut retired_any = false;
         for (key, slot) in table.index.extract_if(|key, _| !used.contains(key)) {
             let binding = slots[slot].take().expect("retired material slot is live");
             free.push(slot);
@@ -119,6 +134,10 @@ impl RetiredPool {
             self.entries.push(Some((key, binding)));
             let previous = self.heads.insert(Resources::from(&key), index);
             self.next.push(previous);
+            retired_any = true;
+        }
+        if retired_any {
+            table.generation = table.generation.wrapping_add(1);
         }
     }
 

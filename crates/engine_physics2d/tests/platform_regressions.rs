@@ -1,8 +1,6 @@
 //! Focused regressions found while reviewing character/platform query ordering.
-#[allow(dead_code)]
 #[path = "../examples/support/fixture.rs"]
 mod fixture;
-#[allow(dead_code)]
 #[path = "../examples/support/platforms.rs"]
 mod platforms;
 use engine_core::InputState;

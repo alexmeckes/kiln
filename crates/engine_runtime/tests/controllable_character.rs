@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/controllable_character.rs"]
 mod fixture;
 use engine_runtime::recipes::*;

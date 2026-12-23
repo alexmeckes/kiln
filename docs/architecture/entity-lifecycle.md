@@ -234,7 +234,7 @@ submission ordering, same-flush owner destruction, conflicting batches, late
 references/descendants, stale submissions, capacity/byte bounds, acknowledgement
 and malformed saved queues. This is simulation evidence, not a browser/GPU claim.
 
-[Recorded acceptance](../evidence/deferred-commands-acceptance.json) retains source/report hashes,
+Recorded acceptance retains source/report hashes,
 the 25 focused checks, both conformance results and build-storage maintenance.
 
 For one nested action lifetime shared with other subsystem work, use the explicit

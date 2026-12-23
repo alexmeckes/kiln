@@ -640,17 +640,95 @@ fn cap_vec_3d<T>(vec: &mut Vec<T>, cap: usize) {
     }
 }
 
+struct StepUpdate3d {
+    id: String,
+    transform: Option<Transform>,
+    velocity: Option<[f32; 3]>,
+}
+
 #[derive(Default)]
 struct SimulationScratch3d {
     reconcile_rebuilds: Vec<RebuildBody3d>,
     reconcile_updates: Vec<UpdateBody3d>,
     reconcile_removed: Vec<String>,
     step_events: Vec<(&'static str, (String, String))>,
-    step_updates: Vec<(String, Option<Transform>, Option<RigidBody>)>,
+    step_updates: Vec<StepUpdate3d>,
     current_pair_indices: Vec<(usize, usize)>,
     diff_to_add: Vec<(String, String)>,
     diff_to_remove: Vec<(String, String)>,
     activation_changes: Vec<(String, bool)>,
+}
+
+struct JsonByteLimitWriter {
+    written: usize,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl std::io::Write for JsonByteLimitWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len());
+        if self.written > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other("json byte limit exceeded"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn json_exceeds_limit<T: Serialize>(value: &T, limit: usize) -> Result<bool, String> {
+    let mut writer = JsonByteLimitWriter {
+        written: 0,
+        limit,
+        exceeded: false,
+    };
+    match serde_json::to_writer(&mut writer, value) {
+        Ok(()) => Ok(false),
+        Err(_) if writer.exceeded => Ok(true),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[inline]
+fn is_valid_transform_fast(t: &Transform) -> bool {
+    let [tx, ty, tz] = t.translation.map(f64::from);
+    let [sx, sy, sz] = t.scale.map(f64::from);
+    let [rx, ry, rz, rw] = t.rotation.map(f64::from);
+    let norm_sq = ((rx * rx + ry * ry) + rz * rz) + rw * rw;
+    (-100_000.0..=100_000.0).contains(&tx)
+        && (-100_000.0..=100_000.0).contains(&ty)
+        && (-100_000.0..=100_000.0).contains(&tz)
+        && (0.001..=1000.0).contains(&sx)
+        && (0.001..=1000.0).contains(&sy)
+        && (0.001..=1000.0).contains(&sz)
+        && (norm_sq - 1.0).abs() <= 0.001
+}
+
+#[inline]
+fn push_step_update_3d(
+    updates: &mut Vec<StepUpdate3d>,
+    count: &mut usize,
+    id: &str,
+    transform: Option<Transform>,
+    velocity: Option<[f32; 3]>,
+) {
+    if let Some(slot) = updates.get_mut(*count) {
+        slot.id.clear();
+        slot.id.push_str(id);
+        slot.transform = transform;
+        slot.velocity = velocity;
+    } else {
+        updates.push(StepUpdate3d {
+            id: id.to_owned(),
+            transform,
+            velocity,
+        });
+    }
+    *count += 1;
 }
 
 std::thread_local! {
@@ -2152,7 +2230,7 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
             .unwrap_or_default()
     });
     events.clear();
-    updates.clear();
+    let mut update_count = 0usize;
     current_pairs.clear();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
@@ -2242,11 +2320,13 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
                 link.config.velocity = next_velocity;
             }
             if transform_changed || body_changed {
-                updates.push((
-                    id.clone(),
+                push_step_update_3d(
+                    &mut updates,
+                    &mut update_count,
+                    id,
                     transform_changed.then(|| link.last_local.clone()),
-                    body_changed.then(|| link.config.clone()),
-                ));
+                    body_changed.then_some(next_velocity),
+                );
             }
         }
     }
@@ -2260,25 +2340,51 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
             .unwrap() = plan.controls;
     }
     let publish_res: Result<(), String> = (|| {
-        for (id, transform, config) in updates.drain(..) {
-            if let Some(transform) = transform
-                && world
-                    .get::<Transform>(&id)
-                    .is_none_or(|current| !same_transform_bits(current, &transform))
-            {
-                world.insert(&id, transform)?;
+        for slot in &mut updates[..update_count] {
+            if let Some(transform) = slot.transform.take() {
+                if let Some(current) = world.get::<Transform>(&slot.id) {
+                    if !same_transform_bits(current, &transform) {
+                        if is_valid_transform_fast(&transform) {
+                            *world.get_mut::<Transform>(&slot.id).unwrap() = transform;
+                        } else {
+                            world.insert(&slot.id, transform)?;
+                        }
+                    }
+                } else {
+                    world.insert(&slot.id, transform)?;
+                }
             }
-            if let Some(config) = config
-                && world
-                    .get::<RigidBody>(&id)
-                    .is_none_or(|current| !same_rigid_body_bits(current, &config))
-            {
-                world.insert(&id, config)?;
+            if let Some(velocity) = slot.velocity.take() {
+                if let Some(current) = world.get::<RigidBody>(&slot.id) {
+                    if !same_float_bits(current.velocity, velocity) {
+                        let valid_vel = finite_range(velocity[0], -1000., 1000.)
+                            && finite_range(velocity[1], -1000., 1000.)
+                            && finite_range(velocity[2], -1000., 1000.);
+                        if valid_vel && validate_body(current).is_ok() {
+                            world.get_mut::<RigidBody>(&slot.id).unwrap().velocity = velocity;
+                        } else {
+                            let mut next = current.clone();
+                            next.velocity = velocity;
+                            world.insert(&slot.id, next)?;
+                        }
+                    }
+                } else if let Some(config) = world
+                    .resource::<PhysicsState>()
+                    .and_then(|p| p.links.get(&slot.id))
+                    .map(|l| l.config.clone())
+                {
+                    world.insert(&slot.id, config)?;
+                }
             }
         }
         Ok(())
     })();
-    cap_vec_3d(&mut updates, MAX_SCRATCH_CAP_3D);
+    if updates.len() > MAX_SCRATCH_CAP_3D {
+        updates.truncate(MAX_SCRATCH_CAP_3D);
+    }
+    if updates.capacity() > MAX_SCRATCH_CAP_3D {
+        updates.shrink_to(MAX_SCRATCH_CAP_3D);
+    }
     let finalize_res: Result<(), String> = (|| {
         publish_res?;
         vehicle::complete(world)?;

@@ -1,30 +1,9 @@
 //! Reload status polling, project/network serving, and dev watch loop.
 use super::*;
+pub(super) use engine_cli_toolchain::BuildObservations;
 
 pub fn reload_status(root: &Path) -> Result<Value, CliError> {
     with_content_revision(root, status(root)?)
-}
-
-/// Reuse parsed dependencies locally. Every observation rechecks source bytes,
-/// lookup paths, build settings and the current environment for each profile.
-#[derive(Default)]
-pub(super) struct BuildObservations {
-    resolved: Option<(identity::SourceReadSet, identity::SourceObservation)>,
-}
-
-impl BuildObservations {
-    pub(super) fn status(&mut self, root: &Path, manifest: &Manifest) -> Result<Value, CliError> {
-        let sources = match &self.resolved {
-            Some((reads, sources)) if reads.matches(root, manifest, sources) => sources,
-            _ => {
-                &self
-                    .resolved
-                    .insert(identity::SourceReadSet::resolve(root, manifest)?)
-                    .1
-            }
-        };
-        status_from_sources(root, sources)
-    }
 }
 
 /// A service owns one resolved dependency graph. Publication records and authored

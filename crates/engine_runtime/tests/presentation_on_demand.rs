@@ -1,4 +1,4 @@
-//! CONT-5: interpolation samples are taken from the world after every tick and copy
+//! Interpolation samples are taken from the world after every tick and copy
 //! `presentation_ref()` once per frame; dirty-row presentation leaves them unchanged.
 use engine_core::{
     EngineBuilder, EngineWorld, InputState, PresentationMode, SystemDescriptor, TickContext,

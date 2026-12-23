@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "support/interaction_recipe.rs"]
 mod fixture;
 #[path = "support/ui_focus_call.rs"]

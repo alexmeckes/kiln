@@ -9,7 +9,7 @@
 //!   every `kiln_*` and legacy `engine_*` tool 100% directly callable.
 
 use crate::CliError;
-use clap::error::ContextKind;
+use clap::error::{ContextKind, ContextValue};
 use serde_json::{Map, Value, json};
 
 /// Default Core MCP surface returned by `tools/list` unless `--all-tools` is passed.
@@ -101,6 +101,10 @@ pub fn working_example_for_operation(operation: &str, for_mcp_tool: Option<&str>
     let full = working_example_for_tool(&canonical, &json!({}));
     if for_mcp_tool.is_some() {
         full
+    } else if operation == "feedback"
+        && let Some(scenario) = full.get("request").and_then(|req| req.get("scenario"))
+    {
+        scenario.clone()
     } else if let Some(inner) = full.get("request") {
         inner.clone()
     } else {
@@ -187,10 +191,12 @@ pub fn working_example_for_tool(canonical_name: &str, input_schema: &Value) -> V
         "script_check" => json!({"scene": "scenes/main.scene.json", "dry_run_ticks": 10}),
         "feedback" => json!({
             "request": {
-                "path": "scenes/main.scene.json",
-                "ticks": 60,
-                "seed": 17,
-                "assertions": [{"path": "/tick", "op": "eq", "value": 60}]
+                "scenario": {
+                    "path": "scenes/main.scene.json",
+                    "ticks": 60,
+                    "seed": 17,
+                    "assertions": [{"path": "/tick", "op": "eq", "value": 60}]
+                }
             }
         }),
         "feedback_batch" => json!({
@@ -292,7 +298,7 @@ pub fn cli_example_for_command(command: &str) -> Option<&'static str> {
             "kiln script-check --scene examples/sky-citadel/scenes/citadel.scene.json --dry-run-ticks 60 --compact"
         }
         "feedback" => {
-            "kiln feedback --project examples/workshop-game --request examples/workshop-game/tests/launch.scenario.json"
+            "kiln feedback --project examples/workshop-game --request tests/launch.scenario.json --compact"
         }
         "scenario" => "kiln scenario --project . --request examples/physics.scenario.json",
         "simulate" => {
@@ -723,27 +729,71 @@ fn detect_subcommand_from_argv(raw_args: &[String]) -> Option<String> {
 /// `working_example` for the attempted subcommand.
 pub fn enrich_cli_parse_error(error: &clap::Error, raw_args: &[String]) -> CliError {
     let command = detect_subcommand_from_argv(raw_args);
+    let is_invalid_subcommand = error.kind() == clap::error::ErrorKind::InvalidSubcommand;
     let mut missing_args: Vec<String> = Vec::new();
     let mut invalid_arg: Option<String> = None;
+    let mut suggested_subcommands: Vec<String> = Vec::new();
 
     for (kind, value) in error.context() {
         if kind == ContextKind::InvalidArg {
             let text = value.to_string();
             if error.kind() == clap::error::ErrorKind::MissingRequiredArgument {
-                for part in text.lines() {
-                    let trimmed = part.trim();
-                    if !trimmed.is_empty() {
-                        missing_args.push(trimmed.to_owned());
+                for line in text.lines() {
+                    for part in line.split(", ") {
+                        let trimmed = part.trim();
+                        if !trimmed.is_empty() {
+                            missing_args.push(trimmed.to_owned());
+                        }
                     }
                 }
             } else {
                 invalid_arg = Some(text);
             }
+        } else if kind == ContextKind::SuggestedSubcommand {
+            match value {
+                ContextValue::Strings(items) => {
+                    suggested_subcommands.extend(items.iter().cloned());
+                }
+                ContextValue::String(item) => {
+                    suggested_subcommands.push(item.clone());
+                }
+                _ => {
+                    let text = value.to_string();
+                    if !text.is_empty() {
+                        suggested_subcommands.push(text);
+                    }
+                }
+            }
         }
     }
 
     let mut details = Map::new();
-    if let Some(cmd) = &command {
+    if is_invalid_subcommand {
+        if let Some(cmd) = &command {
+            details.insert("command".into(), json!(cmd));
+        }
+        if !suggested_subcommands.is_empty() {
+            details.insert("suggestions".into(), json!(suggested_subcommands));
+            let preferred = suggested_subcommands
+                .iter()
+                .find(|s| s.as_str() != "help")
+                .unwrap_or(&suggested_subcommands[0]);
+            if let Some(example) = cli_example_for_command(preferred) {
+                details.insert("working_example".into(), json!(example));
+            }
+            details.insert(
+                "hint".into(),
+                json!(format!(
+                    "Did you mean 'kiln {preferred}'? Run 'kiln --help' to see core and advanced commands."
+                )),
+            );
+        } else {
+            details.insert(
+                "hint".into(),
+                json!("Run 'kiln --help' to see core and advanced commands."),
+            );
+        }
+    } else if let Some(cmd) = &command {
         details.insert("command".into(), json!(cmd));
         if let Some(example) = cli_example_for_command(cmd) {
             details.insert("working_example".into(), json!(example));
@@ -900,5 +950,20 @@ mod tests {
                 .unwrap()
                 .contains("kiln set")
         );
+    }
+
+    #[test]
+    fn feedback_working_examples_deserialize_for_both_mcp_and_cli() {
+        let mcp_example = working_example_for_tool("kiln_feedback", &json!({}));
+        let parsed_mcp: crate::toolchain::feedback::FeedbackRequest = serde_json::from_value(
+            mcp_example["request"].clone(),
+        )
+        .expect("MCP kiln_feedback working_example.request must deserialize as FeedbackRequest");
+        assert_eq!(parsed_mcp.scenario.ticks, 60);
+
+        let cli_example = working_example_for_operation("feedback", None);
+        let parsed_cli: crate::scenario::ScenarioRequest = serde_json::from_value(cli_example)
+            .expect("CLI feedback working_example must deserialize as ScenarioRequest");
+        assert_eq!(parsed_cli.ticks, 60);
     }
 }

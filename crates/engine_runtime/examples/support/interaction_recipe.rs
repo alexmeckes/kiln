@@ -1,5 +1,5 @@
 //! Extends the existing character-and-wall fixture; fixture-only door policy.
-#[allow(dead_code)]
+#![allow(dead_code)]
 #[path = "controllable_character.rs"]
 pub mod character;
 use engine_core::{Component, Engine, EngineBuilder, InputState, Transform};

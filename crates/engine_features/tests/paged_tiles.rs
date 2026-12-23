@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/paged_tiles.rs"]
 mod fixture;
 use engine_core::{InputState, Tilemap};

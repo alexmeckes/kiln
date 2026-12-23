@@ -221,7 +221,7 @@ pub(crate) fn validate_scene(s: &Scene) -> Result<(), String> {
             continue;
         };
         count += 1;
-        let d: CharacterBalance = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+        let d: CharacterBalance = serde::Deserialize::deserialize(v).map_err(|e| e.to_string())?;
         validate(&d)?;
         if !e.components.contains_key(CHARACTER_CONTROLLER)
             || !e.components.contains_key(CHARACTER_MOTION)

@@ -1,0 +1,14 @@
+format_version = 1
+name = "Ember Vault"
+runtime = "scripted"
+entry_scene = "scenes/main.scene.json"
+tests = [
+  "tests/escape_win.scenario.json",
+  "tests/hazard_loss.scenario.json",
+  "tests/dash_combo.scenario.json",
+  "tests/iframes_checkpoint.scenario.json",
+]
+
+[build]
+physics2d = false
+physics3d = false

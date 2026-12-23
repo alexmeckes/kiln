@@ -1,4 +1,5 @@
 //! Small 2D/3D mass-distribution fixture using the existing two-body setup.
+#![allow(dead_code)]
 use engine_core::body_controls::*;
 use engine_core::body_mass_properties::*;
 use engine_core::{Engine, EngineBuilder, EntityBatch, InputState, Transform};
@@ -76,7 +77,6 @@ fn step<const D: u8>(run: &mut Engine) -> Result<(), String> {
         "Saved body-control continuation differs",
     )
 }
-#[allow(dead_code)]
 pub fn name<const D: u8>() -> &'static str {
     if D == 2 {
         engine_physics2d::BODY_MASS_PROPERTIES

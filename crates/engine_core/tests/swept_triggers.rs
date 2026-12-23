@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/swept_triggers.rs"]
 mod fixture;
 use engine_core::{

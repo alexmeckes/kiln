@@ -1,6 +1,6 @@
 //! Extends the existing physical doorway workload; no game, assets or devices.
+#![allow(dead_code)]
 #[path = "navigation_congestion.rs"]
-#[allow(dead_code)]
 mod crowd;
 use engine_core::{
     Engine, EngineBuilder, InputState, Transform,

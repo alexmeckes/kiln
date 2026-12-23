@@ -85,7 +85,15 @@ try {
       });
       const page = await context.newPage();
       const errors = [];
-      page.on('pageerror', (error) => errors.push(error.message));
+      let rejectStartup;
+      const startupFault = new Promise((_, reject) => {
+        rejectStartup = reject;
+      });
+      startupFault.catch(() => {});
+      page.on('pageerror', (error) => {
+        errors.push(error.message);
+        rejectStartup(new Error(`Player startup failed with page error: ${error.message}`));
+      });
       const cdp = await context.newCDPSession(page);
       await cdp.send('Performance.enable');
       const requestStart = server.requests.length;
@@ -93,7 +101,7 @@ try {
         waitUntil: 'domcontentloaded',
       });
       const ready = await withTimeout(
-        page.evaluate(() => window.enginePlayer.ready),
+        Promise.race([page.evaluate(() => window.enginePlayer.ready), startupFault]),
         120000,
         'Player startup',
       );

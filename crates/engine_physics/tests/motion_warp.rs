@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/advanced_animation.rs"]
 mod fixture;
 use engine_core::{InputState, Transform};

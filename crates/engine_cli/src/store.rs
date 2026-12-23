@@ -11,17 +11,25 @@ use crate::CliError;
 use engine_model::Scene;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
-pub const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
+pub use engine_cli_core::{
+    MAX_DOCUMENT_BYTES, atomic_write, atomic_write_new, digest, read_bounded,
+};
+#[allow(unused_imports)]
+pub(crate) use engine_cli_core::{
+    atomic_copy_and_hash_new, atomic_write_json_bounded, atomic_write_with, bounded_file_digest,
+    create_durable_directory, file_digest, history_file_exists, json_byte_len, json_digest,
+    json_digest_and_len, sync_directory, sync_file,
+};
+
 pub const MAX_OPERATIONS: usize = 1000;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -172,117 +180,6 @@ pub struct SceneStore {
     _lock: File,
 }
 
-pub fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-/// Stream complete executable bytes. A worker integrity check need not retain
-/// a copy of its binary while another process runs.
-pub(crate) fn file_digest(path: &Path) -> Result<String, CliError> {
-    Ok(bounded_file_digest(path, u64::MAX)?.0)
-}
-
-/// Return the digest and number of bytes actually read, even if the file's size
-/// changes during the scan. Read at most one extra byte to detect overflow.
-pub(crate) fn bounded_file_digest(path: &Path, maximum: u64) -> Result<(String, u64), CliError> {
-    let file = File::open(path).map_err(|error| CliError::io(path, error))?;
-    let mut input =
-        std::io::BufReader::with_capacity(128 * 1024, file.take(maximum.saturating_add(1)));
-    let mut hash = Sha256::new();
-    let size = std::io::copy(&mut input, &mut hash).map_err(|error| CliError::io(path, error))?;
-    if size > maximum {
-        return Err(file_size_limit(path, maximum));
-    }
-    Ok((format!("{:x}", hash.finalize()), size))
-}
-
-/// Measure exact compact JSON byte length without allocating a buffer.
-pub(crate) fn json_byte_len(value: &impl Serialize) -> Result<usize, CliError> {
-    struct CountingWriter(usize);
-    impl Write for CountingWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(buf.len());
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = CountingWriter(0);
-    serde_json::to_writer(&mut writer, value).map_err(crate::serialization_error)?;
-    Ok(writer.0)
-}
-
-/// Stack-buffered SHA-256 writer so token-by-token `serde_json::to_writer`
-/// calls feed 4 KiB blocks into `Sha256::update` instead of 1-8 byte fragments.
-struct BufferedSha256 {
-    hash: Sha256,
-    buf: [u8; 4096],
-    pos: usize,
-    len: usize,
-}
-
-impl BufferedSha256 {
-    fn new() -> Self {
-        Self {
-            hash: Sha256::new(),
-            buf: [0; 4096],
-            pos: 0,
-            len: 0,
-        }
-    }
-
-    fn finish(mut self) -> (String, usize) {
-        if self.pos > 0 {
-            self.hash.update(&self.buf[..self.pos]);
-            self.pos = 0;
-        }
-        (format!("{:x}", self.hash.finalize()), self.len)
-    }
-}
-
-impl Write for BufferedSha256 {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        self.len = self.len.saturating_add(data.len());
-        if self.pos + data.len() <= self.buf.len() {
-            self.buf[self.pos..self.pos + data.len()].copy_from_slice(data);
-            self.pos += data.len();
-            return Ok(data.len());
-        }
-        if self.pos > 0 {
-            self.hash.update(&self.buf[..self.pos]);
-            self.pos = 0;
-        }
-        if data.len() >= self.buf.len() {
-            self.hash.update(data);
-        } else {
-            self.buf[..data.len()].copy_from_slice(data);
-            self.pos = data.len();
-        }
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        if self.pos > 0 {
-            self.hash.update(&self.buf[..self.pos]);
-            self.pos = 0;
-        }
-        Ok(())
-    }
-}
-
-/// Stream compact JSON directly into SHA-256 without allocating an intermediate `Vec<u8>`.
-pub(crate) fn json_digest(value: &impl Serialize) -> Result<String, CliError> {
-    Ok(json_digest_and_len(value)?.0)
-}
-
-/// Stream compact JSON into SHA-256 while counting exact encoded bytes in one zero-alloc pass.
-pub(crate) fn json_digest_and_len(value: &impl Serialize) -> Result<(String, usize), CliError> {
-    let mut writer = BufferedSha256::new();
-    serde_json::to_writer(&mut writer, value).map_err(crate::serialization_error)?;
-    Ok(writer.finish())
-}
-
 pub fn catalog_revision() -> String {
     let compute = || match engine_runtime::application_authoring_catalog_shared() {
         Ok(catalog) => json_digest(&*catalog).expect("catalog is JSON"),
@@ -295,309 +192,6 @@ pub fn catalog_revision() -> String {
     compute()
 }
 
-pub fn read_bounded(path: &Path, maximum: u64) -> Result<Vec<u8>, CliError> {
-    let file = File::open(path).map_err(|error| CliError::io(path, error))?;
-    let capacity = file
-        .metadata()
-        .ok()
-        .map(|meta| meta.len().min(maximum).min(16 * 1024 * 1024) as usize)
-        .unwrap_or(0)
-        .saturating_add(1);
-    let mut bytes = Vec::with_capacity(capacity);
-    file.take(maximum.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| CliError::io(path, error))?;
-    if bytes.len() as u64 > maximum {
-        return Err(file_size_limit(path, maximum));
-    }
-    Ok(bytes)
-}
-
-fn file_size_limit(path: &Path, maximum: u64) -> CliError {
-    CliError::new(
-        "size_limit",
-        "File exceeds the allowed byte limit",
-        json!({ "path": path, "maximum": maximum }),
-    )
-}
-
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    atomic_write_inner(path, bytes, true)
-}
-
-/// Publish a complete output only if its destination does not already exist.
-/// The final hard-link operation provides the no-clobber check atomically.
-pub fn atomic_write_new(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    atomic_write_inner(path, bytes, false)
-}
-
-/// Stream-copy `source` into a fresh `destination` in bounded 128 KiB chunks
-/// while computing its SHA-256 digest and verifying `expected_sha256` before
-/// atomic publication. Avoids buffering large executables in RAM.
-pub(crate) fn atomic_copy_and_hash_new(
-    source: &Path,
-    destination: &Path,
-    maximum: u64,
-    expected_sha256: Option<&str>,
-    on_mismatch: impl FnOnce() -> CliError,
-) -> Result<(String, u64), CliError> {
-    let mut on_mismatch = Some(on_mismatch);
-    let mut outcome: Option<(String, u64)> = None;
-    atomic_write_with(destination, false, |dst, temporary| {
-        let mut src = File::open(source).map_err(|error| CliError::io(source, error))?;
-        let mut hash = Sha256::new();
-        let mut buf = vec![0_u8; 128 * 1024];
-        let mut total = 0_u64;
-        loop {
-            let n = src
-                .read(&mut buf)
-                .map_err(|error| CliError::io(source, error))?;
-            if n == 0 {
-                break;
-            }
-            total = total.saturating_add(n as u64);
-            if total > maximum {
-                return Err(file_size_limit(source, maximum));
-            }
-            hash.update(&buf[..n]);
-            dst.write_all(&buf[..n])
-                .map_err(|error| CliError::io(temporary, error))?;
-        }
-        let actual = format!("{:x}", hash.finalize());
-        if let Some(expected) = expected_sha256
-            && actual != expected
-        {
-            return Err(on_mismatch.take().expect("mismatch callback")());
-        }
-        outcome = Some((actual, total));
-        Ok(())
-    })?;
-    Ok(outcome.expect("atomic copy recorded digest"))
-}
-
-/// Stream compact JSON directly into a temporary file, aborting before
-/// publication if the encoded stream exceeds `max_bytes`.
-pub(crate) fn atomic_write_json_bounded(
-    path: &Path,
-    value: &impl Serialize,
-    max_bytes: u64,
-    on_limit: impl FnOnce() -> CliError,
-) -> Result<(), CliError> {
-    struct BoundedFileWriter<'a> {
-        inner: &'a mut File,
-        written: u64,
-        limit: u64,
-        exceeded: bool,
-    }
-    impl Write for BoundedFileWriter<'_> {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            let next = self.written.saturating_add(buf.len() as u64);
-            if next > self.limit {
-                self.exceeded = true;
-                return Err(std::io::Error::other(
-                    "JSON payload exceeds allowed byte limit",
-                ));
-            }
-            let n = self.inner.write(buf)?;
-            self.written = self.written.saturating_add(n as u64);
-            Ok(n)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            self.inner.flush()
-        }
-    }
-
-    let mut on_limit = Some(on_limit);
-    atomic_write_with(path, true, |file, temporary| {
-        let mut writer = std::io::BufWriter::with_capacity(
-            64 * 1024,
-            BoundedFileWriter {
-                inner: file,
-                written: 0,
-                limit: max_bytes,
-                exceeded: false,
-            },
-        );
-        let write_result = serde_json::to_writer(&mut writer, value)
-            .and_then(|()| writer.flush().map_err(serde_json::Error::io));
-        match write_result {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                if writer.get_ref().exceeded {
-                    Err(on_limit.take().expect("limit error callback")())
-                } else if error.is_io() {
-                    Err(CliError::io(
-                        temporary,
-                        std::io::Error::other(error.to_string()),
-                    ))
-                } else {
-                    Err(crate::serialization_error(error))
-                }
-            }
-        }
-    })
-}
-
-fn atomic_write_inner(path: &Path, bytes: &[u8], replace: bool) -> Result<(), CliError> {
-    atomic_write_with(path, replace, |file, temporary| {
-        file.write_all(bytes)
-            .map_err(|error| CliError::io(temporary, error))
-    })
-}
-
-fn atomic_write_with(
-    path: &Path,
-    replace: bool,
-    write_contents: impl FnOnce(&mut File, &Path) -> Result<(), CliError>,
-) -> Result<(), CliError> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let permissions = match fs::symlink_metadata(path) {
-        Ok(_) if !replace => return Err(output_exists(path)),
-        Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
-        Ok(_) => {
-            return Err(CliError::new(
-                "invalid_file_type",
-                "Refusing to replace a symlink or non-regular file",
-                json!({ "path": path }),
-            ));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(CliError::io(path, error)),
-    };
-    let temporary = parent.join(format!(".engine-write-{}", Uuid::new_v4()));
-    let result = (|| {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut file = options
-            .open(&temporary)
-            .map_err(|error| CliError::io(&temporary, error))?;
-        write_contents(&mut file, &temporary)?;
-        if let Some(permissions) = permissions {
-            file.set_permissions(permissions)
-                .map_err(|error| CliError::io(&temporary, error))?;
-        }
-        file.sync_all()
-            .map_err(|error| CliError::io(&temporary, error))?;
-        // Close the temporary file handle before renaming or unlinking it so Windows
-        // never sees an active handle during publication.
-        drop(file);
-        if replace {
-            #[cfg(windows)]
-            {
-                let mut attempts = 0_u32;
-                loop {
-                    match fs::rename(&temporary, path) {
-                        Ok(()) => break,
-                        Err(error)
-                            if attempts < 6 && matches!(error.raw_os_error(), Some(5 | 32)) =>
-                        {
-                            attempts += 1;
-                            std::thread::sleep(std::time::Duration::from_millis(
-                                5 * u64::from(attempts),
-                            ));
-                        }
-                        Err(error) => return Err(CliError::io(path, error)),
-                    }
-                }
-            }
-            #[cfg(not(windows))]
-            fs::rename(&temporary, path).map_err(|error| CliError::io(path, error))?;
-        } else {
-            fs::hard_link(&temporary, path).map_err(|error| {
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    output_exists(path)
-                } else {
-                    CliError::io(path, error)
-                }
-            })?;
-            fs::remove_file(&temporary).map_err(|error| CliError::io(&temporary, error))?;
-        }
-        sync_directory(parent)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
-}
-
-fn output_exists(path: &Path) -> CliError {
-    CliError::new(
-        "output_exists",
-        "Output path already exists; choose a new path",
-        json!({ "path": path }),
-    )
-}
-
-pub(crate) fn sync_directory(path: &Path) -> Result<(), CliError> {
-    #[cfg(not(windows))]
-    {
-        File::open(path)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| CliError::io(path, error))
-    }
-    #[cfg(windows)]
-    {
-        // Windows rejects opening directories via File::open (os error 5) and has no
-        // unprivileged per-directory FlushFileBuffers equivalent; NTFS journals
-        // directory entry updates internally. Verify the directory exists to keep
-        // error parity with Unix.
-        let metadata = fs::metadata(path).map_err(|error| CliError::io(path, error))?;
-        if !metadata.is_dir() {
-            return Err(CliError::io(
-                path,
-                std::io::Error::new(std::io::ErrorKind::NotADirectory, "path is not a directory"),
-            ));
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn sync_file(path: &Path) -> Result<(), CliError> {
-    #[cfg(not(windows))]
-    {
-        File::open(path)
-            .and_then(|file| file.sync_all())
-            .map_err(|error| CliError::io(path, error))
-    }
-    #[cfg(windows)]
-    {
-        // Windows FlushFileBuffers requires write access on the file handle.
-        OpenOptions::new()
-            .write(true)
-            .open(path)
-            .and_then(|file| file.sync_all())
-            .map_err(|error| CliError::io(path, error))
-    }
-}
-
-pub(crate) fn create_durable_directory(path: &Path) -> Result<(), CliError> {
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    builder.mode(0o700);
-    match builder.create(path) {
-        Ok(()) => sync_directory(path.parent().expect("history directory has parent")),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let metadata = fs::symlink_metadata(path).map_err(|error| CliError::io(path, error))?;
-            if metadata.is_dir() {
-                Ok(())
-            } else {
-                Err(CliError::new(
-                    "invalid_history_path",
-                    "History paths must be real directories, not files or symlinks",
-                    json!({ "path": path }),
-                ))
-            }
-        }
-        Err(error) => Err(CliError::io(path, error)),
-    }
-}
-
 fn require_history_directory(path: &Path) -> Result<(), CliError> {
     let metadata = fs::symlink_metadata(path).map_err(|error| CliError::io(path, error))?;
     if !metadata.is_dir() {
@@ -608,19 +202,6 @@ fn require_history_directory(path: &Path) -> Result<(), CliError> {
         ));
     }
     Ok(())
-}
-
-pub(crate) fn history_file_exists(path: &Path) -> Result<bool, CliError> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => Ok(true),
-        Ok(_) => Err(CliError::new(
-            "invalid_history_path",
-            "Journal files cannot be symlinks or non-regular files",
-            json!({ "path": path }),
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(CliError::io(path, error)),
-    }
 }
 
 pub(crate) fn read_history_file(path: &Path, maximum: u64) -> Result<Vec<u8>, CliError> {
@@ -952,8 +533,11 @@ fn apply_operation(candidate: &mut Value, operation: &AuthoringOperation) -> Res
             let components = components_mut(candidate, entity_id)?;
             let Some(actual) = components.get(component) else {
                 let present: Vec<&str> = components.keys().map(String::as_str).collect();
+                #[cfg(feature = "full-cli")]
                 let suggestions =
                     crate::discovery::suggest_names(component, present.iter().copied(), 5);
+                #[cfg(not(feature = "full-cli"))]
+                let suggestions: Vec<String> = Vec::new();
                 let mut details = json!({
                     "entity_id": entity_id,
                     "component": component,
@@ -992,8 +576,11 @@ fn apply_operation(candidate: &mut Value, operation: &AuthoringOperation) -> Res
             let components = components_mut(candidate, entity_id)?;
             let Some(comp_val) = components.get_mut(component) else {
                 let present: Vec<&str> = components.keys().map(String::as_str).collect();
+                #[cfg(feature = "full-cli")]
                 let suggestions =
                     crate::discovery::suggest_names(component, present.iter().copied(), 5);
+                #[cfg(not(feature = "full-cli"))]
+                let suggestions: Vec<String> = Vec::new();
                 let mut details = json!({
                     "entity_id": entity_id,
                     "component": component,
@@ -1032,11 +619,17 @@ fn apply_operation(candidate: &mut Value, operation: &AuthoringOperation) -> Res
                 if let Some(ancestor_val) = comp_val.pointer(ancestor) {
                     if let Some(obj) = ancestor_val.as_object() {
                         let keys: Vec<&str> = obj.keys().take(16).map(String::as_str).collect();
+                        #[cfg(feature = "full-cli")]
                         let suggestions = crate::discovery::suggest_names(
                             missing_segment,
                             obj.keys().map(String::as_str),
                             5,
                         );
+                        #[cfg(not(feature = "full-cli"))]
+                        let suggestions: Vec<String> = {
+                            let _ = missing_segment;
+                            Vec::new()
+                        };
                         details["available_keys"] = json!(keys);
                         if !suggestions.is_empty() {
                             details["suggestions"] = json!(suggestions);
@@ -1179,6 +772,7 @@ fn source_scene_model(value: Value, bytes: &[u8]) -> Result<LoadedSceneModel, Cl
     })
 }
 
+#[cfg(feature = "full-cli")]
 fn validate_candidate_builtins(candidate: &Value) -> Result<(), CliError> {
     let registries = crate::schema::builtin_registries()?;
     let mut diagnostics: Vec<Value> = Vec::new();
@@ -1838,7 +1432,12 @@ impl SceneStore {
     }
 }
 
-#[cfg(test)]
+#[cfg(not(feature = "full-cli"))]
+fn validate_candidate_builtins(_candidate: &Value) -> Result<(), CliError> {
+    Ok(())
+}
+
+#[cfg(all(test, feature = "full-cli"))]
 mod numeric_guard_tests {
     use super::*;
     #[test]

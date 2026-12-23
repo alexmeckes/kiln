@@ -120,5 +120,5 @@ coexistence with an unrelated target. The verifier compares complete native-dev
 and release Node-Wasm snapshots/checkpoints using the shared SDK cache. It creates
 no game and makes no GPU, browser-input, device or performance claim.
 
-[Recorded acceptance](../evidence/kinematic-batches-acceptance.json) pins source and artifact
+Recorded acceptance pins source and artifact
 hashes for the completed check; it does not certify later edits.

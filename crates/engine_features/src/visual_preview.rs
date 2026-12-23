@@ -80,11 +80,7 @@ impl PreparedVisualOverrides {
             return Err("Visual preview exceeds 32 targets".into());
         }
         // Rust callers have the same bound as JSON transports, including text.
-        if serde_json::to_vec(&request)
-            .map_err(|e| e.to_string())?
-            .len()
-            > 65536
-        {
+        if crate::json_exceeds_limit(&request, 65536)? {
             return Err("Visual preview exceeds 64 KiB".into());
         }
         let world = engine.world();

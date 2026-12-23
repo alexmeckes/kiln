@@ -1,4 +1,4 @@
-//! Platform services (H3, H7.3, H7.6; MH-09a1, MH-09a). One `PlatformHost` whose provider is
+//! Platform services (H3, H7.3, H7.6; MH-09a1). One `PlatformHost` whose provider is
 //! the shell's SDK modules over the Engine Embedding ABI: outbound port messages leave through
 //! `service_request`, one service each (B1, B3), and inbound events wait in a bounded queue
 //! (B4) that the driver drains at every frame and poll. It delivers the session, the clock
@@ -49,21 +49,19 @@ use uuid::Uuid;
 
 /// What `PlatformHost::new` needs from the configuration and the package (B2).
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // `device_model` is read by MH-15b's share sheet
 pub(crate) struct HostInfo {
     pub platform: u32,
     pub device_class: u32,
     pub build: u64,
     pub app_version: String,
     pub os_version: String,
-    pub device_model: String,
     pub locale: String,
     pub modules_json: String,
-    /// The verified package's `player/platform.json` (PS-6a), when it has one.
+    /// The verified package's `player/platform.json`, when it has one.
     pub platform_json: Option<Vec<u8>>,
     /// `saves/mobile-host.json`'s `last_exit` at prepare (B7).
     pub previous_exit: Option<String>,
-    /// EI-791: `ENGINE_PLATFORM_ENTROPY` of a development build, else a fresh random value.
+    /// `ENGINE_PLATFORM_ENTROPY` of a development build, else a fresh random value.
     pub entropy: Option<[u8; 16]>,
 }
 /// The durable view captured with a progress write (B5, J3): the commit basis of that slot.
@@ -97,7 +95,7 @@ fn previous_exit(last_exit: Option<&str>) -> PreviousExit {
     }
 }
 
-/// EI-791: with development diagnostics, `ENGINE_PLATFORM_ENTROPY` (exactly 32 hex digits)
+/// With development diagnostics, `ENGINE_PLATFORM_ENTROPY` (exactly 32 hex digits)
 /// replaces the random entropy of `HostConfig`; release builds ignore it.
 pub(crate) fn entropy_override(dev: bool, value: Option<&str>) -> Result<Option<[u8; 16]>> {
     let Some(text) = value.filter(|_| dev) else {
@@ -114,7 +112,7 @@ pub(crate) fn entropy_override(dev: bool, value: Option<&str>) -> Result<Option<
     Ok(Some(bytes))
 }
 
-/// The bindings, channel and profile of `player/platform.json` (PS-6a): the `Bindings` fields
+/// The bindings, channel and profile of `player/platform.json`: the `Bindings` fields
 /// plus `profile` and `channel`, parsed like the web host's.
 struct Packaged {
     bindings: Bindings,
@@ -189,7 +187,7 @@ struct MockClock {
 }
 
 /// `PlatformHost` owns a `Box<dyn PlatformProvider>` and the trait has no `Send` bound
-/// (EI-681), so the host is not `Send` although the handle moves from the prepare thread to
+/// , so the host is not `Send` although the handle moves from the prepare thread to
 /// the binding thread (T2).
 struct SendHost {
     host: PlatformHost,
@@ -250,13 +248,13 @@ pub(crate) struct Services {
     attach_cold: bool,
     /// B7: `previous_exit` of the first attach of this handle; later attaches send `unknown`.
     previous_exit: PreviousExit,
-    /// The `previous_exit` of the pending attach, kept for the EI-702 re-attach.
+    /// The `previous_exit` of the pending attach, kept for the re-attach.
     attach_exit: PreviousExit,
     /// Set by an ACTIVE entry, before the first step, since the pending attach.
     entered_active: bool,
-    /// The host left ACTIVE again before the first step (EI-702).
+    /// The host left ACTIVE again before the first step.
     left_active: bool,
-    /// `before_step` re-attaches before it admits anything (EI-702).
+    /// `before_step` re-attaches before it admits anything.
     reattach: bool,
     cold: bool,
     error: Option<String>,
@@ -347,7 +345,7 @@ impl Services {
             },
         )
     }
-    /// A handle around a test provider (MH-07b), with the bindings its requests resolve through.
+    /// A handle around a test provider, with the bindings its requests resolve through.
     #[cfg(test)]
     pub(crate) fn with_provider(
         data_dir: &Path,
@@ -720,7 +718,7 @@ impl Services {
     ///
     /// A later ACTIVE entry still before the first step (the host left ACTIVE while loading)
     /// makes the held sample the driver's clock and re-attaches with the same launch info
-    /// before that step (EI-702): the attach drops the unadmitted session and samples, so the
+    /// before that step: the attach drops the unadmitted session and samples, so the
     /// world measures one away from the restored `last_seen` to the latest sample.
     pub fn resumed(&mut self) {
         if !self.first_step_pending {
@@ -787,7 +785,7 @@ impl Services {
         engine_platform_host::durable_view_of_progress(save)
     }
     /// J3, J5(c): one save job's successful progress writes, after its exact slot and
-    /// `mobile-host.json` are settled; then the journal (MH-07 R3 f, point 3).
+    /// `mobile-host.json` are settled, then persists the journal.
     pub fn committed(&mut self, writes: &[(u8, CommitBasis)]) -> Result<()> {
         let views: Vec<(u8, &CommitBasis)> =
             writes.iter().map(|(slot, view)| (*slot, view)).collect();
@@ -796,7 +794,7 @@ impl Services {
         result
     }
     /// J5(a): the progress slots a restore found on disk (empty after START_NEW); then the
-    /// journal (MH-07 R3 f, point 2).
+    /// persists the journal.
     pub fn restorable_slots(&mut self, slots: &[(u8, CommitBasis)]) -> Result<()> {
         let views: Vec<(u8, &CommitBasis)> =
             slots.iter().map(|(slot, view)| (*slot, view)).collect();
@@ -808,7 +806,7 @@ impl Services {
         result
     }
     /// Written on the engine thread right after a save job is enqueued, after `restorable_slots`
-    /// and after each job's `committed` (MH-07 R3 f). A failure keeps the image for the next call
+    /// and after each job's `committed`. A failure keeps the image for the next call
     /// and is counted; it never returns an error.
     pub fn write_journal(&mut self) {
         let fresh = self.host.take_journal_write();
@@ -832,8 +830,8 @@ impl Services {
         self.persist_journal(image, failing);
     }
     /// B5: the journal image the driver offers, written before the frame or poll call that
-    /// journaled it returns. It never stats the file and never seeds it (the three MH-07 points
-    /// do); a clean journal costs the driver's dirty check and one `Option` check. A failed image
+    /// journaled it returns. It never stats the file and never seeds it (the three save
+    /// commit points do); a clean journal costs the driver's dirty check and one `Option` check. A failed image
     /// is retried when a newer one supersedes it, otherwise at most once per `JOURNAL_RETRY`.
     fn flush_journal(&mut self) {
         let failing = self.unwritten.is_some();

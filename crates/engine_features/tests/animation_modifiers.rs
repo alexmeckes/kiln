@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/ik_demo.rs"]
 mod fixture;
 use engine_core::{

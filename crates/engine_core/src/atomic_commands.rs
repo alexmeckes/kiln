@@ -815,7 +815,7 @@ pub(crate) fn apply(
         world.commit_entity_batch(prepared)?;
     }
     for (name, resource) in staged {
-        world.resources.insert(name.clone(), resource);
+        world.replace_resource_by_name(&name, resource);
         world.record_resource_change(&name);
     }
     Ok(())

@@ -691,7 +691,7 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
                     transform: entity
                         .components
                         .get("engine.transform3d@1")
-                        .map(|v| serde_json::from_value(v.clone()).map_err(|e| e.to_string()))
+                        .map(|v| serde::Deserialize::deserialize(v).map_err(|e| e.to_string()))
                         .transpose()?,
                     rig: entity.components.contains_key(crate::RIG),
                 },

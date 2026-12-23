@@ -910,7 +910,7 @@ mod registry_tests {
     }
 }
 
-/// EI-591/EI-607: a mixer cue clip that is not sounding must be owned and loaded by the mobile
+/// A mixer cue clip that is not sounding must be owned and loaded by the mobile
 /// host's ownership order (own_engine, own_initial_audio, own_audio, poll) and stay resident, so
 /// a cue played later has its clip.
 #[cfg(all(test, feature = "mobile"))]

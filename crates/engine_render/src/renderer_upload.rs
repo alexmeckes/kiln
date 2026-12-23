@@ -300,8 +300,15 @@ impl PendingUpload {
                     .collect();
                 if !renderer.instance_sets.is_empty() {
                     renderer.instance_sets.retain(|_, c| c.mesh != self.id);
+                    renderer.instance_set_generation =
+                        renderer.instance_set_generation.wrapping_add(1);
                 }
                 renderer.assets.insert(self.id, asset);
+                renderer.geometry_generation = renderer.geometry_generation.wrapping_add(1);
+                renderer.opaque_bundles.invalidate();
+                if let Some(culler) = &mut renderer.gpu_cull {
+                    culler.invalidate_cached_dispatch();
+                }
             }
             Output::Texture {
                 size,

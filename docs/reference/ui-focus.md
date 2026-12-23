@@ -123,5 +123,5 @@ window and compares complete native/Wasm recorded state. Mobile touch/lifecycle
 checks establish regression behavior separately; they are not physical-phone
 performance or complete accessibility acceptance.
 
-The [acceptance record](../evidence/ui-focus-acceptance.json) pins the verified sources,
+The acceptance record pins the verified sources,
 device evidence and remaining limits.

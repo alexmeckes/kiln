@@ -128,4 +128,4 @@ Every PR is gated by automated offline policy checks in CI:
 | Work on `engine.script@1` or `runtime = "scripted"` | `crates/engine_script/src/script_vm/` · `crates/engine_cli/src/scripted_runtime.rs` · [`docs/reference/scripting.md`](docs/reference/scripting.md) |
 | Work on 2D/3D rendering or `kiln see` | `crates/engine_render/src/` · `crates/engine_desktop/src/screen_report.rs` · [`docs/architecture/render-capabilities.md`](docs/architecture/render-capabilities.md) |
 | Work on Studio UI or browser player | `web/` · `crates/engine_web/src/` · [`web/AGENTS.md`](web/AGENTS.md) |
-| Look up any subsystem contract or historical benchmark | [`docs/README.md`](docs/README.md) · [`docs/reference/benchmarks.md`](docs/reference/benchmarks.md) · [`docs/history/code-map.md`](docs/history/code-map.md) |
+| Look up any subsystem contract or benchmark | [`docs/README.md`](docs/README.md) · [`docs/reference/benchmarks.md`](docs/reference/benchmarks.md) |

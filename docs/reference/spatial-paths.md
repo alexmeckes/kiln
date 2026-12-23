@@ -134,6 +134,6 @@ entire native-dev and release Node-Wasm results. It uses the shared SDK target,
 two Cargo jobs, pinned bindgen and a fresh evidence directory with 12 GiB free;
 no new game, private build cache or rendering/device claim.
 
-The [acceptance record](../evidence/spatial-paths-acceptance.json) pins the checked sources,
+The acceptance record pins the checked sources,
 artifact hashes, test scope and storage cleanup. Existing exact saves require a
 compatible catalog/build; these registrations do not migrate older checkpoints.

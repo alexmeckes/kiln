@@ -1,4 +1,5 @@
 //! A character, camera, HUD and wall: bounded engine proof, not a game.
+#![allow(dead_code)]
 use engine_core::{Engine, EngineBuilder, InputState, Transform};
 use engine_features::{InputMap, InputSample, SpriteAnimationState, UiState};
 use engine_runtime::recipes::*;

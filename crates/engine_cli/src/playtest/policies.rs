@@ -1,88 +1,108 @@
 //! Deterministic bot input policies (`noop`, `random`, `weighted`, `explore`, `goal_seek`).
 
-use super::cli::{ActionWeightSpec, BotPolicyKind, SpatialPlane};
-use super::config::{ActionSpec, ResolvedConfig, project_plane, to_grid_cell};
+use super::cli::{BotPolicyKind, SpatialPlane};
+use super::config::{ActionSpec, ResolvedConfig, project_plane};
 use super::{DEFAULT_GOAL_INTERACT_RADIUS, DEFAULT_HAZARD_AVOID_RADIUS, DeterministicRng};
 use engine_core::{Engine, InputState, Transform};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 // ---------------------------------------------------------------------------
 // Bot Decision Policies
 // ---------------------------------------------------------------------------
 
 pub(super) struct BotEpisodeState {
+    policy: BotPolicyKind,
     hold_ticks: u32,
     remaining_hold: u32,
     cached_input: InputState,
-    local_visits: BTreeMap<(i32, i32), u32>,
     last_cell: Option<(i32, i32)>,
 }
 
 impl BotEpisodeState {
-    pub(super) fn new(hold_ticks: u32) -> Self {
+    pub(super) fn new(policy: BotPolicyKind, hold_ticks: u32) -> Self {
         Self {
+            policy,
             hold_ticks: hold_ticks.max(1),
             remaining_hold: 0,
             cached_input: InputState::default(),
-            local_visits: BTreeMap::new(),
             last_cell: None,
         }
     }
 
-    pub(super) fn next_input(
+    pub(super) fn prepare_input(
         &mut self,
-        policy: BotPolicyKind,
         tick: u32,
+        player_spatial: Option<((i32, i32), [f32; 2])>,
+        visits: &HashMap<(i32, i32), u32>,
         engine: &Engine,
         config: &ResolvedConfig,
         rng: &mut DeterministicRng,
-    ) -> InputState {
+    ) -> &mut InputState {
+        let policy = self.policy;
         if policy == BotPolicyKind::Noop || config.actions.is_empty() {
-            return InputState::default();
+            if !self.cached_input.actions.is_empty() {
+                self.cached_input.actions.clear();
+            }
+            return &mut self.cached_input;
         }
-        // Track player cell visits for `explore` and `goal_seek` fallback.
-        if let Some(pid) = config.player_entity.as_deref()
-            && let Some(tf) = engine.world().get::<Transform>(pid)
+        // Re-evaluate promptly upon entering a new grid cell for spatial policies.
+        if let Some((cell, _)) = player_spatial
+            && self.last_cell != Some(cell)
         {
-            let cell = to_grid_cell(tf.translation, config.plane, config.cell_size);
-            *self.local_visits.entry(cell).or_insert(0) += 1;
-            if self.last_cell != Some(cell) {
-                self.last_cell = Some(cell);
-                if matches!(policy, BotPolicyKind::Explore | BotPolicyKind::GoalSeek) {
-                    // Re-evaluate promptly upon entering a new grid cell.
-                    self.remaining_hold = 0;
-                }
+            self.last_cell = Some(cell);
+            if matches!(policy, BotPolicyKind::Explore | BotPolicyKind::GoalSeek) {
+                self.remaining_hold = 0;
             }
         }
 
         if self.remaining_hold > 0 {
             self.remaining_hold -= 1;
-            return self.cached_input.clone();
+            return &mut self.cached_input;
         }
 
-        let (input, hold) = match policy {
-            BotPolicyKind::Noop | BotPolicyKind::Compare => {
-                (InputState::default(), self.hold_ticks)
+        self.cached_input.actions.clear();
+        let hold = match policy {
+            BotPolicyKind::Noop | BotPolicyKind::Compare => self.hold_ticks,
+            BotPolicyKind::Random => {
+                fill_random_input(&config.actions, &mut self.cached_input.actions, rng);
+                self.hold_ticks
             }
-            BotPolicyKind::Random => (sample_random_input(&config.actions, rng), self.hold_ticks),
-            BotPolicyKind::Weighted => sample_weighted_input(config, rng, self.hold_ticks),
-            BotPolicyKind::Explore => (
-                sample_explore_input(engine, config, &self.local_visits, rng),
-                self.hold_ticks,
-            ),
-            BotPolicyKind::GoalSeek => (
-                sample_goal_seek_input(tick, engine, config, &self.local_visits, rng),
-                self.hold_ticks.clamp(1, 4),
-            ),
+            BotPolicyKind::Weighted => {
+                fill_weighted_input(config, &mut self.cached_input.actions, rng, self.hold_ticks)
+            }
+            BotPolicyKind::Explore => {
+                fill_explore_input(
+                    player_spatial.map(|(cell, _)| cell),
+                    config,
+                    visits,
+                    &mut self.cached_input.actions,
+                    rng,
+                );
+                self.hold_ticks
+            }
+            BotPolicyKind::GoalSeek => {
+                fill_goal_seek_input(
+                    tick,
+                    player_spatial,
+                    engine,
+                    config,
+                    visits,
+                    &mut self.cached_input.actions,
+                    rng,
+                );
+                self.hold_ticks.clamp(1, 4)
+            }
         };
-        self.cached_input = input.clone();
         self.remaining_hold = hold.saturating_sub(1);
-        input
+        &mut self.cached_input
     }
 }
 
-fn sample_random_input(actions: &[ActionSpec], rng: &mut DeterministicRng) -> InputState {
-    let mut map = BTreeMap::new();
+fn fill_random_input(
+    actions: &[ActionSpec],
+    map: &mut BTreeMap<String, f32>,
+    rng: &mut DeterministicRng,
+) {
     for action in actions {
         let value = if action.is_bipolar() {
             match rng.gen_range(3) {
@@ -99,45 +119,32 @@ fn sample_random_input(actions: &[ActionSpec], rng: &mut DeterministicRng) -> In
             map.insert(action.name.clone(), value);
         }
     }
-    InputState {
-        actions: map,
-        messages: Vec::new(),
-    }
 }
 
-fn sample_weighted_input(
+fn fill_weighted_input(
     config: &ResolvedConfig,
+    map: &mut BTreeMap<String, f32>,
     rng: &mut DeterministicRng,
     default_hold: u32,
-) -> (InputState, u32) {
+) -> u32 {
     if config.weights.is_empty() {
-        return (sample_random_input(&config.actions, rng), default_hold);
+        fill_random_input(&config.actions, map, rng);
+        return default_hold;
     }
-    let mut candidates: Vec<(&str, &ActionWeightSpec, Option<&ActionSpec>)> = Vec::new();
-    let mut total_weight = 0.0f64;
-    for (name, spec) in &config.weights {
-        let w = f64::from(spec.weight());
-        if w > 0.0 {
-            let meta = config.actions.iter().find(|a| a.name == *name);
-            candidates.push((name.as_str(), spec, meta));
-            total_weight += w;
-        }
+    if config.weighted_candidates.is_empty() || config.weighted_total <= 0.0 {
+        return default_hold;
     }
-    if candidates.is_empty() || total_weight <= 0.0 {
-        return (InputState::default(), default_hold);
-    }
-    let mut pick = f64::from(rng.next_f32()) * total_weight;
-    let mut chosen = candidates[0];
-    for c in &candidates {
-        let w = f64::from(c.1.weight());
-        if pick < w {
-            chosen = *c;
+    let mut pick = f64::from(rng.next_f32()) * config.weighted_total;
+    let mut chosen = &config.weighted_candidates[0];
+    for candidate in &config.weighted_candidates {
+        if pick < candidate.weight {
+            chosen = candidate;
             break;
         }
-        pick -= w;
+        pick -= candidate.weight;
     }
-    let (name, spec, meta) = chosen;
-    let value = match spec.value() {
+    let meta = chosen.action_index.map(|idx| &config.actions[idx]);
+    let value = match chosen.value {
         Some(v) => match meta {
             Some(m) => v.clamp(m.minimum, m.maximum),
             None => v,
@@ -154,16 +161,8 @@ fn sample_weighted_input(
             None => 1.0,
         },
     };
-    let mut map = BTreeMap::new();
-    map.insert(name.to_owned(), value);
-    let hold = spec.hold_ticks().unwrap_or(default_hold);
-    (
-        InputState {
-            actions: map,
-            messages: Vec::new(),
-        },
-        hold,
-    )
+    map.insert(chosen.name.clone(), value);
+    chosen.hold_ticks.unwrap_or(default_hold)
 }
 
 const COMPASS_8: [(i32, i32); 8] = [
@@ -177,19 +176,17 @@ const COMPASS_8: [(i32, i32); 8] = [
     (-1, -1),
 ];
 
-fn sample_explore_input(
-    engine: &Engine,
+fn fill_explore_input(
+    player_cell: Option<(i32, i32)>,
     config: &ResolvedConfig,
-    visits: &BTreeMap<(i32, i32), u32>,
+    visits: &HashMap<(i32, i32), u32>,
+    map: &mut BTreeMap<String, f32>,
     rng: &mut DeterministicRng,
-) -> InputState {
-    let Some(pid) = config.player_entity.as_deref() else {
-        return sample_random_input(&config.actions, rng);
+) {
+    let Some(cell) = player_cell else {
+        fill_random_input(&config.actions, map, rng);
+        return;
     };
-    let Some(tf) = engine.world().get::<Transform>(pid) else {
-        return sample_random_input(&config.actions, rng);
-    };
-    let cell = to_grid_cell(tf.translation, config.plane, config.cell_size);
 
     let mut best_dir = [1.0f32, 0.0f32];
     let mut best_score = f32::NEG_INFINITY;
@@ -217,39 +214,37 @@ fn sample_explore_input(
         }
     }
 
-    let mut input = steer_vector_to_input(best_dir, config, false, false, rng);
+    steer_vector_into_input(best_dir, config, false, false, map, rng);
     // Periodically trigger secondary actions (jump/dash/interact/attack) to unlock doors/ledges.
     if rng.gen_range(5) == 0 {
-        trigger_secondary_action(&config.actions, &mut input.actions, rng);
+        trigger_secondary_action(config, map, rng);
     }
-    input
 }
 
-fn sample_goal_seek_input(
+fn fill_goal_seek_input(
     tick: u32,
+    player_spatial: Option<((i32, i32), [f32; 2])>,
     engine: &Engine,
     config: &ResolvedConfig,
-    visits: &BTreeMap<(i32, i32), u32>,
+    visits: &HashMap<(i32, i32), u32>,
+    map: &mut BTreeMap<String, f32>,
     rng: &mut DeterministicRng,
-) -> InputState {
-    let Some(pid) = config.player_entity.as_deref() else {
-        return sample_random_input(&config.actions, rng);
+) {
+    let Some((player_cell, player_p)) = player_spatial else {
+        fill_random_input(&config.actions, map, rng);
+        return;
     };
-    let Some(player_tf) = engine.world().get::<Transform>(pid) else {
-        return sample_random_input(&config.actions, rng);
-    };
-    let player_p = project_plane(player_tf.translation, config.plane);
+
+    let world = engine.world();
+    let check_active = world.has_activation_overrides();
 
     // Find nearest active goal entity (or fallback to unvisited explicit target points).
     let mut nearest_goal: Option<([f32; 2], f32)> = None;
     for gid in &config.goal_entities {
-        let Some(view) = engine.world().entity_view(gid) else {
-            continue;
-        };
-        if !view.is_active() {
+        if check_active && !world.is_entity_active(gid) {
             continue;
         }
-        let Some(gtf) = view.get::<Transform>() else {
+        let Some(gtf) = world.get::<Transform>(gid) else {
             continue;
         };
         let gp = project_plane(gtf.translation, config.plane);
@@ -274,7 +269,7 @@ fn sample_goal_seek_input(
         }
     }
 
-    // Compute attraction + hazard repulsion.
+    // Compute attraction + smooth potential-field hazard repulsion with tangential sidestep.
     let mut steer = [0.0f32, 0.0f32];
     let near_goal = if let Some((gp, dist)) = nearest_goal {
         if dist > 1e-4 {
@@ -283,18 +278,17 @@ fn sample_goal_seek_input(
         }
         dist <= DEFAULT_GOAL_INTERACT_RADIUS
     } else {
-        return sample_explore_input(engine, config, visits, rng);
+        fill_explore_input(Some(player_cell), config, visits, map, rng);
+        return;
     };
+    let goal_dir = steer;
 
     let mut near_hazard = false;
     for hid in &config.hazard_entities {
-        let Some(view) = engine.world().entity_view(hid) else {
-            continue;
-        };
-        if !view.is_active() {
+        if check_active && !world.is_entity_active(hid) {
             continue;
         }
-        let Some(htf) = view.get::<Transform>() else {
+        let Some(htf) = world.get::<Transform>(hid) else {
             continue;
         };
         let hp = project_plane(htf.translation, config.plane);
@@ -304,9 +298,21 @@ fn sample_goal_seek_input(
         if dist < DEFAULT_HAZARD_AVOID_RADIUS {
             near_hazard = true;
             let safe_d = dist.max(0.25);
-            let strength = (DEFAULT_HAZARD_AVOID_RADIUS / safe_d) * 1.4;
-            steer[0] += (dx / safe_d) * strength;
-            steer[1] += (dy / safe_d) * strength;
+            let away = [dx / safe_d, dy / safe_d];
+            let closeness = (1.0 - dist / DEFAULT_HAZARD_AVOID_RADIUS).clamp(0.0, 1.0);
+            let repel = closeness * closeness * 3.2 + closeness * 0.6;
+            // Choose the perpendicular tangent aligned with the goal to curve around obstacles
+            // instead of chattering head-on against the repulsion boundary.
+            let tangent_a = [-away[1], away[0]];
+            let dot = tangent_a[0] * goal_dir[0] + tangent_a[1] * goal_dir[1];
+            let tangent = if dot >= 0.0 {
+                tangent_a
+            } else {
+                [-tangent_a[0], -tangent_a[1]]
+            };
+            let slide = closeness * 1.1;
+            steer[0] += away[0] * repel + tangent[0] * slide;
+            steer[1] += away[1] * repel + tangent[1] * slide;
         }
     }
 
@@ -322,17 +328,17 @@ fn sample_goal_seek_input(
 
     let want_interact = near_goal && tick.is_multiple_of(2);
     let want_evade = near_hazard && tick.is_multiple_of(3);
-    steer_vector_to_input(dir, config, want_interact, want_evade, rng)
+    steer_vector_into_input(dir, config, want_interact, want_evade, map, rng);
 }
 
-fn steer_vector_to_input(
+fn steer_vector_into_input(
     dir: [f32; 2],
     config: &ResolvedConfig,
     want_interact: bool,
     want_evade: bool,
+    map: &mut BTreeMap<String, f32>,
     rng: &mut DeterministicRng,
-) -> InputState {
-    let mut map = BTreeMap::new();
+) {
     let mut mapped_movement = false;
 
     for action in &config.actions {
@@ -372,13 +378,25 @@ fn steer_vector_to_input(
                 mapped_movement = true;
             }
             "move_up" | "cursor_up" | "up" | "forward" => {
-                if dir[1] > 0.25 {
+                // On 2D XY, up is +Y; on 3D XZ, up/forward is -Z (screen north).
+                let active = if config.plane == SpatialPlane::Xy {
+                    dir[1] > 0.25
+                } else {
+                    dir[1] < -0.25
+                };
+                if active {
                     map.insert(action.name.clone(), action.maximum);
                 }
                 mapped_movement = true;
             }
             "move_down" | "cursor_down" | "down" | "backward" => {
-                if dir[1] < -0.25 {
+                // On 2D XY, down is -Y; on 3D XZ, down/backward is +Z (screen south).
+                let active = if config.plane == SpatialPlane::Xy {
+                    dir[1] < -0.25
+                } else {
+                    dir[1] > 0.25
+                };
+                if active {
                     map.insert(action.name.clone(), action.maximum);
                 }
                 mapped_movement = true;
@@ -394,44 +412,21 @@ fn steer_vector_to_input(
     }
 
     if !mapped_movement {
-        return sample_random_input(&config.actions, rng);
-    }
-
-    InputState {
-        actions: map,
-        messages: Vec::new(),
+        map.clear();
+        fill_random_input(&config.actions, map, rng);
     }
 }
 
 fn trigger_secondary_action(
-    actions: &[ActionSpec],
+    config: &ResolvedConfig,
     map: &mut BTreeMap<String, f32>,
     rng: &mut DeterministicRng,
 ) {
-    let secondaries: Vec<&ActionSpec> = actions
-        .iter()
-        .filter(|a| {
-            !matches!(
-                a.name.as_str(),
-                "move_x"
-                    | "move_y"
-                    | "move_z"
-                    | "move_left"
-                    | "move_right"
-                    | "move_up"
-                    | "move_down"
-                    | "cursor_left"
-                    | "cursor_right"
-                    | "cursor_up"
-                    | "cursor_down"
-                    | "orbit"
-            )
-        })
-        .collect();
+    let secondaries = &config.secondary_action_indices;
     if secondaries.is_empty() {
         return;
     }
-    let chosen = secondaries[rng.gen_range(secondaries.len())];
+    let chosen = &config.actions[secondaries[rng.gen_range(secondaries.len())]];
     map.insert(chosen.name.clone(), chosen.maximum);
 }
 

@@ -4,9 +4,9 @@
 mod presentation_clock;
 #[cfg(feature = "native")]
 use super::{
-    Vertex, camera, debug, decals, empty_vec, glb, gpu_bounds, gpu_particles_shader, lighting,
-    lighting2d, local_shadows, material, morph, particle_scratch, particles, primitives,
-    program_shader, skin, sprites, texture, trails, transform,
+    Vertex, camera, debug, decals, glb, gpu_bounds, gpu_particles_shader, lighting, lighting2d,
+    local_shadows, material, morph, particles, primitives, program_shader, skin, sprites, texture,
+    trails, transform,
 };
 #[cfg(not(feature = "native"))]
 struct LineVertex {
@@ -32,10 +32,10 @@ struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
     uv: [f32; 2],
+    uv1: [f32; 2],
     joints: [u16; 4],
     weights: [f32; 4],
     tangent: [f32; 4],
-    uv1: [f32; 2],
 }
 #[cfg(not(feature = "native"))]
 #[path = "renderer_camera.rs"]
@@ -2921,6 +2921,34 @@ fn pr3_half_res_ssao_passes_and_early_z_opaque_culled_entry_translate_to_webgl2(
     assert!(
         !mesh[helper_start..helper_end].contains("discard"),
         "_engine_shade_surface must not contain discard to preserve hardware early-Z"
+    );
+    validate_shader(&mesh);
+}
+
+#[test]
+fn ggx_scene_vertex_inputs_leave_slot_for_webgl2_instance_id() {
+    // WebGL2/ANGLE reserves one of the 16 vertex attribute slots for gl_InstanceID
+    // when `@builtin(instance_index)` is used in `_engine_vertex_main`.
+    assert_eq!(std::mem::size_of::<Vertex>(), 80);
+    assert_eq!(
+        std::mem::offset_of!(Vertex, uv1),
+        std::mem::offset_of!(Vertex, uv) + std::mem::size_of::<[f32; 2]>(),
+        "uv and uv1 must stay contiguous for packed Float32x4 @location(11)"
+    );
+    let mesh = program_shader::mesh(&program_shader::default_program());
+    let start = mesh
+        .find("struct _engine_VertexInput {")
+        .expect("_engine_VertexInput must exist");
+    let end = start + mesh[start..].find("};").expect("_engine_VertexInput end");
+    let vertex_input = &mesh[start..end];
+    let attr_count = vertex_input.matches("@location(").count();
+    assert!(
+        attr_count <= 15,
+        "_engine_VertexInput declares {attr_count} attributes; WebGL2 + gl_InstanceID allows at most 15"
+    );
+    assert!(
+        !vertex_input.contains("@location(15)"),
+        "_engine_VertexInput must not occupy @location(15)"
     );
     validate_shader(&mesh);
 }

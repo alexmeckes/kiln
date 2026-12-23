@@ -34,7 +34,9 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         let mut errors=Vec::new();
         for (id,e) in &scene.entities {
             let Some(value)=e.components.get(CHARACTER_FRAME) else {continue;};
-            let Ok(frame)=serde_json::from_value::<CharacterFrame>(value.clone()) else {continue;};
+            let Ok(frame) = CharacterFrame::deserialize(value) else {
+        continue;
+    };
             if !frame.identity() && [CHARACTER_MOTION,NAV_AGENT,crate::root_motion::CHARACTER_ROOT_MOTION,crate::balance::CHARACTER_BALANCE].iter().any(|key|e.components.contains_key(*key)) {
                 errors.push(engine_model::Diagnostic::new("character_frame_authority",format!("/entities/{id}/components/{CHARACTER_FRAME}"),"Nonidentity gravity frames cannot use world-Y displacement/navigation/root-motion/balance adapters"));
             }
@@ -44,19 +46,21 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     Ok(())
 }
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<CharacterFrame>() {
-        let frame = world.get::<CharacterFrame>(&id).unwrap();
+    if !world.has_component_type::<CharacterFrame>() {
+        return Ok(());
+    }
+    for (view, frame) in world.iter_views_with::<CharacterFrame>() {
         validate(frame)?;
-        if world.get::<CharacterController>(&id).is_none() {
+        if view.get::<CharacterController>().is_none() {
             return Err("Character frame requires controller".into());
         }
         if !frame.identity()
-            && (world.get::<CharacterMotion>(&id).is_some()
-                || world.get::<NavigationAgent>(&id).is_some()
-                || world
-                    .get::<crate::root_motion::CharacterRootMotion>(&id)
+            && (view.get::<CharacterMotion>().is_some()
+                || view.get::<NavigationAgent>().is_some()
+                || view
+                    .get::<crate::root_motion::CharacterRootMotion>()
                     .is_some()
-                || world.get::<crate::balance::CharacterBalance>(&id).is_some())
+                || view.get::<crate::balance::CharacterBalance>().is_some())
         {
             return Err(
                 "Nonidentity gravity frame conflicts with world-Y displacement adapter".into(),

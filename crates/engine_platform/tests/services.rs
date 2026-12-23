@@ -1,4 +1,4 @@
-//! Per-service semantics (PS-2b): facts, request parameters and results, `share.image`
+//! Per-service semantics: facts, request parameters and results, `share.image`
 //! ownership, remote config and experiments, and determinism.
 #[path = "support/probe.rs"]
 mod probe;
@@ -342,7 +342,7 @@ fn request_parameters_out_of_bounds_are_refused() {
     assert_eq!(platform(&engine).requests.records.len(), 1);
 }
 
-/// EI-351: `review.request` has only the `completed` status of its own.
+/// `review.request` has only the `completed` status of its own.
 #[test]
 fn review_request_own_statuses_are_completed_only() {
     let descriptor = engine_platform::contract::contract_descriptor();

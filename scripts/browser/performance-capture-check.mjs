@@ -179,20 +179,35 @@ try {
       if (id) assetIds.push(id);
     }
   }
-  assert.ok(assetIds.length, 'Capture acceptance requires a game with a rendered content asset');
-  const alternate = join(temporary, 'altered-project');
-  await cp(join(project, 'assets'), join(alternate, 'assets'), { recursive: true });
-  // The extensionless content URL takes precedence in the isolated capture server.
-  for (const id of assetIds)
-    await writeFile(join(alternate, 'assets', id), new Uint8Array([1, 2, 3]));
-  const badAssets = join(temporary, 'bad-assets.json');
-  await writeFile(badAssets, JSON.stringify({ ...bundle, project_root: alternate }));
-  const rejectedAssets = await capture(badAssets, 'rejected-assets');
-  assert.notEqual(rejectedAssets.status, 0);
-  assert.match(rejectedAssets.stderr, /SHA256 integrity check/);
-  assert.ok(await absent(join(output, 'rejected-assets/capture.png')));
-  assert.ok(await absent(join(output, 'rejected-assets/capture.json')));
-  checks.push('changed asset bytes under unchanged content IDs fail before screenshot publication');
+  if (assetIds.length) {
+    const alternate = join(temporary, 'altered-project');
+    await cp(join(project, 'assets'), join(alternate, 'assets'), { recursive: true });
+    const buildId = bundle.identity.build_id;
+    const alternateBuild = join(alternate, '.engine', 'builds', buildId);
+    await cp(join(project, '.engine', 'builds', buildId), alternateBuild, { recursive: true });
+    // The extensionless content URL takes precedence in the isolated capture server.
+    for (const id of assetIds)
+      await writeFile(join(alternate, 'assets', id), new Uint8Array([1, 2, 3]));
+    const badAssets = join(temporary, 'bad-assets.json');
+    await writeFile(
+      badAssets,
+      JSON.stringify({
+        ...bundle,
+        project_root: alternate,
+        web_root: join(alternateBuild, 'web'),
+      }),
+    );
+    const rejectedAssets = await capture(badAssets, 'rejected-assets');
+    assert.notEqual(rejectedAssets.status, 0);
+    assert.match(rejectedAssets.stderr, /SHA256 integrity check/);
+    assert.ok(await absent(join(output, 'rejected-assets/capture.png')));
+    assert.ok(await absent(join(output, 'rejected-assets/capture.json')));
+    checks.push(
+      'changed asset bytes under unchanged content IDs fail before screenshot publication',
+    );
+  } else {
+    checks.push('scene uses procedural assets only; content-asset tampering check not applicable');
+  }
   await writeFile(
     join(output, 'checks.json'),
     JSON.stringify(

@@ -1,4 +1,4 @@
-//! The exactly-once property harness (PS-4b): I3 to I6 against the real driver and a real
+//! The exactly-once property harness: I3 to I6 against the real driver and a real
 //! game factory, under seeded schedules of the things a device does to a process.
 //!
 //! Each case is `DeviceLife::seeded_schedule(seed, TICKS)` on a device configured by `policy_for(seed)`
@@ -8,8 +8,8 @@
 //! at every journal window, rollbacks to the current and previous progress slot, app updates
 //! that invalidate the exact slot, store redeliveries, out-of-order callbacks, a full inbox
 //! of mixed kinds, seq gaps and journal floors, a start-new arm (a fresh world while an older
-//! slot stays held, then the older game continued: the state the EI-425 gap floor exists
-//! for, EI-797) and ends with a settle and the final checks.
+//! slot stays held, then the older game continued: the state the gap floor exists
+//! for), and ends with a settle and the final checks.
 //! A failure prints its seed and a minimal schedule.
 #[path = "support/life.rs"]
 mod life;
@@ -206,7 +206,7 @@ fn no_double_no_skip_with_rollbacks() {
     }
 }
 
-/// EI-797 / EI-425, scripted: an older slot, a rewarded show and a purchase, then a new game
+/// An older slot, a rewarded show and a purchase, then a new game
 /// (fresh world, slot held; its attach redelivers the unfinished purchase above the floor and
 /// leaves a hole), then the older game continued. The driver floors across the hole, the
 /// world catches up, and the purchase and the reward are each granted once in the final
@@ -362,7 +362,7 @@ fn full_inbox_defers_mixed_kinds_in_order() {
     );
 }
 
-/// EI-414: a remote-config number outside +-(2^53 - 1), and a live-ops build above it,
+/// A remote-config number outside +-(2^53 - 1), and a live-ops build above it,
 /// are dropped at the port with a host log line, and the lane does not stall: `host.ready`
 /// arrives, the fetch resolves and a reward is still granted exactly once.
 #[test]
@@ -414,8 +414,8 @@ fn unsafe_remote_config_does_not_stall_the_lane() {
     );
 }
 
-/// Regression (EI-435, seed 2796 of the 10,000-case run): a progress write killed before its
-/// commit is still a restorable slot, so the launch set reports it (EI-438) and the
+/// Regression (seed 2796 of the 10,000-case run): a progress write killed before its
+/// commit is still a restorable slot, so the launch set reports it and the
 /// journal keeps every grant above its mark. A later save, then the loss of that newer save
 /// (rollback to the previous slot), finds the reward granted between them again.
 #[test]
@@ -432,7 +432,7 @@ fn rollback_to_a_slot_whose_commit_was_lost_keeps_later_grants() {
     assert!(report.restores.contains(&Restore::Progress(0)));
 }
 
-/// EI-438, J5(c): a progress write and an exact write of one job land and the process dies
+/// J5(c): a progress write and an exact write of one job land and the process dies
 /// before `committed`. The launch takes the exact path, yet `restorable_slots` lists the
 /// progress slot from its own envelope, so the grants earned afterwards survive an update
 /// and a fallback to that slot.
@@ -459,7 +459,7 @@ fn unreported_slot_behind_an_exact_save_keeps_later_grants() {
     assert!(report.j5_added > 0, "the launch set listed an unknown slot");
 }
 
-/// EI-438, J5 live-world bound: a rotation job after a rollback reports a copied slot and the
+/// J5 live-world bound: a rotation job after a rollback reports a copied slot and the
 /// capture in one call, before the world has re-injected the journal's later rewards; the
 /// restore of the rotated `auto` afterwards still finds every one.
 #[test]
@@ -486,7 +486,7 @@ fn rotated_copy_above_a_restored_world_keeps_grants() {
     assert!(report.j5_rotate > 0, "the rotation reported a copy");
 }
 
-/// EI-438: the J5 oracles over every case. `J5` (safety): no reward above the lowest bound
+/// The J5 oracles over every case. `J5` (safety): no reward above the lowest bound
 /// of the running world, each held slot and the exact slot is ever compacted. `J5-live`
 /// (liveness): no committed reward at or below the lowest driver-visible bound is kept.
 /// Prints how many cases armed each way the oracle can matter.
@@ -521,7 +521,7 @@ fn restorable_slots_bound_compaction() {
     }
 }
 
-/// EI-436: a game that gathers consent at launch. The driver's own gather carries an id from
+/// A game that gathers consent at launch. The driver's own gather carries an id from
 /// `INTERNAL_REQUEST_BASE`, above any port integer, so the mock answers it with its consent
 /// section alone (`error` set when the form fails) and never with a `request.result` the
 /// port refuses. For every outcome the gather ends at once, `host.ready` arrives well before
@@ -572,7 +572,7 @@ fn launch_gather_is_answered_by_the_consent_section() {
     }
 }
 
-/// EI-437: the provider polls at the frame's own tick. A scripted event lands in the frame of
+/// The provider polls at the frame's own tick. A scripted event lands in the frame of
 /// the tick it names, and an event scheduled for the tick a kill happens at is delivered once,
 /// by the new process, not also by the one that died the frame before.
 #[test]
@@ -605,7 +605,7 @@ fn scripted_events_land_on_their_tick_once_across_a_kill() {
     assert_eq!(opened, vec![(50, 1), (120, 2)]);
 }
 
-/// EI-441: an ask-to-buy purchase is no store transaction until it is approved. A kill before
+/// An ask-to-buy purchase is no store transaction until it is approved. A kill before
 /// the approval (and so the next attach's `refresh{unfinished}`), a `Redeliver` and a
 /// `purchases.restore` report nothing early; the approval grants exactly once.
 #[test]
@@ -657,7 +657,7 @@ fn ask_to_buy_grants_only_at_its_approval_across_a_kill() {
     assert_eq!(coins(&device), 100);
 }
 
-/// EI-439: an away jump that would take the mock's clock past half the port's integer range
+/// An away jump that would take the mock's clock past half the port's integer range
 /// is refused before anything happens, by `MockHost::away` and so by `LifeEvent::Away`.
 #[test]
 fn an_away_jump_past_the_clock_range_is_refused() {

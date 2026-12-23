@@ -659,7 +659,7 @@ mod tests {
     /// them. On Apple targets std calls pipe() and marks the ends close-on-exec
     /// only afterwards, so a process spawned in between (such as the `sleep 2`
     /// the descendant test starts) keeps both ends for its whole life, and EOF
-    /// or EPIPE never arrives (EI-252).
+    /// or EPIPE never arrives.
     #[cfg(unix)]
     fn isolated(test: &str) -> bool {
         if std::env::var_os(ISOLATED).is_some() {

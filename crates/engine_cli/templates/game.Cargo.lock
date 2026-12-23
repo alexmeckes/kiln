@@ -760,12 +760,15 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "engine_assets",
+ "engine_cli_core",
+ "engine_cli_inspect",
+ "engine_cli_package",
+ "engine_cli_toolchain",
  "engine_core",
  "engine_desktop",
  "engine_features",
  "engine_legacy",
  "engine_model",
- "engine_physics",
  "engine_platform",
  "engine_platform_host",
  "engine_runtime",
@@ -779,6 +782,63 @@ dependencies = [
  "sha2",
  "tempfile",
  "tiny_http",
+ "toml",
+ "uuid",
+]
+
+[[package]]
+name = "engine_cli_core"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+ "uuid",
+]
+
+[[package]]
+name = "engine_cli_inspect"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "engine_cli_core",
+ "engine_core",
+ "engine_features",
+ "engine_model",
+ "engine_runtime",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "engine_cli_package"
+version = "0.1.0"
+dependencies = [
+ "engine_cli_core",
+ "engine_desktop",
+ "engine_platform_host",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "engine_cli_toolchain"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "engine_cli_core",
+ "fs2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
  "toml",
  "uuid",
 ]
@@ -875,22 +935,6 @@ dependencies = [
 [[package]]
 name = "engine_parallel"
 version = "0.1.0"
-
-[[package]]
-name = "engine_physics"
-version = "0.1.0"
-dependencies = [
- "base64",
- "bevy_ecs",
- "engine_core",
- "engine_features",
- "engine_model",
- "glam 0.30.10",
- "postcard",
- "rapier3d",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "engine_physics2d"
@@ -1194,7 +1238,6 @@ dependencies = [
  "engine_core",
  "engine_features",
  "engine_model",
- "engine_physics",
  "engine_physics2d",
  "glam 0.30.10",
  "libm",
@@ -1405,16 +1448,6 @@ dependencies = [
  "rustc_version",
  "serde",
  "spin 0.9.9",
- "stable_deref_trait",
-]
-
-[[package]]
-name = "heapless"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
-dependencies = [
- "hash32 0.3.1",
  "stable_deref_trait",
 ]
 
@@ -1990,35 +2023,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "parry3d"
-version = "0.31.1"
-dependencies = [
- "approx",
- "arrayvec",
- "bitflags 2.13.2",
- "downcast-rs",
- "either",
- "ena",
- "foldhash",
- "glamx",
- "hashbrown 0.17.1",
- "indexmap",
- "log",
- "num-derive",
- "num-traits",
- "ordered-float",
- "rstar",
- "serde",
- "serde_arrays",
- "simba",
- "slab",
- "smallvec",
- "spade",
- "static_assertions",
- "thiserror",
-]
-
-[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2147,26 +2151,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rapier3d"
-version = "0.36.0"
-dependencies = [
- "approx",
- "arrayvec",
- "bitflags 2.13.2",
- "glamx",
- "log",
- "nalgebra",
- "num-traits",
- "parry3d",
- "profiling",
- "serde",
- "simba",
- "static_assertions",
- "thiserror",
- "wide",
-]
-
-[[package]]
 name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2198,17 +2182,6 @@ name = "robust"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
-
-[[package]]
-name = "rstar"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5912b862fa5ffb462607bfd1e35036c458c537921f508c8235a83d5f3987edfe"
-dependencies = [
- "heapless 0.8.0",
- "num-traits",
- "smallvec",
-]
 
 [[package]]
 name = "rustc-hash"

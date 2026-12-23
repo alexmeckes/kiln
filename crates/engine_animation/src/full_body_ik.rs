@@ -349,7 +349,7 @@ fn scene_valid(scene: &Scene) -> Vec<Diagnostic> {
                             .components
                             .get(crate::JOINT)
                             .map(|v| {
-                                serde_json::from_value::<Joint>(v.clone())
+                                <Joint as serde::Deserialize>::deserialize(v)
                                     .map_err(|e| e.to_string())
                             })
                             .transpose()?,
@@ -357,7 +357,7 @@ fn scene_valid(scene: &Scene) -> Vec<Diagnostic> {
                             .components
                             .get("engine.transform3d@1")
                             .map(|v| {
-                                serde_json::from_value::<Transform>(v.clone())
+                                <Transform as serde::Deserialize>::deserialize(v)
                                     .map_err(|e| e.to_string())
                             })
                             .transpose()?,
@@ -368,7 +368,8 @@ fn scene_valid(scene: &Scene) -> Vec<Diagnostic> {
         let mut rigs = BTreeSet::new();
         for e in scene.entities.values() {
             if let Some(v) = e.components.get(FULL_BODY_IK) {
-                let d: FullBodyIk = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+                let d: FullBodyIk =
+                    serde::Deserialize::deserialize(v).map_err(|e| e.to_string())?;
                 bindings(&nodes, &d)?;
                 if !rigs.insert(d.rig) || rigs.len() > 8 {
                     return Err("One full-body modifier per rig, at most8 rigs".into());
@@ -377,7 +378,7 @@ fn scene_valid(scene: &Scene) -> Vec<Diagnostic> {
         }
         for e in scene.entities.values() {
             if let Some(v) = e.components.get(crate::TWO_BONE_IK) {
-                let d: TwoBoneIk = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+                let d: TwoBoneIk = serde::Deserialize::deserialize(v).map_err(|e| e.to_string())?;
                 if rigs.contains(&d.rig) {
                     return Err("Full-body IK and TwoBoneIk cannot own one rig".into());
                 }

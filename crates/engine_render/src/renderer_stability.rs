@@ -7,7 +7,7 @@ use glam::{DMat4, DVec3};
 use std::borrow::Cow;
 
 /// The orthographic primary view's pixel lattice: the view-plane axes and the
-/// metres per internal pixel, the same grid PX-6b's camera snap uses.
+/// metres per internal pixel, the same grid the camera snap uses.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SnapView {
     right: DVec3,
@@ -26,7 +26,7 @@ impl SnapView {
 }
 
 /// The camera's right and up vectors in f64. `camera_snap::basis` is private to
-/// PX-6b's module, which this package must not edit, so the same three lines live
+/// The module, which this package must not edit, so the same three lines live
 /// here; the test below pins both to one lattice.
 pub(super) fn basis(yaw: f32, pitch: f32) -> (DVec3, DVec3) {
     let (yaw, pitch) = (f64::from(yaw), f64::from(pitch));
@@ -41,7 +41,7 @@ pub(super) fn basis(yaw: f32, pitch: f32) -> (DVec3, DVec3) {
 }
 
 /// The world-space move that puts `world_translation` on the nearest grid point of
-/// the view plane. Depth along the view direction is untouched. PX-11 calls this
+/// the view plane. Depth along the view direction is untouched. Used
 /// for sprite pivots and burst origins.
 pub(super) fn snap_delta(world_translation: DVec3, view: &SnapView) -> DVec3 {
     camera_snap::snap_pixel(world_translation, view.right, view.up, view.step).0 - world_translation
@@ -371,6 +371,7 @@ impl SceneRenderer {
         }
         if changed {
             self.shadow_group = self.shadow_bind_group();
+            self.shadow_group_generation = self.shadow_group_generation.wrapping_add(1);
         }
     }
 

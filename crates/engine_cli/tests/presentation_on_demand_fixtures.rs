@@ -1,4 +1,4 @@
-//! CONT-5: dirty-row presentation publishes the bytes of the full per-tick build. Every
+//! Dirty-row presentation publishes the bytes of the full per-tick build. Every
 //! bundled scene under `examples/` gives identical snapshots (including `entities`) under
 //! `PresentationMode::DirtyRows` and `PerTick` after every frame of three pacings, and
 //! `engine profile` accepts the `presentation` field.
@@ -11,7 +11,7 @@ use std::path::Path;
 
 const TICKS: usize = 600;
 
-/// Seeded inputs over the scene's registered actions (as the PX-18b fixtures test).
+/// Seeded inputs over the scene's registered actions (as the fixtures test).
 fn inputs(catalog: &Value, seed: u64) -> Vec<InputState> {
     let actions: Vec<(String, f32)> = catalog["actions"]
         .as_object()

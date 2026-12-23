@@ -1,4 +1,4 @@
-//! PX-18b: the release validation policy changes which checks run, never any state. Every
+//! The release validation policy changes which checks run, never any state. Every
 //! bundled scene under `examples/` reaches the same per-60-tick and final hashes under
 //! Full and Periodic validation, and `engine profile` accepts the `validation` field.
 use engine_cli::{profile::ProfileRequest, project::Project};

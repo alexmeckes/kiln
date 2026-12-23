@@ -1,6 +1,5 @@
 //! Reuse independently authored subsystem fixtures to exercise clock declarations
 //! against their ordinary restore validators, including pre-first-tick states.
-#![allow(dead_code)]
 #[path = "../examples/support/controller_conformance.rs"]
 mod controller;
 #[path = "../examples/support/ik_demo.rs"]

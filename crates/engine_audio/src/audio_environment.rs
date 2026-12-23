@@ -217,7 +217,7 @@ pub(super) fn source_matrix(scene: &Scene, id: &str) -> Result<Mat4, String> {
         let transform: Transform = entity
             .components
             .get(engine_model::TRANSFORM)
-            .map(|v| serde_json::from_value(v.clone()))
+            .map(serde::Deserialize::deserialize)
             .transpose()
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
@@ -263,7 +263,7 @@ fn scene_check(context: &ValidationContext<'_>) -> Result<(), String> {
         }
         if let Some(source) = e.components.get(AUDIO_OCCLUDER) {
             let source: AudioOccluder =
-                serde_json::from_value(source.clone()).map_err(|e| e.to_string())?;
+                AudioOccluder::deserialize(source).map_err(|e| e.to_string())?;
             validate_box(&source, source_matrix(scene, id)?)?;
         }
         if listeners != 1
@@ -278,49 +278,56 @@ fn scene_check(context: &ValidationContext<'_>) -> Result<(), String> {
 }
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     super::rooms::validate_world(world)?;
-    let listeners = world.query::<AudioListener>();
-    let occluders = world.query::<AudioOccluder>();
-    if listeners.len() > 1 || occluders.len() > 64 {
-        return Err("Audio listener/occluder capacity exceeded".into());
+    let has_listener = world.has_component_type::<AudioListener>();
+    let has_occluder = world.has_component_type::<AudioOccluder>();
+    let has_mixer = world.has_component_type::<AudioMixer>();
+    if !has_listener && !has_occluder && !has_mixer {
+        return Ok(());
     }
-    for id in &listeners {
-        listener_frame(world.world_matrix(id)?)?;
+    let mut listener_count = 0usize;
+    if has_listener {
+        for (id, _) in world.iter::<AudioListener>() {
+            listener_count += 1;
+            if listener_count > 1 {
+                return Err("Audio listener/occluder capacity exceeded".into());
+            }
+            listener_frame(world.world_matrix(id)?)?;
+        }
     }
-    for id in &occluders {
-        validate_box(
-            world.get::<AudioOccluder>(id).unwrap(),
-            world.world_matrix(id)?,
-        )?;
+    if has_occluder {
+        let mut occluder_count = 0usize;
+        for (id, occluder) in world.iter::<AudioOccluder>() {
+            occluder_count += 1;
+            if occluder_count > 64 {
+                return Err("Audio listener/occluder capacity exceeded".into());
+            }
+            validate_box(occluder, world.world_matrix(id)?)?;
+        }
     }
-    if listeners.len() != 1
-        && world
-            .query::<AudioMixer>()
-            .iter()
-            .any(|id| needs_listener(world.get::<AudioMixer>(id).unwrap()))
-    {
-        return Err("Occlusion requires one explicit listener".into());
-    }
-    for id in world.query::<AudioMixer>() {
-        for config in world
-            .get::<AudioMixer>(&id)
-            .unwrap()
-            .cues
-            .values()
-            .filter_map(|c| c.spatial.as_ref()?.physics.as_ref())
-        {
-            let available = match config.dimension {
-                super::AudioPhysicsDimension::Xy => {
-                    world.extension::<super::AudioPhysics2dQuery>().is_some()
+    if has_mixer {
+        for (_, mixer) in world.iter::<AudioMixer>() {
+            if listener_count != 1 && needs_listener(mixer) {
+                return Err("Occlusion requires one explicit listener".into());
+            }
+            for config in mixer
+                .cues
+                .values()
+                .filter_map(|c| c.spatial.as_ref()?.physics.as_ref())
+            {
+                let available = match config.dimension {
+                    super::AudioPhysicsDimension::Xy => {
+                        world.extension::<super::AudioPhysics2dQuery>().is_some()
+                    }
+                    super::AudioPhysicsDimension::Xyz => {
+                        world.extension::<super::AudioPhysics3dQuery>().is_some()
+                    }
+                };
+                if !available {
+                    return Err(
+                        "Physics audio occlusion requires the matching dimensional physics plugin"
+                            .into(),
+                    );
                 }
-                super::AudioPhysicsDimension::Xyz => {
-                    world.extension::<super::AudioPhysics3dQuery>().is_some()
-                }
-            };
-            if !available {
-                return Err(
-                    "Physics audio occlusion requires the matching dimensional physics plugin"
-                        .into(),
-                );
             }
         }
     }
@@ -352,19 +359,21 @@ fn intersects(inverse: Mat4, size: Vec3, a: Vec3, b: Vec3) -> bool {
     far > near
 }
 pub(super) fn project(world: &EngineWorld, frame: &mut AudioMixFrame) -> Result<(), String> {
-    let listeners = world.query::<AudioListener>();
-    let Some(listener) = listeners.first() else {
+    if !world.has_component_type::<AudioListener>() {
+        return Ok(());
+    }
+    let Some((listener_id, _)) = world.iter::<AudioListener>().next() else {
         return Ok(());
     };
-    let listener_id = listener.clone();
-    let listener = listener_frame(world.world_matrix(listener)?)?;
+    let listener = listener_frame(world.world_matrix(listener_id)?)?;
     let eye = Vec3::from_array(listener.eye);
     frame.listener = Some(listener);
-    let mut boxes = vec![];
-    for id in world.query::<AudioOccluder>() {
-        let source = world.get::<AudioOccluder>(&id).unwrap();
-        if source.enabled {
-            boxes.push((id.clone(), source, world.world_matrix(&id)?.inverse()));
+    let mut boxes = Vec::new();
+    if world.has_component_type::<AudioOccluder>() {
+        for (id, source) in world.iter::<AudioOccluder>() {
+            if source.enabled {
+                boxes.push((id, source, world.world_matrix(id)?.inverse()));
+            }
         }
     }
     for voice in &mut frame.voices {
@@ -381,19 +390,19 @@ pub(super) fn project(world: &EngineWorld, frame: &mut AudioMixFrame) -> Result<
                 .position
                 .ok_or("Spatial voice has no birth position")?,
         );
-        for (id, source, inverse) in &boxes {
+        for &(id, source, inverse) in &boxes {
             if source.mask & spatial.occlusion_mask != 0
-                && intersects(*inverse, source.size.into(), eye, point)
+                && intersects(inverse, source.size.into(), eye, point)
             {
                 voice.occlusion_gain *= source.gain;
                 cutoff = cutoff.min(source.low_pass_hz);
-                voice.occluders.push(id.clone());
+                voice.occluders.push(id.to_owned());
             }
         }
         if let Some(config) = &spatial.physics {
             let (hit, scope) = super::physics::query(
                 world,
-                &listener_id,
+                listener_id,
                 eye.to_array(),
                 point.to_array(),
                 config,

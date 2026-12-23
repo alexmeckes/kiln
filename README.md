@@ -37,7 +37,7 @@ Scaffold a **zero-compile scripted game** (`runtime = "scripted"`, zero `.rs`, z
 target/debug/kiln new ../my-scripted-game --scripted
 target/debug/kiln health --project ../my-scripted-game --compact
 target/debug/kiln see --project examples/scripted-arcade --tick 30 --software --compact
-target/debug/kiln feedback --project examples/scripted-arcade --request examples/scripted-arcade/tests/playthrough.scenario.json
+target/debug/kiln feedback --project examples/scripted-arcade --request tests/playthrough.scenario.json --compact
 ```
 
 ### Create an independent game
@@ -97,8 +97,8 @@ target/debug/kiln why --project examples/scripted-arcade --scenario tests/playth
 
 | Core Tool (CLI / MCP) | What It Solves |
 | --- | --- |
-| `kiln context` / `kiln_project_context` | One-shot zero-compile project snapshot (manifest, scenes, bounded entities, perf readiness). |
-| `kiln health` / `kiln_project_health` | 5-pillar zero-compile gate (scene schemas, all-scenes scripts, assets, budgets & perf). |
+| `kiln context` / `kiln_project_context` | One-shot zero-compile project snapshot (manifest, scenes, bounded entities, perf readiness; MCP shorthand `kiln_context`). |
+| `kiln health` / `kiln_project_health` | 5-pillar zero-compile gate (scene schemas, all-scenes scripts, assets, budgets & perf; MCP shorthand `kiln_health`). |
 | `kiln see` / `kiln_see` | Structured 2D/3D framing report, HUD overlap warnings, `image_health` 4×4 grid & PNG capture (with automatic software `wgpu` fallback). |
 | `kiln set` / `kiln_set` | Guarded single-field edit via automatic revision inspect + atomic `apply` (supports `--dry-run`). |
 | `kiln playtest` / `kiln_playtest` | Parallel deterministic bot runs measuring pacing, reachability, action entropy, skill spread & outlier seeds. |
@@ -134,10 +134,11 @@ All example projects live under `examples/` and keep gameplay policy cleanly sep
 
 | Project | Dim | Highlights |
 | --- | --- | --- |
-| [**Prism Dash**](examples/scripted-arcade/README.md) | 3D | **Zero-compile scripted arcade game** (`runtime = "scripted"`, zero `.rs` / `Cargo.toml`): dash-and-collect, patrolling hazards, spark spawns, HUD, instant `feedback`/`see`/`playtest`/`why`. |
+| [**Ember Vault**](examples/ember-vault/README.md) | 3D | **Zero-compile 3D scripted flagship** (`runtime = "scripted"`, zero `.rs` / `Cargo.toml`): obsidian vault relic-heist with dash i-frames, 3 hazard archetypes (Sentinel, Pulse Beacon, Stalker), combo scoring, 7 procedural WAV SFX cues + Freeverb mixer, AgX + SSAO + bloom, and standalone web/native export. |
+| [**Prism Dash**](examples/scripted-arcade/README.md) | 3D | Compact zero-compile scripted arcade starter (`runtime = "scripted"`, zero `.rs` / `Cargo.toml`): dash-and-collect, patrolling hazards, spark spawns, HUD, instant `feedback`/`see`/`playtest`/`why`. |
 | [**Neon Swarm**](examples/neon-swarm/README.md) | 2D | 2,048-unit `SpriteBatches2d` horde-survival showcase with `SpatialHash2d`, 4-wide parallel ECS waves, custom WGSL sprite shaders, camera shake & Freeverb SFX. |
 | [**Sky Citadel**](examples/sky-citadel/README.md) | 3D | 3D action vertical slice: `AgX` + LUT presets, sky dome with clouds/stars, 2-cascade PCF shadows, bilateral SSAO, height fog, clearcoat/rim PBR & `engine.script@1` beacons. |
-| [**Kinetic Workshop**](examples/workshop-game/README.md) | 3D | Physics sandbox, imported assets, [timed ability](docs/history/timed-ability-trial.md), and [interactive UI](docs/guides/interactive-ui.md) with saved modal state. |
+| [**Kinetic Workshop**](examples/workshop-game/README.md) | 3D | Physics sandbox, imported assets, timed Focus ability, and [interactive UI](docs/guides/interactive-ui.md) with saved modal state. |
 | [**Lumen Tactics**](examples/tactics-game/README.md) | 2D | Grid movement/combat, enemy turns, and a three-mission campaign. |
 | [**Signal Run**](examples/action-game/README.md) | 3D | Third-person movement/combat, animated characters, hub travel, and progression. |
 | [**Engine Lab**](examples/engine-lab/README.md) | 2D/3D | Focused physics, terrain, animation, root-motion, IK, and rendering test courses. |
@@ -164,7 +165,7 @@ target/debug/kiln feedback --project "$PROJECT" --request "$PROJECT/tests/launch
 | **Multiplayer & saves** | Bit-exact checkpoints, durable progress migrations, cloud saves, pure-Rust TCP/UDP/WebSocket (`ENGF` v1) co-op, NAT relays, `RollbackSession` & zero-SDK-dep Steamworks. | [Multiplayer](docs/architecture/multiplayer.md) · [Progress](docs/architecture/progress-saves.md) · [Steamworks](docs/guides/steamworks.md) |
 | **Targets & verification** | Browser (WebGPU/WebGL2), native desktop (DX12/Metal/Vulkan), desktop WebView, Android APK/AAB, iOS native; `doctor`, `verify`, `verify-package` & `export`. | [Verification](docs/guides/game-verification.md) · [Desktop](docs/guides/desktop-exports.md) · [Web](docs/guides/web-shipping.md) · [Mobile](docs/guides/mobile-exports.md) |
 
-> **Scope note:** Web and native desktop (Windows DX12 & macOS Metal) have the strongest recorded end-to-end verification. Check [implementation status](docs/history/implementation-status.md#recent-integration-and-design-status) before committing to an API or export target.
+> **Scope note:** Web and native desktop (Windows DX12 & macOS Metal) have the strongest recorded end-to-end verification. Check [ARCHITECTURE.md](ARCHITECTURE.md) and [`docs/README.md`](docs/README.md) before committing to an API or export target.
 
 ---
 

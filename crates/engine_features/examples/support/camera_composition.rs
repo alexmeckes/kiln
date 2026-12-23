@@ -1,4 +1,5 @@
 //! Shared public-SDK camera fixture; no game factory or renderer dependencies.
+#![allow(dead_code)]
 use engine_core::spatial::{SpatialDimensions, SpatialFilter};
 use engine_core::spatial_volumes::{
     SPATIAL_VOLUME, SpatialVolumeIndex, SpatialVolumePlugin, SpatialVolumeQuery,

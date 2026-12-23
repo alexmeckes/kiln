@@ -314,7 +314,7 @@ pub(super) fn scene_pose(scene: &engine_model::Scene, id: &str) -> Option<Transf
         let transform = ancestor
             .components
             .get("engine.transform3d@1")
-            .and_then(|value| serde_json::from_value::<Transform>(value.clone()).ok())
+            .and_then(|value| <Transform as serde::Deserialize>::deserialize(value).ok())
             .unwrap_or_default();
         ancestry.push(transform);
         parent = ancestor.parent.as_deref();

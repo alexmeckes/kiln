@@ -1,4 +1,4 @@
-//! PS-10: adversarial cases against the exactly-once driver (`docs/audits/ps-10-exactly-once.md`).
+//! Adversarial cases against the exactly-once driver (`docs/audits/ps-10-exactly-once.md`).
 //! Each test names what it attacks. Prefixes: `ei425_` (the superseded-redelivery seq gap),
 //! `ei438_` (the restorable-slot surface), `cadence_` (MobileCore's journal cadence), `lane_`
 //! (the D9 lane through `before_step`).
@@ -163,7 +163,7 @@ fn ei425_superseded_redelivery_gap_is_floored() {
     assert_eq!(old.view().mark(&instance), Some(7));
 }
 
-/// EI-425 / J9: the gap floor never passes a grant that can still defer. Mark 3, journal
+/// J9: the gap floor never passes a grant that can still defer. Mark 3, journal
 /// `[4, 6]`. The inbox has three free slots, enough in the driver's count for reward 4 (1) and
 /// purchase 6 (2); three `purchases.revoked` facts ahead of them in the same lane take all
 /// three (the driver's free count does not see them), and reward 4 defers
@@ -397,7 +397,7 @@ fn ei438_kill_before_first_poll_compacts_nothing() {
 /// * The driver offers the write in the same `pump` that journaled the reward (B5 needs no more).
 /// * While ACTIVE, the reward waits for the next autosave: up to one 10 s interval.
 /// * Outside ACTIVE no job is enqueued, so the wait has no bound, and a kill in that window
-///   loses the reward: ad networks do not redeliver. Filed against MH-09a (see the audit).
+///   loses the reward: ad networks do not redeliver.
 #[test]
 fn cadence_reward_waits_for_the_next_save_job() {
     const AUTOSAVE_MS: u64 = 10_000;

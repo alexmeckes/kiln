@@ -361,13 +361,14 @@ pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
                 .iter()
                 .filter_map(|(id, e)| {
                     let value = e.components.get(RAGDOLL_BALANCE)?;
-                    let source: RagdollBalance = serde_json::from_value(value.clone()).ok()?;
+                    let source: RagdollBalance = serde::Deserialize::deserialize(value).ok()?;
                     let result = e
                         .components
                         .get(RAGDOLL)
                         .ok_or("Balance requires ragdoll".into())
                         .and_then(|v| {
-                            serde_json::from_value::<Ragdoll>(v.clone()).map_err(|e| e.to_string())
+                            <Ragdoll as serde::Deserialize>::deserialize(v)
+                                .map_err(|e| e.to_string())
                         })
                         .and_then(|r| bindings(&source, &r));
                     result.err().map(|error| {

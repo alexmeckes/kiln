@@ -4,7 +4,7 @@
 //! generation in `saves/mobile-host.json` is at least the progress generation and the policy is
 //! not `progress_only`; (2) else the durable progress `auto` slot, then `previous`, through the
 //! game's `ProgressContract` (migrations run in `progress::prepare`); (3) files that nothing
-//! restores start the handle in RECOVERY with the disk untouched (BETA-E2); (4) progress items of
+//! restores start the handle in RECOVERY with the disk untouched; (4) progress items of
 //! another `game_id` only move to `saves/foreign/<game_id>/` and the game starts fresh; (5) fresh.
 //! A game without a contract keeps exact-or-RECOVERY.
 //!
@@ -15,7 +15,7 @@
 //! slot and `mobile-host.json`, in that order. `poll` reports each finished job to the platform
 //! driver once (J3, J5(c)): a job is reported only after its exact slot or a `mobile-host.json`
 //! that marks the old exact slot older is on disk, so no restore can take an exact slot below
-//! the job's progress slots (EI-438). The journal is written only on the engine thread: right
+//! the job's progress slots. The journal is written only on the engine thread: right
 //! after a job is enqueued, after `restorable_slots` and after each `committed`.
 use super::{
     ffi::WakeHandle,
@@ -41,7 +41,7 @@ use std::{
     time::Instant,
 };
 
-/// Autosave cadence in ticking ACTIVE time (a constant until REL-4 makes it configurable).
+/// Default autosave cadence in ticking ACTIVE time.
 const AUTOSAVE_ACTIVE_MS: u64 = 10_000;
 /// Backups kept by `start_new`, and superseded exact slots kept after a progress restore.
 const BACKUPS_KEPT: u64 = 3;
@@ -176,7 +176,7 @@ enum Job {
 struct JobDone {
     /// The progress writes that completed, with the source of their basis.
     progress: Vec<(u8, Basis)>,
-    /// The exact slot or `mobile-host.json` was written (EI-438): otherwise not reported.
+    /// The exact slot or `mobile-host.json` was written: otherwise not reported.
     settled: bool,
     generations: (u64, u64),
     superseded: Option<String>,
@@ -368,7 +368,7 @@ impl Disk {
 }
 
 /// Debug builds only: `ENGINE_MOBILE_FAIL_WRITES` names writes (`previous`, `auto`, `exact`,
-/// `host`) that fail in every save job, for the EI-438 write-failure tests.
+/// `host`) that fail in every save job, for the write-failure tests.
 fn injected(write: &str) -> bool {
     cfg!(debug_assertions)
         && std::env::var("ENGINE_MOBILE_FAIL_WRITES")
@@ -408,7 +408,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The save worker (BETA-E2's `engine-save` thread): runs the queue in order. The store
+/// The save worker (`engine-save` thread): runs the queue in order. The store
 /// publishes by temp file + fsync + rename, so a reader sees the old record or the new one.
 struct Worker {
     shared: Arc<Shared>,
@@ -1096,8 +1096,7 @@ impl Saves {
     pub fn in_flight(&self) -> bool {
         self.outstanding > 0
     }
-    /// `launch.previous_exit` for MH-09a: the `last_exit` read before the first ACTIVE entry.
-    #[allow(dead_code)]
+    /// `launch.previous_exit`: the `last_exit` read before the first ACTIVE entry.
     pub fn previous_exit(&self) -> Option<&str> {
         self.previous_exit.as_deref()
     }

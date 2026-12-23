@@ -1,7 +1,6 @@
 //! A fixture engine whose extra system runs one closure against the live world, so a test
 //! can call `engine_platform::api` (which needs the world) at a chosen step. Include with
 //! `#[path = "support/probe.rs"] mod probe;` beside `mod support;`.
-#![allow(dead_code)]
 use super::support;
 use engine_core::{Engine, EngineBuilder, EngineWorld, InputMessage, SystemDescriptor};
 use engine_platform::manifest::PlatformManifest;

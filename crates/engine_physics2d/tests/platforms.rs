@@ -1,8 +1,6 @@
 //! Character-only surface rules must not weaken rigid-body or checkpoint contracts.
-#[allow(dead_code)]
 #[path = "../examples/support/fixture.rs"]
 mod fixture;
-#[allow(dead_code)]
 #[path = "../examples/support/platforms.rs"]
 mod platforms;
 use engine_core::{Engine, InputState, SystemDescriptor, Transform};

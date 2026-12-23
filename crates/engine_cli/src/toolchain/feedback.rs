@@ -3,7 +3,7 @@
 //! executes the reported artifact under the ordinary scenario/save contract.
 mod capture;
 mod case_progress;
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "full-cli", target_os = "macos"))]
 mod launch;
 pub(crate) mod session;
 pub use capture::FeedbackCapture;
@@ -19,10 +19,12 @@ use crate::{
     scenario::{PreparedScenario, ScenarioMode, ScenarioRequest},
     store::file_digest,
 };
-use engine_core::{ValidationPolicy, validation_policy::MAX_VALIDATION_EVERY};
+use engine_core::ValidationPolicy;
+use engine_core::validation_policy::MAX_VALIDATION_EVERY;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::PathBuf, time::Instant};
+use std::collections::BTreeSet;
+use std::{path::PathBuf, time::Instant};
 
 /// Minimum default native feedback worker deadline (30 seconds).
 pub const MIN_DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -194,6 +196,7 @@ fn validate_timeout(timeout_ms: u64) -> Result<(), CliError> {
     Ok(())
 }
 
+#[cfg(feature = "full-cli")]
 fn applied_echo(worker_result: &Value) -> Value {
     worker_result
         .get("validation")
@@ -233,6 +236,7 @@ fn validate_validation<'a>(
     Ok(())
 }
 
+#[cfg(feature = "full-cli")]
 fn validation_schema() -> Value {
     json!({
         "description": "Validation policy of every scene run: full (default) or periodic with a complete-world check before each result. Periodic requires scene scenarios without platform.",
@@ -245,6 +249,7 @@ fn validation_schema() -> Value {
     })
 }
 
+#[cfg(feature = "full-cli")]
 pub fn request_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["scenario"],"properties":{
         "scenario":crate::scenario::request_schema(),
@@ -253,6 +258,7 @@ pub fn request_schema() -> Value {
         "validation":validation_schema()}})
 }
 
+#[cfg(feature = "full-cli")]
 pub fn batch_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["cases"],"properties":{
         "cases":{"type":"array","minItems":1,"maxItems":MAX_BATCH_CASES,"items":{
@@ -280,7 +286,7 @@ struct WorkerRequest {
     #[serde(default)]
     compact_passing: bool,
     captures: Vec<FeedbackCapture>,
-    /// Absent from a coordinator without EN-32; the worker then runs Full.
+    /// Absent from a coordinator without this field; the worker then runs Full.
     #[serde(default)]
     validation: ValidationPolicy,
     /// Advisory progress file updated by the worker so `debug_timeout` reports
@@ -289,6 +295,7 @@ struct WorkerRequest {
     progress_file: Option<PathBuf>,
 }
 
+#[cfg(feature = "full-cli")]
 pub fn run(project: &Project, request: FeedbackRequest) -> Result<Value, CliError> {
     validate_validation(request.validation, [&request.scenario])?;
     crate::scenario::validate_request(&request.scenario)?;
@@ -308,6 +315,7 @@ pub fn run(project: &Project, request: FeedbackRequest) -> Result<Value, CliErro
     )
 }
 
+#[cfg(feature = "full-cli")]
 pub fn run_batch(project: &Project, request: FeedbackBatchRequest) -> Result<Value, CliError> {
     request.validate()?;
     run_cases(
@@ -321,6 +329,7 @@ pub fn run_batch(project: &Project, request: FeedbackBatchRequest) -> Result<Val
     )
 }
 
+#[cfg(feature = "full-cli")]
 pub(super) fn require_manifest(project: &Project) -> Result<(), CliError> {
     if !super::has_manifest(project.root()) {
         return Err(CliError::new(
@@ -341,6 +350,7 @@ pub(super) fn require_manifest(project: &Project) -> Result<(), CliError> {
     Ok(())
 }
 
+#[cfg(feature = "full-cli")]
 fn run_cases(
     project: &Project,
     cases: Vec<FeedbackCase>,
@@ -373,13 +383,15 @@ fn run_cases(
         );
     }
     let started = Instant::now();
-    let purpose = if captures.is_empty() {
-        super::native_build::NativeUse::Feedback
-    } else {
+    let purpose = if !captures.is_empty() {
         super::native_build::NativeUse::Capture
+    } else if cases.iter().any(|case| case.scenario.platform.is_some()) {
+        super::native_build::NativeUse::FeedbackPlatform
+    } else {
+        super::native_build::NativeUse::Feedback
     };
     let build = super::native_build::prepare_with_guard(
-        project,
+        project.root(),
         None,
         super::guard_build_selection(project.root())?,
         purpose,
@@ -403,6 +415,7 @@ fn run_cases(
     Ok(response)
 }
 
+#[cfg(feature = "full-cli")]
 struct ExecutionOptions {
     batch: bool,
     compact_passing: bool,
@@ -411,6 +424,7 @@ struct ExecutionOptions {
     validation: ValidationPolicy,
 }
 
+#[cfg(feature = "full-cli")]
 fn execute_build(
     build: &super::native_build::NativeArtifact,
     cases: Vec<FeedbackCase>,
@@ -569,8 +583,10 @@ fn execute_build(
     Ok(response)
 }
 
+#[cfg(feature = "full-cli")]
 const MAX_FAILURE_SUMMARY_ROWS: usize = 16;
 
+#[cfg(feature = "full-cli")]
 fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
     let mut rows = Vec::new();
     for case in cases {
@@ -631,6 +647,7 @@ fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
     rows
 }
 
+#[cfg(feature = "full-cli")]
 pub(crate) fn compact_passing_cases(cases: &Value) -> Value {
     let Some(items) = cases.as_array() else {
         return cases.clone();
@@ -809,6 +826,7 @@ impl WorkerProgressWriter {
     }
 }
 
+#[cfg(feature = "full-cli")]
 fn attach_timeout_progress(
     mut error: CliError,
     progress_file: Option<&std::path::Path>,
@@ -1012,7 +1030,7 @@ fn execute_single_batch_case(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full-cli"))]
 fn execute_cases(
     cases: &[FeedbackCase],
     prepared: &[PreparedScenario],
@@ -1021,7 +1039,7 @@ fn execute_cases(
     execute_cases_with_options(cases, prepared, batch, false)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full-cli"))]
 fn execute_cases_with_options(
     cases: &[FeedbackCase],
     prepared: &[PreparedScenario],
@@ -1263,7 +1281,7 @@ fn execute_cases_observed_with_workers(
     Ok(reports)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full-cli"))]
 mod tests {
     use super::*;
     use std::fs;

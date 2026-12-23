@@ -1,5 +1,4 @@
 #[path = "../examples/support/navigation_job_fixture.rs"]
-#[allow(dead_code)]
 mod grid;
 use engine_features::*;
 #[path = "../examples/support/navigation_smoothing.rs"]

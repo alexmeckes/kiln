@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/chunked_tiles_source.rs"]
 mod fixture;
 use engine_core::{InputState, Tilemap};

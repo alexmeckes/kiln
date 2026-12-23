@@ -13,12 +13,12 @@ use package::Destination;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_PROJECT_FILES: usize = 10_000;
-pub const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
+pub use engine_cli_core::MAX_EXPORT_BYTES;
 const ASSET_EXTENSIONS: [&str; 14] = [
     "glb",
     "png",
@@ -366,7 +366,9 @@ impl Project {
         ) {
             return result;
         }
-        self.apply_local(relative, request)
+        let _guard = self.authored_guard()?;
+        SceneStore::open(&self.scene_path(relative)?)?
+            .apply_with_validator(request, |scene| self.validate_assets(scene))
     }
 
     pub(crate) fn apply_local(
@@ -1003,8 +1005,14 @@ impl Project {
         output: &Path,
         shell: WebShell,
     ) -> Result<Value, CliError> {
-        let application_build = if crate::toolchain::has_manifest(&self.root) {
+        let is_scripted = crate::scripted_runtime::is_scripted_project(&self.root);
+        let application_build = if crate::toolchain::has_manifest(&self.root) && !is_scripted {
             Some(crate::toolchain::production_build(&self.root)?)
+        } else {
+            None
+        };
+        let resolved_web = if is_scripted {
+            Some(effective_scripted_web_dir(&self.root, web))
         } else {
             None
         };
@@ -1012,6 +1020,7 @@ impl Project {
             .as_ref()
             .and_then(|b| b["web"].as_str())
             .map(Path::new)
+            .or(resolved_web.as_deref())
             .unwrap_or(web);
         self.stage_web_build(
             relative,
@@ -1572,6 +1581,28 @@ const DEV_ONLY_PAYLOADS: [&str; 5] = [
     "progress-cloud-panel.js",
 ];
 
+/// Resolve the web player directory for a `runtime = "scripted"` project.
+/// Preserves an existing explicit `web` directory and otherwise falls back to
+/// the SDK checkout's bundled `web/` directory.
+pub(crate) fn effective_scripted_web_dir(project_root: &Path, web: &Path) -> PathBuf {
+    if !crate::scripted_runtime::is_scripted_project(project_root) || web.is_dir() {
+        return web.to_path_buf();
+    }
+    if let Ok((_, manifest)) = crate::toolchain::manifest(project_root)
+        && !manifest.engine_path.as_os_str().is_empty()
+    {
+        let candidate = manifest.engine_path.join("web");
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    let fallback = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
+    if fallback.is_dir() {
+        return fallback;
+    }
+    web.to_path_buf()
+}
+
 pub(crate) fn player_payloads(
     web: &Path,
     shell: WebShell,
@@ -1633,10 +1664,16 @@ pub(crate) fn player_payloads(
     )
     .map(|(destination, source)| {
         let file = confined_path(web, source, false).map_err(|error| {
+            let mut details = json!({"file":source,"cause":error});
+            if source.starts_with("pkg/") {
+                details["hint"] = json!(
+                    "Run scripts/build-web.sh inside the Kiln SDK checkout to build web/pkg, or pass --web <dir> pointing at a prebuilt web player directory."
+                );
+            }
             CliError::new(
                 "web_build_missing",
                 "Export requires the standalone player sources and compiled Wasm bindings",
-                json!({"file":source,"cause":error}),
+                details,
             )
         })?;
         if !file.is_file() {
@@ -1868,63 +1905,7 @@ pub fn validate_glb(bytes: &[u8]) -> Result<(), CliError> {
     Ok(())
 }
 
-pub fn confined_path(
-    root: &Path,
-    relative: &str,
-    allow_missing: bool,
-) -> Result<PathBuf, CliError> {
-    let path = Path::new(relative);
-    if relative.is_empty()
-        || relative.contains('\\')
-        || path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return Err(CliError::new(
-            "path_outside_project",
-            "Use a relative path without dot, parent, or absolute components",
-            json!({"path":relative}),
-        ));
-    }
-    let mut full = root.to_path_buf();
-    for part in path.components() {
-        let Component::Normal(name) = part else {
-            unreachable!()
-        };
-        if name.to_string_lossy().starts_with('.') {
-            return Err(CliError::new(
-                "reserved_path",
-                "Hidden project paths are not exposed",
-                json!({"path":relative}),
-            ));
-        }
-        full.push(name);
-        match fs::symlink_metadata(&full) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(CliError::new(
-                    "path_outside_project",
-                    "Symlink paths are not exposed by project services",
-                    json!({"path":relative}),
-                ));
-            }
-            Ok(_) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && allow_missing => (),
-            Err(e) => return Err(CliError::io(&full, e)),
-        }
-    }
-    if !allow_missing {
-        let canonical = fs::canonicalize(&full).map_err(|e| CliError::io(&full, e))?;
-        if !canonical.starts_with(root) {
-            return Err(CliError::new(
-                "path_outside_project",
-                "Resolved path escapes its root",
-                json!({"path":relative}),
-            ));
-        }
-        return Ok(canonical);
-    }
-    Ok(full)
-}
+pub use engine_cli_core::confined_path;
 
 fn ensure_parents(root: &Path, path: &Path) -> Result<(), CliError> {
     let parent = path
@@ -1958,11 +1939,7 @@ fn ensure_parents(root: &Path, path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-pub(crate) fn is_scene_path(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n == "scene.json" || n.ends_with(".scene.json"))
-}
+pub(crate) use engine_cli_core::{is_scene_path, relative_string};
 fn require_scene_extension(relative: &str) -> Result<(), CliError> {
     if is_scene_path(Path::new(relative)) {
         Ok(())
@@ -1973,19 +1950,6 @@ fn require_scene_extension(relative: &str) -> Result<(), CliError> {
             json!({"path":relative}),
         ))
     }
-}
-pub(crate) fn relative_string(root: &Path, path: &Path) -> Result<String, CliError> {
-    path.strip_prefix(root)
-        .ok()
-        .and_then(|p| p.to_str())
-        .map(|s| s.replace('\\', "/"))
-        .ok_or_else(|| {
-            CliError::new(
-                "invalid_path",
-                "Project path must be Unicode and inside its root",
-                json!({"path":path}),
-            )
-        })
 }
 
 pub(crate) fn collect_files(

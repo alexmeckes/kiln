@@ -2,7 +2,7 @@
 //! two installed builds, seeded mock policies and small schedule builders.
 //!
 //! Declared by each test file as `#[path = "support/life.rs"] mod life;` beside
-//! `mod support;` (PS-4a's `support/mod.rs` is not edited).
+//! `mod support;` (`support/mod.rs` is not edited).
 #![allow(dead_code)]
 use super::support::{self, Coins, Fixture};
 use engine_core::EngineBuilder;
@@ -13,7 +13,7 @@ use engine_platform_host::mock::{
 use serde_json::json;
 use std::num::NonZeroU32;
 
-/// The installed build: the PS-4a fixture game.
+/// The installed build: the fixture game.
 pub fn build_v1() -> EngineBuilder {
     support::fixture_builder(false)
 }
@@ -30,7 +30,7 @@ pub fn build_v2() -> EngineBuilder {
 
 /// Both builds with `consent.gather_on_launch`: every attach dispatches the driver's own
 /// gather (an id from `INTERNAL_REQUEST_BASE`), which the mock answers with its consent
-/// section alone (EI-436).
+/// section alone.
 pub fn build_v1_gathering() -> EngineBuilder {
     support::fixture_builder(true)
 }
@@ -105,7 +105,7 @@ impl Dice {
 
 /// A device for `seed`: ad fill and outcome, latency, purchase outcomes, unsolicited
 /// transaction bursts (they fill the inbox), consent and remote-config values, one of them
-/// outside +-(2^53 - 1) in a quarter of the seeds (EI-414).
+/// outside +-(2^53 - 1) in a quarter of the seeds.
 pub fn policy_for(seed: u64) -> MockPolicy {
     let mut dice = Dice(RandomStream::seeded(seed ^ 0xfeed_beef));
     let mut policy = MockPolicy::default();
@@ -224,7 +224,7 @@ fn coin_resume(value: &Coins) -> Result<ProgressResources, String> {
 }
 
 /// Credits the inbox when the game presses `drain`: a small game for the builds whose
-/// manifest differs from the PS-4a fixture's.
+/// manifest differs from the fixture's.
 fn drain_system(world: &mut EngineWorld, input: &InputState) -> Result<(), String> {
     if input.action("drain") <= 0. {
         return Ok(());

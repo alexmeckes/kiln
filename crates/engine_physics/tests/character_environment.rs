@@ -126,7 +126,6 @@ fn resigned_contact_normal_and_balance_receipt_corruption_is_rejected() {
         assert_eq!(e.checkpoint().unwrap(), before);
     }
 }
-#[allow(dead_code)]
 #[path = "../examples/support/root_motion_character.rs"]
 mod motion;
 #[test]

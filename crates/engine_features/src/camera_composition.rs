@@ -120,10 +120,15 @@ impl Plugin for CameraCompositionPlugin {
             "clock":"positive gameplay ticks; global pause freezes samples",
             "api":["request_camera_override","add_camera_impulse","release_camera_ticket","camera_composition_observation"]
         }), CameraCompositionContract)?;
+        b.add_system_read("features.follow_camera", CAMERA_COMPOSITION)?;
         let mut d = SystemDescriptor::new("features.camera_composition")
             .after("features.follow_camera")
+            .reads(engine_core::system_access::ENTITIES)
             .reads(crate::FOLLOW_CAMERA)
             .reads(crate::FOLLOW_CAMERA_STATE)
+            .reads(crate::CAMERA_SHAKE3D)
+            .reads(crate::CAMERA_OBSTRUCTION_STATE)
+            .reads("engine.transform3d@1")
             .writes(CAMERA_COMPOSITION);
         if b.catalog()["systems"]
             .as_array()
@@ -131,7 +136,7 @@ impl Plugin for CameraCompositionPlugin {
         {
             d = d.after("physics.camera_obstruction");
         }
-        b.add_system(d, update)?;
+        b.add_parallel_write_system_when(d, is_active, update_parallel)?;
         b.add_restore_validator(validate_world);
         Ok(())
     }
@@ -184,7 +189,7 @@ fn validate(s: &CameraCompositionState) -> Result<(), String> {
     {
         return Err("Camera composition capacity exceeded".into());
     }
-    if serde_json::to_vec(s).map_err(|e| e.to_string())?.len() > MAX_CAMERA_COMPOSITION_BYTES {
+    if crate::json_exceeds_limit(s, MAX_CAMERA_COMPOSITION_BYTES)? {
         return Err("Camera composition byte capacity exceeded".into());
     }
     if s.sampled_translation
@@ -352,11 +357,66 @@ pub fn camera_composition_observation(w: &EngineWorld) -> Option<&CameraComposit
 pub fn composed_camera_view(w: &EngineWorld) -> Option<&FollowCameraView> {
     w.resource::<CameraCompositionState>()?.output.as_ref()
 }
+pub fn composed_camera_view_read<'a>(
+    w: &'a engine_core::ReadWorld<'_>,
+) -> Result<Option<&'a FollowCameraView>, String> {
+    if !w.is_resource_registered::<CameraCompositionState>() {
+        return Ok(None);
+    }
+    Ok(w.resource::<CameraCompositionState>()?
+        .and_then(|s| s.output.as_ref()))
+}
 pub fn camera_composition_active(w: &EngineWorld) -> bool {
     composed_camera_view(w).is_some()
 }
 pub fn camera_composition_cut(w: &EngineWorld) -> u64 {
     w.resource::<CameraCompositionState>().map_or(0, |s| s.cut)
+}
+pub fn camera_composition_cut_read(w: &engine_core::ReadWorld<'_>) -> Result<u64, String> {
+    if !w.is_resource_registered::<CameraCompositionState>() {
+        return Ok(0);
+    }
+    Ok(w.resource::<CameraCompositionState>()?.map_or(0, |s| s.cut))
+}
+fn live_read(w: &engine_core::ReadWorld<'_>, o: &EntityLifetime) -> Result<bool, String> {
+    Ok(w.entity_lifetime(&o.entity_id)?.as_ref() == Some(o))
+}
+fn winner_read<'a>(
+    w: &'a engine_core::ReadWorld<'_>,
+) -> Result<Option<&'a CameraOverride>, String> {
+    let Some(state) = w.resource::<CameraCompositionState>()? else {
+        return Ok(None);
+    };
+    let mut best: Option<&CameraOverride> = None;
+    for e in state.overrides.values() {
+        let owner_live = live_read(w, &e.request.owner)?;
+        let source_live = match &e.request.source {
+            CameraSource::Follow { camera } => {
+                live_read(w, camera)? && w.get::<FollowCamera>(&camera.entity_id)?.is_some()
+            }
+            _ => true,
+        };
+        if owner_live
+            && source_live
+            && best.is_none_or(|b| {
+                (e.request.priority, e.id.serial) > (b.request.priority, b.id.serial)
+            })
+        {
+            best = Some(e);
+        }
+    }
+    Ok(best)
+}
+pub(crate) fn selected_camera_provider_read(
+    w: &engine_core::ReadWorld<'_>,
+    id: &str,
+) -> Result<bool, String> {
+    if !w.is_resource_registered::<CameraCompositionState>() {
+        return Ok(false);
+    }
+    Ok(winner_read(w)?.is_some_and(
+        |e| matches!(&e.request.source, CameraSource::Follow { camera } if camera.entity_id == id),
+    ))
 }
 fn winner(w: &EngineWorld) -> Option<&CameraOverride> {
     w.resource::<CameraCompositionState>()?
@@ -420,14 +480,8 @@ fn shifted(
     v.pitch = (v.pitch + pitch).clamp(-1.5, 1.5);
     v
 }
-fn update(w: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    if context.dt <= 0. {
-        return Ok(());
-    }
-    // Installed stock composition must not sample producers, clone resources or
-    // journal a write while completely idle. Historical ticket serials remain.
-    let retained = state(w)?;
-    if retained.overrides.is_empty()
+fn state_is_idle(retained: &CameraCompositionState) -> bool {
+    retained.overrides.is_empty()
         && retained.impulses.is_empty()
         && retained.active.is_none()
         && retained.base.is_none()
@@ -436,33 +490,59 @@ fn update(w: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         && retained.sampled_translation == [0.; 3]
         && retained.sampled_yaw == 0.
         && retained.sampled_pitch == 0.
-    {
+}
+fn is_active(w: &EngineWorld, context: &TickContext) -> bool {
+    context.dt > 0.
+        && w.resource::<CameraCompositionState>()
+            .is_none_or(|retained| !state_is_idle(retained))
+}
+fn update_parallel(
+    w: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if context.dt <= 0. {
         return Ok(());
     }
-    let selected = winner(w).cloned();
-    let raw = crate::camera::base_follow_camera_view(w)?;
+    let retained = w
+        .resource::<CameraCompositionState>()?
+        .ok_or("CameraCompositionPlugin required")?;
+    if state_is_idle(retained) {
+        return Ok(());
+    }
+    let selected = winner_read(w)?.cloned();
+    let raw = crate::camera::base_follow_camera_view_read(w)?;
     let destination = match &selected {
         Some(e) => match &e.request.source {
             CameraSource::View { view } => Some(view.clone()),
             CameraSource::Follow { camera } => {
-                crate::camera::follow_camera_view_for_entity(w, &camera.entity_id)?
+                crate::camera::follow_camera_view_for_entity_read(w, &camera.entity_id)?
             }
         },
         None => raw.clone(),
     };
-    // Work on a complete candidate: counter exhaustion or invalid views cannot
-    // publish partial expiry, progress, or presentation state.
-    let mut s = state(w)?.clone();
-    s.overrides.retain(|_, e| {
-        live(w, &e.request.owner)
+    let mut s = retained.clone();
+    let mut keep_overrides = BTreeMap::new();
+    for (k, e) in s.overrides {
+        let keep = live_read(w, &e.request.owner)?
             && match &e.request.source {
                 CameraSource::Follow { camera } => {
-                    live(w, camera) && w.get::<FollowCamera>(&camera.entity_id).is_some()
+                    live_read(w, camera)? && w.get::<FollowCamera>(&camera.entity_id)?.is_some()
                 }
                 _ => true,
-            }
-    });
-    s.impulses.retain(|_, e| live(w, &e.request.owner));
+            };
+        if keep {
+            keep_overrides.insert(k, e);
+        }
+    }
+    s.overrides = keep_overrides;
+    let mut keep_impulses = BTreeMap::new();
+    for (k, e) in s.impulses {
+        if live_read(w, &e.request.owner)? {
+            keep_impulses.insert(k, e);
+        }
+    }
+    s.impulses = keep_impulses;
     let previous_cut = s.cut;
     let next = selected.as_ref().map(|e| e.id.clone());
     if s.active != next {
@@ -489,8 +569,6 @@ fn update(w: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         };
         s.active = next;
     }
-    // A live provider can edit its projection without changing its ticket.
-    // Such a sample is a cut even after an earlier blend has completed.
     if let (Some(previous), Some(destination)) = (&s.base, &destination)
         && previous.projection != destination.projection
     {
@@ -528,7 +606,6 @@ fn update(w: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let mut translation = [0.; 3];
     let mut yaw = 0.;
     let mut pitch = 0.;
-    // Age even without a destination; requests cannot retain immortal clocks.
     for e in s.impulses.values_mut() {
         let phase = e.elapsed_ticks as f32 / e.request.duration_ticks as f32;
         let wave = match e.request.wave {
@@ -559,8 +636,7 @@ fn update(w: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     s.base = base;
     s.output = output;
     validate(&s)?;
-    *w.resource_mut::<CameraCompositionState>().unwrap() = s;
-    Ok(())
+    out.set_resource(s)
 }
 fn validate_world(w: &EngineWorld) -> Result<(), String> {
     let s = state(w)?;

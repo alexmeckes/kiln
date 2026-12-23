@@ -669,6 +669,197 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         Ok(())
     })
 }
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    _context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<SpriteAnimation>() {
+        return Ok(());
+    }
+    let tick = world.tick();
+    let mut source_memo = validation::SourceMemo::default();
+    let mut needs_init = false;
+    for (id, _) in world.iter::<SpriteAnimation>()? {
+        if world.get::<SpriteAnimationState>(id)?.is_none()
+            || world
+                .get::<behavior_animation::AnimationObservations>(id)?
+                .is_none_or(|obs| !obs.streams.contains_key(&AnimationProducer::Sprite))
+        {
+            needs_init = true;
+            break;
+        }
+    }
+
+    let mut obs_updates: std::collections::BTreeMap<
+        String,
+        behavior_animation::AnimationObservations,
+    > = std::collections::BTreeMap::new();
+    let mut init_states: std::collections::BTreeMap<String, SpriteAnimationState> =
+        std::collections::BTreeMap::new();
+    let mut events: Vec<SpriteEvent> = Vec::with_capacity(4);
+
+    if needs_init {
+        for (id, source) in world.iter::<SpriteAnimation>()? {
+            let existing_state = world.get::<SpriteAnimationState>(id)?;
+            let existing_obs = world.get::<behavior_animation::AnimationObservations>(id)?;
+            let has_stream = existing_obs
+                .is_some_and(|obs| obs.streams.contains_key(&AnimationProducer::Sprite));
+            if !has_stream {
+                let hash = match existing_state {
+                    Some(state) => state.source_hash.as_str(),
+                    None => source_memo.hash(source)?,
+                };
+                let mut obs = existing_obs.cloned().unwrap_or_default();
+                if behavior_animation::begin_frame_in_place(
+                    &mut obs,
+                    AnimationProducer::Sprite,
+                    tick,
+                    hash,
+                ) {
+                    obs_updates.insert(id.to_owned(), obs);
+                }
+            }
+            if existing_state.is_none() {
+                let hash = source_memo.hash(source)?;
+                let state = initial_with_hash(source, hash);
+                events.clear();
+                push_frame_events(
+                    source,
+                    &state.clip,
+                    state.position_ticks,
+                    state.cycles,
+                    &mut events,
+                );
+                if !events.is_empty() {
+                    let obs = obs_updates
+                        .entry(id.to_owned())
+                        .or_insert_with(|| existing_obs.cloned().unwrap_or_default());
+                    for (kind, message, occurrence) in events.drain(..) {
+                        if let Some(occurrence) = occurrence {
+                            behavior_animation::record_in_place(
+                                obs,
+                                AnimationProducer::Sprite,
+                                tick,
+                                &state.source_hash,
+                                occurrence,
+                            )?;
+                        }
+                        out.emit(kind, id, None, message);
+                    }
+                }
+                init_states.insert(id.to_owned(), state);
+            }
+        }
+    }
+
+    let mut state_updates: Vec<(String, SpriteAnimationState)> = Vec::new();
+    for (id, source) in world.iter::<SpriteAnimation>()? {
+        let hash = source_memo.hash(source)?;
+        let existing_obs = world.get::<behavior_animation::AnimationObservations>(id)?;
+        let current_obs_has_tick = obs_updates
+            .get(id)
+            .or(existing_obs)
+            .and_then(|obs| obs.streams.get(&AnimationProducer::Sprite))
+            .is_some_and(|stream| stream.frames.last().is_some_and(|f| f.tick == tick));
+        if !current_obs_has_tick {
+            let obs = obs_updates
+                .entry(id.to_owned())
+                .or_insert_with(|| existing_obs.cloned().unwrap_or_default());
+            behavior_animation::begin_frame_in_place(obs, AnimationProducer::Sprite, tick, hash);
+        }
+
+        let init_state = init_states.remove(id);
+        let state_ref = match init_state.as_ref() {
+            Some(state) => state,
+            None => world.get::<SpriteAnimationState>(id)?.unwrap(),
+        };
+        validation::validate_pair_hash(source, state_ref, hash)?;
+        if !state_ref.playing || !world.is_entity_active(id)? {
+            if let Some(state) = init_state {
+                state_updates.push((id.to_owned(), state));
+            }
+            continue;
+        }
+
+        events.clear();
+        let clip = &source.clips[&state_ref.clip];
+        let previous = step_at(clip, state_ref.position_ticks);
+        let mut next_position_ticks = state_ref.position_ticks + 1;
+        let mut next_cycles = state_ref.cycles;
+        let mut next_playing = state_ref.playing;
+        let duration = clip.duration_ticks();
+        let mut wrapped = false;
+        if next_position_ticks == duration {
+            if clip.looped {
+                next_position_ticks = 0;
+                next_cycles = next_cycles
+                    .checked_add(1)
+                    .filter(|value| *value <= engine_core::MAX_TICK)
+                    .ok_or("Sprite cycle bound reached")?;
+                wrapped = true;
+                events.push((
+                    "sprite.loop",
+                    state_ref.clip.clone(),
+                    Some(AnimationOccurrence {
+                        clip: state_ref.clip.clone(),
+                        kind: AnimationOccurrenceKind::Looped,
+                        marker: None,
+                    }),
+                ));
+            } else {
+                next_playing = false;
+                events.push((
+                    "sprite.finished",
+                    state_ref.clip.clone(),
+                    Some(AnimationOccurrence {
+                        clip: state_ref.clip.clone(),
+                        kind: AnimationOccurrenceKind::Finished,
+                        marker: None,
+                    }),
+                ));
+            }
+        }
+        let next_step = step_at(clip, next_position_ticks);
+        if wrapped || next_step != previous {
+            push_frame_events_for_step(&state_ref.clip, clip, next_step, next_cycles, &mut events);
+        }
+        if !events.is_empty() {
+            let obs = obs_updates
+                .entry(id.to_owned())
+                .or_insert_with(|| existing_obs.cloned().unwrap_or_default());
+            for (kind, message, occurrence) in events.drain(..) {
+                if let Some(occurrence) = occurrence {
+                    behavior_animation::record_in_place(
+                        obs,
+                        AnimationProducer::Sprite,
+                        tick,
+                        hash,
+                        occurrence,
+                    )?;
+                }
+                out.emit(kind, id, None, message);
+            }
+        }
+        let mut next_state = match init_state {
+            Some(state) => state,
+            None => world.get::<SpriteAnimationState>(id)?.unwrap().clone(),
+        };
+        next_state.position_ticks = next_position_ticks;
+        next_state.cycles = next_cycles;
+        next_state.playing = next_playing;
+        state_updates.push((id.to_owned(), next_state));
+    }
+
+    if !obs_updates.is_empty() {
+        out.set_components(obs_updates.into_iter().collect())?;
+    }
+    if !state_updates.is_empty() {
+        out.set_components(state_updates)?;
+    }
+    Ok(())
+}
 pub(super) fn project(world: &EngineWorld, entities: &mut [RenderEntity]) -> Result<(), String> {
     if !world.has_component_type::<SpriteAnimation>() {
         return Ok(());

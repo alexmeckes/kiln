@@ -1,6 +1,5 @@
 //! Repeatable full-tick CPU measurement using the existing navigation fixture.
 #[path = "support/navigation_demo.rs"]
-#[allow(dead_code)]
 mod fixture;
 use engine_core::{InputState, Transform};
 use engine_features::{NAVIGATION_MESH, NavigationClearance, NavigationRegion};

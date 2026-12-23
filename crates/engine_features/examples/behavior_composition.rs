@@ -1,9 +1,7 @@
-#[allow(dead_code)]
 #[path = "support/behavior_hierarchy.rs"]
 mod hierarchy;
 #[path = "support/behavior_regions.rs"]
 mod regions;
-#[allow(dead_code)]
 #[path = "support/behavior_tree.rs"]
 mod tree;
 use engine_core::InputState;

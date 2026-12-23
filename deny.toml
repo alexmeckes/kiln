@@ -35,3 +35,7 @@ exceptions = [
   { allow = ["MPL-2.0"], crate = "symphonia-codec-aac" },
   { allow = ["MPL-2.0"], crate = "symphonia-metadata" },
 ]
+
+# Unpublished workspace crates (`publish = false`) do not carry an SPDX license field.
+[licenses.private]
+ignore = true

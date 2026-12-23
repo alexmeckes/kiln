@@ -23,14 +23,13 @@ pub fn test_relative_motion(
     let ca = &state.world.colliders[a.collider];
     let cb = &state.world.colliders[b.collider];
     let filtered = pair_filter(state, &request.a.body.entity_id, &request.b.body.entity_id);
-    let mut result = RelativeMotionResult {
-        request: request.clone(),
-        filtered,
-        hit: None,
-        pair_tests: 0,
-    };
     if filtered.is_some() {
-        return Ok(result);
+        return Ok(RelativeMotionResult {
+            request: request.clone(),
+            filtered,
+            hit: None,
+            pair_tests: 0,
+        });
     }
     let pose = |p: &BodyMotionPath| {
         crate::pose(&Transform {
@@ -39,8 +38,8 @@ pub fn test_relative_motion(
             ..Default::default()
         })
     };
-    let va = vector(request.a.displacement);
-    let vb = vector(request.b.displacement);
+    let va = Vector::from_array(request.a.displacement);
+    let vb = Vector::from_array(request.b.displacement);
     let parts = |collider, from, velocity: Vector| -> Result<Vec<_>, String> {
         Ok(crate::kinematic_sweep::source_parts(collider, from)
             .map_err(|e| format!("Relative motion geometry: {e:?}"))?
@@ -61,98 +60,74 @@ pub fn test_relative_motion(
     let ba = union(&pa).ok_or("Relative motion requires nonempty geometry")?;
     let bb = union(&pb).ok_or("Relative motion requires nonempty geometry")?;
     if !ba.intersects(&bb) {
-        return Ok(result);
+        return Ok(RelativeMotionResult {
+            request: request.clone(),
+            filtered: None,
+            hit: None,
+            pair_tests: 0,
+        });
     }
-    // Complete enumeration even after a zero-time hit: never disguise an
-    // exhausted work budget as a complete earliest-hit observation.
-    for (ia, (a, sa, ba)) in pa.iter().enumerate() {
-        for (ib, (b, sb, bb)) in pb.iter().enumerate() {
-            if result.pair_tests == request.max_pair_tests {
-                return Err("Relative motion pair-test budget exceeded".into());
-            }
-            result.pair_tests += 1;
-            if !ba.intersects(bb) {
-                continue;
-            }
-            let initial = contact(a, *sa, b, *sb, 0.)
-                .map_err(|_| "Relative motion contact failed")?
-                .filter(|h| {
-                    h.dist < 0. || (h.dist == 0. && (va == vb || h.normal1.dot(vb - va) < 0.))
-                });
-            let candidate = if let Some(h) = initial {
-                Some((0., h.point1, h.point2, h.normal1, h.normal2, h.dist < 0.))
-            } else if va == vb {
-                None
-            } else {
-                let hit = cast_shapes(
-                    a,
-                    va,
-                    *sa,
-                    b,
-                    vb,
-                    *sb,
-                    ShapeCastOptions {
-                        max_time_of_impact: 1.,
-                        target_distance: 0.,
-                        stop_at_penetration: false,
-                        compute_impact_geometry_on_penetration: true,
-                    },
-                )
-                .map_err(|_| "Relative motion shape cast failed")?;
-                if let Some(h) = hit {
-                    if matches!(
-                        h.status,
-                        ShapeCastStatus::Failed | ShapeCastStatus::OutOfIterations
-                    ) {
-                        return Err("Relative motion cast did not converge".into());
-                    }
-                    // Parry witnesses are local to each child. Move BOTH child
-                    // frames to impact before projecting the witnesses into world space.
-                    let mut at = *a;
-                    at.translation += va * h.time_of_impact;
-                    let mut bt = *b;
-                    bt.translation += vb * h.time_of_impact;
-                    Some((
-                        h.time_of_impact,
-                        at.transform_point(h.witness1),
-                        bt.transform_point(h.witness2),
-                        a.rotation * h.normal1,
-                        b.rotation * h.normal2,
-                        false,
-                    ))
-                } else {
-                    None
-                }
-            };
-            if let Some((fraction, point_a, point_b, normal_a, normal_b, penetrating)) = candidate
-                && result
-                    .hit
-                    .as_ref()
-                    .is_none_or(|old| fraction < old.fraction)
-            {
-                result.hit = Some(RelativeMotionHit {
-                    fraction,
-                    pose_a: request.a.pose_at(fraction),
-                    pose_b: request.b.pose_at(fraction),
-                    point_a: coords(point_a),
-                    point_b: coords(point_b),
-                    normal_a: coords(normal_a),
-                    normal_b: coords(normal_b),
-                    part_a: ia as u32,
-                    part_b: ib as u32,
-                    penetrating,
-                });
-            }
+    resolve_relative_motion::<3>(request, pa.len(), pb.len(), |ia, ib| {
+        let (a, sa, ba) = &pa[ia];
+        let (b, sb, bb) = &pb[ib];
+        if !ba.intersects(bb) {
+            return Ok(None);
         }
-    }
-    result.validate::<3>()?;
-    Ok(result)
-}
-fn vector(v: [f32; 3]) -> Vector {
-    Vector::from_array(v)
-}
-fn coords(v: Vector) -> [f32; 3] {
-    v.to_array()
+        let initial = contact(a, *sa, b, *sb, 0.)
+            .map_err(|_| "Relative motion contact failed")?
+            .filter(|h| h.dist < 0. || (h.dist == 0. && (va == vb || h.normal1.dot(vb - va) < 0.)));
+        if let Some(h) = initial {
+            return Ok(Some(RelativeMotionCandidate {
+                fraction: 0.,
+                point_a: h.point1.to_array(),
+                point_b: h.point2.to_array(),
+                normal_a: h.normal1.to_array(),
+                normal_b: h.normal2.to_array(),
+                penetrating: h.dist < 0.,
+            }));
+        }
+        if va == vb {
+            return Ok(None);
+        }
+        let hit = cast_shapes(
+            a,
+            va,
+            *sa,
+            b,
+            vb,
+            *sb,
+            ShapeCastOptions {
+                max_time_of_impact: 1.,
+                target_distance: 0.,
+                stop_at_penetration: false,
+                compute_impact_geometry_on_penetration: true,
+            },
+        )
+        .map_err(|_| "Relative motion shape cast failed")?;
+        let Some(h) = hit else {
+            return Ok(None);
+        };
+        if matches!(
+            h.status,
+            ShapeCastStatus::Failed | ShapeCastStatus::OutOfIterations
+        ) {
+            return Err("Relative motion cast did not converge".into());
+        }
+        // Parry witnesses are local to each child. Move BOTH child
+        // frames to impact before projecting the witnesses into world space.
+        let mut at = *a;
+        at.translation += va * h.time_of_impact;
+        let mut bt = *b;
+        bt.translation += vb * h.time_of_impact;
+        Ok(Some(RelativeMotionCandidate {
+            fraction: h.time_of_impact,
+            point_a: at.transform_point(h.witness1).to_array(),
+            point_b: bt.transform_point(h.witness2).to_array(),
+            normal_a: (a.rotation * h.normal1).to_array(),
+            normal_b: (b.rotation * h.normal2).to_array(),
+            penetrating: false,
+        }))
+    })
 }
 
 pub(crate) fn pair_filter(

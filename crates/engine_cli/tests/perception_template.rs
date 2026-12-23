@@ -1,6 +1,5 @@
 // Compile the actual generated factory in the SDK test target; no disposable game cache.
 #[path = "../../engine_features/examples/support/perception.rs"]
-#[allow(dead_code)]
 mod fixture;
 #[allow(dead_code)]
 mod template {

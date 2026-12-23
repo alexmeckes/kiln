@@ -22,6 +22,7 @@ pub struct EngineBuilder {
     // Host configuration like the validation policy: never catalog identity (EI-004).
     pub(crate) validation_watermarks: Vec<(String, ValidationWatermark)>,
     pub(crate) parallel_systems: bool,
+    pub(crate) presentation_mode: PresentationMode,
 }
 impl Default for EngineBuilder {
     fn default() -> Self {
@@ -44,6 +45,8 @@ impl EngineBuilder {
                 resources: BTreeMap::new(),
                 component_names_by_type: BTreeMap::new(),
                 resource_names_by_type: BTreeMap::new(),
+                resource_indices_by_type: FastMap::default(),
+                resource_indices_by_name: FastMap::default(),
                 actions: BTreeMap::new(),
                 presentation_modifiers: BTreeMap::new(),
                 progress: None,
@@ -64,6 +67,7 @@ impl EngineBuilder {
             restore_validator_names: BTreeMap::new(),
             validation_watermarks: vec![],
             parallel_systems: true,
+            presentation_mode: PresentationMode::DirtyRows,
         };
         out.register_resource(
             ENTITY_LIFECYCLE,
@@ -403,6 +407,9 @@ impl EngineBuilder {
                         .entity_mut(to)
                         .insert(source.get::<T>(from).expect("Prepared component").clone());
                 },
+                snapshot_column: fast_snapshot::snapshot_column_typed::<T>,
+                restore_column_in_place: fast_snapshot::restore_column_in_place_typed::<T>,
+                restore_column_insert: fast_snapshot::restore_column_insert_typed::<T>,
                 normalize: |value| {
                     let value: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
                     serde_json::to_value(value).map_err(|e| e.to_string())
@@ -863,7 +870,7 @@ impl EngineBuilder {
     /// This is `add_scoped_presentation_modifier` with
     /// `PresentationModifierScope::World { when_present: None }`: the modifier may read
     /// anything, so every step that runs it re-derives every published row from its
-    /// cached base row (CONT-5 dirty rows). Declare a narrower scope where the code allows.
+    /// cached base row. Declare a narrower scope where the code allows.
     pub fn add_presentation_modifier(
         &mut self,
         name: &str,
@@ -995,6 +1002,20 @@ impl EngineBuilder {
         self.parallel_systems = enabled;
         self
     }
+
+    /// Host execution toggle for presentation maintenance mode (defaults to `DirtyRows`).
+    /// Setting `PresentationMode::Disabled` skips startup and per-step presentation work
+    /// for headless batch runs. Host policy only: never enters catalog identity or state.
+    pub fn with_presentation_mode(mut self, mode: PresentationMode) -> Self {
+        self.presentation_mode = mode;
+        self
+    }
+
+    /// Mutable host toggle for presentation maintenance mode (defaults to `DirtyRows`).
+    pub fn set_presentation_mode(&mut self, mode: PresentationMode) -> &mut Self {
+        self.presentation_mode = mode;
+        self
+    }
     pub fn model_registry(&self) -> &ComponentRegistry {
         &self.registry.model
     }
@@ -1023,8 +1044,41 @@ impl EngineBuilder {
         seed: u64,
         initial: BTreeMap<String, Value>,
     ) -> Result<Engine, String> {
-        let entities = scene.entities.clone();
-        self.build_composed(scene, seed, 0, initial, entities)
+        let (mut engine, startup) = self.prepare_engine(scene, seed)?;
+        for (name, value) in initial {
+            let binding = engine
+                .registry
+                .resources
+                .get(&name)
+                .ok_or_else(|| format!("Unknown initial resource {name}"))?;
+            validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
+            let resource =
+                (binding.decode)(&value).map_err(|error| format!("Resource {name}: {error}"))?;
+            (binding.validate)(resource.as_ref())
+                .map_err(|error| format!("Resource {name}: {error}"))?;
+            engine.world.replace_resource_by_name(&name, resource);
+        }
+        let context = TickContext {
+            tick: 0,
+            dt: 1. / TICK_HZ as f32,
+            input: InputState::default(),
+        };
+        for system in startup {
+            system
+                .invoke(&mut engine.world, &context)
+                .map_err(|e| format!("Startup {}: {e}", system.descriptor.name))?;
+        }
+        engine.world.validate()?;
+        for validate in &engine.restore_validators {
+            validate(&engine.world)?;
+        }
+        engine.presentation = engine
+            .presentation
+            .rebuilt(&engine.world, FullPresentationReason::Build)?;
+        engine
+            .validation
+            .reset(&engine.world, ForcedValidation::Startup);
+        Ok(engine)
     }
 
     /// Admit complete entity state and an initial clock before startup while
@@ -1066,7 +1120,7 @@ impl EngineBuilder {
                 (binding.decode)(&value).map_err(|error| format!("Resource {name}: {error}"))?;
             (binding.validate)(resource.as_ref())
                 .map_err(|error| format!("Resource {name}: {error}"))?;
-            engine.world.resources.insert(name, resource);
+            engine.world.replace_resource_by_name(&name, resource);
         }
         let context = TickContext {
             tick: initial_tick,
@@ -1108,7 +1162,7 @@ impl EngineBuilder {
     // Construct the private shell shared by fresh build and restoration. It is
     // never returned to callers until the corresponding admission has completed.
     fn prepare_engine(
-        self,
+        mut self,
         scene: Scene,
         seed: u64,
     ) -> Result<(Engine, Vec<RegisteredSystem>), String> {
@@ -1123,8 +1177,25 @@ impl EngineBuilder {
         }
         let catalog = catalog(&self.registry, &systems, &startup, &reconcile);
         let fingerprint = hash(&catalog)?;
+        let resource_count = self.registry.resources.len();
+        self.registry.resource_indices_by_type =
+            FastMap::with_capacity_and_hasher(resource_count, FastStrBuildHasher);
+        self.registry.resource_indices_by_name =
+            FastMap::with_capacity_and_hasher(resource_count, FastStrBuildHasher);
+        for (slot, (name, binding)) in self.registry.resources.iter().enumerate() {
+            self.registry
+                .resource_indices_by_type
+                .insert(binding.ty, slot);
+            self.registry
+                .resource_indices_by_name
+                .insert(name.clone(), slot);
+        }
+        let step_flags = engine::StepFeatureFlags::from_registry(&self.registry);
         let registry = Arc::new(self.registry);
-        let world = EngineWorld::from_scene(scene.clone(), seed, registry.clone())?;
+        let source_revision = scene.revision();
+        let source_id = scene.id.clone();
+        let source_label = scene.label.clone();
+        let world = EngineWorld::from_scene(scene, seed, registry.clone())?;
         for system in &systems {
             processing::validate_system(&world, &system.descriptor)?;
         }
@@ -1139,10 +1210,12 @@ impl EngineBuilder {
             restore_validator_names: Arc::new(self.restore_validator_names),
             catalog: Arc::new(catalog),
             fingerprint,
-            source_revision: scene.revision(),
-            source_id: scene.id,
-            source_label: scene.label,
-            presentation: on_demand_presentation::OnDemandPresentation::default(),
+            source_revision,
+            source_id,
+            source_label,
+            presentation: on_demand_presentation::OnDemandPresentation::with_mode(
+                self.presentation_mode,
+            ),
             fault: None,
             validation: validation_policy::ValidationSchedule::new(self.validation_watermarks),
             component_check: ComponentCheck::default(),
@@ -1150,6 +1223,7 @@ impl EngineBuilder {
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
             wave_scratch: engine::ParallelWaveScratch::default(),
+            step_flags,
         };
         Ok((engine, startup))
     }

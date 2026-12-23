@@ -92,7 +92,6 @@ fn info() -> HostInfo {
         build: 7,
         app_version: "1.0.0".into(),
         os_version: "test".into(),
-        device_model: "test".into(),
         locale: "en-US".into(),
         modules_json: String::new(),
         platform_json: None,
@@ -881,7 +880,7 @@ fn port_event(kind: &str, data: Value) -> Vec<u8> {
     serde_json::to_vec(&json!({"port": 1, "type": "event", "kind": kind, "data": data}))
         .expect("json")
 }
-/// The MH-07b game plus a `flush` action that requests `persistence.flush`.
+/// The save-bridge test game plus a `flush` action that requests `persistence.flush`.
 fn bridge_builder() -> EngineBuilder {
     let mut builder = rewarded_builder();
     builder
@@ -1258,7 +1257,7 @@ fn unserved_service_reports_unsupported_platform() {
     assert!(api::capabilities(run.engine.world(), Service::Analytics).available);
 }
 
-/// EI-822: reports from different modules merge; the last one does not erase the first.
+/// Reports from different modules merge; the last one does not erase the first.
 #[test]
 fn module_capability_reports_merge() {
     let dir = tempfile::tempdir().unwrap();
@@ -1681,7 +1680,7 @@ fn overlay_follows_l2() {
     assert!(!run.services.overlay_open());
 }
 
-/// EI-821: the driver's 120 s watchdog resolves a show without a provider event; a later
+/// The driver's 120 s watchdog resolves a show without a provider event; a later
 /// INACTIVE must not treat it as unresolved.
 #[test]
 fn overlay_ignores_a_show_the_watchdog_timed_out() {

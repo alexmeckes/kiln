@@ -71,7 +71,7 @@ fn drag_kinds(input: &InputState) -> Vec<&str> {
         .collect()
 }
 
-/// MH-09a: a drag in flight and more pending widget edits than the 23-message cap admits
+/// A drag in flight and more pending widget edits than the 23-message cap admits
 /// beside a host channel; the capped frame, the capture reset and a full platform batch
 /// (8 messages, 16 KiB) fill the 32-message lane exactly and step.
 #[test]
@@ -1002,6 +1002,7 @@ fn parallel_canvas_rasterization_matches_sequential_bit_exact() {
                 scale: 1.0,
                 options: &options,
             },
+            dirty_clip: None,
         };
         canvas.rect(rect, clip, color);
 
@@ -1044,6 +1045,7 @@ fn parallel_canvas_rasterization_matches_sequential_bit_exact() {
                 scale: 1.0,
                 options: &options,
             },
+            dirty_clip: None,
         };
         canvas.clear_region(rect, clip);
 
@@ -1110,6 +1112,7 @@ fn parallel_canvas_rasterization_matches_sequential_bit_exact() {
                 scale: 1.0,
                 options: &options,
             },
+            dirty_clip: None,
         };
         canvas.blit_quad(&image, source, rect, tint, clip, linear, solid);
 

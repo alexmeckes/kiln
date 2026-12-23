@@ -1,4 +1,7 @@
-use crate::{Cli, CliError, Command, execute};
+use crate::CliError;
+#[cfg(feature = "full-cli")]
+use crate::{Cli, Command, execute};
+#[cfg(feature = "full-cli")]
 use clap::{CommandFactory, FromArgMatches, Parser, error::ErrorKind};
 use std::{
     cell::Cell,
@@ -40,6 +43,7 @@ impl Drop for ApplicationEntryAttestation {
     }
 }
 
+#[cfg(feature = "full-cli")]
 pub fn main_entry() {
     main_entry_for_application(None);
 }
@@ -47,6 +51,7 @@ pub fn main_entry() {
 /// Parse the host operation before invoking a game's eager factory. Detached
 /// coordinators run no application code, and watched workers establish their
 /// parent lifetime fence before registration can call trusted game code.
+#[cfg(feature = "full-cli")]
 pub fn main_entry_with_application(factory: engine_runtime::ApplicationFactory) {
     main_entry_for_application(Some(factory));
 }
@@ -81,6 +86,7 @@ pub fn feedback_entry_with_application(factory: engine_runtime::ApplicationFacto
 
 /// Entry point for private native authoring. A separate target keeps authoring
 /// operations out of the gameplay worker's link and launch path.
+#[cfg(feature = "full-cli")]
 pub fn authoring_entry_with_application(factory: engine_runtime::ApplicationFactory) {
     let result = if watched_worker_command().as_deref()
         == Some(std::ffi::OsStr::new("native-authoring-worker"))
@@ -105,6 +111,7 @@ fn watched_worker_command() -> Option<std::ffi::OsString> {
     .then_some(operation)
 }
 
+#[cfg(feature = "full-cli")]
 #[derive(Debug, Parser)]
 #[command(
     name = "kiln",
@@ -123,6 +130,7 @@ struct EntryCli {
     command: Command,
 }
 
+#[cfg(feature = "full-cli")]
 fn compact_env_enabled() -> bool {
     std::env::var("ENGINE_CLI_COMPACT")
         .ok()
@@ -136,12 +144,15 @@ fn compact_env_enabled() -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CommandOutput {
+    #[cfg(feature = "full-cli")]
     Pretty,
+    #[cfg(feature = "full-cli")]
     Compact,
     Worker,
     Streaming,
 }
 
+#[cfg(feature = "full-cli")]
 impl CommandOutput {
     fn for_command(command: &Command, compact: bool) -> Self {
         match command {
@@ -160,6 +171,7 @@ impl CommandOutput {
     }
 }
 
+#[cfg(feature = "full-cli")]
 fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory>) {
     #[cfg(windows)]
     {
@@ -181,21 +193,27 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
     }
 }
 
+#[cfg(feature = "full-cli")]
 fn parse_entry_cli(raw_args: &[String]) -> Result<EntryCli, clap::Error> {
     let matches = crate::self_teach::apply_core_command_order(EntryCli::command())
         .try_get_matches_from(raw_args)?;
     EntryCli::from_arg_matches(&matches)
 }
 
+#[cfg(feature = "full-cli")]
 fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
     let env_compact = compact_env_enabled();
-    let mut output = if env_compact {
+    let raw_args: Vec<String> = std::env::args().collect();
+    let argv_requests_compact = raw_args
+        .iter()
+        .skip(1)
+        .any(|arg| arg == "--compact" || arg == "--compact-json");
+    let mut output = if env_compact || argv_requests_compact {
         CommandOutput::Compact
     } else {
         CommandOutput::Pretty
     };
     let mut check_outcome = false;
-    let raw_args: Vec<String> = std::env::args().collect();
     let result = match parse_entry_cli(&raw_args) {
         Ok(parsed) => {
             let compact = env_compact
@@ -219,8 +237,11 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                 )
                 || matches!(
                     &parsed.command,
+                    Command::ImageDiff(args) if args.compact
+                )
+                || matches!(
+                    &parsed.command,
                     Command::SceneDiff { compact: true, .. }
-                        | Command::ImageDiff { compact: true, .. }
                         | Command::ScriptCheck { compact: true, .. }
                         | Command::Context { compact: true, .. }
                         | Command::Find { compact: true, .. }
@@ -231,6 +252,15 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                         | Command::PerfFix { compact: true, .. }
                         | Command::Schema { compact: true, .. }
                         | Command::ValidateScenes { compact: true, .. }
+                        | Command::Feedback { compact: true, .. }
+                        | Command::Scenario { compact: true, .. }
+                        | Command::Discover { compact: true, .. }
+                        | Command::Project { compact: true, .. }
+                        | Command::BuildStatus { compact: true, .. }
+                        | Command::Apply { compact: true, .. }
+                        | Command::New { compact: true, .. }
+                        | Command::Inspect { compact: true, .. }
+                        | Command::TestSuite { compact: true, .. }
                 );
             let cli = Cli {
                 command: parsed.command,
@@ -243,7 +273,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                     | Command::Feedback { .. }
                     | Command::Profile { .. }
                     | Command::Verify(_)
-                    | Command::VerifyPackage { .. }
+                    | Command::VerifyPackage(_)
                     | Command::ScriptCheck { .. }
                     | Command::Health { .. }
                     | Command::Budget { .. }
@@ -290,10 +320,13 @@ fn write_result(
     // Stream large snapshots through a fixed buffer. Workers and compact mode
     // exchange single-line JSON while interactive runs retain indented output.
     let mut stdout = BufWriter::with_capacity(64 * 1024, io::stdout().lock());
-    let written = if matches!(output, CommandOutput::Worker | CommandOutput::Compact) {
-        serde_json::to_writer(&mut stdout, &value)
-    } else {
-        serde_json::to_writer_pretty(&mut stdout, &value)
+    let written = match output {
+        CommandOutput::Worker => serde_json::to_writer(&mut stdout, &value),
+        #[cfg(feature = "full-cli")]
+        CommandOutput::Compact => serde_json::to_writer(&mut stdout, &value),
+        #[cfg(feature = "full-cli")]
+        CommandOutput::Pretty => serde_json::to_writer_pretty(&mut stdout, &value),
+        CommandOutput::Streaming => unreachable!("streaming returns early"),
     };
     if let Err(error) = written
         .map_err(io::Error::other)
@@ -308,6 +341,7 @@ fn write_result(
     }
 }
 
+#[cfg(feature = "full-cli")]
 pub(crate) fn execute_with_application(
     cli: Cli,
     factory: Option<engine_runtime::ApplicationFactory>,
@@ -342,13 +376,13 @@ pub(crate) fn execute_with_application(
         Command::UiBitmapFont(_)
             | Command::ChangeJobWorker { .. }
             | Command::Verify(_)
-            | Command::VerifyPackage { .. }
+            | Command::VerifyPackage(_)
             | Command::TestSuite { .. }
             | Command::Feedback { .. }
             | Command::FeedbackSession { .. }
             | Command::NativeAuthoring { .. }
             | Command::SceneDiff { .. }
-            | Command::ImageDiff { .. }
+            | Command::ImageDiff(_)
             | Command::ScriptCheck { .. }
             | Command::Context { .. }
             | Command::Find { .. }
@@ -398,7 +432,7 @@ pub(crate) fn execute_with_application(
     execute(cli)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full-cli"))]
 mod tests {
     use super::*;
 
@@ -444,6 +478,7 @@ mod tests {
                 captures: None,
                 capture_ui: None,
                 validation: None,
+                compact: false,
             },
         };
         assert!(execute_with_application(cli, Some(forbidden_factory)).is_err());
@@ -877,11 +912,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             parsed.command,
-            Command::VerifyPackage {
-                require_steam: true,
-                steam_appid: Some(480),
-                ..
-            }
+            Command::VerifyPackage(ref args) if args.require_steam && args.steam_appid == Some(480)
         ));
 
         let parsed = EntryCli::try_parse_from([
@@ -1119,11 +1150,137 @@ mod tests {
                 .unwrap()
                 .contains("kiln set")
         );
+        let missing = enriched.details["missing_args"].as_array().unwrap();
+        assert_eq!(
+            missing.len(),
+            3,
+            "expected separate missing_args entries for --entity, --component, --value; got {missing:?}"
+        );
+        assert!(!help.contains("15-tool"), "stale 15-tool mention in --help");
+        assert!(!help.contains("I-7"), "internal ticket tag I-7 in --help");
+
+        // Negative numeric JSON literals must parse cleanly on `kiln set --value`.
+        let neg_set = EntryCli::try_parse_from([
+            "kiln",
+            "set",
+            "--project",
+            ".",
+            "--entity",
+            "Goal Crystal",
+            "--component",
+            "engine.transform3d@1",
+            "--pointer",
+            "/translation/0",
+            "--value",
+            "-3.5",
+            "--dry-run",
+            "--compact",
+        ])
+        .expect("kiln set must accept negative numeric --value");
+        assert!(matches!(
+            neg_set.command,
+            Command::Set(ref args) if args.value == "-3.5" && args.dry_run && args.compact
+        ));
+
+        // Core subcommands like `feedback`, `scenario`, `discover`, `apply`, `project`, `build-status`
+        // accept `--compact` after the subcommand consistently.
+        let fb = EntryCli::try_parse_from([
+            "kiln",
+            "feedback",
+            "--project",
+            "/tmp/demo",
+            "--request",
+            "tests/smoke.scenario.json",
+            "--compact",
+        ])
+        .expect("kiln feedback must accept --compact");
+        assert!(matches!(
+            fb.command,
+            Command::Feedback { compact: true, .. }
+        ));
+
+        let new_compact =
+            EntryCli::try_parse_from(["kiln", "new", "/tmp/demo", "--scripted", "--compact"])
+                .expect("kiln new must accept --compact");
+        assert!(matches!(
+            new_compact.command,
+            Command::New { compact: true, .. }
+        ));
+
+        let inspect_compact = EntryCli::try_parse_from([
+            "kiln",
+            "inspect",
+            "scenes/main.scene.json",
+            "--summary",
+            "--compact",
+        ])
+        .expect("kiln inspect must accept --compact");
+        assert!(matches!(
+            inspect_compact.command,
+            Command::Inspect { compact: true, .. }
+        ));
+
+        // Subcommand typos must never suggest running `--help` on the typo itself.
+        let typo_err = EntryCli::try_parse_from(["kiln", "helth"]).unwrap_err();
+        let typo_enriched =
+            crate::self_teach::enrich_cli_parse_error(&typo_err, &["kiln".into(), "helth".into()]);
+        let hint = typo_enriched.details["hint"].as_str().unwrap();
         assert!(
-            !enriched.details["missing_args"]
+            !hint.contains("helth --help"),
+            "typo hint must not tell user to run `kiln helth --help`: {hint}"
+        );
+        assert!(
+            typo_enriched.details["suggestions"]
                 .as_array()
                 .unwrap()
-                .is_empty()
+                .iter()
+                .any(|v| v == "health"),
+            "expected 'health' in suggestions: {}",
+            typo_enriched.details
         );
+        assert!(
+            typo_enriched.details["working_example"]
+                .as_str()
+                .unwrap()
+                .contains("kiln health")
+        );
+    }
+
+    #[test]
+    fn feedback_resolves_project_relative_request_path_on_scripted_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let project_dir = dir.path().join("demo");
+        let created = execute_with_application(
+            Cli::try_parse_from([
+                "kiln",
+                "new",
+                project_dir.to_str().unwrap(),
+                "--scripted",
+                "--3d",
+            ])
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(created["runtime"], "scripted");
+
+        // Pass the exact project-relative `tests/smoke.scenario.json` path from `next_commands`
+        // even though the process CWD is NOT inside `project_dir`.
+        let result = execute_with_application(
+            Cli::try_parse_from([
+                "kiln",
+                "feedback",
+                "--project",
+                project_dir.to_str().unwrap(),
+                "--request",
+                "tests/smoke.scenario.json",
+                "--compact",
+            ])
+            .unwrap(),
+            None,
+        )
+        .expect("kiln feedback must resolve project-relative --request path");
+        assert_eq!(result["passed"], true);
+        assert_eq!(result["runtime"], "scripted");
     }
 }

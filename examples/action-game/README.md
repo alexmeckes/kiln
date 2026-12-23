@@ -157,7 +157,7 @@ and Wasm memory capacity. Full mission and campaign scenarios still exercise
 the same game rules. Omit `--gzip-snapshots` to keep plain JSON.
 The [storage guide](../../docs/guides/build-storage.md#retaining-test-evidence-and-old-packages)
 lists other checks with compressed output. For paired release measurements
-on native, Node and Chromium, see [Signal Run simulation](../../docs/history/performance.md#signal-run-simulation).
+on native, Node and Chromium, see [Signal Run simulation](../../docs/reference/benchmarks.md).
 
 The follow-camera obstruction sphere sweep excludes the player and sensors.
 Its resolved distance, hit entity and minimum-distance limitation are inspectable
@@ -171,7 +171,7 @@ build. A successful load pauses; press Resume to play. Rejected/corrupt saves
 retain the current runtime. Slots use IndexedDB and require the same origin,
 player path and scene; they do not provide cloud synchronization or save migration.
 
-[Character acceptance](../../docs/evidence/character-acceptance.json) records the imported
+Character acceptance records the imported
 single scene, all five exact native/Wasm scenarios, full missions on WebGPU/WebGL2,
 physical controls, and standalone UI save/reload/restart. The older acceptance
 report remains evidence for the earlier rigid-part character. Neither report is

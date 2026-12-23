@@ -1,9 +1,8 @@
 //! Shared native/Wasm proof and workload; no game, assets or device access.
+#![allow(dead_code)]
 #[path = "navigation_demo.rs"]
-#[allow(dead_code)]
 mod base;
 #[path = "../../../engine_features/examples/support/navigation_job_fixture.rs"]
-#[allow(dead_code)]
 mod grid;
 use engine_core::{
     Engine, EngineBuilder, InputState, Transform,

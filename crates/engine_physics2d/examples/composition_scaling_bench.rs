@@ -2,7 +2,6 @@
 #[path = "../../engine_core/examples/support/allocation_counter.rs"]
 mod allocation_counter;
 #[path = "support/composition_scaling.rs"]
-#[allow(dead_code)]
 mod fixture;
 use engine_core::{InputState, canonical_hash};
 use serde_json::{Value, json};

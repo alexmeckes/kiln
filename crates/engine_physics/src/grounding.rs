@@ -337,17 +337,17 @@ fn scene_validate(s: &Scene) -> Vec<Diagnostic> {
                 continue;
             };
             count += 1;
-            let p: GroundProbe = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+            let p: GroundProbe = serde::Deserialize::deserialize(v).map_err(|e| e.to_string())?;
             let ik: Option<TwoBoneIk> = e
                 .components
                 .get(engine_features::TWO_BONE_IK)
-                .map(|v| serde_json::from_value(v.clone()))
+                .map(serde::Deserialize::deserialize)
                 .transpose()
                 .map_err(|e| e.to_string())?;
             let c: Option<JointConstraint> = e
                 .components
                 .get(engine_features::JOINT_CONSTRAINT)
-                .map(|v| serde_json::from_value(v.clone()))
+                .map(serde::Deserialize::deserialize)
                 .transpose()
                 .map_err(|e| e.to_string())?;
             bindings(

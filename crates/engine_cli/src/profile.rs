@@ -53,7 +53,7 @@ pub struct ProfileRequest<S = ScenarioRequest> {
     /// the measured policy against Full.
     #[serde(default, skip_serializing_if = "is_full")]
     pub validation: ValidationPolicy,
-    /// Presentation maintenance of the measured runs (CONT-5 evidence): `"dirty_rows"`
+    /// Presentation maintenance of the measured runs: `"dirty_rows"`
     /// (default; omitted from the request digest) or `"per_tick"`, the full rebuild, so one
     /// session isolates dirty rows. Both publish identical bytes; the unprofiled reference
     /// and warmups use the default, so `exact_snapshot_replay` also compares the two.

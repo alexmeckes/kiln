@@ -1,5 +1,4 @@
 //! Authored sequence/trail links are live; completed cue receipts are history.
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod layers;
 

@@ -1,0 +1,23 @@
+# Enforce LF line endings across all text files (including Windows checkouts)
+# so golden files, Android templates, shell scripts, and doc tests remain bit-identical.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.icns binary
+*.wav binary
+*.flac binary
+*.mp3 binary
+*.aac binary
+*.opus binary
+*.glb binary
+*.wasm binary
+*.ttf binary
+*.otf binary
+*.zip binary
+*.jar binary
+*.aab binary
+*.apk binary
+*.instances binary

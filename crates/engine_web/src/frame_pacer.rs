@@ -1,4 +1,4 @@
-//! Browser frame pacer adapter (PX-16 web half): thin `wasm_bindgen` wrapper over
+//! Browser frame pacer adapter: thin `wasm_bindgen` wrapper over
 //! `engine_runtime::frame_pacer::FramePacer`.
 //!
 //! Adds no rate, hold, or floor of its own; maps browser inputs (user activity,
@@ -8,7 +8,7 @@
 //! callbacks do not admit elapsed time, so rendered frames advance the fixed 60 Hz
 //! simulation at exact parity capped by `tick_cap(t)`.
 //!
-//! EN-35 (EI-868): launch and every wake from suspended hold the pacer Active until
+//! Launch and every wake from suspended hold the pacer Active until
 //! the first presented frame, and that frame counts as a touch so the 2 s touch hold
 //! and 60 s Deep-idle clock start from it.
 use crate::{WasmSimulation, error};
@@ -29,7 +29,7 @@ pub(crate) struct Core {
     pacer: FramePacer,
     /// `ui_changed` of the previous rendered frame.
     prev_changed: bool,
-    /// EN-35: launched or woken, and nothing presented since; the pacer is held Active.
+    /// Launched or woken, and nothing presented since; the pacer is held Active.
     awaiting_draw: bool,
     /// Last `set_suspended` value so only a wake (`true -> false`) arms `awaiting_draw`.
     suspended: bool,
@@ -71,7 +71,7 @@ impl Core {
         self.pacer.set_environment(low_power, Thermal::Nominal);
     }
 
-    /// EN-35: waking from suspended (`true -> false`) holds Active until the next presented frame.
+    /// Waking from suspended (`true -> false`) holds Active until the next presented frame.
     pub(crate) fn set_suspended(&mut self, suspended: bool) {
         if self.suspended && !suspended {
             self.awaiting_draw = true;

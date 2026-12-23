@@ -363,7 +363,7 @@ fn share_image_needs_an_owner_entity() {
     assert!(record(&engine, 1).unwrap().owned);
 }
 
-/// EI-349: user property values are bounded at 36 characters, not 36 bytes.
+/// User property values are bounded at 36 characters, not 36 bytes.
 #[test]
 fn user_property_values_are_bounded_in_characters() {
     use engine_platform::manifest::{PropertyDecl, PropertyType};

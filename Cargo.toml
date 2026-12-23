@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine_parallel", "crates/engine_assets", "crates/engine_model", "crates/engine_numeric", "crates/engine_platform", "crates/engine_platform_host", "crates/engine_core", "crates/engine_ui", "crates/engine_audio", "crates/engine_animation", "crates/engine_script", "crates/engine_features", "crates/engine_physics", "crates/engine_physics2d", "crates/game_arena", "crates/engine_legacy", "crates/engine_runtime", "crates/engine_cli", "crates/engine_web", "crates/engine_render", "crates/engine_desktop", "crates/engine_android", "crates/engine_ios", "crates/engine_ios_scene"]
+members = ["crates/engine_parallel", "crates/engine_assets", "crates/engine_model", "crates/engine_numeric", "crates/engine_platform", "crates/engine_platform_host", "crates/engine_core", "crates/engine_ui", "crates/engine_audio", "crates/engine_animation", "crates/engine_script", "crates/engine_features", "crates/engine_physics", "crates/engine_physics2d", "crates/game_arena", "crates/engine_legacy", "crates/engine_runtime", "crates/engine_dylib", "crates/engine_cli_core", "crates/engine_cli_package", "crates/engine_cli_inspect", "crates/engine_cli_toolchain", "crates/engine_cli", "crates/engine_web", "crates/engine_render", "crates/engine_desktop", "crates/engine_android", "crates/engine_ios", "crates/engine_ios_scene"]
 # Nested dependencies inside an explicit member are auto-enrolled by Cargo.
 # Keep patched upstream sources as excluded siblings of engine-owned crates.
 exclude = ["crates/vendor"]
@@ -30,9 +30,14 @@ engine_physics = { path = "crates/engine_physics" }
 engine_physics2d = { path = "crates/engine_physics2d" }
 game_arena = { path = "crates/game_arena" }
 engine_runtime = { path = "crates/engine_runtime", default-features = false }
+engine_dylib = { path = "crates/engine_dylib", default-features = false }
 engine_render = { path = "crates/engine_render", default-features = false }
 engine_desktop = { path = "crates/engine_desktop", default-features = false }
 mold-runtime = { git = "https://github.com/alexmeckes/mold", tag = "v0.2.0", default-features = false }
+engine_cli_core = { path = "crates/engine_cli_core", default-features = false }
+engine_cli_package = { path = "crates/engine_cli_package" }
+engine_cli_inspect = { path = "crates/engine_cli_inspect" }
+engine_cli_toolchain = { path = "crates/engine_cli_toolchain", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10.9"

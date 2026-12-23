@@ -4,17 +4,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
-const between = (start, end) => {
+const stateSource = readFileSync(new URL('../../web/app/state.js', import.meta.url), 'utf8');
+const txSource = readFileSync(new URL('../../web/app/transactions.js', import.meta.url), 'utf8');
+const between = (source, start, end) => {
   const first = source.indexOf(start),
     last = source.indexOf(end, first + start.length);
   assert(first >= 0 && last > first, `Cannot isolate editor functions: ${start}`);
   return source.slice(first, last);
 };
 const functions = [
-  between('async function api(', 'function busy('),
-  between('function ensureEditable(', 'async function refreshProject('),
-  between('function applyLocally(', 'function select('),
+  between(stateSource, 'async function api(', 'function busy('),
+  between(stateSource, 'function ensureEditable(', '  function mountErrorListeners('),
+  between(txSource, 'function applyLocally(', '  return {'),
 ].join('\n');
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const initial = {

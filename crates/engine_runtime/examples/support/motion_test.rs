@@ -1,5 +1,5 @@
 //! Reuse the pusher/wall fixture to test hypothetical queries without a game.
-#[allow(dead_code)]
+#![allow(dead_code)]
 #[path = "kinematic_sweeps.rs"]
 pub mod sweeps;
 use engine_core::kinematic_commands::*;

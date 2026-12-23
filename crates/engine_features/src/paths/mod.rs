@@ -135,7 +135,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     for (id, entity) in &scene.entities {
         if let Some(value) = entity.components.get(SPATIAL_PATH) {
             paths += 1;
-            if let Ok(path) = serde_json::from_value::<SpatialPath>(value.clone()) {
+            if let Ok(path) = <SpatialPath as serde::Deserialize>::deserialize(value) {
                 edges = edges.saturating_add(
                     path.points
                         .len()
@@ -335,32 +335,158 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+pub(crate) fn is_active(world: &EngineWorld, context: &TickContext) -> bool {
+    context.dt > 0.
+        && (world.has_component_type::<SpatialPath>()
+            || world.has_component_type::<PathFollower>()
+            || world
+                .resource::<PathCache>()
+                .is_some_and(|cache| !cache.paths.is_empty()))
+}
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
     if context.dt <= 0. {
         return Ok(());
     }
-    if !world.has_component_type::<SpatialPath>()
-        && !world.has_component_type::<PathFollower>()
-        && world.resource::<PathCache>().unwrap().paths.is_empty()
-    {
+    let existing_cache = world
+        .resource::<PathCache>()?
+        .ok_or("Missing path cache resource")?;
+    let has_paths = world.has_component_type::<SpatialPath>();
+    let has_followers = world.has_component_type::<PathFollower>();
+    if !has_paths && !has_followers && existing_cache.paths.is_empty() {
         return Ok(());
     }
-    initialize(world)?;
-    if !world.has_component_type::<PathFollower>() {
+
+    // Mirror `refresh_cache`, cloning PathCache only when paths were added, removed, or edited.
+    let mut updated_cache: Option<PathCache> = None;
+    if !has_paths {
+        if !existing_cache.paths.is_empty() {
+            updated_cache = Some(PathCache::default());
+        }
+    } else {
+        let mut path_ids: Vec<String> = Vec::new();
+        let mut edges = 0usize;
+        let mut replacements: Vec<(String, (String, BakedPath))> = Vec::new();
+        for (id, source) in world.iter::<SpatialPath>()? {
+            if path_ids.len() >= MAX_PATHS {
+                return Err("Path capacity exceeded".into());
+            }
+            edges = edges.saturating_add(
+                source
+                    .points
+                    .len()
+                    .saturating_sub(usize::from(!source.closed))
+                    .saturating_mul(usize::from(source.samples_per_segment)),
+            );
+            if edges > MAX_SCENE_PATH_EDGES {
+                return Err("Path edge capacity exceeded".into());
+            }
+            if existing_cache
+                .paths
+                .get(id)
+                .is_none_or(|(_, b)| b.source() != source)
+            {
+                replacements.push((id.to_owned(), (canonical_hash(source)?, source.bake()?)));
+            }
+            path_ids.push(id.to_owned());
+        }
+        let needs_prune = existing_cache
+            .paths
+            .keys()
+            .any(|id| path_ids.binary_search(id).is_err());
+        if needs_prune || !replacements.is_empty() {
+            let mut next = existing_cache.clone();
+            if needs_prune {
+                next.paths
+                    .retain(|id, _| path_ids.binary_search(id).is_ok());
+            }
+            next.paths.extend(replacements);
+            updated_cache = Some(next);
+        }
+    }
+
+    let cache_ref = updated_cache.as_ref().unwrap_or(existing_cache);
+
+    if !has_followers {
+        if let Some(cache) = updated_cache {
+            out.set_resource(cache)?;
+        }
         return Ok(());
     }
-    for id in world.query_active::<PathFollower>() {
-        let follower = world.get::<PathFollower>(&id).unwrap().clone();
-        let mut state = world.get::<PathFollowerState>(&id).unwrap().clone();
+
+    // Mirror `initialize`: stage all missing follower states before advancing active followers.
+    let mut count = 0usize;
+    let mut init_states: std::collections::BTreeMap<String, PathFollowerState> =
+        std::collections::BTreeMap::new();
+    for (id, follower) in world.iter::<PathFollower>()? {
+        count += 1;
+        if count > MAX_PATH_FOLLOWERS {
+            return Err("Follower capacity exceeded".into());
+        }
+        if world.get::<PathFollowerState>(id)?.is_none() {
+            validate_follower(follower)?;
+            let path = world
+                .entity_lifetime(&follower.path)?
+                .ok_or("Missing path entity; create/repair it before reset")?;
+            let (source_hash, baked) = cache_ref
+                .paths
+                .get(&follower.path)
+                .ok_or("Path entity lacks SpatialPath")?;
+            let sample = baked.sample(follower.start_distance, follower.mode)?;
+            init_states.insert(
+                id.to_owned(),
+                PathFollowerState {
+                    owner: world.entity_lifetime(id)?.unwrap(),
+                    path,
+                    source_hash: source_hash.clone(),
+                    progress: sample.distance,
+                    playing: follower.autoplay,
+                    status: PathStatus::Ready,
+                    sample,
+                },
+            );
+        }
+    }
+
+    let mut state_updates: Vec<(String, PathFollowerState)> = Vec::new();
+    for (id, follower) in world.iter::<PathFollower>()? {
+        let init_state = init_states.remove(id);
+        if !world.is_entity_active(id)? {
+            if let Some(state) = init_state {
+                state_updates.push((id.to_owned(), state));
+            }
+            continue;
+        }
+        let mut state = match init_state {
+            Some(state) => state,
+            None => world.get::<PathFollowerState>(id)?.unwrap().clone(),
+        };
         if !matches!(state.status, PathStatus::Ready | PathStatus::Finished) {
             continue;
         }
-        if let Some(status) = source_status(world, &follower, &state) {
+        let status = if world.entity_lifetime(&state.path.entity_id)?.as_ref() != Some(&state.path)
+            || world.get::<SpatialPath>(&state.path.entity_id)?.is_none()
+        {
+            Some(PathStatus::SourceExpired)
+        } else if follower.path != state.path.entity_id
+            || cache_ref
+                .paths
+                .get(&follower.path)
+                .is_none_or(|(hash, _)| hash != &state.source_hash)
+        {
+            Some(PathStatus::SourceChanged)
+        } else {
+            None
+        };
+        if let Some(status) = status {
             state.status = status;
             state.playing = false;
         } else if state.playing {
             let distance = state.progress + follower.speed * f64::from(context.dt);
-            let baked = &world.resource::<PathCache>().unwrap().paths[&follower.path].1;
+            let baked = &cache_ref.paths[&follower.path].1;
             state.sample = baked.sample(distance, follower.mode)?;
             state.progress = state.sample.distance;
             if follower.mode == PathSampling::Clamp
@@ -371,7 +497,14 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 state.playing = false;
             }
         }
-        world.insert(&id, state)?;
+        state_updates.push((id.to_owned(), state));
+    }
+
+    if let Some(cache) = updated_cache {
+        out.set_resource(cache)?;
+    }
+    if !state_updates.is_empty() {
+        out.set_components(state_updates)?;
     }
     Ok(())
 }

@@ -138,3 +138,61 @@ impl RelativeMotionResult {
         world.validate_entity_lifetime_history(&self.request.b.body)
     }
 }
+
+/// Dimension-neutral relative motion hit candidate returned by a backend pair test.
+#[doc(hidden)]
+pub struct RelativeMotionCandidate {
+    pub fraction: f32,
+    pub point_a: [f32; 3],
+    pub point_b: [f32; 3],
+    pub normal_a: [f32; 3],
+    pub normal_b: [f32; 3],
+    pub penetrating: bool,
+}
+
+/// Shared convex child-pair enumeration, budget enforcement, and hit selection for 2D/3D adapters.
+#[doc(hidden)]
+pub fn resolve_relative_motion<const D: u8>(
+    request: &RelativeMotionTest,
+    a_len: usize,
+    b_len: usize,
+    mut test_pair: impl FnMut(usize, usize) -> Result<Option<RelativeMotionCandidate>, String>,
+) -> Result<RelativeMotionResult, String> {
+    let mut result = RelativeMotionResult {
+        request: request.clone(),
+        filtered: None,
+        hit: None,
+        pair_tests: 0,
+    };
+    // Complete enumeration even after a zero-time hit: never disguise an
+    // exhausted work budget as a complete earliest-hit observation.
+    for ia in 0..a_len {
+        for ib in 0..b_len {
+            if result.pair_tests == request.max_pair_tests {
+                return Err("Relative motion pair-test budget exceeded".into());
+            }
+            result.pair_tests += 1;
+            if let Some(c) = test_pair(ia, ib)?
+                && result
+                    .hit
+                    .as_ref()
+                    .is_none_or(|old| c.fraction < old.fraction)
+            {
+                result.hit = Some(RelativeMotionHit {
+                    fraction: c.fraction,
+                    pose_a: request.a.pose_at(c.fraction),
+                    pose_b: request.b.pose_at(c.fraction),
+                    point_a: c.point_a,
+                    point_b: c.point_b,
+                    normal_a: c.normal_a,
+                    normal_b: c.normal_b,
+                    part_a: ia as u32,
+                    part_b: ib as u32,
+                    penetrating: c.penetrating,
+                });
+            }
+        }
+    }
+    result.validate::<D>()?;
+    Ok(result)
+}

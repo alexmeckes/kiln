@@ -3,8 +3,8 @@
 These are contributor instructions extracted from [AGENTS.md](../../AGENTS.md).
 Read the section relevant to your change together with the domain guide named
 there. Paths in backticks are relative to the repository root. Use the
-[code map](../history/code-map.md#where-to-make-a-change) to find owners and checks;
-[implementation status](../history/implementation-status.md) distinguishes current support
+[code map](../../ARCHITECTURE.md) to find owners and checks;
+implementation status distinguishes current support
 from design goals.
 
 - [Core state, input and data](#core-state-input-and-data)
@@ -33,7 +33,7 @@ remain complete. Within one scene pass, `validated_runtime_component` can
 reuse a live component check only after an error-free component pass and
 with the exact captured registration. Keep checking scene bindings and
 sampled state. No validation result is cached across calls. See the
-[live-validation contract and evidence](../history/composition-scaling.md#live-validation-projection--2026-10-26).
+live-validation contract and evidence.
 
 An application may call `EngineBuilder::enable_restore_overlay_reuse()` after
 installing its plugins if all component values and codecs stay stable and
@@ -59,8 +59,8 @@ stable throughout the read. Replaced adapters and checked encoders revoke
 the opt-in. Keep `scene_projection::SceneCodecs` shared by document,
 validation and digest reads. Preserve sorted UUIDs, registered names,
 field names, field counts and wire errors when changing the
-[digest writer](../history/runtime-validation-work.md#replay-digests). Keep the
-complete snapshot path independent and verify [every replay digest](../history/performance.md#timing-replay-digests)
+digest writer. Keep the
+complete snapshot path independent and verify [every replay digest](../reference/benchmarks.md)
 against it. World sessions still include session and archive identity.
 
 `docs/reference/input-contexts.md` defines scene-local stack routing, shared action edges,
@@ -587,7 +587,7 @@ lanes. Preview burst overrides affect startup births, not authored schedules.
 `docs/reference/effects-expansion.md` defines point-swept visual collisions, delayed acyclic
 sub-emitter delivery, mesh particles, opaque-depth fading and clipped decals.
 Save historical particle motion and pending deliveries; never apply particle
-impulses or recurse into child updates in the same tick. [Decal scratch](../history/decal-work.md)
+impulses or recurse into child updates in the same tick. Decal scratch
 must preserve clipping arithmetic/order, first-match receiver selection and validation
 errors; retain only requested receiver IDs and keep scratch local to the view. Typed dormant mesh/decal
 assets remain dependencies. Renderer projections never alter receiver geometry.
@@ -596,29 +596,29 @@ assets remain dependencies. Renderer projections never alter receiver geometry.
 
 `docs/reference/effect-materials.md` binds existing owner surfaces to CPU quads and standalone/attached trails. Preserve dormant asset closure, typed overrides and fixed-tick shader time. Never regroup transparent draws by material; retain zero-alpha geometry for custom fragments, apply soft fade afterward and keep geometry/history unchanged. Effect bindings reject vertex hooks, mesh/compute particles and misleading detached previews.
 
-[Stable draw sorting](../history/sorting-work.md) skips temporary sorting storage for ordered
+Stable draw sorting skips temporary sorting storage for ordered
 streams and sorts sprites once after appending XY particles. Preserve comparator
 fields, total floating-point order and stable ties, including across appended
 streams. Unordered data retains the standard stable algorithm; no material regrouping
 or scene-reference cache may substitute for painter order.
 
-[Particle expansion scratch](../history/particle-scratch-work.md) lends billboard storage to
+Particle expansion scratch lends billboard storage to
 one view at a time. Clear all live borrowed records before returning empty storage;
 release capacity above 2 MiB on return, including errors. Preserve geometry budgets,
 validation and transparent ordering. In-place collection reuse is pinned by an
 allocation test; never extend a live reference lifetime to reuse capacity.
 
-[Environment diagnostics](../history/diagnostic-work.md) own last-view IDs as typed records
+Environment diagnostics own last-view IDs as typed records
 and construct JSON only for readers. Preserve field names, explicit nulls, order
 and the existing report-reset/rejected-draw boundary. Drop prior-view strings at
 reset and retire empty backing capacity above 2 MiB; do not truncate live reports.
 
-[Draw-list selection](../history/draw-selection-work.md) borrows unchanged projections and
+Draw-list selection borrows unchanged projections and
 owns only active mesh-LOD replacements until draw encoding finishes. Preserve
 source iteration order, original identities, resident fallback and complementary
 fades; never retain borrowed scene data between views.
 
-[CPU upload staging](../history/staging-work.md) retains only owned upload values, shared
+CPU upload staging retains only owned upload values, shared
 across sequential views. Clear all logical lengths on every normal success/error;
 drop capacity above 2 MiB per lane after each view. Larger valid draws remain
 allowed. Never retain scene references or use these diagnostics as save state.
@@ -828,8 +828,8 @@ identity; changing ports does not migrate them.
 
 ## Presentation
 
-Presentation is a step product maintained by dirty rows (CONT-5,
-`crates/engine_core/src/on_demand_presentation.rs`): each step recomputes only the
+Presentation is a step product maintained by dirty rows
+(`crates/engine_core/src/on_demand_presentation.rs`): each step recomputes only the
 rows whose inputs changed since the previous step (their entity's components, a
 spawn, despawn, reparent or recycle, an own or ancestor `Transform`, a matrix-dirty
 skin joint or sprite bone, a referenced parent, joint or bone that went bad, a

@@ -426,16 +426,25 @@ impl SceneRenderer {
             &adapter_limits,
             gpu_particles_supported,
         );
+        let gpu_cull_caps = gpu_cull::GpuCullCapabilities::detect(
+            info.backend,
+            &downlevel,
+            adapter.features(),
+            &limits,
+        );
+        let mut required_features = if gpu_cull_caps.supported {
+            wgpu::Features::INDIRECT_FIRST_INSTANCE
+        } else {
+            wgpu::Features::empty()
+        };
         let max_dimension = limits.max_texture_dimension_2d;
         let max_storage_buffers = limits.max_storage_buffers_per_shader_stage;
         let bc_textures_supported = adapter
             .features()
             .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-        let required_features = if bc_textures_supported {
-            wgpu::Features::TEXTURE_COMPRESSION_BC
-        } else {
-            wgpu::Features::empty()
-        };
+        if bc_textures_supported {
+            required_features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
+        }
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Scene renderer"),
@@ -814,8 +823,11 @@ impl SceneRenderer {
                 0.,
             )
         });
+        let gpu_cull = gpu_cull_caps
+            .supported
+            .then(|| gpu_cull::GpuCuller::new(&device));
         let instance_capacity = 256;
-        let instance_buffer = instance_buffer(&device, instance_capacity);
+        let instance_buffer = instance_buffer(&device, instance_capacity, gpu_cull.is_some());
         let line_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Editor world lines"),
             size: (4096 + 2 * engine_model::MAX_DEBUG_SEGMENTS) as u64
@@ -972,6 +984,9 @@ impl SceneRenderer {
             view_receipts: Vec::new(),
             presentation_time: 0.,
             camera_buffer,
+            camera_uniforms_uploaded: None,
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            camera_uniform_uploads: 0,
             camera_layout,
             camera_group,
             shadow_group,
@@ -980,7 +995,9 @@ impl SceneRenderer {
             shadow_depth_dirty: true,
             local_shadow_depth_dirty: true,
             local_shadow_uniforms: Vec::new(),
+            local_shadow_uniforms_uploaded: Vec::new(),
             far_shadow_uniforms: None,
+            far_shadow_uniforms_uploaded: None,
             shadow_sampler,
             shadow_alloc: stability::ShadowAlloc::default(),
             shadow_settings: None,
@@ -1025,6 +1042,23 @@ impl SceneRenderer {
             cpu_staging: staging::Pool::default(),
             particle_scratch: particle_scratch::Pool::default(),
             view_containers: ViewContainers::default(),
+            scene_bvh: bvh::SceneBvh::default(),
+            gpu_cull_caps,
+            gpu_cull,
+            opaque_bundles: render_bundle::OpaqueBundleCache::default(),
+            surface_generation: 0,
+            shadow_group_generation: 0,
+            instance_buffer_generation: 1,
+            instance_data_revision: 0,
+            skin_pool_generation: 0,
+            morph_pool_generation: 0,
+            geometry_generation: 0,
+            instance_set_generation: 0,
+            next_static_buffer_id: 0,
+            prepared_transforms: Vec::new(),
+            prepared_transforms_key: None,
+            frame_local_shadow: None,
+            frame_lights: None,
             material_binding_creations: 0,
             material_binding_reuses: 0,
             material_uniform_upload_bytes: 0,
@@ -1033,6 +1067,11 @@ impl SceneRenderer {
             view_textures: Vec::new(),
             instance_buffer,
             instance_capacity,
+            instance_upload_cache: UploadCache::default(),
+            particle_upload_cache: UploadCache::default(),
+            sprite_upload_cache: UploadCache::default(),
+            trail_upload_cache: UploadCache::default(),
+            line_upload_cache: UploadCache::default(),
             instance_tables: BTreeMap::new(),
             instance_sets: BTreeMap::new(),
             instance_set_receipts: Vec::new(),

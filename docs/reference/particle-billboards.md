@@ -71,7 +71,7 @@ counterfactuals, capped motion, stationary and camera-parallel fallbacks,
 nonuniform local/world frames, perspective camera changes and offscreen
 continuation. Alignment and stretch are computed once per particle/view, then reused by all six
 vertices. Native shader readback checks the resulting dimensions, direction and caps.
-See [the rendering verification guide](../history/runtime-rendering-verification.md).
+See the rendering verification guide.
 
-The [recorded acceptance](../evidence/particle-billboards-acceptance.json) pins the tested
+The recorded acceptance pins the tested
 source and local evidence; it is not evidence for later revisions.

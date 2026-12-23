@@ -27,7 +27,7 @@ pub fn host_ms_of_tick(tick: u64) -> u64 {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lineage {
     pub rewards: BTreeSet<(Uuid, u64)>,
-    /// EI-442: one ad show is granted at most once per timeline (J1).
+    /// One ad show is granted at most once per timeline (J1).
     pub reward_shows: BTreeSet<(Uuid, u64)>,
     pub transactions: BTreeMap<String, u32>,
 }
@@ -261,7 +261,7 @@ impl MockHost {
     /// A jump that would take the start of the clock, the boot uptime and the total time
     /// away past [`MAX_CLOCK_MS`] is refused before anything happens, the same bound
     /// [`MockPolicy::validate`] puts on the policy's own lifecycle, so the mock's clock never
-    /// leaves the port's integer range (EI-439).
+    /// leaves the port's integer range.
     pub fn away(
         &mut self,
         engine: &Engine,
@@ -400,7 +400,7 @@ impl MockHost {
 #[derive(Clone, Debug, Default)]
 pub struct DriveReport {
     /// Per frame (the index within this call), the platform messages the driver appended;
-    /// PS-5 merges them into `actions` frames to build the resolved tape. Frames that
+    /// Scenario execution merges them into `actions` frames to build the resolved tape. Frames that
     /// received none are absent.
     pub injected: Vec<(u64, Vec<InputMessage>)>,
     /// The requests the driver dispatched.

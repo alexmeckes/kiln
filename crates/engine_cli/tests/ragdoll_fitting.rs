@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../../engine_physics/examples/support/physical_characters.rs"]
 mod fixture;
 use engine_cli::project::Project;

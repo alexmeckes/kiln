@@ -73,6 +73,41 @@ impl ReadWorld<'_> {
         Ok(self.world.get::<T>(id))
     }
 
+    pub fn entity_handle(&self, id: &str) -> Result<Option<EntityHandle>, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self.world.entity_handle(id))
+    }
+
+    pub fn entity_id(&self, handle: EntityHandle) -> Result<Option<&str>, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self.world.entity_id(handle))
+    }
+
+    pub fn handles(&self) -> Result<&[EntityHandle], String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self.world.handles())
+    }
+
+    pub fn get_by_handle<T: Component>(&self, handle: EntityHandle) -> Result<Option<&T>, String> {
+        self.component::<T>()?;
+        Ok(self.world.get_by_handle::<T>(handle))
+    }
+
+    pub fn iter_handles<T: Component>(
+        &self,
+    ) -> Result<impl Iterator<Item = (EntityHandle, &T)>, String> {
+        self.component::<T>()?;
+        Ok(self.world.iter_handles::<T>())
+    }
+
+    pub fn iter_pair_handles<A: Component, B: Component>(
+        &self,
+    ) -> Result<impl Iterator<Item = (EntityHandle, &A, &B)>, String> {
+        self.component::<A>()?;
+        self.component::<B>()?;
+        Ok(self.world.iter_pair_handles::<A, B>())
+    }
+
     pub fn query<T: Component>(&self) -> Result<Vec<String>, String> {
         self.component::<T>()?;
         Ok(self.world.query::<T>())
@@ -100,6 +135,26 @@ impl ReadWorld<'_> {
     pub fn resource<T: 'static>(&self) -> Result<Option<&T>, String> {
         self.resource_type::<T>()?;
         Ok(self.world.resource::<T>())
+    }
+
+    pub fn contains(&self, id: &str) -> Result<bool, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self.world.contains(id))
+    }
+
+    pub fn is_resource_registered<T: 'static>(&self) -> bool {
+        self.world
+            .registry
+            .resource_names_by_type
+            .contains_key(&TypeId::of::<T>())
+    }
+
+    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.world.extension::<T>()
+    }
+
+    pub fn scene_id(&self) -> &str {
+        self.world.scene_id()
     }
 
     pub fn ids(&self) -> Result<Vec<String>, String> {

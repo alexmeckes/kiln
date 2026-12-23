@@ -27,6 +27,8 @@ pub use capture::{CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE};
 pub use outline::OutlinePrepass;
 #[path = "renderer_bursts.rs"]
 mod bursts;
+#[path = "renderer_bvh.rs"]
+mod bvh;
 #[path = "renderer_compose.rs"]
 mod compose;
 #[path = "renderer_debug.rs"]
@@ -39,6 +41,8 @@ mod effects;
 mod glb;
 #[path = "renderer_gpu_bounds.rs"]
 mod gpu_bounds;
+#[path = "renderer_gpu_cull.rs"]
+mod gpu_cull;
 #[path = "renderer_gpu_particles.rs"]
 mod gpu_particles;
 #[path = "renderer_gpu_particles_shader.rs"]
@@ -92,6 +96,8 @@ mod procedural;
 mod program_gpu;
 #[path = "renderer_program_shader.rs"]
 mod program_shader;
+#[path = "renderer_render_bundle.rs"]
+mod render_bundle;
 #[path = "renderer_soft_particles.rs"]
 mod soft_particles;
 #[path = "renderer_stability.rs"]
@@ -458,6 +464,9 @@ pub struct SceneRenderer {
     view_receipts: Vec<ViewReceipt>,
     presentation_time: f32,
     camera_buffer: wgpu::Buffer,
+    camera_uniforms_uploaded: Option<Box<Uniforms>>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    camera_uniform_uploads: u64,
     camera_layout: wgpu::BindGroupLayout,
     camera_group: wgpu::BindGroup,
     shadow_group: wgpu::BindGroup,
@@ -470,8 +479,10 @@ pub struct SceneRenderer {
     local_shadow_depth_dirty: bool,
     /// Persistent per-face uniform buffers and bind groups for local shadow atlas faces.
     local_shadow_uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    local_shadow_uniforms_uploaded: Vec<Option<Box<Uniforms>>>,
     /// Persistent uniform buffer & bind group for directional shadow cascade 1 (far), allocated lazily when `cascades == 2`.
     far_shadow_uniforms: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    far_shadow_uniforms_uploaded: Option<Box<Uniforms>>,
     shadow_sampler: wgpu::Sampler,
     shadow_alloc: stability::ShadowAlloc,
     /// The authored shadow box of the draw in progress; None is today's refit.
@@ -518,6 +529,23 @@ pub struct SceneRenderer {
     cpu_staging: staging::Pool<Instance, sprites::Instance>,
     particle_scratch: particle_scratch::Pool,
     view_containers: ViewContainers,
+    scene_bvh: bvh::SceneBvh,
+    gpu_cull_caps: gpu_cull::GpuCullCapabilities,
+    gpu_cull: Option<gpu_cull::GpuCuller>,
+    opaque_bundles: render_bundle::OpaqueBundleCache,
+    surface_generation: u64,
+    shadow_group_generation: u64,
+    instance_buffer_generation: u64,
+    instance_data_revision: u64,
+    skin_pool_generation: u64,
+    morph_pool_generation: u64,
+    geometry_generation: u64,
+    instance_set_generation: u64,
+    next_static_buffer_id: u64,
+    prepared_transforms: Vec<PreparedTransform>,
+    prepared_transforms_key: Option<(usize, usize)>,
+    frame_local_shadow: Option<FrameLocalShadowKey>,
+    frame_lights: Option<FrameLightsCache>,
     material_binding_creations: u64,
     material_binding_reuses: u64,
     material_uniform_upload_bytes: u64,
@@ -526,6 +554,11 @@ pub struct SceneRenderer {
     view_textures: Vec<(String, GpuTexture)>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
+    instance_upload_cache: UploadCache<Instance>,
+    particle_upload_cache: UploadCache<sprites::Instance>,
+    sprite_upload_cache: UploadCache<sprites::Instance>,
+    trail_upload_cache: UploadCache<trails::Vertex>,
+    line_upload_cache: UploadCache<LineVertex>,
     instance_tables: BTreeMap<String, engine_model::instances::InstanceTable>,
     instance_sets: BTreeMap<String, instance_sets::CachedSet>,
     instance_set_receipts: Vec<serde_json::Value>,
@@ -724,6 +757,50 @@ impl SceneRenderer {
     /// 3D instances culled by main-camera frustum culling on the last primary frame.
     pub fn main_culled_instances(&self) -> u32 {
         self.main_culled_instances
+    }
+
+    /// Enable or disable cached `wgpu::RenderBundle` recording for opaque camera passes.
+    pub fn set_render_bundles_enabled(&mut self, enabled: bool) {
+        if self.opaque_bundles.enabled != enabled {
+            self.opaque_bundles.enabled = enabled;
+            self.opaque_bundles.invalidate();
+        }
+    }
+
+    /// Enable or disable GPU compute frustum culling when supported by the adapter.
+    pub fn set_gpu_culling_enabled(&mut self, enabled: bool) {
+        if let Some(culler) = &mut self.gpu_cull
+            && culler.enabled != enabled
+        {
+            culler.enabled = enabled;
+            culler.invalidate_cached_dispatch();
+            self.opaque_bundles.invalidate();
+        }
+    }
+
+    /// Whether the active adapter/device supports GPU compute frustum culling + `draw_indexed_indirect`.
+    pub fn gpu_culling_supported(&self) -> bool {
+        self.gpu_cull_caps.supported
+    }
+
+    /// Cumulative opaque `wgpu::RenderBundle` cache hits across views.
+    pub fn render_bundle_hits(&self) -> u64 {
+        self.opaque_bundles.hits
+    }
+
+    /// Cumulative opaque `wgpu::RenderBundle` cache misses (rebuilds) across views.
+    pub fn render_bundle_misses(&self) -> u64 {
+        self.opaque_bundles.misses
+    }
+
+    /// Cumulative opaque `wgpu::RenderBundle` explicit cache invalidations.
+    pub fn render_bundle_invalidations(&self) -> u64 {
+        self.opaque_bundles.invalidations
+    }
+
+    /// Cumulative GPU compute frustum-culling pass dispatches.
+    pub fn gpu_cull_dispatches(&self) -> u64 {
+        self.gpu_cull.as_ref().map_or(0, |c| c.dispatches)
     }
 
     /// Opaque 3D batches drawn in front-to-back Early-Z order on the last primary frame.

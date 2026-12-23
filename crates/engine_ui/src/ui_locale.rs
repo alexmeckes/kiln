@@ -297,23 +297,22 @@ pub fn scene_localization(scene: &Scene, id: &str) -> Result<Option<UiLocalizati
     else {
         return Ok(None);
     };
-    let localized: UiLocalized = serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+    let localized: UiLocalized = UiLocalized::deserialize(raw).map_err(|e| e.to_string())?;
     let entity = scene
         .entities
         .get(&localized.catalog)
         .ok_or("Localization catalog entity is absent")?;
-    let catalog: UiLocale = serde_json::from_value(
+    let catalog: UiLocale = UiLocale::deserialize(
         entity
             .components
             .get(UI_LOCALE)
-            .ok_or("Localization catalog component is absent")?
-            .clone(),
+            .ok_or("Localization catalog component is absent")?,
     )
     .map_err(|e| e.to_string())?;
     let state: Option<UiLocaleState> = entity
         .components
         .get(UI_LOCALE_STATE)
-        .map(|value| serde_json::from_value(value.clone()).map_err(|e| e.to_string()))
+        .map(|value| UiLocaleState::deserialize(value).map_err(|e| e.to_string()))
         .transpose()?;
     resolve_localized_text(
         &catalog,
@@ -364,20 +363,17 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                         return None;
                     }
                     let outcome = (|| {
-                        let ui: UiElement = serde_json::from_value(
+                        let ui: UiElement = UiElement::deserialize(
                             entity
                                 .components
                                 .get(UI)
-                                .ok_or("Localized label requires UI")?
-                                .clone(),
+                                .ok_or("Localized label requires UI")?,
                         )
                         .map_err(|e| e.to_string())?;
                         let text: Option<UiText> = entity
                             .components
                             .get(UI_TEXT)
-                            .map(|value| {
-                                serde_json::from_value(value.clone()).map_err(|e| e.to_string())
-                            })
+                            .map(|value| UiText::deserialize(value).map_err(|e| e.to_string()))
                             .transpose()?;
                         if ui.binding.is_some() || text.is_some_and(|text| !text.spans.is_empty()) {
                             return Err(
@@ -387,15 +383,14 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                         }
                         // Every selectable locale must resolve before the scene is admitted.
                         let localized: UiLocalized =
-                            serde_json::from_value(entity.components[UI_LOCALIZED].clone())
+                            UiLocalized::deserialize(&entity.components[UI_LOCALIZED])
                                 .map_err(|e| e.to_string())?;
-                        let catalog: UiLocale = serde_json::from_value(
+                        let catalog: UiLocale = UiLocale::deserialize(
                             scene
                                 .entities
                                 .get(&localized.catalog)
                                 .and_then(|entity| entity.components.get(UI_LOCALE))
-                                .ok_or("Localization catalog is absent")?
-                                .clone(),
+                                .ok_or("Localization catalog is absent")?,
                         )
                         .map_err(|e| e.to_string())?;
                         for selected in catalog.dictionaries.keys() {
@@ -417,6 +412,9 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<UiLocale>() {
+        return Ok(());
+    }
     for id in world.query::<UiLocale>() {
         if world.get::<UiLocaleState>(&id).is_none() {
             let selected = world.get::<UiLocale>(&id).unwrap().initial.clone();
@@ -492,7 +490,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         if message.channel != UI_LOCALE_CHANNEL {
             continue;
         }
-        let outcome = serde_json::from_value::<UiLocaleEdit>(message.payload.clone())
+        let outcome = <UiLocaleEdit as serde::Deserialize>::deserialize(&message.payload)
             .map_err(|_| "Invalid locale edit".to_string())
             .and_then(|edit| {
                 set_ui_locale(
@@ -505,6 +503,118 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         if let Err(error) = outcome {
             world.emit("ui.locale_rejected", &message.entity, None, &error);
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_active(world: &EngineWorld, context: &TickContext) -> bool {
+    world.has_component_type::<UiLocale>()
+        || world.has_component_type::<UiLocaleState>()
+        || world.has_component_type::<UiLocalized>()
+        || context
+            .input
+            .messages
+            .iter()
+            .any(|message| message.channel == UI_LOCALE_CHANNEL)
+}
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    let mut updated_states: BTreeMap<String, UiLocaleState> = BTreeMap::new();
+    if world.has_component_type::<UiLocale>() {
+        for (id, catalog) in world.iter::<UiLocale>()? {
+            if world.get::<UiLocaleState>(id)?.is_none() {
+                updated_states.insert(
+                    id.to_owned(),
+                    UiLocaleState {
+                        selected: catalog.initial.clone(),
+                        revision: 0,
+                    },
+                );
+            }
+        }
+        for (id, catalog) in world.iter::<UiLocale>()? {
+            validate_ui_locale(catalog)?;
+            let state = updated_states
+                .get(id)
+                .or(world.get::<UiLocaleState>(id)?)
+                .ok_or("Locale state missing")?;
+            if state.revision > engine_core::MAX_TICK
+                || !catalog.dictionaries.contains_key(&state.selected)
+            {
+                return Err("Invalid selected locale/revision".into());
+            }
+        }
+        if world.has_component_type::<UiLocalized>() {
+            for (_, localized) in world.iter::<UiLocalized>()? {
+                let catalog = world
+                    .get::<UiLocale>(&localized.catalog)?
+                    .ok_or("Localization catalog is absent")?;
+                let state = updated_states
+                    .get(&localized.catalog)
+                    .or(world.get::<UiLocaleState>(&localized.catalog)?);
+                resolve_localized_text(
+                    catalog,
+                    state.map_or(&catalog.initial, |state| &state.selected),
+                    localized,
+                )?;
+            }
+        }
+    }
+    for message in &context.input.messages {
+        if message.channel != UI_LOCALE_CHANNEL {
+            continue;
+        }
+        let outcome = <UiLocaleEdit as serde::Deserialize>::deserialize(&message.payload)
+            .map_err(|_| "Invalid locale edit".to_string())
+            .and_then(|edit| {
+                let catalog = world
+                    .get::<UiLocale>(&message.entity)?
+                    .ok_or("Locale catalog absent")?;
+                let current_state = updated_states
+                    .get(&message.entity)
+                    .or(world.get::<UiLocaleState>(&message.entity)?)
+                    .ok_or("Locale state absent")?;
+                if current_state.revision != edit.expected_revision
+                    || current_state.revision == engine_core::MAX_TICK
+                {
+                    return Err("Locale revision conflict".into());
+                }
+                if !catalog.dictionaries.contains_key(&edit.selected) {
+                    return Err("Unknown selected locale".into());
+                }
+                if world.has_component_type::<UiLocalized>() {
+                    for (_, label) in world.iter::<UiLocalized>()? {
+                        if label.catalog == message.entity {
+                            resolve_localized_text(catalog, &edit.selected, label)?;
+                        }
+                    }
+                }
+                let next_revision = current_state.revision + 1;
+                updated_states.insert(
+                    message.entity.clone(),
+                    UiLocaleState {
+                        selected: edit.selected,
+                        revision: next_revision,
+                    },
+                );
+                out.emit(
+                    "ui.locale_changed",
+                    &message.entity,
+                    None,
+                    "Locale committed",
+                );
+                Ok(())
+            });
+        if let Err(error) = outcome {
+            out.emit("ui.locale_rejected", &message.entity, None, error);
+        }
+    }
+    if !updated_states.is_empty() {
+        out.set_components(updated_states.into_iter().collect())?;
     }
     Ok(())
 }

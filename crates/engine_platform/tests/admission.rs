@@ -22,7 +22,7 @@ fn twice_run_admission_is_identical() {
     assert_ne!(lanes::run(7, 300).hashes, lanes::run(8, 300).hashes);
 }
 
-/// EI-370: the parity lanes must admit transactions, or the durable-section digest that
+/// The parity lanes must admit transactions, or the durable-section digest that
 /// native and Wasm compare covers no ledger record, finish queue or revocation.
 #[test]
 fn parity_lanes_grant_transactions() {

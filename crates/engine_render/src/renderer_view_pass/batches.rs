@@ -10,11 +10,179 @@ pub(super) enum CameraOpaquePass {
 
 pub(super) struct OpaquePassContext<'a> {
     pub(super) batches: &'a [Batch],
-    pub(super) order: &'a [usize],
+    /// Pre-culled visible opaque batches as `(batch_index, is_fully_inside_frustum)` in draw order.
+    pub(super) visible: &'a [(usize, bool)],
     pub(super) instances: &'a [Instance],
     pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
     pub(super) frustum: Option<&'a gpu_bounds::FrustumPlanes>,
     pub(super) mode: CameraOpaquePass,
+    pub(super) has_debug_lines: bool,
+}
+
+macro_rules! record_opaque_ops_impl {
+    ($enc:expr, $renderer:expr, $programs:expr, $batches:expr, $mode:expr, $ops:expr, $op_batches:expr) => {{
+        $enc.set_bind_group(0, &$renderer.camera_group, &[]);
+        $enc.set_bind_group(1, &$renderer.shadow_group, &[]);
+        let mut state = BatchPassState::default();
+        for (&op, &batch_index) in $ops.iter().zip($op_batches.iter()) {
+            let (program, cull_back, material_slot, skin, geometry, source) = match op {
+                render_bundle::BundleDrawOp::Direct {
+                    program,
+                    cull_back,
+                    material_slot,
+                    skin,
+                    static_buf_id,
+                    geometry,
+                    ..
+                } => (
+                    program,
+                    cull_back,
+                    material_slot,
+                    skin,
+                    geometry,
+                    if static_buf_id == 0 {
+                        InstanceBufferSource::Dynamic
+                    } else {
+                        InstanceBufferSource::Static(static_buf_id)
+                    },
+                ),
+                render_bundle::BundleDrawOp::Indirect {
+                    program,
+                    cull_back,
+                    material_slot,
+                    skin,
+                    geometry,
+                    ..
+                } => (
+                    program,
+                    cull_back,
+                    material_slot,
+                    skin,
+                    geometry,
+                    InstanceBufferSource::GpuCulled,
+                ),
+            };
+            let use_culled = matches!($mode, CameraOpaquePass::Color) && cull_back;
+            if state.program != Some(program) || state.cull_back != Some(use_culled) {
+                match $mode {
+                    CameraOpaquePass::Color => {
+                        if let Some(id) = program {
+                            let surface = $programs.programs.by_id(id).surface();
+                            let pipelines = if $renderer.active_hdr {
+                                surface.hdr.as_ref().unwrap_or(&surface.ldr)
+                            } else {
+                                &surface.ldr
+                            };
+                            $enc.set_pipeline(if use_culled {
+                                &pipelines.opaque_culled
+                            } else {
+                                &pipelines.opaque
+                            });
+                        } else {
+                            let scene = $renderer.scene_pipelines();
+                            $enc.set_pipeline(if use_culled {
+                                &scene.opaque_culled
+                            } else {
+                                &scene.opaque
+                            });
+                        }
+                    }
+                    CameraOpaquePass::SoftDepth => {
+                        if let Some(id) = program {
+                            $enc.set_pipeline(&$programs.programs.by_id(id).surface().soft_depth);
+                        } else {
+                            $enc.set_pipeline(&$renderer.scene_pipelines().soft_depth);
+                        }
+                    }
+                    CameraOpaquePass::Outline { normals } => {
+                        if let Some(id) = program {
+                            let surface = $programs.programs.by_id(id).surface();
+                            $enc.set_pipeline(if normals {
+                                &surface.outline_normals
+                            } else {
+                                &surface.outline_depth
+                            });
+                        } else {
+                            let scene = $renderer.scene_pipelines();
+                            $enc.set_pipeline(if normals {
+                                &scene.outline_normals
+                            } else {
+                                &scene.outline_depth
+                            });
+                        }
+                    }
+                }
+                state.program = Some(program);
+                state.cull_back = Some(use_culled);
+            }
+            if state.material_slot != Some(material_slot) {
+                $enc.set_bind_group(2, &$renderer.materials.binding(material_slot).group, &[]);
+                state.material_slot = Some(material_slot);
+            }
+            if state.skin != Some(skin) {
+                $enc.set_bind_group(
+                    3,
+                    &skin
+                        .map(|i| &$renderer.skin_pool[i])
+                        .unwrap_or(&$renderer.identity_skin)
+                        .group,
+                    &[],
+                );
+                state.skin = Some(skin);
+            }
+            if state.instance_source != Some(source) {
+                match source {
+                    InstanceBufferSource::Dynamic => {
+                        $enc.set_vertex_buffer(1, $renderer.instance_buffer.slice(..));
+                    }
+                    InstanceBufferSource::Static(_) => {
+                        let static_buf = $batches[batch_index]
+                            .static_instances
+                            .as_ref()
+                            .expect("static batch has instance buffer");
+                        $enc.set_vertex_buffer(1, static_buf.slice(..));
+                    }
+                    InstanceBufferSource::GpuCulled => {
+                        let culler = $renderer
+                            .gpu_cull
+                            .as_ref()
+                            .expect("indirect op requires active GPU culler");
+                        $enc.set_vertex_buffer(1, culler.compacted_instances().slice(..));
+                    }
+                }
+                state.instance_source = Some(source);
+            }
+            if state.geometry != Some(geometry) {
+                let mesh = $renderer.geometry(&geometry);
+                $enc.set_vertex_buffer(0, $renderer.vertex_buffer(&geometry).slice(..));
+                $enc.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                state.geometry = Some(geometry);
+            }
+            match op {
+                render_bundle::BundleDrawOp::Direct {
+                    index_count,
+                    first_instance,
+                    instance_count,
+                    ..
+                } => {
+                    $enc.draw_indexed(
+                        0..index_count,
+                        0,
+                        first_instance..first_instance + instance_count,
+                    );
+                }
+                render_bundle::BundleDrawOp::Indirect {
+                    indirect_offset, ..
+                } => {
+                    let culler = $renderer
+                        .gpu_cull
+                        .as_ref()
+                        .expect("indirect op requires active GPU culler");
+                    $enc.draw_indexed_indirect(culler.indirect_args(), indirect_offset);
+                }
+            }
+        }
+    }};
 }
 
 /// Returns true when every instance in an opaque batch is single-sided, non-cutout,
@@ -46,8 +214,8 @@ pub(in crate::renderer) fn compute_batch_world_bounds(
         instance_world_bounds.resize(end, (Vec3::ZERO, Vec3::ZERO));
     }
     let out = &mut instance_world_bounds[start..end];
-    if slice.len() >= 1024 && crate::parallel::worker_count() > 1 {
-        crate::parallel::for_each_chunk_mut(out, 256, |offset, chunk| {
+    if slice.len() >= 4_096 && crate::parallel::worker_count() > 1 {
+        crate::parallel::for_each_chunk_mut(out, 1_024, |offset, chunk| {
             for (i, dst) in chunk.iter_mut().enumerate() {
                 *dst = gpu_bounds::transform_aabb(
                     lmin,
@@ -86,10 +254,27 @@ fn batch_nearest_dist_sq(bounds: Option<(Vec3, Vec3)>, eye: Vec3) -> f32 {
     }
 }
 
+/// Sort a pre-culled visible opaque batch list front-to-back by squared distance from `eye`
+/// to each batch's nearest AABB point, preserving original batch index order on ties.
+pub(in crate::renderer) fn order_visible_opaque_batches_front_to_back(
+    batches: &[Batch],
+    eye: Vec3,
+    visible: &mut [(usize, bool)],
+) {
+    if visible.len() > 1 {
+        visible.sort_unstable_by(|&(a, _), &(b, _)| {
+            let da = batch_nearest_dist_sq(batches[a].world_bounds, eye);
+            let db = batch_nearest_dist_sq(batches[b].world_bounds, eye);
+            da.total_cmp(&db).then_with(|| a.cmp(&b))
+        });
+    }
+}
+
 /// Compute deterministic front-to-back indices over opaque (`!blended`) 3D batches,
 /// ordered ascending by squared distance from `eye` to each batch's nearest AABB point.
 /// Batches without finite `world_bounds` sort deterministically at `f32::INFINITY`,
 /// and equal-distance ties always preserve original batch index order.
+#[cfg(test)]
 pub(in crate::renderer) fn order_opaque_batches_front_to_back(
     batches: &[Batch],
     eye: Vec3,
@@ -121,19 +306,6 @@ impl SceneRenderer {
             Some(id) => &self.textures.get(id).unwrap().sprite_nearest,
             None => &self.white_sprite,
         }
-    }
-
-    fn draw_mesh_batch(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        batch: &Batch,
-        soft: bool,
-        weighted: Option<oit::Phase>,
-    ) {
-        let mut state = BatchPassState::default();
-        pass.set_bind_group(0, &self.camera_group, &[]);
-        pass.set_bind_group(1, &self.shadow_group, &[]);
-        self.draw_mesh_batch_stateful(pass, batch, soft, weighted, &mut state);
     }
 
     fn draw_mesh_batch_stateful(
@@ -206,92 +378,136 @@ impl SceneRenderer {
         self.draw_geometry_batch_range_stateful(pass, batch, false, state, range);
     }
 
-    fn draw_outline_batch_range_stateful(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        batch: &Batch,
-        normals: bool,
-        state: &mut BatchPassState,
-        range: std::ops::Range<u32>,
+    /// Prepare GPU compute frustum culling for large intersecting opaque batches in this view,
+    /// compacting visible instances and populating `DrawIndexedIndirectArgs` on GPU.
+    /// Automatically no-ops on WebGL2 or constrained adapters lacking compute/indirect support.
+    pub(super) fn prepare_gpu_cull(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        batches: &[Batch],
+        visible_opaque: &[(usize, bool)],
+        instance_world_bounds: &[(Vec3, Vec3)],
+        frustum: Option<&gpu_bounds::FrustumPlanes>,
+        has_outline_pass: bool,
     ) {
-        if range.is_empty() {
+        let Some(mut culler) = self.gpu_cull.take() else {
             return;
-        }
-        if state.program != Some(batch.material.program) {
-            if let Some(id) = batch.material.program {
-                let programs = self.programs.borrow();
-                let surface = programs.programs.by_id(id).surface();
-                pass.set_pipeline(if normals {
-                    &surface.outline_normals
-                } else {
-                    &surface.outline_depth
-                });
-            } else {
-                let scene = self.scene_pipelines();
-                pass.set_pipeline(if normals {
-                    &scene.outline_normals
-                } else {
-                    &scene.outline_depth
-                });
-            }
-            state.program = Some(batch.material.program);
-        }
-        self.draw_geometry_batch_range_stateful(pass, batch, false, state, range);
+        };
+        culler.prepare_view(
+            &self.device,
+            &self.queue,
+            encoder,
+            batches,
+            visible_opaque,
+            &self.instance_buffer,
+            self.instance_buffer_generation,
+            self.instance_data_revision,
+            instance_world_bounds,
+            frustum,
+            has_outline_pass,
+            |batch| self.geometry(&batch.geometry).count,
+        );
+        self.gpu_cull = Some(culler);
     }
 
-    /// Draw opaque/cutout 3D batches for the camera color, soft-depth, or outline pass
-    /// in `ctx.order`, culling conservative `world_bounds` strictly outside `ctx.frustum`.
-    /// Returns `(drawn_batches, culled_draws, culled_instances)`.
+    /// Draw pre-culled visible opaque/cutout 3D batches for the camera color, soft-depth, or
+    /// outline pass in `ctx.visible`, using GPU compute `draw_indexed_indirect` for large
+    /// intersecting batches when supported, CPU `InstanceBvhForest` fallback otherwise, and
+    /// cached `wgpu::RenderBundle` execution across all backends (native, WebGPU, WebGL2).
+    /// Returns `(drawn_batches, culled_draws, culled_instances)` for per-instance culling.
     pub(super) fn draw_camera_opaque_batches(
-        &self,
+        &mut self,
         pass: &mut wgpu::RenderPass<'_>,
         ctx: &OpaquePassContext<'_>,
-        state: &mut BatchPassState,
+        visible_instances: &mut Vec<u32>,
+        bundle_ops: &mut Vec<render_bundle::BundleDrawOp>,
+        bundle_op_batches: &mut Vec<usize>,
     ) -> (u32, u32, u32) {
+        bundle_ops.clear();
+        bundle_op_batches.clear();
         let mut drawn_batches = 0u32;
         let mut culled_draws = 0u32;
         let mut culled_instances = 0u32;
-        for &batch_index in ctx.order {
+        for &(batch_index, is_inside) in ctx.visible {
             let batch = &ctx.batches[batch_index];
-            let draw_range =
-                |pass: &mut wgpu::RenderPass<'_>,
-                 state: &mut BatchPassState,
-                 range: std::ops::Range<u32>| match ctx.mode {
-                    CameraOpaquePass::Color => {
-                        self.draw_mesh_batch_range_stateful(pass, batch, false, None, state, range);
-                    }
-                    CameraOpaquePass::SoftDepth => {
-                        self.draw_mesh_batch_range_stateful(pass, batch, true, None, state, range);
-                    }
-                    CameraOpaquePass::Outline { normals } => {
-                        self.draw_outline_batch_range_stateful(pass, batch, normals, state, range);
-                    }
-                };
-            let Some(frustum) = ctx.frustum else {
-                draw_range(pass, state, batch.start..batch.end);
+            let index_count = self.geometry(&batch.geometry).count;
+            let push_direct = |ops: &mut Vec<render_bundle::BundleDrawOp>,
+                               op_batches: &mut Vec<usize>,
+                               range: std::ops::Range<u32>| {
+                if range.is_empty() {
+                    return;
+                }
+                ops.push(render_bundle::BundleDrawOp::Direct {
+                    program: batch.material.program,
+                    cull_back: batch.cull_back,
+                    material_slot: batch.material_slot,
+                    skin: batch.skin,
+                    static_buf_id: batch.static_buffer_id,
+                    geometry: batch.geometry,
+                    index_count,
+                    first_instance: range.start,
+                    instance_count: range.end - range.start,
+                });
+                op_batches.push(batch_index);
+            };
+            if let Some(indirect_offset) = self
+                .gpu_cull
+                .as_ref()
+                .and_then(|culler| culler.indirect_offset(batch_index))
+            {
+                bundle_ops.push(render_bundle::BundleDrawOp::Indirect {
+                    program: batch.material.program,
+                    cull_back: batch.cull_back,
+                    material_slot: batch.material_slot,
+                    skin: batch.skin,
+                    geometry: batch.geometry,
+                    indirect_offset,
+                });
+                bundle_op_batches.push(batch_index);
                 drawn_batches = drawn_batches.saturating_add(1);
                 continue;
-            };
-            let Some((bmin, bmax)) = batch.world_bounds else {
-                draw_range(pass, state, batch.start..batch.end);
-                drawn_batches = drawn_batches.saturating_add(1);
-                continue;
-            };
-            match frustum.classify_aabb(bmin, bmax) {
-                gpu_bounds::FrustumContainment::Outside => {
-                    culled_draws = culled_draws.saturating_add(1);
-                    culled_instances =
-                        culled_instances.saturating_add(batch.end.saturating_sub(batch.start));
-                    continue;
-                }
-                gpu_bounds::FrustumContainment::Inside => {
-                    draw_range(pass, state, batch.start..batch.end);
-                    drawn_batches = drawn_batches.saturating_add(1);
-                    continue;
-                }
-                gpu_bounds::FrustumContainment::Intersecting => {}
             }
-            if batch.static_instances.is_none() && batch.end.saturating_sub(batch.start) > 1 {
+            let Some(frustum) = ctx.frustum else {
+                push_direct(bundle_ops, bundle_op_batches, batch.start..batch.end);
+                drawn_batches = drawn_batches.saturating_add(1);
+                continue;
+            };
+            if is_inside
+                || batch.world_bounds.is_none()
+                || batch.static_instances.is_some()
+                || batch.end.saturating_sub(batch.start) <= 1
+            {
+                push_direct(bundle_ops, bundle_op_batches, batch.start..batch.end);
+                drawn_batches = drawn_batches.saturating_add(1);
+                continue;
+            }
+            if self.scene_bvh.query_batch_instances(
+                batch_index,
+                frustum,
+                ctx.instance_world_bounds,
+                visible_instances,
+            ) {
+                let batch_len = batch.end.saturating_sub(batch.start);
+                culled_instances = culled_instances
+                    .saturating_add(batch_len.saturating_sub(visible_instances.len() as u32));
+                if visible_instances.is_empty() {
+                    culled_draws = culled_draws.saturating_add(1);
+                } else {
+                    let mut run_start = visible_instances[0];
+                    let mut run_end = run_start + 1;
+                    for &idx in &visible_instances[1..] {
+                        if idx == run_end {
+                            run_end += 1;
+                        } else {
+                            push_direct(bundle_ops, bundle_op_batches, run_start..run_end);
+                            run_start = idx;
+                            run_end = idx + 1;
+                        }
+                    }
+                    push_direct(bundle_ops, bundle_op_batches, run_start..run_end);
+                    drawn_batches = drawn_batches.saturating_add(1);
+                }
+            } else {
                 let mut run_start: Option<u32> = None;
                 let mut drew_any = false;
                 let fallback_bounds = (batch.end as usize > ctx.instance_world_bounds.len())
@@ -316,13 +532,13 @@ impl SceneRenderer {
                     } else {
                         culled_instances = culled_instances.saturating_add(1);
                         if let Some(start) = run_start.take() {
-                            draw_range(pass, state, start..idx);
+                            push_direct(bundle_ops, bundle_op_batches, start..idx);
                             drew_any = true;
                         }
                     }
                 }
                 if let Some(start) = run_start {
-                    draw_range(pass, state, start..batch.end);
+                    push_direct(bundle_ops, bundle_op_batches, start..batch.end);
                     drew_any = true;
                 }
                 if drew_any {
@@ -330,10 +546,80 @@ impl SceneRenderer {
                 } else {
                     culled_draws = culled_draws.saturating_add(1);
                 }
-            } else {
-                draw_range(pass, state, batch.start..batch.end);
-                drawn_batches = drawn_batches.saturating_add(1);
             }
+        }
+        if bundle_ops.is_empty() {
+            return (drawn_batches, culled_draws, culled_instances);
+        }
+        if self.opaque_bundles.enabled {
+            let pass_mode = match ctx.mode {
+                CameraOpaquePass::Color => {
+                    render_bundle::BundlePassMode::Color(self.active_accumulation)
+                }
+                CameraOpaquePass::SoftDepth => render_bundle::BundlePassMode::SoftDepth,
+                CameraOpaquePass::Outline { normals } => {
+                    render_bundle::BundlePassMode::Outline { normals }
+                }
+            };
+            let debug_overlay_flags = u8::from(self.grid)
+                | (u8::from(self.gizmos) << 1)
+                | (u8::from(ctx.has_debug_lines) << 2);
+            let header = render_bundle::BundleHeader {
+                mode: pass_mode,
+                sample_count: 1,
+                surface_generation: self.surface_generation,
+                shadow_group_generation: self.shadow_group_generation,
+                instance_buffer_generation: self.instance_buffer_generation,
+                materials_generation: self.materials.generation(),
+                skin_pool_generation: self.skin_pool_generation,
+                morph_pool_generation: self.morph_pool_generation,
+                geometry_generation: self.geometry_generation,
+                programs_epoch: self.programs.borrow().epoch,
+                instance_set_generation: self.instance_set_generation,
+                gpu_cull_generation: self.gpu_cull.as_ref().map_or(0, |c| c.output_generation),
+                debug_overlay_flags,
+            };
+            let slot = if let Some(hit) = self.opaque_bundles.find_hit(&header, bundle_ops) {
+                hit
+            } else {
+                let bundle = {
+                    let programs = self.programs.borrow();
+                    let mut bundle_encoder = self.device.create_render_bundle_encoder(
+                        &wgpu::RenderBundleEncoderDescriptor {
+                            label: Some("Cached static opaque scene bundle"),
+                            color_formats: pass_mode.color_formats(),
+                            depth_stencil: pass_mode.depth_stencil(),
+                            sample_count: header.sample_count,
+                            multiview: None,
+                        },
+                    );
+                    record_opaque_ops_impl!(
+                        bundle_encoder,
+                        self,
+                        programs,
+                        ctx.batches,
+                        ctx.mode,
+                        bundle_ops,
+                        bundle_op_batches
+                    );
+                    bundle_encoder.finish(&wgpu::RenderBundleDescriptor {
+                        label: Some("Cached static opaque scene bundle"),
+                    })
+                };
+                self.opaque_bundles.insert(header, bundle_ops, bundle)
+            };
+            pass.execute_bundles(std::iter::once(self.opaque_bundles.bundle(slot)));
+        } else {
+            let programs = self.programs.borrow();
+            record_opaque_ops_impl!(
+                pass,
+                self,
+                programs,
+                ctx.batches,
+                ctx.mode,
+                bundle_ops,
+                bundle_op_batches
+            );
         }
         (drawn_batches, culled_draws, culled_instances)
     }
@@ -386,11 +672,14 @@ impl SceneRenderer {
             state.skin = Some(batch.skin);
         }
         if let Some(static_buf) = batch.static_instances.as_ref() {
-            pass.set_vertex_buffer(1, static_buf.slice(..));
-            state.dynamic_instances_bound = false;
-        } else if !state.dynamic_instances_bound {
+            let source = InstanceBufferSource::Static(batch.static_buffer_id);
+            if state.instance_source != Some(source) {
+                pass.set_vertex_buffer(1, static_buf.slice(..));
+                state.instance_source = Some(source);
+            }
+        } else if state.instance_source != Some(InstanceBufferSource::Dynamic) {
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-            state.dynamic_instances_bound = true;
+            state.instance_source = Some(InstanceBufferSource::Dynamic);
         }
         let mesh = self.geometry(&batch.geometry);
         if state.geometry != Some(batch.geometry) {
@@ -402,9 +691,9 @@ impl SceneRenderer {
     }
 
     /// Record all shadow-casting batches intersecting `projection`'s frustum
-    /// (orthographic directional cascade or perspective local light face).
-    /// Skinned, morphed, and vertex-deformed batches carry `world_bounds = None`
-    /// and are drawn conservatively without culling. Returns `(culled_draws, culled_instances)`.
+    /// (orthographic directional cascade or perspective local light face) using the cached
+    /// batch & instance BVH. Returns `(culled_draws, culled_instances)`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_shadow_frustum_batches(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -413,32 +702,65 @@ impl SceneRenderer {
         instance_world_bounds: &[(Vec3, Vec3)],
         projection: Mat4,
         state: &mut BatchPassState,
+        visible_shadow: &mut Vec<(usize, bool)>,
+        visible_instances: &mut Vec<u32>,
     ) -> (u32, u32) {
         let frustum = gpu_bounds::FrustumPlanes::new(projection);
-        let mut culled_draws = 0u32;
-        let mut culled_instances = 0u32;
-        for batch in batches
-            .iter()
-            .filter(|batch| !batch.blended && batch.casts_shadow)
-        {
-            let Some((bmin, bmax)) = batch.world_bounds else {
+        let (mut culled_draws, mut culled_instances) =
+            self.scene_bvh
+                .query_shadow_batches(&frustum, batches, visible_shadow);
+        // Preserve canonical batch order for deterministic depth writes and minimal state switches.
+        if visible_shadow.len() > 1 {
+            visible_shadow.sort_unstable_by_key(|&(idx, _)| idx);
+        }
+        for &(batch_index, is_inside) in visible_shadow.iter() {
+            let batch = &batches[batch_index];
+            if is_inside
+                || batch.world_bounds.is_none()
+                || batch.static_instances.is_some()
+                || batch.end.saturating_sub(batch.start) <= 1
+            {
                 self.draw_geometry_batch_stateful(pass, batch, true, state);
                 continue;
-            };
-            match frustum.classify_aabb(bmin, bmax) {
-                gpu_bounds::FrustumContainment::Outside => {
-                    culled_draws = culled_draws.saturating_add(1);
-                    culled_instances =
-                        culled_instances.saturating_add(batch.end.saturating_sub(batch.start));
-                    continue;
-                }
-                gpu_bounds::FrustumContainment::Inside => {
-                    self.draw_geometry_batch_stateful(pass, batch, true, state);
-                    continue;
-                }
-                gpu_bounds::FrustumContainment::Intersecting => {}
             }
-            if batch.static_instances.is_none() && batch.end.saturating_sub(batch.start) > 1 {
+            if self.scene_bvh.query_batch_instances(
+                batch_index,
+                &frustum,
+                instance_world_bounds,
+                visible_instances,
+            ) {
+                let batch_len = batch.end.saturating_sub(batch.start);
+                culled_instances = culled_instances
+                    .saturating_add(batch_len.saturating_sub(visible_instances.len() as u32));
+                if visible_instances.is_empty() {
+                    culled_draws = culled_draws.saturating_add(1);
+                } else {
+                    let mut run_start = visible_instances[0];
+                    let mut run_end = run_start + 1;
+                    for &idx in &visible_instances[1..] {
+                        if idx == run_end {
+                            run_end += 1;
+                        } else {
+                            self.draw_geometry_batch_range_stateful(
+                                pass,
+                                batch,
+                                true,
+                                state,
+                                run_start..run_end,
+                            );
+                            run_start = idx;
+                            run_end = idx + 1;
+                        }
+                    }
+                    self.draw_geometry_batch_range_stateful(
+                        pass,
+                        batch,
+                        true,
+                        state,
+                        run_start..run_end,
+                    );
+                }
+            } else {
                 let mut run_start: Option<u32> = None;
                 let mut drew_any = false;
                 let fallback_bounds = (batch.end as usize > instance_world_bounds.len())
@@ -486,8 +808,6 @@ impl SceneRenderer {
                 if !drew_any {
                     culled_draws = culled_draws.saturating_add(1);
                 }
-            } else {
-                self.draw_geometry_batch_stateful(pass, batch, true, state);
             }
         }
         (culled_draws, culled_instances)
@@ -514,11 +834,15 @@ impl SceneRenderer {
         let matrices: [[[f32; 4]; 4]; engine_assets::MAX_JOINTS] =
             std::array::from_fn(|i| palette[i].to_cols_array_2d());
         let data: &[u8] = bytemuck::cast_slice(&matrices);
-        if let Some(existing) = self.skin_pool.get(slot) {
-            self.queue.write_buffer(&existing.buffer, 0, data);
+        if let Some(existing) = self.skin_pool.get_mut(slot) {
+            if bytemuck::cast_slice::<_, u8>(&*existing.last_palette) != data {
+                self.queue.write_buffer(&existing.buffer, 0, data);
+                *existing.last_palette = matrices;
+            }
         } else {
             self.skin_pool
                 .push(skin_binding(&self.device, &self.skin_layout, palette));
+            self.skin_pool_generation = self.skin_pool_generation.wrapping_add(1);
         }
     }
     pub(super) fn upload_morph(&mut self, slot: usize, vertices: &[Vertex]) -> u32 {
@@ -547,6 +871,7 @@ impl SceneRenderer {
         } else {
             self.morph_pool.push((alloc_size, buffer));
         }
+        self.morph_pool_generation = self.morph_pool_generation.wrapping_add(1);
         slot as u32
     }
     fn cmp_texture_key(&self, a: TextureKey, b: TextureKey) -> std::cmp::Ordering {
@@ -659,104 +984,224 @@ impl SceneRenderer {
         }
         self.cmp_texture_key(a.toon_palette, b.toon_palette)
     }
-    pub(super) fn draw_trail_batch(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_trail_batch<'a>(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        chunk: &trails::Batch<'_>,
+        chunk: &trails::Batch<'a>,
         material: &MaterialKey,
         material_slot: usize,
         soft: &wgpu::BindGroup,
         weighted: Option<oit::Phase>,
+        state: &mut TransparentPassState<'a>,
     ) {
-        let pipelines = self.scene_pipelines();
-        let pipeline = match (chunk.dimension, chunk.additive) {
-            (engine_features::TrailDimension::Xy, false) => &pipelines.trails_xy,
-            (engine_features::TrailDimension::Xy, true) => &pipelines.additive_trails_xy,
-            (engine_features::TrailDimension::Billboard, false) => &pipelines.trails,
-            (engine_features::TrailDimension::Billboard, true) => &pipelines.additive_trails,
+        let pipeline_key = TransparentPipelineKey::Trail {
+            program: material.program,
+            dimension: chunk.dimension,
+            additive: chunk.additive,
         };
-        let texture = chunk.texture.map_or(&self.white_sprite, |id| {
-            &self.textures.get(id).unwrap().sprite_linear
-        });
-        pass.set_pipeline(if let Some(phase) = weighted {
-            self.oit.as_ref().unwrap().trails.get(phase)
-        } else {
-            pipeline
-        });
-        if let Some(id) = material.program {
-            let programs = self.programs.borrow();
-            let program = programs.programs.by_id(id).surface();
-            let color = if self.active_hdr {
-                program.hdr.as_ref().unwrap_or(&program.ldr)
+        if state.pipeline != Some(pipeline_key) {
+            if let Some(id) = material.program {
+                let programs = self.programs.borrow();
+                let program = programs.programs.by_id(id).surface();
+                let color = if self.active_hdr {
+                    program.hdr.as_ref().unwrap_or(&program.ldr)
+                } else {
+                    &program.ldr
+                };
+                let effects = &color.effects;
+                pass.set_pipeline(if let Some(phase) = weighted {
+                    program.effects_oit.as_ref().unwrap().trails.get(phase)
+                } else {
+                    match (chunk.dimension, chunk.additive) {
+                        (engine_features::TrailDimension::Xy, false) => &effects.trails_xy,
+                        (engine_features::TrailDimension::Xy, true) => &effects.additive_trails_xy,
+                        (engine_features::TrailDimension::Billboard, false) => &effects.trails,
+                        (engine_features::TrailDimension::Billboard, true) => {
+                            &effects.additive_trails
+                        }
+                    }
+                });
             } else {
-                &program.ldr
-            };
-            let effects = &color.effects;
-            pass.set_pipeline(if let Some(phase) = weighted {
-                program.effects_oit.as_ref().unwrap().trails.get(phase)
-            } else {
-                match (chunk.dimension, chunk.additive) {
-                    (engine_features::TrailDimension::Xy, false) => &effects.trails_xy,
-                    (engine_features::TrailDimension::Xy, true) => &effects.additive_trails_xy,
-                    (engine_features::TrailDimension::Billboard, false) => &effects.trails,
-                    (engine_features::TrailDimension::Billboard, true) => &effects.additive_trails,
-                }
-            });
+                let pipelines = self.scene_pipelines();
+                pass.set_pipeline(if let Some(phase) = weighted {
+                    self.oit.as_ref().unwrap().trails.get(phase)
+                } else {
+                    match (chunk.dimension, chunk.additive) {
+                        (engine_features::TrailDimension::Xy, false) => &pipelines.trails_xy,
+                        (engine_features::TrailDimension::Xy, true) => {
+                            &pipelines.additive_trails_xy
+                        }
+                        (engine_features::TrailDimension::Billboard, false) => &pipelines.trails,
+                        (engine_features::TrailDimension::Billboard, true) => {
+                            &pipelines.additive_trails
+                        }
+                    }
+                });
+            }
+            state.pipeline = Some(pipeline_key);
         }
-        pass.set_bind_group(0, &self.camera_group, &[]);
-        pass.set_bind_group(1, texture, &[]);
-        pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
-        pass.set_bind_group(3, soft, &[]);
-        pass.set_vertex_buffer(0, self.trail_buffer.slice(..));
+        if !state.camera_bound {
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            state.camera_bound = true;
+        }
+        let tex_key = TransparentGroup1::Texture {
+            id: chunk.texture,
+            linear: true,
+        };
+        if state.group1 != Some(tex_key) {
+            let texture = chunk.texture.map_or(&self.white_sprite, |id| {
+                &self.textures.get(id).unwrap().sprite_linear
+            });
+            pass.set_bind_group(1, texture, &[]);
+            state.group1 = Some(tex_key);
+        }
+        if state.material_slot != Some(material_slot) {
+            pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
+            state.material_slot = Some(material_slot);
+        }
+        if !state.soft_bound {
+            pass.set_bind_group(3, soft, &[]);
+            state.soft_bound = true;
+        }
+        if state.vertex0 != Some(TransparentVertex0::Trails) {
+            pass.set_vertex_buffer(0, self.trail_buffer.slice(..));
+            state.vertex0 = Some(TransparentVertex0::Trails);
+        }
         pass.draw(chunk.start..chunk.end, 0..1);
     }
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_transparent(
+    pub(super) fn draw_transparent_mesh_range<'a>(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        draw: &TransparentDraw<'_>,
+        batch: &Batch,
+        range: std::ops::Range<u32>,
+        weighted: Option<oit::Phase>,
+        state: &mut TransparentPassState<'a>,
+    ) {
+        if range.is_empty() {
+            return;
+        }
+        if state.pipeline != Some(TransparentPipelineKey::Mesh) {
+            state.mesh_state = BatchPassState::default();
+            state.pipeline = Some(TransparentPipelineKey::Mesh);
+        }
+        if !state.camera_bound {
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            state.camera_bound = true;
+        }
+        if state.group1 != Some(TransparentGroup1::Shadow) {
+            pass.set_bind_group(1, &self.shadow_group, &[]);
+            state.group1 = Some(TransparentGroup1::Shadow);
+        }
+        self.draw_mesh_batch_range_stateful(
+            pass,
+            batch,
+            false,
+            weighted,
+            &mut state.mesh_state,
+            range,
+        );
+        state.material_slot = state.mesh_state.material_slot;
+        state.soft_bound = false;
+        state.vertex0 = Some(TransparentVertex0::Mesh);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_transparent<'a>(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        draw: &TransparentDraw<'a>,
         batches: &[Batch],
         material: &MaterialKey,
         material_slot: usize,
         soft: &wgpu::BindGroup,
         weighted: Option<oit::Phase>,
+        state: &mut TransparentPassState<'a>,
     ) {
         match draw {
             TransparentDraw::Trail(batch) => {
-                self.draw_trail_batch(pass, batch, material, material_slot, soft, weighted)
+                self.draw_trail_batch(pass, batch, material, material_slot, soft, weighted, state)
             }
             TransparentDraw::Mesh(index) => {
-                self.draw_mesh_batch(pass, &batches[*index], false, weighted)
+                if state.pipeline != Some(TransparentPipelineKey::Mesh) {
+                    state.mesh_state = BatchPassState::default();
+                    state.pipeline = Some(TransparentPipelineKey::Mesh);
+                }
+                if !state.camera_bound {
+                    pass.set_bind_group(0, &self.camera_group, &[]);
+                    state.camera_bound = true;
+                }
+                if state.group1 != Some(TransparentGroup1::Shadow) {
+                    pass.set_bind_group(1, &self.shadow_group, &[]);
+                    state.group1 = Some(TransparentGroup1::Shadow);
+                }
+                self.draw_mesh_batch_stateful(
+                    pass,
+                    &batches[*index],
+                    false,
+                    weighted,
+                    &mut state.mesh_state,
+                );
+                state.material_slot = state.mesh_state.material_slot;
+                state.soft_bound = false;
+                state.vertex0 = Some(TransparentVertex0::Mesh);
             }
             TransparentDraw::Particles(batch) => {
-                pass.set_pipeline(if let Some(phase) = weighted {
-                    self.oit.as_ref().unwrap().particles.get(phase)
-                } else if batch.additive {
-                    &self.scene_pipelines().additive_particles
-                } else {
-                    &self.scene_pipelines().particles
-                });
-                if let Some(id) = material.program {
-                    let programs = self.programs.borrow();
-                    let program = programs.programs.by_id(id).surface();
-                    let color = if self.active_hdr {
-                        program.hdr.as_ref().unwrap_or(&program.ldr)
+                let pipeline_key = TransparentPipelineKey::Particles {
+                    program: material.program,
+                    additive: batch.additive,
+                };
+                if state.pipeline != Some(pipeline_key) {
+                    if let Some(id) = material.program {
+                        let programs = self.programs.borrow();
+                        let program = programs.programs.by_id(id).surface();
+                        let color = if self.active_hdr {
+                            program.hdr.as_ref().unwrap_or(&program.ldr)
+                        } else {
+                            &program.ldr
+                        };
+                        pass.set_pipeline(if let Some(phase) = weighted {
+                            program.effects_oit.as_ref().unwrap().particles.get(phase)
+                        } else if batch.additive {
+                            &color.effects.additive_particles
+                        } else {
+                            &color.effects.particles
+                        });
                     } else {
-                        &program.ldr
-                    };
-                    pass.set_pipeline(if let Some(phase) = weighted {
-                        program.effects_oit.as_ref().unwrap().particles.get(phase)
-                    } else if batch.additive {
-                        &color.effects.additive_particles
-                    } else {
-                        &color.effects.particles
-                    });
+                        pass.set_pipeline(if let Some(phase) = weighted {
+                            self.oit.as_ref().unwrap().particles.get(phase)
+                        } else if batch.additive {
+                            &self.scene_pipelines().additive_particles
+                        } else {
+                            &self.scene_pipelines().particles
+                        });
+                    }
+                    state.pipeline = Some(pipeline_key);
                 }
-                pass.set_bind_group(0, &self.camera_group, &[]);
-                pass.set_bind_group(1, self.quad_texture(batch), &[]);
-                pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
-                pass.set_bind_group(3, soft, &[]);
-                pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
+                if !state.camera_bound {
+                    pass.set_bind_group(0, &self.camera_group, &[]);
+                    state.camera_bound = true;
+                }
+                let tex_key = TransparentGroup1::Texture {
+                    id: batch.texture,
+                    linear: batch.linear,
+                };
+                if state.group1 != Some(tex_key) {
+                    pass.set_bind_group(1, self.quad_texture(batch), &[]);
+                    state.group1 = Some(tex_key);
+                }
+                if state.material_slot != Some(material_slot) {
+                    pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
+                    state.material_slot = Some(material_slot);
+                }
+                if !state.soft_bound {
+                    pass.set_bind_group(3, soft, &[]);
+                    state.soft_bound = true;
+                }
+                if state.vertex0 != Some(TransparentVertex0::Particles) {
+                    pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
+                    state.vertex0 = Some(TransparentVertex0::Particles);
+                }
                 pass.draw(0..6, batch.start..batch.end);
             }
         }

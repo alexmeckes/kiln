@@ -3,7 +3,6 @@
 //! configuration (`EH_PLATFORM_DESKTOP`, `EH_SURFACE_HEADLESS`). Rendering needs a Metal device and
 //! an audio output, like every native-player check.
 #![allow(clippy::missing_safety_doc)]
-#[allow(dead_code)]
 #[path = "../../engine_runtime/examples/support/native_player.rs"]
 mod fixture;
 
@@ -151,7 +150,7 @@ fn write_content(root: &Path) {
 }
 
 /// Like `write_content`, but the scene carries a mixer whose only cue is idle at start, and its
-/// clip is a packaged audio asset (EI-591: the host must own and load it before the first frame).
+/// clip is a packaged audio asset (the host must own and load it before the first frame).
 fn write_idle_cue_content(root: &Path) {
     write_audio_content(root, true);
 }
@@ -526,7 +525,7 @@ fn panic_becomes_fault() {
     unsafe { engine_host_destroy(host) };
 }
 
-/// MH-06: releasing the devices drops the overlay texture, so the first frame after a resume
+/// Releasing the devices drops the overlay texture, so the first frame after a resume
 /// must upload the UI in full; a partial upload against the new renderer would fault the host.
 #[test]
 fn resume_uploads_the_ui_in_full() {

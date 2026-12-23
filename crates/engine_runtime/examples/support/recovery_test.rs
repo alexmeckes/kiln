@@ -1,5 +1,5 @@
 //! Reuse the existing pusher/wall fixture for bounded recovery observations.
-#[allow(dead_code)]
+#![allow(dead_code)]
 #[path = "motion_test.rs"]
 mod motion;
 use engine_core::{Engine, EngineWorld, Transform, deferred_commands::EntityLifetime};

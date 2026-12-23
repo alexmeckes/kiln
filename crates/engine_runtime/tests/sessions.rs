@@ -1077,7 +1077,7 @@ fn act(session: &mut WorldSession, action: &str) {
         .unwrap();
 }
 
-/// EI-311: a world archive restores the scene-scoped owners companion with stale entries
+/// A world archive restores the scene-scoped owners companion with stale entries
 /// while the session resource moved on (the record was abandoned at the other scene's
 /// first boundary, and perhaps taken). Return travel must not be refused.
 fn archived_return_after_owned_request(take: bool) {
@@ -1129,7 +1129,7 @@ fn archived_return_travel_after_owned_request_taken() {
     archived_return_after_owned_request(true);
 }
 
-/// EI-312: legacy (non-shared-clock) travel restarts the destination tick at 0, while
+/// Legacy (non-shared-clock) travel restarts the destination tick at 0, while
 /// the clock sample is anchored to a world tick in a session resource. `now` must keep
 /// running across the travel and `elapsed_since` a pre-travel stamp must not report
 /// the clock going backwards.

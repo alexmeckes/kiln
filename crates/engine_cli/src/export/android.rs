@@ -8,11 +8,8 @@ use super::{
     release_manifest::{self, Release},
     *,
 };
+use engine_cli_package::export::android::{gradle, icon, resources, template};
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, process::Command};
-mod gradle;
-mod icon;
-mod resources;
-mod template;
 
 pub(super) fn validate_id(id: &str) -> Result<(), CliError> {
     if id.split('.').count() < 2

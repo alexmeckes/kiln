@@ -79,7 +79,10 @@ async function load(page, slot) {
 }
 try {
   server = await staticServer(directory, { compression: false, verifyAssetHashes: true });
-  browser = await launchBrowser({ headed: options.has('headed') });
+  browser = await launchBrowser({
+    software: options.has('software'),
+    headed: options.has('headed'),
+  });
   report.browser = browser.version();
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   // Test-only observation branch: the production master keeps its destination,
@@ -149,25 +152,95 @@ try {
   );
 
   await page.locator('#canvas').focus();
-  const key = game === 'tactics' ? 'q' : 'Space';
-  await page.keyboard.down(key);
+  // Watch on rAF and click #pause synchronously in the same animation frame an
+  // effect voice appears, so cues never expire across Playwright IPC
+  // round-trips before pausing.
+  const capturedEffect = page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const deadline = performance.now() + 25000;
+        const poll = () => {
+          const state = window.enginePlayer.snapshot();
+          const active = state.active || state;
+          const hasEffect = Object.values(active.scene.entities).some((entity) =>
+            entity.components['engine.audio_mixer_state@1']?.voices.some(
+              (voice) => voice.music_layer === null,
+            ),
+          );
+          if (hasEffect) {
+            const button = document.querySelector('#pause');
+            if (button && button.textContent === 'Pause') button.click();
+            resolve(true);
+            return;
+          }
+          if (performance.now() >= deadline) {
+            reject(new Error('Timed out waiting for a non-music audio cue voice'));
+            return;
+          }
+          requestAnimationFrame(poll);
+        };
+        requestAnimationFrame(poll);
+      }),
+  );
+  let effectFound = false;
+  const settledEffect = capturedEffect.then(
+    () => {
+      effectFound = true;
+    },
+    () => {
+      effectFound = true;
+    },
+  );
+  let heldKey = null;
+  const waitTickOrDone = async (before) => {
+    if (effectFound) return;
+    await Promise.race([
+      settledEffect,
+      page
+        .waitForFunction(
+          ({ before }) => {
+            const progress = window.enginePlayer.progress();
+            return progress.tick > before || !progress.controls.running;
+          },
+          { before },
+          { timeout: 10000 },
+        )
+        .catch(() => {}),
+    ]);
+  };
+  const tapKey = async (key) => {
+    if (effectFound) return;
+    const beforeDown = await page.evaluate(() => window.enginePlayer.progress().tick);
+    await page.keyboard.down(key);
+    heldKey = key;
+    await waitTickOrDone(beforeDown);
+    await page.keyboard.up(key);
+    heldKey = null;
+    if (!effectFound) {
+      const beforeUp = await page.evaluate(() => window.enginePlayer.progress().tick);
+      await waitTickOrDone(beforeUp);
+    }
+  };
   try {
-    await page.waitForFunction(
-      () => {
-        const state = window.enginePlayer.snapshot();
-        const active = state.active || state;
-        return Object.values(active.scene.entities).some((entity) =>
-          entity.components['engine.audio_mixer_state@1']?.voices.some(
-            (voice) => voice.music_layer === null,
-          ),
-        );
-      },
-      null,
-      { polling: 'raf', timeout: 10000 },
-    );
+    if (game === 'tactics') {
+      // Slow software WebGL frames can step up to the 6-tick catch-up cap in
+      // one rAF, which expires the 6-tick UI blip within the same draw call.
+      // Drive rising-edge tactical movement (ArrowUp + Space) to trigger the
+      // 8-tick step cue, synchronizing each edge with simulation ticks.
+      const sequence = ['ArrowUp', 'Space', 'ArrowUp', 'Space', 'r'];
+      let step = 0;
+      while (!effectFound) {
+        await tapKey(sequence[step % sequence.length]);
+        step++;
+      }
+    } else {
+      await page.keyboard.down('Space');
+      heldKey = 'Space';
+    }
+    await capturedEffect;
     await pause(page);
   } finally {
-    await page.keyboard.up(key);
+    if (heldKey) await page.keyboard.up(heldKey);
   }
   const saved = await state(page);
   const mixer = mixerOf(saved);

@@ -395,3 +395,117 @@ pub fn acknowledge_kinematic_batch<const D: u8>(
     q.records.remove(i);
     Ok(())
 }
+
+/// Maximum rotation-move subdivision steps required across pending batches.
+#[doc(hidden)]
+pub fn pending_steps<const D: u8>(w: &EngineWorld) -> usize {
+    w.resource::<KinematicBatches<D>>()
+        .into_iter()
+        .flat_map(|q| &q.records)
+        .filter(|r| r.outcome.is_none())
+        .flat_map(|r| &r.request.members)
+        .map(|m| rotation_move_steps(m.angle))
+        .max()
+        .unwrap_or(1)
+}
+
+/// Shared multi-step kinematic batch solver loop for 2D and 3D adapters.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn solve_batch<const D: u8>(
+    w: &EngineWorld,
+    request: &KinematicBatch,
+    steps: usize,
+    mut init_member: impl FnMut(&KinematicBatchMember) -> Result<(KinematicPose, [f32; 3]), String>,
+    canonical: impl Fn(&KinematicPose) -> KinematicPose,
+    mut obstacle_poses: impl FnMut(&str) -> Vec<(String, KinematicPose)>,
+    mut sweep: impl FnMut(&crate::rotation_sweep::RotationSweep) -> Result<RotationSweepResult, String>,
+) -> Result<KinematicBatchResult, String> {
+    let mut result = KinematicBatchResult {
+        steps,
+        members: vec![],
+        hit: None,
+        pair_tests: 0,
+        samples: 0,
+    };
+    for m in &request.members {
+        let (from, local_com) = init_member(m)?;
+        let path = m.path(from.clone());
+        path.validate::<D>()?;
+        result.members.push(KinematicBatchMotion {
+            path,
+            local_com,
+            segments: vec![],
+            end: from,
+            linear: [0.; 3],
+            angular: [0.; 3],
+        });
+    }
+    for index in 0..steps {
+        let paths: Vec<_> = result
+            .members
+            .iter()
+            .map(|m| solver_segment(&m.path, m.local_com, canonical(&m.end), index, steps))
+            .collect();
+        for p in &paths {
+            p.validate::<D>()?;
+        }
+        let mut winner: Option<RotationSweepResult> = None;
+        // UUID order is stable; internal pairs are evaluated once. Every unfiltered
+        // pair must finish, even when a preceding pair already hit at time zero.
+        for (i, a) in paths.iter().enumerate() {
+            for (id, obstacle_pose) in obstacle_poses(&a.body.entity_id) {
+                let b = if let Some(j) = paths.iter().position(|p| p.body.entity_id == id) {
+                    if j <= i {
+                        continue;
+                    }
+                    paths[j].clone()
+                } else {
+                    RotatingBodyPath {
+                        body: w.entity_lifetime(&id).ok_or("Missing obstacle lifetime")?,
+                        from: obstacle_pose,
+                        displacement: [0.; 3],
+                        pivot: [0.; 3],
+                        axis: a.axis,
+                        angle: 0.,
+                    }
+                };
+                let remaining_pairs = request.max_pair_tests - result.pair_tests;
+                let remaining_samples = request.max_samples - result.samples;
+                if remaining_pairs == 0 || remaining_samples == 0 {
+                    return Err("Batch global work budget exhausted".into());
+                }
+                let observation = sweep(&crate::rotation_sweep::RotationSweep {
+                    initial_contact: crate::rotation_sweep::InitialContact::AllowSeparation,
+                    a: a.clone(),
+                    b,
+                    max_pair_tests: remaining_pairs,
+                    max_samples: remaining_samples,
+                })?;
+                result.pair_tests += observation.pair_tests;
+                result.samples += observation.samples;
+                if let Some(hit) = &observation.hit
+                    && winner
+                        .as_ref()
+                        .is_none_or(|old| hit.fraction < old.hit.as_ref().unwrap().fraction)
+                {
+                    winner = Some(observation);
+                }
+            }
+        }
+        let fraction = winner
+            .as_ref()
+            .map_or(1., |w| w.hit.as_ref().unwrap().fraction);
+        for (m, path) in result.members.iter_mut().zip(paths) {
+            let segment = RotationMoveSegment { path, fraction };
+            m.end = segment.end();
+            m.segments.push(segment);
+        }
+        if winner.is_some() {
+            result.hit = winner;
+            break;
+        }
+    }
+    result.validate::<D>(request)?;
+    Ok(result)
+}

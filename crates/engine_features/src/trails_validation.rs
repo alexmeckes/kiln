@@ -244,10 +244,10 @@ pub(crate) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic>
                     "Trail owner requires Transform",
                 ));
             }
-            if let Ok(source) = serde_json::from_value::<TrailEmitter>(value.clone()) {
+            if let Ok(source) = <TrailEmitter as serde::Deserialize>::deserialize(value) {
                 capacity += u64::from(source.capacity);
                 if let Some(state) = entity.components.get(TRAIL_STATE)
-                    && let Ok(state) = serde_json::from_value::<TrailState>(state.clone())
+                    && let Ok(state) = <TrailState as serde::Deserialize>::deserialize(state)
                     && let Err(error) = validate_source_state(&source, &state)
                 {
                     errors.push(Diagnostic::new("trail_source_state", path(), error));
@@ -395,6 +395,97 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     for (id, source) in world.iter::<TrailEmitter>() {
         validate_trail_emitter(source)?;
         frames(world, id, source)?;
+    }
+    Ok(())
+}
+
+pub(super) fn frame_read(world: &engine_core::ReadWorld<'_>, id: &str) -> Result<Mat4, String> {
+    if world.get::<Transform>(id)?.is_none() {
+        return Err("Trail owner and sample target require Transform".into());
+    }
+    let matrix = world.world_matrix(id)?;
+    let values = matrix.to_cols_array();
+    if !bounded(&values, 100000.)
+        || values[3] != 0.
+        || values[7] != 0.
+        || values[11] != 0.
+        || values[15] != 1.
+        || !matrix.determinant().is_finite()
+        || matrix.determinant().abs() < 0.00000001
+        || !matrix.inverse().is_finite()
+    {
+        return Err("Trail frames must be bounded, finite, affine and invertible".into());
+    }
+    Ok(matrix)
+}
+
+pub(super) fn frames_read(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+    source: &TrailEmitter,
+) -> Result<(Mat4, Mat4), String> {
+    let owner = frame_read(world, id)?;
+    let target = source
+        .sample_target
+        .as_deref()
+        .map(|id| frame_read(world, id))
+        .transpose()?
+        .unwrap_or(owner);
+    let sample = target.transform_point3(Vec3::from_array(source.sample_offset));
+    if !bounded(&sample.to_array(), 10000000.) {
+        return Err("Trail sample exceeds finite position bounds".into());
+    }
+    Ok((owner, target))
+}
+
+pub(super) fn validate_population_read(world: &engine_core::ReadWorld<'_>) -> Result<(), String> {
+    if !world.has_component_type::<TrailEmitter>()
+        && !world.has_component_type::<crate::ParticleEmitter>()
+    {
+        return Ok(());
+    }
+    let mut count = 0usize;
+    let mut capacity: u64 = if world.has_component_type::<crate::ParticleEmitter>() {
+        world
+            .iter::<crate::ParticleEmitter>()?
+            .map(|(_, emitter)| crate::particles::attached_trails::reserved(emitter))
+            .sum()
+    } else {
+        0
+    };
+    if world.has_component_type::<TrailEmitter>() {
+        for (_, emitter) in world.iter::<TrailEmitter>()? {
+            count += 1;
+            capacity += u64::from(emitter.capacity);
+        }
+    }
+    if count > MAX_TRAIL_EMITTERS || capacity > u64::from(MAX_WORLD_TRAIL_POINTS) {
+        return Err(
+            "Trail world exceeds 32 standalone emitters or 4096 combined reserved trail points"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_world_read(world: &engine_core::ReadWorld<'_>) -> Result<(), String> {
+    validate_population_read(world)?;
+    if !world.has_component_type::<TrailEmitter>() && !world.has_component_type::<TrailState>() {
+        return Ok(());
+    }
+    for (id, state) in world.iter::<TrailState>()? {
+        let source = world
+            .get::<TrailEmitter>(id)?
+            .ok_or("Trail state has no emitter")?;
+        validate_history(source, state, world.tick())?;
+        let (owner, _) = frames_read(world, id, source)?;
+        for point in &state.points {
+            presentation::position(source, point, owner)?;
+        }
+    }
+    for (id, source) in world.iter::<TrailEmitter>()? {
+        validate_trail_emitter(source)?;
+        frames_read(world, id, source)?;
     }
     Ok(())
 }

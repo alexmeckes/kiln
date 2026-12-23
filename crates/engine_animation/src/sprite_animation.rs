@@ -17,7 +17,7 @@ pub use runtime::{
     SpriteFlipbook, SpriteFlipbookSample, sample_sprite_clip_at, sprite_frame, sprite_pause,
     sprite_play, sprite_restart, sprite_seek, sprite_set_clip, sprite_set_flips,
 };
-pub(crate) use runtime::{initialize, update};
+pub(crate) use runtime::{initialize, update, update_parallel};
 pub(crate) use validation::validate_world;
 pub use validation::{
     sprite_animation_source_hash, validate_sprite_animation, validate_sprite_animation_state,

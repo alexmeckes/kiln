@@ -63,6 +63,13 @@ pub mod __animation_internal {
     pub fn animation_update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
         crate::animation::update(world, ctx)
     }
+    pub fn animation_update_parallel(
+        world: &engine_core::ReadWorld<'_>,
+        ctx: &TickContext,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        crate::animation::update_parallel(world, ctx, out)
+    }
     pub fn animation_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::animation::validate_world(world)
     }
@@ -172,6 +179,13 @@ pub mod __animation_internal {
     pub fn motion_warp_update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
         crate::motion_warp::update(world, ctx)
     }
+    pub fn motion_warp_update_parallel(
+        world: &engine_core::ReadWorld<'_>,
+        ctx: &TickContext,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        crate::motion_warp::update_parallel(world, ctx, out)
+    }
     pub fn motion_warp_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::motion_warp::validate_world(world)
     }
@@ -189,6 +203,13 @@ pub mod __animation_internal {
         ctx: &TickContext,
     ) -> Result<(), String> {
         crate::sprite_animation::update(world, ctx)
+    }
+    pub fn sprite_animation_update_parallel(
+        world: &engine_core::ReadWorld<'_>,
+        ctx: &TickContext,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        crate::sprite_animation::update_parallel(world, ctx, out)
     }
     pub fn sprite_animation_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::sprite_animation::validate_world(world)

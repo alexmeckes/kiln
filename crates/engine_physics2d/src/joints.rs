@@ -1,13 +1,22 @@
-//! Authored impulse constraints. Joint entities are separate from their bodies,
+//! Independent 2D impulse joints. Joints live on their own scene entities
 //! so prefab reference remapping and lifecycle changes use ordinary stable IDs.
 use crate::{CHARACTER_CONTROLLER2D, COLLIDER2D, RIGID_BODY2D, RigidBody2d};
+use engine_core::physics_joints::{
+    self, validate_body_ids, validate_break_threshold, validate_endpoints,
+    validate_limits_and_motor, validate_rope, validate_scene_joints, validate_world_joints,
+};
 use engine_core::{Component, EngineBuilder, EngineWorld};
 use engine_model::{Diagnostic, Scene};
 use serde::{Deserialize, Serialize};
 
+pub type JointMotor2d = engine_core::physics_joints::JointMotor;
+pub type JointRope2d = engine_core::physics_joints::JointRope;
+pub type JointBreak2d = engine_core::physics_joints::JointBreak;
+pub type JointState2d = engine_core::physics_joints::JointState<2>;
+
 pub const PHYSICS_JOINT2D: &str = "engine.physics_joint2d@1";
 pub const JOINT_STATE2D: &str = "engine.physics_joint_state2d@1";
-pub const MAX_PHYSICS_JOINTS2D: usize = 1024;
+pub const MAX_PHYSICS_JOINTS2D: usize = engine_core::physics_joints::MAX_PHYSICS_JOINTS;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -36,18 +45,6 @@ impl Default for JointFrame2d {
     }
 }
 
-/// Force-based PD motor: set stiffness to zero for velocity-only control.
-/// Torque is in Nm for a hinge; force is in N for a slider.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct JointMotor2d {
-    pub target_position: f32,
-    pub target_velocity: f32,
-    pub stiffness: f32,
-    pub damping: f32,
-    pub max_force: f32,
-}
-
 /// A force-limited soft distance spring. It does not lock relative rotation.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -56,21 +53,6 @@ pub struct JointSpring2d {
     pub stiffness: f32,
     pub damping: f32,
     pub max_force: f32,
-}
-
-/// Hard maximum anchor distance; slack does not push bodies apart.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct JointRope2d {
-    pub max_length: f32,
-}
-
-/// Peak-substep solver impulse thresholds (N s and N m s).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct JointBreak2d {
-    pub linear_impulse: f32,
-    pub angular_impulse: f32,
 }
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -102,31 +84,6 @@ fn enabled_default() -> bool {
     true
 }
 
-/// Derived from the completed physics state. Hinge position is a signed
-/// principal angle in [-pi, pi], not a revolution counter. Slider anchor_error
-/// excludes its free-axis separation; spring reports absolute rest-length error.
-#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct JointState2d {
-    pub position: Option<f32>,
-    pub velocity: Option<f32>,
-    pub anchor_error: f32,
-    pub enabled: bool,
-    pub broken: bool,
-    pub linear_impulse: f32,
-    pub angular_impulse: f32,
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, c)| {
-            if [8, 13, 18, 23].contains(&i) {
-                c == b'-'
-            } else {
-                c.is_ascii_digit() || (b'a'..=b'f').contains(&c)
-            }
-        })
-}
 fn validate_frame(frame: &JointFrame2d) -> Result<(), String> {
     if !frame
         .translation
@@ -139,27 +96,11 @@ fn validate_frame(frame: &JointFrame2d) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn validate_config(value: &PhysicsJoint2d) -> Result<(), String> {
-    if !valid_id(&value.body_a) || !valid_id(&value.body_b) || value.body_a == value.body_b {
-        return Err("A physics joint requires two distinct lowercase UUID body references".into());
-    }
+    validate_body_ids(&value.body_a, &value.body_b)?;
     validate_frame(&value.local_frame_a)?;
     validate_frame(&value.local_frame_b)?;
-    match (&value.rope, value.kind) {
-        (Some(rope), JointKind2d::Rope)
-            if rope.max_length.is_finite() && (0.001..=1000.).contains(&rope.max_length) => {}
-        (None, kind) if kind != JointKind2d::Rope => {}
-        _ => return Err("Only rope joints require rope.max_length in [0.001,1000] metres".into()),
-    }
-    if let Some(threshold) = &value.break_threshold
-        && [threshold.linear_impulse, threshold.angular_impulse]
-            .iter()
-            .any(|v| !v.is_finite() || !(0.000001..=1_000_000.).contains(v))
-    {
-        return Err(
-            "Break thresholds require positive finite linear/angular impulse in [0.000001,1000000]"
-                .into(),
-        );
-    }
+    validate_rope(value.kind == JointKind2d::Rope, value.rope.as_ref())?;
+    validate_break_threshold(value.break_threshold.as_ref())?;
     match (&value.spring, value.kind) {
         (Some(spring), JointKind2d::Spring) => {
             if !crate::types::bounded(spring.rest_length, 0.001, 1000.)
@@ -175,82 +116,32 @@ pub(crate) fn validate_config(value: &PhysicsJoint2d) -> Result<(), String> {
         (None, _) => {}
     }
     let bound = match value.kind {
-        JointKind2d::Revolute => std::f32::consts::PI,
-        JointKind2d::Prismatic => 1000.,
-        _ => {
-            if value.limits.is_some() || value.motor.is_some() {
-                return Err("Only revolute and prismatic joints support limits or motors".into());
-            }
-            return Ok(());
-        }
+        JointKind2d::Revolute => Some(std::f32::consts::PI),
+        JointKind2d::Prismatic => Some(1000.),
+        _ => None,
     };
-    if let Some([min, max]) = value.limits
-        && (!crate::types::bounded(min, -bound, bound)
-            || !crate::types::bounded(max, -bound, bound)
-            || min > max)
-    {
-        return Err(format!(
-            "Joint limits require ordered finite values within +/-{bound}"
-        ));
-    }
-    if let Some(motor) = &value.motor {
-        if !crate::types::bounded(motor.target_position, -bound, bound)
-            || !crate::types::bounded(motor.target_velocity, -1000., 1000.)
-            || !crate::types::bounded(motor.stiffness, 0., 100_000.)
-            || !crate::types::bounded(motor.damping, 0., 100_000.)
-            || !crate::types::bounded(motor.max_force, 0., 1_000_000.)
-            || (motor.stiffness == 0. && motor.damping == 0.)
-        {
-            return Err("Joint motor requires bounded finite targets, stiffness/damping in [0,100000] with at least one positive, and max_force in [0,1000000]".into());
-        }
-        if let Some([min, max]) = value.limits
-            && motor.stiffness > 0.
-            && !(min..=max).contains(&motor.target_position)
-        {
-            return Err("Position motor target must lie inside its joint limits".into());
-        }
-    }
-    Ok(())
+    validate_limits_and_motor(bound, value.limits, value.motor.as_ref())
 }
 pub(crate) fn validate_status(value: &JointState2d) -> Result<(), String> {
-    if [value.linear_impulse, value.angular_impulse]
-        .iter()
-        .any(|v| !v.is_finite() || *v < 0.)
-        || (value.broken && value.enabled)
-        || !value.anchor_error.is_finite()
-        || value.anchor_error < 0.
-        || value.position.is_some() != value.velocity.is_some()
-        || value.position.is_some_and(|v| !v.is_finite())
-        || value.velocity.is_some_and(|v| !v.is_finite())
-    {
-        Err("Joint status requires finite position/velocity pairs and nonnegative finite anchor error".into())
-    } else {
-        Ok(())
-    }
+    physics_joints::validate_status(value)
 }
 
-fn validate_endpoints(
+fn validate_joint_endpoints(
     id: &str,
     config: &PhysicsJoint2d,
-    mut body: impl FnMut(&str) -> Option<(crate::BodyKind2d, bool, bool)>,
+    body: physics_joints::EndpointLookup<'_>,
     is_body: bool,
 ) -> Result<(), String> {
     validate_config(config)?;
-    if is_body || id == config.body_a || id == config.body_b {
-        return Err("Physics joints live on independent entities, not on either rigid body".into());
-    }
-    let a = body(&config.body_a).ok_or("Joint body_a is not an existing rigid body")?;
-    let b = body(&config.body_b).ok_or("Joint body_b is not an existing rigid body")?;
-    if !a.1 || !b.1 {
-        return Err("Both joint endpoints require colliders".into());
-    }
-    if a.2 || b.2 {
-        return Err("Character-controller bodies cannot be joint endpoints".into());
-    }
-    if a.0 != crate::BodyKind2d::Dynamic && b.0 != crate::BodyKind2d::Dynamic {
-        return Err("A physics joint requires at least one dynamic body".into());
-    }
-    Ok(())
+    validate_endpoints(
+        id,
+        &config.body_a,
+        &config.body_b,
+        true,
+        "A physics joint requires at least one dynamic body",
+        is_body,
+        body,
+    )
 }
 fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
@@ -265,79 +156,37 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
             ));
         }
     }
-    let joints = scene
-        .entities
-        .iter()
-        .filter_map(|(id, entity)| {
-            entity.components.get(PHYSICS_JOINT2D).and_then(|value| {
-                serde_json::from_value::<PhysicsJoint2d>(value.clone())
-                    .ok()
-                    .map(|joint| (id, entity, joint))
-            })
-        })
-        .collect::<Vec<_>>();
-    if joints.len() > MAX_PHYSICS_JOINTS2D {
-        diagnostics.push(Diagnostic::new(
-            "physics_joint_capacity",
-            "/entities",
-            format!("At most {MAX_PHYSICS_JOINTS2D} physics joints are supported"),
-        ));
-    }
-    for (id, entity, joint) in joints {
-        let result = validate_endpoints(
-            id,
-            &joint,
-            |body_id| {
-                let entity = scene.entities.get(body_id)?;
-                let body: RigidBody2d =
-                    serde_json::from_value(entity.components.get(RIGID_BODY2D)?.clone()).ok()?;
-                Some((
-                    body.kind,
-                    entity.components.contains_key(COLLIDER2D),
-                    entity.components.contains_key(CHARACTER_CONTROLLER2D),
-                ))
-            },
-            entity.components.contains_key(RIGID_BODY2D),
-        );
-        if let Err(message) = result {
-            diagnostics.push(Diagnostic::new(
-                "physics_joint",
-                format!("/entities/{id}/components/{PHYSICS_JOINT2D}"),
-                message,
-            ));
-        }
-    }
+    diagnostics.extend(validate_scene_joints::<PhysicsJoint2d>(
+        scene,
+        PHYSICS_JOINT2D,
+        RIGID_BODY2D,
+        COLLIDER2D,
+        CHARACTER_CONTROLLER2D,
+        |value| {
+            <RigidBody2d as serde::Deserialize>::deserialize(value)
+                .ok()
+                .map(|b| b.kind == crate::BodyKind2d::Dynamic)
+        },
+        validate_joint_endpoints,
+    ));
     diagnostics
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    if world.iter::<PhysicsJoint2d>().count() > MAX_PHYSICS_JOINTS2D {
-        return Err(format!(
-            "At most {MAX_PHYSICS_JOINTS2D} physics joints are supported"
-        ));
-    }
     for (id, _) in world.iter::<JointState2d>() {
         if world.get::<PhysicsJoint2d>(id).is_none() {
             return Err("2D joint state requires a joint component".into());
         }
     }
-    for (id, joint) in world.iter::<PhysicsJoint2d>() {
-        validate_endpoints(
-            id,
-            joint,
-            |body_id| {
-                world.get::<RigidBody2d>(body_id).map(|body| {
-                    (
-                        body.kind,
-                        world.get::<crate::Collider2d>(body_id).is_some(),
-                        world.get::<crate::CharacterController2d>(body_id).is_some(),
-                    )
-                })
-            },
-            world.get::<RigidBody2d>(id).is_some(),
-        )
-        .map_err(|error| format!("Physics joint {id}: {error}"))?;
-    }
-    Ok(())
+    validate_world_joints::<
+        PhysicsJoint2d,
+        RigidBody2d,
+        crate::Collider2d,
+        crate::CharacterController2d,
+    >(
+        world,
+        |body| body.kind == crate::BodyKind2d::Dynamic,
+        validate_joint_endpoints,
+    )
 }
 
 fn frame_schema() -> serde_json::Value {

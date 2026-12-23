@@ -10,6 +10,27 @@ use engine_render::SceneRenderer;
 /// Tile edge length (in pixels) for dirty-rectangle bounding scans.
 pub(crate) const TILE: u32 = 64;
 
+/// `wgpu::COPY_BYTES_PER_ROW_ALIGNMENT` (256 bytes) expressed in bytes and RGBA8 pixels.
+/// Aligning sub-rectangle widths to 64 RGBA8 pixels guarantees `bytes_per_row % 256 == 0`
+/// so `wgpu::Queue::write_texture` avoids per-row internal staging copies.
+#[cfg(any(feature = "native", feature = "mobile", test))]
+pub(crate) const COPY_BYTES_PER_ROW_ALIGNMENT: u32 = 256;
+#[cfg(any(feature = "native", feature = "mobile", test))]
+pub(crate) const UPLOAD_ALIGN_PIXELS_X: u32 = COPY_BYTES_PER_ROW_ALIGNMENT / 4;
+/// Maximum disjoint dirty sub-rectangles uploaded in a single frame before coalescing.
+#[cfg(any(feature = "native", test))]
+pub(crate) const MAX_DIRTY_RECTS: usize = 4;
+
+/// Host-side UI texture upload telemetry counters (strictly presentation diagnostics).
+#[cfg(any(feature = "native", test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct UiUploadTelemetry {
+    pub bytes_uploaded: u64,
+    pub dirty_rects_uploaded: u64,
+    pub skipped_frames: u64,
+    pub full_uploads: u64,
+}
+
 /// Minimum buffer size (256 KiB, e.g. 256x256 RGBA8) to parallelize strip scans.
 const PARALLEL_DIRTY_RECT_BYTES: usize = 262_144;
 /// Minimum horizontal strip count (`height.div_ceil(TILE)`) for parallel strip scanning.
@@ -236,13 +257,221 @@ pub(crate) fn extract_subrect(
 }
 
 /// Bounding union of two non-empty pixel rectangles `[x, y, w, h]`.
-#[cfg(feature = "native")]
+#[cfg(any(feature = "native", test))]
 pub(crate) fn union_rect(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
     let x0 = a[0].min(b[0]);
     let y0 = a[1].min(b[1]);
     let x1 = a[0].saturating_add(a[2]).max(b[0].saturating_add(b[2]));
     let y1 = a[1].saturating_add(a[3]).max(b[1].saturating_add(b[3]));
     [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+}
+
+#[cfg(any(feature = "native", test))]
+#[inline]
+pub(crate) fn rects_intersect(a: [u32; 4], b: [u32; 4]) -> bool {
+    a[0] < b[0].saturating_add(b[2])
+        && b[0] < a[0].saturating_add(a[2])
+        && a[1] < b[1].saturating_add(b[3])
+        && b[1] < a[1].saturating_add(a[3])
+}
+
+/// Clamp `rect` to `surface` and align its width up to a multiple of `UPLOAD_ALIGN_PIXELS_X`
+/// (64 RGBA8 pixels = 256 bytes = `wgpu::COPY_BYTES_PER_ROW_ALIGNMENT`) whenever `surface[0] >= 64`,
+/// keeping exact vertical row bounds `y..y+h`.
+#[cfg(any(feature = "native", test))]
+pub(crate) fn align_rect_for_upload(rect: [u32; 4], surface: [u32; 2]) -> Option<[u32; 4]> {
+    let [sw, sh] = surface;
+    if sw == 0 || sh == 0 {
+        return None;
+    }
+    let mut x0 = rect[0].min(sw);
+    let y0 = rect[1].min(sh);
+    let x1 = rect[0].saturating_add(rect[2]).min(sw);
+    let y1 = rect[1].saturating_add(rect[3]).min(sh);
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let h = y1 - y0;
+    let raw_w = x1 - x0;
+    let w = if sw < UPLOAD_ALIGN_PIXELS_X {
+        x0 = 0;
+        sw
+    } else {
+        let aligned_w = raw_w
+            .div_ceil(UPLOAD_ALIGN_PIXELS_X)
+            .saturating_mul(UPLOAD_ALIGN_PIXELS_X);
+        if aligned_w >= sw {
+            x0 = 0;
+            sw
+        } else if x0.saturating_add(aligned_w) <= sw {
+            aligned_w
+        } else {
+            x0 = sw - aligned_w;
+            aligned_w
+        }
+    };
+    Some([x0, y0, w, h])
+}
+
+/// Scan only pixels inside `bounds` between `previous` and `current`, returning the tight
+/// 256-byte row-aligned dirty rectangle or `None` when every pixel inside `bounds` matches.
+#[cfg(any(feature = "native", test))]
+pub(crate) fn refine_dirty_rect_within(
+    previous: &[u8],
+    current: &[u8],
+    size: [u32; 2],
+    bounds: [u32; 4],
+) -> Option<[u32; 4]> {
+    let [width, height] = size;
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))?;
+    if previous.len() != expected || current.len() != expected || width == 0 || height == 0 {
+        return Some([0, 0, width, height]);
+    }
+    let bx0 = bounds[0].min(width);
+    let by0 = bounds[1].min(height);
+    let bx1 = bounds[0].saturating_add(bounds[2]).min(width);
+    let by1 = bounds[1].saturating_add(bounds[3]).min(height);
+    if bx0 >= bx1 || by0 >= by1 {
+        return None;
+    }
+    let stride = width as usize * 4;
+    let byte_x0 = bx0 as usize * 4;
+    let byte_x1 = bx1 as usize * 4;
+
+    let mut min_y = u32::MAX;
+    let mut max_y = 0u32;
+    let mut min_x = u32::MAX;
+    let mut max_x = 0u32;
+
+    for y in by0..by1 {
+        let row = y as usize * stride;
+        let prev_slice = &previous[row + byte_x0..row + byte_x1];
+        let curr_slice = &current[row + byte_x0..row + byte_x1];
+        if prev_slice == curr_slice {
+            continue;
+        }
+        if min_y == u32::MAX {
+            min_y = y;
+        }
+        max_y = y;
+        // Narrow left edge only while current left bound can still improve.
+        if min_x > bx0 {
+            let search_end = min_x.min(bx1);
+            for x in bx0..search_end {
+                let off = (x - bx0) as usize * 4;
+                if prev_slice[off..off + 4] != curr_slice[off..off + 4] {
+                    min_x = x;
+                    break;
+                }
+            }
+        }
+        // Narrow right edge only while current right bound can still expand.
+        if max_x + 1 < bx1 {
+            let search_start = if max_x >= bx0 && min_x != u32::MAX {
+                (max_x + 1).max(min_x)
+            } else {
+                min_x.max(bx0)
+            };
+            for x in (search_start..bx1).rev() {
+                let off = (x - bx0) as usize * 4;
+                if prev_slice[off..off + 4] != curr_slice[off..off + 4] {
+                    max_x = x;
+                    break;
+                }
+            }
+        }
+        if max_x < min_x {
+            max_x = min_x;
+        }
+    }
+    if min_y == u32::MAX {
+        return None;
+    }
+    align_rect_for_upload([min_x, min_y, max_x - min_x + 1, max_y - min_y + 1], size)
+}
+
+/// Compute a row-exact, 256-byte row-aligned dirty bounding rectangle across the full surface.
+/// Uses the parallel tile scanner to quickly locate coarse bounds, then refines exact vertical
+/// and horizontal pixel bounds within that bounding box.
+#[cfg(any(feature = "native", test))]
+pub(crate) fn tight_dirty_rect(
+    previous: &[u8],
+    current: &[u8],
+    size: [u32; 2],
+) -> Option<[u32; 4]> {
+    let coarse = dirty_rect(previous, current, size)?;
+    refine_dirty_rect_within(previous, current, size, coarse)
+}
+
+/// Coalesce dirty upload rectangles into at most `max_rects` disjoint, 256-byte row-aligned rects.
+#[cfg(any(feature = "native", test))]
+pub(crate) fn coalesce_upload_rects(
+    raw: &[[u32; 4]],
+    surface: [u32; 2],
+    max_rects: usize,
+) -> Vec<[u32; 4]> {
+    let mut rects: Vec<[u32; 4]> = raw
+        .iter()
+        .filter_map(|&r| align_rect_for_upload(r, surface))
+        .collect();
+    let area = |r: [u32; 4]| u64::from(r[2]) * u64::from(r[3]);
+    let mut merged = true;
+    while merged {
+        merged = false;
+        'outer: for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let u = align_rect_for_upload(union_rect(rects[i], rects[j]), surface)
+                    .unwrap_or_else(|| union_rect(rects[i], rects[j]));
+                let overlap = rects_intersect(rects[i], rects[j]);
+                let sum = area(rects[i]) + area(rects[j]);
+                if overlap || area(u) * 4 <= sum * 5 {
+                    rects[i] = u;
+                    rects.swap_remove(j);
+                    merged = true;
+                    break 'outer;
+                }
+            }
+        }
+    }
+    let cap = max_rects.max(1);
+    while rects.len() > cap {
+        let mut best_pair = (0usize, 1usize);
+        let mut best_waste = u64::MAX;
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let u = align_rect_for_upload(union_rect(rects[i], rects[j]), surface)
+                    .unwrap_or_else(|| union_rect(rects[i], rects[j]));
+                let waste = area(u).saturating_sub(area(rects[i]) + area(rects[j]));
+                if waste < best_waste {
+                    best_waste = waste;
+                    best_pair = (i, j);
+                }
+            }
+        }
+        let (i, j) = best_pair;
+        rects[i] = align_rect_for_upload(union_rect(rects[i], rects[j]), surface)
+            .unwrap_or_else(|| union_rect(rects[i], rects[j]));
+        rects.swap_remove(j);
+        let mut fix_overlap = true;
+        while fix_overlap {
+            fix_overlap = false;
+            'overlap: for a in 0..rects.len() {
+                for b in (a + 1)..rects.len() {
+                    if rects_intersect(rects[a], rects[b]) {
+                        rects[a] = align_rect_for_upload(union_rect(rects[a], rects[b]), surface)
+                            .unwrap_or_else(|| union_rect(rects[a], rects[b]));
+                        rects.swap_remove(b);
+                        fix_overlap = true;
+                        break 'overlap;
+                    }
+                }
+            }
+        }
+    }
+    rects.sort_unstable_by_key(|r| (r[1], r[0]));
+    rects
 }
 
 #[cfg(feature = "native")]
@@ -288,7 +517,7 @@ pub(crate) fn pack_and_sync_region(
     }
 }
 
-#[cfg(feature = "native")]
+#[cfg(all(test, feature = "native"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UploadDecision {
     Skip,
@@ -298,7 +527,7 @@ pub(crate) enum UploadDecision {
 
 /// Fast-path upload plan when combining an application UI overlay with the
 /// host-only F3 diagnostics HUD.
-#[cfg(feature = "native")]
+#[cfg(all(test, feature = "native"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HudUploadDecision {
     Skip,
@@ -311,9 +540,21 @@ pub(crate) enum HudUploadDecision {
     },
 }
 
-/// Desktop dirty-rect cache: uploads only changed 64x64 tile bounding boxes via
-/// `SceneRenderer::set_ui_overlay_region` when dimensions match and the dirty area is
-/// at most half of the surface, falling back to full uploads on resize/device-loss.
+/// Multi-rect upload plan combining tight dirty base UI sub-rectangles with the F3 HUD.
+#[cfg(feature = "native")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MultiHudUploadDecision {
+    Skip,
+    Full,
+    SubRects {
+        rects: Vec<[u32; 4]>,
+        sync_base: bool,
+    },
+}
+
+/// Desktop dirty-rect cache: uploads only changed tight 256-byte row-aligned sub-rectangles via
+/// `SceneRenderer::set_ui_overlay_region` when dimensions match and total dirty area is
+/// below half of the surface, falling back to full uploads on resize/device-loss.
 ///
 /// Invariant: `previous` always stores the clean base UI RGBA (never HUD pixels),
 /// while `last_hud_rect` records the sub-rectangle currently overlaid on the GPU.
@@ -326,10 +567,19 @@ pub(crate) struct DesktopUiUpload {
     last_hud_rect: Option<[u32; 4]>,
     region: Vec<u8>,
     valid: bool,
+    telemetry: UiUploadTelemetry,
 }
 
 #[cfg(feature = "native")]
 impl DesktopUiUpload {
+    pub(crate) fn telemetry(&self) -> UiUploadTelemetry {
+        self.telemetry
+    }
+
+    pub(crate) fn last_paint_key(&self) -> Option<[u8; 32]> {
+        self.valid.then_some(self.last_paint_key).flatten()
+    }
+
     pub(crate) fn invalidate(&mut self) {
         self.valid = false;
         self.last_paint_key = None;
@@ -339,6 +589,7 @@ impl DesktopUiUpload {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn decide(&self, size: [u32; 2], rgba: &[u8]) -> UploadDecision {
         if !self.valid || self.previous_size != size || self.previous.len() != rgba.len() {
             return UploadDecision::Full;
@@ -355,6 +606,7 @@ impl DesktopUiUpload {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn decide_keyed(
         &self,
         size: [u32; 2],
@@ -376,6 +628,7 @@ impl DesktopUiUpload {
     /// Decide the minimal GPU upload required for a base UI overlay plus an
     /// optional F3 HUD bounding rectangle without copying or scanning the full
     /// surface when the base UI `paint_key` is unchanged.
+    #[cfg(test)]
     pub(crate) fn decide_hud(
         &self,
         size: [u32; 2],
@@ -418,10 +671,79 @@ impl DesktopUiUpload {
         }
     }
 
+    /// Decide the minimal set of 256-byte row-aligned dirty sub-rectangles to upload.
+    /// When `base_dirty_hints` is supplied from `NativeUi::last_dirty_rects`, only those
+    /// small candidate boxes are pixel-refined instead of scanning the full 1440p/4K surface.
+    pub(crate) fn decide_hud_with_hints(
+        &self,
+        size: [u32; 2],
+        base_rgba: &[u8],
+        base_paint_key: [u8; 32],
+        base_dirty_hints: Option<&[[u32; 4]]>,
+        new_hud_rect: Option<[u32; 4]>,
+    ) -> MultiHudUploadDecision {
+        if !self.valid || self.previous_size != size || self.previous.len() != base_rgba.len() {
+            return MultiHudUploadDecision::Full;
+        }
+        let total_pixels = u64::from(size[0]) * u64::from(size[1]);
+        if self.last_paint_key == Some(base_paint_key) {
+            let Some(rect) = union_optional_rect(self.last_hud_rect, new_hud_rect)
+                .and_then(|r| align_rect_for_upload(r, size))
+            else {
+                return MultiHudUploadDecision::Skip;
+            };
+            let dirty_pixels = u64::from(rect[2]) * u64::from(rect[3]);
+            if dirty_pixels * 2 >= total_pixels {
+                MultiHudUploadDecision::Full
+            } else {
+                MultiHudUploadDecision::SubRects {
+                    rects: vec![rect],
+                    sync_base: false,
+                }
+            }
+        } else {
+            let mut raw = Vec::new();
+            let mut any_base_dirty = false;
+            if let Some(hints) = base_dirty_hints {
+                for &hint in hints {
+                    if let Some(refined) =
+                        refine_dirty_rect_within(&self.previous, base_rgba, size, hint)
+                    {
+                        any_base_dirty = true;
+                        raw.push(refined);
+                    }
+                }
+            } else if let Some(tight) = tight_dirty_rect(&self.previous, base_rgba, size) {
+                any_base_dirty = true;
+                raw.push(tight);
+            }
+            if let Some(hud_union) = union_optional_rect(self.last_hud_rect, new_hud_rect) {
+                raw.push(hud_union);
+            }
+            let rects = coalesce_upload_rects(&raw, size, MAX_DIRTY_RECTS);
+            if rects.is_empty() {
+                return MultiHudUploadDecision::Skip;
+            }
+            let dirty_pixels: u64 = rects
+                .iter()
+                .map(|r| u64::from(r[2]) * u64::from(r[3]))
+                .sum();
+            if dirty_pixels * 2 >= total_pixels {
+                MultiHudUploadDecision::Full
+            } else {
+                MultiHudUploadDecision::SubRects {
+                    rects,
+                    sync_base: any_base_dirty,
+                }
+            }
+        }
+    }
+
     /// Upload the base UI overlay optionally composited with an F3 HUD inside
-    /// only the minimal sub-rectangle. Restores covered base pixels cleanly
+    /// only the minimal sub-rectangle(s). Restores covered base pixels cleanly
     /// when `hud_rect` shrinks or toggles to `None`.
-    #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub(crate) fn upload_with_hud<F>(
         &mut self,
         renderer: &mut SceneRenderer,
@@ -433,23 +755,65 @@ impl DesktopUiUpload {
         stamp_hud: F,
     ) -> Result<()>
     where
-        F: FnOnce(&mut [u8], [u32; 4]),
+        F: FnMut(&mut [u8], [u32; 4]),
     {
-        match self.decide_hud(size, base_rgba, base_paint_key, hud_rect) {
-            HudUploadDecision::Skip => {
+        self.upload_with_hints_and_hud(
+            renderer,
+            size,
+            base_rgba,
+            base_paint_key,
+            None,
+            hud_rect,
+            scratch,
+            stamp_hud,
+        )
+    }
+
+    /// Upload the base UI overlay using optional `NativeUi` dirty-rect hints and an optional
+    /// F3 HUD overlay, tracking exact `UiUploadTelemetry` counters.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn upload_with_hints_and_hud<F>(
+        &mut self,
+        renderer: &mut SceneRenderer,
+        size: [u32; 2],
+        base_rgba: &[u8],
+        base_paint_key: [u8; 32],
+        base_dirty_hints: Option<&[[u32; 4]]>,
+        hud_rect: Option<[u32; 4]>,
+        scratch: &mut Vec<u8>,
+        mut stamp_hud: F,
+    ) -> Result<()>
+    where
+        F: FnMut(&mut [u8], [u32; 4]),
+    {
+        match self.decide_hud_with_hints(
+            size,
+            base_rgba,
+            base_paint_key,
+            base_dirty_hints,
+            hud_rect,
+        ) {
+            MultiHudUploadDecision::Skip => {
                 renderer.mark_ui_overlay_skipped();
                 self.last_paint_key = Some(base_paint_key);
                 self.last_hud_rect = hud_rect;
+                self.telemetry.skipped_frames = self.telemetry.skipped_frames.saturating_add(1);
                 Ok(())
             }
-            HudUploadDecision::Full => {
-                let outcome = if hud_rect.is_some() {
+            MultiHudUploadDecision::Full => {
+                let (uploaded_bytes, outcome) = if hud_rect.is_some() {
                     scratch.clear();
                     scratch.extend_from_slice(base_rgba);
                     stamp_hud(scratch, [0, 0, size[0], size[1]]);
-                    renderer.set_ui_overlay(size[0], size[1], scratch)
+                    (
+                        scratch.len() as u64,
+                        renderer.set_ui_overlay(size[0], size[1], scratch),
+                    )
                 } else {
-                    renderer.set_ui_overlay(size[0], size[1], base_rgba)
+                    (
+                        base_rgba.len() as u64,
+                        renderer.set_ui_overlay(size[0], size[1], base_rgba),
+                    )
                 };
                 if outcome.is_ok() {
                     self.previous.clear();
@@ -458,88 +822,52 @@ impl DesktopUiUpload {
                     self.last_paint_key = Some(base_paint_key);
                     self.last_hud_rect = hud_rect;
                     self.valid = true;
+                    self.telemetry.full_uploads = self.telemetry.full_uploads.saturating_add(1);
+                    self.telemetry.bytes_uploaded =
+                        self.telemetry.bytes_uploaded.saturating_add(uploaded_bytes);
                 } else {
                     self.invalidate();
                 }
                 outcome
             }
-            HudUploadDecision::SubRect { rect, sync_base } => {
-                if sync_base {
-                    pack_and_sync_region(
-                        &mut self.previous,
-                        base_rgba,
-                        size,
-                        rect,
-                        &mut self.region,
+            MultiHudUploadDecision::SubRects { rects, sync_base } => {
+                for rect in rects {
+                    if sync_base {
+                        pack_and_sync_region(
+                            &mut self.previous,
+                            base_rgba,
+                            size,
+                            rect,
+                            &mut self.region,
+                        );
+                    } else {
+                        extract_subrect(base_rgba, size, rect, &mut self.region);
+                    }
+                    if let Some(h_rect) = hud_rect
+                        && rects_intersect(rect, h_rect)
+                    {
+                        stamp_hud(&mut self.region, rect);
+                    }
+                    let outcome = renderer.set_ui_overlay_region(
+                        [rect[0], rect[1]],
+                        [rect[2], rect[3]],
+                        &self.region,
                     );
-                } else {
-                    extract_subrect(base_rgba, size, rect, &mut self.region);
+                    if outcome.is_ok() {
+                        self.telemetry.dirty_rects_uploaded =
+                            self.telemetry.dirty_rects_uploaded.saturating_add(1);
+                        self.telemetry.bytes_uploaded = self
+                            .telemetry
+                            .bytes_uploaded
+                            .saturating_add(self.region.len() as u64);
+                    } else {
+                        self.invalidate();
+                        return outcome;
+                    }
                 }
-                if hud_rect.is_some() {
-                    stamp_hud(&mut self.region, rect);
-                }
-                let outcome = renderer.set_ui_overlay_region(
-                    [rect[0], rect[1]],
-                    [rect[2], rect[3]],
-                    &self.region,
-                );
-                if outcome.is_ok() {
-                    self.last_paint_key = Some(base_paint_key);
-                    self.last_hud_rect = hud_rect;
-                } else {
-                    self.invalidate();
-                }
-                outcome
-            }
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn upload_keyed(
-        &mut self,
-        renderer: &mut SceneRenderer,
-        size: [u32; 2],
-        rgba: &[u8],
-        paint_key: Option<[u8; 32]>,
-    ) -> Result<()> {
-        if let Some(key) = paint_key {
-            let mut empty = Vec::new();
-            return self.upload_with_hud(renderer, size, rgba, key, None, &mut empty, |_, _| {});
-        }
-        let decision = self.decide_keyed(size, rgba, None);
-        match decision {
-            UploadDecision::Skip => {
-                renderer.mark_ui_overlay_skipped();
+                self.last_paint_key = Some(base_paint_key);
+                self.last_hud_rect = hud_rect;
                 Ok(())
-            }
-            UploadDecision::Full => {
-                let outcome = renderer.set_ui_overlay(size[0], size[1], rgba);
-                if outcome.is_ok() {
-                    self.previous.clear();
-                    self.previous.extend_from_slice(rgba);
-                    self.previous_size = size;
-                    self.last_paint_key = None;
-                    self.last_hud_rect = None;
-                    self.valid = true;
-                } else {
-                    self.invalidate();
-                }
-                outcome
-            }
-            UploadDecision::Region(rect) => {
-                pack_and_sync_region(&mut self.previous, rgba, size, rect, &mut self.region);
-                let outcome = renderer.set_ui_overlay_region(
-                    [rect[0], rect[1]],
-                    [rect[2], rect[3]],
-                    &self.region,
-                );
-                if outcome.is_ok() {
-                    self.last_paint_key = None;
-                    self.last_hud_rect = None;
-                } else {
-                    self.invalidate();
-                }
-                outcome
             }
         }
     }
@@ -842,6 +1170,322 @@ mod tests {
                 region.capacity(),
                 steady_cap,
                 "steady-state small HUD packing must incur zero reallocations"
+            );
+        }
+    }
+
+    #[cfg(feature = "native")]
+    #[allow(clippy::too_many_arguments)]
+    fn apply_simulated_upload(
+        cache: &mut DesktopUiUpload,
+        gpu_rgba: &mut Vec<u8>,
+        size: [u32; 2],
+        base_rgba: &[u8],
+        base_paint_key: [u8; 32],
+        hints: Option<&[[u32; 4]]>,
+        hud_rect: Option<[u32; 4]>,
+        mut stamp_hud: impl FnMut(&mut [u8], [u32; 4]),
+    ) -> MultiHudUploadDecision {
+        let decision =
+            cache.decide_hud_with_hints(size, base_rgba, base_paint_key, hints, hud_rect);
+        let stride = size[0] as usize * 4;
+        match &decision {
+            MultiHudUploadDecision::Skip => {
+                cache.last_paint_key = Some(base_paint_key);
+                cache.last_hud_rect = hud_rect;
+                cache.telemetry.skipped_frames += 1;
+            }
+            MultiHudUploadDecision::Full => {
+                gpu_rgba.clear();
+                gpu_rgba.extend_from_slice(base_rgba);
+                if hud_rect.is_some() {
+                    stamp_hud(gpu_rgba, [0, 0, size[0], size[1]]);
+                }
+                cache.previous.clear();
+                cache.previous.extend_from_slice(base_rgba);
+                cache.previous_size = size;
+                cache.last_paint_key = Some(base_paint_key);
+                cache.last_hud_rect = hud_rect;
+                cache.valid = true;
+                cache.telemetry.full_uploads += 1;
+                cache.telemetry.bytes_uploaded += gpu_rgba.len() as u64;
+            }
+            MultiHudUploadDecision::SubRects { rects, sync_base } => {
+                for &rect in rects {
+                    // Verify every sub-rect width is 256-byte row aligned when surface >= 64px wide.
+                    if size[0] >= UPLOAD_ALIGN_PIXELS_X {
+                        assert_eq!(
+                            (rect[2] * 4) % COPY_BYTES_PER_ROW_ALIGNMENT,
+                            0,
+                            "sub-rect width must satisfy wgpu::COPY_BYTES_PER_ROW_ALIGNMENT: {rect:?}"
+                        );
+                    }
+                    if *sync_base {
+                        pack_and_sync_region(
+                            &mut cache.previous,
+                            base_rgba,
+                            size,
+                            rect,
+                            &mut cache.region,
+                        );
+                    } else {
+                        extract_subrect(base_rgba, size, rect, &mut cache.region);
+                    }
+                    if let Some(h_rect) = hud_rect
+                        && rects_intersect(rect, h_rect)
+                    {
+                        stamp_hud(&mut cache.region, rect);
+                    }
+                    // Simulate queue.write_texture(Origin3d { x, y, z: 0 }, &cache.region)
+                    let [x, y, w, h] = rect;
+                    let row_bytes = w as usize * 4;
+                    for ly in 0..h {
+                        let dst = (y + ly) as usize * stride + x as usize * 4;
+                        let src = ly as usize * row_bytes;
+                        gpu_rgba[dst..dst + row_bytes]
+                            .copy_from_slice(&cache.region[src..src + row_bytes]);
+                    }
+                    cache.telemetry.dirty_rects_uploaded += 1;
+                    cache.telemetry.bytes_uploaded += cache.region.len() as u64;
+                }
+                cache.last_paint_key = Some(base_paint_key);
+                cache.last_hud_rect = hud_rect;
+            }
+        }
+        decision
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn dirty_rect_upload_alignment_telemetry_and_simulated_gpu_framebuffer_parity() {
+        // 1) Row alignment edge cases (interior, right-edge clamp, narrow surface).
+        assert_eq!(
+            align_rect_for_upload([10, 12, 100, 20], [2560, 1440]),
+            Some([10, 12, 128, 20])
+        );
+        assert_eq!(
+            align_rect_for_upload([2500, 1400, 50, 20], [2560, 1440]),
+            Some([2496, 1400, 64, 20])
+        );
+        assert_eq!(
+            align_rect_for_upload([2, 3, 10, 5], [32, 32]),
+            Some([0, 3, 32, 5])
+        );
+
+        // 2) Full 1440p (14.7 MB) & 4K (33.2 MB) dirty-rect upload parity + <64 KB budget check.
+        for size in [[2560u32, 1440u32], [3840u32, 2160u32]] {
+            let [w, h] = size;
+            let full_bytes = (w as usize) * (h as usize) * 4;
+            let mut base = vec![0u8; full_bytes];
+            // Seed static HUD panel across left sidebar.
+            for y in 40..200u32 {
+                for x in 20..220u32 {
+                    let off = ((y * w + x) * 4) as usize;
+                    base[off..off + 4].copy_from_slice(&[24, 32, 48, 220]);
+                }
+            }
+
+            let mut cache = DesktopUiUpload::default();
+            let mut gpu = Vec::new();
+            let key0 = [1u8; 32];
+
+            // Initial upload -> Full.
+            let d0 = apply_simulated_upload(
+                &mut cache,
+                &mut gpu,
+                size,
+                &base,
+                key0,
+                None,
+                None,
+                |_, _| {},
+            );
+            assert_eq!(d0, MultiHudUploadDecision::Full);
+            assert_eq!(gpu, base);
+            assert_eq!(cache.telemetry().full_uploads, 1);
+            assert_eq!(cache.telemetry().bytes_uploaded, full_bytes as u64);
+
+            // Unchanged frame -> Skip (0 bytes uploaded!).
+            let bytes_before = cache.telemetry().bytes_uploaded;
+            let d1 = apply_simulated_upload(
+                &mut cache,
+                &mut gpu,
+                size,
+                &base,
+                key0,
+                Some(&[]),
+                None,
+                |_, _| {},
+            );
+            assert_eq!(d1, MultiHudUploadDecision::Skip);
+            assert_eq!(cache.telemetry().bytes_uploaded, bytes_before);
+            assert_eq!(cache.telemetry().skipped_frames, 1);
+
+            // Single partial HUD change (120x24 score counter at top-left).
+            let mut frame2 = base.clone();
+            let score_rect = [16u32, 16, 120, 24];
+            for y in 16..40u32 {
+                for x in 16..136u32 {
+                    let off = ((y * w + x) * 4) as usize;
+                    frame2[off..off + 4].copy_from_slice(&[255, 220, 40, 255]);
+                }
+            }
+            let bytes_before = cache.telemetry().bytes_uploaded;
+            let d2 = apply_simulated_upload(
+                &mut cache,
+                &mut gpu,
+                size,
+                &frame2,
+                [2u8; 32],
+                Some(&[score_rect]),
+                None,
+                |_, _| {},
+            );
+            let uploaded_score = cache.telemetry().bytes_uploaded - bytes_before;
+            assert!(
+                matches!(d2, MultiHudUploadDecision::SubRects { ref rects, sync_base: true } if rects.len() == 1),
+                "expected single sub-rect upload, got {d2:?}"
+            );
+            assert!(
+                uploaded_score < 64 * 1024,
+                "single partial HUD upload must be < 64 KB at {size:?}, got {uploaded_score} B"
+            );
+            assert_eq!(gpu, frame2, "GPU texture mismatch after single HUD update");
+
+            // Opposite-corner dual HUD change (top-left health bar + bottom-right ammo counter).
+            let mut frame3 = frame2.clone();
+            let hp_rect = [24u32, 60, 140, 18];
+            let ammo_rect = [w - 180, h - 48, 120, 20];
+            for r in [hp_rect, ammo_rect] {
+                for y in r[1]..r[1] + r[3] {
+                    for x in r[0]..r[0] + r[2] {
+                        let off = ((y * w + x) * 4) as usize;
+                        frame3[off..off + 4].copy_from_slice(&[60, 240, 110, 255]);
+                    }
+                }
+            }
+            let bytes_before = cache.telemetry().bytes_uploaded;
+            let d3 = apply_simulated_upload(
+                &mut cache,
+                &mut gpu,
+                size,
+                &frame3,
+                [3u8; 32],
+                Some(&[hp_rect, ammo_rect]),
+                None,
+                |_, _| {},
+            );
+            let uploaded_dual = cache.telemetry().bytes_uploaded - bytes_before;
+            assert!(
+                matches!(d3, MultiHudUploadDecision::SubRects { ref rects, sync_base: true } if rects.len() == 2),
+                "expected 2 disjoint sub-rects instead of full upload, got {d3:?}"
+            );
+            assert!(
+                uploaded_dual < 64 * 1024,
+                "dual opposite-corner HUD upload must be < 64 KB at {size:?}, got {uploaded_dual} B"
+            );
+            assert_eq!(
+                gpu, frame3,
+                "GPU texture mismatch after opposite-corner dual HUD update"
+            );
+            assert_eq!(cache.telemetry().full_uploads, 1);
+            assert_eq!(cache.telemetry().dirty_rects_uploaded, 3);
+        }
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn bench_dirty_ui_upload_bytes_and_timing_before_vs_after() {
+        use std::time::Instant;
+
+        for (label, size) in [("1440p", [2560u32, 1440u32]), ("4K", [3840u32, 2160u32])] {
+            let [w, h] = size;
+            let full_bytes = (w as usize) * (h as usize) * 4;
+            let mut frame_a = vec![0u8; full_bytes];
+            let mut frame_b = vec![0u8; full_bytes];
+            let score_rect = [16u32, 16, 120, 24];
+            for y in score_rect[1]..score_rect[1] + score_rect[3] {
+                for x in score_rect[0]..score_rect[0] + score_rect[2] {
+                    let off = ((y * w + x) * 4) as usize;
+                    frame_a[off..off + 4].copy_from_slice(&[240, 240, 240, 255]);
+                    frame_b[off..off + 4].copy_from_slice(&[255, 200, 40, 255]);
+                }
+            }
+
+            let iters = 20u32;
+            // Before: full-frame staging copy + full-frame upload every tick.
+            let mut full_gpu = vec![0u8; full_bytes];
+            let t_before = Instant::now();
+            let mut before_bytes = 0u64;
+            for i in 0..iters {
+                let src = if i % 2 == 0 { &frame_a } else { &frame_b };
+                full_gpu.copy_from_slice(src);
+                before_bytes += full_bytes as u64;
+            }
+            let before_ms = t_before.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
+
+            // After: DesktopUiUpload dirty-rect hints (partial HUD updates).
+            let mut cache = DesktopUiUpload::default();
+            let mut dirty_gpu = Vec::new();
+            apply_simulated_upload(
+                &mut cache,
+                &mut dirty_gpu,
+                size,
+                &frame_b,
+                [0u8; 32],
+                None,
+                None,
+                |_, _| {},
+            );
+            let start_bytes = cache.telemetry().bytes_uploaded;
+            let t_after = Instant::now();
+            for i in 0..iters {
+                let src = if i % 2 == 0 { &frame_a } else { &frame_b };
+                let key = [(i as u8).wrapping_add(1); 32];
+                apply_simulated_upload(
+                    &mut cache,
+                    &mut dirty_gpu,
+                    size,
+                    src,
+                    key,
+                    Some(&[score_rect]),
+                    None,
+                    |_, _| {},
+                );
+            }
+            let after_ms = t_after.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
+            let after_bytes = cache.telemetry().bytes_uploaded - start_bytes;
+
+            // Unchanged steady-state frames: 0 bytes!
+            let steady_start = cache.telemetry().bytes_uploaded;
+            let last_key = [(iters as u8); 32];
+            for _ in 0..iters {
+                apply_simulated_upload(
+                    &mut cache,
+                    &mut dirty_gpu,
+                    size,
+                    &frame_b,
+                    last_key,
+                    Some(&[]),
+                    None,
+                    |_, _| {},
+                );
+            }
+            let unchanged_bytes = cache.telemetry().bytes_uploaded - steady_start;
+
+            assert_eq!(
+                dirty_gpu, full_gpu,
+                "{label} final GPU framebuffer mismatch"
+            );
+            let before_per_frame = before_bytes / u64::from(iters);
+            let after_per_frame = after_bytes / u64::from(iters);
+            assert_eq!(unchanged_bytes, 0);
+            assert!(
+                after_per_frame < 64 * 1024,
+                "{label}: expected <64 KB/frame, got {after_per_frame}"
+            );
+            eprintln!(
+                "[ui_upload bench {label}] before: {before_per_frame} B/frame ({before_ms:.3} ms) | after partial: {after_per_frame} B/frame ({after_ms:.3} ms) | after unchanged: 0 B/frame"
             );
         }
     }

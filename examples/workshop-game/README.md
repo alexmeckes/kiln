@@ -77,7 +77,7 @@ Workshop builds with 3D physics and two Cargo jobs. The game sets
 `[build].physics2d = false` and disables runtime defaults in both application
 wrappers. Exact checkpoints from the previous two-solver configuration require
 that build. See the [solver selection guide](../../docs/architecture/build-identities.md#omit-2d-physics-from-a-3d-game)
-and [Workshop verification timings](../../docs/history/first-run-builds.md#measure-first-wasm-verification-with-3d-only-physics).
+and Workshop verification timings.
 
 Engine commands read the project's build settings. There is no need to carry `CARGO_BUILD_JOBS` between build, discovery and
 verification. Set `[build].jobs` in `engine.toml` to change that limit; genuine

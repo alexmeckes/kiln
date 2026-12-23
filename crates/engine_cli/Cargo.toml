@@ -9,45 +9,73 @@ publish = false
 [[bin]]
 name = "kiln"
 path = "src/bin/kiln.rs"
+required-features = ["full-cli"]
 
 [[bin]]
 name = "engine"
 path = "src/main.rs"
+required-features = ["full-cli"]
 
 [features]
-physics3d = ["engine_runtime/physics3d", "engine_desktop/physics3d"]
-physics2d = ["dep:engine_physics2d", "engine_runtime/physics2d", "engine_desktop/physics2d"]
-bundled-arena = ["engine_runtime/bundled-arena", "engine_legacy/arena-schema"]
-default = ["physics3d", "physics2d", "bundled-arena"]
-native-capture = ["engine_desktop/capture"]
+platform-mock = ["dep:engine_platform", "dep:engine_platform_host"]
+full-cli = [
+    "engine_cli_core/clap",
+    "engine_cli_core/toml",
+    "engine_cli_toolchain/full",
+    "dep:engine_cli_inspect",
+    "dep:engine_cli_package",
+    "dep:clap",
+    "dep:engine_assets",
+    "dep:engine_desktop",
+    "dep:engine_legacy",
+    "dep:form_urlencoded",
+    "dep:glam",
+    "dep:percent-encoding",
+    "dep:rustix",
+    "dep:tempfile",
+    "dep:tiny_http",
+    "dep:toml",
+    "platform-mock",
+    "engine_features/text-shaping",
+    "engine_runtime/text-shaping",
+]
+physics3d = ["dep:engine_physics", "engine_runtime/physics3d", "engine_desktop?/physics3d"]
+physics2d = ["dep:engine_physics2d", "engine_runtime/physics2d", "engine_desktop?/physics2d"]
+bundled-arena = ["engine_runtime/bundled-arena", "engine_legacy?/arena-schema"]
+default = ["full-cli", "physics3d", "physics2d", "bundled-arena"]
+native-capture = ["full-cli", "engine_desktop/capture"]
 
 [dependencies]
-engine_platform.workspace = true
-engine_platform_host.workspace = true
-engine_legacy.workspace = true
-engine_assets.workspace = true
-engine_physics.workspace = true
+engine_platform = { workspace = true, optional = true }
+engine_platform_host = { workspace = true, optional = true }
+engine_legacy = { workspace = true, optional = true }
+engine_assets = { workspace = true, optional = true }
+engine_physics = { workspace = true, optional = true }
 engine_physics2d = { workspace = true, optional = true }
-glam.workspace = true
-engine_desktop = { workspace = true, default-features = false, features = ["capabilities"] }
+glam = { workspace = true, optional = true }
+engine_desktop = { workspace = true, default-features = false, features = ["capabilities"], optional = true }
+engine_cli_core = { workspace = true, default-features = false }
+engine_cli_inspect = { workspace = true, optional = true }
+engine_cli_package = { workspace = true, optional = true }
+engine_cli_toolchain = { workspace = true, default-features = false }
 engine_core = { path = "../engine_core" }
-engine_features = { path = "../engine_features" }
+engine_features = { path = "../engine_features", default-features = false }
 engine_model = { path = "../engine_model" }
 engine_runtime = { path = "../engine_runtime", default-features = false }
-clap.workspace = true
+clap = { workspace = true, optional = true }
 fs2.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 uuid = { workspace = true, features = ["v4"] }
-tiny_http = { path = "../vendor/tiny_http-0.12.0", version = "=0.12.0" }
-form_urlencoded = "1.2"
-percent-encoding = "2.3"
-toml = "0.9"
-tempfile.workspace = true
+tiny_http = { path = "../vendor/tiny_http-0.12.0", version = "=0.12.0", optional = true }
+form_urlencoded = { version = "1.2", optional = true }
+percent-encoding = { version = "2.3", optional = true }
+toml = { version = "0.9", optional = true }
+tempfile = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.5", features = ["fs", "process"] }
+rustix = { version = "=1.1.5", features = ["fs", "process"], optional = true }
 
 # sha2 0.10 otherwise uses its software backend on Apple Silicon. Enable its
 # CPU-detected implementation for native authoring; Wasm and other hosts retain
@@ -62,15 +90,19 @@ bevy_ecs.workspace = true
 [[test]]
 name = "it"
 path = "tests/it.rs"
+required-features = ["full-cli"]
 
 [[test]]
 name = "platform_identity"
 path = "tests/platform_identity.rs"
+required-features = ["full-cli"]
 
 [[test]]
 name = "project_service"
 path = "tests/project_service.rs"
+required-features = ["full-cli"]
 
 [[test]]
 name = "causal_why"
 path = "tests/causal_why.rs"
+required-features = ["full-cli"]

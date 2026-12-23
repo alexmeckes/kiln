@@ -3130,3 +3130,385 @@ fn scripted_gameplay_primitives_inputs_rng_spawn_visibility_and_checkpoint_parit
     assert!((0.0..1.0).contains(&r0));
     assert!((10.0..=20.0).contains(&r1));
 }
+
+#[test]
+fn compiled_slots_builtin_shadowing_literal_strings_and_multithread_cache_invalidation() {
+    // 1. User function shadowing a builtin name takes precedence over BuiltinId.
+    let shadow_src = r#"
+fn sin(x) {
+    return x * 10;
+}
+let a = sin(3);
+let neg_i = -42;
+let neg_f = -1.5;
+let not_b = !false;
+let s = "hello";
+let s2 = s + "_" + str(a) + "_" + str(not_b) + "_" + str(null);
+set_var("a", a);
+set_var("neg_i", neg_i);
+set_var("neg_f", neg_f);
+set_var("s2", s2);
+"#;
+    let prog = parse_program(shadow_src).unwrap();
+    let mut host = MockHost::default();
+    let mut scratch = EvalScratch::with_capacity(16, 4, 8);
+    let out =
+        evaluate_program_with_scratch(&prog, &mut host, DEFAULT_SCRIPT_FUEL, &mut scratch).unwrap();
+    assert!(out.fuel_used > 0);
+    assert_eq!(host.vars["a"], ScriptValue::Int(30));
+    assert_eq!(host.vars["neg_i"], ScriptValue::Int(-42));
+    assert_eq!(host.vars["neg_f"], ScriptValue::Float(-1.5));
+    assert_eq!(
+        host.vars["s2"],
+        ScriptValue::Str("hello_30_true_null".into())
+    );
+
+    // 2. Reading outer binding before shadowing in the same block (`let x = x + 1`).
+    let init_shadow_src = r#"
+let x = 5;
+if true {
+    let x = x + 10;
+    set_var("inner", x);
+}
+set_var("outer", x);
+"#;
+    let prog2 = parse_program(init_shadow_src).unwrap();
+    let mut host2 = MockHost::default();
+    evaluate_program_with_scratch(&prog2, &mut host2, DEFAULT_SCRIPT_FUEL, &mut scratch).unwrap();
+    assert_eq!(host2.vars["inner"], ScriptValue::Int(15));
+    assert_eq!(host2.vars["outer"], ScriptValue::Int(5));
+
+    // 3. Multi-threaded cache execution + `clear_compiled_script_cache()` invalidation parity.
+    const MT_ENT: &str = "e9900000-0000-4000-8000-000000000001";
+    let scene = build_script_scene(vec![(
+        MT_ENT,
+        script_entity(
+            "Worker",
+            [0.0; 3],
+            ScriptComponent {
+                enabled: true,
+                source:
+                    "let c = get_var(\"c\", 0) + 1; set_var(\"c\", c); set_global(\"k\", \"ok\");"
+                        .into(),
+                fuel_limit: DEFAULT_SCRIPT_FUEL,
+                params: BTreeMap::from([("p".into(), ScriptValue::Int(7))]),
+            },
+        ),
+    )]);
+    let hashes: Vec<String> = std::thread::scope(|scope| {
+        (0..4)
+            .map(|_| {
+                let s = scene.clone();
+                scope.spawn(move || {
+                    let mut eng = build_engine(s).unwrap();
+                    eng.advance(10, InputState::default()).unwrap();
+                    eng.checkpoint().unwrap().checksum
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect()
+    });
+    for h in &hashes[1..] {
+        assert_eq!(h, &hashes[0]);
+    }
+    clear_compiled_script_cache();
+    let mut after_clear = build_engine(scene).unwrap();
+    after_clear.advance(10, InputState::default()).unwrap();
+    assert_eq!(after_clear.checkpoint().unwrap().checksum, hashes[0]);
+}
+
+#[test]
+#[ignore]
+fn bench_script_vm_real_games_1000_ticks() {
+    use std::path::Path;
+    use std::time::Instant;
+
+    fn load_script_only_scene(rel_path: &str) -> Scene {
+        let full = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(rel_path);
+        let raw = std::fs::read_to_string(&full).expect("read example scene");
+        let mut scene: Scene = serde_json::from_str(&raw).expect("parse example scene");
+        for entity in scene.entities.values_mut() {
+            entity.components.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "engine.transform3d@1"
+                        | "engine.shape@1"
+                        | "engine.material@1"
+                        | "engine.light@1"
+                        | "engine.presentation@1"
+                        | "engine.activation@1"
+                        | "engine.script@1"
+                )
+            });
+        }
+        scene
+    }
+
+    fn build_bench_engine(scene: Scene, seed: u64) -> engine_core::Engine {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(ScriptPlugin).unwrap();
+        for name in ["move_right", "move_left", "move_up", "move_down", "dash"] {
+            builder.register_action(name, name, 0.0, 1.0).unwrap();
+        }
+        builder.build(scene, seed).unwrap()
+    }
+
+    fn scripted_input(tick: usize) -> InputState {
+        let mut actions = BTreeMap::new();
+        match (tick / 60) % 4 {
+            0 => {
+                actions.insert("move_right".into(), 1.0);
+                actions.insert("move_up".into(), 1.0);
+            }
+            1 => {
+                actions.insert("move_left".into(), 1.0);
+            }
+            2 => {
+                actions.insert("move_down".into(), 1.0);
+            }
+            _ => {
+                actions.insert("move_right".into(), 1.0);
+            }
+        }
+        if tick % 45 == 10 {
+            actions.insert("dash".into(), 1.0);
+        }
+        InputState {
+            actions,
+            ..Default::default()
+        }
+    }
+
+    const TICKS: usize = 1_000;
+    let inputs: Vec<InputState> = (0..TICKS).map(scripted_input).collect();
+
+    for (name, rel_path) in [
+        ("ember-vault", "examples/ember-vault/scenes/main.scene.json"),
+        (
+            "scripted-arcade",
+            "examples/scripted-arcade/scenes/main.scene.json",
+        ),
+    ] {
+        let scene = load_script_only_scene(rel_path);
+        // Warmup run (populates compiled script cache)
+        {
+            let mut warm = build_bench_engine(scene.clone(), 42);
+            for input in inputs.iter().take(60) {
+                warm.step(input.clone()).unwrap();
+            }
+        }
+        // Measured 1,000-tick run (3 iterations, report best/median)
+        let mut run_ms = Vec::new();
+        let mut final_hash = String::new();
+        for _ in 0..3 {
+            let mut engine = build_bench_engine(scene.clone(), 42);
+            let t0 = Instant::now();
+            for input in &inputs {
+                engine.step(input.clone()).unwrap();
+            }
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+            let state = engine.world().resource::<ScriptState>().unwrap();
+            assert!(
+                state.last_errors.is_empty(),
+                "{name} script errors: {:?}",
+                state.last_errors
+            );
+            let hash = engine.checkpoint().unwrap().checksum;
+            if final_hash.is_empty() {
+                final_hash = hash;
+            } else {
+                assert_eq!(final_hash, hash, "{name} determinism mismatch");
+            }
+            run_ms.push(elapsed_ms);
+        }
+        run_ms.sort_by(f64::total_cmp);
+        let median_ms = run_ms[1];
+        let ticks_per_sec = (TICKS as f64) / (median_ms / 1_000.0);
+        println!(
+            "BENCH {name}: ticks={TICKS} median_ms={median_ms:.2} ticks_per_sec={ticks_per_sec:.1} hash={final_hash}"
+        );
+    }
+
+    // 8-thread parallel ember-vault throughput (models multi-threaded `kiln playtest`)
+    let ember_scene = load_script_only_scene("examples/ember-vault/scenes/main.scene.json");
+    let threads = 8usize;
+    let per_thread_ticks = 500usize;
+    let t0 = Instant::now();
+    let hashes: Vec<String> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(threads);
+        for tid in 0..threads {
+            let scene_ref = &ember_scene;
+            let inputs_ref = &inputs;
+            handles.push(scope.spawn(move || {
+                let mut engine = build_bench_engine(scene_ref.clone(), 100 + tid as u64);
+                for input in inputs_ref.iter().take(per_thread_ticks) {
+                    engine.step(input.clone()).unwrap();
+                }
+                engine.checkpoint().unwrap().checksum
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mt_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+    let mt_ticks_per_sec = ((threads * per_thread_ticks) as f64) / (mt_ms / 1_000.0);
+    println!(
+        "BENCH ember-vault-8t: total_ticks={} wall_ms={mt_ms:.2} agg_ticks_per_sec={mt_ticks_per_sec:.1} hash0={}",
+        threads * per_thread_ticks,
+        hashes[0]
+    );
+}
+
+#[test]
+fn bytecode_vm_op_size_nested_loops_short_circuit_fused_spans_and_on_tick_depth() {
+    // 1) Bytecode instruction size stays compact (<= 8 bytes) and Copy.
+    assert!(
+        std::mem::size_of::<super::bytecode::Op>() <= 8,
+        "bytecode::Op grew beyond 8 bytes: {}",
+        std::mem::size_of::<super::bytecode::Op>()
+    );
+
+    // 2) Nested for/while loops with break, continue, and early return inside doubly-nested
+    //    for loops unwind `for_stack` and `call_frames` cleanly across reused `EvalScratch`.
+    let nested_src = r#"
+fn search_pair(limit, target) {
+    let found = -1;
+    for i in 0..limit {
+        for j in 0..=limit {
+            if j == 1 {
+                continue;
+            }
+            if i * 10 + j == target {
+                return i * 100 + j;
+            }
+            if j == 4 {
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+let w = 0;
+let sum = 0;
+for outer in 0..4 {
+    let k = 0;
+    while k < 5 {
+        k = k + 1;
+        if k == 2 {
+            continue;
+        }
+        if k == 4 {
+            break;
+        }
+        sum = sum + outer * 10 + k;
+    }
+    w = w + 1;
+}
+let hit = search_pair(6, 23);
+let miss = search_pair(6, 99);
+set_var("hit", hit);
+set_var("miss", miss);
+set_var("sum", sum);
+set_var("w", w);
+return hit + sum;
+"#;
+    let nested_prog = parse_program(nested_src).unwrap();
+    let mut scratch = EvalScratch::with_capacity(16, 8, 16);
+    for _ in 0..3 {
+        let mut host = MockHost::default();
+        let out = evaluate_program_with_scratch(
+            &nested_prog,
+            &mut host,
+            DEFAULT_SCRIPT_FUEL,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(host.vars.get("hit"), Some(&ScriptValue::Int(203)));
+        assert_eq!(host.vars.get("miss"), Some(&ScriptValue::Int(-1)));
+        // outer in 0..4, k in {1, 3}: per outer = 2*(outer*10) + 4 = 20*outer + 4
+        // sum = 4 + 24 + 44 + 64 = 136
+        assert_eq!(host.vars.get("sum"), Some(&ScriptValue::Int(136)));
+        assert_eq!(host.vars.get("w"), Some(&ScriptValue::Int(4)));
+        assert_eq!(out.value, ScriptValue::Int(339));
+    }
+
+    // 3) Short-circuit `&&` / `||` preserve exact fuel accounting and exact error spans.
+    let sc_and_skip = parse_program("let ok = false && (1 / 0 == 0); return ok;").unwrap();
+    let mut host = MockHost::default();
+    let out_and = evaluate_program(&sc_and_skip, &mut host, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert_eq!(out_and.value, ScriptValue::Bool(false));
+
+    let sc_or_skip = parse_program("let ok = true || (1 / 0 == 0); return ok;").unwrap();
+    let out_or = evaluate_program(&sc_or_skip, &mut host, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert_eq!(out_or.value, ScriptValue::Bool(true));
+    assert_eq!(out_and.fuel_used, out_or.fuel_used);
+
+    let sc_bad_lhs = parse_program("let x = 123 && true;").unwrap();
+    let (err_lhs, _) = evaluate_program(&sc_bad_lhs, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err_lhs.code, "script_type_error");
+    assert_eq!(err_lhs.span.map(|s| (s.line, s.col)), Some((1, 9)));
+
+    let sc_bad_rhs = parse_program("let x = true && 456;").unwrap();
+    let (err_rhs, _) = evaluate_program(&sc_bad_rhs, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err_rhs.code, "script_type_error");
+    assert_eq!(err_rhs.span.map(|s| (s.line, s.col)), Some((1, 17)));
+
+    // 4) Fused multi-fuel super-instructions report exact per-step fuel-exhaustion spans.
+    // Line 1: `let a = 1.0;` (1 fuel)
+    // Line 2: `let b = 2.0;` (1 fuel)
+    // Line 3: `let c = a + b;` (StoreBinSlots: fuel 0=stmt(3:1), 1=op(3:11), 2=a(3:9), 3=b(3:13))
+    let fused_src = "let a = 1.0;\nlet b = 2.0;\nlet c = a + b;\n";
+    let fused_prog = parse_program(fused_src).unwrap();
+    for (budget, expected_line) in [(2, 3), (3, 3), (4, 3), (5, 3)] {
+        let (err, used) = evaluate_program(&fused_prog, &mut host, budget).unwrap_err();
+        assert_eq!(err.code, "script_fuel_exhausted");
+        assert_eq!(used, budget);
+        assert_eq!(err.span.map(|s| s.line), Some(expected_line));
+    }
+    let ok_fused = evaluate_program(&fused_prog, &mut host, 6).unwrap();
+    assert_eq!(ok_fused.fuel_used, 6);
+
+    // 5) Fused direct-slot user calls (2-arg & 3-arg), field-slot reads, and Copy OwnedStr arena.
+    let super_src = r#"
+fn add2(x, y) { return x + y; }
+fn mad3(x, y, z) { return x * y + z; }
+let a = 2.5;
+let b = 4.0;
+let c = 1.5;
+let r2 = add2(a, b);
+let r3 = mad3(a, b, c);
+let p = vec3(r2, r3, a);
+let tag = entity_id() + ":" + str(r2) + ":" + str(p.x);
+set_var("tag", tag);
+return p.x + p.y + p.z;
+"#;
+    let super_prog = parse_program(super_src).unwrap();
+    let mut host = MockHost::default();
+    let out =
+        evaluate_program_with_scratch(&super_prog, &mut host, DEFAULT_SCRIPT_FUEL, &mut scratch)
+            .unwrap();
+    assert_eq!(out.value, ScriptValue::Float(6.5 + 11.5 + 2.5));
+    assert_eq!(
+        host.vars.get("tag"),
+        Some(&ScriptValue::Str(format!("{}:6.5:6.5", host.entity_id())))
+    );
+
+    // 6) Auto-invoked `fn on_tick()` honors exact MAX_CALL_DEPTH (starting at call_depth = 1).
+    let deep_on_tick = r#"
+fn recurse(n) {
+    if n <= 0 { return 0; }
+    return recurse(n - 1);
+}
+fn on_tick() {
+    return recurse(64);
+}
+"#;
+    let deep_prog = parse_program(deep_on_tick).unwrap();
+    let (err, used) = evaluate_program(&deep_prog, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_call_depth_exceeded");
+    assert!(used > 0);
+}

@@ -15,7 +15,7 @@
 //! optional `platform_mock` (a `{policy, platform}` JSON file beside the tape) is applied with
 //! `debug_platform_mock` after every prepare, before the binding call (B10); its optional
 //! `entropy` (32 hex digits) becomes `ENGINE_PLATFORM_ENTROPY` before every prepare, with the
-//! prepare ordinal XORed into the last byte so a relaunch gets a new session id (EI-791).
+//! prepare ordinal XORed into the last byte so a relaunch gets a new session id.
 use engine_desktop::native::mobile::ffi::{
     EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_lose_device, debug_platform_mock,
     debug_report,
@@ -30,7 +30,6 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-#[allow(dead_code)]
 #[path = "../../../examples/platform-fixture-mobile/game/src/lib.rs"]
 mod platform_mobile;
 

@@ -395,3 +395,122 @@ pub fn publish_contacts<const D: u8>(
     *world.resource_mut::<ContactState<D>>().unwrap() = next;
     Ok(())
 }
+
+/// Shared plugin builder for 2D/3D contact observation plugins.
+#[doc(hidden)]
+pub fn build_contacts_plugin<const D: u8>(
+    builder: &mut EngineBuilder,
+    physics_state_resource: &'static str,
+    missing_physics_error: &'static str,
+    observe_system: &'static str,
+    after_step: &'static str,
+    notifications: bool,
+    sample: crate::SystemFn,
+) -> Result<(), String> {
+    if builder.resource_scope(physics_state_resource).is_none() {
+        return Err(missing_physics_error.into());
+    }
+    register_contact_observations::<D>(builder, notifications)?;
+    let mut descriptor = crate::SystemDescriptor::new(observe_system)
+        .after(after_step)
+        .reads(physics_state_resource)
+        .writes(contact_frame_name::<D>());
+    if notifications {
+        descriptor = descriptor.writes(ContactEvent::<D>::NAME);
+    }
+    builder.add_system(descriptor, sample)?;
+    Ok(())
+}
+
+/// Deduplicate and sort raw solver contact IDs (masking out Rapier's NEW_CONTACT_BIT)
+/// using stack storage for manifolds up to 16 contacts and reusing `overflow` otherwise.
+#[doc(hidden)]
+pub fn dedup_solver_contact_ids<'a>(
+    raw_ids: impl ExactSizeIterator<Item = u32>,
+    stack: &'a mut [u32; 16],
+    overflow: &'a mut Vec<u32>,
+) -> &'a [u32] {
+    if raw_ids.len() <= stack.len() {
+        let mut stack_len = 0usize;
+        for raw in raw_ids {
+            stack[stack_len] = raw & 0x7fff_ffff;
+            stack_len += 1;
+        }
+        let slice = &mut stack[..stack_len];
+        slice.sort_unstable();
+        let mut dedup_len = 0usize;
+        for i in 0..slice.len() {
+            if dedup_len == 0 || slice[i] != slice[dedup_len - 1] {
+                slice[dedup_len] = slice[i];
+                dedup_len += 1;
+            }
+        }
+        &stack[..dedup_len]
+    } else {
+        overflow.clear();
+        overflow.extend(raw_ids.map(|raw| raw & 0x7fff_ffff));
+        overflow.sort_unstable();
+        overflow.dedup();
+        overflow.as_slice()
+    }
+}
+
+/// Construct a canonically oriented `ContactPoint`, swapping endpoints and negating
+/// the normal when `swapped` is true.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn build_contact_point(
+    ordinal: usize,
+    contact: u32,
+    clustered: bool,
+    subshape1: u32,
+    subshape2: u32,
+    mut first_point: [f32; 3],
+    mut second_point: [f32; 3],
+    mut normal: [f32; 3],
+    swapped: bool,
+    normal_impulse: Option<f32>,
+) -> Result<ContactPoint, String> {
+    let (mut first_subshape, mut second_subshape) = (
+        (!clustered).then_some(subshape1),
+        (!clustered).then_some(subshape2),
+    );
+    if swapped {
+        std::mem::swap(&mut first_point, &mut second_point);
+        std::mem::swap(&mut first_subshape, &mut second_subshape);
+        normal = normal.map(|v| -v);
+    }
+    Ok(ContactPoint {
+        manifold: u32::try_from(ordinal).map_err(|_| "Contact manifold ordinal overflow")?,
+        contact,
+        first_subshape,
+        second_subshape,
+        first_point,
+        second_point,
+        normal,
+        separation: contact_separation(first_point, second_point, normal),
+        normal_impulse,
+    })
+}
+
+/// Build a canonically ordered `ContactPair` from raw entity IDs and incarnation generations.
+#[doc(hidden)]
+pub fn build_contact_pair(
+    id1: &str,
+    gen1: u64,
+    id2: &str,
+    gen2: u64,
+    swapped: bool,
+    points: Vec<ContactPoint>,
+) -> ContactPair {
+    let pin1 = EntityLifetime {
+        entity_id: id1.to_owned(),
+        generation: gen1,
+    };
+    let pin2 = EntityLifetime {
+        entity_id: id2.to_owned(),
+        generation: gen2,
+    };
+    let (first, second) = if swapped { (pin2, pin1) } else { (pin1, pin2) };
+    ContactPair::new(first, second, points)
+}

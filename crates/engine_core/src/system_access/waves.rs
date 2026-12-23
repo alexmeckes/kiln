@@ -3,7 +3,8 @@
 
 use super::{
     COMMANDS, CheckedSystemFn, ENTITIES, JOBS, ParallelOutput, ParallelSystemFn,
-    ParallelWriteSystemFn, RESERVATIONS, ReadWorld, SCOPES, SystemRunner, SystemWorld, VALUES,
+    ParallelWriteSystemFn, RESERVATIONS, ReadWorld, SCOPES, SystemActiveCheckFn, SystemRunner,
+    SystemWorld, VALUES,
 };
 use crate::*;
 use std::cell::RefCell;
@@ -130,6 +131,8 @@ pub struct StagePlanSummary {
     pub total_systems: usize,
     pub total_waves: usize,
     pub parallel_waves: usize,
+    #[serde(default)]
+    pub parallel_systems: usize,
     pub max_wave_width: usize,
     pub waves: Vec<ParallelWave>,
     pub conflicts: Vec<SystemConflict>,
@@ -212,7 +215,7 @@ impl StagePlan {
                             })),
                         }
                     }
-                    SystemRunner::Parallel(_) | SystemRunner::ParallelWrite(_) => {
+                    SystemRunner::Parallel(_, _) | SystemRunner::ParallelWrite(_, _) => {
                         PlannedSystem {
                             descriptor: system.descriptor.clone(),
                             mode: SystemMode::Parallel,
@@ -346,6 +349,11 @@ impl StagePlan {
             .iter()
             .filter(|wave| wave.system_indices.len() >= 2)
             .count();
+        let parallel_systems = waves
+            .iter()
+            .filter(|wave| wave.system_indices.len() >= 2)
+            .map(|wave| wave.system_indices.len())
+            .sum();
         let max_wave_width = waves
             .iter()
             .map(|wave| wave.system_indices.len())
@@ -355,6 +363,7 @@ impl StagePlan {
             total_systems: self.systems.len(),
             total_waves: waves.len(),
             parallel_waves,
+            parallel_systems,
             max_wave_width,
             waves,
             conflicts,
@@ -367,8 +376,17 @@ impl RegisteredSystem {
     pub(crate) fn is_parallel(&self) -> bool {
         matches!(
             self.run,
-            SystemRunner::Parallel(_) | SystemRunner::ParallelWrite(_)
+            SystemRunner::Parallel(_, _) | SystemRunner::ParallelWrite(_, _)
         )
+    }
+
+    #[inline]
+    pub(crate) fn is_active(&self, world: &EngineWorld, tick: &TickContext) -> bool {
+        match self.run {
+            SystemRunner::Parallel(_, Some(check))
+            | SystemRunner::ParallelWrite(_, Some(check)) => check(world, tick),
+            _ => true,
+        }
     }
 
     pub(crate) fn invoke_parallel_into(
@@ -391,14 +409,14 @@ impl RegisteredSystem {
             violation: RefCell::new(None),
         };
         match self.run {
-            SystemRunner::Parallel(run) => {
+            SystemRunner::Parallel(run, _) => {
                 let result = run(&view, tick, &mut output.commands);
                 match view.violation.into_inner() {
                     Some(error) => Err(error),
                     None => result,
                 }
             }
-            SystemRunner::ParallelWrite(run) => {
+            SystemRunner::ParallelWrite(run, _) => {
                 let reused = std::mem::take(output);
                 let mut buffer = ParallelWriteBuffer::from_output(
                     &world.registry,
@@ -428,7 +446,7 @@ impl RegisteredSystem {
     ) -> Result<(), String> {
         match self.run {
             SystemRunner::Trusted(_) | SystemRunner::Checked(_) => self.invoke(world, tick),
-            SystemRunner::Parallel(_) | SystemRunner::ParallelWrite(_) => {
+            SystemRunner::Parallel(_, _) | SystemRunner::ParallelWrite(_, _) => {
                 let run_result = self.invoke_parallel_into(world, tick, output);
                 let final_result = match run_result {
                     Ok(()) => output.apply_all_in_place(world),
@@ -461,7 +479,7 @@ impl RegisteredSystem {
                     None => result,
                 }
             }
-            SystemRunner::Parallel(_) | SystemRunner::ParallelWrite(_) => {
+            SystemRunner::Parallel(_, _) | SystemRunner::ParallelWrite(_, _) => {
                 let mut output = ParallelOutput::default();
                 self.invoke_with_output(world, tick, &mut output)
             }
@@ -490,7 +508,21 @@ impl EngineBuilder {
         descriptor: SystemDescriptor,
         run: ParallelSystemFn,
     ) -> Result<&mut Self, String> {
-        add_parallel(&mut self.systems, descriptor, run)?;
+        add_parallel(&mut self.systems, descriptor, None, run)?;
+        Ok(self)
+    }
+
+    /// Register a read-only parallel tick system with a fast-path dormancy predicate.
+    ///
+    /// When `active_check(world, tick)` returns `false` on an untraced step, the system is
+    /// skipped before worker-pool dispatch so waves with `<= 1` active system avoid pool wakes.
+    pub fn add_parallel_system_when(
+        &mut self,
+        descriptor: SystemDescriptor,
+        active_check: SystemActiveCheckFn,
+        run: ParallelSystemFn,
+    ) -> Result<&mut Self, String> {
+        add_parallel(&mut self.systems, descriptor, Some(active_check), run)?;
         Ok(self)
     }
 
@@ -506,7 +538,45 @@ impl EngineBuilder {
         descriptor: SystemDescriptor,
         run: ParallelWriteSystemFn,
     ) -> Result<&mut Self, String> {
-        add_parallel_write(&mut self.systems, descriptor, run)?;
+        add_parallel_write(&mut self.systems, descriptor, None, run)?;
+        Ok(self)
+    }
+
+    /// Register a disjoint-write parallel tick system with a fast-path dormancy predicate.
+    ///
+    /// When `active_check(world, tick)` returns `false` on an untraced step, the system is
+    /// skipped before worker-pool dispatch so waves with `<= 1` active system avoid pool wakes.
+    pub fn add_parallel_write_system_when(
+        &mut self,
+        descriptor: SystemDescriptor,
+        active_check: SystemActiveCheckFn,
+        run: ParallelWriteSystemFn,
+    ) -> Result<&mut Self, String> {
+        add_parallel_write(&mut self.systems, descriptor, Some(active_check), run)?;
+        Ok(self)
+    }
+
+    /// Append a read access declaration to an already-registered tick system and refresh
+    /// its precomputed access index (used by optional plugins extending built-in systems).
+    pub fn add_system_read(
+        &mut self,
+        system_name: &str,
+        read: impl Into<String>,
+    ) -> Result<&mut Self, String> {
+        let Some(system) = self
+            .systems
+            .iter_mut()
+            .find(|s| s.descriptor.name == system_name)
+        else {
+            return Err(format!("Unknown system {system_name}"));
+        };
+        let read = read.into();
+        if !system.descriptor.reads.contains(&read) {
+            system.descriptor.reads.push(read);
+            if system.access.is_some() {
+                system.access = Some(Arc::new(AccessIndex::from_descriptor(&system.descriptor)));
+            }
+        }
         Ok(self)
     }
 
@@ -588,6 +658,7 @@ fn add(
 fn add_parallel(
     systems: &mut Vec<RegisteredSystem>,
     descriptor: SystemDescriptor,
+    active_check: Option<SystemActiveCheckFn>,
     run: ParallelSystemFn,
 ) -> Result<(), String> {
     if descriptor.name.is_empty()
@@ -608,7 +679,7 @@ fn add_parallel(
     let access = Some(Arc::new(AccessIndex::from_descriptor(&descriptor)));
     systems.push(RegisteredSystem {
         descriptor,
-        run: SystemRunner::Parallel(run),
+        run: SystemRunner::Parallel(run, active_check),
         access,
     });
     Ok(())
@@ -617,6 +688,7 @@ fn add_parallel(
 fn add_parallel_write(
     systems: &mut Vec<RegisteredSystem>,
     descriptor: SystemDescriptor,
+    active_check: Option<SystemActiveCheckFn>,
     run: ParallelWriteSystemFn,
 ) -> Result<(), String> {
     if descriptor.name.is_empty()
@@ -641,7 +713,7 @@ fn add_parallel_write(
     let access = Some(Arc::new(AccessIndex::from_descriptor(&descriptor)));
     systems.push(RegisteredSystem {
         descriptor,
-        run: SystemRunner::ParallelWrite(run),
+        run: SystemRunner::ParallelWrite(run, active_check),
         access,
     });
     Ok(())
@@ -653,13 +725,13 @@ pub(crate) fn validate(registry: &Registry, systems: &[RegisteredSystem]) -> Res
             continue;
         }
         let d = &system.descriptor;
-        if matches!(system.run, SystemRunner::Parallel(_)) && !d.writes.is_empty() {
+        if matches!(system.run, SystemRunner::Parallel(_, _)) && !d.writes.is_empty() {
             return Err(format!(
                 "Parallel system {} must not declare direct writes",
                 d.name
             ));
         }
-        if matches!(system.run, SystemRunner::ParallelWrite(_))
+        if matches!(system.run, SystemRunner::ParallelWrite(_, _))
             && let Some(cap) = d.writes.iter().find(|name| capability_bit(name) != 0)
         {
             return Err(format!(
@@ -772,7 +844,7 @@ fn stage_plan(systems: &[RegisteredSystem]) -> Value {
         }
     }
     json!({
-        "systems": systems.iter().map(|s| json!({"name":s.descriptor.name,"mode":match s.run {SystemRunner::Trusted(_)=>"trusted",SystemRunner::Checked(_)=>"checked",SystemRunner::Parallel(_)|SystemRunner::ParallelWrite(_)=>"parallel"}})).collect::<Vec<_>>(),
+        "systems": systems.iter().map(|s| json!({"name":s.descriptor.name,"mode":match s.run {SystemRunner::Trusted(_)=>"trusted",SystemRunner::Checked(_)=>"checked",SystemRunner::Parallel(_, _)|SystemRunner::ParallelWrite(_, _)=>"parallel"}})).collect::<Vec<_>>(),
         "declared_conflicts":conflicts
     })
 }
@@ -810,7 +882,7 @@ pub(crate) fn descriptor(system: &RegisteredSystem) -> Value {
         SystemRunner::Checked(_) => {
             value["access_enforcement"] = json!("checked");
         }
-        SystemRunner::Parallel(_) | SystemRunner::ParallelWrite(_) => {
+        SystemRunner::Parallel(_, _) | SystemRunner::ParallelWrite(_, _) => {
             value["access_enforcement"] = json!("parallel");
         }
     }

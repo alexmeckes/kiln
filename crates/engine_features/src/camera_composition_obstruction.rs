@@ -148,9 +148,7 @@ fn point_valid(p: [f32; 3]) -> bool {
 pub fn validate_camera_composition_obstruction_state(
     s: &CameraCompositionObstructionState,
 ) -> Result<(), String> {
-    if serde_json::to_vec(s).map_err(|e| e.to_string())?.len()
-        > MAX_CAMERA_COMPOSITION_OBSTRUCTION_BYTES
-    {
+    if crate::json_exceeds_limit(s, MAX_CAMERA_COMPOSITION_OBSTRUCTION_BYTES)? {
         return Err("Final camera obstruction byte capacity exceeded".into());
     }
     if let Some(c) = &s.config {

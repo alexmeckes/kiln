@@ -269,10 +269,14 @@ pub fn resolved_root_motion_intent(
     }
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
-    if world.query::<MotionWarp>().len() > 16 {
+    if !world.has_component_type::<MotionWarp>() {
+        return Ok(());
+    }
+    let ids = world.query::<MotionWarp>();
+    if ids.len() > 16 {
         return Err("At most16 motion-warp rigs per scene".into());
     }
-    for id in world.query::<MotionWarp>() {
+    for id in ids {
         if world.get::<MotionWarpState>(&id).is_none() {
             sample_motion_warp(world, &id)?;
         }
@@ -292,30 +296,127 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     }
     Ok(())
 }
-pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    if world.query::<MotionWarp>().len() > 16 {
-        return Err("At most16 motion-warp rigs per scene".into());
+
+fn target_frame_read(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+    target: &str,
+) -> Result<[[f32; 4]; 4], String> {
+    if world.get::<engine_core::Transform>(target)?.is_none() {
+        return Err("Warp target requires Transform".into());
     }
-    for id in world.query::<MotionWarp>() {
-        let d = world.get::<MotionWarp>(&id).unwrap();
-        definition(d)?;
-        target_frame(world, &id, &d.target)?;
-        frame(world.world_matrix(&id)?.to_cols_array_2d())?;
-        let s = world
-            .get::<MotionWarpState>(&id)
-            .ok_or("Missing sampled warp state")?;
-        if s.sampled_tick > world.tick()
-            || (s.sampled.generation == d.generation && s.sampled != *d)
-        {
-            return Err(
-                "Warp definition changed without a new generation or invalid future clock".into(),
-            );
+    let mut current = Some(target);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut count = 0usize;
+    while let Some(node) = current {
+        if !seen.insert(node) || count > 256 {
+            return Err("IK hierarchy is cyclic or exceeds 256 ancestors".into());
         }
-        resolved_root_motion_intent(world, &id)?;
+        if node == id || world.get::<crate::Joint>(node)?.is_some() {
+            return Err("Warp target must be outside the animated rig hierarchy".into());
+        }
+        count += 1;
+        current = world.parent(node)?;
     }
-    for id in world.query::<MotionWarpState>() {
-        if world.get::<MotionWarp>(&id).is_none() {
-            return Err("Orphan warp state".into());
+    let m = world.world_matrix(target)?.to_cols_array_2d();
+    frame(m)?;
+    Ok(m)
+}
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    _: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<MotionWarp>() {
+        return Ok(());
+    }
+    let mut updates = Vec::new();
+    let mut count = 0usize;
+    for (id, d) in world.iter::<MotionWarp>()? {
+        count += 1;
+        if count > 16 {
+            return Err("At most16 motion-warp rigs per scene".into());
+        }
+        definition(d)?;
+        let source = world
+            .get::<RootMotionState>(id)?
+            .ok_or("Warp requires sampled RootMotion")?
+            .clone();
+        let previous = world.get::<MotionWarpState>(id)?;
+        if let Some(p) = previous
+            && p.sampled.generation == d.generation
+            && p.sampled != *d
+        {
+            return Err("Change motion-warp generation when changing its definition".into());
+        }
+        let before = previous
+            .filter(|p| p.sampled.generation == d.generation)
+            .and_then(|p| {
+                if p.sampled_tick == world.tick() {
+                    p.before.clone()
+                } else {
+                    p.progress.clone()
+                }
+            });
+        let s = reduce(MotionWarpState {
+            sampled: d.clone(),
+            source,
+            sampled_tick: world.tick(),
+            rig_frame: world.world_matrix(id)?.to_cols_array_2d(),
+            target_frame: target_frame_read(world, id, &d.target)?,
+            before,
+            progress: None,
+            local_delta: [0.; 3],
+            delta_yaw: 0.,
+            translation_correction: [0.; 3],
+            yaw_correction: 0.,
+            endpoint_error: [0.; 3],
+            capped: false,
+        })?;
+        updates.push((id.to_owned(), s));
+    }
+    if !updates.is_empty() {
+        out.set_components(updates)?;
+    }
+    Ok(())
+}
+pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    let has_warp = world.has_component_type::<MotionWarp>();
+    let has_state = world.has_component_type::<MotionWarpState>();
+    if !has_warp && !has_state {
+        return Ok(());
+    }
+    if has_warp {
+        let mut count = 0usize;
+        for (view, d) in world.iter_views_with::<MotionWarp>() {
+            count += 1;
+            if count > 16 {
+                return Err("At most16 motion-warp rigs per scene".into());
+            }
+            let id = view.id();
+            definition(d)?;
+            target_frame(world, id, &d.target)?;
+            frame(world.world_matrix(id)?.to_cols_array_2d())?;
+            let s = view
+                .get::<MotionWarpState>()
+                .ok_or("Missing sampled warp state")?;
+            if s.sampled_tick > world.tick()
+                || (s.sampled.generation == d.generation && s.sampled != *d)
+            {
+                return Err(
+                    "Warp definition changed without a new generation or invalid future clock"
+                        .into(),
+                );
+            }
+            resolved_root_motion_intent(world, id)?;
+        }
+    }
+    if has_state {
+        for (view, _) in world.iter_views_with::<MotionWarpState>() {
+            if view.get::<MotionWarp>().is_none() {
+                return Err("Orphan warp state".into());
+            }
         }
     }
     Ok(())

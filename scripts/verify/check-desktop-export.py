@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Build and exercise an actual desktop package on its native operating system.
 
-Requires a built engine_cli and web/pkg. The default fixture is authored through
-MCP. --project/--scene instead exercises a compiled independent game. Native
-WebView and Rust/wgpu launches require an interactive desktop. --backend native
-selects the native Rust player; webgl retains the WebView acceptance path.
---verify-only limits evidence to packaging/integrity, never rendering or saved play.
+Requires a built engine_cli (and web/pkg for webgl or --include-web). The default
+fixture is authored through MCP. --project/--scene instead exercises a compiled
+independent game. Native WebView and Rust/wgpu launches require an interactive
+desktop. --backend native selects the pure-native Rust player (skipping Wasm by
+default unless --include-web is also passed); webgl retains the WebView acceptance
+path. --verify-only limits evidence to packaging/integrity, never rendering or
+saved play.
 """
 import argparse
 import pathlib as _kiln_pathlib, sys as _kiln_sys
@@ -266,9 +268,12 @@ def main():
     parser.add_argument("--project", type=Path)
     parser.add_argument("--scene", default="scenes/main.scene.json")
     parser.add_argument("--backend", choices=("webgl", "native"), default="webgl")
+    parser.add_argument("--include-web", action="store_true")
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--keep-build-cache", action="store_true")
     args = parser.parse_args()
+    if args.include_web and args.backend != "native":
+        parser.error("--include-web requires --backend native")
     target = {"Darwin": "macos", "Windows": "windows"}.get(platform.system())
     assert target, "Native desktop acceptance requires macOS or Windows"
     output = args.output.resolve()
@@ -303,6 +308,8 @@ def main():
             "--target", target, "--app-id", app_id, "--app-name", "Desktop Acceptance",
             "--app-version", "1.0.0", "--backend", args.backend, "--output", package,
         ]
+        if args.include_web:
+            arguments.append("--include-web")
         receipt = cli(engine, arguments, output / "export")
         report["export"] = receipt
         checks.append("public export produces a native package")
@@ -320,6 +327,12 @@ def main():
             require(not any(Path(payload["path"]).suffix in (".js", ".wasm")
                             for payload in manifest["payloads"]),
                     "Native delivery unexpectedly contains browser executable payloads")
+            if args.include_web:
+                require(receipt.get("web_build") is None,
+                        f"Expected paired web build with --include-web, got: {receipt.get('web_build')}")
+            else:
+                require(receipt.get("web_build") == {"status": "skipped", "reason": "native_backend_default"},
+                        f"Expected pure-native default export without web build, got: {receipt.get('web_build')}")
         checks.append("receipt hashes account for every delivered file")
         cli(engine, arguments, output / "collision", expected_error="output_exists")
         checks.append("existing output is never replaced")

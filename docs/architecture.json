@@ -163,10 +163,63 @@
         "bundled-arena"
       ]
     },
+    "engine_dylib": {
+      "role": "composition",
+      "normal": [
+        "engine_core",
+        "engine_features",
+        "engine_model",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_cli_core": {
+      "role": "authoring",
+      "normal": [],
+      "build": [],
+      "dev": []
+    },
+    "engine_cli_package": {
+      "role": "authoring",
+      "normal": [
+        "engine_cli_core",
+        "engine_desktop",
+        "engine_platform_host"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_cli_inspect": {
+      "role": "authoring",
+      "normal": [
+        "engine_cli_core",
+        "engine_core",
+        "engine_features",
+        "engine_model",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": [
+        "engine_assets"
+      ]
+    },
+    "engine_cli_toolchain": {
+      "role": "authoring",
+      "normal": [
+        "engine_cli_core"
+      ],
+      "build": [],
+      "dev": []
+    },
     "engine_cli": {
       "role": "authoring",
       "normal": [
         "engine_assets",
+        "engine_cli_core",
+        "engine_cli_inspect",
+        "engine_cli_package",
+        "engine_cli_toolchain",
         "engine_core",
         "engine_desktop",
         "engine_features",

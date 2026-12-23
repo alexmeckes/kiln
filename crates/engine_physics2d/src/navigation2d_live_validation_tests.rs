@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use crate::navigation2d::test_fixture as fixture;
 
 #[path = "../examples/support/composition_scaling.rs"]
-#[allow(dead_code)]
 mod composition;
 
 fn running_state() -> NavigationAgentState2d {

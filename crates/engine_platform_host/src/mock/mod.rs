@@ -1,4 +1,4 @@
-//! The deterministic stand-in for the device (PS-4b).
+//! The deterministic stand-in for the device.
 //!
 //! * [`MockProvider`] implements [`PlatformProvider`] from a seeded [`MockPolicy`] and speaks
 //!   only `engine.platform.port@1` events. Every event it emits is serialized and read back
@@ -901,7 +901,7 @@ impl MockProvider {
 
     /// A provider around an existing store, born at `launch_tick`: scripted events of an
     /// earlier tick belong to a process that is gone. The policy is validated first, so the
-    /// provider never builds an event from an out-of-range value (EI-439).
+    /// provider never builds an event from an out-of-range value.
     pub fn with_store(
         policy: MockPolicy,
         store: MockStore,

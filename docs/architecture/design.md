@@ -8,7 +8,7 @@ Audience: Engine implementers, coding agents, and developers creating games
 
 The [agent-first architecture decision](agent-first-architecture.md) refines the development surface for coding-agent authorship. The current [tracked asset workflow](../reference/asset-pipeline.md) implements reviewed import plans, ownership-aware merges and atomic recipe/scene publication; broader design statements remain subject to implementation status.
 
-Shipping monetized mobile games is proposed in six designs that are **not implemented**: [platform services](platform-services.md) (ads, purchases, notifications, analytics, remote config and the wall clock as recorded host facts with exactly-once grants), [big numbers](../reference/big-numbers.md), [mobile hosts](mobile-hosts.md) (embeddable native shells and a WebView host), the [release pipeline](release-pipeline.md), the [device lab](device-lab.md) and [pixel presentation](pixel-presentation.md) for low-resolution 3D. [Implementation status](../history/implementation-status.md) remains authoritative.
+Shipping monetized mobile games is proposed in six designs that are **not implemented**: [platform services](platform-services.md) (ads, purchases, notifications, analytics, remote config and the wall clock as recorded host facts with exactly-once grants), [big numbers](../reference/big-numbers.md), [mobile hosts](mobile-hosts.md) (embeddable native shells and a WebView host), the [release pipeline](release-pipeline.md), the [device lab](device-lab.md) and [pixel presentation](pixel-presentation.md) for low-resolution 3D. Implementation status remains authoritative.
 
 A [stylized pixel UI](../reference/ui-stylized.md) design, also **not implemented** and approved on 2026-10-27, adds per-state button faces, overshoot easing, text outlines and shadows, bitmap fonts, an integer UI-pixel layout grid and collection rows with their own buttons.
 
@@ -18,11 +18,11 @@ Build a Rust game engine for complete 2D and 3D browser games, with coding agent
 
 The engine owns its project format, authoring operations, simulation boundary, renderer integration, asset pipeline, and inspection protocol. It reuses established libraries for lower-level infrastructure. The defining product capability is the complete authoring and verification loop; rendering quality, browser performance, and human usability must support that loop.
 
-This document proposes the architecture and its delivery gates. A generic kernel, reusable physics and gameplay plugins, persistent Studio, MCP tools, and assertion runner now exist; see the [implementation status](../history/implementation-status.md) for what is actually implemented and verified. Unlisted design contracts remain proposed. Numerical budgets are initial engineering targets, subject to an explicit baseline review. `engine` is a placeholder command name, not a selected product name.
+This document proposes the architecture and its delivery gates. A generic kernel, reusable physics and gameplay plugins, persistent Studio, MCP tools, and assertion runner now exist; see the implementation status for what is actually implemented and verified. Unlisted design contracts remain proposed. Numerical budgets are initial engineering targets, subject to an explicit baseline review. `engine` is a placeholder command name, not a selected product name.
 
 Reading guide: [architecture](#system-architecture), [project model](#project-model-and-persistence), [transactions](#transactions-and-concurrent-editing), [agent API](#agent-and-editor-protocol), [verification](#verification-and-agent-evaluation), and [milestones](#milestones-and-exit-gates).
 
-The [adversarial review record](../history/adversarial-review.md) records the failure cases addressed in version 0.2 and the implementation tests they require. Design review does not establish that those tests already pass.
+The adversarial review record records the failure cases addressed in version 0.2 and the implementation tests they require. Design review does not establish that those tests already pass.
 
 ## Core decisions
 
@@ -68,7 +68,7 @@ Before declaring the engine generally usable, build a second game: a 2D turn-bas
 | Public preview | Both reference games, usable editor, bounded agent tools, mobile and compatibility profiles, migration fixtures, documentation, and published evaluation results |
 | Later extensions | More sophisticated animation tools, richer materials, additional authoring automation, optional scripting, and remote collaboration |
 
-MMO infrastructure, hosted accounts/matchmaking/NAT traversal/relay/WebSocket transport, built-in TLS termination, console platforms, photorealistic rendering, advanced cinematic tooling, an asset marketplace, and a hosted model orchestration service remain outside scope. While authoritative multiplayer was originally outside the initial releases, a bounded 8-peer authoritative multiplayer protocol with both browser loopback/same-host HTTP clients and native desktop TCP loopback/LAN co-op clients (up to 512 replicated view entities per peer, with dense hordes using compact game-owned `engine.sprite_batches@1` resources; no rollback server) has since been implemented—see [authoritative multiplayer](multiplayer.md) and [implementation status](../history/implementation-status.md#authoritative-multiplayer).
+MMO infrastructure, hosted accounts/matchmaking/NAT traversal/relay/WebSocket transport, built-in TLS termination, console platforms, photorealistic rendering, advanced cinematic tooling, an asset marketplace, and a hosted model orchestration service remain outside scope. While authoritative multiplayer was originally outside the initial releases, a bounded 8-peer authoritative multiplayer protocol with both browser loopback/same-host HTTP clients and native desktop TCP loopback/LAN co-op clients (up to 512 replicated view entities per peer, with dense hordes using compact game-owned `engine.sprite_batches@1` resources; no rollback server) has since been implemented—see [authoritative multiplayer](multiplayer.md) and implementation status.
 
 ## System architecture
 

@@ -1,12 +1,14 @@
 //! Read-only skeletal collider fitting under the original scene/catalog guards.
 use super::*;
+
+#[cfg(feature = "physics3d")]
 pub(super) fn prepare(
     project: &Project,
     scene: &str,
     rig: &str,
     document_revision: &str,
     validation_catalog: &str,
-    options: engine_physics::RagdollFitOptions,
+    options: RagdollFitOptions,
 ) -> Result<Value, CliError> {
     let loaded = project.observe_authoring_scene(scene)?;
     if let Some(details) = loaded.guard_conflict(Some(document_revision), Some(validation_catalog))
@@ -59,4 +61,20 @@ pub(super) fn prepare(
         "Rest-pose bone segments, not a skinned-surface envelope. Single-child capsules; terminal/branch spheres or explicit local tails. Uniform-density masses and free spherical parent joints; review anatomy/limits before guarded publication."
     );
     Ok(result)
+}
+
+#[cfg(not(feature = "physics3d"))]
+pub(super) fn prepare(
+    _project: &Project,
+    _scene: &str,
+    _rig: &str,
+    _document_revision: &str,
+    _validation_catalog: &str,
+    _options: RagdollFitOptions,
+) -> Result<Value, CliError> {
+    Err(CliError::new(
+        "physics3d_disabled",
+        "3D ragdoll fitting requires the physics3d feature (set build.physics3d = true in engine.toml)",
+        json!({"field": "build.physics3d"}),
+    ))
 }

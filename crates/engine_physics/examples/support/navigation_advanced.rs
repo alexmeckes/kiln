@@ -1,4 +1,5 @@
 //! Engine-only traversal/avoidance fixture, independent of game policy.
+#![allow(dead_code)]
 use engine_core::{EngineBuilder, InputState, Transform};
 use engine_features::*;
 use engine_model::{EntityDef, Scene};
@@ -374,7 +375,6 @@ pub fn triangle_preparation() -> Result<Value, String> {
 
 /// One wide floor must remain routable around a moving carving box. Pending
 /// live edits do not replace the last sampled obstacle geometry during restore.
-#[allow(dead_code)] // Used by a dedicated conformance binary.
 pub fn run_carving() -> Result<Value, String> {
     let mut source = scene(false);
     source.entities.remove(RIGHT);
@@ -478,15 +478,12 @@ pub fn run_carving() -> Result<Value, String> {
     Ok(json!({"frames":frames,"checkpoint":live.checkpoint()?}))
 }
 
-#[allow(dead_code)] // Used by a dedicated conformance binary.
 pub fn run_carrier(blocked: bool) -> Result<Value, String> {
     run_carrier_case(blocked, false)
 }
-#[allow(dead_code)] // Used by a dedicated conformance binary.
 pub fn run_carrier_case(blocked: bool, horizontal: bool) -> Result<Value, String> {
     run_carrier_options(blocked, horizontal, false)
 }
-#[allow(dead_code)] // Also shared by the rotating-carrier fixture.
 pub fn run_carrier_yaw() -> Result<Value, String> {
     run_carrier_options(false, false, true)
 }
@@ -721,7 +718,6 @@ fn run_carrier_options(blocked: bool, horizontal: bool, rotating: bool) -> Resul
     Ok(json!({"blocked":blocked,"phases":phases,"frames":frames,"checkpoint":live.checkpoint()?}))
 }
 
-#[allow(dead_code)] // Used by a dedicated conformance binary.
 pub fn run_carrier_velocity_edit() -> Result<Value, String> {
     let mut source = scene(false);
     source.entities.clear();

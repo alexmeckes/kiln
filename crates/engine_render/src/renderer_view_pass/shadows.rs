@@ -23,18 +23,42 @@ impl SceneRenderer {
         lighting2d_active: bool,
         lighting2d_scratch: Option<&lighting2d::Uniforms>,
     ) -> Result<ShadowPlan, RenderError> {
-        let (mut lights, light_count) = if presence.light {
-            lighting::extract(entities).map_err(error)?
-        } else {
-            ([lighting::LightUniform::default(); lighting::MAX_LIGHTS], 0)
-        };
-        let local_plan = if light_count > 0 {
-            local_shadows::plan(entities, &mut lights).map_err(error)?
-        } else {
-            local_shadows::Plan {
-                projections: [Mat4::IDENTITY.to_cols_array_2d(); local_shadows::MAX_FACES],
-                faces: 0,
+        let (lights, light_count, local_plan) = if presence.light {
+            let entities_ptr = entities.as_ptr() as usize;
+            let entities_len = entities.len();
+            if let Some(cached) = &self.frame_lights
+                && cached.entities_ptr == entities_ptr
+                && cached.entities_len == entities_len
+            {
+                (cached.lights, cached.light_count, cached.local_plan.clone())
+            } else {
+                let (mut lights, light_count) = lighting::extract(entities).map_err(error)?;
+                let local_plan = if light_count > 0 {
+                    local_shadows::plan(entities, &mut lights).map_err(error)?
+                } else {
+                    local_shadows::Plan {
+                        projections: [Mat4::IDENTITY.to_cols_array_2d(); local_shadows::MAX_FACES],
+                        faces: 0,
+                    }
+                };
+                self.frame_lights = Some(FrameLightsCache {
+                    entities_ptr,
+                    entities_len,
+                    lights,
+                    light_count,
+                    local_plan: local_plan.clone(),
+                });
+                (lights, light_count, local_plan)
             }
+        } else {
+            (
+                [lighting::LightUniform::default(); lighting::MAX_LIGHTS],
+                0,
+                local_shadows::Plan {
+                    projections: [Mat4::IDENTITY.to_cols_array_2d(); local_shadows::MAX_FACES],
+                    faces: 0,
+                },
+            )
         };
         self.local_shadow_faces = if self.shadows { local_plan.faces } else { 0 };
         // The shadow maps exist from the first frame that samples them.
@@ -149,8 +173,23 @@ impl SceneRenderer {
                 1. / self.shadow_size as f32,
             ],
         };
-        self.queue
-            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniforms));
+        let camera_unchanged = self
+            .camera_uniforms_uploaded
+            .as_deref()
+            .is_some_and(|prev| bytemuck::bytes_of(prev) == bytemuck::bytes_of(&uniforms));
+        if !camera_unchanged {
+            self.queue
+                .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniforms));
+            if let Some(cached) = self.camera_uniforms_uploaded.as_deref_mut() {
+                *cached = uniforms;
+            } else {
+                self.camera_uniforms_uploaded = Some(Box::new(uniforms));
+            }
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            {
+                self.camera_uniform_uploads += 1;
+            }
+        }
         if lighting2d_active {
             let lighting2d = lighting2d_scratch.expect("active lighting2d scratch");
             let unchanged = self
@@ -202,13 +241,19 @@ impl SceneRenderer {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_shadow_passes(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
+        entities: &[RenderEntity],
+        exclude_view_textures: bool,
+        presence: EntityPresence,
         plan: &ShadowPlan,
         batches: &[Batch],
         instances: &[Instance],
         instance_world_bounds: &[(Vec3, Vec3)],
+        visible_shadow: &mut Vec<(usize, bool)>,
+        visible_instances: &mut Vec<u32>,
     ) {
         if self.shadows && plan.casters && plan.cascade_count == 2 {
             let (far_buffer, _) = self.far_shadow_uniforms.get_or_insert_with(|| {
@@ -234,10 +279,25 @@ impl SceneRenderer {
                 });
                 (buffer, group)
             });
-            let mut far_uniforms = plan.uniforms;
+            // Shadow vertex/fragment shaders read only `light_projection` and `lights_info.z`
+            // (presentation_time). Excluding view-dependent camera matrices lets static far
+            // cascade uniforms skip redundant GPU uploads across multi-view frames.
+            let mut far_uniforms = Uniforms::zeroed();
             far_uniforms.light_projection = plan.light_projection_far.to_cols_array_2d();
-            self.queue
-                .write_buffer(far_buffer, 0, bytemuck::bytes_of(&far_uniforms));
+            far_uniforms.lights_info[2] = plan.uniforms.lights_info[2];
+            let far_unchanged = self
+                .far_shadow_uniforms_uploaded
+                .as_deref()
+                .is_some_and(|prev| bytemuck::bytes_of(prev) == bytemuck::bytes_of(&far_uniforms));
+            if !far_unchanged {
+                self.queue
+                    .write_buffer(far_buffer, 0, bytemuck::bytes_of(&far_uniforms));
+                if let Some(cached) = self.far_shadow_uniforms_uploaded.as_deref_mut() {
+                    *cached = far_uniforms;
+                } else {
+                    self.far_shadow_uniforms_uploaded = Some(Box::new(far_uniforms));
+                }
+            }
         }
         self.shadow_culled_draws = 0;
         self.shadow_culled_instances = 0;
@@ -272,6 +332,8 @@ impl SceneRenderer {
                         instance_world_bounds,
                         plan.light_projection,
                         &mut state,
+                        visible_shadow,
+                        visible_instances,
                     );
                     culled_draws = culled_draws.saturating_add(cd0);
                     culled_instances = culled_instances.saturating_add(ci0);
@@ -292,6 +354,8 @@ impl SceneRenderer {
                             instance_world_bounds,
                             plan.light_projection_far,
                             &mut state,
+                            visible_shadow,
+                            visible_instances,
                         );
                         culled_draws = culled_draws.saturating_add(cd1);
                         culled_instances = culled_instances.saturating_add(ci1);
@@ -305,6 +369,8 @@ impl SceneRenderer {
                         instance_world_bounds,
                         plan.light_projection,
                         &mut state,
+                        visible_shadow,
+                        visible_instances,
                     );
                     culled_draws = cd;
                     culled_instances = ci;
@@ -322,6 +388,24 @@ impl SceneRenderer {
             && self.local_shadow_faces > 0
             && (plan.casters || self.local_shadow_depth_dirty)
         {
+            let local_proj_bits: [[[u32; 4]; 4]; local_shadows::MAX_FACES] = plan
+                .local_plan
+                .projections
+                .map(|m| m.map(|c| c.map(f32::to_bits)));
+            if plan.casters
+                && !presence.mesh_lod
+                && let Some(prev) = &self.frame_local_shadow
+                && prev.entities_ptr == entities.as_ptr() as usize
+                && prev.entities_len == entities.len()
+                && prev.exclude_view_textures == exclude_view_textures
+                && prev.faces == self.local_shadow_faces
+                && prev.projections == local_proj_bits
+                && prev.presentation_time_bits == self.presentation_time.to_bits()
+            {
+                self.local_shadow_culled_draws = prev.culled_draws;
+                self.local_shadow_culled_instances = prev.culled_instances;
+                return;
+            }
             if plan.casters {
                 // Each face owns a persistent uniform buffer so queue writes never
                 // alias across faces within one command buffer.
@@ -347,6 +431,7 @@ impl SceneRenderer {
                         ],
                     });
                     self.local_shadow_uniforms.push((buffer, group));
+                    self.local_shadow_uniforms_uploaded.push(None);
                 }
                 for (index, projection) in plan
                     .local_plan
@@ -355,13 +440,29 @@ impl SceneRenderer {
                     .take(self.local_shadow_faces)
                     .enumerate()
                 {
-                    let mut face_uniforms = plan.uniforms;
+                    let mut face_uniforms = Uniforms::zeroed();
                     face_uniforms.light_projection = *projection;
-                    self.queue.write_buffer(
-                        &self.local_shadow_uniforms[index].0,
-                        0,
-                        bytemuck::bytes_of(&face_uniforms),
-                    );
+                    face_uniforms.lights_info[2] = plan.uniforms.lights_info[2];
+                    let face_unchanged = self.local_shadow_uniforms_uploaded[index]
+                        .as_deref()
+                        .is_some_and(|prev| {
+                            bytemuck::bytes_of(prev) == bytemuck::bytes_of(&face_uniforms)
+                        });
+                    if !face_unchanged {
+                        self.queue.write_buffer(
+                            &self.local_shadow_uniforms[index].0,
+                            0,
+                            bytemuck::bytes_of(&face_uniforms),
+                        );
+                        if let Some(cached) =
+                            self.local_shadow_uniforms_uploaded[index].as_deref_mut()
+                        {
+                            *cached = face_uniforms;
+                        } else {
+                            self.local_shadow_uniforms_uploaded[index] =
+                                Some(Box::new(face_uniforms));
+                        }
+                    }
                 }
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -403,6 +504,8 @@ impl SceneRenderer {
                         instance_world_bounds,
                         face_projection,
                         &mut state,
+                        visible_shadow,
+                        visible_instances,
                     );
                     local_culled_draws = local_culled_draws.saturating_add(cd);
                     local_culled_instances = local_culled_instances.saturating_add(ci);
@@ -410,8 +513,21 @@ impl SceneRenderer {
                 self.local_shadow_culled_draws = local_culled_draws;
                 self.local_shadow_culled_instances = local_culled_instances;
                 self.local_shadow_depth_dirty = true;
+                if !presence.mesh_lod {
+                    self.frame_local_shadow = Some(FrameLocalShadowKey {
+                        entities_ptr: entities.as_ptr() as usize,
+                        entities_len: entities.len(),
+                        exclude_view_textures,
+                        faces: self.local_shadow_faces,
+                        projections: local_proj_bits,
+                        presentation_time_bits: self.presentation_time.to_bits(),
+                        culled_draws: local_culled_draws,
+                        culled_instances: local_culled_instances,
+                    });
+                }
             } else {
                 self.local_shadow_depth_dirty = false;
+                self.frame_local_shadow = None;
             }
         }
     }

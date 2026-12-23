@@ -75,14 +75,14 @@ execution remain bit-for-bit identical:
 
 - Scalar math: `sin`, `cos`, `tan`, `atan2`, `sqrt`, `abs`, `min`, `max`,
   `clamp`, `lerp`, `smoothstep`, `move_toward`, `deg_to_rad`, `rad_to_deg`,
-  `floor`, `ceil`, `round`, plus Wave 32 VM v7 easing & angular helpers
+  `floor`, `ceil`, `round`, plus easing & angular helpers
   `ease_in(t)` (quadratic `u^2`, `t` clamped to `[0, 1]`), `ease_out(t)`
   (`1 - (1 - u)^2`), `ease_in_out(t)` (exact polynomial cubic ease-in-out),
   `sign(x)` (`-1`, `0`, or `1`, canonicalizing `-0.0` to `0.0`),
   `wrap(x, lo, hi)` (deterministic modular wrap into `[lo, hi)` via
   `libm::floor`, rejecting `lo >= hi`), and
   `move_toward_angle(current_rad, target_rad, max_delta)` (shortest-arc angular
-  step across the `±π` seam), plus Wave 33 VM v8 damping, remap & interpolation
+  step across the `±π` seam), plus damping, remap & interpolation
   helpers `inverse_lerp(a, b, x)` (`(x - a) / (b - a)`, rejecting `a == b`),
   `remap(x, in_lo, in_hi, out_lo, out_hi)` (linear range map, rejecting
   `in_lo == in_hi`), `damp(current, target, rate, dt)` (frame-rate-independent
@@ -98,11 +98,11 @@ execution remain bit-for-bit identical:
   `normal`; returns `v` if `normal` length `< 1e-6`), `angle_between(a, b)`
   (radians in `[0, pi]` via `libm::acos`, returning `0.0` if either vector is
   zero), `distance_2d(ax, az, bx, bz)` / `distance_2d(vec2_a, vec2_b)` (`libm::hypot`),
-  and Wave 38 VM v10 vector motion helpers `lerp_vec2(a, b, t)`,
+  and vector motion helpers `lerp_vec2(a, b, t)`,
   `lerp_vec3(a, b, t)`, `move_toward_vec2(current, target, max_delta)`, and
   `move_toward_vec3(current, target, max_delta)` (`libm::sqrt`, snapping cleanly
   when `dist <= max_delta`, rejecting negative `max_delta` or non-finite values),
-  plus Wave 41 VM v11 deterministic geometry & hit-test builtins
+  plus deterministic geometry & hit-test builtins
   `angle_diff(a, b)` (shortest signed angular delta `b - a` wrapped into
   `(-π, π]`, canonicalizing `-0.0` to `0.0`), `point_in_rect(px, py, rx, ry, rw, rh)`,
   `point_in_circle(px, py, cx, cy, r)`, `circles_overlap(x1, y1, r1, x2, y2, r2)`,
@@ -140,17 +140,17 @@ execution remain bit-for-bit identical:
 | `distance_to(other_entity_id)` | Deterministic 3D distance via `libm::sqrt` from the current entity to `other_entity_id` (`-1.0` if missing or lacking a transform). |
 | `move_toward_entity(other_entity_id, max_step)` | Advance the current entity toward `other_entity_id` by at most `max_step` meters (`max_step >= 0`); returns `true` when already within `1e-5` or arrived on this tick, `false` while still moving or if target is missing. |
 | `get_var_or(key, default)` | Read `ScriptState::globals[key]` if present, otherwise return `default` without mutating state. |
-| `get_parent([entity_id])` / `get_children_count([entity_id])` | Wave 35 VM v9 read-only hierarchy queries: return the canonical parent UUID (`Null` if root/unknown) or direct child count for `self` (0 args) or `entity_id` (1 arg). |
-| `has_component([entity_id,] kind)` | Wave 35 VM v9 component presence check: return `Bool` whether `self` (1 arg) or `entity_id` (2 args) holds component kind `kind`. |
-| `get_entity_rotation(entity_id)` / `get_entity_scale(entity_id)` | Wave 35 VM v9 cross-entity transform reads matching `get_rotation()` / `get_scale()` representation (`Null` if missing or lacking transform). |
-| `is_active([entity_id])` | Wave 35 VM v9 activation query: return `Bool` whether `self` (0 args) or `entity_id` (1 arg) is currently active (`false` if missing/inactive). |
-| `count_entities_with_component(kind)` | Wave 38 VM v10 component query: return `Int` count of live active entities holding component kind `kind`. |
-| `find_nearest_with_component(kind[, max_dist])` | Wave 38 VM v10 component query: return canonical UUID `Str` of the nearest other active entity holding `kind` within optional `max_dist` (ascending-UUID tie-break, `Null` if none). |
-| `set_color(r, g, b)` / `set_emissive(r, g, b)` / `set_sprite_tint(r, g, b, a)` | Wave 46 VM v12 visual mutators: update the current entity's `Shape`/`Material` base color (`[0.0, 1.0]`), `Material` emissive RGB (`[0.0, 10.0]`), or `Sprite` tint RGBA (`[0.0, 1.0]`), rejecting non-finite inputs and returning `Bool` whether a target component was updated. |
-| `set_ui_text(entity_id, text)` | Wave 46 VM v12 HUD mutator: update an active target entity's `UiText` string (`<= MAX_SCRIPT_STRING_BYTES` valid UTF-8), returning `Bool`. |
-| `ray_hits_sphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, radius)` | Wave 46 VM v12 analytical 3D ray-sphere intersection via `libm::sqrt`: returns nearest non-negative hit distance along normalized direction (`-1.0` on miss, `0.0` if origin inside sphere; rejects non-finite, zero-length dir, or negative radius). |
-| `ray_hits_aabb_2d(ox, oy, dx, dy, min_x, min_y, max_x, max_y)` | Wave 46 VM v12 analytical 2D slab ray-AABB intersection: returns nearest non-negative hit distance along normalized direction (`-1.0` on miss, `0.0` if origin inside box; rejects non-finite, zero-length dir, or `min > max`). |
-| `trigger_camera_shake(intensity)` | Wave 47 VM v13 camera feel trigger: adds bounded quadratic trauma (`0.0..=1.0`, rejecting non-finite or out-of-range values) to active `engine.camera_shake2d@1` (`CameraShake2d`) and `engine.camera_shake3d@1` (`CameraShake3d`, `crates/engine_features/src/camera_shake3d.rs`) rigs, returning `Bool` whether any shake rig was triggered. |
+| `get_parent([entity_id])` / `get_children_count([entity_id])` | Read-only hierarchy queries: return the canonical parent UUID (`Null` if root/unknown) or direct child count for `self` (0 args) or `entity_id` (1 arg). |
+| `has_component([entity_id,] kind)` | Component presence check: return `Bool` whether `self` (1 arg) or `entity_id` (2 args) holds component kind `kind`. |
+| `get_entity_rotation(entity_id)` / `get_entity_scale(entity_id)` | Cross-entity transform reads matching `get_rotation()` / `get_scale()` representation (`Null` if missing or lacking transform). |
+| `is_active([entity_id])` | Activation query: return `Bool` whether `self` (0 args) or `entity_id` (1 arg) is currently active (`false` if missing/inactive). |
+| `count_entities_with_component(kind)` | Component query: return `Int` count of live active entities holding component kind `kind`. |
+| `find_nearest_with_component(kind[, max_dist])` | Component query: return canonical UUID `Str` of the nearest other active entity holding `kind` within optional `max_dist` (ascending-UUID tie-break, `Null` if none). |
+| `set_color(r, g, b)` / `set_emissive(r, g, b)` / `set_sprite_tint(r, g, b, a)` | Visual mutators: update the current entity's `Shape`/`Material` base color (`[0.0, 1.0]`), `Material` emissive RGB (`[0.0, 10.0]`), or `Sprite` tint RGBA (`[0.0, 1.0]`), rejecting non-finite inputs and returning `Bool` whether a target component was updated. |
+| `set_ui_text(entity_id, text)` | HUD mutator: update an active target entity's `UiText` string (`<= MAX_SCRIPT_STRING_BYTES` valid UTF-8), returning `Bool`. |
+| `ray_hits_sphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, radius)` | Analytical 3D ray-sphere intersection via `libm::sqrt`: returns nearest non-negative hit distance along normalized direction (`-1.0` on miss, `0.0` if origin inside sphere; rejects non-finite, zero-length dir, or negative radius). |
+| `ray_hits_aabb_2d(ox, oy, dx, dy, min_x, min_y, max_x, max_y)` | Analytical 2D slab ray-AABB intersection: returns nearest non-negative hit distance along normalized direction (`-1.0` on miss, `0.0` if origin inside box; rejects non-finite, zero-length dir, or `min > max`). |
+| `trigger_camera_shake(intensity)` | Camera feel trigger: adds bounded quadratic trauma (`0.0..=1.0`, rejecting non-finite or out-of-range values) to active `engine.camera_shake2d@1` (`CameraShake2d`) and `engine.camera_shake3d@1` (`CameraShake3d`, `crates/engine_features/src/camera_shake3d.rs`) rigs, returning `Bool` whether any shake rig was triggered. |
 
 ### Fast script validation & dry-run (`kiln script-check`, MCP `engine_script_check`, & `POST /api/script-check`)
 
@@ -162,7 +162,7 @@ to validate syntax, parameter bounds, and fuel consumption with zero
 game-startup overhead:
 
 - CLI/MCP accepts `--file <PATH>`, `--source <CODE>`, `--scene <SCENE_JSON>`
-  (validating every `engine.script@1` component in one scene), or Wave 33
+  (validating every `engine.script@1` component in one scene), or
   whole-project `--all-scenes` (MCP `engine_script_check` `"all_scenes": true`,
   HTTP `POST /api/script-check` `{"all_scenes": true}`, reusing bounded
   multi-scene discovery to validate every discovered project scene in one

@@ -33,10 +33,10 @@ pub struct SetArgs {
     #[arg(long)]
     pub component: String,
     /// Optional RFC 6901 JSON pointer within the component (for example `/translation/0`).
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub pointer: Option<String>,
-    /// Replacement JSON value (e.g. `5.0`, `[1,2,3]`, `true`, `'"hero"'`).
-    #[arg(long)]
+    /// Replacement JSON value (e.g. `5.0`, `-2.5`, `[1,2,3]`, `true`, `'"hero"'`).
+    #[arg(long, allow_hyphen_values = true)]
     pub value: String,
     /// Validate guards, schemas, and assets without mutating the scene or journal.
     #[arg(long)]
@@ -166,21 +166,32 @@ fn resolve_entity<'a>(
     }
 
     let mut candidates: Vec<&str> = Vec::with_capacity(entities.len() * 2);
+    let mut available: Vec<String> = Vec::with_capacity(entities.len());
     for (id, val) in entities {
         candidates.push(id.as_str());
         if let Some(label) = val.get("label").and_then(Value::as_str)
             && !label.is_empty()
         {
             candidates.push(label);
+            available.push(label.to_owned());
+        } else {
+            available.push(id.clone());
         }
     }
+    available.sort();
+    available.truncate(16);
     let suggestions = crate::discovery::suggest_names(trimmed, candidates, 5);
     let mut details = json!({
         "entity": trimmed,
         "entity_count": entities.len(),
+        "available_entities": available,
     });
     if !suggestions.is_empty() {
         details["suggestions"] = json!(suggestions);
+    } else {
+        details["hint"] = json!(
+            "Pass an entity label or UUID from available_entities, or run 'kiln find' to list all entities."
+        );
     }
     Err(CliError::new(
         "entity_not_found",
@@ -424,4 +435,35 @@ pub fn parse_json_value(raw: &str) -> Result<Value, CliError> {
             }),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_entity_not_found_includes_available_entities_and_suggestions() {
+        let scene = json!({
+            "50000000-0000-4000-8000-000000000002": { "label": "Player", "components": {} },
+            "50000000-0000-4000-8000-000000000003": { "label": "Goal Crystal", "components": {} }
+        });
+        let entities = scene.as_object().unwrap();
+
+        let err = resolve_entity(entities, "NoSuchThing").unwrap_err();
+        assert_eq!(err.code, "entity_not_found");
+        let available = err.details["available_entities"].as_array().unwrap();
+        assert_eq!(available, &vec![json!("Goal Crystal"), json!("Player")]);
+        assert!(err.details["hint"].as_str().unwrap().contains("kiln find"));
+
+        let typo = resolve_entity(entities, "Goal Crystl").unwrap_err();
+        assert_eq!(typo.code, "entity_not_found");
+        assert_eq!(
+            typo.details["suggestions"]
+                .as_array()
+                .unwrap()
+                .first()
+                .and_then(Value::as_str),
+            Some("Goal Crystal")
+        );
+    }
 }

@@ -199,7 +199,7 @@ paired iteration verifies all declared cases. The helper retains evidence and
 cleans its owned private cache in `finally`; `--keep-build-cache` is only for an
 immediate follow-up investigation.
 
-The [October 25 acceptance record](../evidence/live-ui-feedback-acceptance.json) covers 66
+The October 25 acceptance record covers 66
 live observations and 660 original UI assertions across seven Focus cases, plus
 45 restored observations on each save path. All 11 declared scenarios pass paired
 verification. The short warm scenario measured a median 62.67 ms with UI checks
@@ -227,6 +227,6 @@ WebGL restore matching tick-30 states, inspect UI text/layout, capture before/af
 frames and verify changed pixels below the UI. Audio is disabled. Owned browsers
 and the server close in `finally`; source/request/results and screenshots remain.
 
-See [recorded evidence and limits](../evidence/scenario-feedback-acceptance.json). Wall times
+See recorded evidence and limits. Wall times
 and byte sizes are local observations, not a productivity or universal latency
 benchmark. Rendering proof is separate from compact result correctness.

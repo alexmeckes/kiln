@@ -1,0 +1,18 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 360,
+  "seed": 7,
+  "checkpoint_at": 150,
+  "actions": [
+    { "actions": { "move_left": 1.0 }, "hold": 20 },
+    { "actions": { "move_up": 1.0 }, "hold": 42 },
+    { "actions": {}, "hold": 298 }
+  ],
+  "assertions": [
+    { "op": "eq", "path": "/resources/engine.script_state@1/globals/lost", "value": true },
+    { "op": "eq", "path": "/resources/engine.script_state@1/globals/won", "value": false },
+    { "op": "eq", "path": "/resources/engine.script_state@1/globals/hp", "value": 0 },
+    { "op": "eq", "path": "/resources/engine.script_state@1/globals/status", "value": "lost" },
+    { "op": "eq", "path": "/resources/engine.script_state@1/last_errors", "value": [] }
+  ]
+}

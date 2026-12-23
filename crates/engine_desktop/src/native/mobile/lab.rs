@@ -1,4 +1,4 @@
-//! Lab telemetry hooks for the winit mobile host (SPK-2; `docs/device-lab.md`, spikes.md §3).
+//! Lab telemetry hooks for the winit mobile host (`docs/device-lab.md`, spikes.md §3).
 //!
 //! `Lab` is the one object `mobile.rs` calls. Without a request (`Lab::inactive()`) every hook is a
 //! branch on one `Option` and the host behaves exactly as before. With an `engine.lab-request@1`
@@ -55,26 +55,6 @@ pub(crate) enum LabEvent<'a> {
     SurfaceLost,
     SurfaceRestored,
     Fault(&'a str),
-}
-
-/// Overlay events posted from outside the winit handler, drained by `frame_begin`.
-static OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
-static OVERLAY_POSTED: Mutex<Vec<(Instant, OverlayEvent)>> = Mutex::new(Vec::new());
-const MAX_POSTED: usize = 1_024;
-
-/// Record an overlay event (shown, reward callback, dismissed) from any thread: REL-1's activity
-/// through JNI and REL-2's view controller through `@_cdecl` call this with the time of the OS
-/// callback. A no-op without a lab request (EI-032).
-#[allow(dead_code)]
-pub(crate) fn post_overlay(event: OverlayEvent) {
-    if !OVERLAY_ACTIVE.load(Ordering::Relaxed) {
-        return;
-    }
-    if let Ok(mut posted) = OVERLAY_POSTED.lock()
-        && posted.len() < MAX_POSTED
-    {
-        posted.push((Instant::now(), event));
-    }
 }
 
 /// The lab request and directory for the winit adapter: the Android intent extra `engine.lab` and
@@ -177,7 +157,7 @@ impl Lab {
         }
     }
 
-    /// BETA-E5: the kinds the request asks to fail on purpose (empty without one).
+    /// The kinds the request asks to fail on purpose (empty without one).
     pub fn presentation_fault_kinds(&self) -> Vec<String> {
         self.state
             .as_deref()
@@ -206,7 +186,6 @@ impl Lab {
             return;
         };
         let t = state.ns(now);
-        state.drain_overlay();
         state.core.frame_begin(t, elapsed, accumulator);
         if let Some((kind, at)) = state.fault
             && t >= at
@@ -274,7 +253,7 @@ impl Lab {
 
     /// H15: end of a callback. `accumulator` is the loop's accumulator after its ticks. A
     /// `presented` frame writes a record; a callback the pacer skipped writes none and is no
-    /// interval, but its time and ticks count (EN-34). `gpu` returns the renderer's capabilities
+    /// interval, but its time and ticks count. `gpu` returns the renderer's capabilities
     /// JSON; it is called once, on a presented frame, for the adapter name. A run can end on
     /// either kind.
     pub fn frame_end(&mut self, accumulator: f64, presented: bool, gpu: impl FnOnce() -> String) {
@@ -394,8 +373,7 @@ impl Lab {
         pixels.map(|side| ((side as f64 * scale).round() as u32).max(1))
     }
 
-    /// From REL-1 / REL-2's overlay proxy; a no-op without a request.
-    #[allow(dead_code)]
+    /// Receives a lab event from the overlay proxy; a no-op without an active lab request.
     pub fn overlay(&mut self, event: OverlayEvent) {
         if let Some(state) = self.recording_mut() {
             let t = state.now_ns();
@@ -476,7 +454,6 @@ impl State {
         }
         let mut core = ReportBuilder::new(&request, info);
         core.add_lifecycle(0, Lifecycle::Launched, 0);
-        OVERLAY_ACTIVE.store(true, Ordering::Relaxed);
         let mut state = Self {
             t0,
             writer: Writer::spawn(dir.clone()),
@@ -540,16 +517,6 @@ impl State {
         }
     }
 
-    fn drain_overlay(&mut self) {
-        let posted = OVERLAY_POSTED
-            .lock()
-            .map(|mut queue| std::mem::take(&mut *queue))
-            .unwrap_or_default();
-        for (at, event) in posted {
-            let t = self.ns(at);
-            self.core.add_overlay(t, event);
-        }
-    }
     fn ns(&self, at: Instant) -> u64 {
         at.saturating_duration_since(self.t0).as_nanos() as u64
     }
@@ -562,7 +529,7 @@ impl State {
         self.core.add_lifecycle(t, event, tick);
     }
 
-    /// `PlayerRuntime::step` with a clock: `step_profiled` runs the same body (EI-058).
+    /// `PlayerRuntime::step` with a clock: `step_profiled` runs the same body.
     fn step(&mut self, runtime: &mut PlayerRuntime, input: InputState) -> Result<()> {
         let reflects_input = input.actions.values().any(|value| *value != 0.);
         let start = self.now_ns();
@@ -639,8 +606,6 @@ impl State {
     /// `deferred` holds the report back until the full-state report is on disk (a run that
     /// ended normally); a failing run writes it now, because the process is about to end.
     fn finish(&mut self, deferred: bool) {
-        OVERLAY_ACTIVE.store(false, Ordering::Relaxed);
-        self.drain_overlay();
         self.sampler.stop();
         self.writer.close();
         self.collect(true);
@@ -890,7 +855,7 @@ mod device {
     }
 
     /// Process start (`/proc/self/stat` field 22) against `CLOCK_BOOTTIME`. SELinux denies app
-    /// processes `/proc/uptime` (`proc_uptime`), which reads the same clock (EI-141).
+    /// processes `/proc/uptime` (`proc_uptime`), which reads the same clock.
     pub fn process_age_ms() -> Option<f64> {
         let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
         let mut now = libc::timespec {
@@ -1075,7 +1040,6 @@ mod device {
     /// `struct proc_bsdinfo` of <sys/proc_info.h> (136 bytes). libc declares it, `proc_pidinfo` and
     /// `PROC_PIDTBSDINFO` for macOS only, so iOS declares what it calls.
     #[repr(C)]
-    #[allow(dead_code)]
     struct ProcBsdInfo {
         flags: u32,
         status: u32,

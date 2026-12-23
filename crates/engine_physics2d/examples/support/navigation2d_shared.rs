@@ -1,5 +1,4 @@
 //! Bounded shared-destination physical and complete-save proof on native/Wasm.
-#[allow(dead_code)]
 #[path = "navigation2d.rs"]
 mod synchronous;
 

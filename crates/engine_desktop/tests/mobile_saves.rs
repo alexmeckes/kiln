@@ -1,6 +1,6 @@
-//! Saves across updates (BETA-E2, MH-07): the restore matrix (one test per branch), RECOVERY and
+//! Saves across updates: the restore matrix (one test per branch), RECOVERY and
 //! F4 (`START_NEW` keeps the newest 3 backups, `EXPORT_SAVES` is bounded), the 10 s ACTIVE-time
-//! autosave, `SAVE_IN_FLIGHT` with one wake, and the EI-438 commit barrier counted through the
+//! autosave, `SAVE_IN_FLIGHT` with one wake, and the commit barrier counted through the
 //! report keys `commits` and `slot_reports`. Driven through the real `engine_host_*` functions on
 //! the macOS embed configuration. The ABI symbols come from `mobile_device_loss` (one
 //! `#[no_mangle]` set per binary, as are the lock, the fixture and the progress-contract switch);

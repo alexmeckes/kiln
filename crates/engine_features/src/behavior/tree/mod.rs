@@ -147,7 +147,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             for (id, e) in &scene.entities {
                 if let Some(v) = e.components.get(BEHAVIOR_TREE) {
                     count += 1;
-                    if let Ok(s) = serde_json::from_value::<BehaviorTree>(v.clone())
+                    if let Ok(s) = <BehaviorTree as serde::Deserialize>::deserialize(v)
                         && let Err(message) =
                             validation::source(&registry, scene, id, &s, &s.parameters)
                     {

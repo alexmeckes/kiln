@@ -1,5 +1,5 @@
 //! Existing body-query fixture extended with executed turns; no game or devices.
-#[allow(dead_code)]
+#![allow(dead_code)]
 #[path = "rotation_sweep.rs"]
 pub mod rotations;
 use engine_core::{Engine, EntityBatch, Transform, kinematic_commands::*, rotation_move::*};

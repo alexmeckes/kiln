@@ -1,4 +1,4 @@
-//! PS-10: simulation-side adversarial cases (`docs/audits/ps-10-exactly-once.md`).
+//! Simulation-side adversarial cases (`docs/audits/ps-10-exactly-once.md`).
 mod support;
 use engine_platform::state::RequestState;
 use engine_platform::wire::*;

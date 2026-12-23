@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/interaction_recipe.rs"]
 mod fixture;
 use engine_runtime::recipes::*;

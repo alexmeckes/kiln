@@ -37,6 +37,7 @@ fn wire_value_str<T: Serialize + ?Sized>(value: &T) -> Result<Value, String> {
 
 /// Static check whether `path` is guaranteed to be handled by targeted live reads
 /// without ever requiring a full `snapshot()` materialization.
+#[cfg(feature = "full-cli")]
 pub(crate) fn is_targeted_pointer(is_session: bool, path: &str) -> bool {
     let Some((head, tail)) = split_pointer_head(path) else {
         return false;
@@ -285,6 +286,7 @@ pub(super) fn valid_escapes(path: &str) -> bool {
     true
 }
 
+#[cfg(feature = "full-cli")]
 pub fn request_schema() -> Value {
     let mut actions = crate::schema::input_frames_schema(100_000);
     actions["description"] = json!(

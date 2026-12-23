@@ -20,19 +20,7 @@ pub(super) const COMPOSE: &str = concat!(
 /// instead of editing `arena.wgsl`.
 const PRESENTATION_MODULES: &[&str] = &[include_str!("outline_prepass.wgsl")];
 pub(super) fn default_program() -> String {
-    engine_assets::MaterialProgram {
-        domain: engine_assets::ProgramDomain::Surface,
-        format: engine_assets::MATERIAL_PROGRAM_FORMAT.into(),
-        version: 1,
-        label: String::new(),
-        parameters: Default::default(),
-        textures: Default::default(),
-        vertex: None,
-        source: "fn material_effect(input: MaterialInput) -> MaterialOutput { return material_default(input); }".into(),
-    }
-    .compile()
-    .expect("engine default material program is valid")
-    .wgsl
+    engine_assets::default_surface_program_wgsl()
 }
 pub(super) fn mesh(program: &str) -> String {
     const DECLS: [&str; 4] = [

@@ -426,6 +426,8 @@ fn new_refuses_to_overwrite_an_existing_project() {
             scripted_args: Default::default(),
             sdk_path: None,
             sdk_git: None,
+            native_only: false,
+            compact: false,
         },
     })
     .unwrap();
@@ -438,6 +440,8 @@ fn new_refuses_to_overwrite_an_existing_project() {
                 scripted_args: Default::default(),
                 sdk_path: None,
                 sdk_git: None,
+                native_only: false,
+                compact: false,
             }
         })
         .unwrap_err()

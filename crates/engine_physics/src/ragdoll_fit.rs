@@ -99,7 +99,7 @@ pub fn prepare_ragdoll_fit(
     let mut joints = BTreeMap::new();
     for (id, e) in &scene.entities {
         if let Some(value) = e.components.get(JOINT) {
-            let joint: Joint = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            let joint: Joint = serde::Deserialize::deserialize(value).map_err(|e| e.to_string())?;
             if joint.rig == rig {
                 rest.entities
                     .get_mut(id)

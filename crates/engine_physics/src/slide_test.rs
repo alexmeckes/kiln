@@ -2,8 +2,7 @@
 use engine_core::{
     EngineWorld,
     deferred_commands::EntityLifetime,
-    recovery_test::RecoveryTest,
-    slide_test::{SlideSegment, SlideTest, SlideTestResult},
+    slide_test::{SlideTest, SlideTestResult},
 };
 /// Test bounded fixed-orientation sliding without movement authority or recovery.
 pub fn test_slide(
@@ -11,28 +10,10 @@ pub fn test_slide(
     target: &EntityLifetime,
     request: &SlideTest,
 ) -> Result<SlideTestResult, String> {
-    engine_core::slide_test::resolve::<3>(target, request, |motion| {
-        let result = crate::test_motion(world, target, motion)?;
-        let penetrating = if result.hit.as_ref().is_some_and(|h| h.fraction == 0.) {
-            crate::test_recovery(
-                world,
-                target,
-                &RecoveryTest {
-                    from: motion.from.clone(),
-                    clearance: 0.,
-                    max_distance: 0.,
-                    max_iterations: 1,
-                },
-            )?
-            .initial_contacts
-            .iter()
-            .any(|c| c.separation < 0.)
-        } else {
-            false
-        };
-        Ok(SlideSegment {
-            motion: result,
-            penetrating,
-        })
-    })
+    engine_core::slide_test::test_slide::<3>(
+        target,
+        request,
+        |motion| crate::test_motion(world, target, motion),
+        |recovery| crate::test_recovery(world, target, recovery),
+    )
 }

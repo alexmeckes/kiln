@@ -165,11 +165,7 @@ pub fn validate_prefab_link(link: &PrefabLink) -> Result<(), String> {
             return Err("Invalid prefab override target/component/pointer".into());
         }
     }
-    if serde_json::to_vec(&link.overrides)
-        .map_err(|e| e.to_string())?
-        .len()
-        > 1024 * 1024
-    {
+    if crate::json_exceeds_limit(&link.overrides, 1024 * 1024)? {
         return Err("Prefab overrides exceed1MiB".into());
     }
     Ok(())

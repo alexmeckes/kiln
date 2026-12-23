@@ -6,7 +6,9 @@
 //! per-entity checkpointed variables, next-tick signal delivery, and a compiled AST cache
 //! for steady-state 60 Hz ticks and live `--hot-reload` editing.
 
+mod bytecode;
 mod causal;
+mod compiler;
 pub mod eval;
 pub mod host;
 pub mod parser;

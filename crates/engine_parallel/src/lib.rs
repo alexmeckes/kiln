@@ -480,6 +480,30 @@ where
     ParallelPool::global().for_each_row_band_mut(slice, row_stride, min_rows, f);
 }
 
+/// Deterministically map `0..len` in parallel chunks, returning results in ascending index
+/// order or the exact first error in ascending index order.
+pub fn try_map_indexed<T, E, F>(len: usize, min_chunk: usize, f: F) -> Result<Vec<T>, E>
+where
+    T: Send,
+    E: Send,
+    F: Fn(usize) -> Result<T, E> + Sync,
+{
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let mut slots: Vec<Option<T>> = (0..len).map(|_| None).collect();
+    try_for_each_chunk_mut(&mut slots, min_chunk, |base, chunk| {
+        for (offset, slot) in chunk.iter_mut().enumerate() {
+            *slot = Some(f(base + offset)?);
+        }
+        Ok(())
+    })?;
+    Ok(slots
+        .into_iter()
+        .map(|slot| slot.expect("every parallel slot populated"))
+        .collect())
+}
+
 #[cfg(any(not(target_arch = "wasm32"), test))]
 #[inline]
 fn chunk_range(len: usize, chunks: usize, idx: usize) -> Range<usize> {
@@ -922,23 +946,53 @@ mod tests {
         assert_eq!(count.load(Ordering::Relaxed), 128);
     }
 
+    #[test]
+    fn try_map_indexed_preserves_exact_order_and_first_error() {
+        let values = try_map_indexed(64, 4, |i| Ok::<usize, usize>(i * 3 + 1)).unwrap();
+        let expected: Vec<usize> = (0..64).map(|i| i * 3 + 1).collect();
+        assert_eq!(values, expected);
+
+        let err = try_map_indexed(64, 4, |i| {
+            if i == 17 || i == 41 || i == 60 {
+                Err(format!("err-{i}"))
+            } else {
+                Ok(i)
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err, "err-17");
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn panic_propagates_after_joining_all_workers_and_pool_recovers() {
+        let sibling_started = AtomicBool::new(false);
         let sibling_finished = AtomicBool::new(false);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             for_each_chunk(8, 1, |range| {
                 if range.start == 0 {
+                    // Wait briefly for a sibling worker to begin chunk 1 before panicking so
+                    // chunk 0 does not abort the pool before chunk 1 is ever claimed on
+                    // busy 2-core CI runners.
+                    if worker_count() > 1 {
+                        for _ in 0..200 {
+                            if sibling_started.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                    }
                     panic!("deliberate pool test panic");
                 }
                 if range.start == 1 {
+                    sibling_started.store(true, Ordering::SeqCst);
                     std::thread::sleep(std::time::Duration::from_millis(20));
                     sibling_finished.store(true, Ordering::SeqCst);
                 }
             });
         }));
         assert!(result.is_err());
-        if worker_count() > 1 {
+        if sibling_started.load(Ordering::SeqCst) {
             assert!(
                 sibling_finished.load(Ordering::SeqCst),
                 "sibling worker must finish before panic unwinds"

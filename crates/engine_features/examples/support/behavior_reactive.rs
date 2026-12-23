@@ -1,7 +1,6 @@
 use engine_core::{EngineBuilder, InputState, SystemDescriptor};
 use engine_features::*;
 use serde_json::{Value, json};
-#[allow(dead_code)]
 #[path = "behavior_tree.rs"]
 mod base;
 pub use base::{OWNER, input, scene};

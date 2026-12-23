@@ -103,7 +103,7 @@ The file has the shape the browser host reads: the `Bindings` fields plus `profi
 build: Android product ids and `purchase_option_id` only; per placement, the one Android unit
 that `profile` and `channel` select, so a `lab` file holds no live id; this channel's test
 devices only; no `att` or `app_store_id`. `play_license_key` (Play's public key) ships here and
-nowhere else. The mobile host does not read the file yet (MH-09a).
+nowhere else. The mobile host does not read the file yet.
 
 `${PLATFORM_ATT_USAGE}` and `${PLATFORM_ATT_MARKDOWN_USAGE}` in a module fragment resolve from
 `att.usage` and `att.markdown_usage` (falling back to the plain text); see
@@ -209,13 +209,13 @@ bundletool: set `ENGINE_BUNDLETOOL` to its jar or executable (or put `bundletool
 validate` also runs on either channel. These checks do not establish that a device
 runs the package.
 
-### `release/release.toml` and host modules (REL-4)
+### `release/release.toml` and host modules
 
 A game may keep `release/release.toml` (`engine.release@1`; schema in `engine schema`). When it exists, a template package takes `app.id`, `app.name`, `app.marketing_version` and `app.orientation` from it, and a `--app-id`, `--app-name`, `--app-version` or `--orientation` flag that disagrees fails `release_identity_conflict`. `[android]` may raise `min_sdk` and must otherwise match the `versions.toml` pins (`target_sdk`, `category = "game"`, `abis = ["arm64-v8a"]`); anything else fails `release_unsupported`. `[channels]` needs an entry for the export channel, and `[modules] enabled` lists the host modules merged into the package, one list for every channel. A lab-only module such as `lab.overlay_proxy` therefore belongs in a lab-only `release.toml`. `release/history.json` (`engine.release-history@1`) freezes `app.id` once a build was submitted, and `release_frozen_field` fails before any process starts. Without `release.toml` the export behaves as before: flags, template defaults and no modules.
 
 On `internal`, `store` and `panel` a `release.toml` game also needs `release/declared-disclosures.json` (`engine.declared-disclosures@1`): `disclosure_file_missing` without it and `disclosure_undeclared` when an enabled module collects a data type or purpose it does not declare. The export writes `THIRD_PARTY_NOTICES`, `disclosures.json` and the declared file beside the package, and `engine verify-package` re-checks their hashes. [`hosts/modules/README.md`](../../hosts/modules/README.md) describes the module format.
 
-REL-5 reads the rest of `release.toml` on Android:
+Android packaging reads the rest of `release.toml`:
 
 - `[art].android_adaptive` is the file form of `--icon DIR` (both fail `release_identity_conflict`); its
   `monochrome` is optional and without it the icon has no monochrome layer. `[art].splash` sets the
@@ -234,7 +234,7 @@ REL-5 reads the rest of `release.toml` on Android:
 `size_budget` (bundletool `get-size`; the largest download must be at most 100,000,000 bytes) to a
 version 2 Android package.
 
-### Predictive back, 16 KB checks and the project route (MH-04b)
+### Predictive back, 16 KB checks and the project route
 
 The template manifest opts into predictive back. The shell's engine `OnBackPressedCallback` is enabled only
 while the engine wants back (`EH_STATE_WANTS_BACK`, for example an active modal): it logs
@@ -299,7 +299,7 @@ presentation fault. `scripts/check-presentation-faults.py` injects faults on a d
 ## Saves across updates
 
 MobileCore implements the restore matrix and writes of
-[mobile-hosts.md](../architecture/mobile-hosts.md#saves-across-updates) (MH-07). At prepare it continues
+[mobile-hosts.md](../architecture/mobile-hosts.md#saves-across-updates). At prepare it continues
 the exact checkpoint when it restores, its generation in `files/saves/mobile-host.json` is at
 least the progress generation, and the package's restore policy is `exact`; otherwise a game
 with a [progress contract](../architecture/progress-saves.md) restores its `auto` progress slot, then
@@ -317,7 +317,7 @@ logs `engine-mobile: restore_path=<path>`.
 
 `engine export --target android --restore progress_only` (or `exact`, the default) sets the
 policy in the packaged `desktop.json`; the option is refused for other targets. It is the
-source of the policy; a release manifest's `[channels] restore` fills it (REL-5). The autosave cadence is a
+source of the policy; a release manifest's `[channels] restore` fills it. The autosave cadence is a
 fixed 10 s of active time until then.
 
 Each trigger (10 s of active time, every exit from active, a `persistence.flush` request)
@@ -339,7 +339,7 @@ itself.
 The template manifest names `engine_backup_rules.xml` (`fullBackupContent`) and
 `engine_data_extraction_rules.xml` (`dataExtractionRules`); both include only
 `files/saves/` for cloud backup and device transfer, so content caches and exports never
-travel. `android:allowBackup` is `false` unless `release.toml` declares `[android].backup` (REL-5);
+travel. `android:allowBackup` is `false` unless `release.toml` declares `[android].backup`;
 with it false, the rules govern device transfer on Android 12 and later.
 
 ## Repeatable fixture check
@@ -362,7 +362,7 @@ screenshot, bounded diagnostics and logs. The replay compares complete Android
 checkpoints and snapshots with the current Wasm application. Keep the SDK native
 and Wasm builds current. Emulator success establishes neither phone GPU speed,
 battery/thermal behavior nor audible speaker output. See the
-[mobile acceptance record](../evidence/mobile-acceptance.json) for the exact measured scope.
+mobile acceptance record for the exact measured scope.
 
 For changes to this host, run focused desktop input/UI/storage tests, export and
 wrapper tests, desktop native/shell Clippy, Android-target Clippy and this device

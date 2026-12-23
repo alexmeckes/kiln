@@ -124,6 +124,8 @@ impl SceneRenderer {
                     );
                     batches.push(Batch {
                         static_instances: None,
+                        static_buffer_id: 0,
+                        static_bounds: None,
                         casts_shadow: true,
                         world_bounds,
                         skin: None,

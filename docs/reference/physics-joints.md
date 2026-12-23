@@ -139,7 +139,7 @@ node scripts/check-physics-conformance.mjs
 The conformance script compares complete native/Wasm state and backend checkpoints,
 then continues native checkpoints and saved games in Wasm. Physical browser
 rendering remains a separate check: `node scripts/check-physics-joints-browser.mjs
---output NEW_DIRECTORY` exercises both backends. The [acceptance record](../evidence/physics-joints-acceptance.json)
+--output NEW_DIRECTORY` exercises both backends. The acceptance record
 retains test scope, exact replay, the numerical negative control and reviewed browser
 captures. This is impulse-joint support; multibody
 articulations, suspension and vehicle controllers remain

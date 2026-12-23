@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "support/behavior_reactive.rs"]
 mod fixture;
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]

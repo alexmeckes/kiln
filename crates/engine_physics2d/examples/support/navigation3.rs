@@ -2,7 +2,6 @@ use engine_core::{EngineBuilder, InputState, SystemDescriptor};
 use engine_model::Scene;
 use engine_physics2d::*;
 use serde_json::{Value, json};
-#[allow(dead_code)]
 #[path = "platformer_navigation.rs"]
 mod base;
 pub use base::{CARRIER, GRAPH, LEFT, PLAYER, RIGHT, state};

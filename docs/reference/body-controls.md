@@ -148,5 +148,5 @@ sleep/wake and saved continuation. It creates no game or private Cargo cache and
 requires at least 12 GiB free. This is CPU/runtime parity evidence; it does not
 claim device input, rendered pixels or performance measurements.
 
-[Acceptance evidence](../evidence/body-controls-acceptance.json) records the checked source,
+Acceptance evidence records the checked source,
 binaries, test counts and build/storage limits.

@@ -79,7 +79,7 @@ fn validate_scene(scene: &Scene, descriptors: &[SequenceTargetDescriptor]) -> Ve
                 .get(&follower.path)
                 .and_then(|path| path.components.get(SPATIAL_PATH))
             {
-                let path: SpatialPath = serde_json::from_value(value.clone())
+                let path: SpatialPath = serde::Deserialize::deserialize(value)
                     .map_err(|_| "Path transform requires a valid live spatial path")?;
                 for point in &path.points {
                     for axis in 0..3 {
@@ -97,7 +97,7 @@ fn validate_scene(scene: &Scene, descriptors: &[SequenceTargetDescriptor]) -> Ve
                 }
             }
             if let Some(value) = entity.components.get(PATH_FOLLOWER_STATE) {
-                let state: PathFollowerState = serde_json::from_value(value.clone())
+                let state: PathFollowerState = serde::Deserialize::deserialize(value)
                     .map_err(|_| "Path transform requires valid retained follower state")?;
                 if state.sample.position.iter().any(|coordinate| {
                     !coordinate.is_finite() || f64::from(*coordinate).abs() > MAX_TRANSLATION

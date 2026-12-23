@@ -505,27 +505,56 @@ impl Player {
             NativeInput::validate(engine.world())?;
             self.last_validated_input_key = Some(ui_world_key);
         }
+        let device = self.cached_ui_device();
+        let overlay_surface = device.surface;
         let has_anchors = engine
             .world()
             .has_component_type::<engine_features::UiWorldAnchor>();
-        let sample = presentation.sample(engine, self.presentation_alpha, has_anchors)?;
-        let camera = presentation.camera(engine, self.presentation_alpha)?;
-        self.renderer.set_scene_camera(&sample.entities, camera);
+        let coop_presentation = self.runtime.coop_presentation();
+        let (coop_sample, camera) = if let Some(coop) = coop_presentation {
+            let sample = coop.sample(engine, self.presentation_alpha, has_anchors)?;
+            let camera = coop.camera(engine, self.presentation_alpha)?;
+            (Some(sample), camera)
+        } else {
+            let camera = self
+                .interpolator
+                .sample_camera(engine, self.presentation_alpha)?;
+            (None, camera)
+        };
+        let local_matrices = if coop_presentation.is_none() && has_anchors {
+            Some(
+                self.presentation
+                    .world_matrices(engine, self.presentation_alpha)?,
+            )
+        } else {
+            None
+        };
+        let entities: &[engine_core::RenderEntity] = if let Some(sample) = coop_sample.as_ref() {
+            &sample.entities
+        } else {
+            self.interpolator
+                .sample_entities(engine, self.presentation_alpha)?
+        };
+        self.renderer.set_scene_camera(entities, camera);
         let projections = if has_anchors {
-            world_ui_projections(&self.renderer, engine, sample.matrices.as_ref())?
+            let matrices_ref = coop_sample
+                .as_ref()
+                .and_then(|s| s.matrices.as_ref())
+                .or(local_matrices.as_ref());
+            world_ui_projections(&self.renderer, engine, matrices_ref)?
         } else {
             Default::default()
         };
-        let device = self.cached_ui_device();
-        let overlay_surface = device.surface;
         self.ui.set_device(Some(device));
-        let frame = self.ui.render_with_projected_images_cached(
+        let prev_upload_key = self.ui_upload.last_paint_key();
+        let (frame, ui_dirty_rects) = self.ui.render_with_projected_images_cached_dirty(
             engine.world(),
             self.size[0],
             self.size[1],
             &self.resources.ui_images,
             &projections,
             ui_world_key,
+            prev_upload_key,
         )?;
         let ui_views_key = (frame.paint_key, (self.scale as f32).to_bits());
         if self.last_ui_views_key != Some(ui_views_key) {
@@ -534,6 +563,9 @@ impl Player {
             self.last_ui_views_key = Some(ui_views_key);
         }
         let overlay = frame.surface_overlay(overlay_surface);
+        let dirty_hints = (!overlay.oversized && overlay.size == [frame.width, frame.height])
+            .then_some(ui_dirty_rects)
+            .flatten();
         self.renderer
             .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
         self.perf_overlay.observe_presented_frame(Instant::now());
@@ -551,11 +583,12 @@ impl Player {
             let hud_rect = ready.then(|| self.perf_hud.rect()).flatten();
             let perf_ref = &self.perf_overlay;
             let hud_ref = &self.perf_hud;
-            self.ui_upload.upload_with_hud(
+            self.ui_upload.upload_with_hints_and_hud(
                 &mut self.renderer,
                 overlay.size,
                 &overlay.rgba,
                 frame.paint_key,
+                dirty_hints,
                 hud_rect,
                 &mut self.perf_overlay_scratch,
                 |buf, rect| {
@@ -568,11 +601,12 @@ impl Player {
             if !self.perf_overlay_scratch.is_empty() {
                 self.perf_overlay_scratch = Vec::new();
             }
-            self.ui_upload.upload_with_hud(
+            self.ui_upload.upload_with_hints_and_hud(
                 &mut self.renderer,
                 overlay.size,
                 &overlay.rgba,
                 frame.paint_key,
+                dirty_hints,
                 None,
                 &mut self.perf_overlay_scratch,
                 |_, _| {},
@@ -620,7 +654,7 @@ impl Player {
             .sync(engine.world(), ui_world_key)?;
         let presented = self.renderer.frame_count();
         let result = self.renderer.draw_entities_with_trails(
-            &sample.entities,
+            entities,
             self.particle_trail_cache.particles(),
             self.particle_trail_cache.trails(),
         );

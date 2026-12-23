@@ -88,7 +88,7 @@ identity. Both textures count toward the existing 256-MiB active and 512-MiB sta
 budgets, including resize recovery. Bindings/pipelines remain device state;
 checkpoints retain only authored order, asset IDs and overrides.
 
-Use [runtime rendering verification](../history/runtime-rendering-verification.md). Its small
+Use runtime rendering verification. Its small
 fixture checks distortion, depth-dependent tint, noncommutative pass ordering,
 four-pass chains, secondary views, unchanged state, exact save redraw, resize,
 rejected candidates and stable target-allocation counters on native, WebGPU and
@@ -96,4 +96,4 @@ WebGL. The procedural geometry conformance helper compares complete native/Wasm
 checkpoints and continuation with one through four authored effects. Pixel hashes
 are compared within each backend, not across different GPU implementations.
 
-Recorded screen-effect results: [2026-10-30 acceptance](../evidence/screen-effects-acceptance.json).
+Recorded screen-effect results: 2026-10-30 acceptance.

@@ -762,11 +762,49 @@ impl Scene {
         }
     }
 
+    /// Returns a cloned scene with derived inline `clips` stripped from any
+    /// `engine.rig@1` component that carries a content-addressed `clips_asset`,
+    /// or `None` when no entity has hydrated external rig clips.
+    ///
+    /// External `.rig` assets are already pinned by their SHA-256 `clips_asset`
+    /// ID, so stripping runtime-hydrated `clips` keeps authored and hydrated
+    /// scenes at the exact same semantic revision.
+    pub fn dehydrated_for_revision(&self) -> Option<Scene> {
+        let has_hydrated_rig = self.entities.values().any(|entity| {
+            entity
+                .components
+                .get("engine.rig@1")
+                .and_then(Value::as_object)
+                .is_some_and(|rig| {
+                    rig.get("clips_asset").and_then(Value::as_str).is_some()
+                        && rig.contains_key("clips")
+                })
+        });
+        if !has_hydrated_rig {
+            return None;
+        }
+        let mut copy = self.clone();
+        for entity in copy.entities.values_mut() {
+            if let Some(rig) = entity
+                .components
+                .get_mut("engine.rig@1")
+                .and_then(Value::as_object_mut)
+                && rig.get("clips_asset").and_then(Value::as_str).is_some()
+            {
+                rig.remove("clips");
+            }
+        }
+        Some(copy)
+    }
+
     /// Revision is a SHA-256 digest of canonical, recursively key-sorted JSON.
     /// Exact integral numbers in the JavaScript-safe range use integer tokens;
     /// signed zero becomes zero. Other finite floating-point bits are preserved.
     /// It identifies source content, not a proof that the scene is valid.
     pub fn revision(&self) -> String {
+        if let Some(dehydrated) = self.dehydrated_for_revision() {
+            return canonical_json_revision(&dehydrated);
+        }
         canonical_json_revision(self)
     }
 

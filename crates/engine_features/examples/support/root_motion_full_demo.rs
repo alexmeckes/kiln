@@ -1,6 +1,5 @@
 //! Engine diagnostic fixture, with explicit consumer and no game policy.
 #[path = "root_motion_yaw_demo.rs"]
-#[allow(dead_code)]
 mod yaw;
 use engine_features::*;
 use glam::{Quat, Vec3};

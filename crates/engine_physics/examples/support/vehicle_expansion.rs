@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "physical_characters.rs"]
 mod base;
 pub use base::{CAR, FLOOR};

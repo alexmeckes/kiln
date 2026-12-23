@@ -4264,6 +4264,7 @@ fn wave31_sky_sun_scatter_halo_and_directional_shadow_edge_fade_on_gpu() {
 fn wave31_group_list_pool_preserves_order_and_reuses_buffers_zero_alloc_past_256_groups() {
     let mut pool = GroupListPool::default();
     let mut out = Vec::new();
+    let mut out_bounds = Vec::new();
     let tag_instance = |tag: f32| Instance::with_model(Mat4::IDENTITY, [tag, 0.0, 0.0], 0.5, 0.0);
 
     // Frame 1: populate 384 distinct groups (well past the former 256-slot truncation cap)
@@ -4271,24 +4272,24 @@ fn wave31_group_list_pool_preserves_order_and_reuses_buffers_zero_alloc_past_256
     let group_count = 384usize;
     let fill = |pool: &mut GroupListPool| {
         for i in 0..8 {
-            pool.push(0, tag_instance(1000.0 + i as f32));
+            pool.push(0, tag_instance(1000.0 + i as f32), None);
         }
         for pass in 0..3 {
             for slot in 1..group_count {
-                pool.push(slot, tag_instance((slot * 10 + pass) as f32));
+                pool.push(slot, tag_instance((slot * 10 + pass) as f32), None);
             }
         }
     };
 
     fill(&mut pool);
     out.clear();
-    pool.extend_into(0, &mut out);
+    pool.extend_into(0, &mut out, &mut out_bounds, false);
     assert_eq!(out.len(), 8);
     for (i, inst) in out.iter().enumerate() {
         assert_eq!(inst.color[0], 1000.0 + i as f32);
     }
     out.clear();
-    pool.extend_into(350, &mut out);
+    pool.extend_into(350, &mut out, &mut out_bounds, false);
     assert_eq!(out.len(), 3);
     assert_eq!(out[0].color[0], 3500.0);
     assert_eq!(out[1].color[0], 3501.0);

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 #[path = "chunked_tiles_source.rs"]
 mod source;
 use engine_core::{Engine, InputState};

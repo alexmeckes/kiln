@@ -120,4 +120,4 @@ does not recompute the hash.
 purchases stay in `ledger.finish_queue` and are never finished, and rewards are never compacted.
 `platform.ledger` shows this state. Save and kill behaviour belongs to `DeviceLife` and
 `engine platform simulate`, not to scenarios. Wasm grant parity (rewarded and purchase) is not
-proven by the fixture's scenario; PS-9's conformance fixture covers it.
+proven by the fixture's scenario; the platform conformance fixture covers it.

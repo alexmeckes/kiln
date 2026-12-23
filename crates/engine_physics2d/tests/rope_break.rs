@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 #[path = "../examples/support/rope_break.rs"]
 mod fixture;
 use engine_physics2d::*;

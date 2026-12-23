@@ -1,11 +1,8 @@
 //! New feature state must survive real world admission, not just local restore.
-#[allow(dead_code)]
 #[path = "../examples/support/layers.rs"]
 mod layers;
-#[allow(dead_code)]
 #[path = "../../engine_physics2d/examples/support/top_down.rs"]
 mod movement;
-#[allow(dead_code)]
 #[path = "../../engine_features/examples/support/tile_animation.rs"]
 mod tiles;
 

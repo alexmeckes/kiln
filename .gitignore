@@ -5,6 +5,7 @@
 /web/pkg/
 /node_modules/
 /.engine/
+/.engine-cache/
 **/.engine/
 /test-results/
 .DS_Store

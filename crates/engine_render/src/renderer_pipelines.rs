@@ -1,11 +1,15 @@
 //! Shared GPU buffer, texture view, render pipeline, and error construction helpers.
 use super::*;
 
-pub(super) fn instance_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+pub(super) fn instance_buffer(device: &wgpu::Device, count: usize, storage: bool) -> wgpu::Buffer {
+    let mut usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+    if storage {
+        usage |= wgpu::BufferUsages::STORAGE;
+    }
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Scene instance transforms and materials"),
         size: (count * std::mem::size_of::<Instance>()) as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        usage,
         mapped_at_creation: false,
     })
 }
@@ -159,7 +163,11 @@ pub(super) fn skin_binding(
             resource: buffer.as_entire_binding(),
         }],
     });
-    SkinBinding { buffer, group }
+    SkinBinding {
+        buffer,
+        group,
+        last_palette: Box::new(matrices),
+    }
 }
 pub(super) fn geometry_pipeline(
     device: &wgpu::Device,
@@ -238,7 +246,9 @@ pub(super) fn geometry_pipeline_mode(
     } else {
         None
     };
-    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x2,12=>Uint16x4,13=>Float32x4,14=>Float32x4,15=>Float32x2];
+    // Pack uv and uv1 into one Float32x4 so total attributes stay at 15 (locations 0..=14),
+    // leaving a slot for ANGLE's gl_InstanceID within WebGL2's 16-attribute limit.
+    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x4,12=>Uint16x4,13=>Float32x4,14=>Float32x4];
     let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(if shadow {

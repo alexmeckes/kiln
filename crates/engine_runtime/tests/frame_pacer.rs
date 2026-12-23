@@ -1,5 +1,5 @@
-//! PX-16: frame pacing never changes the tick rate. Both host models (every-callback,
-//! as MH-08 plans for Android, and rendered-only, as an iOS display link or the browser)
+//! Frame pacing never changes the tick rate. Both host models (every-callback,
+//! as on Android, and rendered-only, as an iOS display link or the browser)
 //! keep 60 ticks per second, and a tick-indexed tape gives the reference checkpoint and
 //! presentation with pacing on or off, under `Full` and `Periodic` validation.
 use engine_core::{

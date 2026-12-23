@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { argumentsMap } from '../browser/performance-browser.mjs';
+import { hydrateRigClipsJson } from '../dev/rig-clips.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const options = argumentsMap();
@@ -30,7 +31,10 @@ assert.equal(status.ok, true, JSON.stringify(status));
 const build = status.result;
 assert.equal(build.status, 'ready');
 assert.equal(build.stale, false, 'Rebuild this game against the current SDK first');
-const source = readFileSync(resolve(project, 'scenes/main.scene.json'), 'utf8');
+const source = hydrateRigClipsJson(
+  readFileSync(resolve(project, 'scenes/main.scene.json'), 'utf8'),
+  resolve(project, 'assets'),
+);
 const wasm = readFileSync(resolve(build.web, 'pkg/engine_web_bg.wasm'));
 assert.equal(hash(wasm), build.provenance.payloads.wasm);
 assert.equal(hash(readFileSync(build.native)), build.provenance.payloads.native);
