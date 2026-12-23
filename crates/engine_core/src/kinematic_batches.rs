@@ -411,7 +411,6 @@ pub fn pending_steps<const D: u8>(w: &EngineWorld) -> usize {
 
 /// Shared multi-step kinematic batch solver loop for 2D and 3D adapters.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn solve_batch<const D: u8>(
     w: &EngineWorld,
     request: &KinematicBatch,

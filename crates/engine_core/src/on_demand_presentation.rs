@@ -304,12 +304,6 @@ struct HierarchyNode {
     parent_topo: u32,
     /// Exclusive end index in `topo_nodes` of this node's subtree.
     subtree_end: u32,
-    /// Hierarchy depth (`0` for roots).
-    #[allow(dead_code)]
-    depth: u16,
-    /// True if this entity declared a parent reference.
-    #[allow(dead_code)]
-    has_parent: bool,
 }
 
 /// Flat topological transform hierarchy and dense deformer reverse index.
@@ -495,11 +489,7 @@ impl DependencyIndex {
             // Iterative DFS pre-order from all roots so every parent precedes its
             // descendants and every subtree is a single contiguous slice.
             enum DfsFrame {
-                Enter {
-                    row_pos: u32,
-                    parent_topo: u32,
-                    depth: u16,
-                },
+                Enter { row_pos: u32, parent_topo: u32 },
                 Exit(usize),
             }
 
@@ -513,14 +503,12 @@ impl DependencyIndex {
                 stack.push(DfsFrame::Enter {
                     row_pos: root_pos as u32,
                     parent_topo: u32::MAX,
-                    depth: 0,
                 });
                 while let Some(frame) = stack.pop() {
                     match frame {
                         DfsFrame::Enter {
                             row_pos,
                             parent_topo,
-                            depth,
                         } => {
                             let topo_idx = topo_nodes.len();
                             row_to_topo[row_pos as usize] = topo_idx as u32;
@@ -529,18 +517,14 @@ impl DependencyIndex {
                                 entity: entities[row_pos as usize],
                                 parent_topo,
                                 subtree_end: (topo_idx + 1) as u32,
-                                depth,
-                                has_parent: has_parent[row_pos as usize],
                             });
                             stack.push(DfsFrame::Exit(topo_idx));
                             let start = offsets[row_pos as usize];
                             let end = offsets[row_pos as usize + 1];
-                            let child_depth = depth.saturating_add(1);
                             for &child_row in edges[start..end].iter().rev() {
                                 stack.push(DfsFrame::Enter {
                                     row_pos: child_row as u32,
                                     parent_topo: topo_idx as u32,
-                                    depth: child_depth,
                                 });
                             }
                         }
@@ -562,8 +546,6 @@ impl DependencyIndex {
                             entity: entities[row_pos],
                             parent_topo: u32::MAX,
                             subtree_end: (topo_idx + 1) as u32,
-                            depth: 0,
-                            has_parent: has_parent[row_pos],
                         });
                     }
                 }
