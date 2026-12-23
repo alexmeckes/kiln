@@ -1,0 +1,403 @@
+//! Zero-allocation steady-state regression tests for `Engine::step_reusing_input`,
+//! `validate_changed`, `OnDemandPresentation` in-place row/modifier reuse, and
+//! `FastSnapshot` static-column sharing.
+use super::*;
+use crate::entity_lifecycle::staging_bench::count_thread_allocs;
+use crate::time::{PausePolicy, TimeDomain, TimePlugin};
+
+const E_LIGHT: &str = "00000000-0000-4000-8000-000000000101";
+const E_MAT: &str = "00000000-0000-4000-8000-000000000102";
+const E_SPRITE: &str = "00000000-0000-4000-8000-000000000103";
+const E_JOINT: &str = "00000000-0000-4000-8000-000000000104";
+const E_SKINNED: &str = "00000000-0000-4000-8000-000000000105";
+const CUSTOM_MOTION: &str = "test.custom_motion@1";
+const STEP_COUNTER: &str = "test.step_counter@1";
+const HOST_CHAN: &str = "engine.test_zero_alloc@1";
+const TEX_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// Custom component intentionally NOT opted into `enable_runtime_component_validation`,
+/// verifying that `validate_changed` validates it via zero-DOM streaming wire checks.
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CustomMotion {
+    velocity: [f32; 3],
+    phase: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepCounter {
+    ticks: u64,
+}
+
+fn validate_custom_motion(m: &CustomMotion) -> Result<(), String> {
+    if !m.velocity.iter().all(|v| v.is_finite() && v.abs() <= 1000.) {
+        return Err("velocity out of bounds".into());
+    }
+    Ok(())
+}
+
+fn validate_step_counter(c: &StepCounter) -> Result<(), String> {
+    if c.ticks > MAX_TICK {
+        return Err("ticks exceeded".into());
+    }
+    Ok(())
+}
+
+fn host_handler(
+    _world: &mut EngineWorld,
+    _boundary: &host_channels::HostBoundary,
+    _messages: &[InputMessage],
+) -> Result<(), String> {
+    Ok(())
+}
+
+fn sprite_tint_modifier(_world: &EngineWorld, rows: &mut [RenderEntity]) -> Result<(), String> {
+    for row in rows {
+        if let Some(sprite) = row.sprite.as_deref_mut() {
+            sprite.tint[0] = (sprite.tint[0] * 0.5 + 0.25).clamp(0.0, 1.0);
+        }
+    }
+    Ok(())
+}
+
+fn tick_driver(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+    let phase = (ctx.tick % 60) as f32 / 60.0;
+    if let Some(light) = world.get_mut::<Light>(E_LIGHT) {
+        light.0.intensity = 1.0 + phase;
+    }
+    if let Some(mat) = world.get_mut::<Material>(E_MAT) {
+        mat.emissive = [phase, 0.2, 0.1];
+    }
+    if let Some(sprite) = world.get_mut::<Sprite>(E_SPRITE) {
+        sprite.tint[1] = phase;
+    }
+    if let Some(t) = world.get_mut::<Transform>(E_JOINT) {
+        t.translation[0] = phase;
+    }
+    if let Some(m) = world.get_mut::<CustomMotion>(E_MAT) {
+        m.velocity[0] = phase;
+        m.phase = (ctx.tick & 0xff) as u32;
+    }
+    if let Some(counter) = world.resource_mut::<StepCounter>() {
+        counter.ticks += 1;
+    }
+    Ok(())
+}
+
+fn build_test_engine(with_modifier: bool) -> Engine {
+    let mut b = EngineBuilder::new();
+    b.register_action("move", "Move", -1.0, 1.0).unwrap();
+    b.enable_player_controls("pause").unwrap();
+    b.register_host_channel(HOST_CHAN, host_handler).unwrap();
+    TimePlugin {
+        domains: vec![
+            TimeDomain {
+                name: "gameplay".into(),
+                pause_policy: PausePolicy::FollowPlayer,
+                scale: 1024,
+            },
+            TimeDomain {
+                name: "ui".into(),
+                pause_policy: PausePolicy::Independent,
+                scale: 1024,
+            },
+        ],
+    }
+    .build(&mut b)
+    .unwrap();
+    b.register_component::<CustomMotion>(CUSTOM_MOTION, json!({}), validate_custom_motion)
+        .unwrap();
+    b.register_resource(STEP_COUNTER, StepCounter::default(), validate_step_counter)
+        .unwrap();
+    if with_modifier {
+        b.add_scoped_presentation_modifier_when_present(
+            "test.sprite_tint@1",
+            PresentationModifierScope::RowLocal,
+            "engine.sprite@1",
+            sprite_tint_modifier,
+        )
+        .unwrap();
+    }
+    b.add_system(SystemDescriptor::new("test.driver"), tick_driver)
+        .unwrap();
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "00000000-0000-4000-8000-000000000001".into(),
+        label: "zero-alloc-test".into(),
+        entities: BTreeMap::from([
+            (
+                E_LIGHT.into(),
+                EntityDef {
+                    label: "lamp".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!({"translation":[0,2,0],"rotation":[0,0,0,1],"scale":[1,1,1]}),
+                        ),
+                        (
+                            "engine.light@1".into(),
+                            json!({"kind":"point","color":[1,0.9,0.8],"intensity":1.0,"range":8.0}),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                E_MAT.into(),
+                EntityDef {
+                    label: "orb".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!({"translation":[1,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}),
+                        ),
+                        (
+                            "engine.shape@1".into(),
+                            json!({"kind":"sphere","color":[1,1,1]}),
+                        ),
+                        (
+                            "engine.material@1".into(),
+                            json!({"color":[1,1,1],"roughness":0.4,"metallic":0.2,"emissive":[0.1,0.2,0.1],"clearcoat":0.5}),
+                        ),
+                        (CUSTOM_MOTION.into(), json!({"velocity":[0,0,0],"phase":0})),
+                    ]),
+                },
+            ),
+            (
+                E_SPRITE.into(),
+                EntityDef {
+                    label: "hero".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!({"translation":[2,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}),
+                        ),
+                        (
+                            "engine.sprite@1".into(),
+                            json!({"texture":TEX_HASH,"size":[1,1],"anchor":[0.5,0.5],"uv_rect":[0,0,1,1],"tint":[1,1,1,1],"layer":0,"filter":"nearest"}),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                E_JOINT.into(),
+                EntityDef {
+                    label: "joint0".into(),
+                    parent: None,
+                    components: BTreeMap::from([(
+                        "engine.transform3d@1".into(),
+                        json!({"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}),
+                    )]),
+                },
+            ),
+            (
+                E_SKINNED.into(),
+                EntityDef {
+                    label: "character".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!({"translation":[3,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}),
+                        ),
+                        (
+                            "engine.mesh@1".into(),
+                            json!({"asset":TEX_HASH,"node_index":0}),
+                        ),
+                        (
+                            "engine.skin@1".into(),
+                            json!({"skin_index":0,"joints":[E_JOINT]}),
+                        ),
+                    ]),
+                },
+            ),
+        ]),
+    };
+
+    let mut engine = b.build(scene, 7).unwrap();
+    engine
+        .set_validation_policy(ValidationPolicy::Periodic { every: 300 })
+        .unwrap();
+    engine
+}
+
+#[test]
+fn steady_state_periodic_step_disabled_presentation_is_zero_alloc() {
+    let mut engine = build_test_engine(false);
+    engine.set_presentation_mode(PresentationMode::Disabled);
+    let mut input = InputState {
+        actions: BTreeMap::from([("move".to_owned(), 1.0)]),
+        messages: Vec::new(),
+    };
+    // Warm up tick 0 + steady-state scratch buffers (domain_before, resource_name_pool, tick_dirty).
+    for _ in 0..4 {
+        engine.step_reusing_input(&mut input).unwrap();
+    }
+    let (res, allocs, bytes) = count_thread_allocs(|| {
+        for _ in 0..16 {
+            engine.step_reusing_input(&mut input)?;
+        }
+        Ok::<(), String>(())
+    });
+    res.unwrap();
+    assert_eq!(
+        allocs, 0,
+        "steady-state step_reusing_input must perform 0 heap allocations (saw {allocs} allocs, {bytes} bytes)"
+    );
+    assert_eq!(bytes, 0);
+    // Verify ComponentCheck still reports touched resources accurately using pooled Strings.
+    let check = engine.last_component_check();
+    assert!(check.resources.iter().any(|r| r == STEP_COUNTER));
+    assert!(check.resources.iter().any(|r| r == time::TIME_DOMAINS));
+}
+
+#[test]
+fn presentation_in_place_updates_and_clones_are_zero_alloc() {
+    let mut engine = build_test_engine(true);
+    let mut input = InputState {
+        actions: BTreeMap::from([("move".to_owned(), 1.0)]),
+        messages: Vec::new(),
+    };
+    for _ in 0..4 {
+        engine.step_reusing_input(&mut input).unwrap();
+    }
+
+    // Prepare reusable row slots for every heterogeneous entity (Light, MaterialFeatures,
+    // Sprite, Joint, Skinned Mesh) and warm them up once.
+    let mut slots: Vec<RenderEntity> = engine.presentation_ref().to_vec();
+    let mut clones: Vec<RenderEntity> = slots.clone();
+    for (slot, (id, meta)) in slots.iter_mut().zip(&engine.world.entities) {
+        engine
+            .world
+            .update_presentation_row_in_place(id, meta, slot)
+            .unwrap();
+    }
+    for (dst, src) in clones.iter_mut().zip(&slots) {
+        crate::world_presentation::clone_render_entity_in_place(dst, src);
+    }
+
+    // Mutate live components and assert in-place refresh + in-place clone allocate 0 bytes.
+    tick_driver(
+        &mut engine.world,
+        &TickContext {
+            tick: 10,
+            dt: 1.0 / 60.0,
+            input: InputState::default(),
+        },
+    )
+    .unwrap();
+    let (res, allocs, bytes) = count_thread_allocs(|| {
+        for (slot, (id, meta)) in slots.iter_mut().zip(&engine.world.entities) {
+            engine
+                .world
+                .update_presentation_row_in_place(id, meta, slot)?;
+        }
+        for (dst, src) in clones.iter_mut().zip(&slots) {
+            crate::world_presentation::clone_render_entity_in_place(dst, src);
+        }
+        Ok::<(), String>(())
+    });
+    res.unwrap();
+    assert_eq!(
+        allocs, 0,
+        "in-place presentation row refresh & clone must perform 0 heap allocations (saw {allocs} allocs, {bytes} bytes)"
+    );
+    assert_eq!(bytes, 0);
+    // Bit-identical parity against fresh `presentation_row` build.
+    let expected = engine.world.base_presentation_rows().unwrap();
+    assert_eq!(slots, expected);
+    assert_eq!(clones, expected);
+}
+
+#[test]
+fn fast_snapshot_caches_unchanged_columns_and_restores_same_tick_mutations() {
+    let mut engine = build_test_engine(true);
+    let mut input = InputState {
+        actions: BTreeMap::from([("move".to_owned(), 1.0)]),
+        messages: Vec::new(),
+    };
+    for _ in 0..5 {
+        engine.step_reusing_input(&mut input).unwrap();
+    }
+    let snap_a = engine.fast_snapshot().unwrap();
+    let hash_a = engine.state_hash().unwrap();
+    let fast_hash_a = engine.fast_state_hash().unwrap();
+
+    // Advance 5 ticks (mutating Light, Material, Sprite, Transform, CustomMotion; Mesh & Skin stay static).
+    for _ in 0..5 {
+        engine.step_reusing_input(&mut input).unwrap();
+    }
+    let hash_b = engine.state_hash().unwrap();
+    assert_ne!(hash_a, hash_b);
+
+    // Restore back to snap_a and verify exact hash parity.
+    engine.fast_restore(&snap_a).unwrap();
+    assert_eq!(engine.state_hash().unwrap(), hash_a);
+    assert_eq!(engine.fast_state_hash().unwrap(), fast_hash_a);
+
+    // Mutate a component directly on the SAME change_tick right after fast_restore,
+    // then restore snap_a again to prove same-tick mutations are never skipped!
+    engine.world.get_mut::<Material>(E_MAT).unwrap().emissive = [0.99, 0.88, 0.77];
+    assert_ne!(engine.state_hash().unwrap(), hash_a);
+    engine.fast_restore(&snap_a).unwrap();
+    assert_eq!(engine.state_hash().unwrap(), hash_a);
+    assert_eq!(engine.fast_state_hash().unwrap(), fast_hash_a);
+
+    // Capture a fresh snapshot on the unchanged restored state: static columns must be
+    // reused from cache (far fewer allocations than a cold snapshot on a fresh engine).
+    let (snap_repeat, allocs_warm, _) = count_thread_allocs(|| engine.fast_snapshot().unwrap());
+    engine.fast_restore(&snap_repeat).unwrap();
+    assert_eq!(engine.state_hash().unwrap(), hash_a);
+    assert_eq!(engine.fast_state_hash().unwrap(), fast_hash_a);
+    // Warm snapshot with zero mutations only allocates small header containers (columns are Arc-shared).
+    assert!(
+        allocs_warm <= 24,
+        "warm unchanged fast_snapshot should reuse Arc columns (saw {allocs_warm} allocs)"
+    );
+}
+
+#[test]
+fn entity_affine_presentation_pool_keeps_heterogeneous_direct_compute_zero_alloc() {
+    let mut engine = build_test_engine(true);
+    let mut input = InputState {
+        actions: BTreeMap::from([("move".to_owned(), 1.0)]),
+        messages: Vec::new(),
+    };
+    // Warm up several ticks so every heterogeneous entity (Light, MaterialFeatures,
+    // Sprite, Joint, Skinned Mesh) has pooled base + published slots in `reuse_pool`.
+    for _ in 0..6 {
+        engine.step_reusing_input(&mut input).unwrap();
+    }
+    let expected = engine.world.presentation().unwrap();
+    assert_eq!(engine.presentation_ref(), expected.as_slice());
+    assert_eq!(engine.presentation_receipt().modifiers_run_last_step, 1);
+
+    // Mutate all heterogeneous entities and verify the direct presentation compute path
+    // itself performs 0 heap allocations (including gated RowLocal modifier staging).
+    tick_driver(
+        &mut engine.world,
+        &TickContext {
+            tick: 20,
+            dt: 1.0 / 60.0,
+            input: InputState::default(),
+        },
+    )
+    .unwrap();
+    engine.world.compute_dirty_values();
+    let (res, allocs, bytes) = count_thread_allocs(|| {
+        engine
+            .presentation
+            .direct_compute_for_test(&engine.world)
+            .unwrap()
+    });
+    assert!(res, "heterogeneous dirty step must hit direct fast path");
+    assert_eq!(
+        allocs, 0,
+        "entity-affine direct presentation compute must perform 0 allocs (saw {allocs} allocs, {bytes} bytes)"
+    );
+    assert_eq!(bytes, 0);
+}

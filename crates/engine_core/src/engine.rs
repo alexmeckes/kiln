@@ -322,6 +322,7 @@ pub struct Engine {
     pub(crate) parallel_systems: bool,
     pub(crate) last_wave_stats: system_access::ParallelWaveStats,
     pub(crate) wave_scratch: ParallelWaveScratch,
+    pub(crate) domain_before_scratch: Vec<(String, u64)>,
     pub(crate) step_flags: StepFeatureFlags,
 }
 impl Engine {
@@ -524,6 +525,7 @@ impl Engine {
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
             wave_scratch: ParallelWaveScratch::default(),
+            domain_before_scratch: Vec::new(),
             step_flags: self.step_flags,
         })
     }
@@ -805,220 +807,238 @@ impl Engine {
         if flags.has_value_modifiers {
             value_modifiers::expire(&mut self.world);
         }
-        let domain_before = if flags.has_time_domains {
-            time::clock_samples(&self.world)
-        } else {
-            BTreeMap::new()
-        };
-        if gameplay_admitted && flags.has_deferred_commands {
-            if let Some(c) = &mut causal {
-                c.prepare_boundary(&mut self.world);
-            }
-            let flush_res = profiling::observe_phase(&mut profiler, "deferred_commands", || {
-                deferred_commands::flush(&mut self.world)
-            });
-            if let Some(c) = &mut causal {
-                c.record_kernel_boundary(
-                    &mut self.world,
-                    "kernel.deferred_commands",
-                    flush_res.as_ref().err().cloned(),
-                );
-            }
-            flush_res.inspect_err(|error| self.fault = Some(error.clone()))?;
-        }
-        // Deferred destruction must close action lifetimes before any job,
-        // subscription or independent timer can publish at this boundary.
-        if flags.has_scopes {
-            scopes::expire(&mut self.world);
-        }
-        if flags.has_value_modifiers {
-            value_modifiers::expire(&mut self.world);
-        }
-        if flags.has_reservations {
-            reservations::advance(&mut self.world);
-        }
-        if gameplay_admitted && flags.has_runtime_jobs {
-            if let Some(c) = &mut causal {
-                c.prepare_boundary(&mut self.world);
-            }
-            let jobs_res = profiling::observe_phase(&mut profiler, "runtime_jobs", || {
-                jobs::advance(&mut self.world)
-            });
-            if let Some(c) = &mut causal {
-                c.record_kernel_boundary(
-                    &mut self.world,
-                    "kernel.runtime_jobs",
-                    jobs_res.as_ref().err().cloned(),
-                );
-            }
-            jobs_res.inspect_err(|error| self.fault = Some(error.clone()))?;
-        }
-        if let Some(c) = &mut causal {
-            c.prepare_boundary(&mut self.world);
-        }
-        if flags.has_message_boundaries {
-            for boundary in &self.registry.message_boundaries {
-                let res = boundary(&mut self.world);
-                if let Err(error) = res {
-                    if let Some(c) = &mut causal {
-                        c.record_kernel_boundary(
-                            &mut self.world,
-                            "kernel.message_boundaries",
-                            Some(error.clone()),
-                        );
-                    }
-                    self.fault = Some(error.clone());
-                    return Err(error);
-                }
-            }
-        }
-        if let Some(c) = &mut causal {
-            c.record_kernel_boundary(&mut self.world, "kernel.message_boundaries", None);
-        }
+        let mut domain_before = std::mem::take(&mut self.domain_before_scratch);
         if flags.has_time_domains {
+            time::clock_samples_into(&self.world, &mut domain_before);
+        } else {
+            domain_before.clear();
+        }
+        let step_result = (|| -> Result<InputState, String> {
+            if gameplay_admitted && flags.has_deferred_commands {
+                if let Some(c) = &mut causal {
+                    c.prepare_boundary(&mut self.world);
+                }
+                let flush_res =
+                    profiling::observe_phase(&mut profiler, "deferred_commands", || {
+                        deferred_commands::flush(&mut self.world)
+                    });
+                if let Some(c) = &mut causal {
+                    c.record_kernel_boundary(
+                        &mut self.world,
+                        "kernel.deferred_commands",
+                        flush_res.as_ref().err().cloned(),
+                    );
+                }
+                flush_res.inspect_err(|error| self.fault = Some(error.clone()))?;
+            }
+            // Deferred destruction must close action lifetimes before any job,
+            // subscription or independent timer can publish at this boundary.
+            if flags.has_scopes {
+                scopes::expire(&mut self.world);
+            }
+            if flags.has_value_modifiers {
+                value_modifiers::expire(&mut self.world);
+            }
+            if flags.has_reservations {
+                reservations::advance(&mut self.world);
+            }
+            if gameplay_admitted && flags.has_runtime_jobs {
+                if let Some(c) = &mut causal {
+                    c.prepare_boundary(&mut self.world);
+                }
+                let jobs_res = profiling::observe_phase(&mut profiler, "runtime_jobs", || {
+                    jobs::advance(&mut self.world)
+                });
+                if let Some(c) = &mut causal {
+                    c.record_kernel_boundary(
+                        &mut self.world,
+                        "kernel.runtime_jobs",
+                        jobs_res.as_ref().err().cloned(),
+                    );
+                }
+                jobs_res.inspect_err(|error| self.fault = Some(error.clone()))?;
+            }
             if let Some(c) = &mut causal {
                 c.prepare_boundary(&mut self.world);
             }
-            let time_res = profiling::observe_phase(&mut profiler, "time_domains", || {
-                time::advance(&mut self.world, !gameplay_admitted)
-            });
+            if flags.has_message_boundaries {
+                for boundary in &self.registry.message_boundaries {
+                    let res = boundary(&mut self.world);
+                    if let Err(error) = res {
+                        if let Some(c) = &mut causal {
+                            c.record_kernel_boundary(
+                                &mut self.world,
+                                "kernel.message_boundaries",
+                                Some(error.clone()),
+                            );
+                        }
+                        self.fault = Some(error.clone());
+                        return Err(error);
+                    }
+                }
+            }
+            if let Some(c) = &mut causal {
+                c.record_kernel_boundary(&mut self.world, "kernel.message_boundaries", None);
+            }
+            if flags.has_time_domains {
+                if let Some(c) = &mut causal {
+                    c.prepare_boundary(&mut self.world);
+                }
+                let time_res = profiling::observe_phase(&mut profiler, "time_domains", || {
+                    time::advance(&mut self.world, !gameplay_admitted)
+                });
+                if let Some(c) = &mut causal {
+                    c.record_kernel_boundary(
+                        &mut self.world,
+                        "kernel.time_domains",
+                        time_res.as_ref().err().cloned(),
+                    );
+                }
+                time_res.inspect_err(|error| self.fault = Some(error.clone()))?;
+            }
+            if let Some(c) = &mut causal {
+                c.prepare_boundary(&mut self.world);
+            }
+            let ctx_res = if flags.has_input_contexts {
+                input_contexts::advance(&mut self.world, &mut input, gameplay_admitted)
+            } else {
+                Ok(())
+            };
             if let Some(c) = &mut causal {
                 c.record_kernel_boundary(
                     &mut self.world,
-                    "kernel.time_domains",
-                    time_res.as_ref().err().cloned(),
+                    "kernel.input_contexts",
+                    ctx_res.as_ref().err().cloned(),
                 );
             }
-            time_res.inspect_err(|error| self.fault = Some(error.clone()))?;
-        }
-        if let Some(c) = &mut causal {
-            c.prepare_boundary(&mut self.world);
-        }
-        let ctx_res = if flags.has_input_contexts {
-            input_contexts::advance(&mut self.world, &mut input, gameplay_admitted)
-        } else {
-            Ok(())
-        };
-        if let Some(c) = &mut causal {
-            c.record_kernel_boundary(
-                &mut self.world,
-                "kernel.input_contexts",
-                ctx_res.as_ref().err().cloned(),
-            );
-        }
-        ctx_res.inspect_err(|error| self.fault = Some(error.clone()))?;
-        let gameplay_context = TickContext {
-            tick: self.world.tick(),
-            dt: 1. / TICK_HZ as f32,
-            input,
-        };
-        let mut wave_stats = system_access::ParallelWaveStats::default();
-        let can_parallel_waves = self.parallel_systems
-            && profiler.is_none()
-            && watch.is_none()
-            && causal.is_none()
-            && parallel::worker_count() > 1
-            && self.tick_schedule.has_parallel_wave;
+            ctx_res.inspect_err(|error| self.fault = Some(error.clone()))?;
+            let gameplay_context = TickContext {
+                tick: self.world.tick(),
+                dt: 1. / TICK_HZ as f32,
+                input,
+            };
+            let mut wave_stats = system_access::ParallelWaveStats::default();
+            let can_parallel_waves = self.parallel_systems
+                && profiler.is_none()
+                && watch.is_none()
+                && causal.is_none()
+                && parallel::worker_count() > 1
+                && self.tick_schedule.has_parallel_wave;
 
-        if !can_parallel_waves {
-            wave_stats.waves_executed = self.tick_schedule.waves.len();
-            for system_idx in 0..self.systems.len() {
-                self.execute_tick_system_serial(
-                    system_idx,
-                    gameplay_admitted,
-                    &domain_before,
-                    &gameplay_context,
-                    SerialTickObservability {
-                        trace: &mut trace,
-                        profiler: &mut profiler,
-                        watch,
-                        watch_budget: &mut watch_budget,
-                        causal: &mut causal,
-                    },
-                )?;
-            }
-        } else if trace.is_none() {
-            let schedule = Arc::clone(&self.tick_schedule);
-            let system_count = self.systems.len();
-            self.wave_scratch.prepare_untraced_tick(system_count);
-            let mut next_commit_idx = 0usize;
-
-            for wave in &schedule.waves {
-                wave_stats.waves_executed += 1;
-                if wave.parallel_indices.len() >= 2 {
-                    self.compute_parallel_system_batch(
-                        &wave.parallel_indices,
-                        gameplay_admitted,
-                        &domain_before,
-                        &gameplay_context,
-                        next_commit_idx,
-                        &mut wave_stats,
-                    )?;
-                } else {
-                    for &system_idx in &wave.parallel_indices {
-                        self.compute_parallel_system_single(
-                            system_idx,
-                            gameplay_admitted,
-                            &domain_before,
-                            &gameplay_context,
-                            next_commit_idx,
-                        )?;
-                    }
-                }
-
-                self.drain_parallel_finalizers(&mut next_commit_idx)?;
-
-                for &system_idx in &wave.serial_indices {
-                    self.drain_parallel_finalizers(&mut next_commit_idx)?;
-                    if let Err(err) = self.execute_tick_system_serial(
+            if !can_parallel_waves {
+                wave_stats.waves_executed = self.tick_schedule.waves.len();
+                for system_idx in 0..self.systems.len() {
+                    self.execute_tick_system_serial(
                         system_idx,
                         gameplay_admitted,
                         &domain_before,
                         &gameplay_context,
                         SerialTickObservability {
-                            trace: &mut None,
+                            trace: &mut trace,
                             profiler: &mut profiler,
-                            watch: None,
+                            watch,
                             watch_budget: &mut watch_budget,
-                            causal: &mut None,
+                            causal: &mut causal,
                         },
-                    ) {
-                        self.wave_scratch.clear_pending_and_slots();
-                        return Err(err);
-                    }
-                    self.wave_scratch.serial_done[system_idx] = true;
-                    self.drain_parallel_finalizers(&mut next_commit_idx)?;
+                    )?;
                 }
-            }
-            self.drain_parallel_finalizers(&mut next_commit_idx)?;
-        } else {
-            // Traced execution preserves exact 0..N registration trace ordering while still
-            // dispatching contiguous same-wave runs of `>= 2` parallel systems concurrently.
-            let schedule = Arc::clone(&self.tick_schedule);
-            let mut idx = 0usize;
-            while idx < self.systems.len() {
-                wave_stats.waves_executed += 1;
-                if self.systems[idx].is_parallel() {
-                    let start = idx;
-                    let start_wave = schedule.wave_of[start];
-                    while idx < self.systems.len()
-                        && self.systems[idx].is_parallel()
-                        && schedule.wave_of[idx] == start_wave
-                    {
-                        idx += 1;
-                    }
-                    if idx - start >= 2 {
-                        self.execute_parallel_system_batch(
-                            start..idx,
+            } else if trace.is_none() {
+                let schedule = Arc::clone(&self.tick_schedule);
+                let system_count = self.systems.len();
+                self.wave_scratch.prepare_untraced_tick(system_count);
+                let mut next_commit_idx = 0usize;
+
+                for wave in &schedule.waves {
+                    wave_stats.waves_executed += 1;
+                    if wave.parallel_indices.len() >= 2 {
+                        self.compute_parallel_system_batch(
+                            &wave.parallel_indices,
                             gameplay_admitted,
                             &domain_before,
                             &gameplay_context,
-                            &mut trace,
+                            next_commit_idx,
                             &mut wave_stats,
                         )?;
                     } else {
+                        for &system_idx in &wave.parallel_indices {
+                            self.compute_parallel_system_single(
+                                system_idx,
+                                gameplay_admitted,
+                                &domain_before,
+                                &gameplay_context,
+                                next_commit_idx,
+                            )?;
+                        }
+                    }
+
+                    self.drain_parallel_finalizers(&mut next_commit_idx)?;
+
+                    for &system_idx in &wave.serial_indices {
+                        self.drain_parallel_finalizers(&mut next_commit_idx)?;
+                        if let Err(err) = self.execute_tick_system_serial(
+                            system_idx,
+                            gameplay_admitted,
+                            &domain_before,
+                            &gameplay_context,
+                            SerialTickObservability {
+                                trace: &mut None,
+                                profiler: &mut profiler,
+                                watch: None,
+                                watch_budget: &mut watch_budget,
+                                causal: &mut None,
+                            },
+                        ) {
+                            self.wave_scratch.clear_pending_and_slots();
+                            return Err(err);
+                        }
+                        self.wave_scratch.serial_done[system_idx] = true;
+                        self.drain_parallel_finalizers(&mut next_commit_idx)?;
+                    }
+                }
+                self.drain_parallel_finalizers(&mut next_commit_idx)?;
+            } else {
+                // Traced execution preserves exact 0..N registration trace ordering while still
+                // dispatching contiguous same-wave runs of `>= 2` parallel systems concurrently.
+                let schedule = Arc::clone(&self.tick_schedule);
+                let mut idx = 0usize;
+                while idx < self.systems.len() {
+                    wave_stats.waves_executed += 1;
+                    if self.systems[idx].is_parallel() {
+                        let start = idx;
+                        let start_wave = schedule.wave_of[start];
+                        while idx < self.systems.len()
+                            && self.systems[idx].is_parallel()
+                            && schedule.wave_of[idx] == start_wave
+                        {
+                            idx += 1;
+                        }
+                        if idx - start >= 2 {
+                            self.execute_parallel_system_batch(
+                                start..idx,
+                                gameplay_admitted,
+                                &domain_before,
+                                &gameplay_context,
+                                &mut trace,
+                                &mut wave_stats,
+                            )?;
+                        } else {
+                            self.execute_tick_system_serial(
+                                start,
+                                gameplay_admitted,
+                                &domain_before,
+                                &gameplay_context,
+                                SerialTickObservability {
+                                    trace: &mut trace,
+                                    profiler: &mut profiler,
+                                    watch: None,
+                                    watch_budget: &mut watch_budget,
+                                    causal: &mut None,
+                                },
+                            )?;
+                        }
+                    } else {
                         self.execute_tick_system_serial(
-                            start,
+                            idx,
                             gameplay_admitted,
                             &domain_before,
                             &gameplay_context,
@@ -1030,118 +1050,109 @@ impl Engine {
                                 causal: &mut None,
                             },
                         )?;
+                        idx += 1;
                     }
-                } else {
-                    self.execute_tick_system_serial(
-                        idx,
-                        gameplay_admitted,
-                        &domain_before,
-                        &gameplay_context,
-                        SerialTickObservability {
-                            trace: &mut trace,
-                            profiler: &mut profiler,
-                            watch: None,
-                            watch_budget: &mut watch_budget,
-                            causal: &mut None,
-                        },
-                    )?;
-                    idx += 1;
                 }
             }
-        }
-        self.last_wave_stats = wave_stats;
-        if gameplay_admitted {
-            self.world
-                .record_previous_actions(&gameplay_context.input.actions);
-        }
-        // Validation policy (docs/validation-policy.md): complete-world validation at
-        // every forced point, component-local checks of this step's writes otherwise.
-        self.validation.read_marks_into_scratch(&self.world);
-        let tick_after = self.world.tick + u64::from(gameplay_admitted);
-        let periodic = self.validation.is_periodic();
-        let full =
-            self.validation
-                .decide_from_scratch(self.world.tick, gameplay_admitted, host_message);
-        let full = full.map(|reason| self.validation.begin_full(reason, tick_after));
-        let mut projection = None;
-        if full.is_some() {
-            if periodic {
-                // Forced validation under Periodic policy must execute a fresh full O(N) pass
-                // including all active scene validators rather than reusing steady-state cache.
-                self.world.invalidate_validation_cache();
-                profiling::skip_phase(&mut profiler, "component_validation");
+            self.last_wave_stats = wave_stats;
+            if gameplay_admitted {
+                self.world
+                    .record_previous_actions(&gameplay_context.input.actions);
             }
-            let output = if self.world.registry.reuse_restore_projection {
-                ValidationOutput::Restore(&mut projection)
+            // Validation policy (docs/validation-policy.md): complete-world validation at
+            // every forced point, component-local checks of this step's writes otherwise.
+            self.validation.read_marks_into_scratch(&self.world);
+            let tick_after = self.world.tick + u64::from(gameplay_admitted);
+            let periodic = self.validation.is_periodic();
+            let full = self.validation.decide_from_scratch(
+                self.world.tick,
+                gameplay_admitted,
+                host_message,
+            );
+            let full = full.map(|reason| self.validation.begin_full(reason, tick_after));
+            let mut projection = None;
+            if full.is_some() {
+                if periodic {
+                    // Forced validation under Periodic policy must execute a fresh full O(N) pass
+                    // including all active scene validators rather than reusing steady-state cache.
+                    self.world.invalidate_validation_cache();
+                    profiling::skip_phase(&mut profiler, "component_validation");
+                }
+                let output = if self.world.registry.reuse_restore_projection {
+                    ValidationOutput::Restore(&mut projection)
+                } else {
+                    ValidationOutput::Discard
+                };
+                if let Err(error) =
+                    profiling::observe_world_validation(&mut profiler, &self.world, output)
+                {
+                    self.fault = Some(error.clone());
+                    return Err(error);
+                }
             } else {
-                ValidationOutput::Discard
-            };
-            if let Err(error) =
-                profiling::observe_world_validation(&mut profiler, &self.world, output)
-            {
-                self.fault = Some(error.clone());
-                return Err(error);
+                self.validation.begin_partial();
+                let check = &mut self.component_check;
+                let world = &mut self.world;
+                if let Err(error) =
+                    profiling::observe_phase(&mut profiler, "component_validation", || {
+                        world.validate_changed(check)
+                    })
+                {
+                    self.fault = Some(error.clone());
+                    return Err(error);
+                }
+                profiling::skip_phase(&mut profiler, "world_validation");
             }
-        } else {
-            self.validation.begin_partial();
-            let check = &mut self.component_check;
-            let world = &mut self.world;
-            if let Err(error) =
-                profiling::observe_phase(&mut profiler, "component_validation", || {
-                    world.validate_changed(check)
-                })
-            {
-                self.fault = Some(error.clone());
-                return Err(error);
+            if gameplay_admitted {
+                self.world.tick += 1;
             }
-            profiling::skip_phase(&mut profiler, "world_validation");
-        }
-        if gameplay_admitted {
-            self.world.tick += 1;
-        }
-        if full.is_some() {
-            let restored = self.world.restore_projection.with_scene(projection, || {
-                profiling::observe_restore_validation(
-                    &mut profiler,
-                    &self.restore_validators,
-                    &self.restore_validator_names,
-                    &self.world,
-                )
-            });
-            if let Err(error) = restored {
-                self.fault = Some(error.clone());
-                return Err(error);
+            if full.is_some() {
+                let restored = self.world.restore_projection.with_scene(projection, || {
+                    profiling::observe_restore_validation(
+                        &mut profiler,
+                        &self.restore_validators,
+                        &self.restore_validator_names,
+                        &self.world,
+                    )
+                });
+                if let Err(error) = restored {
+                    self.fault = Some(error.clone());
+                    return Err(error);
+                }
+                // Clamp old bevy change ticks so a wrap can never hide a change.
+                self.world.ecs.check_change_ticks();
+            } else {
+                profiling::skip_phase(&mut profiler, "restore_validation");
             }
-            // Clamp old bevy change ticks so a wrap can never hide a change.
-            self.world.ecs.check_change_ticks();
-        } else {
-            profiling::skip_phase(&mut profiler, "restore_validation");
-        }
-        self.validation.finish_step();
-        // Dirty rows (CONT-5): recompute the rows this step can have changed, commit only
-        // when every row and modifier succeeded, so a fault keeps the last good list.
-        let (world, presentation) = (&mut self.world, &mut self.presentation);
-        profiling::observe_phase(&mut profiler, "presentation", || presentation.step(world))
-            .inspect_err(|e| self.fault = Some(e.clone()))?;
-        let step_end = self.world.ecs.read_change_tick();
-        let step_boundary = bevy_ecs::change_detection::Tick::new(step_end.get().wrapping_sub(1));
-        let event_count = (self.world.events_emitted - events_before) as usize;
-        self.last_step.record(
-            &self.world,
-            step_boundary,
-            step_end,
-            self.world.world_swapped(),
-            event_count,
-        );
-        self.world.finish_tick_dirty();
-        Ok(gameplay_context.input)
+            self.validation.finish_step();
+            // Dirty rows (CONT-5): recompute the rows this step can have changed, commit only
+            // when every row and modifier succeeded, so a fault keeps the last good list.
+            let (world, presentation) = (&mut self.world, &mut self.presentation);
+            profiling::observe_phase(&mut profiler, "presentation", || presentation.step(world))
+                .inspect_err(|e| self.fault = Some(e.clone()))?;
+            let step_end = self.world.ecs.read_change_tick();
+            let step_boundary =
+                bevy_ecs::change_detection::Tick::new(step_end.get().wrapping_sub(1));
+            let event_count = (self.world.events_emitted - events_before) as usize;
+            self.last_step.record(
+                &self.world,
+                step_boundary,
+                step_end,
+                self.world.world_swapped(),
+                event_count,
+            );
+            self.world.finish_tick_dirty();
+            Ok(gameplay_context.input)
+        })();
+        self.domain_before_scratch = domain_before;
+        step_result
     }
 
     fn execute_tick_system_serial(
         &mut self,
         system_idx: usize,
         gameplay_admitted: bool,
-        domain_before: &BTreeMap<String, u64>,
+        domain_before: &[(String, u64)],
         gameplay_context: &TickContext,
         obs: SerialTickObservability<'_, '_, '_, '_, '_>,
     ) -> Result<(), String> {
@@ -1294,7 +1305,7 @@ impl Engine {
         &mut self,
         system_idx: usize,
         gameplay_admitted: bool,
-        domain_before: &BTreeMap<String, u64>,
+        domain_before: &[(String, u64)],
         gameplay_context: &TickContext,
         next_commit_idx: usize,
     ) -> Result<(), String> {
@@ -1341,7 +1352,7 @@ impl Engine {
         &mut self,
         indices: &[usize],
         gameplay_admitted: bool,
-        domain_before: &BTreeMap<String, u64>,
+        domain_before: &[(String, u64)],
         gameplay_context: &TickContext,
         next_commit_idx: usize,
         wave_stats: &mut system_access::ParallelWaveStats,
@@ -1434,7 +1445,7 @@ impl Engine {
         &mut self,
         range: std::ops::Range<usize>,
         gameplay_admitted: bool,
-        domain_before: &BTreeMap<String, u64>,
+        domain_before: &[(String, u64)],
         gameplay_context: &TickContext,
         trace: &mut Option<&mut Vec<SystemTrace>>,
         wave_stats: &mut system_access::ParallelWaveStats,
@@ -1748,6 +1759,7 @@ impl Engine {
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
             wave_scratch: ParallelWaveScratch::default(),
+            domain_before_scratch: Vec::new(),
             step_flags: self.step_flags,
         })
     }

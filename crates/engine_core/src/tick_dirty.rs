@@ -28,6 +28,9 @@ struct CachedCodec {
     encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
     read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world (dyn Any + Sync)>,
     runtime_eligible: Option<RuntimeComponentBinding>,
+    live_validator: Option<engine_model::LiveComponentValidation>,
+    can_validate_typed: bool,
+    validate_typed_streaming: registry::ValidateTypedStreamingFn,
 }
 
 #[derive(Default)]
@@ -52,6 +55,8 @@ struct DirtyEntry {
 }
 
 const MAX_TICK_DIRTY_SCRATCH_CAP: usize = engine_model::MAX_ENTITIES * 4;
+const MAX_RESOURCE_NAME_POOL_LEN: usize = 64;
+const MAX_RESOURCE_NAME_STRING_CAP: usize = 256;
 
 pub(crate) struct TickDirty {
     boundary: Tick,
@@ -62,6 +67,7 @@ pub(crate) struct TickDirty {
     dirty_scratch: Vec<DirtyEntry>,
     dirty_pos_scratch: Vec<(usize, Entity)>,
     dirty_codecs: Vec<bool>,
+    resource_name_pool: Vec<String>,
     present_count: usize,
     computed: bool,
     // Incremental canonical state_hash and validation tracking (never serialized or part of checkpoints).
@@ -89,6 +95,7 @@ impl TickDirty {
             dirty_scratch: Vec::new(),
             dirty_pos_scratch: Vec::new(),
             dirty_codecs: Vec::new(),
+            resource_name_pool: Vec::new(),
             present_count: 0,
             computed: false,
             world_swap_epoch: 1,
@@ -286,6 +293,11 @@ impl EngineWorld {
                                 )
                         })
                         .cloned();
+                    let live_validator = runtime_eligible
+                        .as_ref()
+                        .and_then(|_| self.registry.model.live_component_validator(name).cloned());
+                    let can_validate_typed =
+                        (binding.can_validate_typed)(&self.registry.model, name);
                     cache.codecs.push(CachedCodec {
                         component_id,
                         ty: binding.ty,
@@ -293,6 +305,9 @@ impl EngineWorld {
                         encode_checked: binding.encode_checked,
                         read: binding.read,
                         runtime_eligible,
+                        live_validator,
+                        can_validate_typed,
+                        validate_typed_streaming: binding.validate_typed_streaming,
                     });
                 }
             }
@@ -607,39 +622,15 @@ impl EngineWorld {
         report.components = self.tick_dirty.dirty_scratch.len();
         report.component_values = self.tick_dirty.present_count;
         report.world_swapped = self.tick_dirty.world_swapped;
-        report.resources.clear();
-        if !self.tick_dirty.dirty_scratch.is_empty() {
-            const STACK_CODECS: usize = 32;
-            let codec_count = self.tick_dirty.cache.codecs.len();
-            let mut stack_validators: [Option<&engine_model::LiveComponentValidation>;
-                STACK_CODECS] = [None; STACK_CODECS];
-            let mut heap_validators: Option<Vec<Option<&engine_model::LiveComponentValidation>>> =
-                None;
-            if codec_count <= STACK_CODECS {
-                for (slot, codec) in stack_validators[..codec_count]
-                    .iter_mut()
-                    .zip(&self.tick_dirty.cache.codecs)
-                {
-                    if codec.runtime_eligible.is_some() {
-                        *slot = self.registry.model.live_component_validator(&codec.name);
-                    }
-                }
-            } else {
-                let mut vec = Vec::with_capacity(codec_count);
-                for codec in &self.tick_dirty.cache.codecs {
-                    vec.push(
-                        codec.runtime_eligible.as_ref().and_then(|_| {
-                            self.registry.model.live_component_validator(&codec.name)
-                        }),
-                    );
-                }
-                heap_validators = Some(vec);
+        for mut old in report.resources.drain(..) {
+            if self.tick_dirty.resource_name_pool.len() < MAX_RESOURCE_NAME_POOL_LEN
+                && old.capacity() <= MAX_RESOURCE_NAME_STRING_CAP
+            {
+                old.clear();
+                self.tick_dirty.resource_name_pool.push(old);
             }
-            let live_validators: &[Option<&engine_model::LiveComponentValidation>] =
-                match heap_validators.as_deref() {
-                    Some(vec) => vec,
-                    None => &stack_validators[..codec_count],
-                };
+        }
+        if !self.tick_dirty.dirty_scratch.is_empty() {
             const PARALLEL_COMPONENT_VALIDATION_THRESHOLD: usize = 512;
             const PARALLEL_COMPONENT_VALIDATION_MIN_CHUNK: usize = 64;
             let mut fast_all_ok = false;
@@ -651,7 +642,7 @@ impl EngineWorld {
                 let entries = &self.tick_dirty.dirty_scratch;
                 let all_fast_eligible = codecs.iter().enumerate().all(|(idx, codec)| {
                     !self.tick_dirty.dirty_codecs[idx]
-                        || (live_validators[idx].is_some()
+                        || (codec.live_validator.is_some()
                             && codec
                                 .runtime_eligible
                                 .as_ref()
@@ -720,7 +711,7 @@ impl EngineWorld {
                 for entry in &self.tick_dirty.dirty_scratch {
                     let codec = &self.tick_dirty.cache.codecs[entry.codec_idx];
                     if let Some(adapter) = &codec.runtime_eligible
-                        && live_validators[entry.codec_idx].is_some()
+                        && codec.live_validator.is_some()
                     {
                         match adapter.fast_kind {
                             FastLiveKind::BuiltinTransform => {
@@ -777,10 +768,19 @@ impl EngineWorld {
                         }
                     }
                     let errors = if let Some(adapter) = &codec.runtime_eligible
-                        && let Some(validator) = live_validators[entry.codec_idx]
+                        && let Some(validator) = codec.live_validator.as_ref()
                         && let Some(value) = (codec.read)(&self.ecs, entry.entity)
                         && (adapter.eligible)(value)
                         && let Some(errors) = validator.validate_at(value, "")
+                    {
+                        errors
+                    } else if codec.can_validate_typed
+                        && let Some(errors) = (codec.validate_typed_streaming)(
+                            &self.ecs,
+                            entry.entity,
+                            &self.registry.model,
+                            &codec.name,
+                        )?
                     {
                         errors
                     } else if let Some(encoded) =
@@ -813,7 +813,10 @@ impl EngineWorld {
             let all = self.tick_dirty.world_swapped;
             for (slot, (name, binding)) in self.registry.resources.iter().enumerate() {
                 if all || self.tick_dirty.touched.contains(&slot) {
-                    report.resources.push(name.to_owned());
+                    let mut buf = self.tick_dirty.resource_name_pool.pop().unwrap_or_default();
+                    buf.clear();
+                    buf.push_str(name);
+                    report.resources.push(buf);
                     (binding.validate)(self.resources[slot].as_ref())
                         .map_err(|e| format!("Resource {name}: {e}"))?;
                 }

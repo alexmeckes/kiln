@@ -88,9 +88,37 @@ fn is_false(v: &bool) -> bool {
     !v
 }
 impl Material {
+    #[inline]
+    pub(crate) fn has_non_default_features(&self) -> bool {
+        !self.shading.is_pbr()
+            || self.toon.is_some()
+            || self.outline.is_some()
+            || self.opacity != 1.0
+            || self.alpha_mode != AlphaMode::Opaque
+            || self.alpha_cutoff != 0.5
+            || self.normal_texture.is_some()
+            || self.normal_scale != 1.0
+            || self.metallic_roughness_texture.is_some()
+            || self.emissive != [0.0; 3]
+            || self.emissive_texture.is_some()
+            || self.double_sided
+            || self.occlusion_texture.is_some()
+            || self.occlusion_strength != 1.0
+            || self.clearcoat != 0.0
+            || self.clearcoat_roughness != 0.0
+            || self.sheen != 0.0
+            || self.sheen_roughness != 0.0
+            || self.rim != 0.0
+            || self.uv_scroll != [0.0; 2]
+            || self.texture_transforms != engine_model::MaterialTextureTransforms::default()
+    }
+
     /// None preserves the original presentation shape for legacy materials.
     pub fn features(&self) -> Option<RenderMaterialFeatures> {
-        let features = RenderMaterialFeatures {
+        if !self.has_non_default_features() {
+            return None;
+        }
+        Some(RenderMaterialFeatures {
             shading: self.shading,
             toon: self.toon.clone(),
             outline: self.outline.clone(),
@@ -112,8 +140,59 @@ impl Material {
             rim: self.rim,
             uv_scroll: self.uv_scroll,
             texture_transforms: self.texture_transforms,
-        };
-        (features != RenderMaterialFeatures::default()).then_some(features)
+        })
+    }
+
+    /// Update an existing `Option<Box<RenderMaterialFeatures>>` slot in-place,
+    /// reusing the `Box` and inner `String` capacities across steady-state refreshes.
+    pub(crate) fn write_features_into(&self, dst: &mut Option<Box<RenderMaterialFeatures>>) {
+        #[inline]
+        fn update_opt_str(slot: &mut Option<String>, src: Option<&String>) {
+            match (slot.as_mut(), src) {
+                (Some(existing), Some(val)) => existing.clone_from(val),
+                (None, Some(val)) => *slot = Some(val.clone()),
+                (Some(_), None) => *slot = None,
+                (None, None) => {}
+            }
+        }
+        if !self.has_non_default_features() {
+            *dst = None;
+            return;
+        }
+        if let Some(existing) = dst.as_deref_mut() {
+            existing.shading = self.shading;
+            existing.toon.clone_from(&self.toon);
+            existing.outline.clone_from(&self.outline);
+            existing.opacity = self.opacity;
+            existing.alpha_mode = self.alpha_mode;
+            existing.alpha_cutoff = self.alpha_cutoff;
+            update_opt_str(&mut existing.normal_texture, self.normal_texture.as_ref());
+            existing.normal_scale = self.normal_scale;
+            update_opt_str(
+                &mut existing.metallic_roughness_texture,
+                self.metallic_roughness_texture.as_ref(),
+            );
+            existing.emissive = self.emissive;
+            update_opt_str(
+                &mut existing.emissive_texture,
+                self.emissive_texture.as_ref(),
+            );
+            existing.double_sided = self.double_sided;
+            update_opt_str(
+                &mut existing.occlusion_texture,
+                self.occlusion_texture.as_ref(),
+            );
+            existing.occlusion_strength = self.occlusion_strength;
+            existing.clearcoat = self.clearcoat;
+            existing.clearcoat_roughness = self.clearcoat_roughness;
+            existing.sheen = self.sheen;
+            existing.sheen_roughness = self.sheen_roughness;
+            existing.rim = self.rim;
+            existing.uv_scroll = self.uv_scroll;
+            existing.texture_transforms = self.texture_transforms;
+        } else {
+            *dst = self.features().map(Box::new);
+        }
     }
 }
 

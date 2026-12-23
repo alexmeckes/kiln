@@ -61,6 +61,19 @@ impl Clone for PresentationScratch {
     }
 }
 
+#[inline]
+pub(super) fn take_reusable_from(pool: &mut Vec<RenderEntity>, id: &str) -> Option<RenderEntity> {
+    let len = pool.len();
+    if len == 0 {
+        return None;
+    }
+    let start = len.saturating_sub(64);
+    if let Some(rel) = pool[start..].iter().rposition(|row| row.id == id) {
+        return Some(pool.swap_remove(start + rel));
+    }
+    pool.pop()
+}
+
 fn cap_presentation_vec<T>(vec: &mut Vec<T>, max_cap: usize) {
     vec.clear();
     if vec.capacity() > max_cap {
@@ -109,7 +122,9 @@ impl PresentationScratch {
             self.seen_marks.shrink_to_fit();
             self.seen_gen = 0;
         }
-        let reuse_cap = entity_count.clamp(64, engine_model::MAX_ENTITIES);
+        let reuse_cap = entity_count
+            .saturating_mul(2)
+            .clamp(64, engine_model::MAX_ENTITIES * 2);
         if self.reuse_pool.len() > reuse_cap {
             self.reuse_pool.truncate(reuse_cap);
         }
@@ -120,6 +135,15 @@ impl PresentationScratch {
             self.per_tick_staging.clear();
             self.per_tick_staging.shrink_to_fit();
         }
+    }
+
+    /// Pop a pooled `RenderEntity` slot, preferring an exact entity-id match from the
+    /// recent tail so entity-specific `Box<T>` / `String` allocations (`Light`, `Skin`,
+    /// `MaterialFeatures`, `Sprite`, `Surface`, etc.) stay warm across steady-state ticks
+    /// instead of thrashing under LIFO order reversal.
+    #[inline]
+    pub(super) fn take_reusable(&mut self, id: &str) -> Option<RenderEntity> {
+        take_reusable_from(&mut self.reuse_pool, id)
     }
 
     #[inline]

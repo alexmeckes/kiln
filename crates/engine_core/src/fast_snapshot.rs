@@ -26,7 +26,7 @@ pub(crate) enum SnapshotColumn<T> {
 pub(crate) fn snapshot_column_typed<T: Component<Mutability = Mutable> + Clone>(
     ecs: &EcsWorld,
     ordered_ecs: &[Entity],
-) -> Option<Box<dyn Any + Send + Sync>> {
+) -> Option<Arc<dyn Any + Send + Sync>> {
     ecs.components().get_id(TypeId::of::<T>())?;
     if ordered_ecs.is_empty() {
         return None;
@@ -49,10 +49,10 @@ pub(crate) fn snapshot_column_typed<T: Component<Mutability = Mutable> + Clone>(
                         sparse.push((rest_pos as u32, val.clone()));
                     }
                 }
-                return Some(Box::new(SnapshotColumn::Sparse(sparse)));
+                return Some(Arc::new(SnapshotColumn::Sparse(sparse)));
             }
         }
-        return Some(Box::new(SnapshotColumn::Dense(dense)));
+        return Some(Arc::new(SnapshotColumn::Dense(dense)));
     }
     let mut sparse: Vec<(u32, T)> = Vec::new();
     for (pos, &entity) in ordered_ecs.iter().enumerate().skip(1) {
@@ -63,7 +63,7 @@ pub(crate) fn snapshot_column_typed<T: Component<Mutability = Mutable> + Clone>(
     if sparse.is_empty() {
         None
     } else {
-        Some(Box::new(SnapshotColumn::Sparse(sparse)))
+        Some(Arc::new(SnapshotColumn::Sparse(sparse)))
     }
 }
 
@@ -162,6 +162,103 @@ impl TopologyToken {
     }
 }
 
+const MAX_SAFE_SNAPSHOT_TICK_DELTA: u32 = 1_000_000;
+
+/// Per-world immutable column cache for [`EngineWorld::fast_snapshot`] and
+/// [`EngineWorld::fast_restore`]. Unchanged component columns (e.g. static `Rig`, `Mesh`,
+/// `Material`, `Collider`, `NavigationMesh`) are shared via `Arc::clone` in O(1) across
+/// consecutive snapshots and skipped during same-topology restores.
+#[derive(Default)]
+pub(crate) struct FastSnapshotCache {
+    topology_token: Option<Arc<TopologyToken>>,
+    ecs_id: Option<bevy_ecs::world::WorldId>,
+    world_swap_epoch: u64,
+    last_capture_mutation_seq: u64,
+    last_capture_change_tick: bevy_ecs::change_detection::Tick,
+    columns: Vec<Option<Arc<dyn Any + Send + Sync>>>,
+}
+
+#[derive(Clone, Copy)]
+struct SnapshotCacheMeta<'a> {
+    topology_token: &'a Arc<TopologyToken>,
+    ecs_id: bevy_ecs::world::WorldId,
+    world_swap_epoch: u64,
+    mutation_seq: u64,
+    change_tick: bevy_ecs::change_detection::Tick,
+    component_count: usize,
+}
+
+impl FastSnapshotCache {
+    #[inline]
+    fn matches_meta(&self, meta: SnapshotCacheMeta<'_>) -> bool {
+        self.topology_token
+            .as_ref()
+            .is_some_and(|tok| Arc::ptr_eq(tok, meta.topology_token))
+            && self.ecs_id == Some(meta.ecs_id)
+            && self.world_swap_epoch == meta.world_swap_epoch
+            && self.columns.len() == meta.component_count
+            && meta
+                .change_tick
+                .get()
+                .wrapping_sub(self.last_capture_change_tick.get())
+                < MAX_SAFE_SNAPSHOT_TICK_DELTA
+    }
+
+    #[inline]
+    fn matches_world(
+        &self,
+        world: &EngineWorld,
+        this_run: bevy_ecs::change_detection::Tick,
+    ) -> bool {
+        self.matches_meta(SnapshotCacheMeta {
+            topology_token: &world.topology_token,
+            ecs_id: world.ecs.id(),
+            world_swap_epoch: world.tick_dirty.world_swap_epoch(),
+            mutation_seq: world.tick_dirty.mutation_seq(),
+            change_tick: this_run,
+            component_count: world.registry.components.len(),
+        })
+    }
+
+    fn seed_from_meta(
+        &mut self,
+        meta: SnapshotCacheMeta<'_>,
+        snapshot_columns: &[(usize, Arc<dyn Any + Send + Sync>)],
+    ) {
+        self.columns.clear();
+        self.columns.resize_with(meta.component_count, || None);
+        for (idx, col) in snapshot_columns {
+            if let Some(slot) = self.columns.get_mut(*idx) {
+                *slot = Some(Arc::clone(col));
+            }
+        }
+        self.topology_token = Some(Arc::clone(meta.topology_token));
+        self.ecs_id = Some(meta.ecs_id);
+        self.world_swap_epoch = meta.world_swap_epoch;
+        self.last_capture_mutation_seq = meta.mutation_seq;
+        self.last_capture_change_tick = meta.change_tick;
+    }
+}
+
+fn column_changed_since(
+    ecs: &EcsWorld,
+    ordered_ecs: &[Entity],
+    ty: TypeId,
+    boundary: bevy_ecs::change_detection::Tick,
+    this_run: bevy_ecs::change_detection::Tick,
+) -> bool {
+    let Some(comp_id) = ecs.components().get_id(ty) else {
+        return false;
+    };
+    ordered_ecs.iter().any(|&ent| {
+        let entity_ref = ecs.entity(ent);
+        entity_ref.archetype().contains(comp_id)
+            && entity_ref
+                .get_change_ticks_by_id(comp_id)
+                .is_some_and(|ticks| ticks.is_changed(boundary, this_run))
+    })
+}
+
 /// Fast, typed, in-memory snapshot of an [`EngineWorld`] or [`Engine`] for rollback and
 /// replay scrubbing.
 ///
@@ -179,8 +276,8 @@ pub struct FastSnapshot {
     events: Vec<GameEvent>,
     events_emitted: u64,
     previous_actions: BTreeMap<String, f32>,
-    /// Compact columnar component snapshots: `(component_index, SnapshotColumn<T>)`.
-    columns: Vec<(usize, Box<dyn Any + Send + Sync>)>,
+    /// Compact columnar component snapshots: `(component_index, Arc<SnapshotColumn<T>>)`.
+    columns: Vec<(usize, Arc<dyn Any + Send + Sync>)>,
     /// Cloned registered resources parallel to `registry.resources`.
     resources: Vec<Box<dyn Any + Send + Sync>>,
 }
@@ -215,15 +312,64 @@ impl EngineWorld {
         // on unchanged topology reuse the `Arc<[EntitySnapshotMeta]>` with zero allocations).
         let _ = self.topology_token.cached_entities(&self.entities);
         let ordered_ecs = self.entities.ordered_ecs();
+        let this_run = self.ecs.read_change_tick();
         let mut columns = Vec::with_capacity(
             self.ecs
                 .components()
                 .len()
                 .min(self.registry.components.len()),
         );
-        for (idx, binding) in self.registry.components.values().enumerate() {
-            if let Some(column) = (binding.snapshot_column)(&self.ecs, ordered_ecs) {
-                columns.push((idx, column));
+        if let Ok(mut cache) = self.snapshot_column_cache.try_lock() {
+            if cache.matches_world(self, this_run) {
+                let no_mutations =
+                    cache.last_capture_mutation_seq == self.tick_dirty.mutation_seq();
+                let boundary = bevy_ecs::change_detection::Tick::new(
+                    cache.last_capture_change_tick.get().wrapping_sub(1),
+                );
+                for (idx, binding) in self.registry.components.values().enumerate() {
+                    if no_mutations
+                        || !column_changed_since(
+                            &self.ecs,
+                            ordered_ecs,
+                            binding.ty,
+                            boundary,
+                            this_run,
+                        )
+                    {
+                        if let Some(col) = cache.columns[idx].as_ref() {
+                            columns.push((idx, Arc::clone(col)));
+                        }
+                    } else {
+                        let col = (binding.snapshot_column)(&self.ecs, ordered_ecs);
+                        if let Some(arc) = col.as_ref() {
+                            columns.push((idx, Arc::clone(arc)));
+                        }
+                        cache.columns[idx] = col;
+                    }
+                }
+                cache.last_capture_mutation_seq = self.tick_dirty.mutation_seq();
+                cache.last_capture_change_tick = this_run;
+            } else {
+                let comp_count = self.registry.components.len();
+                cache.columns.clear();
+                cache.columns.resize_with(comp_count, || None);
+                for (idx, binding) in self.registry.components.values().enumerate() {
+                    if let Some(column) = (binding.snapshot_column)(&self.ecs, ordered_ecs) {
+                        cache.columns[idx] = Some(Arc::clone(&column));
+                        columns.push((idx, column));
+                    }
+                }
+                cache.topology_token = Some(Arc::clone(&self.topology_token));
+                cache.ecs_id = Some(self.ecs.id());
+                cache.world_swap_epoch = self.tick_dirty.world_swap_epoch();
+                cache.last_capture_mutation_seq = self.tick_dirty.mutation_seq();
+                cache.last_capture_change_tick = this_run;
+            }
+        } else {
+            for (idx, binding) in self.registry.components.values().enumerate() {
+                if let Some(column) = (binding.snapshot_column)(&self.ecs, ordered_ecs) {
+                    columns.push((idx, column));
+                }
             }
         }
         let resources = self
@@ -252,7 +398,9 @@ impl EngineWorld {
     /// compatible world sharing the same component/resource registry.
     ///
     /// When the live entity/component topology matches the snapshot (`Arc::ptr_eq`),
-    /// components are overwritten in place with zero entity spawns or archetype moves.
+    /// components are overwritten in place with zero entity spawns or archetype moves,
+    /// and unchanged static component columns sharing an `Arc` with the snapshot are
+    /// skipped entirely.
     pub fn fast_restore(&mut self, snapshot: &FastSnapshot) -> Result<(), String> {
         if !Arc::ptr_eq(&self.registry, &snapshot.registry)
             || self.scene_id != snapshot.scene_id
@@ -263,17 +411,58 @@ impl EngineWorld {
 
         let same_topology = Arc::ptr_eq(&self.topology_token, &snapshot.topology_token);
         if same_topology {
+            let this_run = self.ecs.read_change_tick();
+            let meta = SnapshotCacheMeta {
+                topology_token: &self.topology_token,
+                ecs_id: self.ecs.id(),
+                world_swap_epoch: self.tick_dirty.world_swap_epoch(),
+                mutation_seq: self.tick_dirty.mutation_seq(),
+                change_tick: this_run,
+                component_count: self.registry.components.len(),
+            };
+            let cache_info = self
+                .snapshot_column_cache
+                .get_mut()
+                .ok()
+                .filter(|cache| cache.matches_meta(meta))
+                .map(|cache| {
+                    (
+                        cache.last_capture_mutation_seq == meta.mutation_seq,
+                        bevy_ecs::change_detection::Tick::new(
+                            cache.last_capture_change_tick.get().wrapping_sub(1),
+                        ),
+                    )
+                });
             let ordered_ecs = self.entities.ordered_ecs();
             let mut bindings = self.registry.components.values().enumerate();
             let mut current = bindings.next();
             for (col_idx, column) in &snapshot.columns {
                 while let Some((idx, binding)) = current {
                     if idx == *col_idx {
-                        (binding.restore_column_in_place)(
-                            column.as_ref(),
-                            &mut self.ecs,
-                            ordered_ecs,
-                        );
+                        let skip_unchanged = if let Some((no_mutations, boundary)) = cache_info
+                            && let Ok(cache) = self.snapshot_column_cache.get_mut()
+                            && cache.columns[*col_idx]
+                                .as_ref()
+                                .is_some_and(|cached| Arc::ptr_eq(cached, column))
+                        {
+                            no_mutations
+                                || !column_changed_since(
+                                    &self.ecs,
+                                    ordered_ecs,
+                                    binding.ty,
+                                    boundary,
+                                    this_run,
+                                )
+                        } else {
+                            false
+                        };
+                        if !skip_unchanged {
+                            (binding.restore_column_in_place)(
+                                column.as_ref(),
+                                &mut self.ecs,
+                                ordered_ecs,
+                            );
+                        }
                         current = bindings.next();
                         break;
                     }
@@ -353,6 +542,17 @@ impl EngineWorld {
         self.presentation_reset_epoch = self.presentation_reset_epoch.wrapping_add(1);
         self.presentation_entity_versions.clear();
         self.tick_dirty.mark_world_swapped();
+        let meta = SnapshotCacheMeta {
+            topology_token: &self.topology_token,
+            ecs_id: self.ecs.id(),
+            world_swap_epoch: self.tick_dirty.world_swap_epoch(),
+            mutation_seq: self.tick_dirty.mutation_seq(),
+            change_tick: self.ecs.read_change_tick(),
+            component_count: self.registry.components.len(),
+        };
+        if let Ok(cache) = self.snapshot_column_cache.get_mut() {
+            cache.seed_from_meta(meta, &snapshot.columns);
+        }
         if let Ok(cache) = self.state_hash_cache.get_mut() {
             cache.invalidate();
         }
@@ -506,7 +706,10 @@ impl Engine {
         self.fault = None;
         self.last_step = crate::LastStepRecord::default();
         self.component_check = crate::ComponentCheck::default();
-        self.validation = self.validation.inherit(&self.world);
+        self.validation.reset(
+            &self.world,
+            crate::validation_policy::ForcedValidation::Restore,
+        );
         self.presentation = self
             .presentation
             .rebuilt(&self.world, FullPresentationReason::Restore)?;

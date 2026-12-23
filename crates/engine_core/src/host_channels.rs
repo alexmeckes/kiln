@@ -143,6 +143,16 @@ pub(crate) fn partition_and_dispatch(
     if channels.0.is_empty() {
         return Ok(());
     }
+    let boundary = HostBoundary {
+        tick: world.tick(),
+        gameplay_admitted,
+    };
+    if input.messages.is_empty() {
+        for (channel, handler) in &channels.0 {
+            handler(world, &boundary, &[]).map_err(|error| format!("{channel}: {error}"))?;
+        }
+        return Ok(());
+    }
     let mut lanes: BTreeMap<&str, Vec<InputMessage>> = channels
         .0
         .keys()
@@ -156,10 +166,6 @@ pub(crate) fn partition_and_dispatch(
         }
     }
     input.messages = kept;
-    let boundary = HostBoundary {
-        tick: world.tick(),
-        gameplay_admitted,
-    };
     for (channel, handler) in &channels.0 {
         handler(world, &boundary, &lanes[channel.as_str()])
             .map_err(|error| format!("{channel}: {error}"))?;
