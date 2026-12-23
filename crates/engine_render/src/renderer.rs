@@ -561,7 +561,7 @@ pub struct SceneRenderer {
     line_upload_cache: UploadCache<LineVertex>,
     instance_tables: BTreeMap<String, engine_model::instances::InstanceTable>,
     instance_sets: BTreeMap<String, instance_sets::CachedSet>,
-    instance_set_receipts: Vec<serde_json::Value>,
+    instance_set_receipts: Vec<InstanceSetReceipt>,
     burst_receipts: Vec<serde_json::Value>,
     presentation_tick: u64,
     presentation_fraction: f32,
@@ -781,6 +781,56 @@ impl SceneRenderer {
     /// Whether the active adapter/device supports GPU compute frustum culling + `draw_indexed_indirect`.
     pub fn gpu_culling_supported(&self) -> bool {
         self.gpu_cull_caps.supported
+    }
+
+    /// Whether the active adapter/device supports coalesced `multi_draw_indexed_indirect`.
+    pub fn multi_draw_indirect_supported(&self) -> bool {
+        self.gpu_cull_caps.multi_draw_indirect
+    }
+
+    /// Enable or disable `multi_draw_indexed_indirect` batch coalescing when supported.
+    pub fn set_multi_draw_indirect_enabled(&mut self, enabled: bool) {
+        if let Some(culler) = &mut self.gpu_cull
+            && culler.mdi_enabled != enabled
+        {
+            culler.mdi_enabled = enabled;
+            self.opaque_bundles.invalidate();
+        }
+    }
+
+    /// Cumulative coalesced `multi_draw_indexed_indirect` camera calls (`draw_count > 1`).
+    pub fn mdi_draw_calls(&self) -> u64 {
+        self.gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::mdi_draw_calls)
+    }
+
+    /// Cumulative camera indirect draw calls eliminated by MDI coalescing.
+    pub fn mdi_coalesced_draws(&self) -> u64 {
+        self.gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::mdi_coalesced_draws)
+    }
+
+    /// Cumulative shadow indirect draw calls eliminated by MDI coalescing.
+    pub fn shadow_mdi_coalesced_draws(&self) -> u64 {
+        self.gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::shadow_mdi_coalesced_draws)
+    }
+
+    /// Multi-LOD batches processed by GPU distance-based LOD selection in the last view.
+    pub fn gpu_lod_batches(&self) -> u32 {
+        self.gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::last_view_lod_batches)
+    }
+
+    /// Total instances routed by GPU distance-based LOD selection in the last view.
+    pub fn gpu_lod_instances(&self) -> u32 {
+        self.gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::last_view_lod_instances)
     }
 
     /// Cumulative opaque `wgpu::RenderBundle` cache hits across views.

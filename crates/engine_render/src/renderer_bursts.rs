@@ -126,6 +126,7 @@ impl SceneRenderer {
                         static_instances: None,
                         static_buffer_id: 0,
                         static_bounds: None,
+                        lod_chain: None,
                         casts_shadow: true,
                         world_bounds,
                         skin: None,

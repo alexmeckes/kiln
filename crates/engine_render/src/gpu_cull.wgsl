@@ -1,5 +1,6 @@
-// Deterministic, order-preserving GPU compute frustum culling and DrawIndexedIndirectArgs
-// generation for large instanced opaque batches (WebGPU / Metal / Vulkan / DX12).
+// Deterministic, order-preserving GPU compute frustum culling, distance-based Mesh LOD
+// selection, and DrawIndexedIndirectArgs compaction for large instanced opaque and shadow
+// batches (WebGPU / Metal / Vulkan / DX12).
 
 struct GpuFrustumPlane {
     plane: vec4<f32>,
@@ -13,6 +14,8 @@ struct CullUniforms {
     counts: vec4<u32>,
     // x = wg_totals_base (in u32s), y = wg_offsets_base (in u32s), z = batch_desc_base (in u32s), w = reserved
     scratch_layout: vec4<u32>,
+    // xyz = camera world position for deterministic distance-based Mesh LOD selection, w = 0.0
+    camera_pos: vec4<f32>,
 };
 
 struct GpuInstance {
@@ -42,6 +45,21 @@ struct DrawIndexedIndirectArgs {
 
 var<workgroup> shared_scan: array<u32, 64>;
 
+// Batch descriptor stride in `metadata` (20 u32 words = 80 bytes):
+//  0: src_start
+//  1: count
+//  2: dst_start
+//  3: wg_start
+//  4: wg_count
+//  5: scratch_start
+//  6: lod_count (1..=4)
+//  7: flags (bit 0 = skip frustum test when batch AABB is fully inside frustum)
+//  8..12: indirect_slots[0..4]
+// 12..16: index_counts[0..4]
+// 16..20: lod_thresholds[0..4] as f32 bits ([t1, t2, t3, FLT_MAX])
+const BATCH_DESC_STRIDE: u32 = 20u;
+const MAX_LOD_LEVELS: u32 = 4u;
+
 fn aabb_finite(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
     let limit = vec3<f32>(3.4028234e38);
     return all(abs(bmin) < limit) && all(abs(bmax) < limit);
@@ -70,6 +88,22 @@ fn aabb_visible(bmin: vec3<f32>, bmax: vec3<f32>) -> bool {
     return true;
 }
 
+// Deterministic distance-based LOD selection matching CPU `MeshLodDefinition::sample`
+// and `renderer_mesh_lod::select_lod_level` (`levels[0].min_distance == 0.0`).
+fn select_lod(dist: f32, lod_count: u32, t1: f32, t2: f32, t3: f32) -> u32 {
+    var lod = 0u;
+    if lod_count > 1u && dist >= t1 {
+        lod = 1u;
+    }
+    if lod_count > 2u && dist >= t2 {
+        lod = 2u;
+    }
+    if lod_count > 3u && dist >= t3 {
+        lod = 3u;
+    }
+    return lod;
+}
+
 @compute @workgroup_size(64)
 fn cull_and_local_scan(
     @builtin(workgroup_id) wg_id_vec: vec3<u32>,
@@ -84,39 +118,89 @@ fn cull_and_local_scan(
     let local_batch = metadata[wg_meta_base];
     let local_wg = metadata[wg_meta_base + 1u];
 
-    let b_base = uniforms.scratch_layout.z + local_batch * 8u;
+    let b_base = uniforms.scratch_layout.z + local_batch * BATCH_DESC_STRIDE;
     let src_start = metadata[b_base + 0u];
     let count = metadata[b_base + 1u];
-    let scratch_start = metadata[b_base + 7u];
+    let scratch_start = metadata[b_base + 5u];
+    let lod_count = metadata[b_base + 6u];
+    let flags = metadata[b_base + 7u];
 
     let local_idx = local_wg * 64u + lid;
     var vis = 0u;
+    var selected_lod = 0u;
     if local_idx < count {
-        let aabb = src_aabbs[src_start + local_idx];
-        if aabb_visible(aabb.min_pos.xyz, aabb.max_pos.xyz) {
+        var visible = (flags & 1u) != 0u;
+        if !visible {
+            let aabb = src_aabbs[src_start + local_idx];
+            visible = aabb_visible(aabb.min_pos.xyz, aabb.max_pos.xyz);
+        }
+        if visible {
             vis = 1u;
+            if lod_count > 1u {
+                let inst_origin = src_instances[src_start + local_idx].data[3].xyz;
+                let dist = distance(uniforms.camera_pos.xyz, inst_origin);
+                let t1 = bitcast<f32>(metadata[b_base + 16u]);
+                let t2 = bitcast<f32>(metadata[b_base + 17u]);
+                let t3 = bitcast<f32>(metadata[b_base + 18u]);
+                selected_lod = select_lod(dist, lod_count, t1, t2, t3);
+            }
         }
     }
 
-    shared_scan[lid] = vis;
-    workgroupBarrier();
-    for (var offset = 1u; offset < 64u; offset <<= 1u) {
-        var val = shared_scan[lid];
-        if lid >= offset {
-            val += shared_scan[lid - offset];
-        }
+    if lod_count <= 1u {
+        shared_scan[lid] = vis;
         workgroupBarrier();
-        shared_scan[lid] = val;
+        for (var offset = 1u; offset < 64u; offset <<= 1u) {
+            var val = shared_scan[lid];
+            if lid >= offset {
+                val += shared_scan[lid - offset];
+            }
+            workgroupBarrier();
+            shared_scan[lid] = val;
+            workgroupBarrier();
+        }
+        let inclusive = shared_scan[lid];
+        let exclusive = inclusive - vis;
+        if local_idx < count {
+            scratch[scratch_start + local_idx] = (vis << 31u) | exclusive;
+        }
+        if lid == 63u {
+            scratch[uniforms.scratch_layout.x + wg_id * MAX_LOD_LEVELS] = inclusive;
+        }
+        return;
+    }
+
+    var my_local_offset = 0u;
+    for (var lod = 0u; lod < lod_count; lod += 1u) {
+        let flag = select(0u, 1u, vis == 1u && selected_lod == lod);
+        shared_scan[lid] = flag;
+        workgroupBarrier();
+        for (var offset = 1u; offset < 64u; offset <<= 1u) {
+            var val = shared_scan[lid];
+            if lid >= offset {
+                val += shared_scan[lid - offset];
+            }
+            workgroupBarrier();
+            shared_scan[lid] = val;
+            workgroupBarrier();
+        }
+        let inclusive = shared_scan[lid];
+        let exclusive = inclusive - flag;
+        if flag == 1u {
+            my_local_offset = exclusive;
+        }
+        if lid == 63u {
+            scratch[uniforms.scratch_layout.x + wg_id * MAX_LOD_LEVELS + lod] = inclusive;
+        }
         workgroupBarrier();
     }
 
-    let inclusive = shared_scan[lid];
-    let exclusive = inclusive - vis;
     if local_idx < count {
-        scratch[scratch_start + local_idx] = (vis << 31u) | exclusive;
-    }
-    if lid == 63u {
-        scratch[uniforms.scratch_layout.x + wg_id] = inclusive;
+        if vis == 1u {
+            scratch[scratch_start + local_idx] = 0x80000000u | (selected_lod << 29u) | my_local_offset;
+        } else {
+            scratch[scratch_start + local_idx] = 0u;
+        }
     }
 }
 
@@ -130,57 +214,64 @@ fn scan_batch_workgroups(
     if local_batch >= uniforms.counts.x {
         return;
     }
-    let b_base = uniforms.scratch_layout.z + local_batch * 8u;
+    let b_base = uniforms.scratch_layout.z + local_batch * BATCH_DESC_STRIDE;
     let dst_start = metadata[b_base + 2u];
-    let index_count = metadata[b_base + 3u];
-    let wg_start = metadata[b_base + 4u];
-    let wg_count = metadata[b_base + 5u];
-    let indirect_slot = metadata[b_base + 6u];
+    let wg_start = metadata[b_base + 3u];
+    let wg_count = metadata[b_base + 4u];
+    let lod_count = metadata[b_base + 6u];
 
     let totals_base = uniforms.scratch_layout.x;
     let offsets_base = uniforms.scratch_layout.y;
 
-    var running_total = 0u;
-    var chunk = 0u;
-    loop {
-        if chunk >= wg_count {
-            break;
-        }
-        let w = chunk + lid;
-        var val = 0u;
-        if w < wg_count {
-            val = scratch[totals_base + wg_start + w];
-        }
-        shared_scan[lid] = val;
-        workgroupBarrier();
-        for (var offset = 1u; offset < 64u; offset <<= 1u) {
-            var sum = shared_scan[lid];
-            if lid >= offset {
-                sum += shared_scan[lid - offset];
+    var lod_dst_base = dst_start;
+    for (var lod = 0u; lod < lod_count; lod += 1u) {
+        var running_total = 0u;
+        var chunk = 0u;
+        loop {
+            if chunk >= wg_count {
+                break;
             }
+            let w = chunk + lid;
+            var val = 0u;
+            if w < wg_count {
+                val = scratch[totals_base + (wg_start + w) * MAX_LOD_LEVELS + lod];
+            }
+            shared_scan[lid] = val;
             workgroupBarrier();
-            shared_scan[lid] = sum;
+            for (var offset = 1u; offset < 64u; offset <<= 1u) {
+                var sum = shared_scan[lid];
+                if lid >= offset {
+                    sum += shared_scan[lid - offset];
+                }
+                workgroupBarrier();
+                shared_scan[lid] = sum;
+                workgroupBarrier();
+            }
+            let inclusive = shared_scan[lid];
+            let exclusive = inclusive - val;
+            if w < wg_count {
+                scratch[offsets_base + (wg_start + w) * MAX_LOD_LEVELS + lod] =
+                    lod_dst_base + running_total + exclusive;
+            }
+            let chunk_total = shared_scan[63u];
             workgroupBarrier();
+            running_total += chunk_total;
+            chunk += 64u;
         }
-        let inclusive = shared_scan[lid];
-        let exclusive = inclusive - val;
-        if w < wg_count {
-            scratch[offsets_base + wg_start + w] = running_total + exclusive;
-        }
-        let chunk_total = shared_scan[63u];
-        workgroupBarrier();
-        running_total += chunk_total;
-        chunk += 64u;
-    }
 
-    if lid == 0u {
-        indirect_args[indirect_slot] = DrawIndexedIndirectArgs(
-            index_count,
-            running_total,
-            0u,
-            0,
-            dst_start,
-        );
+        if lid == 0u {
+            let indirect_slot = metadata[b_base + 8u + lod];
+            let index_count = metadata[b_base + 12u + lod];
+            indirect_args[indirect_slot] = DrawIndexedIndirectArgs(
+                index_count,
+                running_total,
+                0u,
+                0,
+                lod_dst_base,
+            );
+        }
+        lod_dst_base += running_total;
+        workgroupBarrier();
     }
 }
 
@@ -198,19 +289,19 @@ fn scatter_instances(
     let local_batch = metadata[wg_meta_base];
     let local_wg = metadata[wg_meta_base + 1u];
 
-    let b_base = uniforms.scratch_layout.z + local_batch * 8u;
+    let b_base = uniforms.scratch_layout.z + local_batch * BATCH_DESC_STRIDE;
     let src_start = metadata[b_base + 0u];
     let count = metadata[b_base + 1u];
-    let dst_start = metadata[b_base + 2u];
-    let scratch_start = metadata[b_base + 7u];
+    let scratch_start = metadata[b_base + 5u];
 
     let local_idx = local_wg * 64u + lid;
     if local_idx < count {
         let packed = scratch[scratch_start + local_idx];
         if (packed & 0x80000000u) != 0u {
-            let local_offset = packed & 0x7FFFFFFFu;
-            let wg_offset = scratch[uniforms.scratch_layout.y + wg_id];
-            let dst_idx = dst_start + wg_offset + local_offset;
+            let lod = (packed >> 29u) & 3u;
+            let local_offset = packed & 0x1FFFFFFFu;
+            let wg_dst_base = scratch[uniforms.scratch_layout.y + wg_id * MAX_LOD_LEVELS + lod];
+            let dst_idx = wg_dst_base + local_offset;
             dst_instances[dst_idx] = src_instances[src_start + local_idx];
         }
     }

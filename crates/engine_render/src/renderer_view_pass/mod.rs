@@ -477,11 +477,16 @@ impl SceneRenderer {
         // Ordinary entities are already complete projections. Only mesh LOD
         // needs owned per-view substitutions; keep those alive through encoding
         // so borrowed material/entity identities cannot outlive their source.
-        let selected_meshes = if presence.mesh_lod {
+        let has_entity_mesh_lod = presence.mesh_lod
+            && entities
+                .iter()
+                .any(|e| e.mesh_lod.is_some() && e.instance_set.is_none());
+        let selected_meshes = if has_entity_mesh_lod {
             selection::Selection::new(entities, |e| {
                 (e.active
                     && !(exclude_view_textures && e.view_texture.is_some())
-                    && e.mesh_lod.is_some())
+                    && e.mesh_lod.is_some()
+                    && e.instance_set.is_none())
                 .then(|| self.mesh_level_selection(e))
             })
         } else {
@@ -494,7 +499,7 @@ impl SceneRenderer {
         > = BorrowedVecLease::new(&mut staging.containers.transparent);
         #[cfg(feature = "allocation-tracing")]
         work.stage(2);
-        let prepared_storage = if !presence.mesh_lod {
+        let prepared_storage = if !has_entity_mesh_lod {
             self.prepare_entity_transforms(entities, multi_view);
             (self.prepared_transforms_key == Some((entities.as_ptr() as usize, entities.len())))
                 .then(|| std::mem::take(&mut self.prepared_transforms))
@@ -705,6 +710,7 @@ impl SceneRenderer {
             visible_opaque,
             &staging.containers.instance_world_bounds,
             camera_frustum.as_ref(),
+            view_camera.eye(),
             target.outline.is_some(),
         );
         self.encode_opaque_prepass(

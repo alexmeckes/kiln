@@ -350,7 +350,9 @@ pub(super) fn convert_pack_asset(
     };
 
     let default_material = PackMaterial::default();
-    let mut primitives = Vec::with_capacity(submesh_ranges.len());
+    let total_submeshes = submesh_ranges.len();
+    let mut primitives = Vec::with_capacity(total_submeshes);
+    let mut morph_targets = morph_targets;
 
     for (sub_idx, (mat_idx, idx_offset, idx_count)) in submesh_ranges.into_iter().enumerate() {
         let idx_end = idx_offset
@@ -389,18 +391,23 @@ pub(super) fn convert_pack_asset(
         };
         let features = pack_material_to_values(mat);
         let prim_morphs = if sub_idx == 0 {
-            morph_targets.clone()
+            std::mem::take(&mut morph_targets)
         } else {
             Vec::new()
         };
         let morph_weights = vec![0.0; prim_morphs.len()];
+        let vertices = if sub_idx + 1 == total_submeshes {
+            std::mem::take(&mut all_vertices)
+        } else {
+            all_vertices.clone()
+        };
 
         primitives.push(glb::ImportedPrimitive {
             node: 0,
             morph_targets: prim_morphs,
             morph_weights,
             source_world: Mat4::IDENTITY,
-            vertices: all_vertices.clone(),
+            vertices,
             indices: slice.to_vec(),
             color: [mat.base_color[0], mat.base_color[1], mat.base_color[2]],
             roughness: mat.roughness,
@@ -462,14 +469,19 @@ pub(super) fn instance_batch_to_gpu_instances(
         .collect()
 }
 
-/// Convert a `WorldStreamer` [`InstanceBatch`] into a validated Kiln `EINS` [`InstanceTable`].
-pub(super) fn instance_batch_to_table(batch: &InstanceBatch) -> Result<InstanceTable, String> {
+/// Convert a `WorldStreamer` [`InstanceBatch`] into a validated Kiln `EINS` [`InstanceTable`],
+/// reusing caller-owned `records` scratch capacity when available.
+fn fill_instance_batch_records(
+    batch: &InstanceBatch,
+    records: &mut Vec<InstanceRecord>,
+) -> Result<([f32; 3], [f32; 3]), String> {
     if batch.transforms.is_empty() {
         return Err("InstanceBatch is empty".into());
     }
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
-    let mut records = Vec::with_capacity(batch.transforms.len());
+    records.clear();
+    records.reserve(batch.transforms.len());
 
     for raw in &batch.transforms {
         let mat = Mat4::from_cols_array(raw);
@@ -493,7 +505,7 @@ pub(super) fn instance_batch_to_table(batch: &InstanceBatch) -> Result<InstanceT
             reveal_key: 0,
         });
     }
-    Ok(InstanceTable { min, max, records })
+    Ok((min, max))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -504,10 +516,14 @@ struct CachedMoldBatch {
 }
 
 /// Tracks `WorldStreamer` dirty `InstanceBatch` generations so unchanged batches skip
-/// `EINS` re-encoding and GPU instance-table uploads.
+/// `EINS` re-encoding and GPU instance-table uploads with zero heap allocations on
+/// steady-state lookups.
 #[derive(Clone, Debug, Default)]
 pub struct MoldPackBatchCache {
-    batches: BTreeMap<(String, usize), CachedMoldBatch>,
+    /// Two-level map keyed by borrowed `&str` asset name then `lod_index`, avoiding
+    /// `(asset_name.to_owned(), lod_index)` allocations on every clean steady-state check.
+    batches: BTreeMap<String, BTreeMap<usize, CachedMoldBatch>>,
+    records_scratch: Vec<InstanceRecord>,
 }
 
 impl MoldPackBatchCache {
@@ -518,55 +534,81 @@ impl MoldPackBatchCache {
 
     /// Number of tracked `(asset_name, lod_index)` batch keys.
     pub fn len(&self) -> usize {
-        self.batches.len()
+        self.batches.values().map(BTreeMap::len).sum()
     }
 
     /// `true` when no batches are tracked.
     pub fn is_empty(&self) -> bool {
-        self.batches.is_empty()
+        self.batches.values().all(BTreeMap::is_empty)
     }
 
-    /// Look up the currently uploaded Kiln `EINS` table SHA-256 ID and instance count for a batch.
+    /// Look up the currently uploaded Kiln `EINS` table SHA-256 ID and instance count for a batch
+    /// with zero heap allocations.
     pub fn table_id(&self, asset_name: &str, lod_index: usize) -> Option<(&str, usize)> {
         self.batches
-            .get(&(asset_name.to_owned(), lod_index))
+            .get(asset_name)
+            .and_then(|lods| lods.get(&lod_index))
             .map(|entry| (entry.table_id.as_str(), entry.count))
     }
 
-    /// Check whether `batch` needs re-encoding and upload (`batch.dirty` or generation changed).
+    /// Check whether `batch` needs re-encoding and upload (`batch.dirty` or generation changed)
+    /// with zero heap allocations.
     pub fn needs_upload(&self, batch: &InstanceBatch) -> bool {
-        let key = (batch.asset_name.clone(), batch.lod_index);
-        match self.batches.get(&key) {
+        match self
+            .batches
+            .get(batch.asset_name.as_str())
+            .and_then(|lods| lods.get(&batch.lod_index))
+        {
             Some(existing) => batch.dirty || existing.generation != batch.generation,
             None => !batch.transforms.is_empty(),
         }
     }
 
-    /// Encode `batch` into `(sha256_id, eins_bytes)` ONLY if dirty or generation-changed.
+    /// Encode `batch` into `(sha256_id, eins_bytes, count)` ONLY if dirty or generation-changed.
+    /// Steady-state clean hits perform zero heap allocations.
     pub fn prepare_dirty_batch_table(
         &mut self,
         batch: &InstanceBatch,
     ) -> Result<Option<(String, Vec<u8>, usize)>, String> {
-        let key = (batch.asset_name.clone(), batch.lod_index);
         if batch.transforms.is_empty() {
-            self.batches.remove(&key);
+            if let Some(lods) = self.batches.get_mut(batch.asset_name.as_str()) {
+                lods.remove(&batch.lod_index);
+            }
             return Ok(None);
         }
         if !self.needs_upload(batch) {
             return Ok(None);
         }
-        let table = instance_batch_to_table(batch)?;
-        let count = table.records.len();
-        let bytes = table.encode()?;
+        let mut records = std::mem::take(&mut self.records_scratch);
+        let fill_res = fill_instance_batch_records(batch, &mut records);
+        let (min, max) = match fill_res {
+            Ok(bounds) => bounds,
+            Err(err) => {
+                records.clear();
+                self.records_scratch = records;
+                return Err(err);
+            }
+        };
+        let count = records.len();
+        let table = InstanceTable { min, max, records };
+        let encoded = table.encode();
+        let mut reused = table.records;
+        reused.clear();
+        self.records_scratch = reused;
+        let bytes = encoded?;
         let id = format!("{:x}", sha2::Sha256::digest(&bytes));
-        self.batches.insert(
-            key,
-            CachedMoldBatch {
-                generation: batch.generation,
-                table_id: id.clone(),
-                count,
-            },
-        );
+        let entry = CachedMoldBatch {
+            generation: batch.generation,
+            table_id: id.clone(),
+            count,
+        };
+        if let Some(lods) = self.batches.get_mut(batch.asset_name.as_str()) {
+            lods.insert(batch.lod_index, entry);
+        } else {
+            let mut lods = BTreeMap::new();
+            lods.insert(batch.lod_index, entry);
+            self.batches.insert(batch.asset_name.clone(), lods);
+        }
         Ok(Some((id, bytes, count)))
     }
 }
@@ -597,12 +639,15 @@ impl SceneRenderer {
     }
 
     /// Upload a `WorldStreamer` [`InstanceBatch`] into Kiln's `EINS` instance table cache only
-    /// when `batch.dirty` or its monotonic generation has advanced.
+    /// when `batch.dirty` or its monotonic generation has advanced (zero-alloc on clean frames).
     pub fn import_moldpack_instance_batch(
         &mut self,
         batch: &InstanceBatch,
         cache: &mut MoldPackBatchCache,
     ) -> Result<Option<(String, usize)>, RenderError> {
+        if !batch.transforms.is_empty() && !cache.needs_upload(batch) {
+            return Ok(None);
+        }
         let Some((id, bytes, count)) = cache.prepare_dirty_batch_table(batch).map_err(error)?
         else {
             return Ok(None);
@@ -963,5 +1008,173 @@ mod tests {
             &fallback.images[&1].levels[0].rgba[0..4],
             &[64, 192, 128, 254]
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn moldpack_static_geometry_integrates_with_render_bundle_cache_and_zero_upload_clean_frames() {
+        let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        else {
+            return;
+        };
+        renderer.set_grid(false);
+        renderer.set_gizmos(false);
+        renderer
+            .set_camera(
+                &serde_json::json!({
+                    "projection": "perspective",
+                    "target": [0.0, 0.0, 0.0],
+                    "yaw": 0.4,
+                    "pitch": 0.35,
+                    "distance": 12.0,
+                    "ortho_height": 8.0,
+                    "fov_y": 0.8,
+                    "near": 0.1,
+                    "far": 80.0
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+        let pack_asset = PackAsset {
+            name: "mold_pillar".into(),
+            materials: vec![PackMaterial {
+                name: Some("stone".into()),
+                base_color: [0.45, 0.65, 0.85, 1.0],
+                metallic: 0.1,
+                roughness: 0.6,
+                ..PackMaterial::default()
+            }],
+            textures: Vec::new(),
+            lods: vec![PackMesh {
+                name: "mold_pillar_lod0".into(),
+                lod_level: 0,
+                positions: vec![
+                    [-0.5, 0.0, -0.5],
+                    [0.5, 0.0, -0.5],
+                    [0.5, 1.2, -0.5],
+                    [-0.5, 1.2, -0.5],
+                    [-0.5, 0.0, 0.5],
+                    [0.5, 0.0, 0.5],
+                    [0.5, 1.2, 0.5],
+                    [-0.5, 1.2, 0.5],
+                ],
+                normals: vec![[0.0, 1.0, 0.0]; 8],
+                uvs: vec![[0.0, 0.0]; 8],
+                tangents: vec![[1.0, 0.0, 0.0, 1.0]; 8],
+                colors: Vec::new(),
+                indices: vec![
+                    0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1, 2, 6, 7, 2, 7, 3, 0, 3,
+                    7, 0, 7, 4, 1, 5, 6, 1, 6, 2,
+                ],
+                submeshes: vec![PackSubMesh {
+                    material_index: 0,
+                    material_slot: 0,
+                    index_offset: 0,
+                    index_count: 36,
+                }],
+                bounds: ([-0.5, 0.0, -0.5], [0.5, 1.2, 0.5]),
+                max_distance_error: 0.0,
+                max_normal_error_deg: 0.0,
+            }],
+            colliders: Vec::new(),
+            skin: None,
+        };
+        let asset_id = format!("{:064x}", 0xA101_u64);
+        renderer
+            .import_moldpack_asset(&asset_id, &pack_asset, 0, &[])
+            .unwrap();
+
+        let mut cache = MoldPackBatchCache::new();
+        let mut batch = InstanceBatch {
+            asset_name: "mold_pillar".into(),
+            lod_index: 0,
+            transforms: (0..16)
+                .map(|i| {
+                    let x = (i % 4) as f32 * 2.0 - 3.0;
+                    let z = (i / 4) as f32 * 2.0 - 3.0;
+                    Mat4::from_translation(Vec3::new(x, 0.0, z)).to_cols_array()
+                })
+                .collect(),
+            generation: 1,
+            dirty: true,
+        };
+        let (table_id, count) = renderer
+            .import_moldpack_instance_batch(&batch, &mut cache)
+            .unwrap()
+            .expect("initial dirty batch uploads");
+        assert_eq!(count, 16);
+        assert_eq!(cache.len(), 1);
+        assert!(!cache.is_empty());
+
+        // Clean steady-state frames skip re-encode & upload without mutating the cache.
+        batch.dirty = false;
+        assert!(!cache.needs_upload(&batch));
+        assert!(
+            renderer
+                .import_moldpack_instance_batch(&batch, &mut cache)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            cache.table_id("mold_pillar", 0),
+            Some((table_id.as_str(), 16))
+        );
+
+        let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "id": "e6500000-0000-4000-8000-000000000000",
+            "label": "MoldPack RenderBundle fixture",
+            "entities": {
+                "e6500000-0000-4000-8000-000000000001": {
+                    "label": "MoldInstances",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {
+                            "translation": [0.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        "engine.presentation@1": { "role": "decoration", "active": true },
+                        "engine.instance_set@1": {
+                            "table": table_id,
+                            "mesh": asset_id,
+                            "mesh_node": 0,
+                            "visible": [0, 16],
+                            "shadows": "none"
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let engine = engine_core::EngineBuilder::new().build(scene, 9).unwrap();
+        let entities = engine.presentation_ref();
+        pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+
+        renderer.set_render_bundles_enabled(false);
+        renderer.draw_entities(entities, &[]).unwrap();
+        let direct_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+
+        renderer.set_render_bundles_enabled(true);
+        renderer.draw_entities(entities, &[]).unwrap();
+        let bundle_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+        assert_eq!(bundle_sha, direct_sha);
+        let misses_after_first = renderer.render_bundle_misses();
+        let hits_after_first = renderer.render_bundle_hits();
+
+        for _ in 0..4 {
+            assert!(
+                renderer
+                    .import_moldpack_instance_batch(&batch, &mut cache)
+                    .unwrap()
+                    .is_none()
+            );
+            renderer.draw_entities(entities, &[]).unwrap();
+            assert_eq!(renderer.capture_rgba().unwrap().pixel_sha256(), direct_sha);
+        }
+        assert_eq!(renderer.render_bundle_misses(), misses_after_first);
+        assert_eq!(renderer.render_bundle_hits(), hits_after_first + 4);
+        assert!(renderer.fault.lock().unwrap().is_none());
     }
 }

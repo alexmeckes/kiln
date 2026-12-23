@@ -491,7 +491,7 @@ impl SceneRenderer {
         self.oit
             .as_ref()
             .unwrap()
-            .resolve(&self.device, encoder, ctx.target, self.active_hdr);
+            .resolve(encoder, ctx.target, self.active_hdr);
         (culled_draws, culled_instances)
     }
 

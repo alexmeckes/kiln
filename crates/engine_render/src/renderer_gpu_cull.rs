@@ -1,18 +1,22 @@
-//! GPU compute frustum culling and `DrawIndexedIndirectArgs` compaction for large
-//! instanced opaque and shadow-caster batches, with automatic fallback to CPU
-//! `SceneBvh` / `InstanceBvhForest` on adapters lacking compute or indirect-first-instance
-//! support (such as WebGL2).
+//! GPU compute frustum culling, distance-based Mesh LOD selection, and
+//! `DrawIndexedIndirectArgs` compaction for large instanced opaque and shadow-caster
+//! batches, with automatic fallback to CPU `SceneBvh` / `InstanceBvhForest` / CPU LOD
+//! on adapters lacking compute or indirect-first-instance support (such as WebGL2).
 use super::interner::FastMap;
-use super::{Batch, Instance, UploadCache, gpu_bounds};
+use super::{Batch, Geometry, Instance, MAX_BATCH_LODS, UploadCache, gpu_bounds};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
-/// Minimum instance count in an intersecting opaque or shadow batch before GPU compute frustum
-/// culling is engaged; smaller batches stay on CPU `InstanceBvhForest` with zero compute overhead.
+/// Minimum instance count in an intersecting opaque or shadow batch (or multi-LOD batch)
+/// before GPU compute frustum culling / LOD selection is engaged; smaller batches stay on
+/// CPU `InstanceBvhForest` / CPU LOD with zero compute overhead.
 pub(super) const GPU_CULL_MIN_BATCH_INSTANCES: u32 = 512;
 
 /// Compute workgroup width matching `@workgroup_size(64)` in `gpu_cull.wgsl`.
 pub(super) const WORKGROUP_SIZE: u32 = 64;
+
+/// Words per `BatchDesc` entry in `metadata` (matching `BATCH_DESC_STRIDE = 20u` in `gpu_cull.wgsl`).
+pub(super) const BATCH_DESC_WORDS: usize = 20;
 
 /// Initial uniform slot capacity for a single-frustum camera view (1 dynamic + up to 32 static sets).
 const CAMERA_INITIAL_UNIFORM_SLOTS: usize = 33;
@@ -29,6 +33,13 @@ const UNIFORM_SLOT_STRIDE: usize = 512;
 /// Minimum storage buffer binding size required for GPU culling (65,536 instances * 144 bytes).
 const MIN_CULL_STORAGE_BINDING_BYTES: u64 = 65_536 * 144;
 
+/// Indirect buffer byte offsets for all active LOD levels (`1..=4`) of one GPU-culled batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct IndirectBatchSlots {
+    pub(super) lod_count: u8,
+    pub(super) offsets: [u64; MAX_BATCH_LODS],
+}
+
 /// One active shadow frustum (directional cascade or local shadow face) submitted to
 /// `GpuCuller::prepare_shadow_passes`.
 #[derive(Clone, Copy)]
@@ -38,13 +49,14 @@ pub(super) struct ShadowCullFrustum {
     pub(super) visible_end: usize,
 }
 
-/// Adapter/device capability report for GPU compute frustum culling.
+/// Adapter/device capability report for GPU compute frustum culling and MDI coalescing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GpuCullCapabilities {
     pub(super) compute_shaders: bool,
     pub(super) indirect_execution: bool,
     pub(super) indirect_first_instance: bool,
     pub(super) multi_draw_indirect: bool,
+    pub(super) multi_draw_indirect_count: bool,
     pub(super) storage_buffers_ok: bool,
     pub(super) workgroup_limits_ok: bool,
     pub(super) supported: bool,
@@ -67,8 +79,16 @@ impl GpuCullCapabilities {
                 .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
         let indirect_first_instance =
             adapter_features.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
-        let multi_draw_indirect =
-            adapter_features.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
+        // Native Metal/Vulkan/DX12 support `multi_draw_indexed_indirect` whenever
+        // `INDIRECT_EXECUTION` + `INDIRECT_FIRST_INSTANCE` are available; WebGPU emulates
+        // MDI in JS and WebGL2 lacks indirect execution, so both fall back cleanly.
+        let multi_draw_indirect = matches!(
+            backend,
+            wgpu::Backend::Metal | wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+        ) && indirect_execution
+            && indirect_first_instance;
+        let multi_draw_indirect_count = multi_draw_indirect
+            && adapter_features.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
         let storage_buffers_ok = device_limits.max_storage_buffers_per_shader_stage >= 6
             && device_limits.max_storage_buffer_binding_size >= MIN_CULL_STORAGE_BINDING_BYTES
             && device_limits.min_uniform_buffer_offset_alignment <= UNIFORM_SLOT_STRIDE as u32;
@@ -86,6 +106,7 @@ impl GpuCullCapabilities {
             indirect_execution,
             indirect_first_instance,
             multi_draw_indirect,
+            multi_draw_indirect_count,
             storage_buffers_ok,
             workgroup_limits_ok,
             supported,
@@ -109,6 +130,8 @@ pub(super) struct CullUniforms {
     pub(super) counts: [u32; 4],
     /// `(wg_totals_base_u32, wg_offsets_base_u32, batch_desc_base_u32, reserved)`
     pub(super) scratch_layout: [u32; 4],
+    /// `(eye.x, eye.y, eye.z, 0.0)` for deterministic distance-based Mesh LOD selection.
+    pub(super) camera_pos: [f32; 4],
 }
 
 /// 512-byte aligned dynamic uniform slot for one source-buffer dispatch group.
@@ -116,10 +139,10 @@ pub(super) struct CullUniforms {
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct CullUniformSlot {
     pub(super) uniforms: CullUniforms,
-    pub(super) _pad: [u32; 48],
+    pub(super) _pad: [u32; 44],
 }
 
-const _: () = assert!(std::mem::size_of::<CullUniforms>() == 320);
+const _: () = assert!(std::mem::size_of::<CullUniforms>() == 336);
 const _: () = assert!(std::mem::size_of::<CullUniformSlot>() == UNIFORM_SLOT_STRIDE);
 
 /// Packed 32-byte world AABB for GPU frustum tests.
@@ -156,43 +179,78 @@ pub(super) struct DrawIndexedIndirectArgs {
 const _: () = assert!(std::mem::size_of::<DrawIndexedIndirectArgs>() == 20);
 const _: () = assert!(std::mem::size_of::<Instance>() == 144);
 
-/// 8-word (`32`-byte) batch descriptor packed into the metadata storage buffer.
+/// 20-word (`80`-byte) batch descriptor packed into the metadata storage buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct BatchDesc {
     pub(super) src_start: u32,
     pub(super) count: u32,
     pub(super) dst_start: u32,
-    pub(super) index_count: u32,
     pub(super) wg_start: u32,
     pub(super) wg_count: u32,
-    pub(super) indirect_slot: u32,
     pub(super) scratch_start: u32,
+    pub(super) lod_count: u32,
+    pub(super) flags: u32,
+    pub(super) indirect_slots: [u32; MAX_BATCH_LODS],
+    pub(super) index_counts: [u32; MAX_BATCH_LODS],
+    pub(super) lod_thresholds_bits: [u32; MAX_BATCH_LODS],
 }
 
 impl BatchDesc {
     #[inline]
-    pub(super) fn to_words(self) -> [u32; 8] {
+    pub(super) fn to_words(self) -> [u32; BATCH_DESC_WORDS] {
         [
             self.src_start,
             self.count,
             self.dst_start,
-            self.index_count,
             self.wg_start,
             self.wg_count,
-            self.indirect_slot,
             self.scratch_start,
+            self.lod_count,
+            self.flags,
+            self.indirect_slots[0],
+            self.indirect_slots[1],
+            self.indirect_slots[2],
+            self.indirect_slots[3],
+            self.index_counts[0],
+            self.index_counts[1],
+            self.index_counts[2],
+            self.index_counts[3],
+            self.lod_thresholds_bits[0],
+            self.lod_thresholds_bits[1],
+            self.lod_thresholds_bits[2],
+            self.lod_thresholds_bits[3],
         ]
     }
+}
+
+/// Returns `true` when two multi-LOD batches share identical pipeline, bind-group, and
+/// per-LOD geometry state so their LOD draws can be grouped for `multi_draw_indexed_indirect`.
+#[inline]
+pub(super) fn lod_batches_mdi_compatible(a: &Batch, b: &Batch, ignore_cull_back: bool) -> bool {
+    let (Some(la), Some(lb)) = (a.lod_chain, b.lod_chain) else {
+        return false;
+    };
+    la.count == lb.count
+        && a.material.program == b.material.program
+        && (ignore_cull_back || a.cull_back == b.cull_back)
+        && a.material_slot == b.material_slot
+        && a.skin == b.skin
+        && la.geometries[..la.count as usize] == lb.geometries[..lb.count as usize]
 }
 
 #[derive(Clone, Copy)]
 struct PendingBatch {
     frustum_idx: usize,
+    draw_order: usize,
     batch_index: usize,
     src_start: u32,
     count: u32,
-    index_count: u32,
     static_buf_id: u64,
+    lod_count: u8,
+    skip_frustum: bool,
+    indirect_slots: [u32; MAX_BATCH_LODS],
+    index_counts: [u32; MAX_BATCH_LODS],
+    lod_thresholds_bits: [u32; MAX_BATCH_LODS],
 }
 
 struct DispatchGroup {
@@ -235,6 +293,48 @@ fn pack_frustum_planes(
         }
     }
     (planes, finite, bits)
+}
+
+/// Assign contiguous `indirect_args` slot indices in draw order across `pending[start..end]`
+/// so consecutive compatible GPU-culled batches (including multi-LOD chunk runs) share a
+/// tightly packed indirect-args slice for `multi_draw_indexed_indirect`.
+fn assign_contiguous_indirect_slots(
+    pending: &mut [PendingBatch],
+    batches: &[Batch],
+    ignore_cull_back: bool,
+    indirect_slot: &mut u32,
+) {
+    let mut k = 0usize;
+    while k < pending.len() {
+        if pending[k].lod_count <= 1 {
+            pending[k].indirect_slots[0] = *indirect_slot;
+            *indirect_slot = indirect_slot.saturating_add(1);
+            k += 1;
+            continue;
+        }
+        let lod_count = pending[k].lod_count as usize;
+        let first_batch = &batches[pending[k].batch_index];
+        let mut run_end = k + 1;
+        while run_end < pending.len()
+            && pending[run_end].frustum_idx == pending[k].frustum_idx
+            && pending[run_end].draw_order == pending[run_end - 1].draw_order + 1
+            && lod_batches_mdi_compatible(
+                first_batch,
+                &batches[pending[run_end].batch_index],
+                ignore_cull_back,
+            )
+        {
+            run_end += 1;
+        }
+        // Assign LOD-major contiguous slots: LOD 0 across all chunks, then LOD 1, etc.
+        for lod in 0..lod_count {
+            for item in &mut pending[k..run_end] {
+                item.indirect_slots[lod] = *indirect_slot;
+                *indirect_slot = indirect_slot.saturating_add(1);
+            }
+        }
+        k = run_end;
+    }
 }
 
 /// Independent GPU output/metadata/uniform lane so shadow culling and camera culling
@@ -280,12 +380,18 @@ struct CullLane {
     indirect_draws_prepared: u64,
     last_view_batches: u32,
     last_view_input_instances: u32,
+    last_view_lod_batches: u32,
+    last_view_lod_instances: u32,
+    mdi_draw_calls: u64,
+    mdi_coalesced_draws: u64,
+    last_view_mdi_calls: u32,
+    last_view_mdi_coalesced_draws: u32,
 }
 
 impl CullLane {
     fn new(device: &wgpu::Device, label: &'static str, initial_uniform_slots: usize) -> Self {
         let uniform_buffer = Self::create_uniform_buffer(device, label, initial_uniform_slots);
-        let metadata_capacity = 256;
+        let metadata_capacity = 512;
         let metadata_buffer = GpuCuller::create_u32_buffer(
             device,
             "GPU cull metadata",
@@ -296,7 +402,7 @@ impl CullLane {
         let compacted_instances = GpuCuller::create_compacted_buffer(device, compacted_capacity);
         let indirect_capacity = 32;
         let indirect_args = GpuCuller::create_indirect_buffer(device, indirect_capacity);
-        let scratch_capacity = 512;
+        let scratch_capacity = 1024;
         let scratch_buffer = GpuCuller::create_u32_buffer(
             device,
             "GPU cull scan scratch",
@@ -333,6 +439,12 @@ impl CullLane {
             indirect_draws_prepared: 0,
             last_view_batches: 0,
             last_view_input_instances: 0,
+            last_view_lod_batches: 0,
+            last_view_lod_instances: 0,
+            mdi_draw_calls: 0,
+            mdi_coalesced_draws: 0,
+            last_view_mdi_calls: 0,
+            last_view_mdi_coalesced_draws: 0,
         }
     }
 
@@ -423,6 +535,8 @@ impl CullLane {
         indirect_slot: u32,
         max_group_scratch_needed: usize,
         total_input_instances: u32,
+        lod_batches: u32,
+        lod_instances: u32,
         pass_label: &str,
     ) {
         // Grow GPU buffers lazily with power-of-two sizing.
@@ -471,12 +585,15 @@ impl CullLane {
 
         self.last_view_batches = indirect_slot;
         self.last_view_input_instances = total_input_instances;
+        self.last_view_lod_batches = lod_batches;
+        self.last_view_lod_instances = lod_instances;
         self.indirect_draws_prepared = self
             .indirect_draws_prepared
             .saturating_add(u64::from(indirect_slot));
 
-        // If frustum(s), source buffers, dynamic instances/AABBs, and batch layout are byte-identical
-        // to the last dispatched pass on this lane, `compacted_instances` and `indirect_args` are already valid.
+        // If frustum(s), LOD camera position (when active), source buffers, dynamic instances/AABBs,
+        // and batch layout are byte-identical to the last dispatched pass on this lane,
+        // `compacted_instances` and `indirect_args` are already valid.
         let can_skip = self.last_dispatch.as_ref().is_some_and(|prev| {
             prev.frustum_bits == self.frustum_bits_scratch
                 && prev.dynamic_instance_gen == dynamic_instance_gen
@@ -618,9 +735,10 @@ impl CullLane {
     }
 }
 
-/// Persistent GPU compute frustum-culling subsystem owned by `SceneRenderer` on adapters
-/// supporting compute shaders + `INDIRECT_FIRST_INSTANCE`. Shares compiled compute pipelines
-/// and dynamic AABB staging across an independent camera lane and multi-frustum shadow lane.
+/// Persistent GPU compute frustum-culling and distance-based Mesh LOD subsystem owned by
+/// `SceneRenderer` on adapters supporting compute shaders + `INDIRECT_FIRST_INSTANCE`.
+/// Shares compiled compute pipelines and dynamic AABB staging across an independent camera
+/// lane and multi-frustum shadow lane.
 pub(super) struct GpuCuller {
     cull_pipeline: wgpu::ComputePipeline,
     scan_pipeline: wgpu::ComputePipeline,
@@ -635,21 +753,22 @@ pub(super) struct GpuCuller {
     aabb_scratch: Vec<GpuAabb>,
 
     camera: CullLane,
-    /// Per-batch indirect byte offset for the current camera view (`None` = direct draw).
-    batch_indirect_offsets: Vec<Option<u64>>,
+    /// Per-batch indirect byte offsets for the current camera view (`None` = direct draw).
+    batch_indirect_slots: Vec<Option<IndirectBatchSlots>>,
 
     shadow: CullLane,
     /// Flat per-`(frustum_idx, batch_index)` indirect byte offsets for active shadow passes.
-    shadow_indirect_offsets: Vec<Option<u64>>,
+    shadow_indirect_slots: Vec<Option<IndirectBatchSlots>>,
     shadow_batch_stride: usize,
 
     pub(super) enabled: bool,
+    pub(super) mdi_enabled: bool,
 }
 
 impl GpuCuller {
     pub(super) fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("GPU frustum culling and indirect compaction"),
+            label: Some("GPU frustum culling, distance LOD, and indirect compaction"),
             source: wgpu::ShaderSource::Wgsl(include_str!("gpu_cull.wgsl").into()),
         });
         let storage_entry = |binding, read_only| wgpu::BindGroupLayoutEntry {
@@ -729,11 +848,12 @@ impl GpuCuller {
             dynamic_aabb_upload_cache: UploadCache::default(),
             aabb_scratch: Vec::new(),
             camera,
-            batch_indirect_offsets: Vec::new(),
+            batch_indirect_slots: Vec::new(),
             shadow,
-            shadow_indirect_offsets: Vec::new(),
+            shadow_indirect_slots: Vec::new(),
             shadow_batch_stride: 0,
             enabled: true,
+            mdi_enabled: true,
         }
     }
 
@@ -836,6 +956,36 @@ impl GpuCuller {
     }
 
     #[inline]
+    pub(super) fn last_view_lod_batches(&self) -> u32 {
+        self.camera.last_view_lod_batches
+    }
+
+    #[inline]
+    pub(super) fn last_view_lod_instances(&self) -> u32 {
+        self.camera.last_view_lod_instances
+    }
+
+    #[inline]
+    pub(super) fn mdi_draw_calls(&self) -> u64 {
+        self.camera.mdi_draw_calls
+    }
+
+    #[inline]
+    pub(super) fn mdi_coalesced_draws(&self) -> u64 {
+        self.camera.mdi_coalesced_draws
+    }
+
+    #[inline]
+    pub(super) fn last_view_mdi_calls(&self) -> u32 {
+        self.camera.last_view_mdi_calls
+    }
+
+    #[inline]
+    pub(super) fn last_view_mdi_coalesced_draws(&self) -> u32 {
+        self.camera.last_view_mdi_coalesced_draws
+    }
+
+    #[inline]
     pub(super) fn shadow_dispatches(&self) -> u64 {
         self.shadow.dispatches
     }
@@ -861,23 +1011,70 @@ impl GpuCuller {
     }
 
     #[inline]
-    pub(super) fn indirect_offset(&self, batch_index: usize) -> Option<u64> {
-        self.batch_indirect_offsets
+    pub(super) fn shadow_mdi_draw_calls(&self) -> u64 {
+        self.shadow.mdi_draw_calls
+    }
+
+    #[inline]
+    pub(super) fn shadow_mdi_coalesced_draws(&self) -> u64 {
+        self.shadow.mdi_coalesced_draws
+    }
+
+    #[inline]
+    pub(super) fn note_camera_mdi(&mut self, mdi_calls: u32, coalesced_draws: u32) {
+        self.camera.last_view_mdi_calls = mdi_calls;
+        self.camera.last_view_mdi_coalesced_draws = coalesced_draws;
+        self.camera.mdi_draw_calls = self
+            .camera
+            .mdi_draw_calls
+            .saturating_add(u64::from(mdi_calls));
+        self.camera.mdi_coalesced_draws = self
+            .camera
+            .mdi_coalesced_draws
+            .saturating_add(u64::from(coalesced_draws));
+    }
+
+    #[inline]
+    pub(super) fn reset_shadow_mdi_view(&mut self) {
+        self.shadow.last_view_mdi_calls = 0;
+        self.shadow.last_view_mdi_coalesced_draws = 0;
+    }
+
+    #[inline]
+    pub(super) fn note_shadow_mdi(&mut self, mdi_calls: u32, coalesced_draws: u32) {
+        self.shadow.last_view_mdi_calls = self.shadow.last_view_mdi_calls.saturating_add(mdi_calls);
+        self.shadow.last_view_mdi_coalesced_draws = self
+            .shadow
+            .last_view_mdi_coalesced_draws
+            .saturating_add(coalesced_draws);
+        self.shadow.mdi_draw_calls = self
+            .shadow
+            .mdi_draw_calls
+            .saturating_add(u64::from(mdi_calls));
+        self.shadow.mdi_coalesced_draws = self
+            .shadow
+            .mdi_coalesced_draws
+            .saturating_add(u64::from(coalesced_draws));
+    }
+
+    #[inline]
+    pub(super) fn indirect_slots(&self, batch_index: usize) -> Option<IndirectBatchSlots> {
+        self.batch_indirect_slots
             .get(batch_index)
             .copied()
             .flatten()
     }
 
     #[inline]
-    pub(super) fn shadow_indirect_offset(
+    pub(super) fn shadow_indirect_slots(
         &self,
         frustum_idx: usize,
         batch_index: usize,
-    ) -> Option<u64> {
+    ) -> Option<IndirectBatchSlots> {
         if self.shadow_batch_stride == 0 || batch_index >= self.shadow_batch_stride {
             return None;
         }
-        self.shadow_indirect_offsets
+        self.shadow_indirect_slots
             .get(frustum_idx.saturating_mul(self.shadow_batch_stride) + batch_index)
             .copied()
             .flatten()
@@ -922,9 +1119,10 @@ impl GpuCuller {
         }
     }
 
-    /// Inspect `visible_opaque` for large intersecting opaque batches eligible for GPU compute
-    /// frustum culling, upload changed metadata/AABBs, and record one compute pass that
-    /// deterministically compacts visible instances and populates `DrawIndexedIndirectArgs`.
+    /// Inspect `visible_opaque` for large intersecting opaque batches and multi-LOD instanced
+    /// batches eligible for GPU compute frustum culling & distance LOD selection, upload
+    /// changed metadata/AABBs, and record one compute pass that deterministically compacts
+    /// visible instances and populates contiguous `DrawIndexedIndirectArgs`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_view<F>(
         &mut self,
@@ -938,14 +1136,19 @@ impl GpuCuller {
         dynamic_instance_data_revision: u64,
         instance_world_bounds: &[(Vec3, Vec3)],
         frustum: Option<&gpu_bounds::FrustumPlanes>,
+        camera_eye: Vec3,
         has_outline_pass: bool,
         index_count_for: F,
     ) where
-        F: Fn(&Batch) -> u32,
+        F: Fn(Geometry) -> u32,
     {
-        self.batch_indirect_offsets.clear();
+        self.batch_indirect_slots.clear();
         self.camera.last_view_batches = 0;
         self.camera.last_view_input_instances = 0;
+        self.camera.last_view_lod_batches = 0;
+        self.camera.last_view_lod_instances = 0;
+        self.camera.last_view_mdi_calls = 0;
+        self.camera.last_view_mdi_coalesced_draws = 0;
         if !self.enabled {
             return;
         }
@@ -956,12 +1159,15 @@ impl GpuCuller {
         self.camera.pending_batches.clear();
         let mut max_dynamic_end = 0usize;
         let mut total_compacted_needed = 0usize;
+        let mut lod_batches = 0u32;
+        let mut lod_instances = 0u32;
 
-        for &(batch_index, is_inside) in visible_opaque {
-            if is_inside {
+        for (draw_order, &(batch_index, is_inside)) in visible_opaque.iter().enumerate() {
+            let batch = &batches[batch_index];
+            let has_lod = batch.lod_chain.is_some();
+            if is_inside && !has_lod {
                 continue;
             }
-            let batch = &batches[batch_index];
             if batch.blended || batch.world_bounds.is_none() {
                 continue;
             }
@@ -984,18 +1190,52 @@ impl GpuCuller {
                 }
                 max_dynamic_end = max_dynamic_end.max(batch.end as usize);
             }
-            let index_count = index_count_for(batch);
-            if index_count == 0 {
-                continue;
-            }
+            let (lod_count, index_counts, lod_thresholds_bits) =
+                if let Some(chain) = batch.lod_chain {
+                    let mut counts = [0u32; MAX_BATCH_LODS];
+                    let mut valid = true;
+                    for (slot, geom) in counts
+                        .iter_mut()
+                        .zip(chain.geometries.iter())
+                        .take(chain.count as usize)
+                    {
+                        let idx_count = index_count_for(*geom);
+                        if idx_count == 0 {
+                            valid = false;
+                            break;
+                        }
+                        *slot = idx_count;
+                    }
+                    if !valid {
+                        continue;
+                    }
+                    lod_batches = lod_batches.saturating_add(1);
+                    lod_instances = lod_instances.saturating_add(count);
+                    (chain.count, counts, chain.thresholds.map(f32::to_bits))
+                } else {
+                    let idx_count = index_count_for(batch.geometry);
+                    if idx_count == 0 {
+                        continue;
+                    }
+                    (
+                        1u8,
+                        [idx_count, 0, 0, 0],
+                        [f32::MAX.to_bits(); MAX_BATCH_LODS],
+                    )
+                };
             total_compacted_needed = total_compacted_needed.saturating_add(count as usize);
             self.camera.pending_batches.push(PendingBatch {
                 frustum_idx: 0,
+                draw_order,
                 batch_index,
                 src_start: batch.start,
                 count,
-                index_count,
                 static_buf_id: batch.static_buffer_id,
+                lod_count,
+                skip_frustum: is_inside,
+                indirect_slots: [0; MAX_BATCH_LODS],
+                index_counts,
+                lod_thresholds_bits,
             });
         }
 
@@ -1003,11 +1243,28 @@ impl GpuCuller {
             return;
         }
 
+        // Assign contiguous indirect slots in draw order before grouping compute dispatches by source buffer.
+        let mut indirect_slot = 0u32;
+        assign_contiguous_indirect_slots(
+            &mut self.camera.pending_batches,
+            batches,
+            false,
+            &mut indirect_slot,
+        );
+
+        self.batch_indirect_slots.resize(batches.len(), None);
+        let stride = std::mem::size_of::<DrawIndexedIndirectArgs>() as u64;
+        for item in &self.camera.pending_batches {
+            self.batch_indirect_slots[item.batch_index] = Some(IndirectBatchSlots {
+                lod_count: item.lod_count,
+                offsets: item.indirect_slots.map(|s| u64::from(s) * stride),
+            });
+        }
+
         self.camera
             .pending_batches
-            .sort_by_key(|item| (item.static_buf_id, item.batch_index));
+            .sort_by_key(|item| (item.static_buf_id, item.draw_order));
 
-        self.batch_indirect_offsets.resize(batches.len(), None);
         self.camera.metadata_scratch.clear();
         self.camera.uniform_scratch.clear();
         self.camera.dispatch_groups.clear();
@@ -1018,8 +1275,13 @@ impl GpuCuller {
         self.camera
             .frustum_bits_scratch
             .extend_from_slice(&frustum_bits);
+        if lod_batches > 0 {
+            self.camera
+                .frustum_bits_scratch
+                .extend_from_slice(&camera_eye.to_array().map(f32::to_bits));
+        }
+        let camera_pos = [camera_eye.x, camera_eye.y, camera_eye.z, 0.0];
         let mut dst_cursor = 0u32;
-        let mut indirect_slot = 0u32;
         let mut max_group_scratch_needed = 0usize;
         let mut total_input_instances = 0u32;
 
@@ -1046,23 +1308,21 @@ impl GpuCuller {
                     src_start: item.src_start,
                     count: item.count,
                     dst_start: dst_cursor,
-                    index_count: item.index_count,
                     wg_start: wg_cursor,
                     wg_count,
-                    indirect_slot,
                     scratch_start: scratch_cursor,
+                    lod_count: u32::from(item.lod_count),
+                    flags: u32::from(item.skip_frustum),
+                    indirect_slots: item.indirect_slots,
+                    index_counts: item.index_counts,
+                    lod_thresholds_bits: item.lod_thresholds_bits,
                 };
                 self.camera
                     .metadata_scratch
                     .extend_from_slice(&desc.to_words());
-                self.batch_indirect_offsets[item.batch_index] = Some(
-                    u64::from(indirect_slot)
-                        * std::mem::size_of::<DrawIndexedIndirectArgs>() as u64,
-                );
                 dst_cursor = dst_cursor.saturating_add(item.count);
                 wg_cursor = wg_cursor.saturating_add(wg_count);
                 scratch_cursor = scratch_cursor.saturating_add(item.count);
-                indirect_slot = indirect_slot.saturating_add(1);
                 total_input_instances = total_input_instances.saturating_add(item.count);
             }
 
@@ -1075,9 +1335,10 @@ impl GpuCuller {
                 }
             }
 
+            let wg_lod_words = wg_cursor.saturating_mul(MAX_BATCH_LODS as u32);
             let wg_totals_base = scratch_cursor;
-            let wg_offsets_base = wg_totals_base.saturating_add(wg_cursor);
-            let group_scratch_end = wg_offsets_base.saturating_add(wg_cursor) as usize;
+            let wg_offsets_base = wg_totals_base.saturating_add(wg_lod_words);
+            let group_scratch_end = wg_offsets_base.saturating_add(wg_lod_words) as usize;
             max_group_scratch_needed = max_group_scratch_needed.max(group_scratch_end);
 
             let uniform_slot = self.camera.uniform_scratch.len() as u32;
@@ -1086,8 +1347,9 @@ impl GpuCuller {
                     planes,
                     counts: [batch_count, wg_cursor, frustum_finite, wg_desc_base],
                     scratch_layout: [wg_totals_base, wg_offsets_base, batch_desc_base, 0],
+                    camera_pos,
                 },
-                _pad: [0; 48],
+                _pad: [0; 44],
             });
             self.camera.dispatch_groups.push(DispatchGroup {
                 static_buf_id,
@@ -1128,14 +1390,16 @@ impl GpuCuller {
             indirect_slot,
             max_group_scratch_needed,
             total_input_instances,
-            "GPU frustum culling and indirect compaction",
+            lod_batches,
+            lod_instances,
+            "GPU frustum culling, distance LOD, and indirect compaction",
         );
     }
 
     /// Inspect all active shadow frustums (directional cascades + local shadow-atlas faces)
-    /// for large intersecting shadow-caster batches (`>= 512` instances) and record ONE unified
-    /// compute pass populating disjoint compacted slices and `DrawIndexedIndirectArgs` before
-    /// any shadow render pass opens.
+    /// for large intersecting shadow-caster batches (`>= 512` instances) and multi-LOD caster
+    /// batches and record ONE unified compute pass populating disjoint compacted slices and
+    /// contiguous `DrawIndexedIndirectArgs` before any shadow render pass opens.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_shadow_passes<F>(
         &mut self,
@@ -1149,14 +1413,18 @@ impl GpuCuller {
         dynamic_instance_gen: u64,
         dynamic_instance_data_revision: u64,
         instance_world_bounds: &[(Vec3, Vec3)],
+        camera_eye: Vec3,
         index_count_for: F,
     ) where
-        F: Fn(&Batch) -> u32,
+        F: Fn(Geometry) -> u32,
     {
-        self.shadow_indirect_offsets.clear();
+        self.shadow_indirect_slots.clear();
         self.shadow_batch_stride = 0;
         self.shadow.last_view_batches = 0;
         self.shadow.last_view_input_instances = 0;
+        self.shadow.last_view_lod_batches = 0;
+        self.shadow.last_view_lod_instances = 0;
+        self.reset_shadow_mdi_view();
         if !self.enabled || shadow_frustums.is_empty() || batches.is_empty() {
             return;
         }
@@ -1164,13 +1432,20 @@ impl GpuCuller {
         self.shadow.pending_batches.clear();
         let mut max_dynamic_end = 0usize;
         let mut total_compacted_needed = 0usize;
+        let mut lod_batches = 0u32;
+        let mut lod_instances = 0u32;
 
         for (frustum_idx, sf) in shadow_frustums.iter().enumerate() {
-            for &(batch_index, is_inside) in &visible_shadow[sf.visible_start..sf.visible_end] {
-                if is_inside {
+            for (draw_order, &(batch_index, is_inside)) in visible_shadow
+                [sf.visible_start..sf.visible_end]
+                .iter()
+                .enumerate()
+            {
+                let batch = &batches[batch_index];
+                let has_lod = batch.lod_chain.is_some();
+                if is_inside && !has_lod {
                     continue;
                 }
-                let batch = &batches[batch_index];
                 if batch.blended || !batch.casts_shadow || batch.world_bounds.is_none() {
                     continue;
                 }
@@ -1188,18 +1463,52 @@ impl GpuCuller {
                     }
                     max_dynamic_end = max_dynamic_end.max(batch.end as usize);
                 }
-                let index_count = index_count_for(batch);
-                if index_count == 0 {
-                    continue;
-                }
+                let (lod_count, index_counts, lod_thresholds_bits) =
+                    if let Some(chain) = batch.lod_chain {
+                        let mut counts = [0u32; MAX_BATCH_LODS];
+                        let mut valid = true;
+                        for (slot, geom) in counts
+                            .iter_mut()
+                            .zip(chain.geometries.iter())
+                            .take(chain.count as usize)
+                        {
+                            let idx_count = index_count_for(*geom);
+                            if idx_count == 0 {
+                                valid = false;
+                                break;
+                            }
+                            *slot = idx_count;
+                        }
+                        if !valid {
+                            continue;
+                        }
+                        lod_batches = lod_batches.saturating_add(1);
+                        lod_instances = lod_instances.saturating_add(count);
+                        (chain.count, counts, chain.thresholds.map(f32::to_bits))
+                    } else {
+                        let idx_count = index_count_for(batch.geometry);
+                        if idx_count == 0 {
+                            continue;
+                        }
+                        (
+                            1u8,
+                            [idx_count, 0, 0, 0],
+                            [f32::MAX.to_bits(); MAX_BATCH_LODS],
+                        )
+                    };
                 total_compacted_needed = total_compacted_needed.saturating_add(count as usize);
                 self.shadow.pending_batches.push(PendingBatch {
                     frustum_idx,
+                    draw_order,
                     batch_index,
                     src_start: batch.start,
                     count,
-                    index_count,
                     static_buf_id: batch.static_buffer_id,
+                    lod_count,
+                    skip_frustum: is_inside,
+                    indirect_slots: [0; MAX_BATCH_LODS],
+                    index_counts,
+                    lod_thresholds_bits,
                 });
             }
         }
@@ -1208,21 +1517,43 @@ impl GpuCuller {
             return;
         }
 
-        self.shadow
-            .pending_batches
-            .sort_by_key(|item| (item.frustum_idx, item.static_buf_id, item.batch_index));
+        let mut indirect_slot = 0u32;
+        assign_contiguous_indirect_slots(
+            &mut self.shadow.pending_batches,
+            batches,
+            true,
+            &mut indirect_slot,
+        );
 
         self.shadow_batch_stride = batches.len();
-        self.shadow_indirect_offsets
+        self.shadow_indirect_slots
             .resize(shadow_frustums.len().saturating_mul(batches.len()), None);
+        let stride = std::mem::size_of::<DrawIndexedIndirectArgs>() as u64;
+        for item in &self.shadow.pending_batches {
+            let flat_idx = item.frustum_idx * self.shadow_batch_stride + item.batch_index;
+            self.shadow_indirect_slots[flat_idx] = Some(IndirectBatchSlots {
+                lod_count: item.lod_count,
+                offsets: item.indirect_slots.map(|s| u64::from(s) * stride),
+            });
+        }
+
+        self.shadow
+            .pending_batches
+            .sort_by_key(|item| (item.frustum_idx, item.static_buf_id, item.draw_order));
+
         self.shadow.metadata_scratch.clear();
         self.shadow.uniform_scratch.clear();
         self.shadow.dispatch_groups.clear();
         self.shadow.source_ids_scratch.clear();
         self.shadow.frustum_bits_scratch.clear();
 
+        if lod_batches > 0 {
+            self.shadow
+                .frustum_bits_scratch
+                .extend_from_slice(&camera_eye.to_array().map(f32::to_bits));
+        }
+        let camera_pos = [camera_eye.x, camera_eye.y, camera_eye.z, 0.0];
         let mut dst_cursor = 0u32;
-        let mut indirect_slot = 0u32;
         let mut max_group_scratch_needed = 0usize;
         let mut total_input_instances = 0u32;
 
@@ -1256,24 +1587,21 @@ impl GpuCuller {
                     src_start: item.src_start,
                     count: item.count,
                     dst_start: dst_cursor,
-                    index_count: item.index_count,
                     wg_start: wg_cursor,
                     wg_count,
-                    indirect_slot,
                     scratch_start: scratch_cursor,
+                    lod_count: u32::from(item.lod_count),
+                    flags: u32::from(item.skip_frustum),
+                    indirect_slots: item.indirect_slots,
+                    index_counts: item.index_counts,
+                    lod_thresholds_bits: item.lod_thresholds_bits,
                 };
                 self.shadow
                     .metadata_scratch
                     .extend_from_slice(&desc.to_words());
-                let flat_idx = frustum_idx * self.shadow_batch_stride + item.batch_index;
-                self.shadow_indirect_offsets[flat_idx] = Some(
-                    u64::from(indirect_slot)
-                        * std::mem::size_of::<DrawIndexedIndirectArgs>() as u64,
-                );
                 dst_cursor = dst_cursor.saturating_add(item.count);
                 wg_cursor = wg_cursor.saturating_add(wg_count);
                 scratch_cursor = scratch_cursor.saturating_add(item.count);
-                indirect_slot = indirect_slot.saturating_add(1);
                 total_input_instances = total_input_instances.saturating_add(item.count);
             }
 
@@ -1286,9 +1614,10 @@ impl GpuCuller {
                 }
             }
 
+            let wg_lod_words = wg_cursor.saturating_mul(MAX_BATCH_LODS as u32);
             let wg_totals_base = scratch_cursor;
-            let wg_offsets_base = wg_totals_base.saturating_add(wg_cursor);
-            let group_scratch_end = wg_offsets_base.saturating_add(wg_cursor) as usize;
+            let wg_offsets_base = wg_totals_base.saturating_add(wg_lod_words);
+            let group_scratch_end = wg_offsets_base.saturating_add(wg_lod_words) as usize;
             max_group_scratch_needed = max_group_scratch_needed.max(group_scratch_end);
 
             let uniform_slot = self.shadow.uniform_scratch.len() as u32;
@@ -1297,8 +1626,9 @@ impl GpuCuller {
                     planes,
                     counts: [batch_count, wg_cursor, frustum_finite, wg_desc_base],
                     scratch_layout: [wg_totals_base, wg_offsets_base, batch_desc_base, 0],
+                    camera_pos,
                 },
-                _pad: [0; 48],
+                _pad: [0; 44],
             });
             self.shadow.dispatch_groups.push(DispatchGroup {
                 static_buf_id,
@@ -1339,7 +1669,9 @@ impl GpuCuller {
             indirect_slot,
             max_group_scratch_needed,
             total_input_instances,
-            "GPU shadow frustum culling and indirect compaction",
+            lod_batches,
+            lod_instances,
+            "GPU shadow frustum culling, distance LOD, and indirect compaction",
         );
     }
 }
@@ -1358,7 +1690,7 @@ mod tests {
         let metal = GpuCullCapabilities::detect(
             wgpu::Backend::Metal,
             &full_downlevel,
-            full_features,
+            wgpu::Features::INDIRECT_FIRST_INSTANCE,
             &full_limits,
         );
         assert!(metal.supported);
@@ -1366,6 +1698,17 @@ mod tests {
         assert!(metal.indirect_execution);
         assert!(metal.indirect_first_instance);
         assert!(metal.multi_draw_indirect);
+        assert!(!metal.multi_draw_indirect_count);
+
+        let vulkan = GpuCullCapabilities::detect(
+            wgpu::Backend::Vulkan,
+            &full_downlevel,
+            full_features,
+            &full_limits,
+        );
+        assert!(vulkan.supported);
+        assert!(vulkan.multi_draw_indirect);
+        assert!(vulkan.multi_draw_indirect_count);
 
         let webgpu = GpuCullCapabilities::detect(
             wgpu::Backend::BrowserWebGpu,
@@ -1376,7 +1719,7 @@ mod tests {
         assert!(webgpu.supported);
         assert!(!webgpu.multi_draw_indirect);
 
-        // WebGL2 / GL backend must always fall back to CPU BVH.
+        // WebGL2 / GL backend must always fall back to CPU BVH / CPU LOD.
         let webgl = GpuCullCapabilities::detect(
             wgpu::Backend::Gl,
             &full_downlevel,
@@ -1386,6 +1729,7 @@ mod tests {
         assert!(!webgl.supported);
         assert!(!webgl.compute_shaders);
         assert!(!webgl.indirect_execution);
+        assert!(!webgl.multi_draw_indirect);
 
         // Missing INDIRECT_FIRST_INSTANCE must fall back cleanly.
         let no_first_inst = GpuCullCapabilities::detect(
@@ -1396,6 +1740,7 @@ mod tests {
         );
         assert!(!no_first_inst.supported);
         assert!(!no_first_inst.indirect_first_instance);
+        assert!(!no_first_inst.multi_draw_indirect);
 
         // Downlevel WebGL2 limits (storage buffers = 0) must fall back cleanly.
         let downlevel_limits = wgpu::Limits::downlevel_webgl2_defaults();
@@ -1414,7 +1759,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<DrawIndexedIndirectArgs>(), 20);
         assert_eq!(std::mem::align_of::<DrawIndexedIndirectArgs>(), 4);
         assert_eq!(std::mem::size_of::<GpuFrustumPlane>(), 48);
-        assert_eq!(std::mem::size_of::<CullUniforms>(), 320);
+        assert_eq!(std::mem::size_of::<CullUniforms>(), 336);
         assert_eq!(std::mem::size_of::<CullUniformSlot>(), 512);
         assert_eq!(std::mem::size_of::<GpuAabb>(), 32);
         assert_eq!(std::mem::size_of::<Instance>(), 144);
@@ -1433,13 +1778,27 @@ mod tests {
             src_start: 100,
             count: 8192,
             dst_start: 0,
-            index_count: 36,
             wg_start: 0,
             wg_count: 128,
-            indirect_slot: 3,
             scratch_start: 0,
+            lod_count: 3,
+            flags: 1,
+            indirect_slots: [4, 5, 6, 0],
+            index_counts: [360, 120, 36, 0],
+            lod_thresholds_bits: [
+                20.0f32.to_bits(),
+                50.0f32.to_bits(),
+                f32::MAX.to_bits(),
+                f32::MAX.to_bits(),
+            ],
         };
-        assert_eq!(desc.to_words(), [100, 8192, 0, 36, 0, 128, 3, 0]);
+        let packed = desc.to_words();
+        assert_eq!(packed.len(), BATCH_DESC_WORDS);
+        assert_eq!(&packed[..8], &[100, 8192, 0, 0, 128, 0, 3, 1]);
+        assert_eq!(&packed[8..12], &[4, 5, 6, 0]);
+        assert_eq!(&packed[12..16], &[360, 120, 36, 0]);
+        assert_eq!(f32::from_bits(packed[16]), 20.0);
+        assert_eq!(f32::from_bits(packed[17]), 50.0);
     }
 
     #[test]

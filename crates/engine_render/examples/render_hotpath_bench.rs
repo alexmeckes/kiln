@@ -3,6 +3,7 @@
 mod allocations;
 #[global_allocator]
 static ALLOCATOR: allocations::Allocator = allocations::Allocator;
+use engine_assets::moldpack::{PackAsset, PackMaterial, PackMesh, PackSubMesh};
 use engine_core::{EngineBuilder, InputState};
 use engine_model::instances::{InstanceRecord, InstanceTable};
 use engine_render::SceneRenderer;
@@ -472,6 +473,184 @@ fn shadowed_instanced_8192_scene(mesh_hash: &str, table_hash: &str) -> engine_mo
     .unwrap()
 }
 
+fn make_lod_pack_asset(name: &str, half_w: f32, height: f32, pyramid: bool) -> PackAsset {
+    let (positions, normals, indices, bounds) = if pyramid {
+        (
+            vec![
+                [-half_w, 0.0, -half_w],
+                [half_w, 0.0, -half_w],
+                [half_w, 0.0, half_w],
+                [-half_w, 0.0, half_w],
+                [0.0, height, 0.0],
+            ],
+            vec![
+                [0.0, -1.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            vec![0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4, 0, 2, 1, 0, 3, 2],
+            ([-half_w, 0.0, -half_w], [half_w, height, half_w]),
+        )
+    } else {
+        (
+            vec![
+                [-half_w, 0.0, -half_w],
+                [half_w, 0.0, -half_w],
+                [half_w, height, -half_w],
+                [-half_w, height, -half_w],
+                [-half_w, 0.0, half_w],
+                [half_w, 0.0, half_w],
+                [half_w, height, half_w],
+                [-half_w, height, half_w],
+            ],
+            vec![[0.0, 1.0, 0.0]; 8],
+            vec![
+                0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1, 2, 6, 7, 2, 7, 3, 0, 3, 7, 0,
+                7, 4, 1, 5, 6, 1, 6, 2,
+            ],
+            ([-half_w, 0.0, -half_w], [half_w, height, half_w]),
+        )
+    };
+    let vcount = positions.len();
+    let icount = indices.len() as u32;
+    PackAsset {
+        name: name.into(),
+        materials: vec![PackMaterial {
+            name: Some("bench_lod_mat".into()),
+            base_color: [0.34, 0.66, 0.48, 1.0],
+            metallic: 0.08,
+            roughness: 0.58,
+            ..PackMaterial::default()
+        }],
+        textures: Vec::new(),
+        lods: vec![PackMesh {
+            name: format!("{name}_mesh"),
+            lod_level: 0,
+            positions,
+            normals,
+            uvs: vec![[0.0, 0.0]; vcount],
+            tangents: vec![[1.0, 0.0, 0.0, 1.0]; vcount],
+            colors: Vec::new(),
+            indices,
+            submeshes: vec![PackSubMesh {
+                material_index: 0,
+                material_slot: 0,
+                index_offset: 0,
+                index_count: icount,
+            }],
+            bounds,
+            max_distance_error: 0.0,
+            max_normal_error_deg: 0.0,
+        }],
+        colliders: Vec::new(),
+        skin: None,
+    }
+}
+
+fn multi_batch_lod_8192_tables() -> Vec<(String, Vec<u8>)> {
+    // 8 spatial chunks x 1,024 instances = 8,192 instances across [-96, +96] x [-96, +96].
+    let mut out = Vec::with_capacity(8);
+    for chunk in 0..8usize {
+        let cx = (chunk % 4) as f32 * 48.0 - 72.0;
+        let cz = (chunk / 4) as f32 * 96.0 - 48.0;
+        let mut records = Vec::with_capacity(1_024);
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for i in 0..1_024usize {
+            let gx = i % 32;
+            let gz = i / 32;
+            let pos = [
+                cx + (gx as f32 - 15.5) * 1.45,
+                ((gx.wrapping_mul(3) + gz.wrapping_mul(7)) % 5) as f32 * 0.15,
+                cz + (gz as f32 - 15.5) * 2.9,
+            ];
+            for axis in 0..3 {
+                min[axis] = min[axis].min(pos[axis]);
+                max[axis] = max[axis].max(pos[axis]);
+            }
+            records.push(InstanceRecord {
+                position: pos,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: 0.85,
+                palette_row: 0,
+                reveal_key: 0,
+            });
+        }
+        let bytes = InstanceTable { min, max, records }.encode().unwrap();
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        out.push((hash, bytes));
+    }
+    out
+}
+
+fn multi_batch_lod_8192_scene(
+    lod_hashes: &[String; 3],
+    chunk_table_hashes: &[String],
+) -> engine_model::Scene {
+    let mut entities = BTreeMap::new();
+    for (chunk, table_hash) in chunk_table_hashes.iter().enumerate() {
+        let mut components = json!({
+            "engine.transform3d@1": {
+                "translation": [0.0, 0.0, 0.0],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0]
+            },
+            "engine.presentation@1": { "role": "decoration", "active": true },
+            "engine.material@1": {
+                "color": [0.34, 0.66, 0.48],
+                "roughness": 0.58,
+                "metallic": 0.08
+            },
+            "engine.mesh@1": { "asset": lod_hashes[2], "node_index": 0 },
+            "engine.mesh_lod@1": {
+                "levels": [
+                    { "asset": lod_hashes[0], "node_index": 0, "min_distance": 0.0 },
+                    { "asset": lod_hashes[1], "node_index": 0, "min_distance": 28.0 },
+                    { "asset": lod_hashes[2], "node_index": 0, "min_distance": 62.0 }
+                ],
+                "transition": 0.0
+            },
+            "engine.instance_set@1": {
+                "table": table_hash,
+                "mesh": lod_hashes[0],
+                "mesh_node": 0,
+                "visible": [0, 1024],
+                "shadows": "none"
+            }
+        });
+        if chunk == 0 {
+            components["engine.render_pipeline@1"] = json!({
+                "hdr": "off",
+                "environment": {
+                    "light_direction": [0.55, 0.8, 0.25],
+                    "light_color": [3.5, 3.4, 3.2],
+                    "ambient": [0.22, 0.25, 0.3],
+                    "fog_density": 0.0,
+                    "shadows": false
+                },
+                "views": []
+            });
+        }
+        entities.insert(
+            id(chunk + 1),
+            json!({
+                "label": format!("MultiBatchLodChunk {chunk}"),
+                "parent": null,
+                "components": components
+            }),
+        );
+    }
+    serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": id(0),
+        "label": "Multi-batch MDI + GPU LOD 8192 fixture",
+        "entities": entities
+    }))
+    .unwrap()
+}
+
 fn main() -> Result<(), String> {
     let output = PathBuf::from(std::env::args().nth(1).ok_or("Pass a fresh report path")?);
     if output.exists() {
@@ -489,10 +668,39 @@ fn main() -> Result<(), String> {
     if disable_gpu_opt {
         renderer.set_render_bundles_enabled(false);
         renderer.set_gpu_culling_enabled(false);
+        renderer.set_multi_draw_indirect_enabled(false);
     }
     pollster::block_on(renderer.import_material_program(&program, source.as_bytes())?)?;
     renderer.import_glb(&cube_hash, CUBE_GLB)?;
     renderer.import_instance_table(&table_hash, &table_bytes)?;
+    let lod_hashes = [
+        format!("{:064x}", 0xD100_u64),
+        format!("{:064x}", 0xD101_u64),
+        format!("{:064x}", 0xD102_u64),
+    ];
+    renderer.import_moldpack_asset(
+        &lod_hashes[0],
+        &make_lod_pack_asset("bench_lod0", 0.45, 2.0, false),
+        0,
+        &[],
+    )?;
+    renderer.import_moldpack_asset(
+        &lod_hashes[1],
+        &make_lod_pack_asset("bench_lod1", 0.62, 1.1, false),
+        0,
+        &[],
+    )?;
+    renderer.import_moldpack_asset(
+        &lod_hashes[2],
+        &make_lod_pack_asset("bench_lod2", 0.80, 0.75, true),
+        0,
+        &[],
+    )?;
+    let lod_chunk_tables = multi_batch_lod_8192_tables();
+    let lod_chunk_hashes: Vec<String> = lod_chunk_tables.iter().map(|(h, _)| h.clone()).collect();
+    for (hash, bytes) in &lod_chunk_tables {
+        renderer.import_instance_table(hash, bytes)?;
+    }
     let ortho_camera = json!({"projection":"orthographic","target":[0,0,0],"yaw":0,"pitch":0,"distance":4,"ortho_height":3,"fov_y":0.8,"near":0.05,"far":100}).to_string();
     let large_camera = json!({"projection":"perspective","target":[0,0,0],"yaw":0.5,"pitch":0.45,"distance":18,"ortho_height":12,"fov_y":0.8,"near":0.1,"far":120}).to_string();
     let instanced_camera = |yaw: f32| {
@@ -505,6 +713,7 @@ fn main() -> Result<(), String> {
         LargeWorld2048,
         LargeInstanced8192,
         ShadowedInstanced8192,
+        MultiBatchLod8192,
     }
     for (name, kind, views, animated) in [
         (
@@ -544,11 +753,19 @@ fn main() -> Result<(), String> {
             0,
             false,
         ),
+        (
+            "multi_batch_lod_8192",
+            FixtureKind::MultiBatchLod8192,
+            0,
+            false,
+        ),
     ] {
         match kind {
             FixtureKind::Standard { .. } => renderer.set_camera(&ortho_camera)?,
             FixtureKind::LargeWorld2048 => renderer.set_camera(&large_camera)?,
-            FixtureKind::LargeInstanced8192 | FixtureKind::ShadowedInstanced8192 => {
+            FixtureKind::LargeInstanced8192
+            | FixtureKind::ShadowedInstanced8192
+            | FixtureKind::MultiBatchLod8192 => {
                 renderer.set_camera(&instanced_camera(0.4))?;
             }
         }
@@ -560,6 +777,9 @@ fn main() -> Result<(), String> {
             FixtureKind::LargeInstanced8192 => large_instanced_8192_scene(&cube_hash, &table_hash),
             FixtureKind::ShadowedInstanced8192 => {
                 shadowed_instanced_8192_scene(&cube_hash, &table_hash)
+            }
+            FixtureKind::MultiBatchLod8192 => {
+                multi_batch_lod_8192_scene(&lod_hashes, &lod_chunk_hashes)
             }
         };
         let mut engine = builder.build(built_scene, 17)?;
@@ -594,7 +814,10 @@ fn main() -> Result<(), String> {
                     }
                 }
             }
-            if matches!(kind, FixtureKind::LargeInstanced8192) {
+            if matches!(
+                kind,
+                FixtureKind::LargeInstanced8192 | FixtureKind::MultiBatchLod8192
+            ) {
                 // First 12 frames sweep camera across the 8,192-instance field; last 12 hold static.
                 let yaw = if frame < 12 {
                     0.4 + frame as f32 * 0.09
@@ -682,6 +905,18 @@ fn main() -> Result<(), String> {
         let gpu_cull_delta = json!({
             "supported": after["culling"]["gpu_culling_supported"],
             "active": after["culling"]["gpu_culling_active"],
+            "multi_draw_indirect": after["culling"]["multi_draw_indirect"],
+            "multi_draw_indirect_active": after["culling"]["multi_draw_indirect_active"],
+            "mdi_draw_calls": after["culling"]["mdi_draw_calls"].as_u64().unwrap_or(0)
+                - before["culling"]["mdi_draw_calls"].as_u64().unwrap_or(0),
+            "mdi_coalesced_draws": after["culling"]["mdi_coalesced_draws"].as_u64().unwrap_or(0)
+                - before["culling"]["mdi_coalesced_draws"].as_u64().unwrap_or(0),
+            "shadow_mdi_draw_calls": after["culling"]["shadow_mdi_draw_calls"].as_u64().unwrap_or(0)
+                - before["culling"]["shadow_mdi_draw_calls"].as_u64().unwrap_or(0),
+            "shadow_mdi_coalesced_draws": after["culling"]["shadow_mdi_coalesced_draws"].as_u64().unwrap_or(0)
+                - before["culling"]["shadow_mdi_coalesced_draws"].as_u64().unwrap_or(0),
+            "gpu_lod_batches": after["culling"]["gpu_lod_batches"],
+            "gpu_lod_instances": after["culling"]["gpu_lod_instances"],
             "dispatches": after["culling"]["gpu_cull_dispatches"].as_u64().unwrap_or(0)
                 - before["culling"]["gpu_cull_dispatches"].as_u64().unwrap_or(0),
             "skipped_dispatches": after["culling"]["gpu_cull_skipped_dispatches"].as_u64().unwrap_or(0)
