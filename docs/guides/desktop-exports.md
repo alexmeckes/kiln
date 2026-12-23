@@ -306,7 +306,10 @@ player via `engine play --project ROOT --hot-reload` (which forwards
   candidate `Simulation::new(candidate_scene, seed)` matching the package's
   seed and validation policy, runs `NativeUi::validate`, `NativeInput::validate`,
   and content/resource checks, and swaps `PlayerRuntime::Scene` (snapping
-  `PresentationHistory`) **only** if every check passes.
+  `PresentationHistory`) **only** if every check passes. In a game with a
+  `ProgressContract` the candidate enters with the last saved or restored record, as a
+  relaunch would, and a record that cannot be prepared fails the reload; see
+  [durable progress](native-player.md#durable-progress).
 - **Safe rollback & recovery**: invalid JSON or schema/validator errors leave
   the running simulation 100% untouched, increment `reloads_failed`, surface a
   bounded error in the window title bar and F3 diagnostics HUD

@@ -84,6 +84,10 @@ name = "native_pages"
 required-features = ["native"]
 
 [[example]]
+name = "native_progress"
+required-features = ["native"]
+
+[[example]]
 name = "mobile_embed_driver"
 required-features = ["mobile"]
 

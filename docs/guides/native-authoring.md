@@ -214,7 +214,9 @@ UI/input/resource validation) before swapping `PlayerRuntime::Scene` and snappin
 `PresentationHistory`. Invalid JSON or schema failures roll back cleanly—keeping
 the running simulation intact, reporting a bounded error in the title bar and
 the F3 HUD line (`HOTRELOAD OK:<ok> ERR:<err>`), and recovering on the next
-valid save. `--hot-reload` is rejected with `--target web`, `--coop-join`, and
+valid save. A game with a `ProgressContract` re-enters the scene with its last saved
+record instead of the registered defaults, and a record that cannot be prepared fails the
+reload ([durable progress](native-player.md#durable-progress)). `--hot-reload` is rejected with `--target web`, `--coop-join`, and
 `--offscreen`.
 
 ## Check behavior, then the paired build

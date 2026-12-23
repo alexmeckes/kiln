@@ -78,7 +78,8 @@ fn dormant_pages_must_match_their_owner_manifest() {
     );
     assert!(
         super::super::admission::verify_content(&package, &runtime)
-            .unwrap_err()
+            .err()
+            .unwrap()
             .contains("Page dimensions differ from source")
     );
 }

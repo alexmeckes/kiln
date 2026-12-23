@@ -50,6 +50,26 @@ env:
   RUST_MIN_STACK: '8388608'
 
 jobs:
+  native-player:
+    # The `native` feature is outside the default build: without this job nothing compiles the
+    # window host, or tests the durable progress and save paths it alone uses.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - name: Compile the native player
+        run: cargo clippy -p engine_desktop --features native,shell --all-targets --locked -- -D warnings
+      - name: Durable progress and save storage
+        run: cargo test -p engine_desktop --features native --lib --locked -- progress storage
   native-package:
     strategy:
       fail-fast: false

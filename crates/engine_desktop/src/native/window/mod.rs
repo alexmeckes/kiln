@@ -1,9 +1,9 @@
 use super::{
-    DesktopHostStats, DesktopVisualInterpolator, HotReloadStats, InterpolationConfig, Options,
-    PageLoader, PlayerRuntime, PresentModeOption, SceneHotReloader, TraceMode, WindowMode,
-    compute_alpha, count_events_at_tick, data_dir, dispatch_desktop_host_requests,
-    hot_reload::write_hot_reload_hud_line, resources::Resources, sprite_batch_texture_ids,
-    ui_upload::DesktopUiUpload,
+    DesktopHostStats, DesktopProgress, DesktopVisualInterpolator, HostRequestSink, HotReloadStats,
+    InterpolationConfig, Options, PageLoader, PlayerRuntime, PresentModeOption, SceneHotReloader,
+    TraceMode, WindowMode, compute_alpha, count_events_at_tick, data_dir,
+    dispatch_desktop_host_requests, hot_reload::write_hot_reload_hud_line, resources::Resources,
+    sprite_batch_texture_ids, ui_upload::DesktopUiUpload,
 };
 use crate::{
     Result, SaveStore, VerifiedPackage,
@@ -452,6 +452,7 @@ struct Player {
     rejected_save_controls: u64,
     last_save_error: Option<String>,
     host_requests: DesktopHostStats,
+    progress: DesktopProgress,
     hot_reloader: Option<SceneHotReloader>,
 }
 
@@ -505,6 +506,7 @@ fn logical_size(width: u32, height: u32, scale: f64) -> Result<[u32; 2]> {
 pub(super) fn run(
     package: VerifiedPackage,
     mut runtime: PlayerRuntime,
+    progress: DesktopProgress,
     mut options: Options,
 ) -> Result<()> {
     if let Some(coop_config) = options.coop.take() {
@@ -720,6 +722,7 @@ pub(super) fn run(
         rejected_save_controls: 0,
         last_save_error: None,
         host_requests: DesktopHostStats::default(),
+        progress,
         hot_reloader,
     };
     if let Some(preferences) = player.store.input_preferences()? {
@@ -754,6 +757,11 @@ pub(super) fn run(
         focus_scratch: FocusScratch::default(),
     };
     event_loop.run(move |event, _, control| {
+        // The OS can end the application without closing its window first.
+        if matches!(event, Event::LoopDestroyed) {
+            host.finish_progress(&mut None);
+            return;
+        }
         let outcome = match event {
             Event::WindowEvent { event, .. } => host.window_event(event, &window),
             Event::MainEventsCleared => host.advance(&window),

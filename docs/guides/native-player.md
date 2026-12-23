@@ -160,13 +160,14 @@ Save directories are `~/Library/Application Support/APP_ID/saves/` on macOS,
 `%LOCALAPPDATA%/APP_ID/saves/` on Windows, and `$XDG_DATA_HOME/APP_ID/saves/` (or
 `~/.local/share/APP_ID/saves/`) on Linux. Keep `app_id` stable. Exact saves retain
 their simulation/catalog/content compatibility checks and run full-world validation
-(F7) before writing; this is not checkpoint migration or a new durable-progress UI.
+(F7) before writing; they are never migrated. A record that must survive a game update
+or a new launch is [durable progress](#durable-progress).
 See [storage and envelopes](desktop-exports.md#saves-and-runtime-boundaries).
 
 ### Game-raised desktop host requests
 
 Deterministic game systems cannot open files directly, so the native desktop player
-processes two opt-in post-tick `GameEvent` requests (up to 8 per tick) strictly
+processes three opt-in post-tick `GameEvent` requests (up to 8 per tick) strictly
 after simulation stepping without mutating world or checkpoint state:
 
 - **`host.save`**: emit `world.emit("host.save", entity_id, None, message)` where
@@ -174,6 +175,10 @@ after simulation stepping without mutating world or checkpoint state:
   `{"slot": "autosave", "label": "Run End"}` (`slot`: `1..64` ASCII `[A-Za-z0-9_-]`,
   `label`: optional `1..64` bytes). The host runs full-world validation and writes
   an atomic checkpoint save to that slot in `SaveStore`.
+- **`host.save_progress`**: emit `world.emit("host.save_progress", entity_id, None, "")`,
+  or a `message` of `{"label": "Run 7"}` (`1..64` bytes without control characters). The host captures the game's
+  durable record from the state after the tick and writes it for the next launch; see
+  [durable progress](#durable-progress). Several requests in one tick save once.
 - **`host.write_document`**: emit `world.emit("host.write_document", entity_id, None, message)`
   with JSON `{"name": "run-log", "document": { ... }}`. The host atomically writes
   the bounded JSON document (at most 1 MiB per file, 64 documents max, safe ASCII
@@ -181,10 +186,171 @@ after simulation stepping without mutating world or checkpoint state:
   `<data_dir>/documents/<name>.json` via `SaveStore::write_document`, isolated from
   the 64 checkpoint save slots.
 
-Both requests run in interactive windowed play and in `--offscreen` runs when
+These requests run in interactive windowed play and in `--offscreen` runs when
 `--data-dir` is explicitly supplied; offscreen runs without `--data-dir` remain
 read-only with respect to save storage. Invalid requests increment
-`host_requests.failed` in the report without corrupting simulation state.
+`host_requests.failed` in the report without corrupting simulation state. A failed
+request ends a scripted or offscreen run; interactive play goes on.
+`host_requests.progress_saves` counts the records written.
+
+### Durable progress
+
+A game that registers a [`ProgressContract`](../architecture/progress-saves.md#register-the-game-contract)
+keeps a small record of its own (unlocks, high scores, campaign settings) from one launch
+to the next. The player restores it by itself at launch and saves it when the game asks.
+A game without a contract is unaffected: nothing is read, and its `host.save_progress`
+fails with `progress_unsupported`.
+
+#### How a game uses it
+
+```rust
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct Record { best: u32 }
+
+fn install(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_resource("mygame.record@1", Record::default(), |_| Ok(()))?;
+    builder.register_progress(ProgressContract::new::<Record>(
+        "com.example.mygame",
+        1,
+        json!({"type": "object"}),
+        |_| Ok(()),
+        |world| world.resource::<Record>().cloned().ok_or("Missing record".into()),
+        |record| {
+            let mut resources = ProgressResources::new();
+            resources.insert("mygame.record@1", record.clone())?;
+            Ok(resources)
+        },
+    )?)?;
+    Ok(())
+}
+
+// In a system, on the tick the record changed:
+world.emit("host.save_progress", entity_id, None, "");
+```
+
+At the next launch `Record` holds the saved value before any startup system runs. A world
+game registers it with `register_session_resource`, so that it also crosses scenes. Startup
+must not reset the resource. Raise the schema version and add a migration when the
+serialized shape changes.
+
+#### Save
+
+The host writes the record to the progress `auto` slot, and the `auto` it replaces becomes
+`previous`: the slots, ids and store of the
+[mobile hosts](mobile-exports.md#saves-across-updates), under one file lock and with atomic
+files. A record whose data (the game's and the engine's durable sections) equals the one on
+disk is not written, so the two slots never become copies of each other. A request made on
+the tick a world transition starts waits for the transition.
+
+A write the save directory refuses (a full disk, a file another program holds) is not lost
+with the request: the player reports it once, tries again every five seconds with the newest
+state, and once more when the run ends or a load replaces it. Only what is still unsaved then
+is gone, and the player says so. In a scripted run the first failure ends the run.
+
+The write is synchronous and flushed to disk before the next tick, so ask when the record
+changed at a natural pause such as the end of a run, not every tick: then each tick waits for
+the disk, `previous` is one tick older than `auto` and no reserve, and the player says so once.
+Saves are not joined, because a crash would lose the later one. The mobile hosts ignore the
+request: they save on their own cadence.
+
+#### Launch
+
+An ordinary launch restores `auto`, else `previous`, else starts fresh. The record goes
+through the contract's migrations and its preparation hash into a fresh entry of the packaged
+scene, or of the packaged world's entry scene, before startup runs. It does not continue the
+old run: the tick is 0. No record means the same fresh start as before.
+
+A record can also break the game that restores it. A panic in a migration, `resume` or a
+startup system rejects the slot like any other failure (not in a build with
+`panic = "abort"`). An interactive launch marks the record it restored until 120 ticks ran or
+the player closed the game; after two launches in a row that ended before that, the next one
+skips the record with one line and goes on to `previous` or a fresh start. Another release
+tries it again, and so does `--restore-progress`. A crash after the first 120 ticks is not
+noticed. Scripted runs neither set nor read the mark.
+
+**Seed.** A restored run uses the seed in the record, which is the seed of the run that saved
+it, as `engine progress` verification does. Every ordinary desktop launch uses seed 1, so in
+practice both are 1 and restoring neither adds nor removes variety. A game that wants another
+random run each launch derives it from its own record (a run counter) or from the tick of the
+first input.
+
+#### Nothing is replaced unseen
+
+A run replaces freely only the `auto` record it started from or wrote itself. Any other
+`auto` is copied to `<data_dir>/progress-kept/<app_id>/` first, and is not rotated over
+`previous`. The same holds for a `previous` that could not be restored. This one rule covers:
+
+- a record the launch could not restore: a bad checksum, a newer schema or envelope format
+  after a downgrade, a failed migration, a candidate the runtime refuses. It stays in its slot
+  until this run saves, so going back to the newer version without saving loses nothing;
+- a record that a startup system changed. The player says so at launch: usually it is a
+  mistake in the game, and the first save would wipe the record;
+- **F9**: an exact save can bring back an older record. The loaded world decides, so the next
+  save makes its record the current one and keeps the newer one aside. Loading writes nothing,
+  and loading a save that holds the record on disk changes nothing. F5 and F9 are in every
+  native game, so **a quick load rolls permanent unlocks back** for the player. A game that
+  cannot accept that keeps its unlocks monotonic itself, or leaves exact saves out of its own
+  menus and documents;
+- a start that ignored the record (`--fresh-progress`, or a scripted run);
+- a record written meanwhile by another process.
+
+A slot file that holds no record (damaged, or another game's) is moved there at launch,
+because it would fail every other save. A file that cannot be opened stays: its cause may
+pass, and the launch after that has it back. If it still cannot be opened when a save is
+tried the second time, it is moved, so that one locked file does not end all saving.
+
+Kept files are named `000002-auto-quick-load.json`: a number, the slot and the reason
+(`unrestorable`, `startup`, `quick-load`, `fresh-start`, or `replaced` by another process or
+`--restore-kept`). Bytes already there are not kept twice. Of each reason the first file and
+the seven newest stay, so a common reason cannot push out a rare one. The player prints each
+kept file, each slot it could not restore with the reason, and each removal, as one line on
+stderr. To bring one back, start the game once with the flag that line names:
+
+```sh
+MyGame.app/Contents/MacOS/engine-game --restore-kept 000002-auto-quick-load.json
+```
+
+It goes through the same preparation and checks as a slot, becomes the current record on the
+first tick, and the record it replaces is kept in turn. A record that cannot be restored ends
+that launch with the reason.
+
+A scene hot reload enters with the saved record, as a relaunch would. Co-op sessions neither
+restore nor save.
+
+#### Flags and proofs
+
+| Launch | Restores | Saves |
+| --- | --- | --- |
+| Interactive | yes | yes |
+| Interactive with `--fresh-progress` | no | yes |
+| Interactive with `--restore-progress` | yes, also a record marked by two crashes | yes |
+| `--restore-kept FILE` (a scripted run needs `--data-dir`) | that kept record | yes, on the first tick |
+| `--script`, windowed or `--offscreen`, with `--data-dir` | no | yes |
+| The same with `--restore-progress` | yes | yes |
+| `--script` without `--data-dir` | no | no |
+| Co-op | no | no; a request fails |
+
+The simulation of a scripted run therefore depends on its tape alone unless it asks for the
+record. Without `--data-dir` it never opens the player's progress slots. With it the run
+replaces the `auto` in that directory like any other and keeps the former one aside, so give
+proofs a directory of their own. `--restore-progress` in a scripted run requires `--data-dir`.
+Two of the three flags together, and any of them with co-op or `--verify`, are refused.
+`engine play` does not forward them: give it a fresh `--data-dir` to start over.
+
+Windowed and offscreen reports carry a `progress` block, `null` without a contract:
+
+| Field | Meaning |
+| --- | --- |
+| `start` | `restored`, `empty` (no record), `rejected` (records, none restorable) or `not_requested` |
+| `restored_from`, `preparation_hash`, `source_schema_version`, `target_schema_version` | The slot, or `kept`, the admitted preparation and its migration; `null` unless restored |
+| `seed` | The seed the run started with |
+| `fallbacks` | `{slot, reason}` of each slot that was tried and not restored |
+| `changed_at_startup` | A startup system left another record than the one restored |
+| `stores` | Whether this run writes the slots |
+| `requests`, `writes`, `unchanged`, `not_stored` | Requests, and what became of the saves |
+| `failed_attempts`, `waiting` | Writes the save directory refused, and whether the last request was still unsaved at the end |
+| `too_frequent` | Ten changed records in a row were written less than a second apart |
+| `kept`, `kept_files` | Records put aside in this run, and the last 8 of their paths |
 
 Native host integrations expose runtime rebinding through
 `NativeInput::rebind(world, InputPreferences)`. Populate each override with its
@@ -301,6 +467,7 @@ cargo clippy -p engine_desktop --features native,shell --all-targets --locked --
 python3 scripts/check-native-player.py --output test-results/native-player-new
 python3 scripts/check-desktop-export.py --backend native --output test-results/native-export-new
 python3 scripts/check-native-pages.py --output test-results/native-pages-new
+python3 scripts/browser/check-native-progress.py --output test-results/native-progress-new
 ```
 
 Keep the default CLI build and no-default-feature check: native-feature builds
@@ -342,6 +509,14 @@ Exact parity here means authoritative simulation and saved continuation. It does
 not mean identical GPU pixels, audio samples, physical keyboard/controller
 coverage, Windows execution or a performance improvement. Retain the actual
 reports for each build and OS; source-level support is not device acceptance.
+
+The progress helper launches a small game with a contract several times against one save
+directory, offscreen: the second launch shows the record of the first, a newer release
+migrates it, the older release falls back and keeps the newer record, that record comes back by
+name, and a damaged slot falls to `previous`. It needs a GPU and no unlocked desktop;
+`--window` adds F5 and F9, and a record that crashes the game twice and is skipped. It has run
+on macOS. CI compiles and unit-tests this code on macOS and Windows; nothing here has run on
+Linux.
 
 The page helper checks a small mixed terrain/tile fixture, worker cancellation,
 edited residency, native saves and exact browser continuation. Its `--headless`

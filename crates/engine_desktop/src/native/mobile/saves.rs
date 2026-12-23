@@ -24,7 +24,12 @@ use super::{
 };
 use crate::{
     RestorePolicy, Result, SaveStore, SlotRevisionGuard, StorageRequest, VerifiedPackage,
-    native::{PlayerRuntime, SlotSave, runtime::progress_slot_id},
+    native::{
+        PlayerRuntime, SlotSave,
+        progress_slots::{
+            self, Revision, SlotRead, progress_item, progress_slot_id, read_progress,
+        },
+    },
     storage::MOBILE_HOST_STATE,
 };
 use engine_runtime::progress::ProgressSave;
@@ -133,13 +138,6 @@ struct LastAuto {
     json: String,
     save: ProgressSave,
     basis: Basis,
-}
-
-/// The observed revision of a progress slot; `Unknown` after a failed write (re-read first).
-#[derive(Clone, Debug)]
-enum Revision {
-    Known(Option<String>),
-    Unknown,
 }
 
 /// The old exact slot, moved to `saves/superseded/<build>/` by the first job of the new run that
@@ -278,7 +276,11 @@ impl Disk {
         save: &ProgressSave,
         generation: u64,
     ) -> Result<()> {
-        let name = if slot == AUTO { "auto" } else { "previous" };
+        let name = if slot == AUTO {
+            progress_slots::AUTO
+        } else {
+            progress_slots::PREVIOUS
+        };
         if injected(name) {
             return Err(format!("injected {name} write failure"));
         }
@@ -293,17 +295,13 @@ impl Disk {
             Revision::Unknown => read_revision(&self.store, &id)?,
         };
         let revision = crate::digest(json.as_bytes());
-        let item = json!({
-            "id": id,
-            "slot": name,
-            "label": save.label,
-            "format": save.format,
-            "game_id": save.game_id,
-            "schema_version": save.schema_version,
-            "revision": revision,
-            "updated_at": format!("generation-{generation}"),
-            "json": json,
-        });
+        let item = progress_item(
+            &self.app_id,
+            name,
+            save,
+            json,
+            format!("generation-{generation}"),
+        );
         let result = self.store.execute(StorageRequest::Put {
             item,
             expected_revision: SlotRevisionGuard::Expected(expected),
@@ -515,47 +513,6 @@ impl Drop for Worker {
     }
 }
 
-/// One progress slot read at launch.
-#[derive(Default)]
-struct SlotRead {
-    revision: Option<Revision>,
-    save: Option<(String, ProgressSave)>,
-    error: Option<String>,
-}
-fn read_progress(store: &SaveStore, id: &str) -> SlotRead {
-    let item = match store.execute(StorageRequest::Get { id: id.to_owned() }) {
-        Ok(item) => item,
-        Err(error) => {
-            return SlotRead {
-                revision: Some(Revision::Unknown),
-                error: Some(error),
-                ..SlotRead::default()
-            };
-        }
-    };
-    let revision = Some(Revision::Known(
-        item["revision"].as_str().map(str::to_owned),
-    ));
-    let Some(json) = item["json"].as_str() else {
-        return SlotRead {
-            revision,
-            ..SlotRead::default()
-        };
-    };
-    match ProgressSave::from_json(json) {
-        Ok(save) => SlotRead {
-            revision,
-            save: Some((json.to_owned(), save)),
-            error: None,
-        },
-        Err(error) => SlotRead {
-            revision,
-            save: None,
-            error: Some(error.to_string()),
-        },
-    }
-}
-
 /// A directory name taken from save data (a `game_id` or a build id): ASCII letters, digits,
 /// `-`, `_` and `.`, starting with a letter or digit, at most 200 bytes.
 fn path_component(name: &str) -> bool {
@@ -710,11 +667,11 @@ impl Saves {
             Some(game_id) => (
                 read_progress(
                     &self.store,
-                    &progress_slot_id(&self.app_id, game_id, "auto"),
+                    &progress_slot_id(&self.app_id, game_id, progress_slots::AUTO),
                 ),
                 read_progress(
                     &self.store,
-                    &progress_slot_id(&self.app_id, game_id, "previous"),
+                    &progress_slot_id(&self.app_id, game_id, progress_slots::PREVIOUS),
                 ),
             ),
             None => (SlotRead::default(), SlotRead::default()),
@@ -775,7 +732,13 @@ impl Saves {
                     errors.extend(read.error.clone());
                     continue;
                 };
-                match PlayerRuntime::from_progress(&self.package, save.clone()) {
+                // The mobile hosts restore scene packages only (they reject world sessions).
+                let candidate = if matches!(fresh, PlayerRuntime::Scene(_)) {
+                    PlayerRuntime::from_progress(&self.package, save.clone())
+                } else {
+                    Err("Progress restore supports scene packages only".into())
+                };
+                match candidate {
                     Ok((runtime, preparation)) => {
                         self.schema = Some((
                             preparation.source_schema_version,

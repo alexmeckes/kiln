@@ -161,6 +161,29 @@ impl Player {
         self.sync_audio()
     }
 
+    pub(super) fn host_request_sink(&mut self) -> (&mut PlayerRuntime, HostRequestSink<'_>) {
+        (
+            &mut self.runtime,
+            HostRequestSink {
+                store: &self.store,
+                app_id: &self.app_id,
+                stats: &mut self.host_requests,
+                progress: &mut self.progress,
+                fail_fast: self.strict_trace,
+            },
+        )
+    }
+
+    /// Swap in another run of the game. A progress save that still waits belongs to the
+    /// outgoing one.
+    pub(super) fn replace_runtime(&mut self, candidate: PlayerRuntime) -> Result<()> {
+        let outcome = self.progress.before_replace(&self.runtime, &self.store);
+        self.host_request_sink().1.settle(outcome)?;
+        self.runtime = candidate;
+        self.progress.runtime_replaced(&self.runtime, &self.store);
+        Ok(())
+    }
+
     pub(super) fn publish_load(
         &mut self,
         candidate: PlayerRuntime,
@@ -181,7 +204,7 @@ impl Player {
             } else {
                 CameraPlacement::FrameScene
             };
-        self.runtime = candidate;
+        self.replace_runtime(candidate)?;
         self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
         self.host_paused = self.runtime.engine().player_controls().is_none();
         self.accept_devices(devices, camera)?;
@@ -207,14 +230,19 @@ impl Player {
         if self.pending.is_some() {
             return Ok(());
         }
-        let candidate =
-            match scene_result.and_then(|scene| self.runtime.hot_reload_candidate(scene)) {
-                Ok(candidate) => candidate,
-                Err(error) => {
-                    self.record_hot_reload_failure(&error);
-                    return Ok(());
-                }
-            };
+        // The candidate enters with the saved record, so a save that waits comes first.
+        let outcome = self.progress.flush(&self.runtime, &self.store);
+        self.host_request_sink().1.settle(outcome)?;
+        let candidate = match scene_result.and_then(|scene| {
+            self.runtime
+                .hot_reload_candidate_with(scene, self.progress.record())
+        }) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.record_hot_reload_failure(&error);
+                return Ok(());
+            }
+        };
         if let Err(error) = self
             .resources
             .own_engine("candidate", candidate.engine(), &self.renderer)

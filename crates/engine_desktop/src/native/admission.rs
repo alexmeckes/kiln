@@ -14,7 +14,11 @@ struct AssetEntry {
     bytes: usize,
 }
 
-pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime) -> Result<()> {
+/// Returns the audio metadata it admitted, for `admit_restored`.
+pub(super) fn verify_content(
+    package: &VerifiedPackage,
+    runtime: &PlayerRuntime,
+) -> Result<NativeAudioAssets> {
     let manifest = json(package.file("export-manifest.json")?, 8 * 1024 * 1024)?;
     if manifest["format_version"] != 1 || manifest["package_kind"] != "native_content" {
         return Err("Expected native_content export manifest version 1".into());
@@ -226,7 +230,18 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
         audio.validate_scene(scene, 1. / 60.)?;
     }
     audio.validate_world(runtime.engine().world(), 1. / 60.)?;
-    Ok(())
+    Ok(audio)
+}
+
+/// The launch checks that depend on the runtime rather than the package, for a runtime that
+/// replaces the verified fresh one before any device starts.
+#[cfg(feature = "native")]
+pub(super) fn admit_restored(runtime: &mut PlayerRuntime, audio: &NativeAudioAssets) -> Result<()> {
+    runtime.apply_build_validation_policy()?;
+    let world = runtime.engine().world();
+    crate::native_ui::NativeUi::validate(world)?;
+    crate::native_input::NativeInput::validate(world)?;
+    audio.validate_world(world, 1. / 60.)
 }
 
 fn validate_pages(scene: &Scene, read: impl Fn(&str) -> Result<Vec<u8>>) -> Result<()> {
@@ -329,7 +344,8 @@ mod tests {
         indexed(&mut package, "unsupported_page", b"{}", 1);
         assert!(
             verify_content(&package, &runtime)
-                .unwrap_err()
+                .err()
+                .unwrap()
                 .contains("Unsupported native asset kind")
         );
         indexed(&mut package, "texture", b"corrupt image", 1);
@@ -355,7 +371,8 @@ mod tests {
         );
         assert!(
             verify_content(&package, &runtime)
-                .unwrap_err()
+                .err()
+                .unwrap()
                 .contains("Missing or wrongly typed")
         );
     }

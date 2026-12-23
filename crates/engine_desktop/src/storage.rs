@@ -20,6 +20,12 @@ const MAX_SLOTS: usize = 64;
 pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 pub const MAX_DOCUMENTS: usize = 64;
 const DOCUMENTS_DIR: &str = "documents";
+#[cfg(feature = "native")]
+mod progress_writes;
+#[cfg(feature = "native")]
+pub(crate) use progress_writes::{
+    KeptRecord, ProgressGuard, ProgressWrite, UNRESTORABLE, kept_name,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -304,22 +310,27 @@ impl SaveStore {
                 if existing.len() >= MAX_SLOTS && !existing.iter().any(|entry| entry["id"] == id) {
                     return Err("Application save store is limited to 64 slots".into());
                 }
-                let mut temporary =
-                    tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
-                write_bounded_json(
-                    temporary.as_file_mut(),
-                    &item,
-                    MAX_RECORD_BYTES,
-                    "Encoded save record exceeds 9 MiB",
-                )?;
-                temporary.as_file().sync_all().map_err(|e| e.to_string())?;
-                temporary.persist(path).map_err(|e| e.error.to_string())?;
-                sync_directory(&self.root)?;
+                self.publish(&path, &item)?;
                 Ok(metadata(item))
             }
         };
         drop(lock);
         result
+    }
+
+    /// Atomically replace one slot file. The caller holds the store lock.
+    fn publish(&self, path: &Path, item: &Value) -> Result<()> {
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
+        write_bounded_json(
+            temporary.as_file_mut(),
+            item,
+            MAX_RECORD_BYTES,
+            "Encoded save record exceeds 9 MiB",
+        )?;
+        temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+        temporary.persist(path).map_err(|e| e.error.to_string())?;
+        sync_directory(&self.root)
     }
 
     fn slot_path(&self, id: &str) -> Result<PathBuf> {
@@ -446,6 +457,11 @@ impl SaveStore {
             let game_id = save["game_id"]
                 .as_str()
                 .ok_or("Progress save requires a game_id")?;
+            if let Some(version) = save["version"].as_u64().filter(|version| *version > 2) {
+                return Err(format!(
+                    "Written by a newer engine: progress envelope version {version}"
+                ));
+            }
             if !matches!(save["version"].as_u64(), Some(1 | 2))
                 || save["schema_version"]
                     .as_u64()
@@ -508,14 +524,56 @@ impl SaveStore {
     }
 
     fn read_item(&self, path: &Path, expected_id: Option<&str>) -> Result<Value> {
-        let item: Value = serde_json::from_slice(&read_regular(path, MAX_RECORD_BYTES)?)
-            .map_err(|e| format!("Stored save is corrupt: {e}"))?;
-        self.validate_item(&item)?;
+        self.parse_item(
+            &read_regular(path, MAX_RECORD_BYTES)?,
+            path,
+            expected_id,
+            false,
+        )
+    }
+
+    /// `newer` also accepts a progress record in an envelope format this build cannot restore.
+    fn parse_item(
+        &self,
+        bytes: &[u8],
+        path: &Path,
+        expected_id: Option<&str>,
+        newer: bool,
+    ) -> Result<Value> {
+        let item: Value =
+            serde_json::from_slice(bytes).map_err(|e| format!("Stored save is corrupt: {e}"))?;
+        self.validate_item(&item).or_else(|error| {
+            if newer && self.newer_progress(&item) {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })?;
         let id = item["id"].as_str().ok_or("Save record has no ID")?;
         if expected_id.is_some_and(|expected| expected != id) || self.slot_path(id)? != path {
             return Err("Stored save identity differs from its file".into());
         }
         Ok(item)
+    }
+
+    /// An intact progress record of a newer engine's envelope format, told by its identity and
+    /// revision alone. It is never restored, only left in its slot for the build that wrote it.
+    fn newer_progress(&self, item: &Value) -> bool {
+        let field = |name: &str| item[name].as_str().unwrap_or_default();
+        let (id, json) = (field("id"), field("json"));
+        json.len() <= MAX_PROGRESS_BYTES
+            && self.validate_id(id).is_ok()
+            && item.as_object().is_some_and(|object| {
+                metadata_encoded_len(object).is_ok_and(|bytes| bytes <= MAX_METADATA_BYTES)
+            })
+            && field("revision") == digest(json.as_bytes())
+            && serde_json::from_str::<Value>(json).is_ok_and(|save| {
+                save["format"] == "engine-progress-save"
+                    && save["version"].as_u64().is_some_and(|version| version > 2)
+                    && save["game_id"].as_str().is_some_and(|game| {
+                        id == format!("{}progress:{game}:{}", self.prefix, field("slot"))
+                    })
+            })
     }
 
     /// Top-level slot records `items()` would reject (corrupt, wrong identity, unrecognised
@@ -557,7 +615,10 @@ impl SaveStore {
             }
             // Validate one complete envelope at a time, retaining only bounded
             // metadata. Listing 64 maximum-sized saves must not allocate 576 MiB.
-            items.push(metadata(self.read_item(&entry.path(), None)?));
+            // A newer engine's progress record must not fail every other save.
+            let path = entry.path();
+            let bytes = read_regular(&path, MAX_RECORD_BYTES)?;
+            items.push(metadata(self.parse_item(&bytes, &path, None, true)?));
             if items.len() > MAX_SLOTS {
                 return Err("Application save store exceeds 64 slots".into());
             }

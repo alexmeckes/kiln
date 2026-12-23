@@ -1,6 +1,7 @@
 //! Fixed-tick headless native captures. Never constructs a Tao window/event loop.
 use super::{
-    DesktopHostStats, Options, PlayerRuntime, count_events_at_tick, dispatch_desktop_host_requests,
+    DesktopHostStats, DesktopProgress, HostRequestSink, Options, PlayerRuntime,
+    count_events_at_tick, dispatch_desktop_host_requests,
 };
 use crate::{
     Result, SaveStore, VerifiedPackage,
@@ -156,6 +157,7 @@ fn admitted(runtime: &PlayerRuntime) -> Result<()> {
 pub(super) fn run(
     package: VerifiedPackage,
     mut runtime: PlayerRuntime,
+    mut progress: DesktopProgress,
     options: Options,
 ) -> Result<()> {
     let path = options
@@ -212,12 +214,15 @@ pub(super) fn run(
                 if let Some(store) = &store {
                     dispatch_desktop_host_requests(
                         &mut runtime,
-                        store,
-                        &package.config.app_id,
                         tick_before,
                         pre_tick_events,
-                        &mut host_requests,
-                        true,
+                        HostRequestSink {
+                            store,
+                            app_id: &package.config.app_id,
+                            stats: &mut host_requests,
+                            progress: &mut progress,
+                            fail_fast: true,
+                        },
                     )?;
                 }
                 history.observe(runtime.engine());
@@ -263,7 +268,18 @@ pub(super) fn run(
             }
         }
     }
-    let report = json!({"passed":true,"mode":"native_offscreen","window_created":false,"surface_created":false,"captures":receipts,"host_requests":host_requests,"final_state":runtime.observation()?,"renderer":capture.capabilities()?});
+    if let Some(store) = &store {
+        let outcome = progress.finish(&runtime, store, false);
+        HostRequestSink {
+            store,
+            app_id: &package.config.app_id,
+            stats: &mut host_requests,
+            progress: &mut progress,
+            fail_fast: true,
+        }
+        .settle(outcome)?;
+    }
+    let report = json!({"passed":true,"mode":"native_offscreen","window_created":false,"surface_created":false,"captures":receipts,"host_requests":host_requests,"progress":progress.report(),"final_state":runtime.observation()?,"renderer":capture.capabilities()?});
     let bytes = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     if bytes.len() > 32 * 1024 * 1024 {
         return Err("Offscreen report exceeds 32 MiB".into());

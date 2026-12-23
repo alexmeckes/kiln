@@ -178,20 +178,14 @@ impl Player {
             } else {
                 mapped.take().expect("input sampled")
             };
+            self.progress.before_step(&self.store);
             self.runtime.step(step_input)?;
             if let Some(tick_start) = tick_start {
                 self.perf_overlay
                     .observe_tick(tick_start.elapsed().as_secs_f64() * 1000.0);
             }
-            dispatch_desktop_host_requests(
-                &mut self.runtime,
-                &self.store,
-                &self.app_id,
-                tick_before,
-                pre_tick_events,
-                &mut self.host_requests,
-                self.strict_trace,
-            )?;
+            let (runtime, sink) = self.host_request_sink();
+            dispatch_desktop_host_requests(runtime, tick_before, pre_tick_events, sink)?;
             self.activate_pending_world()?;
             if !self.runtime.is_coop() {
                 self.presentation.observe(self.runtime.engine());
@@ -528,7 +522,7 @@ impl Player {
                         } else {
                             CameraPlacement::FrameScene
                         };
-                        self.runtime = candidate;
+                        self.replace_runtime(candidate)?;
                         self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
                         self.accept_devices(devices.unwrap(), camera)?;
                         self.resources.promote()?;
