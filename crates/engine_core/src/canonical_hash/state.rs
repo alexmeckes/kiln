@@ -3,9 +3,10 @@
 //! and canonical order, streaming straight into SHA-256 without buffering maps.
 use super::{CanonicalEncoder, CanonicalError, CanonicalSerializer, WIRE_ERROR};
 use crate::{
-    Body, CORE_VERSION, Camera2d, Component, Engine, EngineWorld, EntityMeta, GameEvent, Mesh,
-    Presentation, PreviousActions, Projection, ResourceBinding, Scene, SceneCodecs, Shape, Sprite,
-    SpriteBatches2d, Surface, Tilemap, Transform, entity_lifecycle, scene_projection,
+    AlphaMode, Body, CORE_VERSION, Camera2d, Component, Engine, EngineWorld, EntityMeta, GameEvent,
+    Material, Mesh, Presentation, PreviousActions, Projection, ResourceBinding, Scene, SceneCodecs,
+    Shape, Sprite, SpriteBatches2d, Surface, Tilemap, Transform, entity_lifecycle,
+    scene_projection,
 };
 use bevy_ecs::{change_detection::Tick, component::ComponentId, world::WorldId};
 use engine_model::{SpriteAlpha, SpriteBlend, SpriteDepth, SpriteOrientation};
@@ -262,6 +263,137 @@ impl ComponentWriter {
                 encoder.field(key, value)?;
             }
             encoder.write_str_field("program", &s.0.program);
+            Ok(())
+        }))
+    }
+
+    /// Direct zero-`MapEncoder` lexical writer for built-in `Material`, honoring
+    /// every `#[serde(skip_serializing_if = ...)]` attribute identically to serde.
+    pub(crate) fn for_material() -> Option<Self> {
+        if !Self::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let m = borrowed
+                .downcast_ref::<Material>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            if m.toon.is_some()
+                || m.outline.is_some()
+                || m.texture_transforms != engine_model::MaterialTextureTransforms::default()
+            {
+                return encoder.field(name, m);
+            }
+            let has_alpha_cutoff = m.alpha_cutoff != 0.5;
+            let has_alpha_mode = m.alpha_mode != AlphaMode::Opaque;
+            let has_clearcoat = m.clearcoat != 0.;
+            let has_clearcoat_roughness = m.clearcoat_roughness != 0.;
+            let has_color_texture = m.color_texture.is_some();
+            let has_double_sided = m.double_sided;
+            let has_emissive = m.emissive != [0.; 3];
+            let has_emissive_texture = m.emissive_texture.is_some();
+            let has_mr_texture = m.metallic_roughness_texture.is_some();
+            let has_normal_scale = m.normal_scale != 1.;
+            let has_normal_texture = m.normal_texture.is_some();
+            let has_occlusion_strength = m.occlusion_strength != 1.;
+            let has_occlusion_texture = m.occlusion_texture.is_some();
+            let has_opacity = m.opacity != 1.;
+            let has_rim = m.rim != 0.;
+            let has_shading = !m.shading.is_pbr();
+            let has_sheen = m.sheen != 0.;
+            let has_sheen_roughness = m.sheen_roughness != 0.;
+            let has_uv_scroll = m.uv_scroll != [0.; 2];
+            let field_count = 3
+                + usize::from(has_alpha_cutoff)
+                + usize::from(has_alpha_mode)
+                + usize::from(has_clearcoat)
+                + usize::from(has_clearcoat_roughness)
+                + usize::from(has_color_texture)
+                + usize::from(has_double_sided)
+                + usize::from(has_emissive)
+                + usize::from(has_emissive_texture)
+                + usize::from(has_mr_texture)
+                + usize::from(has_normal_scale)
+                + usize::from(has_normal_texture)
+                + usize::from(has_occlusion_strength)
+                + usize::from(has_occlusion_texture)
+                + usize::from(has_opacity)
+                + usize::from(has_rim)
+                + usize::from(has_shading)
+                + usize::from(has_sheen)
+                + usize::from(has_sheen_roughness)
+                + usize::from(has_uv_scroll);
+            encoder.write_key(name);
+            encoder.write_object_header(field_count);
+            if has_alpha_cutoff {
+                encoder.write_f32_field("alpha_cutoff", m.alpha_cutoff);
+            }
+            if has_alpha_mode {
+                let mode = match m.alpha_mode {
+                    AlphaMode::Opaque => "opaque",
+                    AlphaMode::Mask => "mask",
+                    AlphaMode::Blend => "blend",
+                };
+                encoder.write_str_field("alpha_mode", mode);
+            }
+            if has_clearcoat {
+                encoder.write_f32_field("clearcoat", m.clearcoat);
+            }
+            if has_clearcoat_roughness {
+                encoder.write_f32_field("clearcoat_roughness", m.clearcoat_roughness);
+            }
+            encoder.write_f32_array_field("color", &m.color);
+            if let Some(tex) = m.color_texture.as_deref() {
+                encoder.write_str_field("color_texture", tex);
+            }
+            if has_double_sided {
+                encoder.write_bool_field("double_sided", true);
+            }
+            if has_emissive {
+                encoder.write_f32_array_field("emissive", &m.emissive);
+            }
+            if let Some(tex) = m.emissive_texture.as_deref() {
+                encoder.write_str_field("emissive_texture", tex);
+            }
+            encoder.write_f32_field("metallic", m.metallic);
+            if let Some(tex) = m.metallic_roughness_texture.as_deref() {
+                encoder.write_str_field("metallic_roughness_texture", tex);
+            }
+            if has_normal_scale {
+                encoder.write_f32_field("normal_scale", m.normal_scale);
+            }
+            if let Some(tex) = m.normal_texture.as_deref() {
+                encoder.write_str_field("normal_texture", tex);
+            }
+            if has_occlusion_strength {
+                encoder.write_f32_field("occlusion_strength", m.occlusion_strength);
+            }
+            if let Some(tex) = m.occlusion_texture.as_deref() {
+                encoder.write_str_field("occlusion_texture", tex);
+            }
+            if has_opacity {
+                encoder.write_f32_field("opacity", m.opacity);
+            }
+            if has_rim {
+                encoder.write_f32_field("rim", m.rim);
+            }
+            encoder.write_f32_field("roughness", m.roughness);
+            if has_shading {
+                let shading = match m.shading {
+                    engine_model::MaterialShading::Pbr => "pbr",
+                    engine_model::MaterialShading::Unlit => "unlit",
+                    engine_model::MaterialShading::Toon => "toon",
+                };
+                encoder.write_str_field("shading", shading);
+            }
+            if has_sheen {
+                encoder.write_f32_field("sheen", m.sheen);
+            }
+            if has_sheen_roughness {
+                encoder.write_f32_field("sheen_roughness", m.sheen_roughness);
+            }
+            if has_uv_scroll {
+                encoder.write_f32_array_field("uv_scroll", &m.uv_scroll);
+            }
             Ok(())
         }))
     }

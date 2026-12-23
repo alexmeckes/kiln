@@ -125,12 +125,20 @@ impl EngineWorld {
             return Ok(false);
         };
         let check_incoming_surface_owners = present.contains("engine.surface@1");
+        let check_incoming_sprite_conflicts = present.contains("engine.sprite@1");
         let mut any_incoming_parent = false;
         for (id, def) in incoming {
             if !engine_model::is_canonical_uuid(id)
                 || id == &self.scene_id
                 || !is_valid_label(&def.label)
                 || def.components.len() > engine_model::MAX_COMPONENTS_PER_ENTITY
+            {
+                return Ok(false);
+            }
+            if check_incoming_sprite_conflicts
+                && def.components.contains_key("engine.sprite@1")
+                && (def.components.contains_key(engine_model::SHAPE)
+                    || def.components.contains_key("engine.mesh@1"))
             {
                 return Ok(false);
             }

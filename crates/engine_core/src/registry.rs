@@ -1,8 +1,8 @@
 use crate::{
-    ActionDescriptor, ClockFields, MessageBoundary, ResourceValidator, Shape, Sprite, Surface,
-    SystemDescriptor, Transform, atomic_commands, canonical_hash, extensions, host_channels, jobs,
-    on_demand_presentation, progress, scopes, system_access, validate_wire_numbers,
-    value_modifiers,
+    ActionDescriptor, ClockFields, Material, Mesh, MessageBoundary, ResourceValidator, Shape,
+    Sprite, Surface, SystemDescriptor, Transform, atomic_commands, canonical_hash, extensions,
+    host_channels, jobs, on_demand_presentation, progress, scopes, system_access,
+    validate_wire_numbers, value_modifiers,
 };
 use bevy_ecs::prelude::{Entity, World as EcsWorld};
 use engine_model::ComponentRegistry;
@@ -150,6 +150,88 @@ pub(crate) fn is_valid_builtin_surface<'a>(
     true
 }
 
+#[inline]
+pub(crate) fn is_valid_builtin_mesh<'a>(
+    m: &'a Mesh,
+    last_valid_mesh: &mut Option<&'a str>,
+) -> bool {
+    if !m.node_index.is_none_or(|index| index < 2048) {
+        return false;
+    }
+    let asset = m.asset.as_str();
+    let asset_ok = last_valid_mesh.is_some_and(|prev| prev == asset)
+        || engine_model::is_lowercase_sha256(asset);
+    if asset_ok {
+        *last_valid_mesh = Some(asset);
+        true
+    } else {
+        false
+    }
+}
+
+/// Fast zero-alloc check for valid non-toon/non-outline/default-UV-transform `Material`.
+/// Returns `Some((asset_visits, asset_references))` matching `validate_live_material_assets`
+/// identically when valid, or `None` to fall through to `validate_live_material`.
+#[inline]
+pub(crate) fn is_valid_builtin_material<'a>(
+    m: &'a Material,
+    last_valid_texture: &mut Option<&'a str>,
+) -> Option<(usize, usize)> {
+    if m.shading == engine_model::MaterialShading::Toon
+        || m.toon.is_some()
+        || m.outline.is_some()
+        || m.texture_transforms != engine_model::MaterialTextureTransforms::default()
+    {
+        return None;
+    }
+    let [r, g, b] = m.color;
+    let [er, eg, eb] = m.emissive;
+    let [u, v] = m.uv_scroll;
+    if !(0.0..=1.0).contains(&r)
+        || !(0.0..=1.0).contains(&g)
+        || !(0.0..=1.0).contains(&b)
+        || !(0.0..=100.0).contains(&er)
+        || !(0.0..=100.0).contains(&eg)
+        || !(0.0..=100.0).contains(&eb)
+        || !(0.0..=1.0).contains(&m.roughness)
+        || !(0.0..=1.0).contains(&m.metallic)
+        || !(0.0..=1.0).contains(&m.opacity)
+        || !(0.0..=1.0).contains(&m.alpha_cutoff)
+        || !(0.0..=16.0).contains(&m.normal_scale)
+        || !(0.0..=1.0).contains(&m.occlusion_strength)
+        || !(0.0..=1.0).contains(&m.clearcoat)
+        || !(0.0..=1.0).contains(&m.clearcoat_roughness)
+        || !(0.0..=1.0).contains(&m.sheen)
+        || !(0.0..=1.0).contains(&m.sheen_roughness)
+        || !(0.0..=4.0).contains(&m.rim)
+        || !(-100.0..=100.0).contains(&u)
+        || !(-100.0..=100.0).contains(&v)
+    {
+        return None;
+    }
+    let mut refs = 0usize;
+    for tex in [
+        &m.color_texture,
+        &m.emissive_texture,
+        &m.metallic_roughness_texture,
+        &m.normal_texture,
+        &m.occlusion_texture,
+    ] {
+        if let Some(id) = tex.as_deref() {
+            let ok = last_valid_texture.is_some_and(|prev| prev == id)
+                || engine_model::is_lowercase_sha256(id);
+            if !ok {
+                return None;
+            }
+            *last_valid_texture = Some(id);
+            refs += 1;
+        }
+    }
+    // 6 asset reference declarations: 5 optional texture fields + optional toon.palette (absent).
+    // Each absent optional field consumes 1 visit; each present texture consumes 2 visits + 1 ref.
+    Some((6 + refs, refs))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FastLiveKind {
     Generic,
@@ -158,6 +240,8 @@ pub(crate) enum FastLiveKind {
     BuiltinSprite,
     BuiltinSurface,
     BuiltinPresentation,
+    BuiltinMaterial,
+    BuiltinMesh,
 }
 
 #[derive(Clone)]

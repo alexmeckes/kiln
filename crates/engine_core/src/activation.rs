@@ -19,6 +19,8 @@ impl Plugin for ActivationPlugin {
             }),
             |_| Ok(()),
         )?;
+        b.enable_runtime_component_validation::<Activation>(ACTIVATION, |_| true)?;
+        b.enable_runtime_component_hash::<Activation>(ACTIVATION)?;
         Ok(())
     }
 }

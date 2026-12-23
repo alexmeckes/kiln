@@ -33,8 +33,12 @@ struct CachedCodec {
 #[derive(Default)]
 struct ArchetypeCodecCache {
     valid: bool,
+    topology_token: Option<Arc<fast_snapshot::TopologyToken>>,
     archetype_count: usize,
     component_count: usize,
+    entity_count: usize,
+    total_present_count: usize,
+    handle_to_pos: Vec<u32>,
     codecs: Vec<CachedCodec>,
     by_archetype: Vec<Vec<usize>>,
     populated: Vec<bool>,
@@ -56,12 +60,15 @@ pub(crate) struct TickDirty {
     touched: Vec<usize>,
     cache: ArchetypeCodecCache,
     dirty_scratch: Vec<DirtyEntry>,
+    dirty_pos_scratch: Vec<(usize, Entity)>,
     dirty_codecs: Vec<bool>,
     present_count: usize,
     computed: bool,
-    // Incremental canonical state_hash tracking (never serialized or part of checkpoints).
+    // Incremental canonical state_hash and validation tracking (never serialized or part of checkpoints).
     world_swap_epoch: u64,
     hash_step_seq: u64,
+    mutation_seq: u64,
+    prev_mutation_seq: u64,
     resource_versions: Vec<u64>,
     prev_hash_dirty_handles: Vec<u32>,
     prev_hash_needs_ecs_scan: bool,
@@ -80,11 +87,14 @@ impl TickDirty {
             touched: Vec::new(),
             cache: ArchetypeCodecCache::default(),
             dirty_scratch: Vec::new(),
+            dirty_pos_scratch: Vec::new(),
             dirty_codecs: Vec::new(),
             present_count: 0,
             computed: false,
             world_swap_epoch: 1,
             hash_step_seq: 0,
+            mutation_seq: 0,
+            prev_mutation_seq: 0,
             resource_versions: Vec::new(),
             prev_hash_dirty_handles: Vec::new(),
             prev_hash_needs_ecs_scan: false,
@@ -98,10 +108,15 @@ impl TickDirty {
         self.cache.valid = false;
         self.computed = false;
         self.world_swap_epoch = self.world_swap_epoch.wrapping_add(1);
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
         self.curr_hash_needs_ecs_scan = true;
     }
     pub(crate) fn mark_structural(&mut self, ids: impl IntoIterator<Item = String>) {
         self.structural.extend(ids);
+    }
+    #[inline]
+    pub(crate) fn structural_is_empty(&self) -> bool {
+        self.structural.is_empty()
     }
     pub(crate) fn touch_resource(&mut self, slot: usize) {
         if !self.touched.contains(&slot) {
@@ -122,6 +137,7 @@ impl TickDirty {
     }
     #[inline]
     pub(crate) fn mark_hash_dirty_handle(&mut self, handle: EntityHandle) {
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
         let idx = handle.index();
         let word = idx >> 6;
         let bit = 1u64 << (idx & 63);
@@ -135,6 +151,7 @@ impl TickDirty {
     }
     #[inline]
     pub(crate) fn mark_hash_needs_ecs_scan(&mut self) {
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
         self.curr_hash_needs_ecs_scan = true;
     }
     #[inline]
@@ -144,6 +161,14 @@ impl TickDirty {
     #[inline]
     pub(crate) fn hash_step_seq(&self) -> u64 {
         self.hash_step_seq
+    }
+    #[inline]
+    pub(crate) fn mutation_seq(&self) -> u64 {
+        self.mutation_seq
+    }
+    #[inline]
+    pub(crate) fn prev_mutation_seq(&self) -> u64 {
+        self.prev_mutation_seq
     }
     #[inline]
     pub(crate) fn prev_hash_dirty_handles(&self) -> &[u32] {
@@ -215,6 +240,7 @@ impl EngineWorld {
         }
         dirty.prev_hash_needs_ecs_scan = dirty.curr_hash_needs_ecs_scan;
         dirty.curr_hash_needs_ecs_scan = false;
+        dirty.prev_mutation_seq = dirty.mutation_seq;
         dirty.hash_step_seq = dirty.hash_step_seq.wrapping_add(1);
     }
 
@@ -223,19 +249,29 @@ impl EngineWorld {
     }
 
     /// Compute the step's dirty set once into reused scratch buffers, caching registered
-    /// component membership per archetype until `ecs.archetypes().len()` / component count
-    /// changes or the world swaps.
+    /// component membership per archetype and handle positions until topology changes
+    /// or the world swaps. On steady-state ticks with no ECS-wide write queries, scans
+    /// only the O(dirty) handles mutated during this step.
     pub(crate) fn compute_dirty_values(&mut self) {
         let all = self.tick_dirty.world_swapped;
         let boundary = self.tick_dirty.boundary;
         let this_run = self.ecs.read_change_tick();
         let archetype_count = self.ecs.archetypes().len();
         let component_count = self.ecs.components().len();
+        let entity_count = self.entities.len();
+        let topology_matches = self
+            .tick_dirty
+            .cache
+            .topology_token
+            .as_ref()
+            .is_some_and(|tok| Arc::ptr_eq(tok, &self.topology_token));
         let cache = &mut self.tick_dirty.cache;
-        if !cache.valid
-            || cache.archetype_count != archetype_count
-            || cache.component_count != component_count
-        {
+        let cache_fresh = cache.valid
+            && topology_matches
+            && cache.archetype_count == archetype_count
+            && cache.component_count == component_count
+            && cache.entity_count == entity_count;
+        if !cache_fresh {
             cache.codecs.clear();
             for (name, binding) in &self.registry.components {
                 if let Some(component_id) = self.ecs.components().get_id(binding.ty) {
@@ -265,8 +301,18 @@ impl EngineWorld {
             }
             cache.populated.clear();
             cache.populated.resize(archetype_count, false);
+            cache.handle_to_pos.clear();
+            cache
+                .handle_to_pos
+                .resize(self.entities.slot_capacity(), u32::MAX);
+            for (pos, &handle) in self.entities.ordered_handles().iter().enumerate() {
+                cache.handle_to_pos[handle.index()] = pos as u32;
+            }
+            cache.topology_token = Some(Arc::clone(&self.topology_token));
             cache.archetype_count = archetype_count;
             cache.component_count = component_count;
+            cache.entity_count = entity_count;
+            cache.total_present_count = 0;
             cache.valid = true;
         }
         let ordered_entities = self.entities.ordered_ecs();
@@ -275,6 +321,58 @@ impl EngineWorld {
         let dirty_codecs = &mut self.tick_dirty.dirty_codecs;
         dirty_codecs.clear();
         dirty_codecs.resize(cache.codecs.len(), false);
+        let can_use_dirty_log = cache_fresh
+            && !all
+            && !self.tick_dirty.curr_hash_needs_ecs_scan
+            && self.tick_dirty.structural.is_empty();
+        if can_use_dirty_log {
+            let pos_buf = &mut self.tick_dirty.dirty_pos_scratch;
+            pos_buf.clear();
+            for &raw in &self.tick_dirty.curr_hash_dirty_handles {
+                if let Some(&pos) = cache.handle_to_pos.get(raw as usize)
+                    && pos != u32::MAX
+                {
+                    let pos_usize = pos as usize;
+                    pos_buf.push((pos_usize, ordered_entities[pos_usize]));
+                }
+            }
+            if pos_buf.len() > 1 {
+                pos_buf.sort_unstable_by_key(|&(pos, _)| pos);
+            }
+            for &(entity_pos, ent) in pos_buf.iter() {
+                let entity = self.ecs.entity(ent);
+                let archetype = entity.archetype();
+                let arch_idx = archetype.id().index();
+                if !cache.populated[arch_idx] {
+                    let members = &mut cache.by_archetype[arch_idx];
+                    members.clear();
+                    for (codec_idx, codec) in cache.codecs.iter().enumerate() {
+                        if archetype.contains(codec.component_id) {
+                            members.push(codec_idx);
+                        }
+                    }
+                    cache.populated[arch_idx] = true;
+                }
+                let members = &cache.by_archetype[arch_idx];
+                for &codec_idx in members {
+                    let component = cache.codecs[codec_idx].component_id;
+                    if entity
+                        .get_change_ticks_by_id(component)
+                        .is_some_and(|ticks| ticks.is_changed(boundary, this_run))
+                    {
+                        dirty_codecs[codec_idx] = true;
+                        dirty.push(DirtyEntry {
+                            entity: ent,
+                            entity_pos,
+                            codec_idx,
+                        });
+                    }
+                }
+            }
+            self.tick_dirty.present_count = cache.total_present_count;
+            self.tick_dirty.computed = true;
+            return;
+        }
         let mut present = 0usize;
         if all {
             for (entity_pos, &ent) in ordered_entities.iter().enumerate() {
@@ -335,6 +433,7 @@ impl EngineWorld {
                 }
             }
         }
+        cache.total_present_count = present;
         self.tick_dirty.present_count = present;
         self.tick_dirty.computed = true;
     }
@@ -565,6 +664,7 @@ impl EngineWorld {
                         |range| {
                             let mut last_valid_texture: Option<&str> = None;
                             let mut last_valid_program: Option<&str> = None;
+                            let mut last_valid_mesh: Option<&str> = None;
                             for entry in &entries[range] {
                                 let codec = &codecs[entry.codec_idx];
                                 let Some(adapter) = &codec.runtime_eligible else {
@@ -590,6 +690,17 @@ impl EngineWorld {
                                     FastLiveKind::BuiltinPresentation => ecs
                                         .get::<Presentation>(entry.entity)
                                         .is_some_and(|p| p.role.len() <= 96),
+                                    FastLiveKind::BuiltinMaterial => {
+                                        ecs.get::<Material>(entry.entity).is_some_and(|m| {
+                                            is_valid_builtin_material(m, &mut last_valid_texture)
+                                                .is_some()
+                                        })
+                                    }
+                                    FastLiveKind::BuiltinMesh => {
+                                        ecs.get::<Mesh>(entry.entity).is_some_and(|m| {
+                                            is_valid_builtin_mesh(m, &mut last_valid_mesh)
+                                        })
+                                    }
                                     FastLiveKind::Generic => false,
                                 };
                                 if !ok {
@@ -605,6 +716,7 @@ impl EngineWorld {
             if !fast_all_ok {
                 let mut last_valid_texture: Option<&str> = None;
                 let mut last_valid_program: Option<&str> = None;
+                let mut last_valid_mesh: Option<&str> = None;
                 for entry in &self.tick_dirty.dirty_scratch {
                     let codec = &self.tick_dirty.cache.codecs[entry.codec_idx];
                     if let Some(adapter) = &codec.runtime_eligible
@@ -642,6 +754,21 @@ impl EngineWorld {
                             FastLiveKind::BuiltinPresentation => {
                                 if let Some(p) = self.ecs.get::<Presentation>(entry.entity)
                                     && p.role.len() <= 96
+                                {
+                                    continue;
+                                }
+                            }
+                            FastLiveKind::BuiltinMaterial => {
+                                if let Some(m) = self.ecs.get::<Material>(entry.entity)
+                                    && is_valid_builtin_material(m, &mut last_valid_texture)
+                                        .is_some()
+                                {
+                                    continue;
+                                }
+                            }
+                            FastLiveKind::BuiltinMesh => {
+                                if let Some(m) = self.ecs.get::<Mesh>(entry.entity)
+                                    && is_valid_builtin_mesh(m, &mut last_valid_mesh)
                                 {
                                     continue;
                                 }

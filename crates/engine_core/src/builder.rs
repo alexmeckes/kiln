@@ -175,8 +175,25 @@ impl EngineBuilder {
                 adapter.hash = direct;
             }
         }
+        out.registry
+            .model
+            .attach_live_component_validator_with_assets::<Mesh>(
+                "engine.mesh@1",
+                validate_live_mesh,
+                validate_live_mesh_assets,
+            )
+            .expect("builtin live mesh validator");
+        out.enable_runtime_component_validation::<Mesh>("engine.mesh@1", mesh_runtime_eligible)
+            .expect("builtin runtime mesh");
+        out.enable_runtime_component_hash::<Mesh>("engine.mesh@1")
+            .expect("builtin mesh digest");
         if let Some(binding) = out.registry.components.get_mut("engine.mesh@1") {
-            binding.stream_hash = canonical_hash::state::ComponentWriter::for_mesh();
+            let direct = canonical_hash::state::ComponentWriter::for_mesh();
+            binding.stream_hash = direct;
+            if let Some(adapter) = binding.runtime_eligible.as_mut() {
+                adapter.hash = direct;
+                adapter.fast_kind = FastLiveKind::BuiltinMesh;
+            }
         }
         out.bind_component::<Decal>(engine_model::DECAL)
             .expect("builtin decal codec");
@@ -195,15 +212,122 @@ impl EngineBuilder {
         procedural_geometry::register(&mut out).expect("builtin procedural geometry registration");
         morph::register(&mut out).expect("builtin morph registration");
         out.bind_component::<Material>("engine.material@1").unwrap();
+        out.registry
+            .model
+            .attach_live_component_validator_with_assets::<Material>(
+                "engine.material@1",
+                validate_live_material,
+                validate_live_material_assets,
+            )
+            .expect("builtin live material validator");
+        out.enable_runtime_component_validation::<Material>(
+            "engine.material@1",
+            material_runtime_eligible,
+        )
+        .expect("builtin runtime material");
+        out.enable_runtime_component_hash::<Material>("engine.material@1")
+            .expect("builtin material digest");
+        if let Some(binding) = out.registry.components.get_mut("engine.material@1") {
+            let direct = canonical_hash::state::ComponentWriter::for_material();
+            binding.stream_hash = direct;
+            if let Some(adapter) = binding.runtime_eligible.as_mut() {
+                adapter.hash = direct;
+                adapter.fast_kind = FastLiveKind::BuiltinMaterial;
+            }
+        }
         out.bind_component::<Light>("engine.light@1").unwrap();
+        out.registry
+            .model
+            .replace_live_component_validator::<Light>(
+                "engine.light@1",
+                validate_live_light,
+                None::<fn(&Light, &mut usize, &mut usize) -> Result<(), engine_model::Diagnostic>>,
+            )
+            .expect("builtin live light validator");
+        out.enable_runtime_component_validation::<Light>("engine.light@1", light_runtime_eligible)
+            .expect("builtin runtime light");
+        out.enable_runtime_component_hash::<Light>("engine.light@1")
+            .expect("builtin light digest");
         out.bind_component::<Light2d>(engine_model::LIGHT2D)
             .unwrap();
+        out.registry
+            .model
+            .replace_live_component_validator::<Light2d>(
+                engine_model::LIGHT2D,
+                validate_live_light2d,
+                None::<fn(&Light2d, &mut usize, &mut usize) -> Result<(), engine_model::Diagnostic>>,
+            )
+            .expect("builtin live light2d validator");
+        out.enable_runtime_component_validation::<Light2d>(
+            engine_model::LIGHT2D,
+            light2d_runtime_eligible,
+        )
+        .expect("builtin runtime light2d");
+        out.enable_runtime_component_hash::<Light2d>(engine_model::LIGHT2D)
+            .expect("builtin light2d digest");
         out.bind_component::<Light2dEnvironment>(engine_model::LIGHT2D_ENVIRONMENT)
             .unwrap();
+        out.registry
+            .model
+            .replace_live_component_validator::<Light2dEnvironment>(
+                engine_model::LIGHT2D_ENVIRONMENT,
+                validate_live_light2d_env,
+                None::<
+                    fn(
+                        &Light2dEnvironment,
+                        &mut usize,
+                        &mut usize,
+                    ) -> Result<(), engine_model::Diagnostic>,
+                >,
+            )
+            .expect("builtin live light2d_env validator");
+        out.enable_runtime_component_validation::<Light2dEnvironment>(
+            engine_model::LIGHT2D_ENVIRONMENT,
+            light2d_env_runtime_eligible,
+        )
+        .expect("builtin runtime light2d_env");
+        out.enable_runtime_component_hash::<Light2dEnvironment>(engine_model::LIGHT2D_ENVIRONMENT)
+            .expect("builtin light2d_env digest");
         out.bind_component::<Light2dReceiver>(engine_model::LIGHT2D_RECEIVER)
             .unwrap();
+        out.registry
+            .model
+            .replace_live_component_validator::<Light2dReceiver>(
+                engine_model::LIGHT2D_RECEIVER,
+                validate_live_light2d_receiver,
+                Some(validate_live_light2d_receiver_assets),
+            )
+            .expect("builtin live light2d_receiver validator");
+        out.enable_runtime_component_validation::<Light2dReceiver>(
+            engine_model::LIGHT2D_RECEIVER,
+            light2d_receiver_runtime_eligible,
+        )
+        .expect("builtin runtime light2d_receiver");
+        out.enable_runtime_component_hash::<Light2dReceiver>(engine_model::LIGHT2D_RECEIVER)
+            .expect("builtin light2d_receiver digest");
         out.bind_component::<Light2dOccluder>(engine_model::LIGHT2D_OCCLUDER)
             .unwrap();
+        out.registry
+            .model
+            .replace_live_component_validator::<Light2dOccluder>(
+                engine_model::LIGHT2D_OCCLUDER,
+                validate_live_light2d_occluder,
+                None::<
+                    fn(
+                        &Light2dOccluder,
+                        &mut usize,
+                        &mut usize,
+                    ) -> Result<(), engine_model::Diagnostic>,
+                >,
+            )
+            .expect("builtin live light2d_occluder validator");
+        out.enable_runtime_component_validation::<Light2dOccluder>(
+            engine_model::LIGHT2D_OCCLUDER,
+            light2d_occluder_runtime_eligible,
+        )
+        .expect("builtin runtime light2d_occluder");
+        out.enable_runtime_component_hash::<Light2dOccluder>(engine_model::LIGHT2D_OCCLUDER)
+            .expect("builtin light2d_occluder digest");
         out.bind_component::<Surface>("engine.surface@1").unwrap();
         out.registry
             .model
@@ -233,11 +357,57 @@ impl EngineBuilder {
         out.bind_component::<RenderPipeline>("engine.render_pipeline@1")
             .unwrap();
         out.bind_component::<Lod>("engine.lod@1").unwrap();
+        out.registry
+            .model
+            .replace_live_component_validator::<Lod>(
+                "engine.lod@1",
+                validate_live_lod,
+                None::<fn(&Lod, &mut usize, &mut usize) -> Result<(), engine_model::Diagnostic>>,
+            )
+            .expect("builtin live lod validator");
+        out.enable_runtime_component_validation::<Lod>("engine.lod@1", lod_runtime_eligible)
+            .expect("builtin runtime lod");
+        out.enable_runtime_component_hash::<Lod>("engine.lod@1")
+            .expect("builtin lod digest");
         out.bind_component::<MeshLod>("engine.mesh_lod@1").unwrap();
         out.bind_component::<PixelSnap>(engine_model::PIXEL_SNAP)
             .unwrap();
+        out.registry
+            .model
+            .replace_live_component_validator::<PixelSnap>(
+                engine_model::PIXEL_SNAP,
+                validate_live_pixel_snap,
+                None::<
+                    fn(&PixelSnap, &mut usize, &mut usize) -> Result<(), engine_model::Diagnostic>,
+                >,
+            )
+            .expect("builtin live pixel_snap validator");
+        out.enable_runtime_component_validation::<PixelSnap>(
+            engine_model::PIXEL_SNAP,
+            pixel_snap_runtime_eligible,
+        )
+        .expect("builtin runtime pixel_snap");
+        out.enable_runtime_component_hash::<PixelSnap>(engine_model::PIXEL_SNAP)
+            .expect("builtin pixel_snap digest");
         out.bind_component::<DitherFade>(engine_model::DITHER_FADE)
             .unwrap();
+        out.registry
+            .model
+            .replace_live_component_validator::<DitherFade>(
+                engine_model::DITHER_FADE,
+                validate_live_dither_fade,
+                None::<
+                    fn(&DitherFade, &mut usize, &mut usize) -> Result<(), engine_model::Diagnostic>,
+                >,
+            )
+            .expect("builtin live dither_fade validator");
+        out.enable_runtime_component_validation::<DitherFade>(
+            engine_model::DITHER_FADE,
+            dither_fade_runtime_eligible,
+        )
+        .expect("builtin runtime dither_fade");
+        out.enable_runtime_component_hash::<DitherFade>(engine_model::DITHER_FADE)
+            .expect("builtin dither_fade digest");
         out.bind_component::<instances::InstanceSet>(engine_model::instances::INSTANCE_SET)
             .unwrap();
         out.bind_component::<instances::InstanceBurst>(engine_model::instances::INSTANCE_BURST)

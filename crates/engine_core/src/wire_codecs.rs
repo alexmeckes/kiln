@@ -278,6 +278,616 @@ pub(crate) fn camera2d_runtime_eligible(c: &Camera2d) -> bool {
         .all(|v| v.is_finite() && f64::from(*v).abs() <= SAFE)
 }
 
+#[inline]
+fn f32_wire_safe(v: f32) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    v.is_finite() && f64::from(v).abs() <= SAFE
+}
+
+#[inline]
+fn material_f32_in(v: f32, low: f64, high: f64) -> bool {
+    let f = f64::from(v);
+    f.is_finite() && (low..=high).contains(&f)
+}
+
+pub(crate) fn material_runtime_eligible(m: &Material) -> bool {
+    let Material {
+        shading: _,
+        toon,
+        outline,
+        color_texture: _,
+        color,
+        roughness,
+        metallic,
+        opacity,
+        alpha_mode: _,
+        alpha_cutoff,
+        normal_texture: _,
+        normal_scale,
+        metallic_roughness_texture: _,
+        emissive,
+        emissive_texture: _,
+        double_sided: _,
+        occlusion_texture: _,
+        occlusion_strength,
+        clearcoat,
+        clearcoat_roughness,
+        sheen,
+        sheen_roughness,
+        rim,
+        uv_scroll,
+        texture_transforms,
+    } = m;
+    if !color.iter().all(|&v| f32_wire_safe(v))
+        || !emissive.iter().all(|&v| f32_wire_safe(v))
+        || !uv_scroll.iter().all(|&v| f32_wire_safe(v))
+        || !f32_wire_safe(*roughness)
+        || !f32_wire_safe(*metallic)
+        || !f32_wire_safe(*opacity)
+        || !f32_wire_safe(*alpha_cutoff)
+        || !f32_wire_safe(*normal_scale)
+        || !f32_wire_safe(*occlusion_strength)
+        || !f32_wire_safe(*clearcoat)
+        || !f32_wire_safe(*clearcoat_roughness)
+        || !f32_wire_safe(*sheen)
+        || !f32_wire_safe(*sheen_roughness)
+        || !f32_wire_safe(*rim)
+    {
+        return false;
+    }
+    if *texture_transforms != engine_model::MaterialTextureTransforms::default() {
+        for map in texture_transforms.maps() {
+            if !map.offset.iter().all(|&v| f32_wire_safe(v))
+                || !map.scale.iter().all(|&v| f32_wire_safe(v))
+                || !f32_wire_safe(map.rotation)
+            {
+                return false;
+            }
+        }
+    }
+    if let Some(toon) = toon
+        && (!toon.thresholds.iter().all(|&v| f32_wire_safe(v))
+            || !f32_wire_safe(toon.light_scale)
+            || !f32_wire_safe(toon.ambient_scale)
+            || !f32_wire_safe(toon.dither)
+            || toon
+                .bands
+                .as_ref()
+                .is_some_and(|bands| !bands.iter().flatten().all(|&v| f32_wire_safe(v)))
+            || toon.glint.as_ref().is_some_and(|g| {
+                !f32_wire_safe(g.threshold)
+                    || !f32_wire_safe(g.shininess)
+                    || !g.color.iter().all(|&v| f32_wire_safe(v))
+            }))
+    {
+        return false;
+    }
+    if let Some(outline) = outline
+        && (!outline.color.iter().all(|&v| f32_wire_safe(v))
+            || outline.strength.is_some_and(|v| !f32_wire_safe(v))
+            || !f32_wire_safe(outline.crease))
+    {
+        return false;
+    }
+    true
+}
+
+pub(crate) fn validate_live_material(
+    m: &Material,
+    path: &str,
+) -> Option<Vec<engine_model::Diagnostic>> {
+    if !material_runtime_eligible(m) {
+        return None;
+    }
+    let mut errors = Vec::new();
+    if !m.color.iter().all(|&v| material_f32_in(v, 0., 1.)) {
+        errors.push(engine_model::Diagnostic::new(
+            "invalid_material_channel",
+            format!("{path}/color"),
+            "Expected three finite numbers in [0,1]",
+        ));
+    }
+    if m.emissive != [0.; 3] && !m.emissive.iter().all(|&v| material_f32_in(v, 0., 100.)) {
+        errors.push(engine_model::Diagnostic::new(
+            "invalid_material_channel",
+            format!("{path}/emissive"),
+            "Expected three finite numbers in [0,100]",
+        ));
+    }
+    for (name, value, maximum, required) in [
+        ("roughness", m.roughness, 1., true),
+        ("metallic", m.metallic, 1., true),
+        ("opacity", m.opacity, 1., m.opacity != 1.),
+        ("alpha_cutoff", m.alpha_cutoff, 1., m.alpha_cutoff != 0.5),
+        ("normal_scale", m.normal_scale, 16., m.normal_scale != 1.),
+        (
+            "occlusion_strength",
+            m.occlusion_strength,
+            1.,
+            m.occlusion_strength != 1.,
+        ),
+        ("clearcoat", m.clearcoat, 1., m.clearcoat != 0.),
+        (
+            "clearcoat_roughness",
+            m.clearcoat_roughness,
+            1.,
+            m.clearcoat_roughness != 0.,
+        ),
+        ("sheen", m.sheen, 1., m.sheen != 0.),
+        (
+            "sheen_roughness",
+            m.sheen_roughness,
+            1.,
+            m.sheen_roughness != 0.,
+        ),
+        ("rim", m.rim, 4., m.rim != 0.),
+    ] {
+        if required && !material_f32_in(value, 0., maximum) {
+            errors.push(engine_model::Diagnostic::new(
+                "invalid_material_channel",
+                format!("{path}/{name}"),
+                format!("Expected a finite number in [0,{maximum}]"),
+            ));
+        }
+    }
+    if m.uv_scroll != [0.; 2] && !m.uv_scroll.iter().all(|&v| material_f32_in(v, -100., 100.)) {
+        errors.push(engine_model::Diagnostic::new(
+            "invalid_material_channel",
+            format!("{path}/uv_scroll"),
+            "Expected two finite numbers in [-100,100]",
+        ));
+    }
+    for (name, tex) in [
+        ("color_texture", &m.color_texture),
+        ("normal_texture", &m.normal_texture),
+        ("metallic_roughness_texture", &m.metallic_roughness_texture),
+        ("emissive_texture", &m.emissive_texture),
+        ("occlusion_texture", &m.occlusion_texture),
+    ] {
+        if let Some(id) = tex
+            && !engine_model::is_lowercase_sha256(id)
+        {
+            errors.push(engine_model::Diagnostic::new(
+                "invalid_asset_reference",
+                format!("{path}/{name}"),
+                "Expected a lowercase SHA256 content ID or null",
+            ));
+        }
+    }
+    if let Some(toon) = &m.toon {
+        if let Err(msg) = toon.validate() {
+            errors.push(engine_model::Diagnostic::new(
+                "invalid_toon",
+                format!("{path}/toon"),
+                msg,
+            ));
+        }
+    } else if m.shading == engine_model::MaterialShading::Toon {
+        errors.push(engine_model::Diagnostic::new(
+            "invalid_toon",
+            format!("{path}/toon"),
+            "Toon shading requires a toon configuration",
+        ));
+    }
+    if let Some(outline) = &m.outline
+        && let Err(msg) = outline.validate()
+    {
+        errors.push(engine_model::Diagnostic::new(
+            "invalid_outline",
+            format!("{path}/outline"),
+            msg,
+        ));
+    }
+    if m.texture_transforms != engine_model::MaterialTextureTransforms::default() {
+        let maps = m.texture_transforms.maps();
+        let raw_numbers_valid = maps.iter().all(|map| {
+            map.offset
+                .iter()
+                .all(|&v| material_f32_in(v, -10000., 10000.))
+                && map
+                    .scale
+                    .iter()
+                    .all(|&v| material_f32_in(v, -10000., 10000.))
+                && material_f32_in(map.rotation, -10000., 10000.)
+        });
+        if !raw_numbers_valid {
+            errors.push(engine_model::Diagnostic::new(
+                "invalid_texture_transform",
+                format!("{path}/texture_transforms"),
+                "UV offset/scale/rotation must be finite authored numbers within +/-10000",
+            ));
+        }
+        if let Err(message) = maps
+            .iter()
+            .try_for_each(engine_model::TextureTransform::validate)
+        {
+            errors.push(engine_model::Diagnostic::new(
+                "invalid_texture_transform",
+                format!("{path}/texture_transforms"),
+                message,
+            ));
+        }
+    }
+    Some(errors)
+}
+
+#[inline]
+fn validate_optional_field_asset_ref(
+    field_path: &str,
+    asset_id: Option<&str>,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    *visits += 1;
+    if *visits > engine_model::MAX_ASSET_REFERENCE_VISITS {
+        return Err(engine_model::Diagnostic::new(
+            "asset_reference_limit",
+            "",
+            "Asset resolution exceeds 65536 visited values per entity.",
+        ));
+    }
+    let Some(id) = asset_id else {
+        return Ok(());
+    };
+    *visits += 1;
+    if *visits > engine_model::MAX_ASSET_REFERENCE_VISITS {
+        return Err(engine_model::Diagnostic::new(
+            "asset_reference_limit",
+            field_path,
+            "Asset resolution exceeds 65536 visited values per entity.",
+        ));
+    }
+    if !engine_model::is_lowercase_sha256(id) {
+        return Err(engine_model::Diagnostic::new(
+            "invalid_asset_id",
+            field_path,
+            "Declared asset reference must be a 64-character lowercase SHA256 content ID.",
+        ));
+    }
+    *references += 1;
+    if *references > engine_model::MAX_RESOLVED_ASSET_REFERENCES {
+        return Err(engine_model::Diagnostic::new(
+            "asset_reference_limit",
+            field_path,
+            "Asset resolution exceeds 4096 references per entity.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_live_material_assets(
+    m: &Material,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    // Exact sorted declaration order from `engine_model/src/registry.rs`.
+    validate_optional_field_asset_ref(
+        "/color_texture",
+        m.color_texture.as_deref(),
+        visits,
+        references,
+    )?;
+    validate_optional_field_asset_ref(
+        "/emissive_texture",
+        m.emissive_texture.as_deref(),
+        visits,
+        references,
+    )?;
+    validate_optional_field_asset_ref(
+        "/metallic_roughness_texture",
+        m.metallic_roughness_texture.as_deref(),
+        visits,
+        references,
+    )?;
+    validate_optional_field_asset_ref(
+        "/normal_texture",
+        m.normal_texture.as_deref(),
+        visits,
+        references,
+    )?;
+    validate_optional_field_asset_ref(
+        "/occlusion_texture",
+        m.occlusion_texture.as_deref(),
+        visits,
+        references,
+    )?;
+    // `[optional_field("toon"), optional_field("palette")]`
+    *visits += 1;
+    if *visits > engine_model::MAX_ASSET_REFERENCE_VISITS {
+        return Err(engine_model::Diagnostic::new(
+            "asset_reference_limit",
+            "",
+            "Asset resolution exceeds 65536 visited values per entity.",
+        ));
+    }
+    let Some(toon) = &m.toon else {
+        return Ok(());
+    };
+    *visits += 1;
+    if *visits > engine_model::MAX_ASSET_REFERENCE_VISITS {
+        return Err(engine_model::Diagnostic::new(
+            "asset_reference_limit",
+            "/toon",
+            "Asset resolution exceeds 65536 visited values per entity.",
+        ));
+    }
+    let Some(palette) = toon.palette.as_deref() else {
+        return Ok(());
+    };
+    *visits += 1;
+    if *visits > engine_model::MAX_ASSET_REFERENCE_VISITS {
+        return Err(engine_model::Diagnostic::new(
+            "asset_reference_limit",
+            "/toon/palette",
+            "Asset resolution exceeds 65536 visited values per entity.",
+        ));
+    }
+    if !engine_model::is_lowercase_sha256(palette) {
+        return Err(engine_model::Diagnostic::new(
+            "invalid_asset_id",
+            "/toon/palette",
+            "Declared asset reference must be a 64-character lowercase SHA256 content ID.",
+        ));
+    }
+    *references += 1;
+    if *references > engine_model::MAX_RESOLVED_ASSET_REFERENCES {
+        return Err(engine_model::Diagnostic::new(
+            "asset_reference_limit",
+            "/toon/palette",
+            "Asset resolution exceeds 4096 references per entity.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn mesh_runtime_eligible(_m: &Mesh) -> bool {
+    true
+}
+
+pub(crate) fn validate_live_mesh(m: &Mesh, path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    if m.node_index.is_none_or(|index| index < 2048) && engine_model::is_lowercase_sha256(&m.asset)
+    {
+        Some(Vec::new())
+    } else {
+        Some(vec![engine_model::Diagnostic::new(
+            "invalid_component",
+            path,
+            "Mesh asset must be a 64-character lowercase SHA-256 content ID.",
+        )])
+    }
+}
+
+pub(crate) fn validate_live_mesh_assets(
+    m: &Mesh,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    engine_model::validate_required_field_asset_ref("/asset", &m.asset, visits, references)
+}
+
+pub(crate) fn light_runtime_eligible(l: &Light) -> bool {
+    let d = &l.0;
+    d.color.iter().all(|&v| f32_wire_safe(v))
+        && d.area_size.iter().all(|&v| f32_wire_safe(v))
+        && f32_wire_safe(d.intensity)
+        && f32_wire_safe(d.range)
+        && f32_wire_safe(d.inner_cone)
+        && f32_wire_safe(d.outer_cone)
+        && f32_wire_safe(d.shadow_bias)
+        && f32_wire_safe(d.shadow_normal_bias)
+}
+
+pub(crate) fn validate_live_light(l: &Light, path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    if !light_runtime_eligible(l) {
+        return None;
+    }
+    Some(
+        l.0.validate()
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+pub(crate) fn pixel_snap_runtime_eligible(_p: &PixelSnap) -> bool {
+    true
+}
+
+pub(crate) fn validate_live_pixel_snap(
+    _p: &PixelSnap,
+    _path: &str,
+) -> Option<Vec<engine_model::Diagnostic>> {
+    Some(Vec::new())
+}
+
+pub(crate) fn dither_fade_runtime_eligible(d: &DitherFade) -> bool {
+    f32_wire_safe(d.0.fade)
+}
+
+pub(crate) fn validate_live_dither_fade(
+    d: &DitherFade,
+    path: &str,
+) -> Option<Vec<engine_model::Diagnostic>> {
+    if !dither_fade_runtime_eligible(d) {
+        return None;
+    }
+    Some(
+        d.0.validate()
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+pub(crate) fn lod_runtime_eligible(l: &Lod) -> bool {
+    f32_wire_safe(l.0.min_distance) && l.0.max_distance.is_none_or(f32_wire_safe)
+}
+
+pub(crate) fn validate_live_lod(l: &Lod, path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    if !lod_runtime_eligible(l) {
+        return None;
+    }
+    Some(
+        l.0.validate()
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+pub(crate) fn light2d_runtime_eligible(l: &Light2d) -> bool {
+    let d = &l.0;
+    d.color.iter().all(|&v| f32_wire_safe(v))
+        && f32_wire_safe(d.intensity)
+        && f32_wire_safe(d.radius)
+        && f32_wire_safe(d.soft_radius)
+        && f32_wire_safe(d.height)
+        && d.direction
+            .is_none_or(|dir| f32_wire_safe(dir[0]) && f32_wire_safe(dir[1]))
+        && f32_wire_safe(d.cone_angle_deg)
+        && f32_wire_safe(d.inner_cone_angle_deg)
+        && f32_wire_safe(d.falloff)
+}
+
+pub(crate) fn validate_live_light2d(
+    l: &Light2d,
+    path: &str,
+) -> Option<Vec<engine_model::Diagnostic>> {
+    if !light2d_runtime_eligible(l) {
+        return None;
+    }
+    Some(
+        l.0.validate()
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+pub(crate) fn light2d_env_runtime_eligible(e: &Light2dEnvironment) -> bool {
+    e.0.ambient.iter().all(|&v| f32_wire_safe(v))
+}
+
+pub(crate) fn validate_live_light2d_env(
+    e: &Light2dEnvironment,
+    path: &str,
+) -> Option<Vec<engine_model::Diagnostic>> {
+    if !light2d_env_runtime_eligible(e) {
+        return None;
+    }
+    Some(
+        e.0.validate()
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+pub(crate) fn light2d_occluder_runtime_eligible(o: &Light2dOccluder) -> bool {
+    o.0.vertices.iter().flatten().all(|&v| f32_wire_safe(v))
+}
+
+pub(crate) fn validate_live_light2d_occluder(
+    o: &Light2dOccluder,
+    path: &str,
+) -> Option<Vec<engine_model::Diagnostic>> {
+    if !light2d_occluder_runtime_eligible(o) {
+        return None;
+    }
+    Some(
+        o.0.validate()
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+pub(crate) fn light2d_receiver_runtime_eligible(r: &Light2dReceiver) -> bool {
+    let d = &r.0;
+    d.emissive_color.iter().all(|&v| f32_wire_safe(v))
+        && f32_wire_safe(d.emissive_intensity)
+        && f32_wire_safe(d.normal_strength)
+        && f32_wire_safe(d.specular_intensity)
+        && f32_wire_safe(d.shininess)
+}
+
+pub(crate) fn validate_live_light2d_receiver(
+    r: &Light2dReceiver,
+    path: &str,
+) -> Option<Vec<engine_model::Diagnostic>> {
+    if !light2d_receiver_runtime_eligible(r) {
+        return None;
+    }
+    Some(
+        r.0.validate()
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+pub(crate) fn validate_live_light2d_receiver_assets(
+    r: &Light2dReceiver,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    // Sorted order: `emissive_texture`, `normal_texture`.
+    validate_optional_field_asset_ref(
+        "/emissive_texture",
+        r.0.emissive_texture.as_deref(),
+        visits,
+        references,
+    )?;
+    validate_optional_field_asset_ref(
+        "/normal_texture",
+        r.0.normal_texture.as_deref(),
+        visits,
+        references,
+    )
+}
+
 pub(crate) fn validate_live_camera2d(
     c: &Camera2d,
     path: &str,
