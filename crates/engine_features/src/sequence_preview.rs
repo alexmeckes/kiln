@@ -93,9 +93,9 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
     crate::camera::initialize(world, context)?;
     engine_audio::__audio_internal::audio_initialize(world, context)?;
     engine_audio::__audio_internal::mixer_initialize(world, context)?;
-    crate::particles::initialize(world, context)?;
-    crate::trails::initialize(world, context)?;
-    crate::gpu_particles::initialize(world, context)?;
+    engine_particles::__particles_internal::particles_initialize(world, context)?;
+    engine_particles::__particles_internal::trails_initialize(world, context)?;
+    engine_particles::__particles_internal::gpu_particles_initialize(world, context)?;
     engine_ui::__ui_internal::ui_update(world, context)?;
     let owner = world
         .resource::<PreviewSelection>()
@@ -160,8 +160,8 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
     // normal feature playback. No browser clock or device feeds this schedule.
     engine_audio::__audio_internal::audio_update(world, context)?;
     engine_audio::__audio_internal::mixer_update(world, context)?;
-    crate::particles::update(world, context)?;
-    crate::trails::update(world, context)?;
+    engine_particles::__particles_internal::particles_update(world, context)?;
+    engine_particles::__particles_internal::trails_update(world, context)?;
     // Advance only explicitly selected GPU targets; unrelated saved phases and
     // batches remain untouched. Birth frames come from the final sampled pose.
     let gpu_targets: BTreeSet<String> = world
@@ -179,7 +179,7 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
         .collect();
     if context.dt != 0. {
         for id in gpu_targets {
-            crate::gpu_particles::update_owner(world, &id)?;
+            engine_particles::__particles_internal::gpu_particles_update_owner(world, &id)?;
         }
     }
     engine_ui::__ui_internal::ui_update(world, context)
@@ -191,7 +191,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     crate::camera::validate_world(world)?;
     engine_audio::__audio_internal::audio_validate_world(world)?;
     engine_audio::__audio_internal::mixer_validate_world(world)?;
-    crate::particles::validate_world(world)?;
-    crate::trails::validate_world(world)?;
-    crate::gpu_particles::validate_world(world)
+    engine_particles::__particles_internal::particles_validate_world(world)?;
+    engine_particles::__particles_internal::trails_validate_world(world)?;
+    engine_particles::__particles_internal::gpu_particles_validate_world(world)
 }

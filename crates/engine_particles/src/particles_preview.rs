@@ -97,7 +97,7 @@ pub fn preview_particles(
         entities,
     };
     let mut builder = EngineBuilder::new();
-    builder.add_plugin(crate::FeaturesPlugin)?;
+    builder.add_plugin(crate::ParticlesPlugin)?;
     let mut run = builder.build(isolated.clone(), 0)?;
     let mut peak_live = 0;
     for _ in 0..ticks {

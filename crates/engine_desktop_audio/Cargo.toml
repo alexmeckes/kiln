@@ -1,0 +1,19 @@
+[package]
+name = "engine_desktop_audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpal = "=0.17.3"
+engine_assets.workspace = true
+engine_core.workspace = true
+engine_features.workspace = true
+engine_model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+engine_legacy = { workspace = true, features = ["arena-schema"] }

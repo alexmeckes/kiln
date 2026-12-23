@@ -347,11 +347,13 @@ fn preflight_cues<'a>(
             if !gpu_candidates.contains_key(entity_id.as_str()) {
                 let state = match world.get::<engine_core::GpuParticleState>(entity_id) {
                     Some(state) => state.0.clone(),
-                    None => crate::gpu_particles::initial_state(source)?,
+                    None => {
+                        engine_particles::__particles_internal::gpu_particles_initial_state(source)?
+                    }
                 };
                 gpu_candidates.insert(entity_id, state);
             }
-            crate::gpu_particles::apply_control(
+            engine_particles::__particles_internal::gpu_particles_apply_control(
                 source,
                 gpu_candidates.get_mut(entity_id.as_str()).unwrap(),
                 *control,

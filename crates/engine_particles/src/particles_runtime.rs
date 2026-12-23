@@ -1082,7 +1082,7 @@ mod parallel_tests {
 
         let build = || {
             let mut builder = EngineBuilder::new();
-            builder.add_plugin(crate::FeaturesPlugin).unwrap();
+            builder.add_plugin(crate::ParticlesPlugin).unwrap();
             builder.build(scene.clone(), 45).unwrap()
         };
 
@@ -1249,7 +1249,7 @@ mod parallel_tests {
 
         let build = || {
             let mut builder = EngineBuilder::new();
-            builder.add_plugin(crate::FeaturesPlugin).unwrap();
+            builder.add_plugin(crate::ParticlesPlugin).unwrap();
             builder.build(scene.clone(), 91).unwrap()
         };
 

@@ -1,0 +1,19 @@
+[package]
+name = "engine_navigation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine_core.workspace = true
+engine_model.workspace = true
+bevy_ecs.workspace = true
+mold-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+glam.workspace = true
+libm.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+base64 = "=0.22.1"

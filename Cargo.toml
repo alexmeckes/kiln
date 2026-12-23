@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine_parallel", "crates/engine_assets", "crates/engine_model", "crates/engine_numeric", "crates/engine_platform", "crates/engine_platform_host", "crates/engine_core", "crates/engine_ui", "crates/engine_audio", "crates/engine_animation", "crates/engine_script", "crates/engine_features", "crates/engine_physics", "crates/engine_physics2d", "crates/game_arena", "crates/engine_legacy", "crates/engine_runtime", "crates/engine_dylib", "crates/engine_cli_core", "crates/engine_cli_package", "crates/engine_cli_toolchain", "crates/engine_cli_sim", "crates/engine_cli_playtest", "crates/engine_cli_network", "crates/engine_cli_inspect", "crates/engine_cli_export", "crates/engine_cli_authoring", "crates/engine_cli_changes", "crates/engine_cli", "crates/engine_web", "crates/engine_render", "crates/engine_desktop_ui", "crates/engine_desktop", "crates/engine_android", "crates/engine_ios", "crates/engine_ios_scene"]
+members = ["crates/engine_parallel", "crates/engine_assets", "crates/engine_model", "crates/engine_numeric", "crates/engine_platform", "crates/engine_platform_host", "crates/engine_core", "crates/engine_ui", "crates/engine_audio", "crates/engine_animation", "crates/engine_navigation", "crates/engine_particles", "crates/engine_script", "crates/engine_features", "crates/engine_physics", "crates/engine_physics2d", "crates/game_arena", "crates/engine_legacy", "crates/engine_runtime", "crates/engine_dylib", "crates/engine_cli_core", "crates/engine_cli_package", "crates/engine_cli_toolchain", "crates/engine_cli_sim", "crates/engine_cli_playtest", "crates/engine_cli_network", "crates/engine_cli_inspect", "crates/engine_cli_export", "crates/engine_cli_authoring", "crates/engine_cli_changes", "crates/engine_cli", "crates/engine_web", "crates/engine_render", "crates/engine_desktop_audio", "crates/engine_desktop_ui", "crates/engine_desktop", "crates/engine_android", "crates/engine_ios", "crates/engine_ios_scene"]
 # Nested dependencies inside an explicit member are auto-enrolled by Cargo.
 # Keep patched upstream sources as excluded siblings of engine-owned crates.
 exclude = ["crates/vendor"]
@@ -24,6 +24,8 @@ engine_platform_host = { path = "crates/engine_platform_host" }
 engine_ui = { path = "crates/engine_ui", default-features = false }
 engine_audio = { path = "crates/engine_audio" }
 engine_animation = { path = "crates/engine_animation" }
+engine_navigation = { path = "crates/engine_navigation" }
+engine_particles = { path = "crates/engine_particles" }
 engine_script = { path = "crates/engine_script" }
 engine_features = { path = "crates/engine_features" }
 engine_physics = { path = "crates/engine_physics" }
@@ -32,6 +34,7 @@ game_arena = { path = "crates/game_arena" }
 engine_runtime = { path = "crates/engine_runtime", default-features = false }
 engine_dylib = { path = "crates/engine_dylib", default-features = false }
 engine_render = { path = "crates/engine_render", default-features = false }
+engine_desktop_audio = { path = "crates/engine_desktop_audio" }
 engine_desktop_ui = { path = "crates/engine_desktop_ui" }
 engine_desktop = { path = "crates/engine_desktop", default-features = false }
 mold-runtime = { git = "https://github.com/alexmeckes/mold", tag = "v0.3.0", default-features = false }

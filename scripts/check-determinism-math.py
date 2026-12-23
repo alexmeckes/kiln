@@ -24,6 +24,8 @@ SIMULATION_CRATES = (
     "engine_ui",
     "engine_audio",
     "engine_animation",
+    "engine_navigation",
+    "engine_particles",
     "engine_script",
     "engine_features",
     "engine_physics",

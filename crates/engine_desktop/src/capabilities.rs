@@ -304,5 +304,16 @@ mod repair_tests {
         assert_eq!(audio_duration_end(48000, 48000, Some(1.)).unwrap(), 48000.);
         assert!(audio_duration_end(48000, 48000, Some(2.)).is_err());
         assert!(audio_duration_end(48000, 48000, Some(f64::NAN)).is_err());
+        #[cfg(feature = "player")]
+        {
+            assert_eq!(
+                MAX_NATIVE_AUDIO_BYTES,
+                engine_desktop_audio::MAX_NATIVE_AUDIO_BYTES
+            );
+            assert_eq!(
+                MAX_NATIVE_AUDIO_ASSETS,
+                engine_desktop_audio::MAX_NATIVE_AUDIO_ASSETS
+            );
+        }
     }
 }
