@@ -7,6 +7,7 @@ use engine_core::{EngineWorld, InputState};
 mod canvas;
 mod collection_touch;
 mod drag;
+mod gpu_ui;
 mod input;
 mod nodes;
 mod paint;
@@ -18,6 +19,12 @@ use engine_features::{
     UiControl, UiControlSample, UiElement, UiInputSample, UiLayout, UiLayoutReport,
     UiLayoutRequest, UiResolvedElement, UiState, UiText, UiTextReport, UiWidget,
     map_world_ui_input, measure_ui_text, ui_font_bytes,
+};
+pub use gpu_ui::{
+    GPU_UI_ATLAS_DEFAULT_SIZE, GPU_UI_ATLAS_MAX_SIZE, GPU_UI_FLAG_ALIASED, GPU_UI_FLAG_BORDER,
+    GPU_UI_FLAG_GLYPH_MASK, GPU_UI_FLAG_ROUNDED, GPU_UI_FLAG_SOLID, GPU_UI_QUAD_BYTES,
+    GpuAtlasEntry, GpuAtlasUpload, GpuGlyphAtlas, GpuGlyphAtlasStats, GpuUiDrawListView,
+    GpuUiFallbackReason, GpuUiQuad, pack_gpu_ui_quads_le,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use ttf_parser::{Face, OutlineBuilder, Tag};
@@ -261,6 +268,7 @@ pub enum TouchPhase {
 struct SteadyRenderKey {
     world_key: u64,
     interaction_epoch: u64,
+    non_scroll_interaction_epoch: u64,
     size: [u32; 2],
     raster: (u32, RasterOptions, u64),
     projections: engine_features::UiWorldProjections,
@@ -269,6 +277,8 @@ struct SteadyRenderKey {
 pub struct NativeUi {
     paint_epoch: u64,
     interaction_epoch: u64,
+    non_scroll_interaction_epoch: u64,
+    validated_world_key: Option<u64>,
     steady_cache: Option<SteadyRenderKey>,
     painted_raster: Option<(u32, RasterOptions, u64)>,
     /// Exact raster-pixel dirty rectangles produced by the most recent `render_*` call:
@@ -306,6 +316,13 @@ pub struct NativeUi {
     pending_controls: BTreeMap<String, [f32; 2]>,
     pulses: BTreeSet<String>,
     back: Option<(String, u64)>,
+    layout_cache: engine_features::UiLayoutCache,
+    gpu_atlas: GpuGlyphAtlas,
+    gpu_quads: Vec<GpuUiQuad>,
+    gpu_frame_uploads: Vec<GpuAtlasUpload>,
+    gpu_last_paint_key: Option<[u8; 32]>,
+    gpu_last_fallback: Option<GpuUiFallbackReason>,
+    gpu_scroll_only_eligible: bool,
 }
 
 impl Default for NativeUi {
@@ -330,8 +347,13 @@ impl NativeUi {
     pub fn set_device(&mut self, device: Option<engine_features::UiLayoutDevice>) {
         if self.device != device {
             self.device = device;
-            self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+            self.bump_non_scroll_interaction();
         }
+    }
+    #[inline]
+    fn bump_non_scroll_interaction(&mut self) {
+        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.non_scroll_interaction_epoch = self.non_scroll_interaction_epoch.wrapping_add(1);
     }
     fn layout_point(&self, point: [f32; 2]) -> [f32; 2] {
         self.frame.layout.grid.as_ref().map_or(point, |g| {
@@ -352,6 +374,8 @@ impl NativeUi {
         Self {
             paint_epoch: 0,
             interaction_epoch: 0,
+            non_scroll_interaction_epoch: 0,
+            validated_world_key: None,
             steady_cache: None,
             painted_raster: None,
             last_dirty_rects: None,
@@ -400,7 +424,22 @@ impl NativeUi {
             pending_controls: BTreeMap::new(),
             pulses: BTreeSet::new(),
             back: None,
+            layout_cache: engine_features::UiLayoutCache::new(),
+            gpu_atlas: GpuGlyphAtlas::default(),
+            gpu_quads: Vec::new(),
+            gpu_frame_uploads: Vec::new(),
+            gpu_last_paint_key: None,
+            gpu_last_fallback: None,
+            gpu_scroll_only_eligible: false,
         }
+    }
+
+    pub fn layout_cache_mut(&mut self) -> &mut engine_features::UiLayoutCache {
+        &mut self.layout_cache
+    }
+
+    pub fn layout_cache_stats(&self) -> engine_features::UiLayoutCacheStats {
+        self.layout_cache.stats()
     }
 
     pub fn capabilities() -> serde_json::Value {
@@ -422,11 +461,17 @@ impl NativeUi {
         for (id, text) in world.iter::<UiText>() {
             engine_features::validate_ui_text(text).map_err(|error| format!("{error} ({id})"))?;
         }
-        for italic in [false, true] {
-            ttf_parser::Face::parse(engine_features::ui_font_bytes(italic), 0)
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        static EMBEDDED_FONTS_OK: std::sync::OnceLock<Result<(), String>> =
+            std::sync::OnceLock::new();
+        EMBEDDED_FONTS_OK
+            .get_or_init(|| {
+                for italic in [false, true] {
+                    ttf_parser::Face::parse(engine_features::ui_font_bytes(italic), 0)
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            })
+            .clone()
     }
 
     pub fn focused(&self) -> Option<&str> {
@@ -483,8 +528,9 @@ impl NativeUi {
     }
 
     pub fn clear_input(&mut self) {
-        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.bump_non_scroll_interaction();
         self.steady_cache = None;
+        self.gpu_scroll_only_eligible = false;
         self.drag = drag::Drag::default();
         self.clear_controls();
     }
@@ -492,8 +538,9 @@ impl NativeUi {
     /// Release devices in the same runtime. Unlike replacement/load, this keeps
     /// the ordered cancellation for the next fixed input boundary.
     pub fn cancel_input(&mut self) {
-        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.bump_non_scroll_interaction();
         self.steady_cache = None;
+        self.gpu_scroll_only_eligible = false;
         self.drag.soft_cancel(&self.frame.layout);
         self.clear_controls();
     }
@@ -664,6 +711,14 @@ impl NativeUi {
 }
 
 fn caret_position(report: &UiTextReport, cursor: usize) -> Result<[f32; 3], String> {
+    canvas::with_text_scratch(|faces, _| caret_position_with_faces(report, cursor, faces))
+}
+
+fn caret_position_with_faces(
+    report: &UiTextReport,
+    cursor: usize,
+    faces: &mut canvas::EmbeddedFaces,
+) -> Result<[f32; 3], String> {
     if let Some(shaped) = &report.shaped {
         if let Some(glyph) = shaped
             .glyphs
@@ -686,39 +741,37 @@ fn caret_position(report: &UiTextReport, cursor: usize) -> Result<[f32; 3], Stri
     }
     let mut offset = 0;
     let mut last = [0., 0., 20.];
-    canvas::with_text_scratch(|faces, _| {
-        for fragment in &report.fragments {
-            let start = report.plain_text[offset..]
-                .find(&fragment.text)
-                .map_or(offset, |i| offset + i);
-            let end = start + fragment.text.len();
-            offset = end;
-            let face = faces.get(fragment.italic, fragment.bold)?;
-            let scale = fragment.font_size / f32::from(face.units_per_em());
-            let prefix = cursor.saturating_sub(start).min(fragment.text.len());
-            let mut width = 0.;
-            for (i, c) in fragment.text.char_indices() {
-                if i >= prefix {
-                    break;
-                }
-                let glyph = face
-                    .glyph_index(c)
-                    .or_else(|| face.glyph_index('\u{fffd}'))
-                    .ok_or("Native caret glyph missing")?;
-                width += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale
-                    + report.letter_spacing;
+    for fragment in &report.fragments {
+        let start = report.plain_text[offset..]
+            .find(&fragment.text)
+            .map_or(offset, |i| offset + i);
+        let end = start + fragment.text.len();
+        offset = end;
+        let face = faces.get(fragment.italic, fragment.bold)?;
+        let scale = fragment.font_size / f32::from(face.units_per_em());
+        let prefix = cursor.saturating_sub(start).min(fragment.text.len());
+        let mut width = 0.;
+        for (i, c) in fragment.text.char_indices() {
+            if i >= prefix {
+                break;
             }
-            last = [
-                fragment.position[0] + width,
-                fragment.position[1],
-                fragment.size[1],
-            ];
-            if cursor <= end {
-                return Ok(last);
-            }
+            let glyph = face
+                .glyph_index(c)
+                .or_else(|| face.glyph_index('\u{fffd}'))
+                .ok_or("Native caret glyph missing")?;
+            width += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale
+                + report.letter_spacing;
         }
-        Ok(last)
-    })
+        last = [
+            fragment.position[0] + width,
+            fragment.position[1],
+            fragment.size[1],
+        ];
+        if cursor <= end {
+            return Ok(last);
+        }
+    }
+    Ok(last)
 }
 
 fn ui_accent() -> [f32; 4] {

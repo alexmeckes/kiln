@@ -21,7 +21,7 @@ pub(crate) const UPLOAD_ALIGN_PIXELS_X: u32 = COPY_BYTES_PER_ROW_ALIGNMENT / 4;
 #[cfg(any(feature = "native", test))]
 pub(crate) const MAX_DIRTY_RECTS: usize = 4;
 
-/// Host-side UI texture upload telemetry counters (strictly presentation diagnostics).
+/// Host-side UI texture upload and GPU-native UI telemetry counters (strictly presentation diagnostics).
 #[cfg(any(feature = "native", test))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct UiUploadTelemetry {
@@ -29,6 +29,10 @@ pub struct UiUploadTelemetry {
     pub dirty_rects_uploaded: u64,
     pub skipped_frames: u64,
     pub full_uploads: u64,
+    pub gpu_ui_quads: u64,
+    pub gpu_ui_atlas_uploads: u64,
+    pub gpu_ui_bytes_uploaded: u64,
+    pub cpu_fallback_frames: u64,
 }
 
 /// Minimum buffer size (256 KiB, e.g. 256x256 RGBA8) to parallelize strip scans.
@@ -574,6 +578,31 @@ pub(crate) struct DesktopUiUpload {
 impl DesktopUiUpload {
     pub(crate) fn telemetry(&self) -> UiUploadTelemetry {
         self.telemetry
+    }
+
+    pub(crate) fn record_gpu_ui_frame(
+        &mut self,
+        quads: u64,
+        atlas_uploads: u64,
+        bytes_uploaded: u64,
+        skipped: bool,
+    ) {
+        self.telemetry.gpu_ui_quads = self.telemetry.gpu_ui_quads.saturating_add(quads);
+        self.telemetry.gpu_ui_atlas_uploads = self
+            .telemetry
+            .gpu_ui_atlas_uploads
+            .saturating_add(atlas_uploads);
+        self.telemetry.gpu_ui_bytes_uploaded = self
+            .telemetry
+            .gpu_ui_bytes_uploaded
+            .saturating_add(bytes_uploaded);
+        if skipped {
+            self.telemetry.skipped_frames = self.telemetry.skipped_frames.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn record_cpu_fallback_frame(&mut self) {
+        self.telemetry.cpu_fallback_frames = self.telemetry.cpu_fallback_frames.saturating_add(1);
     }
 
     pub(crate) fn last_paint_key(&self) -> Option<[u8; 32]> {

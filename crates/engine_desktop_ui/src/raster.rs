@@ -84,15 +84,21 @@ impl NativeUi {
                 .get::<UiLayout>(id)
                 .is_some_and(|layout| layout.overflow == engine_features::UiOverflow::Scroll)
         });
-        let mut report = engine_features::resolve_world_ui_layout_projected(
-            world,
-            &UiLayoutRequest {
-                device: self.device.clone(),
-                viewport: [width as f32, height as f32],
-                scroll: self.scroll.clone(),
-            },
-            projections,
-        )?;
+        let request = UiLayoutRequest {
+            device: self.device.clone(),
+            viewport: [width as f32, height as f32],
+            scroll: self.scroll.clone(),
+        };
+        let mut report = match world_cache_key {
+            Some(key) => self
+                .layout_cache
+                .resolve_world_projected_with_key(world, &request, projections, key)?
+                .clone(),
+            None => self
+                .layout_cache
+                .resolve_world_projected(world, &request, projections)?
+                .clone(),
+        };
         let [width, height] = report
             .grid
             .as_ref()
@@ -245,7 +251,8 @@ impl NativeUi {
             || self.frame.height != raster_height
             || !raster_unchanged
             || self.painted_focus != self.focused
-            || self.painted_drag != self.drag.feedback;
+            || self.painted_drag != self.drag.feedback
+            || self.frame.rgba.len() != raster_width as usize * raster_height as usize * 4;
         let can_incremental = changed
             && self.paint_epoch > 0
             && self.frame.width == raster_width
@@ -397,6 +404,7 @@ impl NativeUi {
             self.frame.paint_key =
                 paint_key(self.paint_epoch, [raster_width, raster_height], &raster);
             self.painted_raster = Some(raster);
+            self.gpu_last_paint_key = None;
         } else {
             self.last_dirty_rects = Some(Vec::new());
         }
@@ -404,6 +412,7 @@ impl NativeUi {
             if let Some(cached) = &mut self.steady_cache {
                 cached.world_key = world_key;
                 cached.interaction_epoch = self.interaction_epoch;
+                cached.non_scroll_interaction_epoch = self.non_scroll_interaction_epoch;
                 cached.size = [width, height];
                 cached.raster.0 = scale_bits;
                 if cached.raster.1 != *options {
@@ -417,6 +426,7 @@ impl NativeUi {
                 self.steady_cache = Some(SteadyRenderKey {
                     world_key,
                     interaction_epoch: self.interaction_epoch,
+                    non_scroll_interaction_epoch: self.non_scroll_interaction_epoch,
                     size: [width, height],
                     raster: (scale_bits, options.clone(), img_fp),
                     projections: projections.clone(),

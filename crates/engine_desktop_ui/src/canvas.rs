@@ -372,12 +372,33 @@ pub(super) fn rasterize_outline_to_mask(outline: &Outline, aliased: bool) -> Cac
     }
 }
 
+pub(super) struct AsciiGlyphMetrics {
+    pub(super) entries: [Option<(ttf_parser::GlyphId, u16)>; 128],
+}
+
+impl AsciiGlyphMetrics {
+    fn from_face(face: &Face<'_>) -> Self {
+        let replacement = face.glyph_index('\u{fffd}');
+        let mut entries = [None; 128];
+        for (code, slot) in entries.iter_mut().enumerate() {
+            if let Some(ch) = char::from_u32(code as u32)
+                && let Some(glyph) = face.glyph_index(ch).or(replacement)
+            {
+                let adv = face.glyph_hor_advance(glyph).unwrap_or(0);
+                *slot = Some((glyph, adv));
+            }
+        }
+        Self { entries }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct EmbeddedFaces {
     regular: Option<Face<'static>>,
     regular_bold: Option<bool>,
     italic: Option<Face<'static>>,
     italic_bold: Option<bool>,
+    ascii: [Option<AsciiGlyphMetrics>; 4],
 }
 impl EmbeddedFaces {
     pub(super) fn get(&mut self, italic: bool, bold: bool) -> Result<&mut Face<'static>, String> {
@@ -396,6 +417,40 @@ impl EmbeddedFaces {
             *last_bold = Some(bold);
         }
         Ok(face)
+    }
+
+    pub(super) fn get_with_ascii(
+        &mut self,
+        italic: bool,
+        bold: bool,
+    ) -> Result<(&Face<'static>, &AsciiGlyphMetrics), String> {
+        let table_idx = (usize::from(italic) << 1) | usize::from(bold);
+        let (slot, last_bold) = if italic {
+            (&mut self.italic, &mut self.italic_bold)
+        } else {
+            (&mut self.regular, &mut self.regular_bold)
+        };
+        if slot.is_none() {
+            *slot = Some(Face::parse(ui_font_bytes(italic), 0).map_err(|e| e.to_string())?);
+            *last_bold = None;
+        }
+        let face = slot.as_mut().expect("embedded face");
+        if *last_bold != Some(bold) {
+            face.set_variation(Tag::from_bytes(b"wght"), if bold { 700. } else { 400. });
+            *last_bold = Some(bold);
+        }
+        if self.ascii[table_idx].is_none() {
+            self.ascii[table_idx] = Some(AsciiGlyphMetrics::from_face(face));
+        }
+        let face_ref = if italic {
+            self.italic.as_ref().expect("italic face")
+        } else {
+            self.regular.as_ref().expect("regular face")
+        };
+        Ok((
+            face_ref,
+            self.ascii[table_idx].as_ref().expect("ascii metrics"),
+        ))
     }
 }
 
@@ -1964,6 +2019,9 @@ impl Outline {
             bounds: [[f32::INFINITY; 2], [f32::NEG_INFINITY; 2]],
             overflow: false,
         }
+    }
+    pub(super) fn overflow(&self) -> bool {
+        self.overflow
     }
     pub(super) fn reset(&mut self, origin: [f32; 2], scale: f32) {
         self.origin = origin;
