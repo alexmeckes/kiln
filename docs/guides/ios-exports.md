@@ -1,9 +1,29 @@
 # Native iOS host and export
 
-`engine export --target ios --backend native` builds an arm64 iOS app using the
+`kiln export --project . --target ios` builds an arm64 iOS app using the
 selected Rust game factory, shared mobile loop and existing wgpu Metal renderer.
 The app contains no Wasm, browser, authoring bridge or server. The default is a
 Simulator app; `--ios-platform device` produces an **unsigned device app**.
+
+## Quick Start: 1-Command Export, Run & Test
+
+Check prerequisites, export a Simulator (or unsigned device) app, and boot/smoke-test
+it on a local Apple Silicon Simulator directly from your game project:
+
+```sh
+# 1. Verify Xcode, Simulator runtimes, and pinned Rust iOS target
+kiln doctor --project . --target ios
+
+# 2. Export an Apple Silicon Simulator app (use --overwrite to refresh an existing dir)
+kiln export --project . --target ios --overwrite
+# Optional: cross-compile an unsigned physical-device app instead
+kiln export --project . --target ios --ios-platform device --overwrite
+
+# 3. Run or smoke-test directly on an iOS Simulator
+kiln play --project . --target ios --list-devices
+kiln play --project . --target ios --device "iPhone 16"
+kiln play --project . --target ios --smoke-test --screenshot test-results/ios-smoke.png
+```
 
 ## Build and package
 
@@ -13,10 +33,9 @@ these target standard libraries:
 ```sh
 rustup target add aarch64-apple-ios-sim aarch64-apple-ios
 cargo build -p engine_cli --locked
-./scripts/build-web.sh
 
-target/debug/engine export --project /absolute/game \
-  --scene scenes/main.scene.json --web /absolute/engine/web \
+kiln export --project /absolute/game \
+  --scene scenes/main.scene.json \
   --target ios --ios-platform simulator --backend native \
   --app-id com.example.game --app-name "Example Game" \
   --output /absolute/game/exports/ios-simulator-1
