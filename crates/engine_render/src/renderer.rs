@@ -1036,6 +1036,36 @@ impl SceneRenderer {
         Ok(())
     }
 
+    /// The device and queue this renderer draws with, for host passes that paint into
+    /// [`Self::ui_overlay_canvas`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn gpu_handles(&self) -> (wgpu::Device, wgpu::Queue) {
+        (self.device.clone(), self.queue.clone())
+    }
+
+    /// The overlay as a `Rgba8Unorm` render target the host paints on this renderer's device:
+    /// sRGB-encoded colour, premultiplied alpha. It is composited like uploaded pixels and keeps
+    /// its content between frames. The flag is true when it was just created and must be painted.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn ui_overlay_canvas(
+        &mut self,
+        size: [u32; 2],
+    ) -> Result<(wgpu::TextureView, bool), RenderError> {
+        self.ui_overlay_signature = None;
+        self.ui_overlay.canvas(&self.device, size)
+    }
+
+    /// Record the bytes the host uploaded to paint the overlay canvas; 0 is a reused canvas.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn record_ui_overlay_canvas(&mut self, bytes: usize) {
+        if bytes == 0 {
+            return self.mark_ui_overlay_skipped();
+        }
+        self.ui_overlay_uploads = self.ui_overlay_uploads.saturating_add(1);
+        self.last_ui_upload_mode = UiUploadMode::Partial;
+        self.last_ui_upload_bytes = bytes;
+    }
+
     /// Record that the host skipped uploading an unchanged overlay frame.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn mark_ui_overlay_skipped(&mut self) {

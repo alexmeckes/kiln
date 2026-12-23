@@ -17,6 +17,7 @@ const FLAG_GLYPH_MASK: u32 = 1u;
 const FLAG_ALIASED: u32 = 2u;
 const FLAG_ROUNDED: u32 = 4u;
 const FLAG_BORDER: u32 = 8u;
+const FLAG_MASKED: u32 = 16u;
 
 struct QuadInstance {
     @location(0) rect: vec4<f32>,
@@ -39,6 +40,7 @@ struct VertexOut {
     @location(6) uv: vec2<f32>,
     @location(7) @interpolate(flat) shape_params: vec2<f32>,
     @location(8) @interpolate(flat) flags: u32,
+    @location(9) @interpolate(flat) mask_rect: vec4<f32>,
 };
 
 @vertex
@@ -68,6 +70,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: QuadInstance) -> VertexOut {
     out.uv = mix(inst.uv_rect.xy, inst.uv_rect.zw, corner);
     out.shape_params = inst.shape_params;
     out.flags = inst.flags_page.x;
+    out.mask_rect = inst.uv_rect;
     return out;
 }
 
@@ -100,6 +103,17 @@ fn evaluate_ui_fragment(in: VertexOut) -> vec4<f32> {
             cov = select(0.0, 1.0, cov >= 0.5);
         }
         let alpha = in.fill_color.a * cov;
+        if (alpha <= 0.0) {
+            discard;
+        }
+        return vec4<f32>(in.fill_color.rgb, alpha);
+    }
+
+    if ((in.flags & FLAG_MASKED) != 0u) {
+        let mask_half = in.mask_rect.zw * 0.5;
+        let mask_radius = min(in.shape_params.x, min(mask_half.x, mask_half.y));
+        let mask_dist = sd_rounded_box(in.pixel_pos - in.mask_rect.xy - mask_half, mask_half, mask_radius);
+        let alpha = in.fill_color.a * clamp(0.5 - mask_dist, 0.0, 1.0);
         if (alpha <= 0.0) {
             discard;
         }

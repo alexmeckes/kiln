@@ -65,6 +65,12 @@ pub const GPU_UI_FLAG_ROUNDED: u32 = 1 << 2;
 /// Render analytical border ring using `border_width` and `border_color`.
 pub const GPU_UI_FLAG_BORDER: u32 = 1 << 3;
 
+/// Clip a solid quad to the rounded rectangle in `uv_rect` (`[x, y, width, height]` raster
+/// pixels) with radius `corner_radius`.
+pub const GPU_UI_FLAG_MASKED: u32 = 1 << 4;
+/// Most quads one GPU UI frame draws; a larger frame falls back to the CPU raster.
+pub const GPU_UI_MAX_QUADS: usize = 65_536;
+
 const ATLAS_GUTTER: u32 = 1;
 
 /// Compact 96-byte GPU-native UI quad instance.
@@ -213,6 +219,8 @@ pub enum GpuUiFallbackReason {
     BitmapFont,
     ViewportPunchout,
     ComplexClipMask,
+    /// The frame's glyphs do not fit one atlas, or it has more quads than one draw holds.
+    Capacity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -251,6 +259,8 @@ pub struct GpuGlyphAtlas {
     hits: u64,
     misses: u64,
     resets: u64,
+    /// A glyph of the current frame is larger than the whole atlas.
+    rejected: bool,
 }
 
 impl Default for GpuGlyphAtlas {
@@ -276,6 +286,7 @@ impl GpuGlyphAtlas {
             hits: 0,
             misses: 0,
             resets: 0,
+            rejected: false,
         }
     }
 
@@ -314,6 +325,10 @@ impl GpuGlyphAtlas {
             self.misses = self.misses.saturating_add(1);
             None
         }
+    }
+
+    fn admits(&self, mask: &CachedGlyphMask) -> bool {
+        mask.width + ATLAS_GUTTER * 2 <= self.width && mask.height + ATLAS_GUTTER * 2 <= self.height
     }
 
     pub(crate) fn insert_mask(
@@ -492,6 +507,8 @@ struct GpuQuadEmitter<'a> {
     raster: Raster<'a>,
     atlas: &'a mut GpuGlyphAtlas,
     quads: &'a mut Vec<GpuUiQuad>,
+    /// The current element's rounded clip mask, in points: rectangle and radius.
+    mask: Option<([f32; 4], f32)>,
 }
 
 impl<'a> GpuQuadEmitter<'a> {
@@ -507,7 +524,13 @@ impl<'a> GpuQuadEmitter<'a> {
         if !quad_visible_in_clip(rect, clip) {
             return;
         }
-        self.quads.push(GpuUiQuad::solid(rect, clip, color));
+        let mut quad = GpuUiQuad::solid(rect, clip, color);
+        if let Some((mask, radius)) = self.mask {
+            quad.flags |= GPU_UI_FLAG_MASKED;
+            quad.uv_rect = self.raster.rect(mask);
+            quad.corner_radius = radius * self.raster.scale;
+        }
+        self.quads.push(quad);
     }
 
     #[inline]
@@ -593,6 +616,10 @@ impl<'a> GpuQuadEmitter<'a> {
                 return Err(overflow_error.into());
             }
             let mask = canvas::rasterize_outline_to_mask(outline, aliased);
+            if !self.atlas.admits(&mask) {
+                self.atlas.rejected = true;
+                return Ok(());
+            }
             self.atlas.insert_mask(key, &mask)?
         };
         if entry.empty {
@@ -866,6 +893,14 @@ impl NativeUi {
         self.gpu_last_paint_key = None;
     }
 
+    fn refuse_gpu_frame(&mut self, reason: GpuUiFallbackReason) {
+        self.gpu_last_fallback = Some(reason);
+        self.gpu_scroll_only_eligible = false;
+        self.gpu_quads.clear();
+        self.gpu_frame_uploads.clear();
+        self.gpu_last_paint_key = None;
+    }
+
     /// Resolve UI layout and emit compact [`GpuUiQuad`] instances directly without allocating
     /// or rasterizing a full-frame RGBA8 CPU surface.
     ///
@@ -1131,11 +1166,7 @@ impl NativeUi {
                         }
                     }
                     if let Some(reason) = check_gpu_eligibility(&self.nodes, false) {
-                        self.gpu_last_fallback = Some(reason);
-                        self.gpu_scroll_only_eligible = false;
-                        self.gpu_quads.clear();
-                        self.gpu_frame_uploads.clear();
-                        self.gpu_last_paint_key = None;
+                        self.refuse_gpu_frame(reason);
                         return Ok(GpuUiDrawListView {
                             width: est_rw,
                             height: est_rh,
@@ -1156,14 +1187,30 @@ impl NativeUi {
                         .as_ref()
                         .map(|r| r.1.clone())
                         .unwrap_or_else(|| options.clone());
-                    self.gpu_quads.clear();
-                    self.emit_quads_from_nodes(
+                    if !self.emit_quads_from_nodes(
                         world,
                         [width, height],
                         [est_rw, est_rh],
                         raster_scale,
                         &effective_options,
-                    )?;
+                    )? {
+                        self.refuse_gpu_frame(GpuUiFallbackReason::Capacity);
+                        return Ok(GpuUiDrawListView {
+                            width: est_rw,
+                            height: est_rh,
+                            raster_scale,
+                            paint_key: self.frame.paint_key,
+                            changed: true,
+                            eligible: false,
+                            fallback_reason: self.gpu_last_fallback,
+                            quads: &self.gpu_quads,
+                            atlas_uploads: &self.gpu_frame_uploads,
+                            atlas_reset: false,
+                            atlas_size: self.gpu_atlas.size(),
+                            layout: &self.frame.layout,
+                        });
+                    }
+                    self.frame.rgba.truncate(4);
                     let atlas_reset = self.gpu_atlas.take_pending(&mut self.gpu_frame_uploads);
                     self.paint_epoch += 1;
                     let raster_tuple = (raster_scale.to_bits(), effective_options, img_fp);
@@ -1308,12 +1355,9 @@ impl NativeUi {
         }
 
         let fallback_reason = check_gpu_eligibility(&nodes, grid_frame);
-        self.gpu_last_fallback = fallback_reason;
+        self.gpu_last_fallback = None;
         if let Some(reason) = fallback_reason {
-            self.gpu_scroll_only_eligible = false;
-            self.gpu_quads.clear();
-            self.gpu_frame_uploads.clear();
-            self.gpu_last_paint_key = None;
+            self.refuse_gpu_frame(reason);
             return Ok(GpuUiDrawListView {
                 width: raster_width,
                 height: raster_height,
@@ -1347,8 +1391,8 @@ impl NativeUi {
             || self.painted_focus != self.focused
             || self.painted_drag != self.drag.feedback;
 
-        self.nodes = nodes;
-        self.frame.layout = report;
+        let previous_nodes = std::mem::replace(&mut self.nodes, nodes);
+        let previous_layout = std::mem::replace(&mut self.frame.layout, report);
         self.gpu_scroll_only_eligible = !grid_frame
             && self.frame.layout.popups.is_empty()
             && self.drag.feedback.is_none()
@@ -1372,14 +1416,34 @@ impl NativeUi {
                 ..options.clone()
             };
             let raster_tuple = (scale_bits, effective_options, img_fp);
-            self.gpu_quads.clear();
-            self.emit_quads_from_nodes(
+            if !self.emit_quads_from_nodes(
                 world,
                 [width, height],
                 [raster_width, raster_height],
                 raster_scale,
                 &raster_tuple.1,
-            )?;
+            )? {
+                // The CPU raster diffs against the frame it painted last.
+                self.nodes = previous_nodes;
+                self.frame.layout = previous_layout;
+                self.refuse_gpu_frame(GpuUiFallbackReason::Capacity);
+                return Ok(GpuUiDrawListView {
+                    width: raster_width,
+                    height: raster_height,
+                    raster_scale,
+                    paint_key: self.frame.paint_key,
+                    changed: true,
+                    eligible: false,
+                    fallback_reason: self.gpu_last_fallback,
+                    quads: &self.gpu_quads,
+                    atlas_uploads: &self.gpu_frame_uploads,
+                    atlas_reset: false,
+                    atlas_size: self.gpu_atlas.size(),
+                    layout: &self.frame.layout,
+                });
+            }
+            // The CPU pixels are now out of date: the next CPU frame repaints all of them.
+            self.frame.rgba.truncate(4);
             atlas_reset = self.gpu_atlas.take_pending(&mut self.gpu_frame_uploads);
 
             self.painted_drag = self.drag.feedback.clone();
@@ -1447,7 +1511,36 @@ impl NativeUi {
         })
     }
 
+    /// Emit the whole frame against one atlas generation. `false` when it cannot be drawn in one
+    /// GPU pass: a glyph larger than the atlas, more glyphs than it holds, or too many quads.
     fn emit_quads_from_nodes(
+        &mut self,
+        world: &EngineWorld,
+        size: [u32; 2],
+        raster_size: [u32; 2],
+        raster_scale: f32,
+        options: &RasterOptions,
+    ) -> Result<bool, String> {
+        for retry in [false, true] {
+            if retry {
+                // The atlas filled up part-way, so earlier quads point at replaced glyphs.
+                self.gpu_atlas.reset();
+            }
+            let generation = self.gpu_atlas.generation;
+            self.gpu_atlas.rejected = false;
+            self.gpu_quads.clear();
+            self.emit_quads_once(world, size, raster_size, raster_scale, options)?;
+            if self.gpu_atlas.rejected || self.gpu_quads.len() > GPU_UI_MAX_QUADS {
+                return Ok(false);
+            }
+            if self.gpu_atlas.generation == generation {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn emit_quads_once(
         &mut self,
         world: &EngineWorld,
         [width, height]: [u32; 2],
@@ -1490,6 +1583,7 @@ impl NativeUi {
             raster,
             atlas: &mut self.gpu_atlas,
             quads: &mut self.gpu_quads,
+            mask: None,
         };
 
         canvas::with_text_scratch(|faces, outline| {
@@ -1525,13 +1619,14 @@ impl NativeUi {
                 } else {
                     (0.0, [0.; 4])
                 };
+                emitter.mask = (corner_radius > 0.).then_some((node.resolved.rect, corner_radius));
                 emitter.push_box(
                     face_rect,
                     paint_clip,
                     node.ui.background,
-                    border_color,
+                    [0.; 4],
                     corner_radius,
-                    border_width,
+                    0.,
                 );
 
                 if let Some(progress) = &node.resolved.progress {
@@ -1542,6 +1637,15 @@ impl NativeUi {
                         progress.color,
                     );
                 }
+                // Over the background and the progress bar, as the CPU raster paints it.
+                emitter.push_box(
+                    face_rect,
+                    paint_clip,
+                    [0.; 4],
+                    border_color,
+                    corner_radius,
+                    border_width,
+                );
 
                 let own_offset = node
                     .paint
@@ -1721,6 +1825,7 @@ impl NativeUi {
                 }
             }
 
+            emitter.mask = None;
             if let Some(feedback) = &self.drag.feedback {
                 let clip = [0., 0., width as f32, height as f32];
                 if let Some(target) = &feedback.target {
@@ -2055,5 +2160,85 @@ mod tests {
         // Center of ellipse is opaque red.
         let center = ((42 * 128 + 42) * 4) as usize;
         assert_eq!(&cpu_frame.rgba[center..center + 4], &[255, 0, 0, 255]);
+    }
+
+    fn text_engine(text: &str, font_size: f32) -> engine_core::Engine {
+        let id = |n: u32| format!("f5600000-0000-4000-8000-{n:012x}");
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder
+            .build(
+                serde_json::from_value(json!({
+                    "schema_version": 1, "id": id(0), "label": "Text", "entities": {
+                        id(1): {"label": "Text", "parent": null, "components": {
+                            UI: {"kind": "panel", "text": text, "rect": [0, 0, 600, 100],
+                                "background": [0.1, 0.1, 0.1, 1.0], "font_size": font_size},
+                            UI_TEXT: {}
+                        }}
+                    }
+                }))
+                .unwrap(),
+                1,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_full_glyph_atlas_restarts_the_frame_and_an_impossible_one_uses_the_cpu() {
+        let images = NativeUiImages::new();
+        let none = BTreeMap::new();
+        let first = text_engine("ABCDEFGH", 20.);
+        let second = text_engine("AijklmnopqB", 20.);
+        let mut ui = NativeUi::new();
+        ui.gpu_atlas = GpuGlyphAtlas::new(64, 64);
+        let view = ui
+            .emit_gpu_draw_list_cached(first.world(), 640, 120, &images, &none, Some(1))
+            .unwrap();
+        assert!(view.eligible);
+
+        // The second text overflows what the first left: every glyph it draws is uploaded again.
+        let view = ui
+            .emit_gpu_draw_list_cached(second.world(), 640, 120, &images, &none, Some(2))
+            .unwrap();
+        assert!(view.eligible && view.atlas_reset);
+        let glyphs: Vec<_> = view
+            .quads
+            .iter()
+            .filter(|quad| quad.flags & GPU_UI_FLAG_GLYPH_MASK != 0)
+            .collect();
+        assert_eq!(glyphs.len(), 11);
+        for glyph in glyphs {
+            let at = [glyph.uv_rect[0] * 64., glyph.uv_rect[1] * 64.];
+            assert!(
+                view.atlas_uploads
+                    .iter()
+                    .any(|upload| [upload.x as f32, upload.y as f32] == at),
+                "glyph at {at:?} was replaced"
+            );
+        }
+
+        // Too many glyphs for one atlas: the CPU paints the frame instead.
+        let crowded = text_engine("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop", 20.);
+        let view = ui
+            .emit_gpu_draw_list_cached(crowded.world(), 640, 120, &images, &none, Some(3))
+            .unwrap();
+        assert!(!view.eligible);
+        assert_eq!(view.fallback_reason, Some(GpuUiFallbackReason::Capacity));
+        let expected = NativeUi::new()
+            .render_with_images(crowded.world(), 640, 120, &images)
+            .unwrap()
+            .rgba
+            .clone();
+        let painted = ui
+            .render_with_images(crowded.world(), 640, 120, &images)
+            .unwrap();
+        assert_eq!(painted.rgba, expected);
+
+        // A single glyph larger than the atlas is refused too, not an error.
+        let large = text_engine("W", 96.);
+        let view = ui
+            .emit_gpu_draw_list_cached(large.world(), 640, 120, &images, &none, Some(4))
+            .unwrap();
+        assert_eq!(view.fallback_reason, Some(GpuUiFallbackReason::Capacity));
     }
 }

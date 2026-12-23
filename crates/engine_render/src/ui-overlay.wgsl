@@ -14,6 +14,19 @@ struct Output {
 @fragment fn ui_fragment(input: Output) -> @location(0) vec4<f32> {
     return textureSample(image, image_sampler, input.uv);
 }
+// A GPU-painted overlay canvas: sRGB-encoded colour, premultiplied by its alpha.
+fn canvas_encoded(uv: vec2<f32>) -> vec4<f32> {
+    let sampled = textureSample(image, image_sampler, uv);
+    return vec4<f32>(clamp(sampled.rgb / max(sampled.a, 1e-5), vec3<f32>(0.), vec3<f32>(1.)), sampled.a);
+}
+@fragment fn ui_canvas_fragment(input: Output) -> @location(0) vec4<f32> {
+    let color = canvas_encoded(input.uv);
+    let decoded = select(pow((color.rgb + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), color.rgb / 12.92, color.rgb <= vec3<f32>(0.04045));
+    return vec4<f32>(decoded, color.a);
+}
+@fragment fn ui_canvas_encoded_fragment(input: Output) -> @location(0) vec4<f32> {
+    return canvas_encoded(input.uv);
+}
 @fragment fn ui_encoded_fragment(input: Output) -> @location(0) vec4<f32> {
     let sampled = textureSample(image, image_sampler, input.uv);
     let color = max(sampled.rgb, vec3<f32>(0.));
