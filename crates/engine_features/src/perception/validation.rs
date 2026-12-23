@@ -1,7 +1,33 @@
 use super::*;
 use engine_core::{EngineWorld, MAX_TICK};
 use glam::{Mat4, Quat, Vec3};
+
+static PERCEPTION_SOURCE_HASH_CACHE: crate::SourceHashCache<Perception> =
+    crate::SourceHashCache::new();
+
+pub(super) fn source_hash(s: &Perception) -> Result<String, String> {
+    PERCEPTION_SOURCE_HASH_CACHE.get_or_compute(
+        s,
+        |cached, query| cached == query,
+        Clone::clone,
+        engine_core::canonical_hash,
+    )
+}
+
+pub(super) fn source_hash_matches(s: &Perception, expected: &str) -> Result<bool, String> {
+    PERCEPTION_SOURCE_HASH_CACHE.matches_hash(
+        s,
+        expected,
+        |cached, query| cached == query,
+        Clone::clone,
+        engine_core::canonical_hash,
+    )
+}
+
 fn uuid(id: &str) -> bool {
+    if engine_model::is_canonical_uuid(id) {
+        return true;
+    }
     uuid::Uuid::parse_str(id).is_ok()
 }
 pub(super) fn position(p: [f32; 3]) -> Result<(), String> {
@@ -123,7 +149,7 @@ pub(super) fn sight_source(source: &Perception, frame: &PerceptionFrame) -> Resu
 pub(super) fn pair(source: &Perception, s: &PerceptionState) -> Result<(), String> {
     self::source(source)?;
     state(s)?;
-    if s.source_hash != engine_core::canonical_hash(source)? {
+    if !source_hash_matches(source, &s.source_hash)? {
         return Err(
             "Perception source changed; remove runtime state through explicit reset".into(),
         );
@@ -149,7 +175,9 @@ pub(super) fn pair(source: &Perception, s: &PerceptionState) -> Result<(), Strin
     Ok(())
 }
 pub(super) fn capacities(w: &EngineWorld) -> Result<(), String> {
-    if w.query::<Perception>().len() > 32 || w.query::<PerceptionTarget>().len() > 128 {
+    if w.iter_handles::<Perception>().count() > 32
+        || w.iter_handles::<PerceptionTarget>().count() > 128
+    {
         return Err("Perception capacity exceeded".into());
     }
     Ok(())
@@ -168,13 +196,29 @@ pub(super) fn provider(
     .map(Some)
     .ok_or("Perception occlusion requires matching physics plugin".into())
 }
+pub(super) fn provider_batch(
+    w: &EngineWorld,
+    s: &Perception,
+) -> Result<Option<PerceptionRayBatchQuery>, String> {
+    if !s.occlusion {
+        return Ok(None);
+    }
+    match s.dimension {
+        PerceptionDimension::Xy => w.extension::<PerceptionQuery2d>().map(|q| q.blocked_batch),
+        PerceptionDimension::Xyz => w.extension::<PerceptionQuery3d>().map(|q| q.blocked_batch),
+    }
+    .map(Some)
+    .ok_or("Perception occlusion requires matching physics plugin".into())
+}
 pub(super) fn world(w: &EngineWorld) -> Result<(), String> {
     capacities(w)?;
-    for id in w.query::<Perception>() {
-        frame(w.world_matrix(&id)?, w.get::<Perception>(&id).unwrap())?;
+    for (handle, source) in w.iter_handles::<Perception>() {
+        let id = w.entity_id(handle).unwrap();
+        frame(w.world_matrix(id)?, source)?;
     }
-    for id in w.query::<PerceptionTarget>() {
-        position(w.world_matrix(&id)?.transform_point3(Vec3::ZERO).to_array())?;
+    for (handle, _) in w.iter_handles::<PerceptionTarget>() {
+        let id = w.entity_id(handle).unwrap();
+        position(w.world_matrix(id)?.transform_point3(Vec3::ZERO).to_array())?;
     }
     let sounds = w
         .resource::<PerceptionSounds>()
@@ -187,9 +231,10 @@ pub(super) fn world(w: &EngineWorld) -> Result<(), String> {
     {
         return Err("Pending perception sound clock mismatch".into());
     }
-    for id in w.query::<PerceptionState>() {
-        let source = w.get::<Perception>(&id).ok_or("Orphan perception state")?;
-        let state = w.get::<PerceptionState>(&id).unwrap();
+    for (handle, state) in w.iter_handles::<PerceptionState>() {
+        let source = w
+            .get_by_handle::<Perception>(handle)
+            .ok_or("Orphan perception state")?;
         pair(source, state)?;
         provider(w, source)?;
         if state.sampled_tick > w.tick()
@@ -198,8 +243,8 @@ pub(super) fn world(w: &EngineWorld) -> Result<(), String> {
             return Err("Perception sample from future".into());
         }
     }
-    for id in w.query::<Perception>() {
-        if w.get::<PerceptionState>(&id).is_none() {
+    for (handle, _) in w.iter_handles::<Perception>() {
+        if w.get_by_handle::<PerceptionState>(handle).is_none() {
             return Err("Missing perception state".into());
         }
     }

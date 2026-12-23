@@ -3,12 +3,13 @@ use crate::{
     Physics2dSettings, RigidBody2d, TileCollider2d, TopDownController2d, TopDownMotor2d, geometry,
     state::{self, BodyLink, PhysicsState},
 };
-use engine_core::{EngineWorld, TickContext, Transform};
+use engine_core::{EngineWorld, EntityHandle, TickContext, Transform};
 use rapier2d::prelude::*;
 use std::borrow::Cow;
 
 struct RebuildBody {
     id: String,
+    handle: EntityHandle,
     generation: u64,
     local: Transform,
     parent: Option<[[f32; 4]; 4]>,
@@ -26,7 +27,8 @@ struct RebuildBody {
 }
 
 struct UpdateBody {
-    id: String,
+    handle: EntityHandle,
+    link_idx: usize,
     pose: Option<Pose>,
     velocity: Option<[f32; 2]>,
     angular_velocity: Option<f32>,
@@ -58,7 +60,7 @@ fn cap_vec_2d<T>(vec: &mut Vec<T>, cap: usize) {
 }
 
 struct PublishUpdate2d {
-    id: String,
+    handle: EntityHandle,
     transform: Option<Transform>,
     velocity: Option<([f32; 2], f32)>,
 }
@@ -82,18 +84,17 @@ fn is_valid_transform_fast_2d(t: &Transform) -> bool {
 fn push_publish_update_2d(
     updates: &mut Vec<PublishUpdate2d>,
     count: &mut usize,
-    id: &str,
+    handle: EntityHandle,
     transform: Option<Transform>,
     velocity: Option<([f32; 2], f32)>,
 ) {
     if let Some(slot) = updates.get_mut(*count) {
-        slot.id.clear();
-        slot.id.push_str(id);
+        slot.handle = handle;
         slot.transform = transform;
         slot.velocity = velocity;
     } else {
         updates.push(PublishUpdate2d {
-            id: id.to_owned(),
+            handle,
             transform,
             velocity,
         });
@@ -106,11 +107,11 @@ struct SimulationScratch2d {
     reconcile_rebuilds: Vec<RebuildBody>,
     reconcile_updates: Vec<UpdateBody>,
     reconcile_removed: Vec<String>,
-    motor_updates: Vec<(String, Option<CharacterMotor2d>)>,
-    top_down_motor_updates: Vec<(String, Option<TopDownMotor2d>)>,
+    motor_updates: Vec<(usize, Option<CharacterMotor2d>)>,
+    top_down_motor_updates: Vec<(usize, Option<TopDownMotor2d>)>,
     publish_updates: Vec<PublishUpdate2d>,
     step_events: Vec<(&'static str, (String, String))>,
-    activation_changes: Vec<(String, bool)>,
+    activation_changes: Vec<(usize, bool)>,
 }
 
 std::thread_local! {
@@ -210,6 +211,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     if has_orphan {
         return Err("2D controller/motor/tile/platform requires a rigid body".into());
     }
+    state::sync_physics_handles(world);
     let (mut rebuilds, mut updates, mut removed) = SIMULATION_SCRATCH_2D.with(|cell| {
         cell.try_borrow_mut()
             .map(|mut s| {
@@ -224,9 +226,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     rebuilds.clear();
     updates.clear();
     removed.clear();
+    let mut handles_drifted = false;
     let collect_res: Result<(), String> = (|| {
         let prev_state = world.resource::<PhysicsState>();
-        let mut links_iter = prev_state.map(|s| s.links.iter().peekable());
         let mut body_count = 0usize;
         let mut matched_links = 0usize;
         for (view, config) in world.iter_views_with::<RigidBody2d>() {
@@ -234,6 +236,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             if body_count > crate::MAX_BODIES2D {
                 return Err("2D physics scene capacity exceeded".into());
             }
+            let handle = view.handle();
             let id = view.id();
             let local = view
                 .get::<Transform>()
@@ -243,21 +246,14 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             } else {
                 None
             };
-            let previous = match (&mut links_iter, prev_state) {
-                (Some(iter), Some(s)) => loop {
-                    match iter.peek() {
-                        Some(&(k, _)) if k.as_str() < id => {
-                            iter.next();
-                        }
-                        Some(&(k, v)) if k.as_str() == id => {
-                            iter.next();
-                            break Some(v);
-                        }
-                        _ => break s.links.get(id),
-                    }
-                },
-                _ => None,
-            };
+            let previous_idx = prev_state.and_then(|s| s.links.index_by_handle_checked(handle, id));
+            let previous = previous_idx.map(|i| {
+                let entry = &prev_state.unwrap().links.entries()[i];
+                if entry.handle != Some(handle) {
+                    handles_drifted = true;
+                }
+                &entry.value
+            });
             if previous.is_some() {
                 matched_links += 1;
             }
@@ -383,6 +379,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             if rebuild {
                 rebuilds.push(RebuildBody {
                     id: id.to_owned(),
+                    handle,
                     generation,
                     local: local.clone(),
                     parent,
@@ -400,6 +397,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 });
             } else {
                 let prev = previous.unwrap();
+                let link_idx = previous_idx.unwrap();
                 let vel_changed = prev.config.velocity != config.velocity;
                 let angvel_changed = prev.config.angular_velocity != config.angular_velocity;
                 let config_changed = !same_rigid_body(&prev.config, config);
@@ -425,7 +423,8 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     || top_down_motor_changed
                 {
                     updates.push(UpdateBody {
-                        id: id.to_owned(),
+                        handle,
+                        link_idx,
                         pose: pose_changed.then(|| geometry::pose(&transform)),
                         velocity: vel_changed.then_some(config.velocity),
                         angular_velocity: angvel_changed.then_some(config.angular_velocity),
@@ -448,9 +447,16 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             removed.extend(
                 state
                     .links
-                    .keys()
-                    .filter(|id| world.get::<RigidBody2d>(id).is_none())
-                    .cloned(),
+                    .entries()
+                    .iter()
+                    .filter(|entry| {
+                        let live_by_handle = entry.handle.is_some_and(|h| {
+                            world.entity_id(h) == Some(entry.id.as_str())
+                                && world.get_by_handle::<RigidBody2d>(h).is_some()
+                        });
+                        !live_by_handle && world.get::<RigidBody2d>(&entry.id).is_none()
+                    })
+                    .map(|entry| entry.id.clone()),
             );
         }
         Ok(())
@@ -468,6 +474,13 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         });
         return Err(err);
     }
+    if handles_drifted {
+        if let Some(state) = world.resource_mut::<PhysicsState>() {
+            state.links.invalidate_handles();
+            state.joints.invalidate_handles();
+        }
+        state::sync_physics_handles(world);
+    }
     let apply_res: Result<(), String> =
         if !removed.is_empty() || !rebuilds.is_empty() || !updates.is_empty() {
             (|| {
@@ -475,6 +488,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     .resource_mut::<PhysicsState>()
                     .ok_or("2D physics plugin is not installed")?;
                 state.invalidate_query_cache();
+                let structural_change = !removed.is_empty() || !rebuilds.is_empty();
                 for id in removed.drain(..) {
                     let old = state.links.remove(&id).unwrap();
                     state.unindex_collider(old.collider);
@@ -482,6 +496,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 }
                 for RebuildBody {
                     id,
+                    handle: entity_handle,
                     generation,
                     local,
                     parent,
@@ -546,8 +561,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     if motor.is_some() || top_down_motor.is_some() {
                         state.no_motor_links = false;
                     }
-                    state.links.insert(
+                    state.links.insert_with_handle(
                         id,
+                        Some(entity_handle),
                         BodyLink {
                             enabled: true,
                             generation,
@@ -573,7 +589,8 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     );
                 }
                 for UpdateBody {
-                    id,
+                    handle,
+                    link_idx,
                     pose,
                     velocity,
                     angular_velocity,
@@ -593,7 +610,14 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     {
                         state.no_motor_links = false;
                     }
-                    let link = state.links.get_mut(&id).unwrap();
+                    let link = if !structural_change {
+                        &mut state.links.get_index_mut(link_idx).value
+                    } else {
+                        state
+                            .links
+                            .get_by_handle_scan_mut(handle)
+                            .expect("reconciled 2D physics link by handle")
+                    };
                     if pose.is_some() || velocity.is_some() || angular_velocity.is_some() {
                         let body = &mut state.world.bodies[link.body];
                         if let Some(pose) = pose {
@@ -656,6 +680,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         }
     });
     apply_res?;
+    state::sync_physics_handles(world);
     crate::motion_settings::reconcile(world)?;
     crate::mass_properties::reconcile(world)?;
     crate::material::reconcile(world)?;
@@ -726,8 +751,12 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
         let has_top_down_motor = world.has_component_type::<TopDownMotor2d>();
         let state = world.resource::<PhysicsState>().unwrap();
         if has_motor || has_top_down_motor || !state.no_motor_links {
-            for (id, link) in &state.links {
-                let view = world.entity_view(id);
+            for (idx, entry) in state.links.entries().iter().enumerate() {
+                let link = &entry.value;
+                let view = entry
+                    .handle
+                    .and_then(|h| world.entity_view_by_handle(h))
+                    .or_else(|| world.entity_view(&entry.id));
                 let motor = if has_motor {
                     view.and_then(|v| v.get::<CharacterMotor2d>())
                 } else {
@@ -737,7 +766,7 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
                     any_motor_links = true;
                 }
                 if link.motor.as_ref() != motor {
-                    motor_updates.push((id.clone(), motor.cloned()));
+                    motor_updates.push((idx, motor.cloned()));
                 }
                 let top_down_motor = if has_top_down_motor {
                     view.and_then(|v| v.get::<TopDownMotor2d>())
@@ -748,21 +777,22 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
                     any_motor_links = true;
                 }
                 if link.top_down_motor.as_ref() != top_down_motor {
-                    top_down_motor_updates.push((id.clone(), top_down_motor.cloned()));
+                    top_down_motor_updates.push((idx, top_down_motor.cloned()));
                 }
             }
         }
     }
     {
         let state = world.resource_mut::<PhysicsState>().unwrap();
-        for (id, motor) in motor_updates.drain(..) {
-            state.links.get_mut(&id).unwrap().motor = motor;
+        for (idx, motor) in motor_updates.drain(..) {
+            state.links.get_index_mut(idx).value.motor = motor;
         }
-        for (id, motor) in top_down_motor_updates.drain(..) {
-            state.links.get_mut(&id).unwrap().top_down_motor = motor;
+        for (idx, motor) in top_down_motor_updates.drain(..) {
+            state.links.get_index_mut(idx).value.top_down_motor = motor;
         }
         state.no_motor_links = !any_motor_links;
-        for (id, link) in &mut state.links {
+        for entry in state.links.entries_mut() {
+            let link = &mut entry.value;
             let body = &state.world.bodies[link.body];
             let current_pose = body.position();
             let current_bits = pose_bits(current_pose);
@@ -791,10 +821,13 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
                 link.config.angular_velocity = next_angular_velocity;
             }
             if transform_changed || body_changed {
+                let handle = entry
+                    .handle
+                    .expect("synced EntityHandle for live 2D physics body");
                 push_publish_update_2d(
                     &mut updates,
                     &mut update_count,
-                    id,
+                    handle,
                     transform_changed.then(|| link.last_local.clone()),
                     body_changed.then_some((next_velocity, next_angular_velocity)),
                 );
@@ -809,21 +842,24 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
     }
     let result: Result<(), String> = (|| {
         for slot in &mut updates[..update_count] {
+            let handle = slot.handle;
             if let Some(transform) = slot.transform.take() {
-                if let Some(current) = world.get::<Transform>(&slot.id) {
+                if let Some(current) = world.get_by_handle::<Transform>(handle) {
                     if !same_transform(current, &transform) {
                         if is_valid_transform_fast_2d(&transform) {
-                            *world.get_mut::<Transform>(&slot.id).unwrap() = transform;
+                            *world.get_mut_by_handle::<Transform>(handle).unwrap() = transform;
                         } else {
-                            world.insert(&slot.id, transform)?;
+                            let id = world.entity_id(handle).unwrap().to_owned();
+                            world.insert(&id, transform)?;
                         }
                     }
                 } else {
-                    world.insert(&slot.id, transform)?;
+                    let id = world.entity_id(handle).unwrap().to_owned();
+                    world.insert(&id, transform)?;
                 }
             }
             if let Some((velocity, angular_velocity)) = slot.velocity.take() {
-                if let Some(current) = world.get::<RigidBody2d>(&slot.id) {
+                if let Some(current) = world.get_by_handle::<RigidBody2d>(handle) {
                     let vel_differs = !same_float_bits(current.velocity[0], velocity[0])
                         || !same_float_bits(current.velocity[1], velocity[1])
                         || !same_float_bits(current.angular_velocity, angular_velocity);
@@ -835,22 +871,24 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
                             && (current.kind != BodyKind2d::Fixed
                                 || (velocity == [0.; 2] && angular_velocity == 0.));
                         if valid_vel && crate::types::validate_body(current).is_ok() {
-                            let body = world.get_mut::<RigidBody2d>(&slot.id).unwrap();
+                            let body = world.get_mut_by_handle::<RigidBody2d>(handle).unwrap();
                             body.velocity = velocity;
                             body.angular_velocity = angular_velocity;
                         } else {
                             let mut next = current.clone();
                             next.velocity = velocity;
                             next.angular_velocity = angular_velocity;
-                            world.insert(&slot.id, next)?;
+                            let id = world.entity_id(handle).unwrap().to_owned();
+                            world.insert(&id, next)?;
                         }
                     }
-                } else if let Some(body) = world
-                    .resource::<PhysicsState>()
-                    .and_then(|s| s.links.get(&slot.id))
-                    .map(|l| l.config.clone())
-                {
-                    world.insert(&slot.id, body)?;
+                } else if let Some((id, body)) = world.resource::<PhysicsState>().and_then(|s| {
+                    let id = world.entity_id(handle)?;
+                    s.links
+                        .get_by_handle_checked(handle, id)
+                        .map(|l| (id.to_owned(), l.config.clone()))
+                }) {
+                    world.insert(&id, body)?;
                 }
             }
         }
@@ -886,6 +924,7 @@ fn validated_gravity(world: &EngineWorld) -> Result<[f32; 2], String> {
 pub(crate) fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     reconcile(world)?;
     crate::joints_backend::reconcile(world)?;
+    state::sync_physics_handles(world);
     let state = world
         .resource_mut::<PhysicsState>()
         .ok_or("Missing 2D physics state")?;
@@ -907,6 +946,7 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     let gravity = validated_gravity(world)?;
     reconcile(world)?;
     crate::joints_backend::reconcile(world)?;
+    state::sync_physics_handles(world);
     world.resource_mut::<PhysicsState>().unwrap().world.gravity = Vector::from_array(gravity);
     publish(world)?;
     crate::joints_backend::publish_status(world)
@@ -918,6 +958,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     let gravity = validated_gravity(world)?;
     reconcile(world)?;
     crate::joints_backend::reconcile(world)?;
+    state::sync_physics_handles(world);
     let forced = crate::body_controls::apply(world, context.dt)?;
     let mut kinematics = crate::kinematic_commands::apply(world, context.dt)?;
     crate::character::step(world, context)?;
@@ -1095,8 +1136,17 @@ fn apply_activation(world: &mut EngineWorld) {
     changed.clear();
     {
         let state = world.resource::<PhysicsState>().unwrap();
-        for (id, link) in &state.links {
-            let enabled = !has_activation || world.is_entity_active(id);
+        for (idx, entry) in state.links.entries().iter().enumerate() {
+            let link = &entry.value;
+            let enabled = !has_activation
+                || entry.handle.map_or_else(
+                    || world.is_entity_active(&entry.id),
+                    |h| {
+                        world
+                            .entity_view_by_handle(h)
+                            .is_some_and(|v| v.is_active())
+                    },
+                );
             if !enabled {
                 all_enabled = false;
             }
@@ -1104,7 +1154,7 @@ fn apply_activation(world: &mut EngineWorld) {
                 || state.world.bodies[link.body].is_enabled() != enabled
                 || state.world.colliders[link.collider].is_enabled() != enabled
             {
-                changed.push((id.clone(), enabled));
+                changed.push((idx, enabled));
             }
         }
     }
@@ -1121,8 +1171,8 @@ fn apply_activation(world: &mut EngineWorld) {
     }
     let state = world.resource_mut::<PhysicsState>().unwrap();
     state.invalidate_query_cache();
-    for (id, enabled) in changed.drain(..) {
-        let link = state.links.get_mut(&id).unwrap();
+    for (idx, enabled) in changed.drain(..) {
+        let link = &mut state.links.get_index_mut(idx).value;
         let solver_changed = state.world.bodies[link.body].is_enabled() != enabled
             || state.world.colliders[link.collider].is_enabled() != enabled;
         if state.world.bodies[link.body].is_enabled() != enabled {

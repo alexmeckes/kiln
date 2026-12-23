@@ -1,4 +1,5 @@
 //! Complete Rapier state plus stable authored-to-backend correspondence.
+use crate::link_map::LinkMap;
 use crate::{
     BodyKind2d, Collider2d, ColliderShape2d, Physics2dSettings, RigidBody2d, geometry, types::*,
 };
@@ -6,7 +7,9 @@ use engine_core::{EngineWorld, Transform};
 use rapier2d::parry::shape::Segment;
 use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-geometry-joints-tile-surfaces-breakable-rope-lifecycle-activation-v9";
@@ -136,8 +139,8 @@ pub(crate) struct PhysicsState {
     backend: String,
     #[serde(with = "world_bytes")]
     pub world: PhysicsWorld,
-    pub links: BTreeMap<String, BodyLink>,
-    pub joints: BTreeMap<String, crate::joints_backend::JointLink>,
+    pub links: LinkMap<BodyLink>,
+    pub joints: LinkMap<crate::joints_backend::JointLink>,
     pub contacts: BTreeSet<Pair>,
     pub sensors: BTreeSet<Pair>,
     #[serde(skip)]
@@ -157,8 +160,8 @@ impl Default for PhysicsState {
             collision_exceptions: Vec::new(),
             backend: BACKEND.into(),
             world: PhysicsWorld::default(),
-            links: BTreeMap::new(),
-            joints: BTreeMap::new(),
+            links: LinkMap::new(),
+            joints: LinkMap::new(),
             contacts: BTreeSet::new(),
             sensors: BTreeSet::new(),
             collider_to_entity: Vec::new(),
@@ -872,6 +875,50 @@ fn one_way_tile_exists(state: &PhysicsState, entity: &str, cell: [u32; 2]) -> bo
         .is_some()
 }
 
+pub(crate) fn sync_physics_handles(world: &mut EngineWorld) {
+    let needs_sync = world
+        .resource::<PhysicsState>()
+        .is_some_and(|s| !s.links.is_handle_index_valid() || !s.joints.is_handle_index_valid());
+    if !needs_sync {
+        return;
+    }
+    let (link_handles, joint_handles) = {
+        let state = world.resource::<PhysicsState>().unwrap();
+        let lh = if !state.links.is_handle_index_valid() {
+            Some(
+                state
+                    .links
+                    .entries()
+                    .iter()
+                    .map(|e| world.entity_handle(&e.id))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        let jh = if !state.joints.is_handle_index_valid() {
+            Some(
+                state
+                    .joints
+                    .entries()
+                    .iter()
+                    .map(|e| world.entity_handle(&e.id))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        (lh, jh)
+    };
+    let state = world.resource_mut::<PhysicsState>().unwrap();
+    if let Some(handles) = link_handles {
+        state.links.apply_synced_handles(&handles);
+    }
+    if let Some(handles) = joint_handles {
+        state.joints.apply_synced_handles(&handles);
+    }
+}
+
 pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     crate::motion_settings::validate_world(world)?;
     crate::mass_properties::validate_world(world)?;
@@ -900,22 +947,12 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     let has_platform = world.has_component_type::<crate::CharacterPlatform2d>();
     let has_top_down = world.has_component_type::<crate::TopDownController2d>();
     let has_top_down_motor = world.has_component_type::<crate::TopDownMotor2d>();
-    let mut links_iter = state.links.iter().peekable();
     for (view, body) in world.iter_views_with::<RigidBody2d>() {
         let id = view.id();
-        let link = loop {
-            match links_iter.peek() {
-                Some(&(k, _)) if k.as_str() < id => {
-                    links_iter.next();
-                }
-                Some(&(k, v)) if k.as_str() == id => {
-                    links_iter.next();
-                    break Some(v);
-                }
-                _ => break state.links.get(id),
-            }
-        }
-        .ok_or("2D physics checkpoint entity mismatch")?;
+        let link = state
+            .links
+            .get_by_handle_checked(view.handle(), id)
+            .ok_or("2D physics checkpoint entity mismatch")?;
         if let Some(receipt) = link
             .top_down_motor
             .as_ref()

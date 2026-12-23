@@ -1,6 +1,8 @@
 use super::*;
-use engine_core::{EngineWorld, MAX_TICK, TickContext};
-use glam::Vec3;
+use engine_core::{EngineWorld, EntityHandle, MAX_TICK, TickContext};
+use glam::{Mat4, Vec3};
+
+const PARALLEL_TRAIL_THRESHOLD: usize = 8;
 
 fn initial_state(source: &TrailEmitter, generation: u32, tick: u64) -> Result<TrailState, String> {
     validate_trail_emitter(source)?;
@@ -124,70 +126,14 @@ fn advance_clock(value: u64) -> Result<u64, String> {
         .filter(|n| *n <= MAX_TICK)
         .ok_or_else(|| "Trail clock exhausted".into())
 }
-pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    if !world.has_component_type::<TrailEmitter>() && !world.has_component_type::<TrailState>() {
-        return Ok(());
-    }
-    // Check all completed histories before any emitter enters the current update.
-    // A per-emitter whole-world check after insertion would see a clock one ahead.
-    validate_world(world)?;
-    for id in world.query::<TrailEmitter>() {
-        if world.get::<TrailState>(&id).is_none() {
-            let source = world.get::<TrailEmitter>(&id).unwrap();
-            let state = initial_state(source, 0, world.tick())?;
-            world.insert(&id, state)?;
-        }
-        if !world.is_entity_active(&id) {
-            if !world.get::<TrailState>(&id).unwrap().break_pending {
-                world.get_mut::<TrailState>(&id).unwrap().break_pending = true;
-            }
-            continue;
-        }
-        if !world.get::<TrailState>(&id).unwrap().playing {
-            continue;
-        }
-        let mut state = std::mem::replace(
-            world.get_mut::<TrailState>(&id).unwrap(),
-            empty_trail_state(),
-        );
-        let result = (|| -> Result<(), String> {
-            let source = world.get::<TrailEmitter>(&id).unwrap();
-            state.elapsed_ticks = advance_clock(state.elapsed_ticks)?;
-            let expired = state
-                .points
-                .iter()
-                .take_while(|point| {
-                    state.elapsed_ticks - point.born_elapsed_tick
-                        >= u64::from(source.lifetime_ticks)
-                })
-                .count();
-            state.points.drain(..expired);
-            state.expired += expired as u64;
-            if state.emitting {
-                let birth_emission_tick = state.emission_ticks;
-                let due =
-                    birth_emission_tick.is_multiple_of(u64::from(source.sample_interval_ticks));
-                state.emission_ticks = advance_clock(state.emission_ticks)?;
-                if due {
-                    state.sample_attempts = advance_clock(state.sample_attempts)?;
-                    sample(world, &id, source, &mut state, birth_emission_tick)?;
-                }
-            }
-            validate_trail_state(&state)
-        })();
-        *world.get_mut::<TrailState>(&id).unwrap() = state;
-        result?;
-    }
-    Ok(())
-}
-fn sample(
-    world: &EngineWorld,
-    id: &str,
+fn sample_from_frames(
+    tick: u64,
+    owner: Mat4,
+    target: Mat4,
     source: &TrailEmitter,
     state: &mut TrailState,
     emission_tick: u64,
 ) -> Result<(), String> {
-    let (owner, target) = validation::frames(world, id, source)?;
     let point = target.transform_point3(Vec3::from_array(source.sample_offset));
     let distance = state
         .points
@@ -225,7 +171,7 @@ fn sample(
     state.points.push(TrailPoint {
         serial,
         strip_serial,
-        born_tick: world.tick(),
+        born_tick: tick,
         born_elapsed_tick: state.elapsed_ticks,
         born_emission_tick: emission_tick,
         position: position.to_array(),
@@ -233,6 +179,162 @@ fn sample(
     state.next_serial = next_serial;
     state.recorded += 1;
     state.break_pending = false;
+    Ok(())
+}
+
+fn step_trail_state(
+    tick: u64,
+    source: &TrailEmitter,
+    state: &mut TrailState,
+    frames: Option<(Mat4, Mat4)>,
+) -> Result<(), String> {
+    state.elapsed_ticks = advance_clock(state.elapsed_ticks)?;
+    let expired = state
+        .points
+        .iter()
+        .take_while(|point| {
+            state.elapsed_ticks - point.born_elapsed_tick >= u64::from(source.lifetime_ticks)
+        })
+        .count();
+    state.points.drain(..expired);
+    state.expired += expired as u64;
+    if state.emitting {
+        let birth_emission_tick = state.emission_ticks;
+        let due = birth_emission_tick.is_multiple_of(u64::from(source.sample_interval_ticks));
+        state.emission_ticks = advance_clock(state.emission_ticks)?;
+        if due {
+            state.sample_attempts = advance_clock(state.sample_attempts)?;
+            let (owner, target) = frames.expect("precomputed frames for due trail sample");
+            sample_from_frames(tick, owner, target, source, state, birth_emission_tick)?;
+        }
+    }
+    validate_trail_state(state)
+}
+
+pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<TrailEmitter>() && !world.has_component_type::<TrailState>() {
+        return Ok(());
+    }
+    // Check all completed histories before any emitter enters the current update.
+    // A per-emitter whole-world check after insertion would see a clock one ahead.
+    validate_world(world)?;
+    let handles: Vec<EntityHandle> = world
+        .iter_handles::<TrailEmitter>()
+        .map(|(h, _)| h)
+        .collect();
+    if handles.is_empty() {
+        return Ok(());
+    }
+    let tick = world.tick();
+    let mut active_playing = 0usize;
+    for &handle in &handles {
+        if world.get_by_handle::<TrailState>(handle).is_none() {
+            let source = world.get_by_handle::<TrailEmitter>(handle).unwrap();
+            let state = initial_state(source, 0, tick)?;
+            let id = world.entity_id(handle).unwrap().to_owned();
+            world.insert(&id, state)?;
+        }
+        let view = world.entity_view_by_handle(handle).unwrap();
+        let active = view.is_active();
+        let state = view.get::<TrailState>().unwrap();
+        if active && state.playing {
+            active_playing += 1;
+        }
+    }
+
+    if active_playing >= PARALLEL_TRAIL_THRESHOLD && crate::parallel::worker_count() > 1 {
+        struct TrailWork {
+            handle: EntityHandle,
+            state: TrailState,
+            frames: Option<(Mat4, Mat4)>,
+        }
+        let mut work = Vec::with_capacity(active_playing);
+        for &handle in &handles {
+            let view = world.entity_view_by_handle(handle).unwrap();
+            if !view.is_active() {
+                if !view.get::<TrailState>().unwrap().break_pending {
+                    world
+                        .get_mut_by_handle::<TrailState>(handle)
+                        .unwrap()
+                        .break_pending = true;
+                }
+                continue;
+            }
+            let state_ref = view.get::<TrailState>().unwrap();
+            if !state_ref.playing {
+                continue;
+            }
+            let source = view.get::<TrailEmitter>().unwrap();
+            let due = state_ref.emitting
+                && state_ref
+                    .emission_ticks
+                    .is_multiple_of(u64::from(source.sample_interval_ticks));
+            let frames = if due {
+                Some(validation::frames(world, view.id(), source)?)
+            } else {
+                None
+            };
+            let state = std::mem::replace(
+                world.get_mut_by_handle::<TrailState>(handle).unwrap(),
+                empty_trail_state(),
+            );
+            work.push(TrailWork {
+                handle,
+                state,
+                frames,
+            });
+        }
+        let world_ref: &EngineWorld = &*world;
+        let par_res = crate::parallel::try_for_each_chunk_mut(&mut work, 1, |_, chunk| {
+            for item in chunk.iter_mut() {
+                let source = world_ref
+                    .get_by_handle::<TrailEmitter>(item.handle)
+                    .unwrap();
+                step_trail_state(tick, source, &mut item.state, item.frames)?;
+            }
+            Ok::<(), String>(())
+        });
+        for item in work {
+            *world.get_mut_by_handle::<TrailState>(item.handle).unwrap() = item.state;
+        }
+        return par_res;
+    }
+
+    for handle in handles {
+        let view = world.entity_view_by_handle(handle).unwrap();
+        if !view.is_active() {
+            if !view.get::<TrailState>().unwrap().break_pending {
+                world
+                    .get_mut_by_handle::<TrailState>(handle)
+                    .unwrap()
+                    .break_pending = true;
+            }
+            continue;
+        }
+        if !view.get::<TrailState>().unwrap().playing {
+            continue;
+        }
+        let mut state = std::mem::replace(
+            world.get_mut_by_handle::<TrailState>(handle).unwrap(),
+            empty_trail_state(),
+        );
+        let result = (|| -> Result<(), String> {
+            let source = world.get_by_handle::<TrailEmitter>(handle).unwrap();
+            let due = state.emitting
+                && state
+                    .emission_ticks
+                    .is_multiple_of(u64::from(source.sample_interval_ticks));
+            let frames = if due {
+                let id = world.entity_id(handle).unwrap();
+                Some(validation::frames(world, id, source)?)
+            } else {
+                None
+            };
+            step_trail_state(tick, source, &mut state, frames)
+        })();
+        *world.get_mut_by_handle::<TrailState>(handle).unwrap() = state;
+        result?;
+    }
     Ok(())
 }
 
@@ -246,8 +348,9 @@ pub(crate) fn update_parallel(
     }
     validation::validate_world_read(world)?;
     let mut updates: Vec<(String, TrailState)> = Vec::new();
-    for (id, source) in world.iter::<TrailEmitter>()? {
-        let (mut state, mut dirty) = match world.get::<TrailState>(id)? {
+    for (handle, source) in world.iter_handles::<TrailEmitter>()? {
+        let id = world.entity_id(handle)?.unwrap();
+        let (mut state, mut dirty) = match world.get_by_handle::<TrailState>(handle)? {
             Some(existing) => (existing.clone(), false),
             None => (initial_state(source, 0, world.tick())?, true),
         };
@@ -349,4 +452,87 @@ fn sample_read(
     state.recorded += 1;
     state.break_pending = false;
     Ok(())
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::*;
+    use engine_core::{EngineBuilder, InputState, Transform};
+    use engine_model::{EntityDef, Scene};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn multi_emitter_parallel_trails_match_deterministic_checkpoint_and_replay() {
+        let mut entities = BTreeMap::new();
+        for i in 0..12usize {
+            entities.insert(
+                format!("f5000000-0000-4000-8000-{i:012}"),
+                EntityDef {
+                    label: format!("Trail {i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            engine_model::TRANSFORM.into(),
+                            json!(Transform {
+                                translation: [i as f32 * 2.0, 0.0, 0.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            TRAIL_EMITTER.into(),
+                            json!(TrailEmitter {
+                                autoplay: true,
+                                capacity: 32,
+                                lifetime_ticks: 10,
+                                min_distance: 0.01,
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "f5000000-0000-4000-8000-999999999999".into(),
+            label: "Parallel trails parity".into(),
+            entities,
+        };
+        let build = || {
+            let mut b = EngineBuilder::new();
+            b.add_plugin(crate::FeaturesPlugin).unwrap();
+            b.add_system(
+                engine_core::SystemDescriptor::new("test.move_trails")
+                    .writes(engine_model::TRANSFORM)
+                    .before("features.trails"),
+                |world, ctx| {
+                    let handles: Vec<EntityHandle> = world.handles().to_vec();
+                    for (idx, h) in handles.into_iter().enumerate() {
+                        if let Some(t) = world.get_mut_by_handle::<Transform>(h) {
+                            t.translation[2] = (ctx.tick as f32) * 0.25 + (idx as f32) * 0.05;
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.build(scene.clone(), 42).unwrap()
+        };
+        let mut run_a = build();
+        let mut run_b = build();
+        for tick in 0..16u64 {
+            run_a.step(InputState::default()).unwrap();
+            run_b.step(InputState::default()).unwrap();
+            assert_eq!(
+                run_a.state_hash().unwrap(),
+                run_b.state_hash().unwrap(),
+                "parallel trail state_hash mismatch at tick {tick}"
+            );
+        }
+        let cp = run_a.checkpoint().unwrap();
+        let mut restored = build();
+        restored.restore(cp).unwrap();
+        assert_eq!(restored.state_hash().unwrap(), run_a.state_hash().unwrap());
+    }
 }

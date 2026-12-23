@@ -1,5 +1,5 @@
 use super::*;
-use engine_core::{EngineWorld, TickContext};
+use engine_core::{EngineWorld, EntityHandle, TickContext};
 use glam::{Mat4, Vec3};
 
 pub(super) fn initial_state(
@@ -217,23 +217,13 @@ fn cap_vec<T>(vec: &mut Vec<T>, max_cap: usize) {
     }
 }
 
-fn push_reused_id(ids: &mut Vec<String>, count: &mut usize, id: &str) {
-    if *count < ids.len() {
-        let slot = &mut ids[*count];
-        slot.clear();
-        slot.push_str(id);
-    } else {
-        ids.push(id.to_owned());
-    }
-    *count += 1;
-}
-
 struct ParticleChunkOutput {
     any_expired: bool,
     deliveries: Vec<SubDelivery>,
 }
 
 struct EmitterWork {
+    handle: EntityHandle,
     id: String,
     local_frame: Option<Mat4>,
     state: ParticleState,
@@ -242,7 +232,7 @@ struct EmitterWork {
 
 #[derive(Default)]
 struct ParticleRuntimeScratch {
-    emitter_ids: Vec<String>,
+    emitter_handles: Vec<EntityHandle>,
     deliveries: Vec<SubDelivery>,
     work: Vec<EmitterWork>,
     chunk_outputs: Vec<ParticleChunkOutput>,
@@ -251,18 +241,7 @@ struct ParticleRuntimeScratch {
 
 impl ParticleRuntimeScratch {
     fn reset_and_cap(&mut self) {
-        if self.emitter_ids.len() > MAX_EMITTER_SCRATCH_CAP {
-            self.emitter_ids.truncate(MAX_EMITTER_SCRATCH_CAP);
-        }
-        if self.emitter_ids.capacity() > MAX_EMITTER_SCRATCH_CAP {
-            self.emitter_ids.shrink_to_fit();
-        }
-        for id in &mut self.emitter_ids {
-            id.clear();
-            if id.capacity() > 64 {
-                id.shrink_to_fit();
-            }
-        }
+        cap_vec(&mut self.emitter_handles, MAX_EMITTER_SCRATCH_CAP);
         cap_vec(&mut self.deliveries, MAX_DELIVERY_SCRATCH_CAP);
         if self.work.len() > MAX_EMITTER_SCRATCH_CAP {
             self.work.truncate(MAX_EMITTER_SCRATCH_CAP);
@@ -319,7 +298,7 @@ fn with_particle_scratch<R>(f: impl FnOnce(&mut ParticleRuntimeScratch) -> R) ->
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ParticleScratchCaps {
-    emitter_ids_cap: usize,
+    emitter_handles_cap: usize,
     deliveries_cap: usize,
     work_cap: usize,
     chunk_outputs_cap: usize,
@@ -333,7 +312,7 @@ fn particle_runtime_scratch_caps() -> ParticleScratchCaps {
     PARTICLE_RUNTIME_SCRATCH.with(|cell| {
         let scratch = cell.borrow();
         ParticleScratchCaps {
-            emitter_ids_cap: scratch.emitter_ids.capacity(),
+            emitter_handles_cap: scratch.emitter_handles.capacity(),
             deliveries_cap: scratch.deliveries.capacity(),
             work_cap: scratch.work.capacity(),
             chunk_outputs_cap: scratch.chunk_outputs.capacity(),
@@ -535,12 +514,12 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     // steal another emitter's reservation; despawning it releases the reservation.
     validation::validate_population(world)?;
     with_particle_scratch(|scratch| {
-        let mut emitter_count = 0usize;
+        scratch.emitter_handles.clear();
         let mut missing_state = false;
         let mut active_non_colliding = 0usize;
         let mut any_colliding_active = false;
         for (view, source) in world.iter_views_with::<ParticleEmitter>() {
-            push_reused_id(&mut scratch.emitter_ids, &mut emitter_count, view.id());
+            scratch.emitter_handles.push(view.handle());
             if let Some(state) = view.get::<ParticleState>() {
                 if !missing_state {
                     if !validation::particle_source_hash_matches(source, &state.source_hash)? {
@@ -558,15 +537,16 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 missing_state = true;
             }
         }
-        if emitter_count == 0 {
+        if scratch.emitter_handles.is_empty() {
             return Ok(());
         }
         if missing_state {
             active_non_colliding = 0;
             any_colliding_active = false;
-            for id in &scratch.emitter_ids[..emitter_count] {
-                ensure_state(world, id)?;
-                let view = world.entity_view(id).unwrap();
+            for &handle in &scratch.emitter_handles {
+                let id = world.entity_id(handle).unwrap().to_owned();
+                ensure_state(world, &id)?;
+                let view = world.entity_view_by_handle(handle).unwrap();
                 let source = view.get::<ParticleEmitter>().unwrap();
                 let state = view.get::<ParticleState>().unwrap();
                 if !validation::particle_source_hash_matches(source, &state.source_hash)? {
@@ -591,9 +571,9 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         // deliveries in deterministic UUID order.
         if !any_colliding_active && active_non_colliding >= PARALLEL_EMITTER_THRESHOLD {
             let mut work_len = 0usize;
-            for id in &scratch.emitter_ids[..emitter_count] {
+            for &handle in &scratch.emitter_handles {
                 let (active_playing, local_space) = {
-                    let view = world.entity_view(id).unwrap();
+                    let view = world.entity_view_by_handle(handle).unwrap();
                     let source = view.get::<ParticleEmitter>().unwrap();
                     let state = view.get::<ParticleState>().unwrap();
                     (
@@ -605,29 +585,33 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     continue;
                 }
                 let local_frame = if local_space {
+                    let id = world.entity_id(handle).unwrap();
                     Some(world.world_matrix(id)?)
                 } else {
                     None
                 };
-                let state = std::mem::replace(
-                    world.get_mut::<ParticleState>(id).unwrap(),
-                    empty_particle_state(),
-                );
+                let id_str = world.entity_id(handle).unwrap();
                 if work_len < scratch.work.len() {
                     let slot = &mut scratch.work[work_len];
+                    slot.handle = handle;
                     slot.id.clear();
-                    slot.id.push_str(id);
+                    slot.id.push_str(id_str);
                     slot.local_frame = local_frame;
-                    slot.state = state;
                     slot.deliveries.clear();
                 } else {
                     scratch.work.push(EmitterWork {
-                        id: id.clone(),
+                        handle,
+                        id: id_str.to_owned(),
                         local_frame,
-                        state,
+                        state: empty_particle_state(),
                         deliveries: Vec::new(),
                     });
                 }
+                let state = std::mem::replace(
+                    world.get_mut_by_handle::<ParticleState>(handle).unwrap(),
+                    empty_particle_state(),
+                );
+                scratch.work[work_len].state = state;
                 work_len += 1;
             }
             let world_ref: &EngineWorld = &*world;
@@ -636,7 +620,9 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 1,
                 |_, chunk| {
                     for item in chunk.iter_mut() {
-                        let source = world_ref.get::<ParticleEmitter>(&item.id).unwrap();
+                        let source = world_ref
+                            .get_by_handle::<ParticleEmitter>(item.handle)
+                            .unwrap();
                         step_non_colliding_emitter_body(
                             &item.id,
                             source,
@@ -652,8 +638,9 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             );
             if let Err(err) = parallel_result {
                 for item in &mut scratch.work[..work_len] {
-                    *world.get_mut::<ParticleState>(&item.id).unwrap() =
-                        std::mem::replace(&mut item.state, empty_particle_state());
+                    *world
+                        .get_mut_by_handle::<ParticleState>(item.handle)
+                        .unwrap() = std::mem::replace(&mut item.state, empty_particle_state());
                 }
                 return Err(err);
             }
@@ -661,32 +648,35 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 scratch.deliveries.append(&mut item.deliveries);
                 let result = finish_emitter_spawn_and_validate(
                     world,
+                    item.handle,
                     &item.id,
                     &mut item.state,
                     context,
                     &mut scratch.pending_bursts,
                 );
-                *world.get_mut::<ParticleState>(&item.id).unwrap() =
-                    std::mem::replace(&mut item.state, empty_particle_state());
+                *world
+                    .get_mut_by_handle::<ParticleState>(item.handle)
+                    .unwrap() = std::mem::replace(&mut item.state, empty_particle_state());
                 result?;
             }
             return apply_deliveries(world, &mut scratch.deliveries);
         }
 
-        for id in &scratch.emitter_ids[..emitter_count] {
+        for &handle in &scratch.emitter_handles {
             {
-                let view = world.entity_view(id).unwrap();
+                let view = world.entity_view_by_handle(handle).unwrap();
                 let state = view.get::<ParticleState>().unwrap();
                 if !state.playing || !view.is_active() {
                     continue;
                 }
             }
             let mut state = std::mem::replace(
-                world.get_mut::<ParticleState>(id).unwrap(),
+                world.get_mut_by_handle::<ParticleState>(handle).unwrap(),
                 empty_particle_state(),
             );
             let result = (|| -> Result<(), String> {
-                let source = world.get::<ParticleEmitter>(id).unwrap();
+                let id = world.entity_id(handle).unwrap();
+                let source = world.get_by_handle::<ParticleEmitter>(handle).unwrap();
                 let local_frame = if source.space == ParticleSpace::Local {
                     Some(world.world_matrix(id)?)
                 } else {
@@ -740,9 +730,11 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                                 if (child.trigger == ParticleTrigger::Collision && collision)
                                     || (child.trigger == ParticleTrigger::Death && dead)
                                 {
-                                    scratch
-                                        .deliveries
-                                        .push((id.clone(), child.clone(), position));
+                                    scratch.deliveries.push((
+                                        id.to_owned(),
+                                        child.clone(),
+                                        position,
+                                    ));
                                 }
                             }
                         }
@@ -756,13 +748,14 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 }
                 finish_emitter_spawn_and_validate(
                     world,
+                    handle,
                     id,
                     &mut state,
                     context,
                     &mut scratch.pending_bursts,
                 )
             })();
-            *world.get_mut::<ParticleState>(id).unwrap() = state;
+            *world.get_mut_by_handle::<ParticleState>(handle).unwrap() = state;
             result?;
         }
         apply_deliveries(world, &mut scratch.deliveries)
@@ -771,12 +764,13 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
 
 fn finish_emitter_spawn_and_validate(
     world: &EngineWorld,
+    handle: EntityHandle,
     id: &str,
     state: &mut ParticleState,
     context: &TickContext,
     pending_bursts: &mut Vec<ParticleBurst>,
 ) -> Result<(), String> {
-    let source = world.get::<ParticleEmitter>(id).unwrap();
+    let source = world.get_by_handle::<ParticleEmitter>(handle).unwrap();
     if !state.pending.is_empty() {
         pending_bursts.clear();
         pending_bursts.append(&mut state.pending);
@@ -1133,25 +1127,27 @@ mod parallel_tests {
         // Scratch capacities remain warm, bounded, and stable in steady state.
         let early = steady_caps.unwrap();
         let late = particle_runtime_scratch_caps();
-        assert!(early.emitter_ids_cap >= 6);
+        assert!(early.emitter_handles_cap >= 6);
         assert!(early.work_cap >= 4);
         assert!(early.deliveries_cap > 0);
-        assert!(late.emitter_ids_cap <= MAX_EMITTER_SCRATCH_CAP);
+        assert!(late.emitter_handles_cap <= MAX_EMITTER_SCRATCH_CAP);
         assert!(late.work_cap <= MAX_EMITTER_SCRATCH_CAP);
         assert!(late.deliveries_cap <= MAX_DELIVERY_SCRATCH_CAP);
         assert!(late.chunk_outputs_cap <= MAX_PARTICLE_CHUNKS);
         assert!(late.pending_bursts_cap <= MAX_PENDING_BURST_SCRATCH_CAP);
-        assert_eq!(early.emitter_ids_cap, late.emitter_ids_cap);
+        assert_eq!(early.emitter_handles_cap, late.emitter_handles_cap);
         assert_eq!(early.work_cap, late.work_cap);
 
         // Oversized transient spikes are strictly capped on reset_and_cap().
+        let dummy_handle = run_a.world().handles()[0];
         let mut spike = ParticleRuntimeScratch::default();
         spike
-            .emitter_ids
-            .resize(MAX_EMITTER_SCRATCH_CAP + 64, "x".repeat(128));
+            .emitter_handles
+            .resize(MAX_EMITTER_SCRATCH_CAP + 64, dummy_handle);
         spike.deliveries.reserve(MAX_DELIVERY_SCRATCH_CAP + 64);
         for _ in 0..(MAX_EMITTER_SCRATCH_CAP + 32) {
             spike.work.push(EmitterWork {
+                handle: dummy_handle,
                 id: "y".repeat(128),
                 local_frame: None,
                 state: empty_particle_state(),
@@ -1169,13 +1165,8 @@ mod parallel_tests {
             .reserve(MAX_PENDING_BURST_SCRATCH_CAP + 32);
 
         spike.reset_and_cap();
-        assert!(spike.emitter_ids.capacity() <= MAX_EMITTER_SCRATCH_CAP);
-        assert!(
-            spike
-                .emitter_ids
-                .iter()
-                .all(|s| s.is_empty() && s.capacity() <= 64)
-        );
+        assert!(spike.emitter_handles.capacity() <= MAX_EMITTER_SCRATCH_CAP);
+        assert!(spike.emitter_handles.is_empty());
         assert!(spike.deliveries.capacity() <= MAX_DELIVERY_SCRATCH_CAP);
         assert!(spike.work.capacity() <= MAX_EMITTER_SCRATCH_CAP);
         assert!(spike.work.iter().all(|w| {

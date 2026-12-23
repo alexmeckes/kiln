@@ -1,7 +1,10 @@
 use super::*;
-use engine_core::{EngineWorld, TickContext};
+use engine_core::{EngineWorld, EntityHandle, TickContext};
 use glam::Vec3;
 use std::collections::BTreeMap;
+
+/// Minimum active sensors before resolving memories and validating states in parallel.
+const PARALLEL_PERCEPTION_RESOLVE_THRESHOLD: usize = 4;
 
 pub fn emit_perception_sound(
     world: &mut EngineWorld,
@@ -68,16 +71,20 @@ pub fn perception_observation(
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     validation::capacities(world)?;
-    for id in world.query::<Perception>() {
-        let source = world.get::<Perception>(&id).unwrap();
+    let mut missing = Vec::new();
+    for (handle, source) in world.iter_handles::<Perception>() {
         validation::source(source)?;
         validation::provider(world, source)?;
-        if let Some(state) = world.get::<PerceptionState>(&id) {
+        if let Some(state) = world.get_by_handle::<PerceptionState>(handle) {
             validation::pair(source, state)?;
         } else {
-            let state = empty_state(world, &id)?;
-            world.insert(&id, state)?;
+            missing.push(handle);
         }
+    }
+    for handle in missing {
+        let id = world.entity_id(handle).unwrap().to_owned();
+        let state = empty_state(world, &id)?;
+        world.insert(&id, state)?;
     }
     super::budgeted::synchronize(world)
 }
@@ -86,7 +93,7 @@ pub(super) fn empty_state(world: &EngineWorld, id: &str) -> Result<PerceptionSta
         .get::<Perception>(id)
         .ok_or("Missing perception source")?;
     Ok(PerceptionState {
-        source_hash: engine_core::canonical_hash(source)?,
+        source_hash: validation::source_hash(source)?,
         sampled_tick: world.tick(),
         frame: None,
         previous: vec![],
@@ -214,22 +221,47 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             .cloned()
             .collect()
     };
-    let ids = if has_perception {
-        world.query::<Perception>()
+    let sensors: Vec<(EntityHandle, String)> = if has_perception {
+        world
+            .iter_handles::<Perception>()
+            .map(|(handle, _)| (handle, world.entity_id(handle).unwrap().to_owned()))
+            .collect()
     } else {
         Vec::new()
     };
     let mut targets = super::targets::capture_targets(world)?;
-    let mut pass = super::budgeted::plan(world, &ids, targets.len())?;
-    let mut updates = vec![];
-    for id in ids {
-        let source = world.get::<Perception>(&id).unwrap();
-        let (origin, forward) = validation::frame(world.world_matrix(&id)?, source)?;
-        let origin = Vec3::from_array(origin);
-        let forward = Vec3::from_array(forward);
-        let query = validation::provider(world, source)?;
-        let mut sight = vec![];
+    let ids_only: Vec<String> = sensors.iter().map(|(_, id)| id.clone()).collect();
+    let mut pass = super::budgeted::plan(world, &ids_only, targets.len())?;
+
+    struct SensorWork {
+        handle: EntityHandle,
+        id: String,
+        origin: [f32; 3],
+        forward: [f32; 3],
+        sight: Vec<PerceptionSightSample>,
+        frame: Option<PerceptionFrame>,
+        previous: Vec<PerceptionMemory>,
+        state: Option<PerceptionState>,
+    }
+
+    let mut work: Vec<SensorWork> = Vec::with_capacity(sensors.len());
+    let mut xy_rays: Vec<PerceptionRay> = Vec::new();
+    let mut xy_slots: Vec<(usize, usize)> = Vec::new();
+    let mut xy_batch: Option<PerceptionRayBatchQuery> = None;
+    let mut xyz_rays: Vec<PerceptionRay> = Vec::new();
+    let mut xyz_slots: Vec<(usize, usize)> = Vec::new();
+    let mut xyz_batch: Option<PerceptionRayBatchQuery> = None;
+
+    for (handle, id) in sensors {
+        let source = world.get_by_handle::<Perception>(handle).unwrap();
+        let (origin_arr, forward_arr) = validation::frame(world.world_matrix(&id)?, source)?;
+        let origin = Vec3::from_array(origin_arr);
+        let forward = Vec3::from_array(forward_arr);
+        let batch_query = validation::provider_batch(world, source)?;
+        let sensor_idx = work.len();
+        let mut sight = Vec::new();
         if pass.as_ref().is_none_or(|p| p.samples(&id)) {
+            sight.reserve(targets.len());
             for target in &mut targets {
                 if target.id == id || !target.enabled || target.groups & source.target_mask == 0 {
                     continue;
@@ -239,57 +271,135 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 let distance = delta.length();
                 let in_cone = distance <= source.range
                     && (distance < 1e-6 || delta.dot(forward) >= distance * source.cone_cos);
-                let blocked = if in_cone
+                let sight_idx = sight.len();
+                if in_cone
                     && distance > 0.0002
-                    && let Some(query) = query
+                    && let Some(batch_fn) = batch_query
                 {
-                    query(
-                        world,
-                        &PerceptionRay {
-                            origin: (planar(origin, source.dimension) + delta / distance * 0.0001)
-                                .to_array(),
-                            direction: (delta / distance).to_array(),
-                            max_distance: distance - 0.0002,
-                            memberships: source.memberships,
-                            filter: source.filter,
-                            excluded_entities: vec![id.clone(), target.id.clone()],
-                        },
-                    )?
-                } else {
-                    false
-                };
+                    let ray = PerceptionRay {
+                        origin: (planar(origin, source.dimension) + delta / distance * 0.0001)
+                            .to_array(),
+                        direction: (delta / distance).to_array(),
+                        max_distance: distance - 0.0002,
+                        memberships: source.memberships,
+                        filter: source.filter,
+                        excluded_entities: vec![id.clone(), target.id.clone()],
+                    };
+                    match source.dimension {
+                        PerceptionDimension::Xy => {
+                            xy_batch = Some(batch_fn);
+                            xy_rays.push(ray);
+                            xy_slots.push((sensor_idx, sight_idx));
+                        }
+                        PerceptionDimension::Xyz => {
+                            xyz_batch = Some(batch_fn);
+                            xyz_rays.push(ray);
+                            xyz_slots.push((sensor_idx, sight_idx));
+                        }
+                    }
+                }
                 sight.push(PerceptionSightSample {
                     target: target.id.clone(),
                     position: position.to_array(),
-                    blocked,
+                    blocked: false,
                 });
             }
         }
-        sight.sort_by(|a, b| a.target.cmp(&b.target));
-        let frame = PerceptionFrame {
-            origin: origin.to_array(),
-            forward: forward.to_array(),
+        let previous = world
+            .get_by_handle::<PerceptionState>(handle)
+            .unwrap()
+            .memories
+            .clone();
+        work.push(SensorWork {
+            handle,
+            id,
+            origin: origin_arr,
+            forward: forward_arr,
             sight,
-            sounds: sounds.iter().filter(|s| s.source != id).cloned().collect(),
+            frame: None,
+            previous,
+            state: None,
+        });
+    }
+
+    if let Some(batch_fn) = xy_batch
+        && !xy_rays.is_empty()
+    {
+        let blocked = batch_fn(world, &xy_rays)?;
+        for (&(sensor_idx, sight_idx), is_blocked) in xy_slots.iter().zip(blocked) {
+            work[sensor_idx].sight[sight_idx].blocked = is_blocked;
+        }
+    }
+    if let Some(batch_fn) = xyz_batch
+        && !xyz_rays.is_empty()
+    {
+        let blocked = batch_fn(world, &xyz_rays)?;
+        for (&(sensor_idx, sight_idx), is_blocked) in xyz_slots.iter().zip(blocked) {
+            work[sensor_idx].sight[sight_idx].blocked = is_blocked;
+        }
+    }
+
+    for item in &mut work {
+        if item.sight.windows(2).any(|w| w[0].target > w[1].target) {
+            item.sight.sort_by(|a, b| a.target.cmp(&b.target));
+        }
+        let frame = PerceptionFrame {
+            origin: item.origin,
+            forward: item.forward,
+            sight: std::mem::take(&mut item.sight),
+            sounds: sounds
+                .iter()
+                .filter(|s| s.source != item.id)
+                .cloned()
+                .collect(),
         };
         if let Some(pass) = &mut pass {
-            pass.record(&id, context.tick, &frame);
+            pass.record(&item.id, context.tick, &frame);
         }
-        let previous = world.get::<PerceptionState>(&id).unwrap().memories.clone();
+        item.frame = Some(frame);
+    }
+
+    let tick = context.tick;
+    let resolve_item = |world_ref: &EngineWorld, item: &mut SensorWork| -> Result<(), String> {
+        let source = world_ref.get_by_handle::<Perception>(item.handle).unwrap();
+        let frame = item.frame.take().unwrap();
+        let previous = std::mem::take(&mut item.previous);
         let (memories, selected) = resolve(source, &previous, &frame);
         let state = PerceptionState {
-            source_hash: engine_core::canonical_hash(source)?,
-            sampled_tick: context.tick,
+            source_hash: validation::source_hash(source)?,
+            sampled_tick: tick,
             frame: Some(frame),
             previous,
             memories,
             selected,
         };
         validation::pair(source, &state)?;
-        updates.push((id, state));
+        item.state = Some(state);
+        Ok(())
+    };
+
+    if work.len() >= PARALLEL_PERCEPTION_RESOLVE_THRESHOLD && crate::parallel::worker_count() > 1 {
+        let world_ref: &EngineWorld = &*world;
+        crate::parallel::try_for_each_chunk_mut(&mut work, 1, |_, chunk| {
+            for item in chunk.iter_mut() {
+                resolve_item(world_ref, item)?;
+            }
+            Ok::<(), String>(())
+        })?;
+    } else {
+        let world_ref: &EngineWorld = &*world;
+        for item in &mut work {
+            resolve_item(world_ref, item)?;
+        }
     }
-    for (id, state) in updates {
-        world.insert(&id, state)?;
+
+    for item in work {
+        let state = item.state.unwrap();
+        if let Some(existing) = world.get_mut_by_handle::<PerceptionState>(item.handle) {
+            *existing = state;
+        } else {
+            world.insert(&item.id, state)?;
+        }
     }
     super::budgeted::commit(world, pass)?;
     world
@@ -298,4 +408,97 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         .pending
         .retain(|s| s.delivery_tick > context.tick);
     Ok(())
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::*;
+    use engine_core::{EngineBuilder, InputState, Transform};
+    use engine_model::{EntityDef, Scene};
+    use serde_json::json;
+
+    #[test]
+    fn parallel_multi_sensor_perception_matches_sequential_bit_exact() {
+        let mut entities = BTreeMap::new();
+        for i in 0..8usize {
+            entities.insert(
+                format!("f6010000-0000-4000-8000-{i:012}"),
+                EntityDef {
+                    label: format!("Sensor {i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            engine_model::TRANSFORM.into(),
+                            json!(Transform {
+                                translation: [0.0, i as f32 * 0.5, 0.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            PERCEPTION.into(),
+                            json!(Perception {
+                                dimension: PerceptionDimension::Xyz,
+                                range: 25.0,
+                                cone_cos: 0.2,
+                                forward: [1.0, 0.0, 0.0],
+                                memory_ticks: 16,
+                                occlusion: false,
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            );
+        }
+        for i in 0..24usize {
+            entities.insert(
+                format!("f6020000-0000-4000-8000-{i:012}"),
+                EntityDef {
+                    label: format!("Target {i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            engine_model::TRANSFORM.into(),
+                            json!(Transform {
+                                translation: [
+                                    4.0 + (i % 6) as f32 * 2.0,
+                                    (i / 6) as f32 * 0.7,
+                                    0.0
+                                ],
+                                ..Default::default()
+                            }),
+                        ),
+                        (PERCEPTION_TARGET.into(), json!(PerceptionTarget::default())),
+                    ]),
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "f6000000-0000-4000-8000-000000000000".into(),
+            label: "Parallel perception determinism".into(),
+            entities,
+        };
+        let build = || {
+            let mut b = EngineBuilder::new();
+            b.add_plugin(crate::FeaturesPlugin).unwrap();
+            b.add_plugin(PerceptionPlugin).unwrap();
+            b.build(scene.clone(), 17).unwrap()
+        };
+        let mut run_a = build();
+        let mut run_b = build();
+        for tick in 0..8 {
+            run_a.step(InputState::default()).unwrap();
+            run_b.step(InputState::default()).unwrap();
+            assert_eq!(
+                run_a.state_hash().unwrap(),
+                run_b.state_hash().unwrap(),
+                "multi-sensor perception mismatch at tick {tick}"
+            );
+        }
+        let cp = run_a.checkpoint().unwrap();
+        let mut restored = build();
+        restored.restore(cp).unwrap();
+        assert_eq!(restored.state_hash().unwrap(), run_a.state_hash().unwrap());
+    }
 }

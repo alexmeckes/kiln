@@ -99,16 +99,38 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
     }
     // Only opted-in or formerly opted-in bodies need settings work. Do not
     // allocate a second full-body list for legacy scenes.
-    let mut desired: std::collections::BTreeMap<_, _> = w
-        .iter::<BodyMotionSettings3d>()
-        .map(|(id, settings)| (id.to_owned(), Some(settings.clone())))
-        .collect();
+    let mut desired: Vec<(
+        usize,
+        engine_core::EntityHandle,
+        Option<BodyMotionSettings3d>,
+    )> = {
+        let state = w.resource::<crate::PhysicsState>().unwrap();
+        w.iter_handles::<BodyMotionSettings3d>()
+            .map(|(handle, settings)| {
+                let id = w.entity_id(handle).unwrap();
+                let idx = state
+                    .links
+                    .index_by_handle_checked(handle, id)
+                    .expect("physics link for BodyMotionSettings3d");
+                (idx, handle, Some(settings.clone()))
+            })
+            .collect()
+    };
     let state = w.resource_mut::<crate::PhysicsState>().unwrap();
     if !state.clean_no_motion_settings {
-        for (id, link) in &state.links {
-            if link.motion_settings.is_some() {
-                desired.entry(id.clone()).or_insert(None);
+        let before_len = desired.len();
+        for (idx, entry) in state.links.entries().iter().enumerate() {
+            if entry.value.motion_settings.is_some()
+                && let Some(handle) = entry.handle
+                && desired[..before_len]
+                    .binary_search_by_key(&idx, |&(i, _, _)| i)
+                    .is_err()
+            {
+                desired.push((idx, handle, None));
             }
+        }
+        if desired.len() > before_len {
+            desired.sort_unstable_by_key(|&(idx, _, _)| idx);
         }
     }
     if desired.is_empty() {
@@ -116,8 +138,8 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
         return Ok(());
     }
     let mut updates = vec![];
-    for (id, settings) in desired {
-        let link = state.links.get_mut(&id).unwrap();
+    for (idx, handle, settings) in desired {
+        let link = &mut state.links.get_index_mut(idx).value;
         let s = settings.clone().unwrap_or_default();
         let changed = s != link.motion_settings.as_deref().cloned().unwrap_or_default();
         let body = &state.world.bodies[link.body];
@@ -151,7 +173,7 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
             body.set_linvel(Vector::from_array(linear), changed);
             body.set_angvel(Vector::from_array(angular), changed);
             link.config.velocity = linear;
-            updates.push((id, link.config.clone()));
+            updates.push((handle, link.config.clone()));
         }
         link.motion_settings = settings.map(Box::new);
     }
@@ -159,7 +181,8 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
         state.invalidate_character_cache();
     }
     state.clean_no_motion_settings = !state.links.values().any(|l| l.motion_settings.is_some());
-    for (id, body) in updates {
+    for (handle, body) in updates {
+        let id = w.entity_id(handle).unwrap().to_owned();
         w.insert(&id, body)?;
     }
     Ok(())

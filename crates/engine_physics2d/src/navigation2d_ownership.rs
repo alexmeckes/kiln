@@ -81,6 +81,7 @@ pub(super) fn synchronize_into(
         same
     };
     let mut push_follower = |count: &mut usize,
+                             handle: engine_core::EntityHandle,
                              id: &str,
                              active: bool,
                              start: [f32; 2],
@@ -88,6 +89,7 @@ pub(super) fn synchronize_into(
                              controller: TopDownController2d| {
         if *count < followers.len() {
             let slot = &mut followers[*count];
+            slot.handle = handle;
             slot.id.clear();
             slot.id.push_str(id);
             slot.active = active;
@@ -96,6 +98,7 @@ pub(super) fn synchronize_into(
             slot.controller = controller;
         } else {
             followers.push(runtime::FollowerSnapshot {
+                handle,
                 id: id.to_owned(),
                 active,
                 start,
@@ -126,7 +129,15 @@ pub(super) fn synchronize_into(
                 missing_states.push(id.to_owned());
             }
             let active = !has_activation || view.is_active();
-            push_follower(&mut count, id, active, start, profile, controller.clone());
+            push_follower(
+                &mut count,
+                view.handle(),
+                id,
+                active,
+                start,
+                profile,
+                controller.clone(),
+            );
         }
         for id in missing_states {
             world.insert(
@@ -185,8 +196,12 @@ pub(super) fn synchronize_into(
         if !old.contains(id) {
             stop(world, id)?;
         }
+        let handle = world
+            .entity_handle(id)
+            .expect("live NavigationAgent2d handle");
         push_follower(
             &mut count,
+            handle,
             id,
             world.is_entity_active(id),
             start,

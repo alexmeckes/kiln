@@ -371,6 +371,7 @@ impl CharacterQueryCache {
 }
 
 struct CharacterStepInput {
+    handle: EntityHandle,
     id: String,
     config: CharacterController,
     motor: CharacterMotor,
@@ -383,7 +384,7 @@ struct CharacterStepInput {
 struct CharacterScratch3d {
     inputs: Vec<CharacterStepInput>,
     platforms: Vec<String>,
-    updates: Vec<(String, CharacterMotor, bool, bool)>,
+    updates: Vec<(EntityHandle, String, CharacterMotor, bool, bool)>,
     push_receipts: Vec<(String, CharacterPushState)>,
     push_collisions: Vec<rapier3d::control::CharacterCollision>,
 }
@@ -452,13 +453,24 @@ fn step_with_scratch(
         if !view.is_active() {
             continue;
         }
+        let handle = view.handle();
         let id = view.id();
         scratch.inputs.push(CharacterStepInput {
+            handle,
             id: id.to_owned(),
             config: config.clone(),
             motor: view.get::<CharacterMotor>().unwrap().clone(),
             motion: if has_motion {
-                character_motion::request_for_step(world, id)
+                view.get::<CharacterMotion>().map(|motion| {
+                    motion
+                        .request
+                        .clone()
+                        .unwrap_or(character_motion::CharacterMotionRequest {
+                            tick: world.tick(),
+                            displacement: [0.; 3],
+                            delta_yaw: 0.,
+                        })
+                })
             } else {
                 None
             },
@@ -551,6 +563,7 @@ fn step_with_scratch(
             });
         let has_collision_exceptions = !physics.collision_exceptions.is_empty();
         for CharacterStepInput {
+            handle: entity_handle,
             id,
             config,
             mut motor,
@@ -559,7 +572,10 @@ fn step_with_scratch(
             push,
         } in scratch.inputs.drain(..)
         {
-            let link = &physics.links[&id];
+            let link = physics
+                .links
+                .get_by_handle_checked(entity_handle, &id)
+                .expect("character physics link");
             let handle = link.body;
             let shape = physics.world.colliders[link.collider].shape();
             let start = *physics.world.bodies[handle].position();
@@ -913,6 +929,7 @@ fn step_with_scratch(
                 destination.rotation =
                     Rotation::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]);
                 motion_receipts.push(character_motion::PendingMotion {
+                    handle: entity_handle,
                     id: id.clone(),
                     request,
                     start_translation: start.translation.to_array(),
@@ -942,20 +959,22 @@ fn step_with_scratch(
                     )?,
                 ));
             }
-            scratch.updates.push((id, motor, jumped, landed));
+            scratch
+                .updates
+                .push((entity_handle, id, motor, jumped, landed));
         }
         physics.character_cache = Some(cache);
     }
     for (id, state) in scratch.push_receipts.drain(..) {
         world.insert(&id, state)?;
     }
-    for (id, motor, jumped, landed) in scratch.updates.drain(..) {
+    for (handle, id, motor, jumped, landed) in scratch.updates.drain(..) {
         validate_motor(&motor)?;
         let unchanged = world
-            .get::<CharacterMotor>(&id)
+            .get_by_handle::<CharacterMotor>(handle)
             .is_some_and(|existing| same_character_motor_bits(existing, &motor));
         if !unchanged {
-            *world.get_mut::<CharacterMotor>(&id).unwrap() = motor;
+            *world.get_mut_by_handle::<CharacterMotor>(handle).unwrap() = motor;
         }
         if jumped {
             world.emit(

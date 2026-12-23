@@ -173,18 +173,21 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         if has_joints {
             for (view, config) in world.iter_views_with::<PhysicsJoint2d>() {
                 let id = view.id();
+                let handle = view.handle();
                 let generation = view.generation();
-                let a = physics
-                    .links
-                    .get(&config.body_a)
+                let a = world
+                    .entity_handle(&config.body_a)
+                    .and_then(|h| physics.links.get_by_handle_checked(h, &config.body_a))
+                    .or_else(|| physics.links.get(&config.body_a))
                     .ok_or("Missing joint body_a after reconciliation")?
                     .body;
-                let b = physics
-                    .links
-                    .get(&config.body_b)
+                let b = world
+                    .entity_handle(&config.body_b)
+                    .and_then(|h| physics.links.get_by_handle_checked(h, &config.body_b))
+                    .or_else(|| physics.links.get(&config.body_b))
                     .ok_or("Missing joint body_b after reconciliation")?
                     .body;
-                if let Some(link) = physics.joints.get(id) {
+                if let Some(link) = physics.joints.get_by_handle_checked(handle, id) {
                     matched += 1;
                     if link.generation == generation
                         && &link.config == config

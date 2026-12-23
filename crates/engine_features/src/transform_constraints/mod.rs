@@ -251,14 +251,21 @@ pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), S
     let order = world_order(world)?;
     crate::runtime_tweens::validate_target_authority(world)?;
     let mut outputs = BTreeMap::new();
+    let mut output_handles: Vec<(engine_core::EntityHandle, Transform)> = Vec::new();
     let mut states = vec![];
     for id in order {
-        if !world.is_entity_active(&id) {
+        let Some(handle) = world.entity_handle(&id) else {
+            continue;
+        };
+        if !world
+            .entity_view_by_handle(handle)
+            .is_some_and(|v| v.is_active())
+        {
             continue;
         }
-        let c = world.get::<TransformConstraint>(&id).unwrap();
+        let c = world.get_by_handle::<TransformConstraint>(handle).unwrap();
         let mut s = world
-            .get::<TransformConstraintState>(&id)
+            .get_by_handle::<TransformConstraintState>(handle)
             .cloned()
             .map(Ok)
             .unwrap_or_else(|| new_state(world, &id))?;
@@ -274,16 +281,19 @@ pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), S
         if *c != s.sampled {
             s.status = TransformConstraintStatus::SourceChanged;
         } else if world.entity_lifetime(&s.target.entity_id).as_ref() != Some(&s.target)
-            || world.get::<Transform>(&s.target.entity_id).is_none()
+            || world
+                .entity_handle(&s.target.entity_id)
+                .and_then(|h| world.get_by_handle::<Transform>(h))
+                .is_none()
         {
             s.status = TransformConstraintStatus::TargetExpired;
         } else if c.enabled && c.weight > 0. {
             s.input_local = world
-                .get::<Transform>(&id)
+                .get_by_handle::<Transform>(handle)
                 .ok_or("Missing constraint transform")?
                 .clone();
             s.parent_world = world
-                .parent(&id)
+                .parent_by_handle(handle)
                 .map(|p| world_matrix_live(world, p, &outputs))
                 .transpose()?
                 .map(decompose)
@@ -316,18 +326,19 @@ pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), S
             } else {
                 TransformConstraintStatus::Ready
             };
+            output_handles.push((handle, solved.output.clone()));
             outputs.insert(id.clone(), solved.output);
         }
         validate_state(&s)?;
-        states.push((id, s));
+        states.push((handle, id, s));
     }
     // All dependency reads, authority, frame bounds and outputs succeeded before
     // any write. These typed replacements cannot fail after this preflight.
-    for (id, output) in outputs {
-        *world.get_mut::<Transform>(&id).unwrap() = output;
+    for (handle, output) in output_handles {
+        *world.get_mut_by_handle::<Transform>(handle).unwrap() = output;
     }
-    for (id, s) in states {
-        if let Some(slot) = world.get_mut::<TransformConstraintState>(&id) {
+    for (handle, id, s) in states {
+        if let Some(slot) = world.get_mut_by_handle::<TransformConstraintState>(handle) {
             *slot = s;
         } else {
             world.insert(&id, s)?;
@@ -337,16 +348,20 @@ pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), S
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if (!world.has_component_type::<TransformConstraint>()
-        || world.iter::<TransformConstraint>().next().is_none())
+        || world.iter_handles::<TransformConstraint>().next().is_none())
         && (!world.has_component_type::<TransformConstraintState>()
-            || world.iter::<TransformConstraintState>().next().is_none())
+            || world
+                .iter_handles::<TransformConstraintState>()
+                .next()
+                .is_none())
     {
         return Ok(());
     }
     world_order(world)?;
-    for (id, _) in world.iter::<TransformConstraint>() {
+    for (handle, _) in world.iter_handles::<TransformConstraint>() {
+        let id = world.entity_id(handle).unwrap();
         let s = world
-            .get::<TransformConstraintState>(id)
+            .get_by_handle::<TransformConstraintState>(handle)
             .ok_or("Constraint missing saved state; restore cannot initialize it")?;
         validate_state(s)?;
         world.validate_entity_lifetime_history(&s.owner)?;

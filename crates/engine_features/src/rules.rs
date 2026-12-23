@@ -577,16 +577,15 @@ impl Plugin for RulesPlugin {
 }
 
 fn validate_rules_world(world: &EngineWorld) -> Result<(), String> {
-    let ids = world.query::<RuleSet>();
-    if ids.len() > MAX_RULE_ENTITIES {
-        return Err(format!(
-            "Scene exceeds maximum of {MAX_RULE_ENTITIES} entities with {RULES}"
-        ));
-    }
-    for id in &ids {
-        if let Some(set) = world.get::<RuleSet>(id) {
-            validate_rule_set(set)?;
+    let mut count = 0usize;
+    for (_, set) in world.iter_handles::<RuleSet>() {
+        count += 1;
+        if count > MAX_RULE_ENTITIES {
+            return Err(format!(
+                "Scene exceeds maximum of {MAX_RULE_ENTITIES} entities with {RULES}"
+            ));
         }
+        validate_rule_set(set)?;
     }
     if let Some(state) = world.resource::<RulesState>() {
         validate_rules_state(state)?;
@@ -625,8 +624,35 @@ fn conditions_match(conditions: &[RuleCondition], state: &RulesState, cooldown: 
 }
 
 fn step_rules(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String> {
-    let entity_ids = world.query::<RuleSet>();
-    if entity_ids.len() > MAX_RULE_ENTITIES {
+    if !world.has_component_type::<RuleSet>() {
+        let mut state = world
+            .resource::<RulesState>()
+            .ok_or("RulesState resource missing")?
+            .clone();
+        state.last_fired.clear();
+        let promoted = std::mem::take(&mut state.next_tick_signals);
+        if state.signals.len() + promoted.len() > MAX_RULE_SIGNALS {
+            return Err(format!(
+                "RulesState signals capacity ({MAX_RULE_SIGNALS}) exceeded"
+            ));
+        }
+        state.signals.extend(promoted);
+        for cooldown in state.rule_cooldowns.values_mut() {
+            *cooldown = cooldown.saturating_sub(1);
+        }
+        state.rule_cooldowns.retain(|_, remaining| *remaining > 0);
+        state.signals.clear();
+        validate_rules_state(&state)?;
+        *world
+            .resource_mut::<RulesState>()
+            .ok_or("RulesState resource missing")? = state;
+        return Ok(());
+    }
+    let entity_entries: Vec<(engine_core::EntityHandle, String)> = world
+        .iter_handles::<RuleSet>()
+        .map(|(h, _)| (h, world.entity_id(h).unwrap().to_owned()))
+        .collect();
+    if entity_entries.len() > MAX_RULE_ENTITIES {
         return Err(format!(
             "Scene exceeds maximum of {MAX_RULE_ENTITIES} entities with {RULES}"
         ));
@@ -649,11 +675,17 @@ fn step_rules(world: &mut EngineWorld, tick: &TickContext) -> Result<(), String>
 
     let mut fired_keys_this_tick: BTreeSet<String> = BTreeSet::new();
 
-    for entity_id in entity_ids {
-        if !world.contains(&entity_id) || !world.is_entity_active(&entity_id) {
+    for (handle, entity_id) in entity_entries {
+        let Some(view) = world
+            .entity_view_by_handle(handle)
+            .filter(|v| v.id() == entity_id.as_str())
+        else {
+            continue;
+        };
+        if !view.is_active() {
             continue;
         }
-        let Some(rule_set) = world.get::<RuleSet>(&entity_id).cloned() else {
+        let Some(rule_set) = view.get::<RuleSet>().cloned() else {
             continue;
         };
         if !rule_set.enabled {

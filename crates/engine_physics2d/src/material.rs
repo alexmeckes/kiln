@@ -93,13 +93,14 @@ pub fn physics_material(world: &EngineWorld, id: &str) -> Result<PhysicsMaterial
     })
 }
 pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
-    let desired: BTreeMap<String, PhysicsMaterial2d> = world
-        .iter::<PhysicsMaterial2d>()
-        .map(|(id, material)| (id.to_owned(), material.clone()))
+    let desired: BTreeMap<engine_core::EntityHandle, PhysicsMaterial2d> = world
+        .iter_handles::<PhysicsMaterial2d>()
+        .map(|(handle, material)| (handle, material.clone()))
         .collect();
     let state = world.resource_mut::<crate::state::PhysicsState>().unwrap();
-    for (id, link) in &mut state.links {
-        let material = desired.get(id);
+    for entry in state.links.entries_mut() {
+        let link = &mut entry.value;
+        let material = entry.handle.and_then(|h| desired.get(&h));
         let values = resolved(
             link.collider_config.friction,
             link.collider_config.restitution,
