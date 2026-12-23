@@ -333,37 +333,96 @@ fn validate_scene(s: &Scene) -> Vec<Diagnostic> {
         .map(|e| vec![Diagnostic::new("sprite_skin2d", "/entities", e)])
         .unwrap_or_default()
 }
+fn validate_deformed_sprite_skin(s: &RenderSpriteSkin2d, owner: Mat4) -> Result<(), String> {
+    validate(&s.source)?;
+    if s.bone_world.len() != s.source.bones.len() {
+        return Err("Sprite skin palette size mismatch".into());
+    }
+    let inverse = sprite_planar_matrix(owner)?.inverse();
+    let mut palette = [Mat3::IDENTITY; 32];
+    for ((dst, frame), bone) in palette.iter_mut().zip(&s.bone_world).zip(&s.source.bones) {
+        let frame = Mat3::from_cols_array_2d(frame);
+        if !affine(frame) {
+            return Err("Sprite palette has invalid planar frame".into());
+        }
+        *dst = inverse * frame * Mat3::from_cols_array_2d(&bone.inverse_bind);
+    }
+    for v in &s.source.vertices {
+        let mut p = Vec2::ZERO;
+        let sum: f32 = v.weights.iter().sum();
+        for i in 0..4 {
+            if v.weights[i] > 0. {
+                p += palette[usize::from(v.joints[i])]
+                    .transform_point2(Vec2::from_array(v.position))
+                    * (v.weights[i] / sum);
+            }
+        }
+        if !p.is_finite() || p.abs().max_element() > 100000. {
+            return Err("Deformed sprite vertex exceeds finite local bounds".into());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn presentation(
     w: &EngineWorld,
     id: &str,
 ) -> Result<Option<RenderSpriteSkin2d>, String> {
-    w.get::<SpriteSkin2d>(id)
-        .map(|s| {
-            if w.get::<crate::Sprite>(id).is_none()
-                || w.get::<crate::Mesh>(id).is_some()
-                || w.get::<crate::Skin>(id).is_some()
-                || w.get::<crate::Tilemap>(id).is_some()
-            {
-                return Err("Sprite skin needs exclusive Sprite geometry".into());
+    let mut slot = None;
+    presentation_into(w, id, &mut slot)?;
+    Ok(slot.map(|boxed| *boxed))
+}
+
+pub(crate) fn presentation_into(
+    w: &EngineWorld,
+    id: &str,
+    dst: &mut Option<Box<RenderSpriteSkin2d>>,
+) -> Result<(), String> {
+    let Some(s) = w.get::<SpriteSkin2d>(id) else {
+        *dst = None;
+        return Ok(());
+    };
+    if w.get::<crate::Sprite>(id).is_none()
+        || w.get::<crate::Mesh>(id).is_some()
+        || w.get::<crate::Skin>(id).is_some()
+        || w.get::<crate::Tilemap>(id).is_some()
+    {
+        return Err("Sprite skin needs exclusive Sprite geometry".into());
+    }
+    let mut target = match dst.take() {
+        Some(mut boxed) => {
+            boxed.source.bones.truncate(s.bones.len());
+            for (dst_bone, src_bone) in boxed.source.bones.iter_mut().zip(&s.bones) {
+                dst_bone.entity.clone_from(&src_bone.entity);
+                dst_bone.inverse_bind = src_bone.inverse_bind;
             }
-            let bone_world = s
-                .bones
-                .iter()
-                .map(|b| {
-                    if w.get::<Transform>(&b.entity).is_none() {
-                        return Err("Sprite bone is missing Transform".into());
-                    }
-                    Ok(sprite_planar_matrix(w.world_matrix(&b.entity)?)?.to_cols_array_2d())
-                })
-                .collect::<Result<_, String>>()?;
-            let result = RenderSpriteSkin2d {
-                source: s.clone(),
-                bone_world,
-            };
-            deform_sprite_skin(&result, w.world_matrix(id)?)?;
-            Ok(result)
-        })
-        .transpose()
+            if boxed.source.bones.len() < s.bones.len() {
+                boxed
+                    .source
+                    .bones
+                    .extend(s.bones[boxed.source.bones.len()..].iter().cloned());
+            }
+            boxed.source.vertices.clone_from(&s.vertices);
+            boxed.source.triangles.clone_from(&s.triangles);
+            boxed.bone_world.clear();
+            boxed
+        }
+        None => Box::new(RenderSpriteSkin2d {
+            source: s.clone(),
+            bone_world: Vec::with_capacity(s.bones.len()),
+        }),
+    };
+    for b in &s.bones {
+        if w.get::<Transform>(&b.entity).is_none() {
+            return Err("Sprite bone is missing Transform".into());
+        }
+        target
+            .bone_world
+            .push(sprite_planar_matrix(w.world_matrix(&b.entity)?)?.to_cols_array_2d());
+    }
+    validate_deformed_sprite_skin(&target, w.world_matrix(id)?)?;
+    *dst = Some(target);
+    Ok(())
 }
 pub(crate) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     b.register_component::<SpriteSkin2d>(SPRITE_SKIN2D,json!({"requires":["engine.sprite@1","engine.transform3d@1"],"entity_references":["/bones/*/entity"],"description":"Read-only planar weighted sprite mesh; existing Transform/Rig animation supplies bones. Sprite owns atlas,tint,layer,filter and flips; mesh-local meter geometry replaces Sprite size/anchor. No collision deformation. 128skins/32768vertices per scene.","fields":{"bones":"1..32 distinct {entity:Transform UUID,inverse_bind:column-major affine3x3}","vertices":"3..512 {position:XY meters +/-10000,uv:frame-relative top-left0..1,joints:4u16,weights:4 nonnegative floats sum1}","triangles":"1..1024 triples of distinct vertex indices; nondegenerate source area"}}),validate)?;

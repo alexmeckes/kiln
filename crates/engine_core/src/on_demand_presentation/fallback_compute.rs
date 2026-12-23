@@ -305,7 +305,15 @@ impl OnDemandPresentation {
                                 world_matrix,
                             });
                         } else {
-                            let mut row = cached.clone();
+                            let mut row = if let Some(mut slot) = scratch.take_reusable(&cached.id)
+                            {
+                                crate::world_presentation::clone_render_entity_in_place(
+                                    &mut slot, cached,
+                                );
+                                slot
+                            } else {
+                                cached.clone()
+                            };
                             row.translation = transform.translation;
                             row.rotation = transform.rotation;
                             row.scale = transform.scale;
@@ -315,7 +323,7 @@ impl OnDemandPresentation {
                         }
                     } else {
                         full_rebuilt += 1;
-                        let row = if let Some(mut slot) = scratch.reuse_pool.pop() {
+                        let row = if let Some(mut slot) = scratch.take_reusable(id) {
                             world.update_presentation_row_in_place(id, meta, &mut slot)?;
                             slot
                         } else {
@@ -326,7 +334,7 @@ impl OnDemandPresentation {
                             scratch.gated_fresh.push(row);
                         } else {
                             let base_opt = (!rows.base_mirrors_published).then(|| {
-                                if let Some(mut slot) = scratch.reuse_pool.pop() {
+                                if let Some(mut slot) = scratch.take_reusable(id) {
                                     let _ =
                                         world.update_presentation_row_in_place(id, meta, &mut slot);
                                     slot
@@ -340,7 +348,19 @@ impl OnDemandPresentation {
                 }
             }
             let modifiers_run = if !scratch.gated_fresh.is_empty() {
-                scratch.derived_scratch.clone_from(&scratch.gated_fresh);
+                scratch.derived_scratch.clear();
+                scratch.derived_scratch.reserve(scratch.gated_fresh.len());
+                for fresh in &scratch.gated_fresh {
+                    let row = if let Some(mut slot) =
+                        super::scratch::take_reusable_from(&mut scratch.reuse_pool, &fresh.id)
+                    {
+                        crate::world_presentation::clone_render_entity_in_place(&mut slot, fresh);
+                        slot
+                    } else {
+                        fresh.clone()
+                    };
+                    scratch.derived_scratch.push(row);
+                }
                 let ran = world.run_presentation_modifiers(&mut scratch.derived_scratch, select)?;
                 let had_unmatched_full = !scratch.full_patches.is_empty();
                 scratch.full_patches.reserve(scratch.gated_fresh.len());

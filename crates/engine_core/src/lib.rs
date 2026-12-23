@@ -216,3 +216,6 @@ mod on_demand_presentation_tests;
 
 #[cfg(test)]
 mod sprite_live_validation_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod zero_alloc_step_tests;

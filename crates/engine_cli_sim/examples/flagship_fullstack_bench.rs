@@ -171,6 +171,27 @@ const FLAGSHIP_GAMES: &[GameSpec] = &[
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct AllocSiteBreakdown {
+    name: String,
+    kind: String,
+    allocs_per_tick: f64,
+    bytes_per_tick: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AllocBreakdown {
+    sample_ticks: u32,
+    measured_allocs_per_tick: f64,
+    measured_bytes_per_tick: f64,
+    attributed_allocs_per_tick: f64,
+    attributed_bytes_per_tick: f64,
+    unattributed_allocs_per_tick: f64,
+    unattributed_bytes_per_tick: f64,
+    phases: Vec<AllocSiteBreakdown>,
+    systems: Vec<AllocSiteBreakdown>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct GameBenchmarkResult {
     game: String,
     display_name: String,
@@ -198,6 +219,8 @@ struct GameBenchmarkResult {
     final_state_hash: String,
     final_fast_state_hash: String,
     deterministic_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alloc_breakdown: Option<AllocBreakdown>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,6 +243,7 @@ struct CliArgs {
     compare: Option<PathBuf>,
     max_regression_pct: f64,
     repo_root: Option<PathBuf>,
+    alloc_breakdown: bool,
 }
 
 fn format_validation_policy(policy: ValidationPolicy) -> String {
@@ -237,6 +261,7 @@ fn print_usage() {
            --ticks <N>                 Measured ticks per game (default: {DEFAULT_TICKS})\n\
            --warmup <N>                Warmup ticks before measurement (default: {DEFAULT_WARMUP})\n\
            --validation <policy>       auto (default: for_build), full, or periodic:N\n\
+           --alloc-breakdown           Emit per-phase and per-system allocation breakdown\n\
            --json <path>               Write structured JSON report to <path> (or '-' for stdout)\n\
            --compare <baseline.json>   Compare results against a baseline JSON report\n\
            --max-regression-pct <F>    Maximum allowed regression percentage (default: {DEFAULT_MAX_REGRESSION_PCT})\n\
@@ -255,12 +280,16 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut compare = None;
     let mut max_regression_pct = DEFAULT_MAX_REGRESSION_PCT;
     let mut repo_root = None;
+    let mut alloc_breakdown = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 print_usage();
                 std::process::exit(0);
+            }
+            "--alloc-breakdown" => {
+                alloc_breakdown = true;
             }
             "--games" => {
                 let value = args
@@ -344,6 +373,7 @@ fn parse_args() -> Result<CliArgs, String> {
         compare,
         max_regression_pct,
         repo_root,
+        alloc_breakdown,
     })
 }
 
@@ -706,12 +736,131 @@ fn build_simulation(
     Ok(sim)
 }
 
+fn collect_alloc_breakdown(
+    spec: GameSpec,
+    scene_json: &str,
+    assets_dir: &Path,
+    warmup_ticks: u32,
+    measured_ticks: u32,
+    validation: ValidationPolicy,
+    measured_totals: (f64, f64),
+) -> Result<AllocBreakdown, String> {
+    let (measured_allocs_per_tick, measured_bytes_per_tick) = measured_totals;
+    let sample_ticks = measured_ticks.max(1);
+    let total_ticks = warmup_ticks + sample_ticks;
+
+    let mut phase_allocs: BTreeMap<String, f64> = BTreeMap::new();
+    let mut system_allocs: BTreeMap<String, f64> = BTreeMap::new();
+    let mut phase_bytes: BTreeMap<String, f64> = BTreeMap::new();
+    let mut system_bytes: BTreeMap<String, f64> = BTreeMap::new();
+
+    // Pass A: exact allocation call counts per engine phase & system via step_profiled.
+    let mut sim_calls = build_simulation(scene_json, assets_dir, spec.seed, validation)?;
+    let mut tape_calls: Vec<InputState> = (0..total_ticks)
+        .map(|t| input_for_tick(spec.input_profile, t))
+        .collect();
+    for inp in tape_calls.iter_mut().take(warmup_ticks as usize) {
+        sim_calls
+            .engine_mut()
+            .step_reusing_input(inp)
+            .map_err(|e| format!("{} breakdown warmup failed: {e}", spec.id))?;
+    }
+    let mut call_clock = || ALLOC_CALLS.load(Ordering::Relaxed) as f64;
+    for inp in tape_calls.into_iter().skip(warmup_ticks as usize) {
+        start_alloc_tracking();
+        let (res, profile) = sim_calls.engine_mut().step_profiled(inp, &mut call_clock);
+        let _ = stop_alloc_tracking();
+        res.map_err(|e| format!("{} breakdown call step failed: {e}", spec.id))?;
+        for s in profile.phases {
+            *phase_allocs.entry(s.name).or_insert(0.0) += s.duration_ms;
+        }
+        for s in profile.systems {
+            *system_allocs.entry(s.name).or_insert(0.0) += s.duration_ms;
+        }
+    }
+
+    // Pass B: exact allocation byte counts per engine phase & system via step_profiled.
+    let mut sim_bytes = build_simulation(scene_json, assets_dir, spec.seed, validation)?;
+    let mut tape_bytes: Vec<InputState> = (0..total_ticks)
+        .map(|t| input_for_tick(spec.input_profile, t))
+        .collect();
+    for inp in tape_bytes.iter_mut().take(warmup_ticks as usize) {
+        sim_bytes
+            .engine_mut()
+            .step_reusing_input(inp)
+            .map_err(|e| format!("{} breakdown warmup failed: {e}", spec.id))?;
+    }
+    let mut byte_clock = || ALLOC_BYTES.load(Ordering::Relaxed) as f64;
+    for inp in tape_bytes.into_iter().skip(warmup_ticks as usize) {
+        start_alloc_tracking();
+        let (res, profile) = sim_bytes.engine_mut().step_profiled(inp, &mut byte_clock);
+        let _ = stop_alloc_tracking();
+        res.map_err(|e| format!("{} breakdown byte step failed: {e}", spec.id))?;
+        for s in profile.phases {
+            *phase_bytes.entry(s.name).or_insert(0.0) += s.duration_ms;
+        }
+        for s in profile.systems {
+            *system_bytes.entry(s.name).or_insert(0.0) += s.duration_ms;
+        }
+    }
+
+    let denom = f64::from(sample_ticks);
+    let mut phases: Vec<AllocSiteBreakdown> = phase_allocs
+        .iter()
+        .map(|(name, &calls)| AllocSiteBreakdown {
+            name: name.clone(),
+            kind: "phase".to_owned(),
+            allocs_per_tick: round2(calls / denom),
+            bytes_per_tick: round2(phase_bytes.get(name).copied().unwrap_or(0.0) / denom),
+        })
+        .collect();
+    phases.sort_by(|a, b| {
+        b.allocs_per_tick
+            .total_cmp(&a.allocs_per_tick)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let mut systems: Vec<AllocSiteBreakdown> = system_allocs
+        .iter()
+        .map(|(name, &calls)| AllocSiteBreakdown {
+            name: name.clone(),
+            kind: "system".to_owned(),
+            allocs_per_tick: round2(calls / denom),
+            bytes_per_tick: round2(system_bytes.get(name).copied().unwrap_or(0.0) / denom),
+        })
+        .filter(|s| s.allocs_per_tick > 0.0 || s.bytes_per_tick > 0.0)
+        .collect();
+    systems.sort_by(|a, b| {
+        b.allocs_per_tick
+            .total_cmp(&a.allocs_per_tick)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let attributed_allocs =
+        (phase_allocs.values().sum::<f64>() + system_allocs.values().sum::<f64>()) / denom;
+    let attributed_bytes =
+        (phase_bytes.values().sum::<f64>() + system_bytes.values().sum::<f64>()) / denom;
+
+    Ok(AllocBreakdown {
+        sample_ticks,
+        measured_allocs_per_tick: round2(measured_allocs_per_tick),
+        measured_bytes_per_tick: round2(measured_bytes_per_tick),
+        attributed_allocs_per_tick: round2(attributed_allocs),
+        attributed_bytes_per_tick: round2(attributed_bytes),
+        unattributed_allocs_per_tick: round2(measured_allocs_per_tick - attributed_allocs),
+        unattributed_bytes_per_tick: round2(measured_bytes_per_tick - attributed_bytes),
+        phases,
+        systems,
+    })
+}
+
 fn run_game_benchmark(
     spec: GameSpec,
     repo_root: &Path,
     warmup_ticks: u32,
     measured_ticks: u32,
     validation: ValidationPolicy,
+    include_alloc_breakdown: bool,
 ) -> Result<GameBenchmarkResult, String> {
     let scene_full_path = repo_root.join(spec.scene_rel_path);
     let assets_dir = scene_full_path
@@ -901,6 +1050,22 @@ fn run_game_benchmark(
     let fast_restore_us = percentile_sorted(&restore_us, 0.50);
 
     let ticks_f = f64::from(measured_ticks);
+    let allocs_per_tick = total_alloc_calls as f64 / ticks_f;
+    let bytes_per_tick = total_alloc_bytes as f64 / ticks_f;
+    let alloc_breakdown = if include_alloc_breakdown {
+        Some(collect_alloc_breakdown(
+            spec,
+            &prepared.json_text,
+            &assets_dir,
+            warmup_ticks,
+            measured_ticks,
+            validation,
+            (allocs_per_tick, bytes_per_tick),
+        )?)
+    } else {
+        None
+    };
+
     Ok(GameBenchmarkResult {
         game: spec.id.to_owned(),
         display_name: spec.display_name.to_owned(),
@@ -917,8 +1082,8 @@ fn run_game_benchmark(
         step_p95_ms: round4(step_p95_ms),
         step_mean_ms: round4(step_mean_ms),
         ticks_per_sec: round2(ticks_per_sec),
-        allocs_per_tick: round2(total_alloc_calls as f64 / ticks_f),
-        bytes_per_tick: round2(total_alloc_bytes as f64 / ticks_f),
+        allocs_per_tick: round2(allocs_per_tick),
+        bytes_per_tick: round2(bytes_per_tick),
         presentation_ref_entities,
         fast_state_hash_us: round2(fast_state_hash_us),
         state_hash_us: round2(state_hash_us),
@@ -928,6 +1093,7 @@ fn run_game_benchmark(
         final_state_hash,
         final_fast_state_hash,
         deterministic_verified,
+        alloc_breakdown,
     })
 }
 
@@ -1039,7 +1205,14 @@ fn run() -> Result<(), String> {
 
     let mut results = Vec::with_capacity(specs.len());
     for spec in specs {
-        let res = run_game_benchmark(spec, &repo_root, args.warmup, args.ticks, args.validation)?;
+        let res = run_game_benchmark(
+            spec,
+            &repo_root,
+            args.warmup,
+            args.ticks,
+            args.validation,
+            args.alloc_breakdown,
+        )?;
         results.push(res);
     }
 

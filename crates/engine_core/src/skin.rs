@@ -97,23 +97,39 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
 }
 
 pub(crate) fn presentation(world: &EngineWorld, id: &str) -> Result<Option<RenderSkin>, String> {
-    world
-        .get::<Skin>(id)
-        .map(|skin| {
-            let joint_world_matrices = skin
-                .joints
-                .iter()
-                .map(|joint| {
-                    if world.get::<Transform>(joint).is_none() {
-                        return Err(format!("Skin {id} references missing joint {joint}"));
-                    }
-                    Ok(world.world_matrix(joint)?.to_cols_array_2d())
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(RenderSkin {
-                skin_index: skin.skin_index,
-                joint_world_matrices,
-            })
-        })
-        .transpose()
+    let mut slot = None;
+    presentation_into(world, id, &mut slot)?;
+    Ok(slot.map(|boxed| *boxed))
+}
+
+pub(crate) fn presentation_into(
+    world: &EngineWorld,
+    id: &str,
+    dst: &mut Option<Box<RenderSkin>>,
+) -> Result<(), String> {
+    let Some(skin) = world.get::<Skin>(id) else {
+        *dst = None;
+        return Ok(());
+    };
+    let mut target = match dst.take() {
+        Some(mut boxed) => {
+            boxed.joint_world_matrices.clear();
+            boxed
+        }
+        None => Box::new(RenderSkin {
+            skin_index: skin.skin_index,
+            joint_world_matrices: Vec::with_capacity(skin.joints.len()),
+        }),
+    };
+    target.skin_index = skin.skin_index;
+    for joint in &skin.joints {
+        if world.get::<Transform>(joint).is_none() {
+            return Err(format!("Skin {id} references missing joint {joint}"));
+        }
+        target
+            .joint_world_matrices
+            .push(world.world_matrix(joint)?.to_cols_array_2d());
+    }
+    *dst = Some(target);
+    Ok(())
 }

@@ -1185,6 +1185,28 @@ pub(crate) fn check_insert_wire(value: &impl Serialize) -> Result<InsertWireStat
     })
 }
 
+/// Zero-DOM streaming component wire check matching `encode_checked` + `validate_wire_numbers`:
+/// rejects unsafe integers immediately with the exact component error, and requests JSON fallback
+/// only when a non-finite float requires `serde_json`'s `null` deserialization diagnostic.
+pub(crate) fn check_component_wire(
+    value: &impl Serialize,
+    component_name: &str,
+) -> Result<InsertWireStatus, String> {
+    let mut checker = WireChecker {
+        wire_error: false,
+        non_finite: false,
+    };
+    value.serialize(&mut checker).map_err(|error| error.0)?;
+    if checker.wire_error {
+        return Err(format!("Component {component_name}: {WIRE_ERROR}"));
+    }
+    Ok(if checker.non_finite {
+        InsertWireStatus::NeedsJsonFallback
+    } else {
+        InsertWireStatus::Clean
+    })
+}
+
 /// Zero-DOM streaming projection check matching `serde_json::to_value` followed by
 /// `validate_wire_numbers`. Custom `Serialize` errors take precedence over wire-number
 /// errors; non-finite floats map to JSON `null` just as `serde_json::to_value` does.

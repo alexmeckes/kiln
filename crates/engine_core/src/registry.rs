@@ -14,7 +14,14 @@ use std::{
     sync::Arc,
 };
 
-pub(crate) type SnapshotColumnFn = fn(&EcsWorld, &[Entity]) -> Option<Box<dyn Any + Send + Sync>>;
+pub(crate) type SnapshotColumnFn = fn(&EcsWorld, &[Entity]) -> Option<Arc<dyn Any + Send + Sync>>;
+pub(crate) type ValidateTypedStreamingFn =
+    fn(
+        &EcsWorld,
+        Entity,
+        &ComponentRegistry,
+        &str,
+    ) -> Result<Option<Vec<engine_model::Diagnostic>>, String>;
 
 #[derive(Clone)]
 pub(crate) struct ComponentBinding {
@@ -28,6 +35,8 @@ pub(crate) struct ComponentBinding {
     pub(crate) encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
     pub(crate) encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
     pub(crate) check_wire: fn(&EcsWorld, Entity, &str) -> Result<(), String>,
+    pub(crate) can_validate_typed: fn(&ComponentRegistry, &str) -> bool,
+    pub(crate) validate_typed_streaming: ValidateTypedStreamingFn,
     pub(crate) read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world (dyn Any + Sync)>,
     pub(crate) read_ref:
         for<'world> fn(bevy_ecs::world::EntityRef<'world>) -> Option<&'world (dyn Any + Sync)>,

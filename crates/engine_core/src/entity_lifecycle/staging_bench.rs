@@ -150,6 +150,20 @@ pub(crate) fn enter(phase: Phase) -> Option<Span> {
         before: TOTALS.with(Cell::get),
     })
 }
+
+/// Measure exact allocation calls and requested bytes on the current thread during `f`.
+pub(crate) fn count_thread_allocs<R>(f: impl FnOnce() -> R) -> (R, u64, u64) {
+    let was_active = ACTIVE.with(|active| active.replace(true));
+    let before = TOTALS.with(Cell::get);
+    let result = f();
+    let delta = TOTALS.with(Cell::get).since(before);
+    ACTIVE.with(|active| active.set(was_active));
+    (
+        result,
+        delta.allocation_calls,
+        delta.requested_allocation_bytes,
+    )
+}
 impl Drop for Span {
     fn drop(&mut self) {
         let elapsed = self.start.elapsed().as_nanos() as u64;

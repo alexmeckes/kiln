@@ -55,7 +55,7 @@ pub(crate) fn sample<'a>(
     s: &SystemDescriptor,
     w: &EngineWorld,
     admitted: bool,
-    before: &BTreeMap<String, u64>,
+    before: &[(String, u64)],
     gameplay_context: &'a TickContext,
 ) -> Option<std::borrow::Cow<'a, TickContext>> {
     if s.owner.as_ref().is_some_and(|id| !w.is_entity_active(id)) {
@@ -82,9 +82,10 @@ pub(crate) fn sample<'a>(
         return None;
     }
     let clock = w.domain_clock(&p.domain)?;
-    let delta = clock
-        .elapsed_subticks
-        .checked_sub(*before.get(&p.domain)?)?;
+    let before_subticks = before
+        .iter()
+        .find_map(|(name, subticks)| (name == &p.domain).then_some(*subticks))?;
+    let delta = clock.elapsed_subticks.checked_sub(before_subticks)?;
     if delta == 0 {
         return None;
     }

@@ -221,28 +221,10 @@ impl EngineWorld {
         meta: &EntityMeta,
         dst: &mut RenderEntity,
     ) -> Result<(), String> {
-        #[inline]
-        fn update_opt_box<T: Clone>(slot: &mut Option<Box<T>>, src: Option<&T>) {
-            match (slot.as_mut(), src) {
-                (Some(existing), Some(val)) => existing.as_mut().clone_from(val),
-                (None, Some(val)) => *slot = Some(Box::new(val.clone())),
-                (Some(_), None) => *slot = None,
-                (None, None) => {}
-            }
-        }
-        #[inline]
-        fn update_opt_string(slot: &mut Option<String>, src: Option<&String>) {
-            match (slot.as_mut(), src) {
-                (Some(existing), Some(val)) => existing.clone_from(val),
-                (None, Some(val)) => *slot = Some(val.clone()),
-                (Some(_), None) => *slot = None,
-                (None, None) => {}
-            }
-        }
         let entity = self.ecs.entity(meta.entity);
         let (transform, world_matrix) = self.presentation_transform(id, meta)?;
-        let skin = skin::presentation(self, id)?;
-        let sprite_skin = sprite_skin2d::presentation(self, id)?;
+        skin::presentation_into(self, id, &mut dst.skin)?;
+        sprite_skin2d::presentation_into(self, id, &mut dst.sprite_skin)?;
         let shape = entity.get::<Shape>();
         let material = entity.get::<Material>();
         let mesh = entity.get::<Mesh>();
@@ -298,8 +280,6 @@ impl EngineWorld {
         update_opt_box(&mut dst.lightmap, entity.get::<Lightmap>().map(|t| &t.0));
         update_opt_box(&mut dst.debug_draw, entity.get::<DebugDraw>().map(|t| &t.0));
         dst.mesh_node = mesh.and_then(|m| m.node_index);
-        dst.skin = skin.map(Box::new);
-        dst.sprite_skin = sprite_skin.map(Box::new);
         update_opt_box(&mut dst.morph_weights, entity.get::<MorphWeights>());
         dst.roughness = material.map_or(0.65, |m| m.roughness);
         dst.metallic = material.map_or(0., |m| m.metallic);
@@ -308,7 +288,11 @@ impl EngineWorld {
             &mut dst.color_texture,
             material.and_then(|m| m.color_texture.as_ref()),
         );
-        dst.material_features = material.and_then(Material::features).map(Box::new);
+        if let Some(mat) = material {
+            mat.write_features_into(&mut dst.material_features);
+        } else {
+            dst.material_features = None;
+        }
         update_opt_box(&mut dst.surface, entity.get::<Surface>().map(|s| &s.0));
         update_opt_box(
             &mut dst.view_texture,
@@ -328,14 +312,17 @@ impl EngineWorld {
             &mut dst.light2d_receiver,
             entity.get::<Light2dReceiver>().map(|v| &v.0),
         );
-        dst.light2d_occluder = entity.get::<Light2dOccluder>().map(|v| v.0.clone());
-        dst.lod = entity.get::<Lod>().map(|lod| lod.0.clone());
+        update_opt_clone_from(
+            &mut dst.light2d_occluder,
+            entity.get::<Light2dOccluder>().map(|v| &v.0),
+        );
+        update_opt_clone_from(&mut dst.lod, entity.get::<Lod>().map(|lod| &lod.0));
         update_opt_box(&mut dst.mesh_lod, entity.get::<MeshLod>().map(|lod| &lod.0));
         update_opt_box(&mut dst.pixel_snap, entity.get::<PixelSnap>().map(|v| &v.0));
         dst.dither_fade = entity.get::<DitherFade>().map(|v| v.0);
         dst.world_matrix = Some(world_matrix);
-        update_opt_box(&mut dst.sprite, entity.get::<Sprite>());
-        update_opt_box(&mut dst.tilemap, entity.get::<Tilemap>());
+        update_opt_sprite(&mut dst.sprite, entity.get::<Sprite>());
+        update_opt_tilemap(&mut dst.tilemap, entity.get::<Tilemap>());
         update_opt_box(&mut dst.camera2d, entity.get::<Camera2d>());
         Ok(())
     }
@@ -431,4 +418,278 @@ impl EngineWorld {
             camera2d: entity.get::<Camera2d>().map(|v| Box::new(v.clone())),
         })
     }
+}
+
+#[inline]
+fn update_opt_box<T: Clone>(slot: &mut Option<Box<T>>, src: Option<&T>) {
+    match (slot.as_mut(), src) {
+        (Some(existing), Some(val)) => existing.as_mut().clone_from(val),
+        (None, Some(val)) => *slot = Some(Box::new(val.clone())),
+        (Some(_), None) => *slot = None,
+        (None, None) => {}
+    }
+}
+
+#[inline]
+fn update_opt_clone_from<T: Clone>(slot: &mut Option<T>, src: Option<&T>) {
+    match (slot.as_mut(), src) {
+        (Some(existing), Some(val)) => existing.clone_from(val),
+        (None, Some(val)) => *slot = Some(val.clone()),
+        (Some(_), None) => *slot = None,
+        (None, None) => {}
+    }
+}
+
+#[inline]
+fn update_opt_string(slot: &mut Option<String>, src: Option<&String>) {
+    match (slot.as_mut(), src) {
+        (Some(existing), Some(val)) => existing.clone_from(val),
+        (None, Some(val)) => *slot = Some(val.clone()),
+        (Some(_), None) => *slot = None,
+        (None, None) => {}
+    }
+}
+
+#[inline]
+fn update_opt_sprite(slot: &mut Option<Box<Sprite>>, src: Option<&Sprite>) {
+    match (slot.as_deref_mut(), src) {
+        (Some(existing), Some(val)) => {
+            existing.texture.clone_from(&val.texture);
+            existing.size = val.size;
+            existing.anchor = val.anchor;
+            existing.uv_rect = val.uv_rect;
+            existing.flip_x = val.flip_x;
+            existing.flip_y = val.flip_y;
+            existing.tint = val.tint;
+            existing.layer = val.layer;
+            existing.filter.clone_from(&val.filter);
+            existing.orientation = val.orientation;
+            existing.pixel_scale = val.pixel_scale;
+            existing.depth = val.depth;
+            existing.alpha = val.alpha;
+            existing.outline_ids = val.outline_ids;
+            existing.blend = val.blend;
+        }
+        (None, Some(val)) => *slot = Some(Box::new(val.clone())),
+        (Some(_), None) => *slot = None,
+        (None, None) => {}
+    }
+}
+
+#[inline]
+fn update_opt_tilemap(slot: &mut Option<Box<Tilemap>>, src: Option<&Tilemap>) {
+    match (slot.as_deref_mut(), src) {
+        (Some(existing), Some(val)) => {
+            existing.texture.clone_from(&val.texture);
+            existing.tile_size = val.tile_size;
+            existing.atlas_columns = val.atlas_columns;
+            existing.atlas_rows = val.atlas_rows;
+            existing.columns = val.columns;
+            existing.tiles.clone_from(&val.tiles);
+            existing.tint = val.tint;
+            existing.layer = val.layer;
+            existing.filter.clone_from(&val.filter);
+        }
+        (None, Some(val)) => *slot = Some(Box::new(val.clone())),
+        (Some(_), None) => *slot = None,
+        (None, None) => {}
+    }
+}
+
+#[inline]
+fn update_opt_render_skin(
+    slot: &mut Option<Box<crate::RenderSkin>>,
+    src: Option<&crate::RenderSkin>,
+) {
+    match (slot.as_deref_mut(), src) {
+        (Some(existing), Some(val)) => {
+            existing.skin_index = val.skin_index;
+            existing
+                .joint_world_matrices
+                .clone_from(&val.joint_world_matrices);
+        }
+        (None, Some(val)) => *slot = Some(Box::new(val.clone())),
+        (Some(_), None) => *slot = None,
+        (None, None) => {}
+    }
+}
+
+#[inline]
+fn update_opt_render_sprite_skin(
+    slot: &mut Option<Box<crate::RenderSpriteSkin2d>>,
+    src: Option<&crate::RenderSpriteSkin2d>,
+) {
+    match (slot.as_deref_mut(), src) {
+        (Some(existing), Some(val)) => {
+            existing.source.bones.truncate(val.source.bones.len());
+            for (dst_bone, src_bone) in existing.source.bones.iter_mut().zip(&val.source.bones) {
+                dst_bone.entity.clone_from(&src_bone.entity);
+                dst_bone.inverse_bind = src_bone.inverse_bind;
+            }
+            if existing.source.bones.len() < val.source.bones.len() {
+                existing.source.bones.extend(
+                    val.source.bones[existing.source.bones.len()..]
+                        .iter()
+                        .cloned(),
+                );
+            }
+            existing.source.vertices.clone_from(&val.source.vertices);
+            existing.source.triangles.clone_from(&val.source.triangles);
+            existing.bone_world.clone_from(&val.bone_world);
+        }
+        (None, Some(val)) => *slot = Some(Box::new(val.clone())),
+        (Some(_), None) => *slot = None,
+        (None, None) => {}
+    }
+}
+
+#[inline]
+fn update_opt_material_features(
+    slot: &mut Option<Box<crate::RenderMaterialFeatures>>,
+    src: Option<&crate::RenderMaterialFeatures>,
+) {
+    match (slot.as_deref_mut(), src) {
+        (Some(existing), Some(val)) => {
+            existing.shading = val.shading;
+            existing.toon.clone_from(&val.toon);
+            existing.outline.clone_from(&val.outline);
+            existing.opacity = val.opacity;
+            existing.alpha_mode = val.alpha_mode;
+            existing.alpha_cutoff = val.alpha_cutoff;
+            update_opt_string(&mut existing.normal_texture, val.normal_texture.as_ref());
+            existing.normal_scale = val.normal_scale;
+            update_opt_string(
+                &mut existing.metallic_roughness_texture,
+                val.metallic_roughness_texture.as_ref(),
+            );
+            existing.emissive = val.emissive;
+            update_opt_string(
+                &mut existing.emissive_texture,
+                val.emissive_texture.as_ref(),
+            );
+            existing.double_sided = val.double_sided;
+            update_opt_string(
+                &mut existing.occlusion_texture,
+                val.occlusion_texture.as_ref(),
+            );
+            existing.occlusion_strength = val.occlusion_strength;
+            existing.clearcoat = val.clearcoat;
+            existing.clearcoat_roughness = val.clearcoat_roughness;
+            existing.sheen = val.sheen;
+            existing.sheen_roughness = val.sheen_roughness;
+            existing.rim = val.rim;
+            existing.uv_scroll = val.uv_scroll;
+            existing.texture_transforms = val.texture_transforms;
+        }
+        (None, Some(val)) => *slot = Some(Box::new(val.clone())),
+        (Some(_), None) => *slot = None,
+        (None, None) => {}
+    }
+}
+
+/// Deep-copy `src` into `dst` while reusing every heap allocation (`String`, `Box`, `Vec`)
+/// already owned by `dst`. Destructures `RenderEntity` exhaustively so newly added fields
+/// are never missed.
+pub(crate) fn clone_render_entity_in_place(dst: &mut RenderEntity, src: &RenderEntity) {
+    let RenderEntity {
+        id,
+        label,
+        kind,
+        translation,
+        rotation,
+        scale,
+        color,
+        role,
+        active,
+        mesh_id,
+        procedural_mesh,
+        instance_set,
+        instance_burst,
+        gpu_particle_emitter,
+        gpu_particle_state,
+        terrain,
+        environment_lighting,
+        reflection_probe,
+        lightmap,
+        debug_draw,
+        decal,
+        mesh_node,
+        skin,
+        sprite_skin,
+        morph_weights,
+        roughness,
+        metallic,
+        material_override,
+        color_texture,
+        material_features,
+        surface,
+        render_pipeline,
+        view_texture,
+        light,
+        light2d,
+        light2d_environment,
+        light2d_receiver,
+        light2d_occluder,
+        lod,
+        mesh_lod,
+        pixel_snap,
+        dither_fade,
+        world_matrix,
+        sprite,
+        tilemap,
+        camera2d,
+    } = src;
+
+    dst.id.clone_from(id);
+    dst.label.clone_from(label);
+    dst.kind.clone_from(kind);
+    dst.translation = *translation;
+    dst.rotation = *rotation;
+    dst.scale = *scale;
+    dst.color = *color;
+    dst.role.clone_from(role);
+    dst.active = *active;
+    update_opt_string(&mut dst.mesh_id, mesh_id.as_ref());
+    update_opt_box(&mut dst.procedural_mesh, procedural_mesh.as_deref());
+    update_opt_box(&mut dst.instance_set, instance_set.as_deref());
+    update_opt_box(&mut dst.instance_burst, instance_burst.as_deref());
+    update_opt_box(
+        &mut dst.gpu_particle_emitter,
+        gpu_particle_emitter.as_deref(),
+    );
+    update_opt_box(&mut dst.gpu_particle_state, gpu_particle_state.as_deref());
+    update_opt_box(&mut dst.terrain, terrain.as_deref());
+    update_opt_box(
+        &mut dst.environment_lighting,
+        environment_lighting.as_deref(),
+    );
+    update_opt_box(&mut dst.reflection_probe, reflection_probe.as_deref());
+    update_opt_box(&mut dst.lightmap, lightmap.as_deref());
+    update_opt_box(&mut dst.debug_draw, debug_draw.as_deref());
+    update_opt_box(&mut dst.decal, decal.as_deref());
+    dst.mesh_node = *mesh_node;
+    update_opt_render_skin(&mut dst.skin, skin.as_deref());
+    update_opt_render_sprite_skin(&mut dst.sprite_skin, sprite_skin.as_deref());
+    update_opt_box(&mut dst.morph_weights, morph_weights.as_deref());
+    dst.roughness = *roughness;
+    dst.metallic = *metallic;
+    dst.material_override = *material_override;
+    update_opt_string(&mut dst.color_texture, color_texture.as_ref());
+    update_opt_material_features(&mut dst.material_features, material_features.as_deref());
+    update_opt_box(&mut dst.surface, surface.as_deref());
+    update_opt_box(&mut dst.render_pipeline, render_pipeline.as_deref());
+    update_opt_box(&mut dst.view_texture, view_texture.as_deref());
+    update_opt_box(&mut dst.light, light.as_deref());
+    update_opt_box(&mut dst.light2d, light2d.as_deref());
+    update_opt_box(&mut dst.light2d_environment, light2d_environment.as_deref());
+    update_opt_box(&mut dst.light2d_receiver, light2d_receiver.as_deref());
+    update_opt_clone_from(&mut dst.light2d_occluder, light2d_occluder.as_ref());
+    update_opt_clone_from(&mut dst.lod, lod.as_ref());
+    update_opt_box(&mut dst.mesh_lod, mesh_lod.as_deref());
+    update_opt_box(&mut dst.pixel_snap, pixel_snap.as_deref());
+    dst.dither_fade = *dither_fade;
+    dst.world_matrix = *world_matrix;
+    update_opt_sprite(&mut dst.sprite, sprite.as_deref());
+    update_opt_tilemap(&mut dst.tilemap, tilemap.as_deref());
+    update_opt_box(&mut dst.camera2d, camera2d.as_deref());
 }

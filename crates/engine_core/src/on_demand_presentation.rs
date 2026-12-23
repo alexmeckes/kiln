@@ -366,6 +366,25 @@ impl OnDemandPresentation {
             .is_some_and(|rows| rows.base_mirrors_published)
     }
 
+    #[cfg(test)]
+    pub(crate) fn direct_compute_for_test(&mut self, world: &EngineWorld) -> Result<bool, String> {
+        let rows = self.rows.as_ref().expect("Dirty-row cache present");
+        let changes = StepChanges::read(world, rows);
+        let outcome = Self::try_compute_direct_flat(
+            world,
+            rows,
+            &self.published,
+            &changes,
+            &mut self.scratch,
+            self.suppress_dirty.is_some(),
+        );
+        match outcome {
+            Some(Ok(_)) => Ok(true),
+            Some(Err(err)) => Err(err),
+            None => Ok(false),
+        }
+    }
+
     pub(crate) fn receipt(&self) -> PresentationReceipt {
         PresentationReceipt {
             mode: self.mode,
@@ -597,7 +616,9 @@ impl OnDemandPresentation {
                 self.scratch.clear_and_cap(next_count);
             }
             Commit::PatchScratch => {
-                let reuse_cap = entity_count.clamp(64, engine_model::MAX_ENTITIES);
+                let reuse_cap = entity_count
+                    .saturating_mul(2)
+                    .clamp(64, engine_model::MAX_ENTITIES * 2);
                 if rows.base_mirrors_published && stats.modifiers_run > 0 {
                     rows.base = self.published.clone();
                     rows.base_mirrors_published = false;

@@ -632,6 +632,18 @@ impl EngineBuilder {
                     }
                     Ok(())
                 },
+                can_validate_typed: |model, name| model.can_validate_typed_component::<T>(name),
+                validate_typed_streaming: |world, entity, model, name| {
+                    let Some(value) = world.get::<T>(entity) else {
+                        return Ok(Some(Vec::new()));
+                    };
+                    match canonical_hash::check_component_wire(value, name)? {
+                        canonical_hash::InsertWireStatus::Clean => {
+                            Ok(model.validate_typed_component(name, value))
+                        }
+                        canonical_hash::InsertWireStatus::NeedsJsonFallback => Ok(None),
+                    }
+                },
                 trusted_decode: false,
             },
         );
@@ -1463,6 +1475,7 @@ impl EngineBuilder {
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
             wave_scratch: engine::ParallelWaveScratch::default(),
+            domain_before_scratch: Vec::new(),
             step_flags,
         };
         Ok((engine, startup))

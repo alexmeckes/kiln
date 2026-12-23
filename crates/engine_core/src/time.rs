@@ -387,8 +387,42 @@ impl EngineWorld {
 pub(crate) fn advance(world: &mut EngineWorld, player_paused: bool) -> Result<(), String> {
     validate_world(world)?;
     let definitions = world.extension::<TimeDefinitions>().unwrap();
+    let current = world.resource::<TimeState>().unwrap();
+    if current.timers.is_empty() {
+        // Fast zero-allocation in-place path when no timers exist: pre-verify every
+        // clock increment before mutating so overflow remains strictly fail-atomic.
+        let mut any_changed = false;
+        for (name, clock) in &current.clocks {
+            if !clock.paused
+                && (!player_paused || definitions.0[name].pause_policy == PausePolicy::Independent)
+            {
+                let next_elapsed = add_time(clock.elapsed_subticks, u64::from(clock.scale))?;
+                if next_elapsed != clock.elapsed_subticks {
+                    any_changed = true;
+                }
+            }
+        }
+        if !any_changed {
+            return Ok(());
+        }
+        let mut next_clocks = [0u64; MAX_TIME_DOMAINS];
+        for (slot, (name, clock)) in next_clocks.iter_mut().zip(&current.clocks) {
+            *slot = if !clock.paused
+                && (!player_paused || definitions.0[name].pause_policy == PausePolicy::Independent)
+            {
+                clock.elapsed_subticks + u64::from(clock.scale)
+            } else {
+                clock.elapsed_subticks
+            };
+        }
+        let state = world.resource_mut::<TimeState>().unwrap();
+        for (elapsed, clock) in next_clocks.iter().zip(state.clocks.values_mut()) {
+            clock.elapsed_subticks = *elapsed;
+        }
+        return Ok(());
+    }
     // Stage the bounded resource so overflow cannot publish half a clock update.
-    let mut next = world.resource::<TimeState>().unwrap().clone();
+    let mut next = current.clone();
     for (name, clock) in &mut next.clocks {
         if !clock.paused
             && (!player_paused || definitions.0[name].pause_policy == PausePolicy::Independent)
@@ -431,16 +465,24 @@ pub(crate) fn advance(world: &mut EngineWorld, player_paused: bool) -> Result<()
     Ok(())
 }
 
-pub(crate) fn clock_samples(world: &EngineWorld) -> BTreeMap<String, u64> {
-    world
-        .resource::<TimeState>()
-        .map(|s| {
-            s.clocks
-                .iter()
-                .map(|(n, c)| (n.clone(), c.elapsed_subticks))
-                .collect()
-        })
-        .unwrap_or_default()
+pub(crate) fn clock_samples_into(world: &EngineWorld, out: &mut Vec<(String, u64)>) {
+    let Some(state) = world.resource::<TimeState>() else {
+        out.clear();
+        return;
+    };
+    let mut written = 0usize;
+    for (name, clock) in &state.clocks {
+        if written < out.len() {
+            let slot = &mut out[written];
+            slot.0.clear();
+            slot.0.push_str(name);
+            slot.1 = clock.elapsed_subticks;
+        } else {
+            out.push((name.clone(), clock.elapsed_subticks));
+        }
+        written += 1;
+    }
+    out.truncate(written);
 }
 pub(crate) fn has_independent_clock(world: &EngineWorld) -> bool {
     let Some(definitions) = world.extension::<TimeDefinitions>() else {

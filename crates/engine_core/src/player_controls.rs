@@ -124,18 +124,27 @@ impl Engine {
             .map(|controls| controls.action.as_str())
     }
     pub(crate) fn admit_player_input(&mut self, input: &mut InputState) -> Result<bool, String> {
-        let Some(controls) = self.player_controls() else {
+        let Some((pressed, paused, read)) = self.world.extension::<Controls>().map(|controls| {
+            let pressed = input.action(&controls.action) > 0.;
+            let paused = (controls.read)(&self.world);
+            (pressed, paused, controls.read)
+        }) else {
             return Ok(true);
         };
-        let pressed = input.action(&controls.pause_action) > 0.;
         let was_held = self.world.resource::<PauseLatch>().unwrap().held;
         if pressed && !was_held {
-            self.set_player_paused(!controls.paused)?;
+            self.set_player_paused(!paused)?;
         }
         if was_held != pressed {
             self.world.resource_mut::<PauseLatch>().unwrap().held = pressed;
         }
-        input.actions.remove(&controls.pause_action);
-        Ok(!self.player_controls().unwrap().paused)
+        if !input.actions.is_empty()
+            && let Some(controls) = self.world.extension::<Controls>()
+            && input.actions.contains_key(&controls.action)
+        {
+            let action = controls.action.clone();
+            input.actions.remove(&action);
+        }
+        Ok(!read(&self.world))
     }
 }
