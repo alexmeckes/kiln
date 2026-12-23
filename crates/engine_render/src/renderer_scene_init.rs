@@ -746,6 +746,7 @@ impl SceneRenderer {
             true,
             false,
         );
+        let shadow_clear_pipeline = shadow_clear_pipeline(&device);
         let overlay_pipeline =
             line_pipeline(&device, &shader, &simple_layout, post::DISPLAY_FORMAT, true);
         let debug_depth_pipeline = line_pipeline(
@@ -933,6 +934,7 @@ impl SceneRenderer {
             scene_builder,
             oit,
             shadow_pipeline,
+            shadow_clear_pipeline,
             overlay_pipeline,
             debug_depth_pipeline,
             particle_buffer,
@@ -1058,14 +1060,17 @@ impl SceneRenderer {
             shadow_group_generation: 0,
             instance_buffer_generation: 1,
             instance_data_revision: 0,
+            opaque_instance_data_revision: 0,
             skin_pool_generation: 0,
             morph_pool_generation: 0,
+            morph_data_revision: 0,
             geometry_generation: 0,
+            material_alpha_test_generation: 0,
             instance_set_generation: 0,
             next_static_buffer_id: 0,
             prepared_transforms: Vec::new(),
             prepared_transforms_key: None,
-            frame_local_shadow: None,
+            shadow_cache: ShadowMapCache::default(),
             frame_lights: None,
             material_binding_creations: 0,
             material_binding_reuses: 0,

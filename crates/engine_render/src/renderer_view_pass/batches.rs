@@ -1291,10 +1291,12 @@ impl SceneRenderer {
     pub(super) fn upload_morph(&mut self, slot: usize, vertices: &[Vertex]) -> u32 {
         let data: &[u8] = bytemuck::cast_slice(vertices);
         let needed = data.len();
-        if let Some((capacity, buffer)) = self.morph_pool.get(slot)
+        if let Some((capacity, buffer, cache)) = self.morph_pool.get_mut(slot)
             && *capacity >= needed
         {
-            self.queue.write_buffer(buffer, 0, data);
+            if cache.write_if_changed(&self.queue, buffer, vertices, false) {
+                self.morph_data_revision = self.morph_data_revision.wrapping_add(1);
+            }
             return slot as u32;
         }
         let alloc_size = if needed <= 1024 * 1024 {
@@ -1308,13 +1310,15 @@ impl SceneRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.queue.write_buffer(&buffer, 0, data);
+        let mut cache = UploadCache::default();
+        cache.write_if_changed(&self.queue, &buffer, vertices, true);
         if slot < self.morph_pool.len() {
-            self.morph_pool[slot] = (alloc_size, buffer);
+            self.morph_pool[slot] = (alloc_size, buffer, cache);
         } else {
-            self.morph_pool.push((alloc_size, buffer));
+            self.morph_pool.push((alloc_size, buffer, cache));
         }
         self.morph_pool_generation = self.morph_pool_generation.wrapping_add(1);
+        self.morph_data_revision = self.morph_data_revision.wrapping_add(1);
         slot as u32
     }
     fn cmp_texture_key(&self, a: TextureKey, b: TextureKey) -> std::cmp::Ordering {

@@ -31,11 +31,9 @@ impl SceneRenderer {
         }
         self.surface_cache = surface_cache;
         self.prepared_transforms_key = None;
-        self.frame_local_shadow = None;
         self.frame_lights = None;
         let result = self.draw_entities_with_trails_inner(entities, particles, trails, presence);
         self.prepared_transforms_key = None;
-        self.frame_local_shadow = None;
         self.frame_lights = None;
         if self.prepared_transforms.capacity() * std::mem::size_of::<PreparedTransform>()
             > staging::PER_BUFFER_LIMIT

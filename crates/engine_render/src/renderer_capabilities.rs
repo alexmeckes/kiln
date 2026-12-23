@@ -186,6 +186,21 @@ impl SceneRenderer {
             receipt["shadow_culled_instances"] = self.shadow_culled_instances.into();
             receipt["local_shadow_culled_draws"] = self.local_shadow_culled_draws.into();
             receipt["local_shadow_culled_instances"] = self.local_shadow_culled_instances.into();
+            receipt["shadow_cache_enabled"] = self.shadow_cache.enabled.into();
+            receipt["shadow_passes_rendered"] = self.shadow_cache.shadow_passes_rendered.into();
+            receipt["shadow_passes_skipped_cached"] =
+                self.shadow_cache.shadow_passes_skipped_cached.into();
+            receipt["directional_cascades_rendered"] =
+                self.shadow_cache.directional_cascades_rendered.into();
+            receipt["directional_cascades_skipped_cached"] =
+                self.shadow_cache.directional_cascades_skipped_cached.into();
+            receipt["local_shadow_faces_rendered"] =
+                self.shadow_cache.local_shadow_faces_rendered.into();
+            receipt["local_shadow_faces_skipped_cached"] =
+                self.shadow_cache.local_shadow_faces_skipped_cached.into();
+            receipt["shadow_uniform_uploads"] = self.shadow_cache.shadow_uniform_uploads.into();
+            receipt["shadow_uniform_uploads_skipped"] =
+                self.shadow_cache.shadow_uniform_uploads_skipped.into();
             receipt
         };
         value["stability"] = {
@@ -198,6 +213,10 @@ impl SceneRenderer {
         value["local_shadows"]["atlas_size"] = self.shadow_size.into();
         value["local_shadows"]["face_size"] =
             (self.shadow_size / local_shadows::ATLAS_COLUMNS).into();
+        value["local_shadows"]["local_shadow_faces_rendered"] =
+            self.shadow_cache.local_shadow_faces_rendered.into();
+        value["local_shadows"]["local_shadow_faces_skipped_cached"] =
+            self.shadow_cache.local_shadow_faces_skipped_cached.into();
         value["environment_lighting"]["draws"] =
             serde_json::to_value(&self.environment_receipts).expect("environment receipts");
         value["effects_expansion"]["decal_input_triangles"] = self.effects_receipts[0].into();

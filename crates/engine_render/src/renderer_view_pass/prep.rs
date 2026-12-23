@@ -862,11 +862,12 @@ impl SceneRenderer {
         if self.morph_pool.len() > morph_uploads {
             let excess_bytes: usize = self.morph_pool[morph_uploads..]
                 .iter()
-                .map(|(capacity, _)| *capacity)
+                .map(|(capacity, _, _)| *capacity)
                 .sum();
             if excess_bytes > 4 * 1024 * 1024 || self.morph_pool.len() > morph_uploads.max(16) {
                 self.morph_pool.truncate(morph_uploads);
                 self.morph_pool_generation = self.morph_pool_generation.wrapping_add(1);
+                self.morph_data_revision = self.morph_data_revision.wrapping_add(1);
             }
         }
         Ok(())

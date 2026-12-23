@@ -879,6 +879,9 @@ fn main() -> Result<(), String> {
     let disable_gpu_opt = std::env::var("KILN_BENCH_DISABLE_GPU_OPT")
         .ok()
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let disable_shadow_cache = std::env::var("KILN_BENCH_DISABLE_SHADOW_CACHE")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let source=json!({"format":"engine-material-program","version":1,"parameters":{"amount":{"type":"float","default":0}},"source":"fn material_effect(input: MaterialInput) -> MaterialOutput { var output=material_default(input); output.base_color=vec4<f32>(param_amount(),0.2,1.-param_amount(),0.8); return output; }"}).to_string();
     let program = format!("{:x}", Sha256::digest(source.as_bytes()));
     let cube_hash = format!("{:x}", Sha256::digest(CUBE_GLB));
@@ -889,6 +892,9 @@ fn main() -> Result<(), String> {
         renderer.set_render_bundles_enabled(false);
         renderer.set_gpu_culling_enabled(false);
         renderer.set_multi_draw_indirect_enabled(false);
+    }
+    if disable_shadow_cache {
+        renderer.set_shadow_cache_enabled(false);
     }
     pollster::block_on(renderer.import_material_program(&program, source.as_bytes())?)?;
     renderer.import_glb(&cube_hash, CUBE_GLB)?;
@@ -1226,7 +1232,26 @@ fn main() -> Result<(), String> {
             "bytes_uploaded": after["render_work"].get("skin_bytes_uploaded").and_then(Value::as_u64).unwrap_or(0)
                 - before["render_work"].get("skin_bytes_uploaded").and_then(Value::as_u64).unwrap_or(0),
         });
-        cases.push(json!({"name":name,"entities":entity_count,"particles":particles.len(),"views":views+1,"animated":animated,"samples":samples,"pixels":pixels,"checkpoint_sha256":format!("{:x}",Sha256::digest(&checkpoint)),"work":work,"culling":after["culling"],"render_bundles":bundle_delta,"gpu_cull":gpu_cull_delta,"skinning":skinning_delta,"render_targets_unchanged":before["render_targets"]==after["render_targets"]}));
+        let shadow_cache_delta = json!({
+            "enabled": after["shadows"]["shadow_cache_enabled"],
+            "shadow_passes_rendered": after["shadows"]["shadow_passes_rendered"].as_u64().unwrap_or(0)
+                - before["shadows"]["shadow_passes_rendered"].as_u64().unwrap_or(0),
+            "shadow_passes_skipped_cached": after["shadows"]["shadow_passes_skipped_cached"].as_u64().unwrap_or(0)
+                - before["shadows"]["shadow_passes_skipped_cached"].as_u64().unwrap_or(0),
+            "directional_cascades_rendered": after["shadows"]["directional_cascades_rendered"].as_u64().unwrap_or(0)
+                - before["shadows"]["directional_cascades_rendered"].as_u64().unwrap_or(0),
+            "directional_cascades_skipped_cached": after["shadows"]["directional_cascades_skipped_cached"].as_u64().unwrap_or(0)
+                - before["shadows"]["directional_cascades_skipped_cached"].as_u64().unwrap_or(0),
+            "local_shadow_faces_rendered": after["shadows"]["local_shadow_faces_rendered"].as_u64().unwrap_or(0)
+                - before["shadows"]["local_shadow_faces_rendered"].as_u64().unwrap_or(0),
+            "local_shadow_faces_skipped_cached": after["shadows"]["local_shadow_faces_skipped_cached"].as_u64().unwrap_or(0)
+                - before["shadows"]["local_shadow_faces_skipped_cached"].as_u64().unwrap_or(0),
+            "shadow_uniform_uploads": after["shadows"]["shadow_uniform_uploads"].as_u64().unwrap_or(0)
+                - before["shadows"]["shadow_uniform_uploads"].as_u64().unwrap_or(0),
+            "shadow_uniform_uploads_skipped": after["shadows"]["shadow_uniform_uploads_skipped"].as_u64().unwrap_or(0)
+                - before["shadows"]["shadow_uniform_uploads_skipped"].as_u64().unwrap_or(0),
+        });
+        cases.push(json!({"name":name,"entities":entity_count,"particles":particles.len(),"views":views+1,"animated":animated,"samples":samples,"pixels":pixels,"checkpoint_sha256":format!("{:x}",Sha256::digest(&checkpoint)),"work":work,"culling":after["culling"],"render_bundles":bundle_delta,"gpu_cull":gpu_cull_delta,"shadow_cache":shadow_cache_delta,"skinning":skinning_delta,"render_targets_unchanged":before["render_targets"]==after["render_targets"]}));
     }
     let report = json!({"format":"engine.render-hotpaths@1","profile":if cfg!(debug_assertions){"debug"}else{"release"},"method":"96x96 warmed Metal draw CPU submission; blocking readback outside timing. Rust allocation traffic is benchmark-thread-only, not RSS or driver memory. External load is uncontrolled; compare alternating executable runs and deterministic work counts, not FPS.","cases":cases});
     std::fs::write(output, serde_json::to_vec_pretty(&report).unwrap())

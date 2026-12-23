@@ -322,21 +322,42 @@ impl<T: Pod> UploadCache<T> {
         data: &[T],
         resized: bool,
     ) -> bool {
+        self.write_if_changed_with_prefix(queue, buffer, data, data.len(), resized)
+            .0
+    }
+
+    /// Write `data` to `buffer` when it differs from the previous upload, returning
+    /// `(any_changed, prefix_changed)` where `prefix_changed` tracks exact byte-for-byte
+    /// changes within `data[..prefix_len]` (e.g., opaque shadow-caster instances before
+    /// camera-sorted transparent instances).
+    pub(super) fn write_if_changed_with_prefix(
+        &mut self,
+        queue: &wgpu::Queue,
+        buffer: &wgpu::Buffer,
+        data: &[T],
+        prefix_len: usize,
+        resized: bool,
+    ) -> (bool, bool) {
         if resized {
             self.last.clear();
         }
         if data.is_empty() {
-            return false;
+            return (false, false);
         }
+        let prefix_len = prefix_len.min(data.len());
         let bytes: &[u8] = bytemuck::cast_slice(data);
         if bytes.len() <= staging::PER_BUFFER_LIMIT {
             if !resized && bytemuck::cast_slice::<T, u8>(&self.last) == bytes {
-                return false;
+                return (false, false);
             }
+            let prefix_changed = resized
+                || self.last.len() < prefix_len
+                || bytemuck::cast_slice::<T, u8>(&self.last[..prefix_len])
+                    != bytemuck::cast_slice::<T, u8>(&data[..prefix_len]);
             queue.write_buffer(buffer, 0, bytes);
             self.last.clear();
             self.last.extend_from_slice(data);
-            true
+            (true, prefix_changed)
         } else {
             if self.last.capacity() * std::mem::size_of::<T>() > staging::PER_BUFFER_LIMIT {
                 self.last = Vec::new();
@@ -344,7 +365,7 @@ impl<T: Pod> UploadCache<T> {
                 self.last.clear();
             }
             queue.write_buffer(buffer, 0, bytes);
-            true
+            (true, true)
         }
     }
 }
@@ -682,18 +703,143 @@ pub(super) struct FrameLightsCache {
     pub(super) local_plan: local_shadows::Plan,
 }
 
-/// Same-frame key for reusing the camera-independent local shadow atlas across views
-/// sharing the exact same immutable entity slice and local light projections.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct FrameLocalShadowKey {
-    pub(super) entities_ptr: usize,
-    pub(super) entities_len: usize,
-    pub(super) exclude_view_textures: bool,
-    pub(super) faces: usize,
-    pub(super) projections: [[[u32; 4]; 4]; local_shadows::MAX_FACES],
+/// Exact shadow-relevant descriptor for one opaque shadow-casting batch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ShadowCasterBatchDesc {
+    pub(super) geometry: Geometry,
+    pub(super) static_buffer_id: u64,
+    pub(super) start: u32,
+    pub(super) end: u32,
+    pub(super) lod_count: u8,
+    pub(super) lod_geometries: [Geometry; MAX_BATCH_LODS],
+    pub(super) lod_thresholds_bits: [u32; MAX_BATCH_LODS],
+    pub(super) camera_eye_bits: [u32; 3],
+    pub(super) skin_slot: u32,
+    pub(super) skin_pose_revision: u64,
+    pub(super) alpha_mode_bits: u32,
+    pub(super) alpha_cutoff_bits: u32,
+    pub(super) base_color_texture: TextureKey,
+    pub(super) base_uv_transform: [u32; 8],
+    pub(super) has_program: bool,
+}
+
+/// Exact custom-program state for shadow-casting batches with an authored surface program.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ShadowProgramCasterDesc {
+    pub(super) batch_ordinal: u32,
+    pub(super) program: ProgramId,
+    pub(super) emissive: [u32; 3],
+    pub(super) parameters: [u32; 64],
+    pub(super) textures: [TextureKey; 4],
+    pub(super) data: [bool; 4],
     pub(super) presentation_time_bits: u32,
+}
+
+/// Exact, collision-free invalidation key for one cached directional shadow cascade
+/// or local shadow-atlas face tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ShadowTileKey {
+    pub(super) projection_bits: [[u32; 4]; 4],
+    pub(super) scene_caster_revision: u64,
+    pub(super) opaque_instance_data_revision: u64,
+    pub(super) instance_buffer_generation: u64,
+    pub(super) target_generation: u64,
+    pub(super) target_dims: [u32; 2],
+    pub(super) cascade_count: u32,
+    pub(super) geometry_generation: u64,
+    pub(super) material_alpha_test_generation: u64,
+    pub(super) skin_pool_generation: u64,
+    pub(super) morph_pool_generation: u64,
+    pub(super) morph_data_revision: u64,
+    pub(super) instance_set_generation: u64,
+    pub(super) programs_epoch: u64,
+    pub(super) gpu_cull_active: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CachedShadowTile {
+    pub(super) key: ShadowTileKey,
     pub(super) culled_draws: u32,
     pub(super) culled_instances: u32,
+}
+
+/// Persistent cross-frame and cross-view cache for directional shadow cascades and
+/// local shadow-atlas faces. Clean tiles skip uniform uploads, BVH/GPU cull work,
+/// and GPU rasterization passes while retaining exact depth contents in VRAM.
+pub(super) struct ShadowMapCache {
+    pub(super) enabled: bool,
+    pub(super) directional_initialized: bool,
+    pub(super) local_initialized: bool,
+    pub(super) directional_target_generation: u64,
+    pub(super) local_target_generation: u64,
+    pub(super) directional_cascades: [Option<CachedShadowTile>; 2],
+    pub(super) local_faces: [Option<CachedShadowTile>; local_shadows::MAX_FACES],
+    pub(super) scene_caster_revision: u64,
+    pub(super) cached_scene_batches: Vec<ShadowCasterBatchDesc>,
+    pub(super) cached_scene_programs: Vec<ShadowProgramCasterDesc>,
+    pub(super) scratch_scene_batches: Vec<ShadowCasterBatchDesc>,
+    pub(super) scratch_scene_programs: Vec<ShadowProgramCasterDesc>,
+    pub(super) shadow_passes_rendered: u64,
+    pub(super) shadow_passes_skipped_cached: u64,
+    pub(super) directional_cascades_rendered: u64,
+    pub(super) directional_cascades_skipped_cached: u64,
+    pub(super) local_shadow_faces_rendered: u64,
+    pub(super) local_shadow_faces_skipped_cached: u64,
+    pub(super) shadow_uniform_uploads: u64,
+    pub(super) shadow_uniform_uploads_skipped: u64,
+}
+
+impl Default for ShadowMapCache {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            directional_initialized: false,
+            local_initialized: false,
+            directional_target_generation: 0,
+            local_target_generation: 0,
+            directional_cascades: [None; 2],
+            local_faces: [None; local_shadows::MAX_FACES],
+            scene_caster_revision: 0,
+            cached_scene_batches: Vec::new(),
+            cached_scene_programs: Vec::new(),
+            scratch_scene_batches: Vec::new(),
+            scratch_scene_programs: Vec::new(),
+            shadow_passes_rendered: 0,
+            shadow_passes_skipped_cached: 0,
+            directional_cascades_rendered: 0,
+            directional_cascades_skipped_cached: 0,
+            local_shadow_faces_rendered: 0,
+            local_shadow_faces_skipped_cached: 0,
+            shadow_uniform_uploads: 0,
+            shadow_uniform_uploads_skipped: 0,
+        }
+    }
+}
+
+impl ShadowMapCache {
+    pub(super) fn invalidate_all(&mut self) {
+        self.directional_cascades = [None; 2];
+        self.local_faces = [None; local_shadows::MAX_FACES];
+        self.cached_scene_batches.clear();
+        self.cached_scene_programs.clear();
+        self.scene_caster_revision = self.scene_caster_revision.wrapping_add(1);
+    }
+
+    pub(super) fn invalidate_directional(&mut self, reallocated: bool) {
+        self.directional_cascades = [None; 2];
+        if reallocated {
+            self.directional_initialized = false;
+            self.directional_target_generation = self.directional_target_generation.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn invalidate_local(&mut self, reallocated: bool) {
+        self.local_faces = [None; local_shadows::MAX_FACES];
+        if reallocated {
+            self.local_initialized = false;
+            self.local_target_generation = self.local_target_generation.wrapping_add(1);
+        }
+    }
 }
 
 #[derive(Default)]

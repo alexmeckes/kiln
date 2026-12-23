@@ -306,6 +306,7 @@ impl PendingUpload {
                 renderer.assets.insert(self.id, asset);
                 renderer.geometry_generation = renderer.geometry_generation.wrapping_add(1);
                 renderer.opaque_bundles.invalidate();
+                renderer.shadow_cache.invalidate_all();
                 if let Some(culler) = &mut renderer.gpu_cull {
                     culler.invalidate_cached_dispatch();
                 }
@@ -350,6 +351,9 @@ impl PendingUpload {
                     sprite_linear,
                 };
                 renderer.textures.insert(self.id, asset);
+                renderer.material_alpha_test_generation =
+                    renderer.material_alpha_test_generation.wrapping_add(1);
+                renderer.shadow_cache.invalidate_all();
             }
         }
         renderer.materials.clear();

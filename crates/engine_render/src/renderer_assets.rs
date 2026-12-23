@@ -46,6 +46,9 @@ impl SceneRenderer {
             .map(|v| v.as_bool().ok_or_else(|| error("shadows must be boolean")))
             .transpose()?
             .unwrap_or(self.shadows);
+        if self.shadows != shadows {
+            self.shadow_cache.invalidate_all();
+        }
         self.light_direction = direction.normalize();
         self.light_color = light;
         self.ambient = ambient;
@@ -471,9 +474,12 @@ impl SceneRenderer {
         self.morph_pool.clear();
         self.skin_pool_generation = self.skin_pool_generation.wrapping_add(1);
         self.morph_pool_generation = self.morph_pool_generation.wrapping_add(1);
+        self.morph_data_revision = self.morph_data_revision.wrapping_add(1);
         self.geometry_generation = self.geometry_generation.wrapping_add(1);
+        self.material_alpha_test_generation = self.material_alpha_test_generation.wrapping_add(1);
         self.instance_set_generation = self.instance_set_generation.wrapping_add(1);
         self.opaque_bundles.invalidate();
+        self.shadow_cache.invalidate_all();
         if let Some(culler) = &mut self.gpu_cull {
             culler.invalidate_cached_dispatch();
         }
@@ -504,7 +510,9 @@ impl SceneRenderer {
     pub fn remove_texture(&mut self, asset_id: &str) {
         self.materials.clear();
         self.textures.remove(asset_id);
+        self.material_alpha_test_generation = self.material_alpha_test_generation.wrapping_add(1);
         self.opaque_bundles.invalidate();
+        self.shadow_cache.invalidate_all();
     }
     pub fn missing_textures(
         &self,
@@ -604,6 +612,7 @@ impl SceneRenderer {
         self.geometry_generation = self.geometry_generation.wrapping_add(1);
         self.instance_set_generation = self.instance_set_generation.wrapping_add(1);
         self.opaque_bundles.invalidate();
+        self.shadow_cache.invalidate_all();
         if let Some(culler) = &mut self.gpu_cull {
             culler.invalidate_cached_dispatch();
         }

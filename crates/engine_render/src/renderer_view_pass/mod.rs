@@ -552,6 +552,7 @@ impl SceneRenderer {
                 bounds_spans: &mut staging.containers.bounds_spans,
             },
         )?;
+        let opaque_instance_end = staging.uploads.meshes.len();
         #[cfg(feature = "allocation-tracing")]
         work.stage(4);
         let mut transparent_order: BorrowedVecLease<
@@ -622,13 +623,19 @@ impl SceneRenderer {
             self.instance_buffer_generation = self.instance_buffer_generation.wrapping_add(1);
             instance_resized = true;
         }
-        if self.instance_upload_cache.write_if_changed(
-            &self.queue,
-            &self.instance_buffer,
-            instances,
-            instance_resized,
-        ) {
+        let (instances_changed, opaque_instances_changed) =
+            self.instance_upload_cache.write_if_changed_with_prefix(
+                &self.queue,
+                &self.instance_buffer,
+                instances,
+                opaque_instance_end,
+                instance_resized,
+            );
+        if instances_changed {
             self.instance_data_revision = self.instance_data_revision.wrapping_add(1);
+        }
+        if opaque_instances_changed {
+            self.opaque_instance_data_revision = self.opaque_instance_data_revision.wrapping_add(1);
         }
         let shadow_plan = self.prepare_lighting_and_uniforms(
             entities,
@@ -698,9 +705,6 @@ impl SceneRenderer {
             });
         self.encode_shadow_passes(
             &mut encoder,
-            entities,
-            exclude_view_textures,
-            presence,
             &shadow_plan,
             batches,
             instances,

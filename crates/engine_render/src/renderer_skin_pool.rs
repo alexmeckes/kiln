@@ -69,6 +69,7 @@ struct SkinSlot {
     world_bounds: Option<(Vec3, Vec3)>,
     blended_centers: Vec<(usize, Vec3)>,
     last_used_epoch: u64,
+    pose_revision: u64,
 }
 
 pub(super) struct SkinPool {
@@ -82,6 +83,7 @@ pub(super) struct SkinPool {
     cpu_matrices: Vec<[[f32; 4]; 4]>,
     dirty_slots: Vec<usize>,
     view_epoch: u64,
+    next_pose_revision: u64,
 }
 
 impl SkinPool {
@@ -101,6 +103,7 @@ impl SkinPool {
             cpu_matrices: Vec::new(),
             dirty_slots: Vec::new(),
             view_epoch: 0,
+            next_pose_revision: 1,
         }
     }
 
@@ -155,6 +158,18 @@ impl SkinPool {
         self.slots[slot_id].byte_offset
     }
 
+    #[inline]
+    pub(super) fn slot_pose_revision(&self, slot_id: usize) -> u64 {
+        self.slots[slot_id].pose_revision
+    }
+
+    #[inline]
+    fn alloc_pose_revision(&mut self) -> u64 {
+        let rev = self.next_pose_revision;
+        self.next_pose_revision = self.next_pose_revision.wrapping_add(1).max(1);
+        rev
+    }
+
     pub(super) fn clear(&mut self) {
         self.slots.clear();
         self.entity_to_slot.clear();
@@ -186,15 +201,23 @@ impl SkinPool {
     pub(super) fn acquire_slot(&mut self, entity_id: &str, joint_count: usize) -> usize {
         let epoch = self.view_epoch;
         if let Some(&slot_id) = self.entity_to_slot.get(entity_id) {
+            let needs_rev = {
+                let slot = &self.slots[slot_id];
+                slot.last_used_epoch != epoch
+                    && joint_count <= slot.capacity_matrices
+                    && slot.joint_count != joint_count
+            };
+            let new_rev = needs_rev.then(|| self.alloc_pose_revision());
             let slot = &mut self.slots[slot_id];
             if slot.last_used_epoch != epoch && joint_count <= slot.capacity_matrices {
                 slot.last_used_epoch = epoch;
-                if slot.joint_count != joint_count {
+                if let Some(rev) = new_rev {
                     slot.joint_count = joint_count;
                     slot.pose_valid = false;
                     slot.validated = false;
                     slot.gpu_synced = false;
                     slot.blended_centers.clear();
+                    slot.pose_revision = rev;
                 }
                 return slot_id;
             }
@@ -209,6 +232,7 @@ impl SkinPool {
             Mat4::IDENTITY.to_cols_array_2d(),
         );
 
+        let pose_revision = self.alloc_pose_revision();
         let slot_id = self.slots.len();
         let owned_id = entity_id.to_owned();
         self.slots.push(SkinSlot {
@@ -230,6 +254,7 @@ impl SkinPool {
             world_bounds: None,
             blended_centers: Vec::new(),
             last_used_epoch: epoch,
+            pose_revision,
         });
         // Update entity lookup only if not already claimed this view (handles duplicate synthetic IDs).
         let already_claimed = self
@@ -334,12 +359,14 @@ impl SkinPool {
 
     /// Record updated conservative bounds for a changed pose before visibility is resolved.
     pub(super) fn invalidate_pose(&mut self, slot_id: usize, world_bounds: Option<(Vec3, Vec3)>) {
+        let rev = self.alloc_pose_revision();
         let slot = &mut self.slots[slot_id];
         slot.pose_valid = false;
         slot.validated = false;
         slot.gpu_synced = false;
         slot.world_bounds = world_bounds;
         slot.blended_centers.clear();
+        slot.pose_revision = rev;
     }
 
     /// Mutable active-joint slice (`len == slot.joint_count`) inside the contiguous CPU staging buffer.
@@ -365,6 +392,7 @@ impl SkinPool {
         world_bounds: Option<(Vec3, Vec3)>,
         cacheable_pose: bool,
     ) {
+        let rev = self.alloc_pose_revision();
         let slot = &mut self.slots[slot_id];
         slot.mesh_id = Some(mesh_id);
         slot.mesh_node = mesh_node;
@@ -373,6 +401,7 @@ impl SkinPool {
         slot.world_bounds = world_bounds;
         slot.pose_valid = cacheable_pose;
         slot.validated = cacheable_pose;
+        slot.pose_revision = rev;
         if cacheable_pose {
             slot.world_bits = mat4_to_bits(world);
             slot.joint_world_bits.clear();

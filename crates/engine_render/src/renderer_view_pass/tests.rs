@@ -565,6 +565,8 @@ fn shadow_render_bundle_cache_hits_and_invalidates_across_cascades_and_local_fac
     };
     renderer.set_grid(false);
     renderer.set_gizmos(false);
+    // Exercise shadow RenderBundle replay explicitly without static shadow-map pass skipping.
+    renderer.set_shadow_cache_enabled(false);
     let cam = |yaw: f32| {
         serde_json::json!({
             "projection": "perspective",
@@ -826,6 +828,8 @@ fn shadow_gpu_compute_frustum_culling_matches_cpu_fallback_bit_for_bit() {
     };
     renderer.set_grid(false);
     renderer.set_gizmos(false);
+    // Exercise shadow GPU compute frustum culling + RenderBundle replay explicitly.
+    renderer.set_shadow_cache_enabled(false);
 
     let cam = |yaw: f32| {
         serde_json::json!({
@@ -1603,4 +1607,700 @@ fn oit_cached_resolve_group_and_manual_post_pipeline_preserve_pixels_without_rea
         serde_json::from_str(&renderer.capabilities_json()).unwrap();
     assert_eq!(before_caps["render_targets"], after_caps["render_targets"]);
     assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[test]
+fn shadow_clear_shader_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    let module = naga::front::wgsl::parse_str(pipelines::SHADOW_CLEAR_SHADER)
+        .expect("SHADOW_CLEAR_SHADER must parse as WGSL");
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .expect("SHADOW_CLEAR_SHADER must pass strict naga validation");
+    for (stage, entry_point) in [
+        (naga::ShaderStage::Vertex, "vs_shadow_clear"),
+        (naga::ShaderStage::Fragment, "fs_shadow_clear"),
+    ] {
+        let options = naga::back::glsl::Options {
+            version: naga::back::glsl::Version::Embedded {
+                version: 300,
+                is_webgl: true,
+            },
+            writer_flags: naga::back::glsl::WriterFlags::ADJUST_COORDINATE_SPACE,
+            ..Default::default()
+        };
+        let pipeline = naga::back::glsl::PipelineOptions {
+            shader_stage: stage,
+            entry_point: entry_point.to_string(),
+            multiview: None,
+        };
+        let mut glsl = String::new();
+        let mut writer = naga::back::glsl::Writer::new(
+            &mut glsl,
+            &module,
+            &info,
+            &options,
+            &pipeline,
+            naga::proc::BoundsCheckPolicies::default(),
+        )
+        .expect("GLSL writer init");
+        writer.write().expect("GLSL ES 3.00 emission");
+        assert!(glsl.contains("#version 300 es"));
+    }
+}
+
+#[test]
+fn shadow_tile_key_detects_all_invalidation_axes() {
+    let base = ShadowTileKey {
+        projection_bits: [[1; 4]; 4],
+        scene_caster_revision: 2,
+        opaque_instance_data_revision: 3,
+        instance_buffer_generation: 4,
+        target_generation: 1,
+        target_dims: [1024, 512],
+        cascade_count: 2,
+        geometry_generation: 10,
+        material_alpha_test_generation: 20,
+        skin_pool_generation: 30,
+        morph_pool_generation: 40,
+        morph_data_revision: 50,
+        instance_set_generation: 60,
+        programs_epoch: 70,
+        gpu_cull_active: true,
+    };
+    assert_eq!(base, base);
+
+    type KeyMutation = (&'static str, fn(&mut ShadowTileKey));
+    let mutations: [KeyMutation; 15] = [
+        ("projection", |k| k.projection_bits[0][0] ^= 1),
+        ("scene_caster_rev", |k| k.scene_caster_revision += 1),
+        ("opaque_instance_rev", |k| {
+            k.opaque_instance_data_revision += 1
+        }),
+        ("instance_buf_gen", |k| k.instance_buffer_generation += 1),
+        ("target_gen", |k| k.target_generation += 1),
+        ("target_dims", |k| k.target_dims[0] = 2048),
+        ("cascade_count", |k| k.cascade_count = 1),
+        ("geometry_gen", |k| k.geometry_generation += 1),
+        ("material_alpha_gen", |k| {
+            k.material_alpha_test_generation += 1
+        }),
+        ("skin_gen", |k| k.skin_pool_generation += 1),
+        ("morph_pool_gen", |k| k.morph_pool_generation += 1),
+        ("morph_data_rev", |k| k.morph_data_revision += 1),
+        ("instance_set_gen", |k| k.instance_set_generation += 1),
+        ("programs_epoch", |k| k.programs_epoch += 1),
+        ("gpu_cull_active", |k| k.gpu_cull_active = false),
+    ];
+    for (name, mutate) in mutations {
+        let mut modified = base;
+        mutate(&mut modified);
+        assert_ne!(
+            base, modified,
+            "ShadowTileKey equality must reject {name} change"
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn static_shadow_map_cache_skips_directional_and_local_passes_and_invalidates_bit_identically() {
+    let Ok(mut cached) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    let Ok(mut reference) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    for r in [&mut cached, &mut reference] {
+        r.set_grid(false);
+        r.set_gizmos(false);
+    }
+    assert!(cached.shadow_cache_enabled());
+    reference.set_shadow_cache_enabled(false);
+
+    let cam = |target: [f32; 3], yaw: f32| {
+        serde_json::json!({
+            "projection": "perspective",
+            "target": target,
+            "yaw": yaw,
+            "pitch": 0.48,
+            "distance": 16.0,
+            "ortho_height": 10.0,
+            "fov_y": 0.8,
+            "near": 0.1,
+            "far": 80.0
+        })
+        .to_string()
+    };
+    let set_both_cameras = |a: &mut SceneRenderer, b: &mut SceneRenderer, json: &str| {
+        a.set_camera(json).unwrap();
+        b.set_camera(json).unwrap();
+    };
+    set_both_cameras(&mut cached, &mut reference, &cam([0.0, 0.0, 0.0], 0.5));
+
+    let make_entity = |idx: usize, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| RenderEntity {
+        id: format!("e6500000-0000-4000-8000-{idx:012}"),
+        label: format!("CacheEnt {idx}"),
+        kind: "box".into(),
+        role: "decoration".into(),
+        active: true,
+        color,
+        roughness: 0.65,
+        metallic: 0.05,
+        material_override: false,
+        translation: pos,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale,
+        world_matrix: Some(
+            Mat4::from_scale_rotation_translation(
+                Vec3::from_array(scale),
+                glam::Quat::IDENTITY,
+                Vec3::from_array(pos),
+            )
+            .to_cols_array_2d(),
+        ),
+        color_texture: None,
+        material_features: Some(Box::new(engine_model::MaterialFeatures::default())),
+        surface: None,
+        light: None,
+        light2d: None,
+        light2d_environment: None,
+        light2d_occluder: None,
+        light2d_receiver: None,
+        environment_lighting: None,
+        reflection_probe: None,
+        lightmap: None,
+        decal: None,
+        debug_draw: None,
+        gpu_particle_emitter: None,
+        gpu_particle_state: None,
+        instance_set: None,
+        instance_burst: None,
+        procedural_mesh: None,
+        terrain: None,
+        mesh_id: None,
+        mesh_node: None,
+        mesh_lod: None,
+        lod: None,
+        camera2d: None,
+        skin: None,
+        morph_weights: None,
+        sprite: None,
+        tilemap: None,
+        sprite_skin: None,
+        render_pipeline: None,
+        view_texture: None,
+        pixel_snap: None,
+        dither_fade: None,
+    };
+
+    let pipeline_with =
+        |dir: [f64; 3], map_size: u32, shadows: bool| -> Box<engine_model::RenderPipeline> {
+            Box::new(
+                engine_model::RenderPipeline::parse_value(serde_json::json!({
+                    "hdr": "off",
+                    "environment": {
+                        "light_direction": dir,
+                        "light_color": [3.4, 3.3, 3.1],
+                        "ambient": [0.16, 0.18, 0.22],
+                        "fog_density": 0.0,
+                        "shadows": shadows,
+                        "shadow": {
+                            "bounds": { "center": [0.0, 0.0, 0.0], "radius": 24.0 },
+                            "map_size": map_size,
+                            "snap": true,
+                            "cascades": 2,
+                            "cascade_split": 0.3,
+                            "cascade_blend": 0.1
+                        }
+                    },
+                    "views": []
+                }))
+                .unwrap(),
+            )
+        };
+
+    let mut ground = make_entity(1, [0.0, -0.75, 0.0], [32.0, 0.5, 32.0], [0.55, 0.55, 0.58]);
+    ground.render_pipeline = Some(pipeline_with([0.55, 0.8, 0.25], 512, true));
+
+    let caster_a = make_entity(2, [-2.0, 1.0, -1.0], [1.2, 2.0, 1.2], [0.8, 0.35, 0.3]);
+    let caster_b = make_entity(3, [2.2, 0.9, 1.4], [1.1, 1.8, 1.1], [0.3, 0.65, 0.85]);
+
+    let mut point_light = make_entity(4, [0.0, 4.5, 0.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]);
+    point_light.kind = "empty".into();
+    point_light.light = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "kind": "point",
+            "color": [1.0, 0.94, 0.85],
+            "intensity": 90.0,
+            "range": 20.0,
+            "cast_shadows": true
+        }))
+        .unwrap(),
+    ));
+
+    let mut spot_light = make_entity(5, [4.0, 6.0, 4.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]);
+    spot_light.kind = "empty".into();
+    spot_light.rotation = [
+        -std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    spot_light.world_matrix = Some(
+        Mat4::from_scale_rotation_translation(
+            Vec3::ONE,
+            glam::Quat::from_array(spot_light.rotation),
+            Vec3::from_array(spot_light.translation),
+        )
+        .to_cols_array_2d(),
+    );
+    spot_light.light = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "kind": "spot",
+            "color": [0.85, 0.92, 1.0],
+            "intensity": 120.0,
+            "range": 24.0,
+            "inner_cone": 0.35,
+            "outer_cone": 0.78,
+            "cast_shadows": true
+        }))
+        .unwrap(),
+    ));
+
+    let mut entities = vec![ground, caster_a, caster_b, point_light, spot_light];
+    pollster::block_on(cached.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    pollster::block_on(reference.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+    let assert_bit_identical = |cached: &mut SceneRenderer,
+                                reference: &mut SceneRenderer,
+                                ents: &[RenderEntity],
+                                label: &str| {
+        cached.draw_entities(ents, &[]).unwrap();
+        reference.draw_entities(ents, &[]).unwrap();
+        let sha_cached = cached.capture_rgba().unwrap().pixel_sha256();
+        let sha_ref = reference.capture_rgba().unwrap().pixel_sha256();
+        assert_eq!(
+            sha_cached, sha_ref,
+            "shadow cache pixel_sha256 diverged on step: {label}"
+        );
+    };
+
+    // Frame 1: Cold render (1 directional pass + 1 local pass = 2 passes, 2 cascades, 7 local faces).
+    assert_bit_identical(&mut cached, &mut reference, &entities, "cold frame");
+    assert_eq!(cached.shadow_passes_rendered(), 2);
+    assert_eq!(cached.shadow_passes_skipped_cached(), 0);
+    assert_eq!(cached.directional_cascades_rendered(), 2);
+    assert_eq!(cached.local_shadow_faces_rendered(), 7);
+    assert_eq!(cached.local_shadow_faces_skipped_cached(), 0);
+
+    // Frame 2: Camera-only orbit around fixed target -> BOTH directional & local passes skipped!
+    set_both_cameras(&mut cached, &mut reference, &cam([0.0, 0.0, 0.0], 1.35));
+    assert_bit_identical(
+        &mut cached,
+        &mut reference,
+        &entities,
+        "camera orbit fixed target",
+    );
+    assert_eq!(cached.shadow_passes_rendered(), 2);
+    assert_eq!(cached.shadow_passes_skipped_cached(), 2);
+    assert_eq!(cached.directional_cascades_skipped_cached(), 2);
+    assert_eq!(cached.local_shadow_faces_rendered(), 7);
+    assert_eq!(cached.local_shadow_faces_skipped_cached(), 7);
+
+    // Frame 3: Camera pan (target shifts) -> near cascade 0 partially re-renders via LoadOp::Load
+    // while far cascade 1 AND all 7 local faces are skipped!
+    set_both_cameras(&mut cached, &mut reference, &cam([3.5, 0.0, -2.5], 1.35));
+    assert_bit_identical(
+        &mut cached,
+        &mut reference,
+        &entities,
+        "camera pan partial cascade",
+    );
+    assert_eq!(cached.shadow_passes_rendered(), 3);
+    assert_eq!(cached.shadow_passes_skipped_cached(), 3);
+    assert_eq!(cached.directional_cascades_rendered(), 3);
+    assert_eq!(cached.directional_cascades_skipped_cached(), 3);
+    assert_eq!(cached.local_shadow_faces_rendered(), 7);
+    assert_eq!(cached.local_shadow_faces_skipped_cached(), 14);
+
+    // Frame 4: Rotate directional sun -> directional pass re-renders (both cascades), local atlas skipped!
+    entities[0].render_pipeline = Some(pipeline_with([-0.45, 0.82, 0.35], 512, true));
+    assert_bit_identical(&mut cached, &mut reference, &entities, "rotate sun");
+    assert_eq!(cached.shadow_passes_rendered(), 4);
+    assert_eq!(cached.shadow_passes_skipped_cached(), 4);
+    assert_eq!(cached.directional_cascades_rendered(), 5);
+    assert_eq!(cached.local_shadow_faces_rendered(), 7);
+    assert_eq!(cached.local_shadow_faces_skipped_cached(), 21);
+
+    // Frame 5: Move ONLY the spot light (face 6) -> directional pass skipped, 6 point faces skipped,
+    // ONLY face 6 cleared & re-rendered via LoadOp::Load + shadow_clear_pipeline!
+    entities[4].translation = [1.5, 6.5, -2.0];
+    entities[4].world_matrix = Some(
+        Mat4::from_scale_rotation_translation(
+            Vec3::ONE,
+            glam::Quat::from_array(entities[4].rotation),
+            Vec3::from_array(entities[4].translation),
+        )
+        .to_cols_array_2d(),
+    );
+    assert_bit_identical(
+        &mut cached,
+        &mut reference,
+        &entities,
+        "move spot light only",
+    );
+    assert_eq!(cached.shadow_passes_rendered(), 5);
+    assert_eq!(cached.shadow_passes_skipped_cached(), 5);
+    assert_eq!(cached.directional_cascades_rendered(), 5);
+    assert_eq!(cached.directional_cascades_skipped_cached(), 5);
+    assert_eq!(cached.local_shadow_faces_rendered(), 8);
+    assert_eq!(cached.local_shadow_faces_skipped_cached(), 27);
+
+    // Frame 6: Move a single shadow caster -> immediately invalidates & re-renders affected passes!
+    let passes_before_move = cached.shadow_passes_rendered();
+    entities[1].translation = [-0.5, 1.4, 0.5];
+    entities[1].world_matrix = Some(
+        Mat4::from_scale_rotation_translation(
+            Vec3::from_array(entities[1].scale),
+            glam::Quat::IDENTITY,
+            Vec3::from_array(entities[1].translation),
+        )
+        .to_cols_array_2d(),
+    );
+    assert_bit_identical(&mut cached, &mut reference, &entities, "move single caster");
+    assert!(cached.shadow_passes_rendered() > passes_before_move);
+
+    // Frame 7: Change alpha-cutout material setting on caster -> invalidates & matches bit-for-bit!
+    let passes_before_alpha = cached.shadow_passes_rendered();
+    {
+        let mf = entities[2].material_features.as_mut().unwrap();
+        mf.alpha_mode = engine_model::AlphaMode::Mask;
+        mf.alpha_cutoff = 0.9;
+        mf.opacity = 0.5;
+    }
+    assert_bit_identical(
+        &mut cached,
+        &mut reference,
+        &entities,
+        "alpha cutout change",
+    );
+    assert!(cached.shadow_passes_rendered() > passes_before_alpha);
+
+    // Frame 8: Resize directional shadow map (512 -> 1024) -> directional invalidates, local hits!
+    let dir_before_resize = cached.directional_cascades_rendered();
+    let local_before_resize = cached.local_shadow_faces_rendered();
+    entities[0].render_pipeline = Some(pipeline_with([-0.45, 0.82, 0.35], 1024, true));
+    pollster::block_on(cached.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    pollster::block_on(reference.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    assert_bit_identical(
+        &mut cached,
+        &mut reference,
+        &entities,
+        "resize shadow target",
+    );
+    assert_eq!(
+        cached.directional_cascades_rendered(),
+        dir_before_resize + 2
+    );
+    assert_eq!(cached.local_shadow_faces_rendered(), local_before_resize);
+
+    // Frame 9-10: Toggle shadows OFF then back ON -> re-renders cleanly on re-enable!
+    entities[0].render_pipeline = Some(pipeline_with([-0.45, 0.82, 0.35], 1024, false));
+    assert_bit_identical(&mut cached, &mut reference, &entities, "shadows disabled");
+    let passes_before_reenable = cached.shadow_passes_rendered();
+    entities[0].render_pipeline = Some(pipeline_with([-0.45, 0.82, 0.35], 1024, true));
+    assert_bit_identical(&mut cached, &mut reference, &entities, "shadows re-enabled");
+    assert_eq!(cached.shadow_passes_rendered(), passes_before_reenable + 2);
+
+    // Verify capabilities_json telemetry mirrors getter counts.
+    let caps: serde_json::Value = serde_json::from_str(&cached.capabilities_json()).unwrap();
+    assert_eq!(caps["shadows"]["shadow_cache_enabled"], true);
+    assert_eq!(
+        caps["shadows"]["shadow_passes_rendered"],
+        cached.shadow_passes_rendered()
+    );
+    assert_eq!(
+        caps["shadows"]["shadow_passes_skipped_cached"],
+        cached.shadow_passes_skipped_cached()
+    );
+    assert_eq!(
+        caps["shadows"]["local_shadow_faces_rendered"],
+        cached.local_shadow_faces_rendered()
+    );
+    assert_eq!(
+        caps["shadows"]["local_shadow_faces_skipped_cached"],
+        cached.local_shadow_faces_skipped_cached()
+    );
+    assert_eq!(
+        caps["local_shadows"]["local_shadow_faces_rendered"],
+        cached.local_shadow_faces_rendered()
+    );
+    assert_eq!(
+        caps["local_shadows"]["local_shadow_faces_skipped_cached"],
+        cached.local_shadow_faces_skipped_cached()
+    );
+    assert!(cached.fault.lock().unwrap().is_none());
+    assert!(reference.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn static_shadow_map_cache_invalidates_on_skinned_caster_animation_and_skips_when_idle() {
+    use engine_assets::moldpack::{
+        PackAsset, PackBone, PackMaterial, PackMesh, PackSkin, PackSubMesh,
+    };
+    use engine_core::RenderSkin;
+
+    let Ok(mut cached) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    let Ok(mut reference) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    for r in [&mut cached, &mut reference] {
+        r.set_grid(false);
+        r.set_gizmos(false);
+    }
+    reference.set_shadow_cache_enabled(false);
+
+    // Build a minimal 4-joint skinned column asset.
+    let joint_count = 4usize;
+    let segments = 6usize;
+    let height = 2.4f32;
+    let radius = 0.35f32;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut tangents = Vec::new();
+    let mut joints = Vec::new();
+    let mut weights = Vec::new();
+    for r in 0..joint_count {
+        let t = r as f32 / (joint_count - 1) as f32;
+        let y = t * height;
+        let j = r as u16;
+        for s in 0..segments {
+            let a = s as f32 * (std::f32::consts::TAU / segments as f32);
+            positions.push([a.cos() * radius, y, a.sin() * radius]);
+            normals.push([a.cos(), 0.0, a.sin()]);
+            uvs.push([s as f32 / segments as f32, t]);
+            tangents.push([-a.sin(), 0.0, a.cos(), 1.0]);
+            joints.push([j, 0, 0, 0]);
+            weights.push([1.0, 0.0, 0.0, 0.0]);
+        }
+    }
+    let mut indices = Vec::new();
+    for r in 0..(joint_count - 1) {
+        let row0 = (r * segments) as u32;
+        let row1 = ((r + 1) * segments) as u32;
+        for s in 0..segments {
+            let next = ((s + 1) % segments) as u32;
+            let s = s as u32;
+            indices.extend_from_slice(&[
+                row0 + s,
+                row1 + s,
+                row1 + next,
+                row0 + s,
+                row1 + next,
+                row0 + next,
+            ]);
+        }
+    }
+    let step_y = height / (joint_count - 1) as f32;
+    let bones = (0..joint_count)
+        .map(|i| PackBone {
+            index: i as u32,
+            name: format!("b{i}"),
+            parent: i.checked_sub(1).map(|p| p as u32),
+            rest_translation: [0.0, if i == 0 { 0.0 } else { step_y }, 0.0],
+            rest_rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            inverse_bind_matrix: Mat4::from_translation(Vec3::new(0.0, -(i as f32 * step_y), 0.0))
+                .to_cols_array(),
+        })
+        .collect();
+    let icount = indices.len() as u32;
+    let asset = PackAsset {
+        name: "shadow_cache_skinned".into(),
+        materials: vec![PackMaterial {
+            name: Some("mat".into()),
+            base_color: [0.75, 0.45, 0.3, 1.0],
+            metallic: 0.05,
+            roughness: 0.6,
+            ..PackMaterial::default()
+        }],
+        textures: Vec::new(),
+        lods: vec![PackMesh {
+            name: "mesh".into(),
+            lod_level: 0,
+            positions,
+            normals,
+            uvs,
+            tangents,
+            colors: Vec::new(),
+            indices,
+            submeshes: vec![PackSubMesh {
+                material_index: 0,
+                material_slot: 0,
+                index_offset: 0,
+                index_count: icount,
+            }],
+            bounds: ([-radius, 0.0, -radius], [radius, height, radius]),
+            max_distance_error: 0.0,
+            max_normal_error_deg: 0.0,
+        }],
+        colliders: Vec::new(),
+        skin: Some(PackSkin {
+            bones,
+            joints,
+            weights,
+            morph_targets: Vec::new(),
+            clips: Vec::new(),
+            ragdoll_capsules: Vec::new(),
+            sockets: Vec::new(),
+        }),
+    };
+    let mesh_hash = format!("{:064x}", 0x5A0D_0001_u64);
+    cached
+        .import_moldpack_asset(&mesh_hash, &asset, 0, &[])
+        .unwrap();
+    reference
+        .import_moldpack_asset(&mesh_hash, &asset, 0, &[])
+        .unwrap();
+
+    let build_pose = |bend: f32| -> Vec<[[f32; 4]; 4]> {
+        let mut mats = Vec::with_capacity(joint_count);
+        let mut cur = Mat4::IDENTITY;
+        for j in 0..joint_count {
+            let dy = if j == 0 { 0.0 } else { step_y };
+            cur *= Mat4::from_translation(Vec3::new(0.0, dy, 0.0)) * Mat4::from_rotation_z(bend);
+            mats.push(cur.to_cols_array_2d());
+        }
+        mats
+    };
+
+    let cam = |yaw: f32| {
+        serde_json::json!({
+            "projection": "perspective",
+            "target": [0.0, 1.0, 0.0],
+            "yaw": yaw,
+            "pitch": 0.45,
+            "distance": 10.0,
+            "ortho_height": 8.0,
+            "fov_y": 0.8,
+            "near": 0.1,
+            "far": 50.0
+        })
+        .to_string()
+    };
+    cached.set_camera(&cam(0.35)).unwrap();
+    reference.set_camera(&cam(0.35)).unwrap();
+
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e6510000-0000-4000-8000-000000000000",
+        "label": "Skinned shadow cache fixture",
+        "entities": {
+            "e6510000-0000-4000-8000-000000000001": {
+                "label": "Ground",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, -0.25, 0.0], "rotation": [0,0,0,1], "scale": [16.0, 0.5, 16.0] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [0.52, 0.54, 0.58] },
+                    "engine.render_pipeline@1": {
+                        "hdr": "off",
+                        "environment": {
+                            "light_direction": [0.55, 0.8, 0.25],
+                            "light_color": [3.5, 3.4, 3.2],
+                            "ambient": [0.18, 0.2, 0.24],
+                            "fog_density": 0.0,
+                            "shadows": true,
+                            "shadow": {
+                                "bounds": { "center": [0.0, 1.0, 0.0], "radius": 10.0 },
+                                "map_size": 512,
+                                "snap": true,
+                                "cascades": 1
+                            }
+                        },
+                        "views": []
+                    }
+                }
+            },
+            "e6510000-0000-4000-8000-000000000002": {
+                "label": "SkinnedCaster",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, 0.0, 0.0], "rotation": [0,0,0,1], "scale": [1.0, 1.0, 1.0] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.mesh@1": { "asset": mesh_hash, "node_index": 0 }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 11).unwrap();
+    let mut entities = engine.presentation_ref().to_vec();
+    let actor_idx = entities
+        .iter()
+        .position(|e| e.mesh_id.as_deref() == Some(mesh_hash.as_str()))
+        .unwrap();
+    entities[actor_idx].skin = Some(Box::new(RenderSkin {
+        skin_index: 0,
+        joint_world_matrices: build_pose(0.05),
+    }));
+
+    pollster::block_on(cached.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    pollster::block_on(reference.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+    // Frame 1: Cold render.
+    cached.draw_entities(&entities, &[]).unwrap();
+    reference.draw_entities(&entities, &[]).unwrap();
+    let sha1 = cached.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(sha1, reference.capture_rgba().unwrap().pixel_sha256());
+    assert_eq!(cached.shadow_passes_rendered(), 1);
+    assert_eq!(cached.shadow_passes_skipped_cached(), 0);
+
+    // Frame 2: Camera orbit with idle skinned caster -> shadow pass SKIPPED!
+    cached.set_camera(&cam(0.95)).unwrap();
+    reference.set_camera(&cam(0.95)).unwrap();
+    cached.draw_entities(&entities, &[]).unwrap();
+    reference.draw_entities(&entities, &[]).unwrap();
+    assert_eq!(
+        cached.capture_rgba().unwrap().pixel_sha256(),
+        reference.capture_rgba().unwrap().pixel_sha256()
+    );
+    assert_eq!(cached.shadow_passes_rendered(), 1);
+    assert_eq!(cached.shadow_passes_skipped_cached(), 1);
+
+    // Frame 3: Animate skinned joints (root transform unchanged!) -> shadow pass MUST invalidate!
+    entities[actor_idx]
+        .skin
+        .as_deref_mut()
+        .unwrap()
+        .joint_world_matrices = build_pose(0.42);
+    cached.draw_entities(&entities, &[]).unwrap();
+    reference.draw_entities(&entities, &[]).unwrap();
+    let sha_bent = cached.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(
+        sha_bent,
+        reference.capture_rgba().unwrap().pixel_sha256(),
+        "animated skinned shadow caster must match uncached reference bit-for-bit"
+    );
+    assert_eq!(cached.shadow_passes_rendered(), 2);
+    assert_eq!(cached.shadow_passes_skipped_cached(), 1);
+
+    // Frame 4: Hold new pose static -> shadow pass SKIPS again!
+    cached.draw_entities(&entities, &[]).unwrap();
+    reference.draw_entities(&entities, &[]).unwrap();
+    assert_eq!(cached.capture_rgba().unwrap().pixel_sha256(), sha_bent);
+    assert_eq!(cached.shadow_passes_rendered(), 2);
+    assert_eq!(cached.shadow_passes_skipped_cached(), 2);
+    assert!(cached.fault.lock().unwrap().is_none());
+    assert!(reference.fault.lock().unwrap().is_none());
 }
