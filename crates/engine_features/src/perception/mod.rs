@@ -130,11 +130,14 @@ pub struct PerceptionState {
 /// dependency on either solver or opaque device observations is introduced.
 pub struct PerceptionQuery2d {
     pub blocked: PerceptionRayQuery,
+    pub blocked_batch: PerceptionRayBatchQuery,
 }
 pub struct PerceptionQuery3d {
     pub blocked: PerceptionRayQuery,
+    pub blocked_batch: PerceptionRayBatchQuery,
 }
 pub type PerceptionRayQuery = fn(&EngineWorld, &PerceptionRay) -> Result<bool, String>;
+pub type PerceptionRayBatchQuery = fn(&EngineWorld, &[PerceptionRay]) -> Result<Vec<bool>, String>;
 pub struct PerceptionRay {
     pub origin: [f32; 3],
     pub direction: [f32; 3],

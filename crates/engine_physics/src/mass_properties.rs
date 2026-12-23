@@ -5,7 +5,6 @@ use engine_core::{
     deferred_commands::EntityLifetime,
 };
 use rapier3d::prelude::*;
-use std::collections::BTreeMap;
 
 /// Optional body-local center and inertia for ordinary 3D dynamic bodies.
 pub type BodyMassProperties3d = engine_core::body_mass_properties::BodyMassProperties<3>;
@@ -99,17 +98,35 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     {
         return Ok(());
     }
-    let mut desired: BTreeMap<_, _> = world
-        .iter::<BodyMassProperties3d>()
-        .map(|(id, settings)| (id.to_owned(), Some(settings.clone())))
-        .collect();
+    let mut desired: Vec<(usize, Option<BodyMassProperties3d>)> = {
+        let state = world.resource::<crate::PhysicsState>().unwrap();
+        world
+            .iter_handles::<BodyMassProperties3d>()
+            .map(|(handle, settings)| {
+                let id = world.entity_id(handle).unwrap();
+                let idx = state
+                    .links
+                    .index_by_handle_checked(handle, id)
+                    .expect("physics link for BodyMassProperties3d");
+                (idx, Some(settings.clone()))
+            })
+            .collect()
+    };
     let state = world.resource_mut::<crate::PhysicsState>().unwrap();
     // Removed components must also reconcile back to automatic properties.
     if !state.clean_no_mass_properties {
-        for (id, link) in &state.links {
-            if link.mass_properties.is_some() {
-                desired.entry(id.clone()).or_insert(None);
+        let before_len = desired.len();
+        for (idx, entry) in state.links.entries().iter().enumerate() {
+            if entry.value.mass_properties.is_some()
+                && desired[..before_len]
+                    .binary_search_by_key(&idx, |&(i, _)| i)
+                    .is_err()
+            {
+                desired.push((idx, None));
             }
+        }
+        if desired.len() > before_len {
+            desired.sort_unstable_by_key(|&(idx, _)| idx);
         }
     }
     if desired.is_empty() {
@@ -119,8 +136,8 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     // Preflight every selected body before publishing changes. No-op settings
     // must not touch backend allocations or reset sleep/contact history.
     let mut updates = vec![];
-    for (id, settings) in desired {
-        let link = &state.links[&id];
+    for (idx, settings) in desired {
+        let link = &state.links.entries()[idx].value;
         let changed = settings.clone().unwrap_or_default()
             != link.mass_properties.as_deref().cloned().unwrap_or_default();
         let properties = if changed {
@@ -132,12 +149,12 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         } else {
             None
         };
-        updates.push((id, settings, properties));
+        updates.push((idx, settings, properties));
     }
     let mut mutated = false;
     // Publish only after every selected distribution has resolved successfully.
-    for (id, settings, properties) in updates {
-        let link = state.links.get_mut(&id).unwrap();
+    for (idx, settings, properties) in updates {
+        let link = &mut state.links.get_index_mut(idx).value;
         let boxed = settings.map(Box::new);
         if let Some(properties) = properties {
             mutated = true;

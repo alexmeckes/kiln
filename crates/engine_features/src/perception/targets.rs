@@ -34,23 +34,21 @@ impl TargetSample<'_> {
 /// reads. The vector is transient, UUID ordered, and discarded before state
 /// publication. Disabled declarations still count against the existing bound.
 pub(super) fn capture_targets(world: &EngineWorld) -> Result<Vec<TargetSample<'_>>, String> {
-    let ids = world.query::<PerceptionTarget>();
-    if ids.len() > 128 {
-        return Err("Perception capacity exceeded".into());
+    let mut targets = Vec::new();
+    for (handle, declaration) in world.iter_handles::<PerceptionTarget>() {
+        if targets.len() >= 128 {
+            return Err("Perception capacity exceeded".into());
+        }
+        let id = world.entity_id(handle).unwrap().to_owned();
+        targets.push(TargetSample {
+            id,
+            groups: declaration.groups,
+            enabled: declaration.enabled,
+            world,
+            position: None,
+        });
     }
-    Ok(ids
-        .into_iter()
-        .map(|id| {
-            let declaration = world.get::<PerceptionTarget>(&id).unwrap();
-            TargetSample {
-                id,
-                groups: declaration.groups,
-                enabled: declaration.enabled,
-                world,
-                position: None,
-            }
-        })
-        .collect())
+    Ok(targets)
 }
 
 #[cfg(test)]

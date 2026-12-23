@@ -1,7 +1,7 @@
 //! Serial policy sampling, one-tick submission and completed receipt admission.
 use super::*;
 use crate::{TopDownIntentMode2d, TopDownMotor2d, state::PhysicsState};
-use engine_core::{TickContext, Transform};
+use engine_core::{EntityHandle, TickContext, Transform};
 use engine_features::{NavigationProfile2d, NavigationRouteStatus2d, PreparedNavigation2d};
 use glam::Vec2;
 use std::{borrow::Cow, cell::RefCell, sync::Arc};
@@ -82,6 +82,7 @@ thread_local! {
 }
 
 pub(super) struct FollowerSnapshot {
+    pub handle: EntityHandle,
     pub id: String,
     pub active: bool,
     pub start: [f32; 2],
@@ -114,7 +115,7 @@ pub(super) fn geometry_ref_from_view<'a>(
         None
     };
     let cached = physics
-        .and_then(|state| state.links.get(id))
+        .and_then(|state| state.links.get_by_handle_checked(view.handle(), id))
         .filter(|link| link.last_local == *local && link.parent_matrix == parent);
     let transform: Cow<'_, Transform> = if let Some(link) = cached {
         Cow::Borrowed(&link.world_template)
@@ -478,6 +479,7 @@ fn follow_with_scratch(
                 if !follower.active {
                     continue;
                 }
+                let handle = follower.handle;
                 let id = follower.id.as_str();
                 let (
                     agent_enabled,
@@ -488,8 +490,10 @@ fn follow_with_scratch(
                     agent_max_replans,
                     agent_clone_if_needed,
                 ) = {
-                    let agent = world.get::<NavigationAgent2d>(id).unwrap();
-                    let state = world.get::<NavigationAgentState2d>(id).unwrap();
+                    let agent = world.get_by_handle::<NavigationAgent2d>(handle).unwrap();
+                    let state = world
+                        .get_by_handle::<NavigationAgentState2d>(handle)
+                        .unwrap();
                     validation::state(state)?;
                     let settings_match = state
                         .sample
@@ -507,7 +511,9 @@ fn follow_with_scratch(
                 };
                 let mut route_changed = false;
                 let velocity = {
-                    let state = world.get_mut::<NavigationAgentState2d>(id).unwrap();
+                    let state = world
+                        .get_mut_by_handle::<NavigationAgentState2d>(handle)
+                        .unwrap();
                     let fresh = state.sample.is_none()
                         || state.request.revision != state.request.sampled_revision
                         || state

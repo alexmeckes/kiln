@@ -4,13 +4,16 @@
 //! lossless binary resource so checkpoints retain contacts, sleeping and solver state.
 #![forbid(unsafe_code)]
 use engine_core::{
-    Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, Terrain, TickContext,
-    Transform,
+    Component, EngineBuilder, EngineWorld, EntityHandle, Plugin, SystemDescriptor, Terrain,
+    TickContext, Transform,
 };
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod link_map;
+use link_map::LinkMap;
 
 mod material;
 pub use material::{PHYSICS_MATERIAL, PhysicsMaterial3d, physics_material};
@@ -395,8 +398,8 @@ struct PhysicsState {
     backend: String,
     #[serde(with = "world_bytes")]
     world: PhysicsWorld,
-    links: BTreeMap<String, BodyLink>,
-    joints: BTreeMap<String, joints_backend::JointLink>,
+    links: LinkMap<BodyLink>,
+    joints: LinkMap<joints_backend::JointLink>,
     contacts: BTreeSet<(String, String)>,
     sensors: BTreeSet<(String, String)>,
     #[serde(skip)]
@@ -424,8 +427,8 @@ impl Default for PhysicsState {
             collision_exceptions: Vec::new(),
             backend: BACKEND.into(),
             world: PhysicsWorld::default(),
-            links: BTreeMap::new(),
-            joints: BTreeMap::new(),
+            links: LinkMap::new(),
+            joints: LinkMap::new(),
             contacts: BTreeSet::new(),
             sensors: BTreeSet::new(),
             clean_no_motion_settings: true,
@@ -641,7 +644,7 @@ fn cap_vec_3d<T>(vec: &mut Vec<T>, cap: usize) {
 }
 
 struct StepUpdate3d {
-    id: String,
+    handle: EntityHandle,
     transform: Option<Transform>,
     velocity: Option<[f32; 3]>,
 }
@@ -656,7 +659,7 @@ struct SimulationScratch3d {
     current_pair_indices: Vec<(usize, usize)>,
     diff_to_add: Vec<(String, String)>,
     diff_to_remove: Vec<(String, String)>,
-    activation_changes: Vec<(String, bool)>,
+    activation_changes: Vec<(usize, bool)>,
 }
 
 struct JsonByteLimitWriter {
@@ -712,23 +715,68 @@ fn is_valid_transform_fast(t: &Transform) -> bool {
 fn push_step_update_3d(
     updates: &mut Vec<StepUpdate3d>,
     count: &mut usize,
-    id: &str,
+    handle: EntityHandle,
     transform: Option<Transform>,
     velocity: Option<[f32; 3]>,
 ) {
     if let Some(slot) = updates.get_mut(*count) {
-        slot.id.clear();
-        slot.id.push_str(id);
+        slot.handle = handle;
         slot.transform = transform;
         slot.velocity = velocity;
     } else {
         updates.push(StepUpdate3d {
-            id: id.to_owned(),
+            handle,
             transform,
             velocity,
         });
     }
     *count += 1;
+}
+
+/// Lazily synchronize transient `EntityHandle` indices on `PhysicsState::links` and `joints`.
+/// O(1) no-op on steady-state ticks when already valid.
+pub(crate) fn sync_physics_handles(world: &mut EngineWorld) {
+    let needs_sync = world
+        .resource::<PhysicsState>()
+        .is_some_and(|s| !s.links.is_handle_index_valid() || !s.joints.is_handle_index_valid());
+    if !needs_sync {
+        return;
+    }
+    let (link_handles, joint_handles) = {
+        let state = world.resource::<PhysicsState>().unwrap();
+        let lh = if !state.links.is_handle_index_valid() {
+            Some(
+                state
+                    .links
+                    .entries()
+                    .iter()
+                    .map(|e| world.entity_handle(&e.id))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        let jh = if !state.joints.is_handle_index_valid() {
+            Some(
+                state
+                    .joints
+                    .entries()
+                    .iter()
+                    .map(|e| world.entity_handle(&e.id))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        (lh, jh)
+    };
+    let state = world.resource_mut::<PhysicsState>().unwrap();
+    if let Some(handles) = link_handles {
+        state.links.apply_synced_handles(&handles);
+    }
+    if let Some(handles) = joint_handles {
+        state.joints.apply_synced_handles(&handles);
+    }
 }
 
 std::thread_local! {
@@ -1360,26 +1408,16 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
     let has_platform = world.has_component_type::<CharacterPlatform>();
     let mut count = 0usize;
     let (mut vertices, mut triangles, mut points) = (0usize, 0usize, 0usize);
-    let mut links_iter = physics.links.iter().peekable();
     for (view, body) in world.iter_views_with::<RigidBody>() {
         count += 1;
         if count > MAX_BODIES {
             return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
         }
         let id = view.id();
-        let link = loop {
-            match links_iter.peek() {
-                Some(&(k, _)) if k.as_str() < id => {
-                    links_iter.next();
-                }
-                Some(&(k, v)) if k.as_str() == id => {
-                    links_iter.next();
-                    break Some(v);
-                }
-                _ => break physics.links.get(id),
-            }
-        }
-        .ok_or("Physics checkpoint has an unknown entity")?;
+        let link = physics
+            .links
+            .get_by_handle_checked(view.handle(), id)
+            .ok_or("Physics checkpoint has an unknown entity")?;
         let transform = view.get::<Transform>().ok_or("Physics transform missing")?;
         let collider = view
             .get::<Collider>()
@@ -1504,7 +1542,19 @@ fn physical_parent_for_view(
     world: &EngineWorld,
     view: &engine_core::EntityView<'_>,
 ) -> Result<Option<[[f32; 4]; 4]>, String> {
-    physical_parent_from(world, view.parent())
+    let Some(parent) = view.parent() else {
+        return Ok(None);
+    };
+    let mut ancestor = world.parent_handle(view.handle());
+    while let Some(handle) = ancestor {
+        if world.get_by_handle::<RigidBody>(handle).is_some() {
+            return Err("Nested physical bodies are unsupported; use a nonphysical anchor".into());
+        }
+        ancestor = world.parent_handle(handle);
+    }
+    let matrix = world.world_matrix(parent)?;
+    validate_parent_matrix(matrix)?;
+    Ok(Some(matrix.to_cols_array_2d()))
 }
 fn physical_parent_from(
     world: &EngineWorld,
@@ -1626,6 +1676,7 @@ enum ReconcileIntent {
 
 struct RebuildBody3d {
     id: String,
+    handle: EntityHandle,
     generation: u64,
     transform: Transform,
     local: Transform,
@@ -1643,7 +1694,8 @@ struct RebuildBody3d {
 }
 
 struct UpdateBody3d {
-    id: String,
+    handle: EntityHandle,
+    link_idx: usize,
     transform: Option<Transform>,
     local: Option<Transform>,
     parent: Option<Option<[[f32; 4]; 4]>>,
@@ -1688,6 +1740,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
         apply_activation(world);
         return joints_backend::reconcile(world);
     }
+    sync_physics_handles(world);
     let (mut removed, mut rebuilds, mut updates) = SIMULATION_SCRATCH_3D.with(|cell| {
         cell.try_borrow_mut()
             .map(|mut s| {
@@ -1702,6 +1755,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
     removed.clear();
     rebuilds.clear();
     updates.clear();
+    let mut handles_drifted = false;
     let collect_result: Result<(), String> = (|| {
         let physics = world
             .resource::<PhysicsState>()
@@ -1709,29 +1763,25 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
         let mut matched_links = 0usize;
         let mut body_count = 0usize;
         let (mut vertices, mut triangles, mut points) = (0usize, 0usize, 0usize);
-        let mut links_iter = physics.links.iter().peekable();
         for (view, config) in world.iter_views_with::<RigidBody>() {
             body_count += 1;
             if body_count > MAX_BODIES {
                 return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
             }
+            let handle = view.handle();
             let id = view.id();
             let local = view
                 .get::<Transform>()
                 .ok_or("Rigid body missing transform")?;
             let parent = physical_parent_for_view(world, &view)?;
-            let existing = loop {
-                match links_iter.peek() {
-                    Some(&(k, _)) if k.as_str() < id => {
-                        links_iter.next();
-                    }
-                    Some(&(k, v)) if k.as_str() == id => {
-                        links_iter.next();
-                        break Some(v);
-                    }
-                    _ => break physics.links.get(id),
+            let existing_idx = physics.links.index_by_handle_checked(handle, id);
+            let existing = existing_idx.map(|i| {
+                let entry = &physics.links.entries()[i];
+                if entry.handle != Some(handle) {
+                    handles_drifted = true;
                 }
-            };
+                &entry.value
+            });
             if existing.is_some() {
                 matched_links += 1;
             }
@@ -1821,6 +1871,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
             if rebuild {
                 rebuilds.push(RebuildBody3d {
                     id: id.to_owned(),
+                    handle,
                     generation,
                     transform: transform.into_owned(),
                     local: local.clone(),
@@ -1838,6 +1889,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                 });
             } else {
                 let link = existing.unwrap();
+                let link_idx = existing_idx.unwrap();
                 let transform_changed =
                     !same_transform_bits(transform.as_ref(), &link.last_transform);
                 let config_changed = !same_rigid_body_bits(config, &link.config);
@@ -1853,7 +1905,8 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     || needs_shape_proof
                 {
                     updates.push(UpdateBody3d {
-                        id: id.to_owned(),
+                        handle,
+                        link_idx,
                         transform: transform_changed.then(|| transform.into_owned()),
                         local: local_changed.then(|| local.clone()),
                         parent: parent_changed.then_some(parent),
@@ -1870,9 +1923,16 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
             removed.extend(
                 physics
                     .links
-                    .keys()
-                    .filter(|id| world.get::<RigidBody>(id).is_none())
-                    .cloned(),
+                    .entries()
+                    .iter()
+                    .filter(|entry| {
+                        let live_by_handle = entry.handle.is_some_and(|h| {
+                            world.entity_id(h) == Some(entry.id.as_str())
+                                && world.get_by_handle::<RigidBody>(h).is_some()
+                        });
+                        !live_by_handle && world.get::<RigidBody>(&entry.id).is_none()
+                    })
+                    .map(|entry| entry.id.clone()),
             );
         }
         Ok(())
@@ -1890,6 +1950,13 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
         });
         return Err(err);
     }
+    if handles_drifted {
+        if let Some(physics) = world.resource_mut::<PhysicsState>() {
+            physics.links.invalidate_handles();
+            physics.joints.invalidate_handles();
+        }
+        sync_physics_handles(world);
+    }
     let mut legacy_material_dirty = false;
     let apply_result: Result<(), String> = if !removed.is_empty()
         || !rebuilds.is_empty()
@@ -1901,6 +1968,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                 .ok_or("Physics plugin resource missing")?;
             physics.invalidate_query_cache();
             physics.invalidate_character_cache();
+            let structural_change = !removed.is_empty() || !rebuilds.is_empty();
             for id in removed.drain(..) {
                 if let Some(link) = physics.links.remove(&id) {
                     physics.unindex_collider(link.collider);
@@ -1909,6 +1977,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
             }
             for RebuildBody3d {
                 id,
+                handle,
                 generation,
                 transform,
                 local,
@@ -2014,8 +2083,9 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     None,
                 );
                 physics.index_collider(collider_handle, &id);
-                physics.links.insert(
+                physics.links.insert_with_handle(
                     id,
+                    Some(handle),
                     BodyLink {
                         enabled: true,
                         generation,
@@ -2045,7 +2115,8 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                 );
             }
             for UpdateBody3d {
-                id,
+                handle,
+                link_idx,
                 transform,
                 local,
                 parent,
@@ -2055,7 +2126,14 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                 platform_policy,
             } in updates.drain(..)
             {
-                let link = physics.links.get_mut(&id).unwrap();
+                let link = if !structural_change {
+                    &mut physics.links.get_index_mut(link_idx).value
+                } else {
+                    physics
+                        .links
+                        .get_by_handle_scan_mut(handle)
+                        .expect("reconciled physics link by handle")
+                };
                 if let Some(ref cfg) = config
                     && (cfg.friction != link.config.friction
                         || cfg.restitution != link.config.restitution)
@@ -2167,6 +2245,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
         }
     });
     apply_result?;
+    sync_physics_handles(world);
     motion_settings::reconcile(world)?;
     mass_properties::reconcile(world)?;
     material::reconcile(world, legacy_material_dirty)?;
@@ -2175,7 +2254,9 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
         physics.ensure_collider_index();
     }
     apply_activation(world);
-    joints_backend::reconcile(world)
+    let joint_res = joints_backend::reconcile(world);
+    sync_physics_handles(world);
+    joint_res
 }
 /// Synchronize an atomic scene-layer edit without running startup or a physics
 /// tick. Persistent solver clocks, surviving contacts and motion receipts remain.
@@ -2284,7 +2365,8 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
                 &mut events,
             );
         }
-        for (id, link) in &mut physics.links {
+        for entry in physics.links.entries_mut() {
+            let link = &mut entry.value;
             let body = &physics.world.bodies[link.body];
             let next_translation = body.translation().to_array();
             let next_rotation = body.rotation().to_array();
@@ -2320,10 +2402,13 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
                 link.config.velocity = next_velocity;
             }
             if transform_changed || body_changed {
+                let handle = entry
+                    .handle
+                    .expect("synced EntityHandle for live physics body");
                 push_step_update_3d(
                     &mut updates,
                     &mut update_count,
-                    id,
+                    handle,
                     transform_changed.then(|| link.last_local.clone()),
                     body_changed.then_some(next_velocity),
                 );
@@ -2341,39 +2426,47 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     }
     let publish_res: Result<(), String> = (|| {
         for slot in &mut updates[..update_count] {
+            let handle = slot.handle;
             if let Some(transform) = slot.transform.take() {
-                if let Some(current) = world.get::<Transform>(&slot.id) {
+                if let Some(current) = world.get_by_handle::<Transform>(handle) {
                     if !same_transform_bits(current, &transform) {
                         if is_valid_transform_fast(&transform) {
-                            *world.get_mut::<Transform>(&slot.id).unwrap() = transform;
+                            *world.get_mut_by_handle::<Transform>(handle).unwrap() = transform;
                         } else {
-                            world.insert(&slot.id, transform)?;
+                            let id = world.entity_id(handle).unwrap().to_owned();
+                            world.insert(&id, transform)?;
                         }
                     }
                 } else {
-                    world.insert(&slot.id, transform)?;
+                    let id = world.entity_id(handle).unwrap().to_owned();
+                    world.insert(&id, transform)?;
                 }
             }
             if let Some(velocity) = slot.velocity.take() {
-                if let Some(current) = world.get::<RigidBody>(&slot.id) {
+                if let Some(current) = world.get_by_handle::<RigidBody>(handle) {
                     if !same_float_bits(current.velocity, velocity) {
                         let valid_vel = finite_range(velocity[0], -1000., 1000.)
                             && finite_range(velocity[1], -1000., 1000.)
                             && finite_range(velocity[2], -1000., 1000.);
                         if valid_vel && validate_body(current).is_ok() {
-                            world.get_mut::<RigidBody>(&slot.id).unwrap().velocity = velocity;
+                            world
+                                .get_mut_by_handle::<RigidBody>(handle)
+                                .unwrap()
+                                .velocity = velocity;
                         } else {
                             let mut next = current.clone();
                             next.velocity = velocity;
-                            world.insert(&slot.id, next)?;
+                            let id = world.entity_id(handle).unwrap().to_owned();
+                            world.insert(&id, next)?;
                         }
                     }
-                } else if let Some(config) = world
-                    .resource::<PhysicsState>()
-                    .and_then(|p| p.links.get(&slot.id))
-                    .map(|l| l.config.clone())
-                {
-                    world.insert(&slot.id, config)?;
+                } else if let Some((id, config)) = world.resource::<PhysicsState>().and_then(|p| {
+                    let id = world.entity_id(handle)?;
+                    p.links
+                        .get_by_handle_checked(handle, id)
+                        .map(|l| (id.to_owned(), l.config.clone()))
+                }) {
+                    world.insert(&id, config)?;
                 }
             }
         }
@@ -2570,8 +2663,17 @@ fn apply_activation(world: &mut EngineWorld) {
     activity.clear();
     {
         let state = world.resource::<PhysicsState>().unwrap();
-        for (id, link) in &state.links {
-            let enabled = !has_activation || world.is_entity_active(id);
+        for (idx, entry) in state.links.entries().iter().enumerate() {
+            let link = &entry.value;
+            let enabled = !has_activation
+                || entry.handle.map_or_else(
+                    || world.is_entity_active(&entry.id),
+                    |h| {
+                        world
+                            .entity_view_by_handle(h)
+                            .is_some_and(|v| v.is_active())
+                    },
+                );
             if !enabled {
                 all_enabled = false;
             }
@@ -2579,7 +2681,7 @@ fn apply_activation(world: &mut EngineWorld) {
                 || state.world.bodies[link.body].is_enabled() != enabled
                 || state.world.colliders[link.collider].is_enabled() != enabled;
             if differs {
-                activity.push((id.clone(), enabled));
+                activity.push((idx, enabled));
             }
         }
     }
@@ -2597,8 +2699,8 @@ fn apply_activation(world: &mut EngineWorld) {
     let state = world.resource_mut::<PhysicsState>().unwrap();
     state.invalidate_query_cache();
     state.invalidate_character_cache();
-    for (id, enabled) in activity.drain(..) {
-        let link = state.links.get_mut(&id).unwrap();
+    for (idx, enabled) in activity.drain(..) {
+        let link = &mut state.links.get_index_mut(idx).value;
         let changed = state.world.bodies[link.body].is_enabled() != enabled
             || state.world.colliders[link.collider].is_enabled() != enabled;
         if state.world.bodies[link.body].is_enabled() != enabled {

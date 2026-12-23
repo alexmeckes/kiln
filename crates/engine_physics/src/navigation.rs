@@ -537,6 +537,15 @@ fn profile_and_transform(
     let view = world
         .entity_view(id)
         .ok_or("Navigation requires a character controller")?;
+    profile_and_transform_for_view(world, &view, agent)
+}
+
+fn profile_and_transform_for_view(
+    world: &EngineWorld,
+    view: &engine_core::EntityView<'_>,
+    agent: &NavigationAgent,
+) -> Result<(NavigationQueryProfile, Transform), String> {
+    validate_agent(agent)?;
     let config = view
         .get::<CharacterController>()
         .ok_or("Navigation requires a character controller")?;
@@ -551,8 +560,17 @@ fn profile_and_transform(
     let local = view
         .get::<Transform>()
         .ok_or("Navigation character has no transform")?;
-    let parent = crate::physical_parent_for_view(world, &view)?;
-    let t = crate::observed_physical_transform(world, id, local, parent)?;
+    let parent = crate::physical_parent_for_view(world, view)?;
+    let t = if let Some(previous) = world
+        .resource::<crate::PhysicsState>()
+        .and_then(|state| state.links.get_by_handle_checked(view.handle(), view.id()))
+        .filter(|link| {
+            &link.last_local == local && link.parent_matrix.as_deref() == parent.as_ref()
+        }) {
+        previous.last_transform.clone()
+    } else {
+        crate::physical_world_transform(local, parent)?
+    };
     Ok((
         NavigationQueryProfile {
             radius: t.scale[0] * 0.5 + config.skin_width,

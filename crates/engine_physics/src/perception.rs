@@ -37,7 +37,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "engine.perception.physics3d@1",
         json!({"version":1,"scope":"completed_colliders","sensors":false,
             "rays":4096,"endpoint_bias":0.0001}),
-        PerceptionQuery3d { blocked },
+        PerceptionQuery3d {
+            blocked,
+            blocked_batch: perception_blocked_batch,
+        },
     )?;
     Ok(())
 }

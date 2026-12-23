@@ -39,6 +39,7 @@ mod geometry;
 mod joints;
 mod joints_backend;
 mod lighting;
+mod link_map;
 mod navigation2d;
 pub mod parallel;
 mod particles;

@@ -157,13 +157,14 @@ pub(crate) fn validate_live(world: &EngineWorld) -> Result<(), String> {
     if !world.has_component_type::<CharacterMotion>() {
         return Ok(());
     }
-    for (id, motion) in world.iter::<CharacterMotion>() {
+    let physics = world.resource::<PhysicsState>();
+    for (handle, motion) in world.iter_handles::<CharacterMotion>() {
         validate_component(motion)?;
         let config = world
-            .get::<CharacterController>(id)
+            .get_by_handle::<CharacterController>(handle)
             .ok_or("Character motion requires a character controller")?;
         let motor = world
-            .get::<CharacterMotor>(id)
+            .get_by_handle::<CharacterMotor>(handle)
             .ok_or("Character motion requires a character motor")?;
         if motor.desired_velocity != [0.; 2] {
             return Err(
@@ -186,9 +187,11 @@ pub(crate) fn validate_live(world: &EngineWorld) -> Result<(), String> {
         if motion.receipt.as_ref().is_some_and(|r| {
             r.tick >= world.tick()
                 || (r.tick.checked_add(1) != Some(world.tick())
-                    && !world
-                        .resource::<PhysicsState>()
-                        .and_then(|p| p.links.get(id))
+                    && !physics
+                        .and_then(|p| {
+                            let id = world.entity_id(handle)?;
+                            p.links.get_by_handle_checked(handle, id)
+                        })
                         .is_some_and(|link| link.motion_suspended))
         }) {
             return Err("Character motion receipt must identify the last completed tick or explicitly suspended physics history".into());
@@ -204,15 +207,26 @@ pub fn submit_character_motion(
     id: &str,
     request: CharacterMotionRequest,
 ) -> Result<(), String> {
+    let handle = world
+        .entity_handle(id)
+        .ok_or("Entity has no character displacement mode")?;
+    submit_character_motion_by_handle(world, handle, request)
+}
+
+pub(crate) fn submit_character_motion_by_handle(
+    world: &mut EngineWorld,
+    handle: EntityHandle,
+    request: CharacterMotionRequest,
+) -> Result<(), String> {
     validate_request(&request)?;
     let motion = world
-        .get::<CharacterMotion>(id)
+        .get_by_handle::<CharacterMotion>(handle)
         .ok_or("Entity has no character displacement mode")?;
     let config = world
-        .get::<CharacterController>(id)
+        .get_by_handle::<CharacterController>(handle)
         .ok_or("Character motion requires a controller")?;
     let motor = world
-        .get::<CharacterMotor>(id)
+        .get_by_handle::<CharacterMotor>(handle)
         .ok_or("Character motion requires a motor")?;
     if request.tick != world.tick()
         || motion.request.is_some()
@@ -227,21 +241,15 @@ pub fn submit_character_motion(
         return Err("Character displacement mode conflicts with nonzero desired_velocity".into());
     }
     speed_admission(&request, config)?;
-    world.get_mut::<CharacterMotion>(id).unwrap().request = Some(request);
+    world
+        .get_mut_by_handle::<CharacterMotion>(handle)
+        .unwrap()
+        .request = Some(request);
     Ok(())
 }
 
-pub(crate) fn request_for_step(world: &EngineWorld, id: &str) -> Option<CharacterMotionRequest> {
-    world.get::<CharacterMotion>(id).map(|motion| {
-        motion.request.clone().unwrap_or(CharacterMotionRequest {
-            tick: world.tick(),
-            displacement: [0.; 3],
-            delta_yaw: 0.,
-        })
-    })
-}
-
 pub(crate) struct PendingMotion {
+    pub handle: EntityHandle,
     pub id: String,
     pub request: CharacterMotionRequest,
     pub start_translation: [f32; 3],
@@ -262,11 +270,11 @@ pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> R
     }
     // Inactive bodies do not step. Retain their exact receipt in both the
     // component and physics authority until they next consume fresh intent.
-    let frozen: std::collections::BTreeSet<String> = if has_component {
+    let frozen: std::collections::BTreeSet<EntityHandle> = if has_component {
         world
-            .iter::<CharacterMotion>()
-            .filter(|(id, _)| !world.is_entity_active(id))
-            .map(|(id, _)| id.to_owned())
+            .iter_views_with::<CharacterMotion>()
+            .filter(|(view, _)| !view.is_active())
+            .map(|(view, _)| view.handle())
             .collect()
     } else {
         std::collections::BTreeSet::new()
@@ -282,8 +290,10 @@ pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> R
             link.motion_suspended = false;
         }
     } else {
-        for (id, link) in &mut physics.links {
-            if !frozen.contains(id) {
+        for entry in physics.links.entries_mut() {
+            let link = &mut entry.value;
+            let is_frozen = entry.handle.is_some_and(|h| frozen.contains(&h));
+            if !is_frozen {
                 link.motion_receipt = None;
                 link.motion_suspended = false;
             } else {
@@ -298,7 +308,7 @@ pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> R
     for pending in pending {
         let link = physics
             .links
-            .get_mut(&pending.id)
+            .get_by_handle_mut_checked(pending.handle, &pending.id)
             .ok_or("Missing character body link")?;
         let end = &link.last_transform;
         let applied =
@@ -318,16 +328,21 @@ pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> R
         };
         validate_receipt(&receipt)?;
         link.motion_receipt = Some(Box::new(receipt.clone()));
-        receipts.push((pending.id, receipt));
+        receipts.push((pending.handle, pending.id, receipt));
     }
-    for (id, receipt) in receipts {
-        world.insert(
-            &id,
-            CharacterMotion {
-                request: None,
-                receipt: Some(receipt),
-            },
-        )?;
+    for (handle, id, receipt) in receipts {
+        if let Some(motion) = world.get_mut_by_handle::<CharacterMotion>(handle) {
+            motion.request = None;
+            motion.receipt = Some(receipt);
+        } else {
+            world.insert(
+                &id,
+                CharacterMotion {
+                    request: None,
+                    receipt: Some(receipt),
+                },
+            )?;
+        }
     }
     Ok(())
 }
@@ -340,9 +355,16 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     if !has_motion && physics.clean_no_motion_receipts {
         return Ok(());
     }
-    for (id, link) in &physics.links {
+    for entry in physics.links.entries() {
+        let link = &entry.value;
         let component = if has_motion {
-            world.get::<CharacterMotion>(id)
+            entry
+                .handle
+                .filter(|&h| world.entity_id(h) == Some(entry.id.as_str()))
+                .map_or_else(
+                    || world.get::<CharacterMotion>(&entry.id),
+                    |h| world.get_by_handle::<CharacterMotion>(h),
+                )
         } else {
             None
         };

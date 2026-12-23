@@ -223,17 +223,25 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         (delivered, ordinary)
     };
     if world.has_component_type::<Behavior>() {
-        let ids = world.query::<Behavior>();
-        if !ids.is_empty() {
+        let handles: Vec<engine_core::EntityHandle> =
+            world.iter_handles::<Behavior>().map(|(h, _)| h).collect();
+        if !handles.is_empty() {
             let registry = registry(world)?;
-            for id in ids {
-                let source = world.get::<Behavior>(&id).unwrap().clone();
-                let state = inspect_behavior(world, &id)?;
+            for handle in handles {
+                let id = world.entity_id(handle).unwrap().to_owned();
+                let source = world.get_by_handle::<Behavior>(handle).unwrap().clone();
+                let state = {
+                    let s = world
+                        .get_by_handle::<BehaviorState>(handle)
+                        .ok_or("Behavior state missing")?;
+                    validation::validate_pair(&source, s)?;
+                    s.clone()
+                };
                 let state = step_one(
                     world, &id, &source, state, &registry, &ordinary, context, None, false,
                 )?;
                 validation::validate_behavior_state(&state)?;
-                if let Some(current) = world.get_mut::<BehaviorState>(&id) {
+                if let Some(current) = world.get_mut_by_handle::<BehaviorState>(handle) {
                     *current = state;
                 } else {
                     world.insert(&id, state)?;
