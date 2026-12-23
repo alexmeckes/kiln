@@ -86,16 +86,25 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         }),
         validate_ui_focus_scope,
     )?;
-    builder.model_registry_mut().register_scene_validator(
-        "engine.ui_focus_scope.scene@1",
-        |scene| match routing(&UiSource::Scene(scene)) {
+    builder.enable_runtime_component_validation::<UiFocusScope>(UI_FOCUS_SCOPE, |_| true)?;
+    builder.enable_runtime_component_hash::<UiFocusScope>(UI_FOCUS_SCOPE)?;
+    let registry = builder.model_registry_mut();
+    registry.register_scene_validator("engine.ui_focus_scope.scene@1", |scene| {
+        match routing(&UiSource::Scene(scene)) {
             Ok(_) => vec![],
             Err(message) => vec![engine_model::Diagnostic::new(
                 "ui_focus_scope",
                 "/entities",
                 message,
             )],
-        },
+        }
+    })?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.ui_focus_scope.scene@1",
+        &[UI_FOCUS_SCOPE, crate::UI, crate::UI_LAYOUT],
+        &[],
+        false,
+        false,
     )?;
     Ok(())
 }

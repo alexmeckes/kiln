@@ -240,15 +240,52 @@ pub(crate) fn validation_parameters<'a>(
         .map(ValidationParameters::Decoded))
 }
 
+fn machine_runtime_eligible(machine: &AnimationMachine) -> bool {
+    machine.transitions.iter().all(|t| {
+        t.conditions.iter().all(|c| match &c.value {
+            AnimationParameter::Bool(_) | AnimationParameter::Text(_) => true,
+            AnimationParameter::Number(n) => crate::wire_f64(*n),
+        })
+    })
+}
+
+fn machine_state_runtime_eligible(state: &AnimationMachineState) -> bool {
+    crate::wire_u64(state.changed_tick)
+}
+
+enum ValidationMachine<'a> {
+    Live(&'a AnimationMachine),
+    Decoded(std::rc::Rc<AnimationMachine>),
+}
+
+impl std::ops::Deref for ValidationMachine<'_> {
+    type Target = AnimationMachine;
+
+    fn deref(&self) -> &AnimationMachine {
+        match self {
+            Self::Live(machine) => machine,
+            Self::Decoded(machine) => machine,
+        }
+    }
+}
+
+fn validation_machine<'a>(
+    context: &'a ValidationContext<'_>,
+    id: &str,
+) -> Result<Option<ValidationMachine<'a>>, String> {
+    if let Some(machine) = context.runtime_component::<AnimationMachine>(id, ANIMATION_MACHINE) {
+        return Ok(Some(ValidationMachine::Live(machine)));
+    }
+    Ok(context
+        .decode::<AnimationMachine>(id, ANIMATION_MACHINE)?
+        .map(ValidationMachine::Decoded))
+}
+
 fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
     let scene = context.scene();
     let mut diagnostics = Vec::new();
     for id in scene.entities.keys() {
-        let Some(machine) = context
-            .decode::<AnimationMachine>(id, ANIMATION_MACHINE)
-            .ok()
-            .flatten()
-        else {
+        let Some(machine) = validation_machine(context, id).ok().flatten() else {
             continue;
         };
         let parameters = validation_parameters(context, id).ok().flatten();
@@ -287,11 +324,47 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "description":"Inspectable selected state and last transition. Restored alongside RigState, not a second animation clock.",
         "fields":{"state":{"type":"string"},"previous":{"type":"string_or_null"},"changed_tick":{"type":"integer"},"transition":{"type":"integer_or_null"},"reason":{"type":"string"}}
     }), validate_state)?;
+    builder.enable_runtime_component_validation::<AnimationMachine>(
+        ANIMATION_MACHINE,
+        machine_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<AnimationMachine>(ANIMATION_MACHINE)?;
+    builder.enable_runtime_component_validation::<AnimationMachineState>(
+        ANIMATION_MACHINE_STATE,
+        machine_state_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<AnimationMachineState>(ANIMATION_MACHINE_STATE)?;
     let registry = builder.model_registry_mut();
     registry.cache_component_decode::<AnimationMachine>(ANIMATION_MACHINE)?;
     registry.cache_component_decode::<AnimationParameters>(ANIMATION_PARAMETERS)?;
     registry
         .register_context_scene_validator("engine.animation_machine.scene@1", validate_scene)?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.animation_machine.scene@1",
+        &[ANIMATION_MACHINE, crate::RIG, ANIMATION_PARAMETERS],
+        &[],
+        false,
+        false,
+    )?;
+    builder.register_scene_validator_live_guard(
+        "engine.animation_machine.scene@1",
+        &[ANIMATION_PARAMETERS],
+        |world, handle| {
+            let Some(view) = world.entity_view_by_handle(handle) else {
+                return false;
+            };
+            let Some(machine) = view.get::<AnimationMachine>() else {
+                return true;
+            };
+            let Some(params) = view.get::<AnimationParameters>() else {
+                return false;
+            };
+            machine
+                .transitions
+                .iter()
+                .all(|t| t.conditions.iter().all(|c| compare(c, params).is_ok()))
+        },
+    )?;
     Ok(())
 }
 fn ensure_initialized(world: &mut EngineWorld, id: &str) -> Result<(), String> {

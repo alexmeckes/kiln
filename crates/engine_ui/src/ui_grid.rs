@@ -151,5 +151,10 @@ pub(crate) fn snap(rect: [f32; 4]) -> [f32; 4] {
     ]
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<UiGrid>(UI_GRID,json!({"description":"Scene-wide integer UI pixel grid; at most one per scene","fields":{"unit":{"type":"enum","values":["world","world_half","divisor"]},"divisor":{"type":"integer","range":[1,8],"default":1},"fallback_points":{"type":"number","range":[0.5,8],"default":1.5}}}),validate_ui_grid).map(|_| ())
+    builder.register_component::<UiGrid>(UI_GRID,json!({"description":"Scene-wide integer UI pixel grid; at most one per scene","fields":{"unit":{"type":"enum","values":["world","world_half","divisor"]},"divisor":{"type":"integer","range":[1,8],"default":1},"fallback_points":{"type":"number","range":[0.5,8],"default":1.5}}}),validate_ui_grid)?;
+    builder.enable_runtime_component_validation::<UiGrid>(UI_GRID, |g| {
+        crate::wire_f32(g.fallback_points)
+    })?;
+    builder.enable_runtime_component_hash::<UiGrid>(UI_GRID)?;
+    Ok(())
 }

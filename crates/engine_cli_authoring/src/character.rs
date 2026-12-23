@@ -575,7 +575,7 @@ pub fn prepare(
         clips.insert(name, clip);
     }
     let rig = Rig {
-        clips,
+        clips: clips.into(),
         clips_asset: None,
         autoplay,
     };

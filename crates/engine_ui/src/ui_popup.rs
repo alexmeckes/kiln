@@ -225,6 +225,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         }),
         validate_ui_popup,
     )?;
+    builder.enable_runtime_component_validation::<UiPopup>(UI_POPUP, |p| {
+        crate::wire_f32(p.gap) && crate::wire_f32(p.viewport_margin)
+    })?;
+    builder.enable_runtime_component_hash::<UiPopup>(UI_POPUP)?;
     builder.add_restore_validator(validate_world);
     Ok(())
 }

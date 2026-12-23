@@ -376,9 +376,56 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
+fn motion_warp_runtime_eligible(d: &MotionWarp) -> bool {
+    d.expected_translation.iter().all(|&v| crate::wire_f32(v))
+        && crate::wire_f32(d.expected_yaw)
+        && crate::wire_f32(d.max_translation_correction)
+        && crate::wire_f32(d.max_yaw_correction)
+}
+
+fn warp_progress_runtime_eligible(p: &WarpProgress) -> bool {
+    p.start_frame.iter().flatten().all(|&v| crate::wire_f32(v))
+        && p.raw_world_sum.iter().all(|&v| crate::wire_f32(v))
+        && crate::wire_f32(p.raw_yaw_sum)
+}
+
+fn motion_warp_state_runtime_eligible(s: &MotionWarpState) -> bool {
+    motion_warp_runtime_eligible(&s.sampled)
+        && s.source.delta.iter().all(|&v| crate::wire_f32(v))
+        && crate::wire_u64(s.source.sampled_tick)
+        && crate::wire_f32(s.source.delta_yaw)
+        && s.source.delta_rotation.iter().all(|&v| crate::wire_f32(v))
+        && s.source
+            .previous_clips
+            .values()
+            .all(|c| crate::wire_u64(c.cycles))
+        && crate::wire_u64(s.sampled_tick)
+        && s.rig_frame.iter().flatten().all(|&v| crate::wire_f32(v))
+        && s.target_frame.iter().flatten().all(|&v| crate::wire_f32(v))
+        && s.before.as_ref().is_none_or(warp_progress_runtime_eligible)
+        && s.progress
+            .as_ref()
+            .is_none_or(warp_progress_runtime_eligible)
+        && s.local_delta.iter().all(|&v| crate::wire_f32(v))
+        && crate::wire_f32(s.delta_yaw)
+        && s.translation_correction.iter().all(|&v| crate::wire_f32(v))
+        && crate::wire_f32(s.yaw_correction)
+        && s.endpoint_error.iter().all(|&v| crate::wire_f32(v))
+}
+
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<MotionWarp>(MOTION_WARP,json!({"requires":[ROOT_MOTION],"entity_references":["/target"],"description":"Bounded planar endpoint intent correction. Increment generation to restart/change configuration; enabled=false cancels correction. No body movement or guaranteed arrival.","fields":{"target":"external Transform UUID","generation":"u32","duration_ticks":"1..3600","expected_translation":"complete authored planar local travel","expected_yaw":"complete authored yaw, radians","max_translation_correction":"world units/tick,0..100","max_yaw_correction":"radians/tick,0..pi","enabled":"bool"}}),definition)?;
     builder.register_component::<MotionWarpState>(MOTION_WARP_STATE,json!({"scope":"runtime","requires":[MOTION_WARP],"description":"Sampled raw source, frames, prior/current progress, resolved intent, caps and endpoint error. Exact reducer replay on restore."}),state_valid)?;
+    builder.enable_runtime_component_validation::<MotionWarp>(
+        MOTION_WARP,
+        motion_warp_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<MotionWarp>(MOTION_WARP)?;
+    builder.enable_runtime_component_validation::<MotionWarpState>(
+        MOTION_WARP_STATE,
+        motion_warp_state_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<MotionWarpState>(MOTION_WARP_STATE)?;
     builder
         .model_registry_mut()
         .register_context_scene_validator("engine.motion_warp.scene@1", |context| {
@@ -444,5 +491,14 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             }
             errors
         })?;
+    builder
+        .model_registry_mut()
+        .declare_builtin_scene_validator_watch(
+            "engine.motion_warp.scene@1",
+            &[MOTION_WARP, ROOT_MOTION, engine_model::TRANSFORM],
+            &[],
+            true,
+            true,
+        )?;
     Ok(())
 }

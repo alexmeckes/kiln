@@ -146,5 +146,12 @@ pub fn ui_world_anchor_points(
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiWorldAnchor>(UI_WORLD_ANCHOR,json!({"requires":[UI],"entity_references":["/target"],"description":"UI root projected from an explicit world target UUID or a direct world-space [x,y,z] position. Viewport/camera projections are read-only host observations; clipped/absent targets hide the subtree. rect x/y are pixel offsets; pivot selects the point within the root.","fields":{"target":{"type":"string","format":"uuid","optional":true},"position":{"type":"float_array","length":3,"optional":true,"range":[-100000,100000]},"offset":{"type":"float_array","length":3,"default":[0,0,0],"range":[-100000,100000]},"pivot":{"type":"float_array","length":2,"default":[0.5,1],"range":[0,1]}}}),validate_ui_world_anchor)?;
+    builder.enable_runtime_component_validation::<UiWorldAnchor>(UI_WORLD_ANCHOR, |a| {
+        a.position
+            .is_none_or(|p| p.iter().all(|&v| crate::wire_f32(v)))
+            && a.offset.iter().all(|&v| crate::wire_f32(v))
+            && a.pivot.iter().all(|&v| crate::wire_f32(v))
+    })?;
+    builder.enable_runtime_component_hash::<UiWorldAnchor>(UI_WORLD_ANCHOR)?;
     Ok(())
 }

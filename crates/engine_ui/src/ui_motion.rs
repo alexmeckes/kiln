@@ -25,5 +25,10 @@ impl crate::ui_source::UiComponent for UiMotion {
     }
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<UiMotion>(UI_MOTION, json!({"requires":[crate::UI],"fields":{"offset":{"type":"float_array","length":2,"range":[-4096,4096],"default":[0,0]}}}), validate_ui_motion).map(|_| ())
+    builder.register_component::<UiMotion>(UI_MOTION, json!({"requires":[crate::UI],"fields":{"offset":{"type":"float_array","length":2,"range":[-4096,4096],"default":[0,0]}}}), validate_ui_motion)?;
+    builder.enable_runtime_component_validation::<UiMotion>(UI_MOTION, |m| {
+        m.offset.iter().all(|&v| crate::wire_f32(v))
+    })?;
+    builder.enable_runtime_component_hash::<UiMotion>(UI_MOTION)?;
+    Ok(())
 }

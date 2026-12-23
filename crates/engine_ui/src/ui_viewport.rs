@@ -196,5 +196,7 @@ pub(crate) fn apply(source: UiSource<'_>, report: &mut UiLayoutReport) -> Result
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiViewport>(UI_VIEWPORT,json!({"requires":[crate::UI],"fields":{"view":{"type":"string","description":"Named secondary render-pipeline view"}},"description":"Opaque live camera output stretched to the UI rectangle. Shared geometric masks clip paint and pointer mapping. Four per scene; no GPU pixels in saves. Use separate children for styled controls."}),validate)?;
+    builder.enable_runtime_component_validation::<UiViewport>(UI_VIEWPORT, |_| true)?;
+    builder.enable_runtime_component_hash::<UiViewport>(UI_VIEWPORT)?;
     Ok(())
 }

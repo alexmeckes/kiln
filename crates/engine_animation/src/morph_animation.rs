@@ -405,5 +405,26 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "description":"Deterministic source-order weight clips with explicit independent clock and frozen crossfades; 1..32 targets/clips, 131072 scalar keys. Does not implicitly share Rig or controller clocks.",
         "fields":{"rest_weights":"1..32 finite weights [-8,8]", "clips":"name -> {duration_ticks:1..216000,looped:bool,keys:[{tick,value:weights}]}","autoplay":"clip name or null"}
     }),validate_morph_animation)?;
-    builder.register_component::<MorphAnimationState>(MORPH_ANIMATION_STATE,json!({"scope":"runtime","requires":[MORPH_ANIMATION],"description":"Exact clock plus frozen source weights. Restore reconstructs MorphWeights and rejects mismatched output.","fields":{"clip":"name or null","playing":"bool","position_ticks":"canonical fixed-tick position","cycles":"bounded loop count","fade":"{from_weights,elapsed_ticks,duration_ticks} or null","sampled_tick":"last output sample tick"}}),validate_state).map(|_| ())
+    builder.register_component::<MorphAnimationState>(MORPH_ANIMATION_STATE,json!({"scope":"runtime","requires":[MORPH_ANIMATION],"description":"Exact clock plus frozen source weights. Restore reconstructs MorphWeights and rejects mismatched output.","fields":{"clip":"name or null","playing":"bool","position_ticks":"canonical fixed-tick position","cycles":"bounded loop count","fade":"{from_weights,elapsed_ticks,duration_ticks} or null","sampled_tick":"last output sample tick"}}),validate_state)?;
+    builder.enable_runtime_component_validation::<MorphAnimation>(MORPH_ANIMATION, |a| {
+        a.rest_weights.iter().all(|&v| crate::wire_f32(v))
+            && a.clips.values().all(|c| {
+                c.keys
+                    .iter()
+                    .all(|k| k.value.iter().all(|&v| crate::wire_f32(v)))
+            })
+    })?;
+    builder.enable_runtime_component_hash::<MorphAnimation>(MORPH_ANIMATION)?;
+    builder.enable_runtime_component_validation::<MorphAnimationState>(
+        MORPH_ANIMATION_STATE,
+        |s| {
+            crate::wire_u64(s.cycles)
+                && crate::wire_u64(s.sampled_tick)
+                && s.fade
+                    .as_ref()
+                    .is_none_or(|f| f.from_weights.iter().all(|&v| crate::wire_f32(v)))
+        },
+    )?;
+    builder.enable_runtime_component_hash::<MorphAnimationState>(MORPH_ANIMATION_STATE)?;
+    Ok(())
 }

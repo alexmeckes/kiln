@@ -439,22 +439,54 @@ fn bitmap_layout(
         fragments,
     })
 }
+fn validate_live_bitmap_font(
+    font: &UiBitmapFont,
+    path: &str,
+) -> Option<Vec<engine_model::Diagnostic>> {
+    Some(
+        validate_ui_bitmap_font(font)
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+fn validate_live_bitmap_font_assets(
+    font: &UiBitmapFont,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    engine_model::validate_required_field_asset_ref("/texture", &font.texture, visits, references)
+}
+
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiBitmapFont>(UI_BITMAP_FONT,json!({"description":"Integer-metric RGBA atlas font; glyphs sorted by Unicode scalar","fields":{"name":{"type":"string","max_length":64},"texture":{"type":"string","format":"sha256"},"size":{"type":"integer_array","length":2},"line_height":{"type":"integer","range":[1,256]},"baseline":{"type":"integer","range":[0,256]},"glyphs":{"type":"array","max_items":1024},"kerning":{"type":"array","max_items":4096},"fallback":{"type":"string"},"license":{"type":"string","max_length":65536}}}),validate_ui_bitmap_font)?;
+    builder.register_component_asset_references(
+        UI_BITMAP_FONT,
+        vec![AssetReferenceDeclaration::new(
+            AssetKind::Texture,
+            vec![AssetPathSegment::field("texture")],
+        )],
+    )?;
+    builder
+        .model_registry_mut()
+        .replace_live_component_validator::<UiBitmapFont>(
+            UI_BITMAP_FONT,
+            validate_live_bitmap_font,
+            Some(validate_live_bitmap_font_assets),
+        )?;
     builder.enable_runtime_component_validation::<UiBitmapFont>(UI_BITMAP_FONT, |_| true)?;
     builder.enable_runtime_component_hash::<UiBitmapFont>(UI_BITMAP_FONT)?;
     builder
         .model_registry_mut()
         .cache_component_decode::<UiBitmapFont>(UI_BITMAP_FONT)?;
-    builder
-        .register_component_asset_references(
-            UI_BITMAP_FONT,
-            vec![AssetReferenceDeclaration::new(
-                AssetKind::Texture,
-                vec![AssetPathSegment::field("texture")],
-            )],
-        )
-        .map(|_| ())
+    Ok(())
 }
 
 #[cfg(test)]

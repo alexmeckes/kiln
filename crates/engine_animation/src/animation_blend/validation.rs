@@ -27,7 +27,7 @@ fn valid_name(s: &str) -> bool {
     }
 }
 
-fn graph_runtime_eligible(graph: &AnimationBlendGraph) -> bool {
+pub(crate) fn graph_runtime_eligible(graph: &AnimationBlendGraph) -> bool {
     graph.nodes.values().all(|node| match node {
         BlendNode::Clip { .. } => true,
         BlendNode::Blend1d { samples, .. } => samples
@@ -43,7 +43,7 @@ fn graph_runtime_eligible(graph: &AnimationBlendGraph) -> bool {
     })
 }
 
-fn blend_state_runtime_eligible(state: &AnimationBlendState) -> bool {
+pub(crate) fn blend_state_runtime_eligible(state: &AnimationBlendState) -> bool {
     state.sampled_tick <= SAFE_WIRE_U64_LIMIT
         && state
             .clips
@@ -690,7 +690,62 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     // AnimationMachine uses these typed values too; cache registration is idempotent.
     registry.cache_component_decode::<AnimationParameters>(crate::ANIMATION_PARAMETERS)?;
     registry.register_context_scene_validator("engine.animation_blend.scene@1", validate_scene)?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.animation_blend.scene@1",
+        &[
+            ANIMATION_BLEND_GRAPH,
+            crate::RIG,
+            crate::ANIMATION_PARAMETERS,
+            crate::JOINT,
+        ],
+        &[],
+        false,
+        false,
+    )?;
+    builder.register_scene_validator_live_guard(
+        "engine.animation_blend.scene@1",
+        &[crate::ANIMATION_PARAMETERS],
+        |world, handle| {
+            let Some(view) = world.entity_view_by_handle(handle) else {
+                return false;
+            };
+            let Some(graph) = view.get::<AnimationBlendGraph>() else {
+                return true;
+            };
+            let Some(values) = view.get::<AnimationParameters>() else {
+                return false;
+            };
+            blend_graph_parameters_valid(graph, values)
+        },
+    )?;
     Ok(())
+}
+
+pub(crate) fn blend_graph_parameters_valid(
+    graph: &AnimationBlendGraph,
+    values: &AnimationParameters,
+) -> bool {
+    let check = |name: &str| {
+        matches!(
+            values.values.get(name),
+            Some(AnimationParameter::Number(value)) if value.is_finite() && value.abs() <= 1e12
+        )
+    };
+    for node in graph.nodes.values() {
+        let ok = match node {
+            BlendNode::Blend1d { parameter, .. }
+            | BlendNode::Layer {
+                weight: BlendWeight::Parameter { parameter },
+                ..
+            } => check(parameter),
+            BlendNode::Blend2d { parameters, .. } => check(&parameters[0]) && check(&parameters[1]),
+            _ => true,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) fn validate_clip_map(

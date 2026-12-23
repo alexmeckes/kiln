@@ -411,3 +411,166 @@ fn feature_components_and_resources_stream_identically_in_state_and_fast_hash() 
     engine.restore(cp).unwrap();
     assert_eq!(check(&engine, "restored"), initial_fast);
 }
+
+#[test]
+fn rig_shared_clips_and_ui_style_live_validation_and_hash_parity() {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let rig_id = "20000000-0000-4000-8000-000000000001";
+    let joint_id = "20000000-0000-4000-8000-000000000002";
+    let ui_theme_id = "20000000-0000-4000-8000-000000000003";
+    let ui_panel_id = "20000000-0000-4000-8000-000000000004";
+    let rig = Rig {
+        autoplay: Some("idle".into()),
+        clips_asset: None,
+        clips: [(
+            "idle".into(),
+            RigClip {
+                duration_ticks: 4,
+                looped: true,
+                markers: vec![AnimationMarker {
+                    name: "beat".into(),
+                    tick: 2,
+                }],
+                tracks: vec![JointTrack {
+                    joint: "hips".into(),
+                    property: AnimationProperty::Translation,
+                    keys: vec![
+                        Keyframe {
+                            tick: 0,
+                            value: vec![0.0, 0.0, 0.0],
+                        },
+                        Keyframe {
+                            tick: 4,
+                            value: vec![0.0, 0.5, 0.0],
+                        },
+                    ],
+                }],
+            },
+        )]
+        .into(),
+    };
+    let scene = engine_model::Scene {
+        schema_version: 1,
+        id: "20000000-0000-4000-8000-000000000000".into(),
+        label: "RigAndUiLiveValidation".into(),
+        entities: std::collections::BTreeMap::from([
+            (
+                rig_id.into(),
+                engine_model::EntityDef {
+                    label: "Rig".into(),
+                    parent: None,
+                    components: std::collections::BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(engine_core::Transform::default()),
+                        ),
+                        (RIG.into(), json!(rig)),
+                    ]),
+                },
+            ),
+            (
+                joint_id.into(),
+                engine_model::EntityDef {
+                    label: "Hips".into(),
+                    parent: Some(rig_id.into()),
+                    components: std::collections::BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(engine_core::Transform::default()),
+                        ),
+                        (
+                            JOINT.into(),
+                            json!(Joint {
+                                rig: rig_id.into(),
+                                name: "hips".into(),
+                                rest: engine_core::Transform::default(),
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                ui_theme_id.into(),
+                engine_model::EntityDef {
+                    label: "Theme".into(),
+                    parent: None,
+                    components: std::collections::BTreeMap::from([(
+                        UI_THEME.into(),
+                        json!({
+                            "styles": {
+                                "hud": {
+                                    "font_size": 16.0,
+                                    "normal": { "color": [1.0, 1.0, 1.0, 1.0] }
+                                }
+                            }
+                        }),
+                    )]),
+                },
+            ),
+            (
+                ui_panel_id.into(),
+                engine_model::EntityDef {
+                    label: "Panel".into(),
+                    parent: None,
+                    components: std::collections::BTreeMap::from([
+                        (UI.into(), json!(UiElement::default())),
+                        (UI_LAYOUT.into(), json!(UiLayout::default())),
+                        (
+                            UI_STYLE.into(),
+                            json!({ "theme": ui_theme_id, "name": "hud" }),
+                        ),
+                        (
+                            UI_MOTION.into(),
+                            json!(UiMotion {
+                                offset: [2.0, -3.0]
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+        ]),
+    };
+
+    let mut engine = builder.build(scene, 7).unwrap();
+    let snap0 = engine.fast_snapshot().unwrap();
+    let hash0 = engine.state_hash().unwrap();
+    let fast0 = engine.fast_state_hash().unwrap();
+    assert_eq!(hash0, engine.state_hash_uncached().unwrap());
+    assert_eq!(fast0, engine.fast_state_hash_uncached().unwrap());
+
+    for _ in 0..4 {
+        engine.step(Default::default()).unwrap();
+        assert_eq!(
+            engine.state_hash().unwrap(),
+            engine.state_hash_uncached().unwrap()
+        );
+        assert_eq!(
+            engine.fast_state_hash().unwrap(),
+            engine.fast_state_hash_uncached().unwrap()
+        );
+    }
+
+    // Mutating Rig clips through DerefMut invalidates cached validation and is caught live.
+    let err = engine
+        .edited_candidate(|world| {
+            world
+                .get_mut::<Rig>(rig_id)
+                .unwrap()
+                .clips
+                .get_mut("idle")
+                .unwrap()
+                .tracks[0]
+                .keys[1]
+                .tick = 0;
+            Ok(())
+        })
+        .err()
+        .expect("non-ascending rig keyframe tick must be rejected live");
+    assert!(!err.is_empty());
+
+    // Fast restore restores bit-identical state and fast hashes.
+    engine.fast_restore(&snap0).unwrap();
+    assert_eq!(engine.state_hash().unwrap(), hash0);
+    assert_eq!(engine.fast_state_hash().unwrap(), fast0);
+}

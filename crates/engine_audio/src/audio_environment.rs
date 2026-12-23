@@ -564,6 +564,16 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "engine.audio_environment@1",
         engine_model::TRANSFORM,
     )?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.audio_environment@1",
+        &[AUDIO_LISTENER, AUDIO_OCCLUDER, AUDIO_MIXER],
+        &[(
+            &[AUDIO_LISTENER, AUDIO_OCCLUDER],
+            &[engine_model::TRANSFORM],
+        )],
+        true,
+        true,
+    )?;
     Ok(())
 }
 

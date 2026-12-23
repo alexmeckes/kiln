@@ -125,7 +125,7 @@ fn parallel_multi_blend_graph_evaluation_matches_sequential_bit_exact() {
             let rig = Rig {
                 autoplay: None,
                 clips_asset: None,
-                clips: clips.clone(),
+                clips: clips.clone().into(),
             };
             let mut g = graph.clone();
             g.autoplay = i != 11;
@@ -430,7 +430,8 @@ fn wave43_indexed_blend_parity_1d_2d_override_additive_and_scratch_reuse() {
                     [1.2, 1.2, 1.2],
                 ),
             ),
-        ]),
+        ])
+        .into(),
     };
 
     let graph = AnimationBlendGraph {

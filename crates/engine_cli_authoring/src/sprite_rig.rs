@@ -151,7 +151,8 @@ pub(super) fn prepare(
                 }],
                 markers: vec![],
             },
-        )]),
+        )])
+        .into(),
     };
     let rig = wire_value(&rig)?;
     candidate

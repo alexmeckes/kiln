@@ -33,7 +33,8 @@ fn runtime_validation_checks_every_rig_key_scalar() {
                     ],
                 }],
             },
-        )]),
+        )])
+        .into(),
     };
     assert!(runtime_eligible(&rig(1.)));
     let limit = 9_007_199_254_740_992.0_f32;
@@ -166,7 +167,7 @@ fn parallel_multi_rig_evaluation_matches_sequential_bit_exact() {
                     Some("walk".into())
                 },
                 clips_asset: None,
-                clips: clips.clone(),
+                clips: clips.clone().into(),
             };
             entities.insert(
                 rig_id.clone(),
@@ -363,7 +364,7 @@ fn dense_rig_table_four_rigs_parallel_state_hash_and_live_invalidation() {
             let rig = Rig {
                 autoplay: Some("walk".into()),
                 clips_asset: None,
-                clips: clips.clone(),
+                clips: clips.clone().into(),
             };
             entities.insert(
                 rig_id.clone(),
@@ -662,4 +663,72 @@ fn external_rig_clips_asset_validates_hydrates_and_preserves_inline_fallback() {
     let state = engine.world().get::<RigState>(rig_id).unwrap();
     assert_eq!(state.clip.as_deref(), Some("idle"));
     assert!(state.playing);
+}
+
+#[test]
+fn shared_rig_clips_cow_caching_and_transparent_wire_json() {
+    let sample_clip = RigClip {
+        duration_ticks: 4,
+        looped: true,
+        markers: vec![AnimationMarker {
+            name: "step".into(),
+            tick: 2,
+        }],
+        tracks: vec![JointTrack {
+            joint: "root".into(),
+            property: AnimationProperty::Translation,
+            keys: vec![
+                Keyframe {
+                    tick: 0,
+                    value: vec![0.0, 0.0, 0.0],
+                },
+                Keyframe {
+                    tick: 4,
+                    value: vec![1.0, 0.0, 0.0],
+                },
+            ],
+        }],
+    };
+    let raw_map = BTreeMap::from([("walk".to_owned(), sample_clip.clone())]);
+    let shared: SharedRigClips = [("walk".to_owned(), sample_clip.clone())].into();
+    assert_eq!(shared, raw_map);
+    assert_eq!(shared["walk"].duration_ticks, 4);
+    let key = "walk".to_owned();
+    assert_eq!(shared[&key].duration_ticks, 4);
+
+    // Wire JSON is 100% identical to BTreeMap<String, RigClip>.
+    assert_eq!(
+        serde_json::to_value(&shared).unwrap(),
+        serde_json::to_value(&raw_map).unwrap()
+    );
+    let roundtrip: SharedRigClips =
+        serde_json::from_value(serde_json::to_value(&raw_map).unwrap()).unwrap();
+    assert_eq!(roundtrip, shared);
+
+    // Clone is O(1) structural sharing via Arc.
+    let mut rig_a = Rig {
+        autoplay: Some("walk".into()),
+        clips_asset: None,
+        clips: shared.clone(),
+    };
+    let rig_b = rig_a.clone();
+    assert!(rig_a.clips.ptr_eq(&rig_b.clips));
+
+    // Warm validation, eligibility, and joint-name caches.
+    validate_rig(&rig_a).unwrap();
+    assert!(runtime_eligible(&rig_a));
+    assert_eq!(rig_a.clips.track_joints_cached(), &["root".to_owned()]);
+
+    // Mutating through DerefMut forks via copy-on-write and invalidates caches.
+    rig_a.clips.get_mut("walk").unwrap().tracks[0].keys[1].value[0] = f32::NAN;
+    assert!(!rig_a.clips.ptr_eq(&rig_b.clips));
+    assert!(!runtime_eligible(&rig_a));
+    assert!(validate_rig(&rig_a).is_err());
+    // Original shared copy remains valid and unaffected.
+    assert!(runtime_eligible(&rig_b));
+    validate_rig(&rig_b).unwrap();
+
+    // FromIterator / IntoIterator parity.
+    let rebuilt: SharedRigClips = rig_b.clips.clone().into_iter().collect();
+    assert_eq!(rebuilt, rig_b.clips);
 }

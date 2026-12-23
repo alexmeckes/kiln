@@ -387,9 +387,28 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiWidgetState>(UI_WIDGET_STATE,json!({"scope":"runtime","requires":[UI_WIDGET],
         "fields":{"value":{"tag":"kind","variants":{"collection":"{owner_generation,source,selected,focused,anchor,offset}","text":"string","toggle":"boolean","number":"number","selection":"string","selections":"string array"}},
         "revision":"integer 0..MAX_TICK","last_edit":"null or {tick,accepted,reason}"}}),validate_ui_widget_state)?;
-    builder
-        .model_registry_mut()
-        .register_scene_validator("engine.ui_widgets.scene@1", validate_scene)?;
+    builder.enable_runtime_component_validation::<UiWidgetState>(UI_WIDGET_STATE, |s| {
+        crate::wire_u64(s.revision)
+            && s.last_edit.as_ref().is_none_or(|e| crate::wire_u64(e.tick))
+            && match &s.value {
+                UiValue::Collection(c) => crate::wire_u64(c.owner_generation),
+                UiValue::Number(n) => crate::wire_f64(*n),
+                UiValue::Text(_)
+                | UiValue::Toggle(_)
+                | UiValue::Selection(_)
+                | UiValue::Selections(_) => true,
+            }
+    })?;
+    builder.enable_runtime_component_hash::<UiWidgetState>(UI_WIDGET_STATE)?;
+    let registry = builder.model_registry_mut();
+    registry.register_scene_validator("engine.ui_widgets.scene@1", validate_scene)?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.ui_widgets.scene@1",
+        &[UI_WIDGET, UI_WIDGET_STATE, UI],
+        &[],
+        false,
+        false,
+    )?;
     Ok(())
 }
 

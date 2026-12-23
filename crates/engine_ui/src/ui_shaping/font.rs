@@ -100,28 +100,36 @@ pub fn decode_font(font: &UiFont) -> Result<Arc<Vec<u8>>, String> {
 }
 pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiFont>(UI_FONT,json!({"description":"Shared immutable embedded OpenType font packet. Prepare from bytes and attribution, then guarded apply; exported with scene. No runtime network/system font fallback.","fields":{"sha256":"SHA256 of decoded bytes","data_base64":"canonical base64, <=2MiB decoded TTF/OTF with outlines, index0","license":"required attribution/provenance <=32KiB"}}),|font|decode_font(font).map(|_|()))?;
-    builder
-        .model_registry_mut()
-        .register_scene_validator("engine.ui_fonts.scene@1", |scene| {
-            let fonts: Vec<_> = scene
-                .entities
-                .values()
-                .filter_map(|e| e.components.get(UI_FONT))
-                .collect();
-            let encoded: usize = fonts
-                .iter()
-                .filter_map(|f| f["data_base64"].as_str())
-                .map(str::len)
-                .sum();
-            if fonts.len() > 4 || encoded > 5_592_408 {
-                vec![engine_model::Diagnostic::new(
-                    "ui_font_capacity",
-                    "/entities",
-                    "At most four fonts and 4MiB total decoded font bytes",
-                )]
-            } else {
-                vec![]
-            }
-        })?;
+    builder.enable_runtime_component_validation::<UiFont>(UI_FONT, |_| true)?;
+    builder.enable_runtime_component_hash::<UiFont>(UI_FONT)?;
+    let registry = builder.model_registry_mut();
+    registry.register_scene_validator("engine.ui_fonts.scene@1", |scene| {
+        let fonts: Vec<_> = scene
+            .entities
+            .values()
+            .filter_map(|e| e.components.get(UI_FONT))
+            .collect();
+        let encoded: usize = fonts
+            .iter()
+            .filter_map(|f| f["data_base64"].as_str())
+            .map(str::len)
+            .sum();
+        if fonts.len() > 4 || encoded > 5_592_408 {
+            vec![engine_model::Diagnostic::new(
+                "ui_font_capacity",
+                "/entities",
+                "At most four fonts and 4MiB total decoded font bytes",
+            )]
+        } else {
+            vec![]
+        }
+    })?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.ui_fonts.scene@1",
+        &[UI_FONT],
+        &[],
+        false,
+        false,
+    )?;
     Ok(())
 }

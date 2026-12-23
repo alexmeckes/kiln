@@ -9,10 +9,13 @@ use std::collections::BTreeMap;
 
 mod dense;
 mod runtime;
+mod shared_clips;
 mod validation;
 
 #[cfg(test)]
 mod tests;
+
+pub use shared_clips::SharedRigClips;
 
 pub const RIG: &str = "engine.rig@1";
 pub const JOINT: &str = "engine.joint@1";
@@ -26,12 +29,12 @@ pub const MAX_RIG_KEYS: usize = 128 * 1024;
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Rig {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub clips: BTreeMap<String, RigClip>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clips_asset: Option<String>,
     #[serde(default)]
     pub autoplay: Option<String>,
+    #[serde(default, skip_serializing_if = "SharedRigClips::is_empty")]
+    pub clips: SharedRigClips,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clips_asset: Option<String>,
 }
 
 /// External content-addressed clip bank for `engine.rig@1` (`clips_asset`).
@@ -49,17 +52,17 @@ pub struct RigClip {
     pub duration_ticks: u32,
     #[serde(default)]
     pub looped: bool,
-    pub tracks: Vec<JointTrack>,
     #[serde(default)]
     pub markers: Vec<AnimationMarker>,
+    pub tracks: Vec<JointTrack>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct JointTrack {
     pub joint: String,
-    pub property: AnimationProperty,
     pub keys: Vec<Keyframe>,
+    pub property: AnimationProperty,
 }
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -488,6 +488,58 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 Err(message) => vec![Diagnostic::new("ui_layout_tree", "/entities", message)],
             }
         })?;
+    builder
+        .model_registry_mut()
+        .declare_builtin_scene_validator_watch(
+            "engine.ui_layout.scene@1",
+            &[UI, UI_STATE, UI_LAYOUT, UI_TEXT],
+            &[
+                (&[crate::UI_STYLE], &[crate::UI_STYLE, crate::UI_THEME]),
+                (&[crate::UI_WORLD_ANCHOR], &[crate::UI_WORLD_ANCHOR]),
+                (&[crate::UI_POPUP], &[crate::UI_POPUP]),
+                (&[crate::UI_PROGRESS], &[crate::UI_PROGRESS]),
+                (&[crate::UI_IMAGE], &[crate::UI_IMAGE]),
+                (
+                    &[crate::UI_WIDGET],
+                    &[crate::UI_WIDGET, crate::UI_WIDGET_STATE],
+                ),
+                (&[crate::UI_WIDGET_STATE], &[crate::UI_WIDGET_STATE]),
+                (&[crate::UI_CONTROL], &[crate::UI_CONTROL]),
+                (&[crate::UI_DRAG_SOURCE], &[crate::UI_DRAG_SOURCE]),
+                (&[crate::UI_MOTION], &[crate::UI_MOTION]),
+                (
+                    &[crate::UI_LOCALIZED],
+                    &[
+                        crate::UI_LOCALIZED,
+                        crate::UI_LOCALE,
+                        crate::UI_LOCALE_STATE,
+                    ],
+                ),
+                (&[crate::UI_MASK], &[crate::UI_MASK]),
+                (
+                    &[crate::UI_VIEWPORT],
+                    &[crate::UI_VIEWPORT, "engine.render_pipeline@1"],
+                ),
+                (&[crate::UI_GRID], &[crate::UI_GRID]),
+                (&[crate::UI_BITMAP_FONT], &[crate::UI_BITMAP_FONT]),
+                (&[crate::UI_FONT], &[crate::UI_FONT]),
+            ],
+            false,
+            false,
+        )?;
+    builder.register_scene_validator_live_guard(
+        "engine.ui_layout.scene@1",
+        &[UI_STATE, crate::UI_MOTION],
+        |world, handle| {
+            if world.has_component_type::<crate::UiGrid>() {
+                return false;
+            }
+            let Some(view) = world.entity_view_by_handle(handle) else {
+                return false;
+            };
+            view.get::<UiText>().is_none_or(|t| t.shaping.is_none())
+        },
+    )?;
     Ok(())
 }
 

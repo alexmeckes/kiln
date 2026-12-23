@@ -383,5 +383,40 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "description":"Opt-in sampled world-space foot lock over TwoBoneIk. Supply contact intent before rig sampling. Captures contact on entry; generation reacquires; null releases. No automatic ground query, collision authority or pelvis warping.",
         "fields":{"tracking":"bool, default false; producer resolves world anchor; mutually exclusive with FootPlantSurface","contact":"[x,y,z] finite world point +/-100000 or null","generation":{"type":"integer","minimum":0,"maximum":u32::MAX},"blend_ticks":{"type":"integer","minimum":0,"maximum":3600}}
     }),validate)?;
-    builder.register_component::<FootPlantState>(FOOT_PLANT_STATE,json!({"scope":"runtime","requires":[FOOT_PLANT],"description":"Captured anchor, integer fade and sampled rig frame. Restore derives rig target exactly from anchor/frame and replays IK.","fields":{"sampled":"FootPlant used at sample","sampled_tick":"world tick","anchor_world":"locked point or null","blend_position":"integer strength clock","blend_weight":"derived 0..1","rig_world":"captured frame","target_in_rig":"resolved rig-space target"}}),validate_state).map(|_|())
+    builder.register_component::<FootPlantState>(FOOT_PLANT_STATE,json!({"scope":"runtime","requires":[FOOT_PLANT],"description":"Captured anchor, integer fade and sampled rig frame. Restore derives rig target exactly from anchor/frame and replays IK.","fields":{"sampled":"FootPlant used at sample","sampled_tick":"world tick","anchor_world":"locked point or null","blend_position":"integer strength clock","blend_weight":"derived 0..1","rig_world":"captured frame","target_in_rig":"resolved rig-space target"}}),validate_state)?;
+    builder
+        .enable_runtime_component_validation::<FootPlantSurface>(FOOT_PLANT_SURFACE, |_| true)?;
+    builder.enable_runtime_component_hash::<FootPlantSurface>(FOOT_PLANT_SURFACE)?;
+    builder.enable_runtime_component_validation::<FootPlant>(FOOT_PLANT, |v| {
+        v.contact
+            .is_none_or(|p| p.iter().all(|&c| crate::wire_f32(c)))
+    })?;
+    builder.enable_runtime_component_hash::<FootPlant>(FOOT_PLANT)?;
+    builder.enable_runtime_component_validation::<FootPlantState>(FOOT_PLANT_STATE, |s| {
+        s.surface.as_ref().is_none_or(|surf| {
+            surf.anchor_local.iter().all(|&v| crate::wire_f32(v))
+                && surf.world.iter().flatten().all(|&v| crate::wire_f32(v))
+        }) && s
+            .sampled
+            .contact
+            .is_none_or(|p| p.iter().all(|&c| crate::wire_f32(c)))
+            && crate::wire_u64(s.sampled_tick)
+            && s.anchor_world
+                .is_none_or(|p| p.iter().all(|&c| crate::wire_f32(c)))
+            && crate::wire_f32(s.blend_weight)
+            && crate::wire_f32(s.ik_weight)
+            && s.rig_world.iter().flatten().all(|&v| crate::wire_f32(v))
+            && s.target_in_rig.iter().all(|&v| crate::wire_f32(v))
+    })?;
+    builder.enable_runtime_component_hash::<FootPlantState>(FOOT_PLANT_STATE)?;
+    builder
+        .model_registry_mut()
+        .declare_builtin_scene_validator_watch(
+            "engine.foot_surface.scene@1",
+            &[FOOT_PLANT_SURFACE, TWO_BONE_IK, engine_model::TRANSFORM],
+            &[],
+            true,
+            true,
+        )?;
+    Ok(())
 }
