@@ -262,11 +262,64 @@
       "build": [],
       "dev": []
     },
-    "engine_cli": {
+    "engine_cli_export": {
+      "role": "authoring",
+      "normal": [
+        "engine_cli_core",
+        "engine_cli_package",
+        "engine_cli_toolchain",
+        "engine_desktop",
+        "engine_platform_host",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_cli_authoring": {
       "role": "authoring",
       "normal": [
         "engine_assets",
         "engine_cli_core",
+        "engine_cli_inspect",
+        "engine_cli_sim",
+        "engine_cli_toolchain",
+        "engine_core",
+        "engine_features",
+        "engine_model",
+        "engine_physics",
+        "engine_physics2d",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": [
+        "engine_legacy"
+      ]
+    },
+    "engine_cli_changes": {
+      "role": "authoring",
+      "normal": [
+        "engine_assets",
+        "engine_cli_authoring",
+        "engine_cli_core",
+        "engine_cli_inspect",
+        "engine_cli_sim",
+        "engine_cli_toolchain",
+        "engine_core",
+        "engine_features",
+        "engine_model",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_cli": {
+      "role": "authoring",
+      "normal": [
+        "engine_assets",
+        "engine_cli_authoring",
+        "engine_cli_changes",
+        "engine_cli_core",
+        "engine_cli_export",
         "engine_cli_inspect",
         "engine_cli_network",
         "engine_cli_package",

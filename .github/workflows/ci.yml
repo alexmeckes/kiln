@@ -180,7 +180,48 @@ jobs:
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results 2>/dev/null || true
 
+  build-cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cli-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            sdk-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            cli-downloads-v2-${{ runner.os }}-
+      - name: Configure fast Linux linker (lld)
+        run: |
+          if ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq lld >/dev/null 2>&1 || true
+          fi
+          if command -v clang >/dev/null 2>&1 && clang -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled clang + lld for engine_cli build"
+          elif command -v cc >/dev/null 2>&1 && cc -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled cc + lld for engine_cli build"
+          else
+            echo "lld unavailable; falling back to default linker"
+          fi
+      - name: Build shared engine_cli binary
+        run: cargo build -p engine_cli --bin engine --locked
+      - name: Upload shared engine_cli binary
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: engine-cli-linux-x86_64
+          path: target/debug/engine
+          retention-days: 1
+          if-no-files-found: error
+
   games:
+    needs: [build-cli]
     runs-on: ubuntu-24.04
     # Cold action-game builds plus both campaign/debugger browser passes exceed
     # 45 minutes on hosted runners. Keep enough time for every verification step.
@@ -214,7 +255,17 @@ jobs:
           if [[ ! -x .tools/bin/wasm-bindgen ]] || [[ "$(.tools/bin/wasm-bindgen --version)" != "wasm-bindgen 0.2.129" ]]; then
             cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools --force
           fi
-      - run: cargo build -p engine_cli --locked
+      - name: Download shared engine_cli binary
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: engine-cli-linux-x86_64
+          path: target/debug
+      - name: Prepare shared engine_cli executables
+        run: |
+          chmod +x target/debug/engine
+          ln -f target/debug/engine target/debug/kiln
+          test -x target/debug/engine && test -x target/debug/kiln
+          ls -lh target/debug/engine target/debug/kiln
       - name: Game unit and lifecycle tests
         env:
           CARGO_TARGET_DIR: examples/${{ matrix.game }}/.engine/target

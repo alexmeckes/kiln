@@ -1,0 +1,20 @@
+[package]
+name = "engine_cli_export"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine_cli_core = { workspace = true, features = ["clap", "toml"] }
+engine_cli_package.workspace = true
+engine_cli_toolchain = { workspace = true, features = ["full"] }
+engine_desktop = { workspace = true, default-features = false, features = ["capabilities"] }
+engine_platform_host.workspace = true
+engine_runtime = { path = "../engine_runtime", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+clap.workspace = true
+tempfile.workspace = true

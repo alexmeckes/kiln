@@ -23,6 +23,9 @@ full-cli = [
     "engine_cli_core/toml",
     "engine_cli_toolchain/full",
     "engine_cli_sim/full",
+    "dep:engine_cli_authoring",
+    "dep:engine_cli_changes",
+    "dep:engine_cli_export",
     "dep:engine_cli_inspect",
     "dep:engine_cli_network",
     "dep:engine_cli_package",
@@ -42,8 +45,8 @@ full-cli = [
     "engine_features/text-shaping",
     "engine_runtime/text-shaping",
 ]
-physics3d = ["dep:engine_physics", "engine_runtime/physics3d", "engine_desktop?/physics3d"]
-physics2d = ["dep:engine_physics2d", "engine_runtime/physics2d", "engine_desktop?/physics2d"]
+physics3d = ["dep:engine_physics", "engine_runtime/physics3d", "engine_desktop?/physics3d", "engine_cli_authoring?/physics3d"]
+physics2d = ["dep:engine_physics2d", "engine_runtime/physics2d", "engine_desktop?/physics2d", "engine_cli_authoring?/physics2d"]
 bundled-arena = ["engine_runtime/bundled-arena", "engine_legacy?/arena-schema"]
 default = ["full-cli", "physics3d", "physics2d", "bundled-arena"]
 native-capture = ["full-cli", "engine_desktop/capture"]
@@ -57,7 +60,10 @@ engine_physics = { workspace = true, optional = true }
 engine_physics2d = { workspace = true, optional = true }
 glam = { workspace = true, optional = true }
 engine_desktop = { workspace = true, default-features = false, features = ["capabilities"], optional = true }
+engine_cli_authoring = { workspace = true, optional = true }
+engine_cli_changes = { workspace = true, optional = true }
 engine_cli_core = { workspace = true, default-features = false }
+engine_cli_export = { workspace = true, optional = true }
 engine_cli_inspect = { workspace = true, optional = true }
 engine_cli_network = { workspace = true, optional = true }
 engine_cli_package = { workspace = true, optional = true }
@@ -111,4 +117,14 @@ required-features = ["full-cli"]
 [[test]]
 name = "causal_why"
 path = "tests/causal_why.rs"
+required-features = ["full-cli"]
+
+[[test]]
+name = "export"
+path = "tests/export.rs"
+required-features = ["full-cli"]
+
+[[test]]
+name = "changes_and_transactions"
+path = "tests/changes_and_transactions.rs"
 required-features = ["full-cli"]

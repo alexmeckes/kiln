@@ -87,7 +87,8 @@ pub mod project;
 #[cfg(feature = "full-cli")]
 pub mod query;
 #[cfg(feature = "full-cli")]
-mod regression_suite;
+#[doc(hidden)]
+pub mod regression_suite;
 #[cfg_attr(not(feature = "full-cli"), allow(dead_code))]
 pub mod scenario;
 #[cfg(feature = "full-cli")]
@@ -2336,7 +2337,8 @@ pub(crate) fn request_deserialization_error_with_tool(
 }
 
 #[cfg(feature = "full-cli")]
-pub(crate) use engine_cli_core::wire_value;
+#[doc(hidden)]
+pub use engine_cli_core::wire_value;
 pub(crate) use engine_cli_core::{runtime_error, serialization_error};
 
 #[cfg(all(test, feature = "full-cli"))]

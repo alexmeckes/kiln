@@ -1244,7 +1244,10 @@ dependencies = [
  "bevy_ecs",
  "clap",
  "engine_assets",
+ "engine_cli_authoring",
+ "engine_cli_changes",
  "engine_cli_core",
+ "engine_cli_export",
  "engine_cli_inspect",
  "engine_cli_network",
  "engine_cli_package",
@@ -1276,6 +1279,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_cli_authoring"
+version = "0.1.0"
+dependencies = [
+ "engine_assets",
+ "engine_cli_core",
+ "engine_cli_inspect",
+ "engine_cli_sim",
+ "engine_cli_toolchain",
+ "engine_core",
+ "engine_features",
+ "engine_legacy",
+ "engine_model",
+ "engine_physics",
+ "engine_physics2d",
+ "engine_runtime",
+ "fs2",
+ "glam 0.30.10",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
+name = "engine_cli_changes"
+version = "0.1.0"
+dependencies = [
+ "engine_assets",
+ "engine_cli_authoring",
+ "engine_cli_core",
+ "engine_cli_inspect",
+ "engine_cli_sim",
+ "engine_cli_toolchain",
+ "engine_core",
+ "engine_features",
+ "engine_model",
+ "engine_runtime",
+ "fs2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "engine_cli_core"
 version = "0.1.0"
 dependencies = [
@@ -1284,6 +1334,23 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml 0.9.12+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
+name = "engine_cli_export"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "engine_cli_core",
+ "engine_cli_package",
+ "engine_cli_toolchain",
+ "engine_desktop",
+ "engine_platform_host",
+ "engine_runtime",
+ "serde",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 

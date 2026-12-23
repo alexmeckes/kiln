@@ -32,3 +32,12 @@ pub use helpers::{
 pub use runtime_kind::ManifestRuntime;
 #[cfg(feature = "toml")]
 pub use runtime_kind::{is_scripted_project, manifest_runtime_from_toml};
+
+/// Optimistic concurrency guard for a project-confined scene or prefab document.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentGuard {
+    pub document_id: String,
+    /// Null means this path must be absent, including when undo deletes a creation.
+    pub revision: Option<String>,
+}
