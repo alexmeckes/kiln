@@ -9,6 +9,7 @@ use engine_runtime::{
     Simulation,
     network::transport::NativeNetworkClient,
     presentation::PresentationHistory,
+    progress::{self, ProgressPreparation, ProgressSave},
     session::{WorldBundle, WorldSession},
 };
 use serde_json::{Value, json};
@@ -27,58 +28,38 @@ impl PlayerRuntime {
     /// seed of the desktop run it must match).
     pub fn from_package_seeded(package: &VerifiedPackage, seed: u64) -> Result<Self> {
         let manifest = content_manifest(package)?;
-        let read_rig = |id: &str| {
-            package
-                .read_payload(&format!("assets/{id}.rig"))
-                .map(|bytes| bytes.to_vec())
-        };
         let runtime = if manifest["entry_kind"] == "world" {
-            let mut bundle: WorldBundle =
-                serde_json::from_slice(package.file("world.json")?).map_err(|e| e.to_string())?;
-            for scene in bundle.scenes.values_mut() {
-                engine_features::rig::hydrate_scene_rig_clips(scene, read_rig)?;
-            }
             Self::World(Box::new(
-                WorldSession::new(bundle, seed).map_err(|e| e.to_string())?,
+                WorldSession::new(packaged_world(package)?, seed).map_err(|e| e.to_string())?,
             ))
         } else {
-            let mut scene = engine_runtime::parse_scene(
-                std::str::from_utf8(package.file("scene.json")?).map_err(|e| e.to_string())?,
-            )
-            .map_err(|d| serde_json::to_string(&d).unwrap_or_else(|_| "Invalid scene".into()))?;
-            engine_features::rig::hydrate_scene_rig_clips(&mut scene, read_rig)?;
-            Self::Scene(Box::new(Simulation::new(scene, seed)?))
+            Self::Scene(Box::new(Simulation::new(packaged_scene(package)?, seed)?))
         };
         runtime.check_catalog(&manifest)?;
         Ok(runtime)
     }
-    /// The mobile restore matrix step 2: a fresh entry of the packaged scene seeded from a
-    /// durable progress save. `progress::prepare` runs the contract's migrations; the candidate
-    /// is admitted only with that preparation's hash. Scene packages only (the mobile host
-    /// rejects world sessions).
-    #[cfg(feature = "mobile")]
+    /// A fresh entry of the packaged scene or world seeded from a durable progress save, for the
+    /// desktop launch and the mobile restore matrix step 2. `progress::prepare` runs the
+    /// contract's migrations; the candidate is admitted only with that preparation's hash, before
+    /// startup runs. The simulation seed is the save's.
     pub fn from_progress(
         package: &VerifiedPackage,
-        save: engine_runtime::progress::ProgressSave,
-    ) -> Result<(Self, engine_runtime::progress::ProgressPreparation)> {
-        use engine_runtime::progress;
+        save: ProgressSave,
+    ) -> Result<(Self, ProgressPreparation)> {
         let manifest = content_manifest(package)?;
-        if manifest["entry_kind"] != "scene" {
-            return Err("Progress restore supports scene packages only".into());
-        }
         let preparation = progress::prepare(save.clone()).map_err(|e| e.to_string())?;
-        let mut scene = engine_runtime::parse_scene(
-            std::str::from_utf8(package.file("scene.json")?).map_err(|e| e.to_string())?,
-        )
-        .map_err(|d| serde_json::to_string(&d).unwrap_or_else(|_| "Invalid scene".into()))?;
-        engine_features::rig::hydrate_scene_rig_clips(&mut scene, |id| {
-            package
-                .read_payload(&format!("assets/{id}.rig"))
-                .map(|bytes| bytes.to_vec())
-        })?;
-        let simulation = progress::candidate_scene(scene, save, &preparation.preparation_hash)
-            .map_err(|e| e.to_string())?;
-        let runtime = Self::Scene(Box::new(simulation));
+        let hash = &preparation.preparation_hash;
+        let runtime = if manifest["entry_kind"] == "world" {
+            Self::World(Box::new(
+                progress::candidate_world(packaged_world(package)?, save, hash)
+                    .map_err(|e| e.to_string())?,
+            ))
+        } else {
+            Self::Scene(Box::new(
+                progress::candidate_scene(packaged_scene(package)?, save, hash)
+                    .map_err(|e| e.to_string())?,
+            ))
+        };
         runtime.check_catalog(&manifest)?;
         Ok((runtime, preparation))
     }
@@ -126,6 +107,15 @@ impl PlayerRuntime {
             }
         }
     }
+    /// Whether durable progress can be captured now: a world with a pending transition cannot
+    /// choose the scene its record belongs to.
+    #[cfg(feature = "native")]
+    pub(super) fn progress_settled(&self) -> bool {
+        match self {
+            Self::World(world) => world.status().pending.is_none(),
+            _ => true,
+        }
+    }
     pub fn is_coop(&self) -> bool {
         matches!(self, Self::Coop(_) | Self::UdpCoop(_))
     }
@@ -164,7 +154,13 @@ impl PlayerRuntime {
     }
     /// Build a validated single-scene hot-reload candidate preserving the active
     /// simulation's seed and validation policy. Never mutates `self` on failure.
-    pub fn hot_reload_candidate(&self, scene: engine_model::Scene) -> Result<Self> {
+    /// `record` is the durable progress a relaunch would restore: the candidate enters the
+    /// scene with it, and without one starts from the registered resources.
+    pub fn hot_reload_candidate(
+        &self,
+        scene: engine_model::Scene,
+        record: Option<ProgressSave>,
+    ) -> Result<Self> {
         let Self::Scene(active) = self else {
             return Err(
                 "Live scene hot-reload requires a single offline Scene runtime (not World or Co-op)"
@@ -173,7 +169,17 @@ impl PlayerRuntime {
         };
         let seed = active.engine().seed();
         let policy = active.engine().validation_policy();
-        let mut candidate = Simulation::new(scene, seed)?;
+        let mut candidate = match record {
+            None => Simulation::new(scene, seed)?,
+            Some(mut save) => {
+                // As `Engine::capture_progress` writes it.
+                save.seed = seed as u32;
+                save.checksum = save.digest().map_err(|e| e.to_string())?;
+                let preparation = progress::prepare(save.clone()).map_err(|e| e.to_string())?;
+                progress::candidate_scene(scene, save, &preparation.preparation_hash)
+                    .map_err(|e| e.to_string())?
+            }
+        };
         if engine_core::canonical_hash(&active.engine().catalog())?
             != engine_core::canonical_hash(&candidate.engine().catalog())?
         {
@@ -184,9 +190,9 @@ impl PlayerRuntime {
         crate::native_input::NativeInput::validate(candidate.engine().world())?;
         Ok(Self::Scene(Box::new(candidate)))
     }
-    /// The durable progress envelope of the current state (`docs/progress-saves.md`).
-    #[cfg(feature = "mobile")]
-    pub fn capture_progress(&self, label: &str) -> Result<engine_runtime::progress::ProgressSave> {
+    /// The durable progress envelope of the current state (`docs/architecture/progress-saves.md`).
+    /// The capture validates the complete world first.
+    pub fn capture_progress(&self, label: &str) -> Result<ProgressSave> {
         match self {
             Self::Scene(s) => s.capture_progress(label).map_err(|e| e.to_string()),
             Self::World(w) => w.capture_progress(label).map_err(|e| e.to_string()),
@@ -498,13 +504,6 @@ impl PlayerRuntime {
     }
 }
 
-/// The store id of a durable progress slot (`auto` or `previous`); the store requires the
-/// `progress:{game_id}:{slot}` namespace for progress envelopes.
-#[cfg(feature = "mobile")]
-pub(crate) fn progress_slot_id(app_id: &str, game_id: &str, slot: &str) -> String {
-    format!("desktop:{app_id}:progress:{game_id}:{slot}")
-}
-
 /// The export manifest of a native content package, checked for its binding.
 fn content_manifest(package: &VerifiedPackage) -> Result<Value> {
     let manifest = engine_model::parse_unique_json(
@@ -519,6 +518,33 @@ fn content_manifest(package: &VerifiedPackage) -> Result<Value> {
         return Err("Invalid native content manifest or application binding".into());
     }
     Ok(manifest)
+}
+
+/// The packaged entry scene with its rig clips.
+fn packaged_scene(package: &VerifiedPackage) -> Result<engine_model::Scene> {
+    let mut scene = engine_runtime::parse_scene(
+        std::str::from_utf8(package.file("scene.json")?).map_err(|e| e.to_string())?,
+    )
+    .map_err(|d| serde_json::to_string(&d).unwrap_or_else(|_| "Invalid scene".into()))?;
+    hydrate_rigs(package, &mut scene)?;
+    Ok(scene)
+}
+/// The packaged world with the rig clips of every member scene.
+fn packaged_world(package: &VerifiedPackage) -> Result<WorldBundle> {
+    let mut bundle: WorldBundle =
+        serde_json::from_slice(package.file("world.json")?).map_err(|e| e.to_string())?;
+    for scene in bundle.scenes.values_mut() {
+        hydrate_rigs(package, scene)?;
+    }
+    Ok(bundle)
+}
+fn hydrate_rigs(package: &VerifiedPackage, scene: &mut engine_model::Scene) -> Result<()> {
+    engine_features::rig::hydrate_scene_rig_clips(scene, |id| {
+        package
+            .read_payload(&format!("assets/{id}.rig"))
+            .map(|bytes| bytes.to_vec())
+    })
+    .map(|_| ())
 }
 
 enum QuickSave {
@@ -732,6 +758,12 @@ mod tests {
         assert!(runtime.save().is_err());
         assert!(runtime.restored(json!({})).is_err());
         assert!(runtime.slot_save(app_id).is_err());
+        assert!(
+            runtime
+                .capture_progress("Progress")
+                .unwrap_err()
+                .contains("co-op session")
+        );
         assert!(runtime.write_slot(&store, app_id).is_err());
         assert!(
             runtime

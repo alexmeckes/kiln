@@ -1,12 +1,16 @@
 //! Native desktop entrypoint: Rust simulation, shared wgpu renderer and OS devices.
 mod admission;
 pub mod coop;
+#[cfg(feature = "native")]
+mod desktop_progress;
 pub mod hot_reload;
 pub mod interpolation;
 #[cfg(feature = "native")]
 mod offscreen;
 mod pages;
 mod presentation_faults;
+#[cfg(any(feature = "native", feature = "mobile"))]
+mod progress_slots;
 mod resources;
 pub mod udp_coop;
 pub use coop::{CoopJoinConfig, CoopStats, CoopTransport, NativeCoopSession};
@@ -36,6 +40,8 @@ mod window;
 #[cfg(feature = "native")]
 use crate::RendererBackend;
 use crate::{Result, VerifiedPackage};
+#[cfg(feature = "native")]
+use desktop_progress::DesktopProgress;
 pub use runtime::{PlayerRuntime, SlotSave};
 #[cfg(feature = "native")]
 use serde_json::json;
@@ -98,6 +104,10 @@ pub struct Options {
     pub coop: Option<CoopJoinConfig>,
     pub udp_coop: Option<UdpCoopJoinConfig>,
     pub hot_reload: Option<HotReloadConfig>,
+    /// Restore durable progress in a scripted run, which starts fresh otherwise.
+    pub restore_progress: bool,
+    /// Start without the durable progress an interactive launch restores.
+    pub fresh_progress: bool,
 }
 #[cfg(feature = "native")]
 pub fn main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
@@ -177,6 +187,8 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
                 });
             }
             "--fps-overlay" => options.fps_overlay = true,
+            "--restore-progress" => options.restore_progress = true,
+            "--fresh-progress" => options.fresh_progress = true,
             "--fixed-step-only" => options.fixed_step_only = true,
             "--coop-join" => {
                 if coop_join.is_some() {
@@ -350,7 +362,34 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
     if options.script.is_some() && options.report.is_none() {
         return Err("Script requires --report".into());
     }
+    validate_progress_flags(&options)?;
     Ok(options)
+}
+/// Refuse a progress flag that contradicts the rest of the launch.
+#[cfg(feature = "native")]
+fn validate_progress_flags(options: &Options) -> Result<()> {
+    let flag = match (options.restore_progress, options.fresh_progress) {
+        (false, false) => return Ok(()),
+        (true, true) => {
+            return Err("--restore-progress and --fresh-progress cannot be combined".into());
+        }
+        (true, false) => "--restore-progress",
+        (false, true) => "--fresh-progress",
+    };
+    if options.coop.is_some() || options.udp_coop.is_some() {
+        return Err(format!(
+            "{flag} cannot be combined with co-op, which never restores or saves progress"
+        ));
+    }
+    if options.verify {
+        return Err(format!(
+            "{flag} cannot be combined with --verify, which never opens a save directory"
+        ));
+    }
+    if options.restore_progress && options.script.is_some() && options.data_dir.is_none() {
+        return Err("--restore-progress in a scripted run requires --data-dir".into());
+    }
+    Ok(())
 }
 #[cfg(feature = "native")]
 fn run(factory: Option<engine_runtime::ApplicationFactory>) -> Result<()> {
@@ -382,7 +421,7 @@ fn run(factory: Option<engine_runtime::ApplicationFactory>) -> Result<()> {
     runtime.apply_build_validation_policy()?;
     crate::native_ui::NativeUi::validate(runtime.engine().world())?;
     crate::native_input::NativeInput::validate(runtime.engine().world())?;
-    admission::verify_content(&package, &runtime)?;
+    let audio = admission::verify_content(&package, &runtime)?;
     if options.verify {
         println!(
             "{}",
@@ -390,10 +429,14 @@ fn run(factory: Option<engine_runtime::ApplicationFactory>) -> Result<()> {
         );
         return Ok(());
     }
+    let (runtime, progress) = DesktopProgress::launch(&package, runtime, &options, &|candidate| {
+        admission::admit_restored(candidate, &audio)
+    })?;
+    drop(audio);
     if options.offscreen {
-        offscreen::run(package, runtime, options)
+        offscreen::run(package, runtime, progress, options)
     } else {
-        window::run(package, runtime, options)
+        window::run(package, runtime, progress, options)
     }
 }
 #[cfg(all(feature = "native", any(target_os = "linux", test)))]
@@ -447,6 +490,7 @@ impl VerifiedPackage {
 /// after each simulation step as host-side I/O without mutating simulation state.
 pub const HOST_SAVE_EVENT: &str = "host.save";
 pub const HOST_WRITE_DOCUMENT_EVENT: &str = "host.write_document";
+pub const HOST_SAVE_PROGRESS_EVENT: &str = "host.save_progress";
 pub const MAX_HOST_REQUESTS_PER_TICK: usize = 8;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -459,12 +503,17 @@ pub enum DesktopHostRequest {
         name: String,
         document: serde_json::Value,
     },
+    SaveProgress {
+        label: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct DesktopHostStats {
     pub executed: u64,
     pub saves: u64,
+    /// `host.save_progress` records written; an unchanged record is executed, not written.
+    pub progress_saves: u64,
     pub documents: u64,
     pub failed: u64,
     pub last_error: Option<String>,
@@ -485,7 +534,21 @@ struct HostWriteDocumentPayload {
     document: serde_json::Value,
 }
 
-/// Parse one game-emitted desktop host request event (`host.save` or `host.write_document`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostSaveProgressPayload {
+    label: String,
+}
+
+fn valid_label(event: &str, label: &str) -> Result<()> {
+    if label.is_empty() || label.len() > 64 {
+        return Err(format!("{event} label must be 1..64 bytes"));
+    }
+    Ok(())
+}
+
+/// Parse one game-emitted desktop host request event (`host.save`, `host.save_progress` or
+/// `host.write_document`).
 pub fn parse_desktop_host_event(
     event: &engine_core::GameEvent,
 ) -> Option<Result<DesktopHostRequest>> {
@@ -506,9 +569,7 @@ pub fn parse_desktop_host_event(
                         .and_then(|payload| {
                             runtime::validate_slot_name(&payload.slot)?;
                             let label = payload.label.unwrap_or_else(|| "Game save".into());
-                            if label.is_empty() || label.len() > 64 {
-                                return Err("host.save label must be 1..64 bytes".into());
-                            }
+                            valid_label(HOST_SAVE_EVENT, &label)?;
                             Ok(DesktopHostRequest::SaveSlot {
                                 slot: payload.slot,
                                 label,
@@ -523,6 +584,24 @@ pub fn parse_desktop_host_event(
                     }),
                 )
             }
+        }
+        HOST_SAVE_PROGRESS_EVENT => {
+            let trimmed = event.message.trim();
+            if trimmed.is_empty() {
+                return Some(Ok(DesktopHostRequest::SaveProgress {
+                    label: "Game progress".into(),
+                }));
+            }
+            let parsed: std::result::Result<HostSaveProgressPayload, _> =
+                serde_json::from_str(trimmed);
+            Some(
+                parsed
+                    .map_err(|e| format!("Invalid host.save_progress payload: {e}"))
+                    .and_then(|HostSaveProgressPayload { label }| {
+                        valid_label(HOST_SAVE_PROGRESS_EVENT, &label)?;
+                        Ok(DesktopHostRequest::SaveProgress { label })
+                    }),
+            )
         }
         HOST_WRITE_DOCUMENT_EVENT => {
             let parsed: std::result::Result<HostWriteDocumentPayload, _> =
@@ -556,17 +635,43 @@ pub(super) fn count_events_at_tick(runtime: &PlayerRuntime, tick: u64) -> usize 
         .count()
 }
 
+/// Where one player's host requests go and how they are counted.
+#[cfg(feature = "native")]
+pub(super) struct HostRequestSink<'a> {
+    pub store: &'a crate::SaveStore,
+    pub app_id: &'a str,
+    pub stats: &'a mut DesktopHostStats,
+    pub progress: &'a mut DesktopProgress,
+    /// A failed request fails the run (scripted and offscreen runs).
+    pub fail_fast: bool,
+}
+#[cfg(feature = "native")]
+impl HostRequestSink<'_> {
+    /// Count one finished request; `Err` only when a failure fails the run.
+    fn count(&mut self, outcome: Result<()>) -> Result<()> {
+        match outcome {
+            Ok(()) => self.stats.executed = self.stats.executed.saturating_add(1),
+            Err(error) => {
+                self.stats.failed = self.stats.failed.saturating_add(1);
+                self.stats.last_error = Some(error.clone());
+                if self.fail_fast {
+                    return Err(error);
+                }
+                eprintln!("Native host request rejected: {error}");
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Process all game-raised desktop host requests emitted during the tick that just ran.
 /// Never modifies simulation state or checkpoints.
 #[cfg(feature = "native")]
 pub(super) fn dispatch_desktop_host_requests(
     runtime: &mut PlayerRuntime,
-    store: &crate::SaveStore,
-    app_id: &str,
     tick_before: u64,
     pre_tick_events: usize,
-    stats: &mut DesktopHostStats,
-    fail_fast: bool,
+    mut sink: HostRequestSink<'_>,
 ) -> Result<()> {
     let mut requests = Vec::new();
     for event in runtime
@@ -581,9 +686,9 @@ pub(super) fn dispatch_desktop_host_requests(
             if requests.len() >= MAX_HOST_REQUESTS_PER_TICK {
                 let err =
                     format!("Desktop host requests exceeded {MAX_HOST_REQUESTS_PER_TICK} per tick");
-                stats.failed = stats.failed.saturating_add(1);
-                stats.last_error = Some(err.clone());
-                if fail_fast {
+                sink.stats.failed = sink.stats.failed.saturating_add(1);
+                sink.stats.last_error = Some(err.clone());
+                if sink.fail_fast {
                     return Err(err);
                 }
                 break;
@@ -592,29 +697,33 @@ pub(super) fn dispatch_desktop_host_requests(
         }
     }
     for parsed in requests {
-        let outcome = parsed.and_then(|request| match request {
-            DesktopHostRequest::SaveSlot { slot, label } => {
-                runtime.write_named_slot(store, app_id, &slot, &label)?;
-                stats.saves = stats.saves.saturating_add(1);
-                Ok(())
+        let outcome = parsed.and_then(|request| {
+            match request {
+                DesktopHostRequest::SaveSlot { slot, label } => {
+                    runtime.write_named_slot(sink.store, sink.app_id, &slot, &label)?;
+                    sink.stats.saves = sink.stats.saves.saturating_add(1);
+                }
+                DesktopHostRequest::WriteDocument { name, document } => {
+                    sink.store.write_document(&name, &document)?;
+                    sink.stats.documents = sink.stats.documents.saturating_add(1);
+                }
+                // Every request of this tick asks for the same state: one save, below.
+                DesktopHostRequest::SaveProgress { label } => {
+                    sink.progress.request(label);
+                    return Ok(false);
+                }
             }
-            DesktopHostRequest::WriteDocument { name, document } => {
-                store.write_document(&name, &document)?;
-                stats.documents = stats.documents.saturating_add(1);
-                Ok(())
-            }
+            Ok(true)
         });
         match outcome {
-            Ok(()) => stats.executed = stats.executed.saturating_add(1),
-            Err(error) => {
-                stats.failed = stats.failed.saturating_add(1);
-                stats.last_error = Some(error.clone());
-                if fail_fast {
-                    return Err(error);
-                }
-                eprintln!("Native host request rejected: {error}");
-            }
+            Ok(false) => {}
+            outcome => sink.count(outcome.map(|_| ()))?,
         }
+    }
+    if let Some(outcome) = sink.progress.save_if_requested(runtime, sink.store) {
+        let written = matches!(outcome, Ok(true));
+        sink.stats.progress_saves = sink.stats.progress_saves.saturating_add(written.into());
+        sink.count(outcome.map(|_| ()))?;
     }
     Ok(())
 }
@@ -1058,6 +1167,23 @@ mod tests {
                 label: "Run 1".into(),
             }
         );
+        for (message, label) in [("", "Game progress"), (r#"{"label":"Run 7"}"#, "Run 7")] {
+            assert_eq!(
+                parse_desktop_host_event(&mk(HOST_SAVE_PROGRESS_EVENT, message))
+                    .unwrap()
+                    .unwrap(),
+                DesktopHostRequest::SaveProgress {
+                    label: label.into()
+                }
+            );
+        }
+        for message in ["auto", r#"{"label":""}"#, r#"{"slot":"auto"}"#] {
+            assert!(
+                parse_desktop_host_event(&mk(HOST_SAVE_PROGRESS_EVENT, message))
+                    .unwrap()
+                    .is_err()
+            );
+        }
         assert!(
             parse_desktop_host_event(&mk(HOST_SAVE_EVENT, "../bad"))
                 .unwrap()
@@ -1138,8 +1264,23 @@ mod tests {
         let tick0 = runtime.engine().tick();
         let pre0 = count_events_at_tick(&runtime, tick0);
         runtime.step(Default::default()).unwrap();
-        dispatch_desktop_host_requests(&mut runtime, &store, app_id, tick0, pre0, &mut stats, true)
+        let mut progress = DesktopProgress::for_test(app_id);
+        let mut dispatch = |runtime: &mut PlayerRuntime, tick, events, stats: &mut _| {
+            dispatch_desktop_host_requests(
+                runtime,
+                tick,
+                events,
+                HostRequestSink {
+                    store: &store,
+                    app_id,
+                    stats,
+                    progress: &mut progress,
+                    fail_fast: true,
+                },
+            )
             .unwrap();
+        };
+        dispatch(&mut runtime, tick0, pre0, &mut stats);
         assert_eq!(stats.executed, 2);
         assert_eq!(stats.saves, 1);
         assert_eq!(stats.documents, 1);
@@ -1163,8 +1304,7 @@ mod tests {
         let tick1 = runtime.engine().tick();
         let pre1 = count_events_at_tick(&runtime, tick1);
         runtime.step(Default::default()).unwrap();
-        dispatch_desktop_host_requests(&mut runtime, &store, app_id, tick1, pre1, &mut stats, true)
-            .unwrap();
+        dispatch(&mut runtime, tick1, pre1, &mut stats);
         assert_eq!(stats.executed, 2);
     }
 }

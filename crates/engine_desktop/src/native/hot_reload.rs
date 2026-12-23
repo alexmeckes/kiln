@@ -240,7 +240,7 @@ pub fn apply_hot_reload_scene(
     presentation: &mut PresentationHistory,
     scene_result: Result<Scene>,
 ) -> Result<()> {
-    match scene_result.and_then(|scene| runtime.hot_reload_candidate(scene)) {
+    match scene_result.and_then(|scene| runtime.hot_reload_candidate(scene, None)) {
         Ok(candidate) => {
             *runtime = candidate;
             presentation.snap(runtime.engine());

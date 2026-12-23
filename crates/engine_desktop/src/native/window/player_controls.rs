@@ -182,6 +182,7 @@ impl Player {
                 CameraPlacement::FrameScene
             };
         self.runtime = candidate;
+        self.progress.runtime_replaced(&self.runtime, &self.store);
         self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
         self.host_paused = self.runtime.engine().player_controls().is_none();
         self.accept_devices(devices, camera)?;
@@ -207,14 +208,16 @@ impl Player {
         if self.pending.is_some() {
             return Ok(());
         }
-        let candidate =
-            match scene_result.and_then(|scene| self.runtime.hot_reload_candidate(scene)) {
-                Ok(candidate) => candidate,
-                Err(error) => {
-                    self.record_hot_reload_failure(&error);
-                    return Ok(());
-                }
-            };
+        let candidate = match scene_result.and_then(|scene| {
+            self.runtime
+                .hot_reload_candidate(scene, self.progress.record())
+        }) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.record_hot_reload_failure(&error);
+                return Ok(());
+            }
+        };
         if let Err(error) = self
             .resources
             .own_engine("candidate", candidate.engine(), &self.renderer)

@@ -560,6 +560,22 @@ impl HostLoop {
         Ok(finished)
     }
 
+    /// A progress save that waited for a world transition gets its last chance here.
+    fn finish_progress(&mut self, failure: &mut Option<String>) {
+        let player = &mut self.player;
+        match player.progress.finish(&player.runtime, &player.store) {
+            Ok(written) => player.host_requests.progress_saves += u64::from(written),
+            Err(error) => {
+                eprintln!("Native player: {error}");
+                player.host_requests.failed += 1;
+                player.host_requests.last_error = Some(error.clone());
+                if self.script.is_some() {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+    }
+
     pub(super) fn finish(&mut self, mut failure: Option<String>) -> i32 {
         if let Err(error) = self.player.runtime.disconnect_coop() {
             eprintln!("Native player co-op disconnect: {error}");
@@ -572,6 +588,7 @@ impl HostLoop {
         {
             failure = Some("Window closed before native script completed".into());
         }
+        self.finish_progress(&mut failure);
         if let Some(path) = &self.options.report {
             let report = json!({
                 "passed":failure.is_none(), "error":failure, "runtime":"native", "app_id":self.player.app_id,
@@ -585,7 +602,7 @@ impl HostLoop {
                 "controllers":{"backend":"gilrs","initialized":true,"hardware_tested":false,"connected":self.player.gamepads.connections(),"last_output_error":self.player.gamepads.last_output_error,"rumble_platform_supported":cfg!(target_os = "windows")},
                 "physical_key_events":self.player.physical_keys, "physical_mouse_events":self.player.physical_clicks,
                 "rejected_save_controls":self.player.rejected_save_controls, "last_save_error":self.player.last_save_error,
-                "host_requests":self.player.host_requests,
+                "host_requests":self.player.host_requests, "progress":self.player.progress.report(),
                 "max_backlog_seconds":self.max_backlog_seconds,
                 "pointer_locked":self.player.pointer_locked,
                 "window":window_report(&self.player),

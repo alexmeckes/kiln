@@ -185,12 +185,15 @@ impl Player {
             }
             dispatch_desktop_host_requests(
                 &mut self.runtime,
-                &self.store,
-                &self.app_id,
                 tick_before,
                 pre_tick_events,
-                &mut self.host_requests,
-                self.strict_trace,
+                HostRequestSink {
+                    store: &self.store,
+                    app_id: &self.app_id,
+                    stats: &mut self.host_requests,
+                    progress: &mut self.progress,
+                    fail_fast: self.strict_trace,
+                },
             )?;
             self.activate_pending_world()?;
             if !self.runtime.is_coop() {
@@ -529,6 +532,7 @@ impl Player {
                             CameraPlacement::FrameScene
                         };
                         self.runtime = candidate;
+                        self.progress.runtime_replaced(&self.runtime, &self.store);
                         self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
                         self.accept_devices(devices.unwrap(), camera)?;
                         self.resources.promote()?;

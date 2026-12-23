@@ -20,6 +20,10 @@ const MAX_SLOTS: usize = 64;
 pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 pub const MAX_DOCUMENTS: usize = 64;
 const DOCUMENTS_DIR: &str = "documents";
+#[cfg(feature = "native")]
+mod progress_writes;
+#[cfg(feature = "native")]
+pub(crate) use progress_writes::{KeptRecord, ProgressGuard, ProgressWrite};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -304,22 +308,27 @@ impl SaveStore {
                 if existing.len() >= MAX_SLOTS && !existing.iter().any(|entry| entry["id"] == id) {
                     return Err("Application save store is limited to 64 slots".into());
                 }
-                let mut temporary =
-                    tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
-                write_bounded_json(
-                    temporary.as_file_mut(),
-                    &item,
-                    MAX_RECORD_BYTES,
-                    "Encoded save record exceeds 9 MiB",
-                )?;
-                temporary.as_file().sync_all().map_err(|e| e.to_string())?;
-                temporary.persist(path).map_err(|e| e.error.to_string())?;
-                sync_directory(&self.root)?;
+                self.publish(&path, &item)?;
                 Ok(metadata(item))
             }
         };
         drop(lock);
         result
+    }
+
+    /// Atomically replace one slot file. The caller holds the store lock.
+    fn publish(&self, path: &Path, item: &Value) -> Result<()> {
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
+        write_bounded_json(
+            temporary.as_file_mut(),
+            item,
+            MAX_RECORD_BYTES,
+            "Encoded save record exceeds 9 MiB",
+        )?;
+        temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+        temporary.persist(path).map_err(|e| e.error.to_string())?;
+        sync_directory(&self.root)
     }
 
     fn slot_path(&self, id: &str) -> Result<PathBuf> {
