@@ -55,8 +55,8 @@ impl ArenaRenderer {
         &mut self,
         view: &crate::network_view::WasmNetworkView,
     ) -> Result<js_sys::Promise, JsValue> {
-        let entities = view.client.frame().map_err(error)?.presentation();
-        self.renderer.prepare_scene_render_pipeline(&entities)
+        let entities = view.presentation_ref().map_err(error)?;
+        self.renderer.prepare_scene_render_pipeline(entities)
     }
     pub fn missing_network_view_assets(
         &self,
@@ -64,7 +64,7 @@ impl ArenaRenderer {
     ) -> Result<String, JsValue> {
         Ok(self
             .renderer
-            .missing_assets(&view.client.frame().map_err(error)?.presentation()))
+            .missing_assets(view.presentation_ref().map_err(error)?))
     }
     pub fn missing_network_view_textures(
         &self,
@@ -72,7 +72,7 @@ impl ArenaRenderer {
     ) -> Result<String, JsValue> {
         Ok(self
             .renderer
-            .missing_textures(&view.client.frame().map_err(error)?.presentation(), vec![]))
+            .missing_textures(view.presentation_ref().map_err(error)?, vec![]))
     }
     pub fn missing_network_view_programs(
         &self,
@@ -80,7 +80,7 @@ impl ArenaRenderer {
     ) -> Result<String, JsValue> {
         Ok(self
             .renderer
-            .missing_material_programs(&view.client.frame().map_err(error)?.presentation()))
+            .missing_material_programs(view.presentation_ref().map_err(error)?))
     }
     pub fn network_view_asset_ids(
         &self,
@@ -88,7 +88,7 @@ impl ArenaRenderer {
     ) -> Result<String, JsValue> {
         Ok(self
             .renderer
-            .render_asset_ids(&view.client.frame().map_err(error)?.presentation(), vec![]))
+            .render_asset_ids(view.presentation_ref().map_err(error)?, vec![]))
     }
     pub fn streaming_network_view_meshes(
         &self,
@@ -96,14 +96,14 @@ impl ArenaRenderer {
     ) -> Result<String, JsValue> {
         Ok(self
             .renderer
-            .streaming_mesh_assets(&view.client.frame().map_err(error)?.presentation()))
+            .streaming_mesh_assets(view.presentation_ref().map_err(error)?))
     }
     pub fn validate_network_view_meshes(
         &self,
         view: &crate::network_view::WasmNetworkView,
     ) -> Result<(), JsValue> {
         self.renderer
-            .validate_streaming_meshes(&view.client.frame().map_err(error)?.presentation())
+            .validate_streaming_meshes(view.presentation_ref().map_err(error)?)
     }
     pub fn draw_network_view(
         &mut self,
@@ -111,11 +111,11 @@ impl ArenaRenderer {
     ) -> Result<(), JsValue> {
         self.clear_ui_views()?;
         let frame = view.client.frame().map_err(error)?;
-        let entities = frame.presentation();
+        let entities = view.presentation_ref().map_err(error)?;
         self.renderer.set_presentation_tick(frame.tick, 0.)?;
         self.renderer
             .set_presentation_time((frame.tick % 60_000_000) as f32 / 60.)?;
-        self.renderer.draw_entities(&entities, &[])?;
+        self.renderer.draw_entities(entities, &[])?;
         self.last_interpolation_alpha = 1.;
         Ok(())
     }
@@ -130,7 +130,7 @@ impl ArenaRenderer {
         }
         Ok(self
             .renderer
-            .pick(&view.client.frame().map_err(error)?.presentation(), nx, ny))
+            .pick(view.presentation_ref().map_err(error)?, nx, ny))
     }
 
     pub fn frame_count(&self) -> u32 {
@@ -237,7 +237,7 @@ impl ArenaRenderer {
     ) -> Result<String, JsValue> {
         Ok(self
             .renderer
-            .missing_instance_tables(&view.client.frame().map_err(error)?.presentation()))
+            .missing_instance_tables(view.presentation_ref().map_err(error)?))
     }
     pub fn has_render_asset(&self, kind: &str, id: &str) -> Result<bool, JsValue> {
         self.renderer.has_render_asset(kind, id)

@@ -35,16 +35,16 @@ pub fn benchmark(renderer: &mut SceneRenderer) -> Result<Value, String> {
         let mut builder = EngineBuilder::new();
         builder.add_plugin(engine_features::FeaturesPlugin)?;
         let engine = builder.build(serde_json::from_value(stress_scene(visible)).unwrap(), 17)?;
-        let entities = engine.presentation();
-        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+        let entities = engine.presentation_ref();
+        pollster::block_on(renderer.prepare_scene_render_pipeline(entities)?)?;
         for _ in 0..5 {
-            renderer.draw_entities(&entities, &[])?;
+            renderer.draw_entities(entities, &[])?;
             renderer.capture_rgba()?;
         }
         let mut times = Vec::new();
         for _ in 0..21 {
             let start = std::time::Instant::now();
-            renderer.draw_entities(&entities, &[])?;
+            renderer.draw_entities(entities, &[])?;
             renderer.capture_rgba()?;
             times.push(start.elapsed().as_secs_f64() * 1000.);
         }

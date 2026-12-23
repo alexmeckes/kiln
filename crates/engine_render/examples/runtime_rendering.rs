@@ -342,17 +342,17 @@ fn particle_frame_cost(
         let mut builder = EngineBuilder::new();
         builder.add_plugin(engine_features::FeaturesPlugin)?;
         let engine = builder.build(serde_json::from_value(scene).unwrap(), 17)?;
-        let entities = engine.presentation();
-        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+        let entities = engine.presentation_ref();
+        pollster::block_on(renderer.prepare_scene_render_pipeline(entities)?)?;
         for _ in 0..3 {
-            renderer.draw_entities(&entities, &[])?;
+            renderer.draw_entities(entities, &[])?;
             renderer.capture_rgba()?;
         }
         let before: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
         let mut elapsed = Vec::new();
         for _ in 0..15 {
             let start = std::time::Instant::now();
-            renderer.draw_entities(&entities, &[])?;
+            renderer.draw_entities(entities, &[])?;
             renderer.capture_rgba()?;
             elapsed.push(start.elapsed().as_secs_f64() * 1000.);
         }
@@ -499,9 +499,10 @@ fn main() -> Result<(), String> {
         17,
     )?;
     let missing: Vec<String> =
-        serde_json::from_str(&renderer.missing_material_programs(&probe.presentation())).unwrap();
+        serde_json::from_str(&renderer.missing_material_programs(probe.presentation_ref()))
+            .unwrap();
     let assets: Value =
-        serde_json::from_str(&renderer.render_asset_ids(&probe.presentation(), Vec::new()))
+        serde_json::from_str(&renderer.render_asset_ids(probe.presentation_ref(), Vec::new()))
             .unwrap();
     if missing.len() != 2 || assets["programs"].as_array().unwrap().len() != 2 {
         return Err("Post assets are absent from renderer discovery/lifetime ownership".into());
@@ -578,8 +579,8 @@ fn main() -> Result<(), String> {
             engine.advance(ticks as u32, engine_core::InputState::default())?;
         }
         let checkpoint = engine.checkpoint()?;
-        let entities = engine.presentation();
-        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+        let entities = engine.presentation_ref();
+        pollster::block_on(renderer.prepare_scene_render_pipeline(entities)?)?;
         renderer.set_presentation_time(
             if case["name"].as_str().unwrap().starts_with("effectmat_") {
                 engine.tick() as f32 / 60.
@@ -597,7 +598,7 @@ fn main() -> Result<(), String> {
         )?;
         renderer.set_ui_views(layout.view_surfaces(1.)?)?;
         renderer.draw_entities_with_trails(
-            &entities,
+            entities,
             &engine_features::extract_particles(engine.world())?,
             &engine_features::extract_trails(engine.world())?,
         )?;
@@ -606,7 +607,7 @@ fn main() -> Result<(), String> {
             let particles = engine_features::extract_particles(engine.world())?;
             let trails = engine_features::extract_trails(engine.world())?;
             let (draw, calls, bytes) = allocations::measure(|| {
-                renderer.draw_entities_with_trails(&entities, &particles, &trails)
+                renderer.draw_entities_with_trails(entities, &particles, &trails)
             });
             draw?;
             let capabilities: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
@@ -616,7 +617,7 @@ fn main() -> Result<(), String> {
         if case["name"].as_str().unwrap().starts_with("staging_") {
             let particles = engine_features::extract_particles(engine.world())?;
             for _ in 0..2 {
-                renderer.draw_entities(&entities, &particles)?;
+                renderer.draw_entities(entities, &particles)?;
                 renderer.capture_rgba()?;
             }
             let before: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
@@ -626,7 +627,7 @@ fn main() -> Result<(), String> {
                 #[cfg(feature = "allocation-tracing")]
                 engine_render::allocation_probe::reset();
                 let (draw, calls, bytes) =
-                    allocations::measure(|| renderer.draw_entities(&entities, &particles));
+                    allocations::measure(|| renderer.draw_entities(entities, &particles));
                 draw?;
                 let mut sample = json!({"calls":calls,"requested_bytes":bytes});
                 #[cfg(feature = "allocation-tracing")]
@@ -660,7 +661,7 @@ fn main() -> Result<(), String> {
         let name = case["name"].as_str().unwrap();
         if name == "decal_work_clipped" {
             for excess in [false, true] {
-                let mut invalid = entities.clone();
+                let mut invalid = entities.to_vec();
                 if excess {
                     let mut extra = invalid.iter().find(|e| e.decal.is_some()).unwrap().clone();
                     extra.id = "e7700000-0000-4000-8000-999999999999".into();
@@ -686,7 +687,7 @@ fn main() -> Result<(), String> {
                 }) {
                     return Err(format!("Unexpected decal admission error: {message}"));
                 }
-                renderer.draw_entities(&entities, &[])?;
+                renderer.draw_entities(entities, &[])?;
                 if renderer.capture_rgba()?.pixel_sha256() != capture.pixel_sha256() {
                     return Err("Rejected decal draw retained stale scratch geometry".into());
                 }
@@ -694,7 +695,7 @@ fn main() -> Result<(), String> {
         }
         if name == "effectmat_quad_tinted" {
             for vertex in [false, true] {
-                let mut invalid = entities.clone();
+                let mut invalid = entities.to_vec();
                 let owner = invalid.iter_mut().find(|e| e.surface.is_some()).unwrap();
                 if vertex {
                     owner.surface.as_mut().unwrap().program = id.clone();
@@ -711,7 +712,7 @@ fn main() -> Result<(), String> {
                     return Err("Invalid effect surface admitted".into());
                 }
                 renderer.draw_entities_with_trails(
-                    &entities,
+                    entities,
                     &engine_features::extract_particles(engine.world())?,
                     &engine_features::extract_trails(engine.world())?,
                 )?;
@@ -759,7 +760,7 @@ fn main() -> Result<(), String> {
                 evolving.advance(1, engine_core::InputState::default())?;
                 renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
                 renderer.draw_entities_with_trails(
-                    &evolving.presentation(),
+                    evolving.presentation_ref(),
                     &engine_features::extract_particles(evolving.world())?,
                     &engine_features::extract_trails(evolving.world())?,
                 )?;
@@ -784,7 +785,7 @@ fn main() -> Result<(), String> {
                 json!({"ticks":8,"reused":reused,"continued_scene":evolving.checkpoint()?.scene});
             renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
             renderer.draw_entities_with_trails(
-                &entities,
+                entities,
                 &engine_features::extract_particles(engine.world())?,
                 &engine_features::extract_trails(engine.world())?,
             )?;
@@ -805,7 +806,7 @@ fn main() -> Result<(), String> {
                     renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
                 }
                 renderer.draw_entities_with_trails(
-                    &evolving.presentation(),
+                    evolving.presentation_ref(),
                     &engine_features::extract_particles(evolving.world())?,
                     &engine_features::extract_trails(evolving.world())?,
                 )?;
@@ -815,7 +816,7 @@ fn main() -> Result<(), String> {
                 renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
-                &evolving.presentation(),
+                evolving.presentation_ref(),
                 &engine_features::extract_particles(evolving.world())?,
                 &engine_features::extract_trails(evolving.world())?,
             )?;
@@ -841,7 +842,7 @@ fn main() -> Result<(), String> {
                 renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
-                &evolving.presentation(),
+                evolving.presentation_ref(),
                 &engine_features::extract_particles(evolving.world())?,
                 &engine_features::extract_trails(evolving.world())?,
             )?;
@@ -868,7 +869,7 @@ fn main() -> Result<(), String> {
                 renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
-                &entities,
+                entities,
                 &engine_features::extract_particles(engine.world())?,
                 &engine_features::extract_trails(engine.world())?,
             )?;
@@ -885,7 +886,7 @@ fn main() -> Result<(), String> {
             }
             gpu_allocations = Some(count);
             let before = capabilities["gpu_particles"]["resources"].clone();
-            let mut moving = entities.clone();
+            let mut moving = entities.to_vec();
             for _ in 0..60 {
                 for entity in &mut moving {
                     if let (Some(source), Some(state)) =
@@ -900,7 +901,7 @@ fn main() -> Result<(), String> {
                 renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
-                &entities,
+                entities,
                 &engine_features::extract_particles(engine.world())?,
                 &engine_features::extract_trails(engine.world())?,
             )?;
@@ -910,7 +911,7 @@ fn main() -> Result<(), String> {
             }
         }
         if name == "blend_weighted_ab" {
-            let mut oversized = entities.clone();
+            let mut oversized = entities.to_vec();
             for e in &mut oversized {
                 if let Some(source) = &mut e.gpu_particle_emitter {
                     source.count = 2049;
@@ -940,12 +941,12 @@ fn main() -> Result<(), String> {
             {
                 return Err("Rejected weighted draw retained staging contents".into());
             }
-            pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+            pollster::block_on(renderer.prepare_scene_render_pipeline(entities)?)?;
             if name.starts_with("effectmat_") {
                 renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
-                &entities,
+                entities,
                 &engine_features::extract_particles(engine.world())?,
                 &engine_features::extract_trails(engine.world())?,
             )?;
@@ -953,7 +954,7 @@ fn main() -> Result<(), String> {
         if name == "finite_world_before" {
             use engine_features::gpu_particles::*;
             let before = capabilities["gpu_particles"]["resources"].clone();
-            let mut invalid = entities.clone();
+            let mut invalid = entities.to_vec();
             let state = invalid
                 .iter_mut()
                 .find_map(|e| e.gpu_particle_state.as_mut())
@@ -972,7 +973,7 @@ fn main() -> Result<(), String> {
                     renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
                 }
                 renderer.draw_entities_with_trails(
-                    &evolving.presentation(),
+                    evolving.presentation_ref(),
                     &engine_features::extract_particles(evolving.world())?,
                     &engine_features::extract_trails(evolving.world())?,
                 )?;
@@ -985,7 +986,7 @@ fn main() -> Result<(), String> {
                 renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
-                &evolving.presentation(),
+                evolving.presentation_ref(),
                 &engine_features::extract_particles(evolving.world())?,
                 &engine_features::extract_trails(evolving.world())?,
             )?;
@@ -1000,7 +1001,7 @@ fn main() -> Result<(), String> {
                 renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
-                &entities,
+                entities,
                 &engine_features::extract_particles(engine.world())?,
                 &engine_features::extract_trails(engine.world())?,
             )?;
@@ -1018,7 +1019,7 @@ fn main() -> Result<(), String> {
             renderer.set_presentation_time(restored.tick() as f32 / 60.)?;
         }
         renderer.draw_entities_with_trails(
-            &restored.presentation(),
+            restored.presentation_ref(),
             &engine_features::extract_particles(restored.world())?,
             &engine_features::extract_trails(restored.world())?,
         )?;
@@ -1027,30 +1028,30 @@ fn main() -> Result<(), String> {
         }
         if name.starts_with("ui_view_") {
             let pick: Value = serde_json::from_str(&renderer.pick_ui_view(
-                &entities,
+                entities,
                 surfaces::VIEW,
                 [84., 84.],
             )?)
             .unwrap();
             if pick["entity"] != surfaces::SOURCE
-                || renderer.pick_ui_view(&entities, surfaces::VIEW, [21., 21.])? != "null"
-                || !renderer.pick(&entities, 0.5, 0.5).is_empty()
+                || renderer.pick_ui_view(entities, surfaces::VIEW, [21., 21.])? != "null"
+                || !renderer.pick(entities, 0.5, 0.5).is_empty()
             {
                 return Err("UI view pick/mask/primary separation failed".into());
             }
             renderer.resize(640, 480)?;
-            pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+            pollster::block_on(renderer.prepare_scene_render_pipeline(entities)?)?;
             renderer.set_ui_views(layout.view_surfaces(2.)?)?;
             if name.starts_with("effectmat_") {
                 renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
-                &entities,
+                entities,
                 &engine_features::extract_particles(engine.world())?,
                 &engine_features::extract_trails(engine.world())?,
             )?;
             let resized: Value = serde_json::from_str(&renderer.pick_ui_view(
-                &entities,
+                entities,
                 surfaces::VIEW,
                 [168., 168.],
             )?)
@@ -1059,13 +1060,13 @@ fn main() -> Result<(), String> {
                 return Err("Resized view pick differs".into());
             }
             renderer.resize(320, 240)?;
-            pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+            pollster::block_on(renderer.prepare_scene_render_pipeline(entities)?)?;
             renderer.set_ui_views(layout.view_surfaces(1.)?)?;
             if name.starts_with("effectmat_") {
                 renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
-                &entities,
+                entities,
                 &engine_features::extract_particles(engine.world())?,
                 &engine_features::extract_trails(engine.world())?,
             )?;
@@ -1303,12 +1304,12 @@ fn main() -> Result<(), String> {
         serde_json::from_value(cases[14]["scene"].clone()).unwrap(),
         17,
     )?;
-    let post_entities = post_engine.presentation();
-    pollster::block_on(renderer.prepare_scene_render_pipeline(&post_entities)?)?;
-    renderer.draw_entities(&post_entities, &[])?;
+    let post_entities = post_engine.presentation_ref();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(post_entities)?)?;
+    renderer.draw_entities(post_entities, &[])?;
     let baseline = renderer.capture_rgba()?.pixel_sha256();
     for program in [id.clone(), "f".repeat(64)] {
-        let mut invalid = post_entities.clone();
+        let mut invalid = post_entities.to_vec();
         invalid
             .iter_mut()
             .find_map(|e| e.render_pipeline.as_mut())
@@ -1319,7 +1320,7 @@ fn main() -> Result<(), String> {
         if renderer.prepare_scene_render_pipeline(&invalid).is_ok() {
             return Err("Invalid post dependency/domain admitted".into());
         }
-        renderer.draw_entities(&post_entities, &[])?;
+        renderer.draw_entities(post_entities, &[])?;
         if renderer.capture_rgba()?.pixel_sha256() != baseline {
             return Err("Rejected post changed pixels".into());
         }
@@ -1332,11 +1333,11 @@ fn main() -> Result<(), String> {
         return Err("Invalid post shader admitted".into());
     }
     renderer.resize(400, 300)?;
-    pollster::block_on(renderer.prepare_scene_render_pipeline(&post_entities)?)?;
-    renderer.draw_entities(&post_entities, &[])?;
+    pollster::block_on(renderer.prepare_scene_render_pipeline(post_entities)?)?;
+    renderer.draw_entities(post_entities, &[])?;
     renderer.resize(320, 240)?;
-    pollster::block_on(renderer.prepare_scene_render_pipeline(&post_entities)?)?;
-    renderer.draw_entities(&post_entities, &[])?;
+    pollster::block_on(renderer.prepare_scene_render_pipeline(post_entities)?)?;
+    renderer.draw_entities(post_entities, &[])?;
     if renderer.capture_rgba()?.pixel_sha256() != baseline {
         return Err("Post resize roundtrip changed pixels".into());
     }
@@ -1376,12 +1377,12 @@ fn main() -> Result<(), String> {
     let mut builder = EngineBuilder::new();
     builder.add_plugin(engine_features::FeaturesPlugin)?;
     let gpu_engine = builder.build(serde_json::from_value(gpu_scene(30)).unwrap(), 17)?;
-    let live_gpu = gpu_engine.presentation();
-    pollster::block_on(renderer.prepare_scene_render_pipeline(&live_gpu)?)?;
-    renderer.draw_entities(&live_gpu, &[])?;
+    let live_gpu = gpu_engine.presentation_ref();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(live_gpu)?)?;
+    renderer.draw_entities(live_gpu, &[])?;
     let baseline = renderer.capture_rgba()?.pixel_sha256();
     let population = |count| -> Result<Vec<engine_core::RenderEntity>, String> {
-        let mut candidate = live_gpu.clone();
+        let mut candidate = live_gpu.to_vec();
         let owner = candidate
             .iter_mut()
             .find(|e| e.gpu_particle_emitter.is_some())
@@ -1394,7 +1395,7 @@ fn main() -> Result<(), String> {
     };
     let cancelled = renderer.prepare_scene_render_pipeline(&population(4096)?)?;
     drop(cancelled);
-    renderer.draw_entities(&live_gpu, &[])?;
+    renderer.draw_entities(live_gpu, &[])?;
     if renderer.capture_rgba()?.pixel_sha256() != baseline {
         return Err("Cancelled GPU candidate changed live pixels".into());
     }
@@ -1404,7 +1405,7 @@ fn main() -> Result<(), String> {
         return Err("Superseded GPU candidate published".into());
     }
     pollster::block_on(accepted)?;
-    renderer.draw_entities(&live_gpu, &[])?;
+    renderer.draw_entities(live_gpu, &[])?;
     if renderer.capture_rgba()?.pixel_sha256() != baseline {
         return Err("Candidate admission evicted live GPU population".into());
     }

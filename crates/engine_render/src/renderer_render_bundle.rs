@@ -1,23 +1,39 @@
-//! Cached `wgpu::RenderBundle` recording for static opaque geometry batches across
-//! all backends (native Metal/Vulkan/DX12, WebGPU, and WebGL2).
+//! Cached `wgpu::RenderBundle` recording for static opaque geometry and shadow-caster
+//! batches across all backends (native Metal/Vulkan/DX12, WebGPU, and WebGL2).
 use super::interner::ProgramId;
 use super::{Geometry, post};
 use std::hash::{Hash, Hasher};
 
-/// Bounded LRU capacity: accommodates primary + up to 4 secondary views plus prepass/outline
-/// bundles in multi-view frames without cache thrashing.
-const MAX_CACHED_BUNDLES: usize = 8;
+/// Bounded LRU capacity: accommodates primary + up to 4 secondary views, prepass/outline
+/// bundles, 2 directional shadow cascades, and up to 12 local shadow-atlas faces without
+/// cache thrashing in shadowed multi-view frames.
+const MAX_CACHED_BUNDLES: usize = 32;
 
-/// Render pass attachment compatibility signature for a cached opaque `wgpu::RenderBundle`.
+/// Identifies which light/camera bind group 0 is encoded inside a cached shadow `RenderBundle`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ShadowBundleSlot {
+    DirectionalCascade0,
+    DirectionalCascade1,
+    LocalFace(u8),
+}
+
+/// Render pass attachment compatibility signature for a cached opaque/shadow `wgpu::RenderBundle`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum BundlePassMode {
     Color(post::Accumulation),
     SoftDepth,
     Outline { normals: bool },
+    Shadow(ShadowBundleSlot),
 }
 
 impl BundlePassMode {
+    #[inline]
+    pub(super) fn is_shadow(self) -> bool {
+        matches!(self, Self::Shadow(_))
+    }
+
     pub(super) fn color_formats(self) -> &'static [Option<wgpu::TextureFormat>] {
+        const SHADOW_DEPTH_ONLY: &[Option<wgpu::TextureFormat>] = &[];
         const COLOR_LDR: &[Option<wgpu::TextureFormat>] = &[Some(wgpu::TextureFormat::Rgba8Unorm)];
         const COLOR_SRGB: &[Option<wgpu::TextureFormat>] =
             &[Some(wgpu::TextureFormat::Rgba8UnormSrgb)];
@@ -37,12 +53,17 @@ impl BundlePassMode {
             Self::Color(post::Accumulation::Rgba16Float) => COLOR_HDR,
             Self::Outline { normals: false } => OUTLINE_2,
             Self::Outline { normals: true } => OUTLINE_3,
+            Self::Shadow(_) => SHADOW_DEPTH_ONLY,
         }
     }
 
     pub(super) fn depth_stencil(self) -> Option<wgpu::RenderBundleDepthStencil> {
         Some(wgpu::RenderBundleDepthStencil {
-            format: wgpu::TextureFormat::Depth24Plus,
+            format: if self.is_shadow() {
+                wgpu::TextureFormat::Depth32Float
+            } else {
+                wgpu::TextureFormat::Depth24Plus
+            },
             depth_read_only: false,
             stencil_read_only: false,
         })
@@ -50,7 +71,7 @@ impl BundlePassMode {
 }
 
 /// Complete invalidation key covering render target format, sample count, surface resize,
-/// bind-group/buffer generations, material/mesh/program epochs, and debug overlay toggles.
+/// bind-group/buffer generations, material/mesh/program epochs, light projections, and debug toggles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct BundleHeader {
     pub(super) mode: BundlePassMode,
@@ -65,7 +86,18 @@ pub(super) struct BundleHeader {
     pub(super) programs_epoch: u64,
     pub(super) instance_set_generation: u64,
     pub(super) gpu_cull_generation: u64,
+    pub(super) light_projection_hash: u64,
     pub(super) debug_overlay_flags: u8,
+}
+
+/// Deterministic FNV-1a hash over the exact IEEE-754 bit patterns of a 4x4 matrix.
+#[inline]
+pub(super) fn hash_mat4(m: glam::Mat4) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for f in m.to_cols_array() {
+        h = (h ^ u64::from(f.to_bits())).wrapping_mul(0x1000_0000_01b3);
+    }
+    h
 }
 
 /// Canonical draw operation encoded inside a cached opaque `wgpu::RenderBundle`.
@@ -108,7 +140,7 @@ fn hash_ops(ops: &[BundleDrawOp]) -> u64 {
     hasher.finish()
 }
 
-/// Bounded LRU cache of pre-recorded `wgpu::RenderBundle`s for opaque camera passes.
+/// Bounded LRU cache of pre-recorded `wgpu::RenderBundle`s for opaque camera and shadow passes.
 pub(super) struct OpaqueBundleCache {
     entries: Vec<CachedBundle>,
     tick: u64,
@@ -116,6 +148,9 @@ pub(super) struct OpaqueBundleCache {
     pub(super) hits: u64,
     pub(super) misses: u64,
     pub(super) invalidations: u64,
+    pub(super) shadow_hits: u64,
+    pub(super) shadow_misses: u64,
+    pub(super) shadow_invalidations: u64,
 }
 
 impl Default for OpaqueBundleCache {
@@ -127,21 +162,42 @@ impl Default for OpaqueBundleCache {
             hits: 0,
             misses: 0,
             invalidations: 0,
+            shadow_hits: 0,
+            shadow_misses: 0,
+            shadow_invalidations: 0,
         }
     }
 }
 
 impl OpaqueBundleCache {
-    /// Drop all cached bundles (for example on surface resize, asset eviction, or debug toggle).
+    /// Drop all cached bundles (for example on surface resize, shadow-target resize,
+    /// asset eviction, or debug toggle).
     pub(super) fn invalidate(&mut self) {
         if !self.entries.is_empty() {
+            let has_camera = self.entries.iter().any(|e| !e.header.mode.is_shadow());
+            let has_shadow = self.entries.iter().any(|e| e.header.mode.is_shadow());
             self.entries.clear();
-            self.invalidations = self.invalidations.saturating_add(1);
+            if has_camera {
+                self.invalidations = self.invalidations.saturating_add(1);
+            }
+            if has_shadow {
+                self.shadow_invalidations = self.shadow_invalidations.saturating_add(1);
+            }
         }
     }
 
     pub(super) fn cached_count(&self) -> usize {
-        self.entries.len()
+        self.entries
+            .iter()
+            .filter(|e| !e.header.mode.is_shadow())
+            .count()
+    }
+
+    pub(super) fn shadow_cached_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.header.mode.is_shadow())
+            .count()
     }
 
     /// Look up a cached `wgpu::RenderBundle` matching `(header, ops)`. Returns the slot index on
@@ -157,7 +213,11 @@ impl OpaqueBundleCache {
         }) {
             self.tick = self.tick.wrapping_add(1);
             self.entries[slot].last_used = self.tick;
-            self.hits = self.hits.saturating_add(1);
+            if header.mode.is_shadow() {
+                self.shadow_hits = self.shadow_hits.saturating_add(1);
+            } else {
+                self.hits = self.hits.saturating_add(1);
+            }
             return Some(slot);
         }
         None
@@ -173,7 +233,11 @@ impl OpaqueBundleCache {
     ) -> usize {
         let ops_hash = hash_ops(ops);
         self.tick = self.tick.wrapping_add(1);
-        self.misses = self.misses.saturating_add(1);
+        if header.mode.is_shadow() {
+            self.shadow_misses = self.shadow_misses.saturating_add(1);
+        } else {
+            self.misses = self.misses.saturating_add(1);
+        }
         if self.entries.len() < MAX_CACHED_BUNDLES {
             let slot = self.entries.len();
             self.entries.push(CachedBundle {
@@ -226,6 +290,7 @@ mod tests {
             programs_epoch: 0,
             instance_set_generation: 0,
             gpu_cull_generation: 0,
+            light_projection_hash: 0,
             debug_overlay_flags: debug_flags,
         }
     }
@@ -264,6 +329,27 @@ mod tests {
                 .format,
             wgpu::TextureFormat::Depth24Plus
         );
+        assert!(
+            BundlePassMode::Shadow(ShadowBundleSlot::DirectionalCascade0)
+                .color_formats()
+                .is_empty()
+        );
+        assert_eq!(
+            BundlePassMode::Shadow(ShadowBundleSlot::DirectionalCascade0)
+                .depth_stencil()
+                .unwrap()
+                .format,
+            wgpu::TextureFormat::Depth32Float
+        );
+        assert_eq!(
+            BundlePassMode::Shadow(ShadowBundleSlot::LocalFace(3))
+                .depth_stencil()
+                .unwrap()
+                .format,
+            wgpu::TextureFormat::Depth32Float
+        );
+        assert!(BundlePassMode::Shadow(ShadowBundleSlot::DirectionalCascade1).is_shadow());
+        assert!(!BundlePassMode::Color(post::Accumulation::Rgba8Unorm).is_shadow());
     }
 
     #[test]
@@ -278,6 +364,32 @@ mod tests {
         let mut msaa = base;
         msaa.sample_count = 4;
         assert_ne!(base, msaa, "sample count must differ");
+
+        // Shadow slots and light projections must never alias each other.
+        let mut shadow_c0 = base;
+        shadow_c0.mode = BundlePassMode::Shadow(ShadowBundleSlot::DirectionalCascade0);
+        shadow_c0.light_projection_hash = hash_mat4(glam::Mat4::IDENTITY);
+        let mut shadow_c1 = shadow_c0;
+        shadow_c1.mode = BundlePassMode::Shadow(ShadowBundleSlot::DirectionalCascade1);
+        assert_ne!(shadow_c0, shadow_c1, "cascade 0 vs 1 must differ");
+        let mut shadow_face = shadow_c0;
+        shadow_face.mode = BundlePassMode::Shadow(ShadowBundleSlot::LocalFace(0));
+        assert_ne!(
+            shadow_c0, shadow_face,
+            "directional vs local face must differ"
+        );
+        let mut shadow_rot = shadow_c0;
+        shadow_rot.light_projection_hash = hash_mat4(glam::Mat4::from_translation(glam::Vec3::X));
+        assert_ne!(
+            shadow_c0, shadow_rot,
+            "changed light projection hash must invalidate shadow bundle"
+        );
+        let mut shadow_target = shadow_c0;
+        shadow_target.shadow_group_generation = 1;
+        assert_ne!(
+            shadow_c0, shadow_target,
+            "shadow target reallocation must invalidate shadow bundle"
+        );
 
         let op_a = BundleDrawOp::Direct {
             program: None,

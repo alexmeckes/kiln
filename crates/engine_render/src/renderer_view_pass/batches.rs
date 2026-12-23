@@ -185,6 +185,122 @@ macro_rules! record_opaque_ops_impl {
     }};
 }
 
+macro_rules! record_shadow_ops_impl {
+    ($enc:expr, $renderer:expr, $programs:expr, $batches:expr, $slot:expr, $ops:expr, $op_batches:expr) => {{
+        $enc.set_bind_group(0, $renderer.shadow_camera_group($slot), &[]);
+        let mut state = BatchPassState::default();
+        for (&op, &batch_index) in $ops.iter().zip($op_batches.iter()) {
+            let (program, material_slot, skin, geometry, source) = match op {
+                render_bundle::BundleDrawOp::Direct {
+                    program,
+                    material_slot,
+                    skin,
+                    static_buf_id,
+                    geometry,
+                    ..
+                } => (
+                    program,
+                    material_slot,
+                    skin,
+                    geometry,
+                    if static_buf_id == 0 {
+                        InstanceBufferSource::Dynamic
+                    } else {
+                        InstanceBufferSource::Static(static_buf_id)
+                    },
+                ),
+                render_bundle::BundleDrawOp::Indirect {
+                    program,
+                    material_slot,
+                    skin,
+                    geometry,
+                    ..
+                } => (
+                    program,
+                    material_slot,
+                    skin,
+                    geometry,
+                    InstanceBufferSource::GpuCulled,
+                ),
+            };
+            if state.program != Some(program) {
+                if let Some(id) = program {
+                    $enc.set_pipeline(&$programs.programs.by_id(id).surface().shadow);
+                } else {
+                    $enc.set_pipeline(&$renderer.shadow_pipeline);
+                }
+                state.program = Some(program);
+            }
+            if state.material_slot != Some(material_slot) {
+                $enc.set_bind_group(2, &$renderer.materials.binding(material_slot).group, &[]);
+                state.material_slot = Some(material_slot);
+            }
+            if state.skin != Some(skin) {
+                $enc.set_bind_group(
+                    3,
+                    &skin
+                        .map(|i| &$renderer.skin_pool[i])
+                        .unwrap_or(&$renderer.identity_skin)
+                        .group,
+                    &[],
+                );
+                state.skin = Some(skin);
+            }
+            if state.instance_source != Some(source) {
+                match source {
+                    InstanceBufferSource::Dynamic => {
+                        $enc.set_vertex_buffer(1, $renderer.instance_buffer.slice(..));
+                    }
+                    InstanceBufferSource::Static(_) => {
+                        let static_buf = $batches[batch_index]
+                            .static_instances
+                            .as_ref()
+                            .expect("static batch has instance buffer");
+                        $enc.set_vertex_buffer(1, static_buf.slice(..));
+                    }
+                    InstanceBufferSource::GpuCulled => {
+                        let culler = $renderer
+                            .gpu_cull
+                            .as_ref()
+                            .expect("indirect shadow op requires active GPU culler");
+                        $enc.set_vertex_buffer(1, culler.shadow_compacted_instances().slice(..));
+                    }
+                }
+                state.instance_source = Some(source);
+            }
+            if state.geometry != Some(geometry) {
+                let mesh = $renderer.geometry(&geometry);
+                $enc.set_vertex_buffer(0, $renderer.vertex_buffer(&geometry).slice(..));
+                $enc.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                state.geometry = Some(geometry);
+            }
+            match op {
+                render_bundle::BundleDrawOp::Direct {
+                    index_count,
+                    first_instance,
+                    instance_count,
+                    ..
+                } => {
+                    $enc.draw_indexed(
+                        0..index_count,
+                        0,
+                        first_instance..first_instance + instance_count,
+                    );
+                }
+                render_bundle::BundleDrawOp::Indirect {
+                    indirect_offset, ..
+                } => {
+                    let culler = $renderer
+                        .gpu_cull
+                        .as_ref()
+                        .expect("indirect shadow op requires active GPU culler");
+                    $enc.draw_indexed_indirect(culler.shadow_indirect_args(), indirect_offset);
+                }
+            }
+        }
+    }};
+}
+
 /// Returns true when every instance in an opaque batch is single-sided, non-cutout,
 /// positive-determinant, and non-LOD-fading so hardware backface culling and early-Z apply.
 pub(in crate::renderer) fn batch_cull_back(material: &MaterialKey, instances: &[Instance]) -> bool {
@@ -375,7 +491,7 @@ impl SceneRenderer {
             state.program = Some(batch.material.program);
             state.cull_back = Some(use_culled);
         }
-        self.draw_geometry_batch_range_stateful(pass, batch, false, state, range);
+        self.draw_geometry_batch_range_stateful(pass, batch, state, range);
     }
 
     /// Prepare GPU compute frustum culling for large intersecting opaque batches in this view,
@@ -576,7 +692,11 @@ impl SceneRenderer {
                 geometry_generation: self.geometry_generation,
                 programs_epoch: self.programs.borrow().epoch,
                 instance_set_generation: self.instance_set_generation,
-                gpu_cull_generation: self.gpu_cull.as_ref().map_or(0, |c| c.output_generation),
+                gpu_cull_generation: self
+                    .gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::output_generation),
+                light_projection_hash: 0,
                 debug_overlay_flags,
             };
             let slot = if let Some(hit) = self.opaque_bundles.find_hit(&header, bundle_ops) {
@@ -624,36 +744,17 @@ impl SceneRenderer {
         (drawn_batches, culled_draws, culled_instances)
     }
 
-    /// Color and all shadow passes bind the same immutable vertex sample,
+    /// Transparent and OIT mesh passes bind the same immutable vertex sample,
     /// material and palette. A caller selects only its pipeline and camera.
-    fn draw_geometry_batch_stateful(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        batch: &Batch,
-        shadow: bool,
-        state: &mut BatchPassState,
-    ) {
-        self.draw_geometry_batch_range_stateful(pass, batch, shadow, state, batch.start..batch.end);
-    }
-
     fn draw_geometry_batch_range_stateful(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         batch: &Batch,
-        shadow: bool,
         state: &mut BatchPassState,
         range: std::ops::Range<u32>,
     ) {
         if range.is_empty() {
             return;
-        }
-        if shadow && state.program != Some(batch.material.program) {
-            if let Some(id) = batch.material.program {
-                pass.set_pipeline(&self.programs.borrow().programs.by_id(id).surface().shadow);
-            } else {
-                pass.set_pipeline(&self.shadow_pipeline);
-            }
-            state.program = Some(batch.material.program);
         }
         if state.material_slot != Some(batch.material_slot) {
             pass.set_bind_group(2, &self.materials.binding(batch.material_slot).group, &[]);
@@ -690,42 +791,126 @@ impl SceneRenderer {
         pass.draw_indexed(0..mesh.count, 0, range);
     }
 
-    /// Record all shadow-casting batches intersecting `projection`'s frustum
-    /// (orthographic directional cascade or perspective local light face) using the cached
-    /// batch & instance BVH. Returns `(culled_draws, culled_instances)`.
+    fn shadow_camera_group(&self, slot: render_bundle::ShadowBundleSlot) -> &wgpu::BindGroup {
+        match slot {
+            render_bundle::ShadowBundleSlot::DirectionalCascade0 => &self.camera_group,
+            render_bundle::ShadowBundleSlot::DirectionalCascade1 => {
+                &self
+                    .far_shadow_uniforms
+                    .as_ref()
+                    .expect("far cascade group exists when cascade 1 is encoded")
+                    .1
+            }
+            render_bundle::ShadowBundleSlot::LocalFace(index) => {
+                &self.local_shadow_uniforms[index as usize].1
+            }
+        }
+    }
+
+    /// Prepare unified GPU compute frustum culling for all active directional cascades and
+    /// local shadow-atlas faces before any shadow render pass opens.
+    /// Automatically no-ops on WebGL2 or constrained adapters lacking compute/indirect support.
+    pub(super) fn prepare_shadow_gpu_cull(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        batches: &[Batch],
+        shadow_cull_frustums: &[gpu_cull::ShadowCullFrustum],
+        shadow_frustum_visible: &[(usize, bool)],
+        instance_world_bounds: &[(Vec3, Vec3)],
+    ) {
+        let Some(mut culler) = self.gpu_cull.take() else {
+            return;
+        };
+        culler.prepare_shadow_passes(
+            &self.device,
+            &self.queue,
+            encoder,
+            batches,
+            shadow_cull_frustums,
+            shadow_frustum_visible,
+            &self.instance_buffer,
+            self.instance_buffer_generation,
+            self.instance_data_revision,
+            instance_world_bounds,
+            |batch| self.geometry(&batch.geometry).count,
+        );
+        self.gpu_cull = Some(culler);
+    }
+
+    /// Record all shadow-casting batches for one pre-queried shadow frustum (directional
+    /// cascade or local light face) using GPU compute `draw_indexed_indirect` for large
+    /// intersecting batches when supported, CPU `InstanceBvhForest` fallback otherwise, and
+    /// cached `wgpu::RenderBundle` execution across all backends (native, WebGPU, WebGL2).
+    /// Returns `(culled_draws, culled_instances)` including `work.bvh_culled_*`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_shadow_frustum_batches(
-        &self,
+    pub(super) fn draw_shadow_frustum_with_bundle(
+        &mut self,
         pass: &mut wgpu::RenderPass<'_>,
+        frustum_idx: usize,
+        work: &ShadowFrustumWork,
+        visible_shadow: &[(usize, bool)],
         batches: &[Batch],
         instances: &[Instance],
         instance_world_bounds: &[(Vec3, Vec3)],
-        projection: Mat4,
-        state: &mut BatchPassState,
-        visible_shadow: &mut Vec<(usize, bool)>,
         visible_instances: &mut Vec<u32>,
+        bundle_ops: &mut Vec<render_bundle::BundleDrawOp>,
+        bundle_op_batches: &mut Vec<usize>,
     ) -> (u32, u32) {
-        let frustum = gpu_bounds::FrustumPlanes::new(projection);
-        let (mut culled_draws, mut culled_instances) =
-            self.scene_bvh
-                .query_shadow_batches(&frustum, batches, visible_shadow);
-        // Preserve canonical batch order for deterministic depth writes and minimal state switches.
-        if visible_shadow.len() > 1 {
-            visible_shadow.sort_unstable_by_key(|&(idx, _)| idx);
-        }
-        for &(batch_index, is_inside) in visible_shadow.iter() {
+        bundle_ops.clear();
+        bundle_op_batches.clear();
+        let mut culled_draws = work.bvh_culled_draws;
+        let mut culled_instances = work.bvh_culled_instances;
+        let frustum = &work.frustum;
+
+        for &(batch_index, is_inside) in &visible_shadow[work.visible_start..work.visible_end] {
             let batch = &batches[batch_index];
+            let index_count = self.geometry(&batch.geometry).count;
+            let push_direct = |ops: &mut Vec<render_bundle::BundleDrawOp>,
+                               op_batches: &mut Vec<usize>,
+                               range: std::ops::Range<u32>| {
+                if range.is_empty() {
+                    return;
+                }
+                ops.push(render_bundle::BundleDrawOp::Direct {
+                    program: batch.material.program,
+                    cull_back: false,
+                    material_slot: batch.material_slot,
+                    skin: batch.skin,
+                    static_buf_id: batch.static_buffer_id,
+                    geometry: batch.geometry,
+                    index_count,
+                    first_instance: range.start,
+                    instance_count: range.end - range.start,
+                });
+                op_batches.push(batch_index);
+            };
+            if let Some(indirect_offset) = self
+                .gpu_cull
+                .as_ref()
+                .and_then(|culler| culler.shadow_indirect_offset(frustum_idx, batch_index))
+            {
+                bundle_ops.push(render_bundle::BundleDrawOp::Indirect {
+                    program: batch.material.program,
+                    cull_back: false,
+                    material_slot: batch.material_slot,
+                    skin: batch.skin,
+                    geometry: batch.geometry,
+                    indirect_offset,
+                });
+                bundle_op_batches.push(batch_index);
+                continue;
+            }
             if is_inside
                 || batch.world_bounds.is_none()
                 || batch.static_instances.is_some()
                 || batch.end.saturating_sub(batch.start) <= 1
             {
-                self.draw_geometry_batch_stateful(pass, batch, true, state);
+                push_direct(bundle_ops, bundle_op_batches, batch.start..batch.end);
                 continue;
             }
             if self.scene_bvh.query_batch_instances(
                 batch_index,
-                &frustum,
+                frustum,
                 instance_world_bounds,
                 visible_instances,
             ) {
@@ -741,24 +926,12 @@ impl SceneRenderer {
                         if idx == run_end {
                             run_end += 1;
                         } else {
-                            self.draw_geometry_batch_range_stateful(
-                                pass,
-                                batch,
-                                true,
-                                state,
-                                run_start..run_end,
-                            );
+                            push_direct(bundle_ops, bundle_op_batches, run_start..run_end);
                             run_start = idx;
                             run_end = idx + 1;
                         }
                     }
-                    self.draw_geometry_batch_range_stateful(
-                        pass,
-                        batch,
-                        true,
-                        state,
-                        run_start..run_end,
-                    );
+                    push_direct(bundle_ops, bundle_op_batches, run_start..run_end);
                 }
             } else {
                 let mut run_start: Option<u32> = None;
@@ -784,31 +957,87 @@ impl SceneRenderer {
                     } else {
                         culled_instances = culled_instances.saturating_add(1);
                         if let Some(start) = run_start.take() {
-                            self.draw_geometry_batch_range_stateful(
-                                pass,
-                                batch,
-                                true,
-                                state,
-                                start..idx,
-                            );
+                            push_direct(bundle_ops, bundle_op_batches, start..idx);
                             drew_any = true;
                         }
                     }
                 }
                 if let Some(start) = run_start {
-                    self.draw_geometry_batch_range_stateful(
-                        pass,
-                        batch,
-                        true,
-                        state,
-                        start..batch.end,
-                    );
+                    push_direct(bundle_ops, bundle_op_batches, start..batch.end);
                     drew_any = true;
                 }
                 if !drew_any {
                     culled_draws = culled_draws.saturating_add(1);
                 }
             }
+        }
+
+        if bundle_ops.is_empty() {
+            return (culled_draws, culled_instances);
+        }
+
+        if self.opaque_bundles.enabled {
+            let pass_mode = render_bundle::BundlePassMode::Shadow(work.slot);
+            let header = render_bundle::BundleHeader {
+                mode: pass_mode,
+                sample_count: 1,
+                surface_generation: self.surface_generation,
+                shadow_group_generation: self.shadow_group_generation,
+                instance_buffer_generation: self.instance_buffer_generation,
+                materials_generation: self.materials.generation(),
+                skin_pool_generation: self.skin_pool_generation,
+                morph_pool_generation: self.morph_pool_generation,
+                geometry_generation: self.geometry_generation,
+                programs_epoch: self.programs.borrow().epoch,
+                instance_set_generation: self.instance_set_generation,
+                gpu_cull_generation: self
+                    .gpu_cull
+                    .as_ref()
+                    .map_or(0, gpu_cull::GpuCuller::shadow_output_generation),
+                light_projection_hash: render_bundle::hash_mat4(work.projection),
+                debug_overlay_flags: 0,
+            };
+            let slot = if let Some(hit) = self.opaque_bundles.find_hit(&header, bundle_ops) {
+                hit
+            } else {
+                let bundle = {
+                    let programs = self.programs.borrow();
+                    let mut bundle_encoder = self.device.create_render_bundle_encoder(
+                        &wgpu::RenderBundleEncoderDescriptor {
+                            label: Some("Cached shadow caster bundle"),
+                            color_formats: pass_mode.color_formats(),
+                            depth_stencil: pass_mode.depth_stencil(),
+                            sample_count: header.sample_count,
+                            multiview: None,
+                        },
+                    );
+                    record_shadow_ops_impl!(
+                        bundle_encoder,
+                        self,
+                        programs,
+                        batches,
+                        work.slot,
+                        bundle_ops,
+                        bundle_op_batches
+                    );
+                    bundle_encoder.finish(&wgpu::RenderBundleDescriptor {
+                        label: Some("Cached shadow caster bundle"),
+                    })
+                };
+                self.opaque_bundles.insert(header, bundle_ops, bundle)
+            };
+            pass.execute_bundles(std::iter::once(self.opaque_bundles.bundle(slot)));
+        } else {
+            let programs = self.programs.borrow();
+            record_shadow_ops_impl!(
+                pass,
+                self,
+                programs,
+                batches,
+                work.slot,
+                bundle_ops,
+                bundle_op_batches
+            );
         }
         (culled_draws, culled_instances)
     }

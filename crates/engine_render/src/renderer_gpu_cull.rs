@@ -1,26 +1,42 @@
 //! GPU compute frustum culling and `DrawIndexedIndirectArgs` compaction for large
-//! instanced opaque batches, with automatic fallback to CPU `SceneBvh` / `InstanceBvhForest`
-//! on adapters lacking compute or indirect-first-instance support (such as WebGL2).
+//! instanced opaque and shadow-caster batches, with automatic fallback to CPU
+//! `SceneBvh` / `InstanceBvhForest` on adapters lacking compute or indirect-first-instance
+//! support (such as WebGL2).
 use super::interner::FastMap;
 use super::{Batch, Instance, UploadCache, gpu_bounds};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
-/// Minimum instance count in an intersecting opaque batch before GPU compute frustum
+/// Minimum instance count in an intersecting opaque or shadow batch before GPU compute frustum
 /// culling is engaged; smaller batches stay on CPU `InstanceBvhForest` with zero compute overhead.
 pub(super) const GPU_CULL_MIN_BATCH_INSTANCES: u32 = 512;
 
 /// Compute workgroup width matching `@workgroup_size(64)` in `gpu_cull.wgsl`.
 pub(super) const WORKGROUP_SIZE: u32 = 64;
 
-/// Maximum source groups dispatched in one view (1 dynamic group + up to 32 static InstanceSets).
-const MAX_SOURCE_GROUPS: usize = 33;
+/// Initial uniform slot capacity for a single-frustum camera view (1 dynamic + up to 32 static sets).
+const CAMERA_INITIAL_UNIFORM_SLOTS: usize = 33;
+
+/// Initial uniform slot capacity for multi-frustum shadow passes (2 cascades + 12 local faces + headroom).
+const SHADOW_INITIAL_UNIFORM_SLOTS: usize = 64;
+
+/// Hard cap on total `(frustum, source_buffer)` dispatch groups per lane to bound uniform buffer size.
+const MAX_DISPATCH_GROUPS: usize = 512;
 
 /// Dynamic uniform alignment stride (512 bytes >= WebGPU's 256-byte max alignment requirement).
 const UNIFORM_SLOT_STRIDE: usize = 512;
 
 /// Minimum storage buffer binding size required for GPU culling (65,536 instances * 144 bytes).
 const MIN_CULL_STORAGE_BINDING_BYTES: u64 = 65_536 * 144;
+
+/// One active shadow frustum (directional cascade or local shadow face) submitted to
+/// `GpuCuller::prepare_shadow_passes`.
+#[derive(Clone, Copy)]
+pub(super) struct ShadowCullFrustum {
+    pub(super) frustum: gpu_bounds::FrustumPlanes,
+    pub(super) visible_start: usize,
+    pub(super) visible_end: usize,
+}
 
 /// Adapter/device capability report for GPU compute frustum culling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +187,7 @@ impl BatchDesc {
 
 #[derive(Clone, Copy)]
 struct PendingBatch {
+    frustum_idx: usize,
     batch_index: usize,
     src_start: u32,
     count: u32,
@@ -187,7 +204,7 @@ struct DispatchGroup {
 
 #[derive(PartialEq, Eq)]
 struct LastDispatchSignature {
-    frustum_bits: [u32; 73],
+    frustum_bits: Vec<u32>,
     dynamic_instance_gen: u64,
     dynamic_instance_data_revision: u64,
     dynamic_aabb_data_revision: u64,
@@ -220,20 +237,13 @@ fn pack_frustum_planes(
     (planes, finite, bits)
 }
 
-/// Persistent GPU compute frustum-culling subsystem owned by `SceneRenderer` on adapters
-/// supporting compute shaders + `INDIRECT_FIRST_INSTANCE`.
-pub(super) struct GpuCuller {
-    cull_pipeline: wgpu::ComputePipeline,
-    scan_pipeline: wgpu::ComputePipeline,
-    scatter_pipeline: wgpu::ComputePipeline,
-    bind_group_layout: wgpu::BindGroupLayout,
-
+/// Independent GPU output/metadata/uniform lane so shadow culling and camera culling
+/// never alias `queue.write_buffer` uploads or compacted output buffers within one command encoder.
+struct CullLane {
+    label: &'static str,
     uniform_buffer: wgpu::Buffer,
-    dynamic_aabb_buffer: wgpu::Buffer,
-    dynamic_aabb_capacity: usize,
-    dynamic_aabb_generation: u64,
-    dynamic_aabb_data_revision: u64,
-    dynamic_aabb_upload_cache: UploadCache<GpuAabb>,
+    uniform_capacity: usize,
+    uniform_generation: u64,
 
     metadata_buffer: wgpu::Buffer,
     metadata_capacity: usize,
@@ -251,28 +261,389 @@ pub(super) struct GpuCuller {
 
     /// Bumped whenever `compacted_instances` or `indirect_args` is reallocated so cached
     /// `wgpu::RenderBundle`s rebuild against the new GPU buffers.
-    pub(super) output_generation: u64,
+    output_generation: u64,
 
-    dynamic_bind_group: Option<([u64; 5], wgpu::BindGroup)>,
-    static_bind_groups: FastMap<u64, ([u64; 3], wgpu::BindGroup)>,
+    dynamic_bind_group: Option<([u64; 6], wgpu::BindGroup)>,
+    static_bind_groups: FastMap<u64, ([u64; 4], wgpu::BindGroup)>,
 
-    aabb_scratch: Vec<GpuAabb>,
     metadata_scratch: Vec<u32>,
     uniform_scratch: Vec<CullUniformSlot>,
     pending_batches: Vec<PendingBatch>,
     dispatch_groups: Vec<DispatchGroup>,
     source_ids_scratch: Vec<u64>,
+    frustum_bits_scratch: Vec<u32>,
 
-    /// Per-batch indirect byte offset for the current view (`None` = direct draw).
-    batch_indirect_offsets: Vec<Option<u64>>,
     last_dispatch: Option<LastDispatchSignature>,
 
+    dispatches: u64,
+    skipped_dispatches: u64,
+    indirect_draws_prepared: u64,
+    last_view_batches: u32,
+    last_view_input_instances: u32,
+}
+
+impl CullLane {
+    fn new(device: &wgpu::Device, label: &'static str, initial_uniform_slots: usize) -> Self {
+        let uniform_buffer = Self::create_uniform_buffer(device, label, initial_uniform_slots);
+        let metadata_capacity = 256;
+        let metadata_buffer = GpuCuller::create_u32_buffer(
+            device,
+            "GPU cull metadata",
+            metadata_capacity,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        let compacted_capacity = 256;
+        let compacted_instances = GpuCuller::create_compacted_buffer(device, compacted_capacity);
+        let indirect_capacity = 32;
+        let indirect_args = GpuCuller::create_indirect_buffer(device, indirect_capacity);
+        let scratch_capacity = 512;
+        let scratch_buffer = GpuCuller::create_u32_buffer(
+            device,
+            "GPU cull scan scratch",
+            scratch_capacity,
+            wgpu::BufferUsages::STORAGE,
+        );
+        Self {
+            label,
+            uniform_buffer,
+            uniform_capacity: initial_uniform_slots,
+            uniform_generation: 1,
+            metadata_buffer,
+            metadata_capacity,
+            metadata_generation: 1,
+            compacted_instances,
+            compacted_capacity,
+            indirect_args,
+            indirect_capacity,
+            scratch_buffer,
+            scratch_capacity,
+            scratch_generation: 1,
+            output_generation: 1,
+            dynamic_bind_group: None,
+            static_bind_groups: FastMap::default(),
+            metadata_scratch: Vec::new(),
+            uniform_scratch: Vec::new(),
+            pending_batches: Vec::new(),
+            dispatch_groups: Vec::new(),
+            source_ids_scratch: Vec::new(),
+            frustum_bits_scratch: Vec::new(),
+            last_dispatch: None,
+            dispatches: 0,
+            skipped_dispatches: 0,
+            indirect_draws_prepared: 0,
+            last_view_batches: 0,
+            last_view_input_instances: 0,
+        }
+    }
+
+    fn create_uniform_buffer(
+        device: &wgpu::Device,
+        label: &str,
+        slot_capacity: usize,
+    ) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: (slot_capacity.max(1) * UNIFORM_SLOT_STRIDE) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn invalidate(&mut self) {
+        self.last_dispatch = None;
+        self.static_bind_groups.clear();
+    }
+
+    fn create_bind_group(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        label: &str,
+        src_instances: &wgpu::Buffer,
+        src_aabbs: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.uniform_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(std::mem::size_of::<CullUniforms>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: src_instances.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: src_aabbs.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.metadata_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: self.compacted_instances.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: self.indirect_args.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: self.scratch_buffer.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_dispatch(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        cull_pipeline: &wgpu::ComputePipeline,
+        scan_pipeline: &wgpu::ComputePipeline,
+        scatter_pipeline: &wgpu::ComputePipeline,
+        batches: &[Batch],
+        dynamic_instance_buffer: &wgpu::Buffer,
+        dynamic_aabb_buffer: &wgpu::Buffer,
+        dynamic_aabb_generation: u64,
+        dynamic_instance_gen: u64,
+        dynamic_instance_data_revision: u64,
+        dynamic_aabb_data_revision: u64,
+        total_compacted_needed: usize,
+        indirect_slot: u32,
+        max_group_scratch_needed: usize,
+        total_input_instances: u32,
+        pass_label: &str,
+    ) {
+        // Grow GPU buffers lazily with power-of-two sizing.
+        let mut output_reallocated = false;
+        if total_compacted_needed > self.compacted_capacity {
+            self.compacted_capacity = total_compacted_needed.next_power_of_two();
+            self.compacted_instances =
+                GpuCuller::create_compacted_buffer(device, self.compacted_capacity);
+            output_reallocated = true;
+        }
+        if (indirect_slot as usize) > self.indirect_capacity {
+            self.indirect_capacity = (indirect_slot as usize).next_power_of_two();
+            self.indirect_args = GpuCuller::create_indirect_buffer(device, self.indirect_capacity);
+            output_reallocated = true;
+        }
+        if output_reallocated {
+            self.output_generation = self.output_generation.wrapping_add(1);
+            self.last_dispatch = None;
+        }
+        if self.uniform_scratch.len() > self.uniform_capacity {
+            self.uniform_capacity = self.uniform_scratch.len().next_power_of_two();
+            self.uniform_buffer =
+                Self::create_uniform_buffer(device, self.label, self.uniform_capacity);
+            self.uniform_generation = self.uniform_generation.wrapping_add(1);
+        }
+        if self.metadata_scratch.len() > self.metadata_capacity {
+            self.metadata_capacity = self.metadata_scratch.len().next_power_of_two();
+            self.metadata_buffer = GpuCuller::create_u32_buffer(
+                device,
+                "GPU cull metadata",
+                self.metadata_capacity,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            );
+            self.metadata_generation = self.metadata_generation.wrapping_add(1);
+        }
+        if max_group_scratch_needed > self.scratch_capacity {
+            self.scratch_capacity = max_group_scratch_needed.next_power_of_two();
+            self.scratch_buffer = GpuCuller::create_u32_buffer(
+                device,
+                "GPU cull scan scratch",
+                self.scratch_capacity,
+                wgpu::BufferUsages::STORAGE,
+            );
+            self.scratch_generation = self.scratch_generation.wrapping_add(1);
+        }
+
+        self.last_view_batches = indirect_slot;
+        self.last_view_input_instances = total_input_instances;
+        self.indirect_draws_prepared = self
+            .indirect_draws_prepared
+            .saturating_add(u64::from(indirect_slot));
+
+        // If frustum(s), source buffers, dynamic instances/AABBs, and batch layout are byte-identical
+        // to the last dispatched pass on this lane, `compacted_instances` and `indirect_args` are already valid.
+        let can_skip = self.last_dispatch.as_ref().is_some_and(|prev| {
+            prev.frustum_bits == self.frustum_bits_scratch
+                && prev.dynamic_instance_gen == dynamic_instance_gen
+                && prev.dynamic_instance_data_revision == dynamic_instance_data_revision
+                && prev.dynamic_aabb_data_revision == dynamic_aabb_data_revision
+                && prev.output_generation == self.output_generation
+                && prev.metadata == self.metadata_scratch
+                && prev.source_buf_ids == self.source_ids_scratch
+        });
+        if can_skip {
+            self.skipped_dispatches = self.skipped_dispatches.saturating_add(1);
+            return;
+        }
+
+        queue.write_buffer(
+            &self.uniform_buffer,
+            0,
+            bytemuck::cast_slice(&self.uniform_scratch),
+        );
+        queue.write_buffer(
+            &self.metadata_buffer,
+            0,
+            bytemuck::cast_slice(&self.metadata_scratch),
+        );
+
+        let shared_gens = [
+            self.uniform_generation,
+            self.metadata_generation,
+            self.output_generation,
+            self.scratch_generation,
+        ];
+        for group in &self.dispatch_groups {
+            if group.static_buf_id == 0 {
+                let key = [
+                    dynamic_instance_gen,
+                    dynamic_aabb_generation,
+                    shared_gens[0],
+                    shared_gens[1],
+                    shared_gens[2],
+                    shared_gens[3],
+                ];
+                if self
+                    .dynamic_bind_group
+                    .as_ref()
+                    .is_none_or(|(cached, _)| *cached != key)
+                {
+                    let bg = self.create_bind_group(
+                        device,
+                        bind_group_layout,
+                        "GPU cull dynamic bind group",
+                        dynamic_instance_buffer,
+                        dynamic_aabb_buffer,
+                    );
+                    self.dynamic_bind_group = Some((key, bg));
+                }
+            } else {
+                let needs_create = self
+                    .static_bind_groups
+                    .get(&group.static_buf_id)
+                    .is_none_or(|(cached, _)| *cached != shared_gens);
+                if needs_create {
+                    let sample_batch = self
+                        .pending_batches
+                        .iter()
+                        .find(|b| b.static_buf_id == group.static_buf_id)
+                        .expect("static group has pending batch");
+                    let batch = &batches[sample_batch.batch_index];
+                    let src_buf = batch
+                        .static_instances
+                        .as_ref()
+                        .expect("static group has instance buffer");
+                    let bounds_buf = batch
+                        .static_bounds
+                        .as_ref()
+                        .expect("static group has bounds buffer");
+                    let bg = self.create_bind_group(
+                        device,
+                        bind_group_layout,
+                        "GPU cull static instance-set bind group",
+                        src_buf,
+                        bounds_buf,
+                    );
+                    if self.static_bind_groups.len() >= 64 {
+                        self.static_bind_groups.clear();
+                    }
+                    self.static_bind_groups
+                        .insert(group.static_buf_id, (shared_gens, bg));
+                }
+            }
+        }
+
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(pass_label),
+                timestamp_writes: None,
+            });
+            for group in &self.dispatch_groups {
+                let bg = if group.static_buf_id == 0 {
+                    &self.dynamic_bind_group.as_ref().unwrap().1
+                } else {
+                    &self.static_bind_groups[&group.static_buf_id].1
+                };
+                let dynamic_offset = group.uniform_slot * UNIFORM_SLOT_STRIDE as u32;
+                pass.set_bind_group(0, bg, &[dynamic_offset]);
+                pass.set_pipeline(cull_pipeline);
+                pass.dispatch_workgroups(group.total_wgs, 1, 1);
+                pass.set_pipeline(scan_pipeline);
+                pass.dispatch_workgroups(group.batch_count, 1, 1);
+                pass.set_pipeline(scatter_pipeline);
+                pass.dispatch_workgroups(group.total_wgs, 1, 1);
+            }
+        }
+
+        self.dispatches = self.dispatches.saturating_add(1);
+        if let Some(prev) = &mut self.last_dispatch {
+            prev.frustum_bits.clear();
+            prev.frustum_bits
+                .extend_from_slice(&self.frustum_bits_scratch);
+            prev.dynamic_instance_gen = dynamic_instance_gen;
+            prev.dynamic_instance_data_revision = dynamic_instance_data_revision;
+            prev.dynamic_aabb_data_revision = dynamic_aabb_data_revision;
+            prev.output_generation = self.output_generation;
+            prev.metadata.clear();
+            prev.metadata.extend_from_slice(&self.metadata_scratch);
+            prev.source_buf_ids.clear();
+            prev.source_buf_ids
+                .extend_from_slice(&self.source_ids_scratch);
+        } else {
+            self.last_dispatch = Some(LastDispatchSignature {
+                frustum_bits: self.frustum_bits_scratch.clone(),
+                dynamic_instance_gen,
+                dynamic_instance_data_revision,
+                dynamic_aabb_data_revision,
+                output_generation: self.output_generation,
+                metadata: self.metadata_scratch.clone(),
+                source_buf_ids: self.source_ids_scratch.clone(),
+            });
+        }
+    }
+}
+
+/// Persistent GPU compute frustum-culling subsystem owned by `SceneRenderer` on adapters
+/// supporting compute shaders + `INDIRECT_FIRST_INSTANCE`. Shares compiled compute pipelines
+/// and dynamic AABB staging across an independent camera lane and multi-frustum shadow lane.
+pub(super) struct GpuCuller {
+    cull_pipeline: wgpu::ComputePipeline,
+    scan_pipeline: wgpu::ComputePipeline,
+    scatter_pipeline: wgpu::ComputePipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+
+    dynamic_aabb_buffer: wgpu::Buffer,
+    dynamic_aabb_capacity: usize,
+    dynamic_aabb_generation: u64,
+    dynamic_aabb_data_revision: u64,
+    dynamic_aabb_upload_cache: UploadCache<GpuAabb>,
+    aabb_scratch: Vec<GpuAabb>,
+
+    camera: CullLane,
+    /// Per-batch indirect byte offset for the current camera view (`None` = direct draw).
+    batch_indirect_offsets: Vec<Option<u64>>,
+
+    shadow: CullLane,
+    /// Flat per-`(frustum_idx, batch_index)` indirect byte offsets for active shadow passes.
+    shadow_indirect_offsets: Vec<Option<u64>>,
+    shadow_batch_stride: usize,
+
     pub(super) enabled: bool,
-    pub(super) dispatches: u64,
-    pub(super) skipped_dispatches: u64,
-    pub(super) indirect_draws_prepared: u64,
-    pub(super) last_view_gpu_culled_batches: u32,
-    pub(super) last_view_gpu_culled_input_instances: u32,
 }
 
 impl GpuCuller {
@@ -333,31 +704,17 @@ impl GpuCuller {
         let scan_pipeline = make_pipeline("GPU scan batch workgroups", "scan_batch_workgroups");
         let scatter_pipeline = make_pipeline("GPU scatter visible instances", "scatter_instances");
 
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("GPU cull frustum uniforms"),
-            size: (MAX_SOURCE_GROUPS * UNIFORM_SLOT_STRIDE) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let dynamic_aabb_capacity = 256;
         let dynamic_aabb_buffer = Self::create_aabb_buffer(device, dynamic_aabb_capacity);
-        let metadata_capacity = 256;
-        let metadata_buffer = Self::create_u32_buffer(
+        let camera = CullLane::new(
             device,
-            "GPU cull metadata",
-            metadata_capacity,
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            "GPU cull camera frustum uniforms",
+            CAMERA_INITIAL_UNIFORM_SLOTS,
         );
-        let compacted_capacity = 256;
-        let compacted_instances = Self::create_compacted_buffer(device, compacted_capacity);
-        let indirect_capacity = 32;
-        let indirect_args = Self::create_indirect_buffer(device, indirect_capacity);
-        let scratch_capacity = 512;
-        let scratch_buffer = Self::create_u32_buffer(
+        let shadow = CullLane::new(
             device,
-            "GPU cull scan scratch",
-            scratch_capacity,
-            wgpu::BufferUsages::STORAGE,
+            "GPU cull shadow frustum uniforms",
+            SHADOW_INITIAL_UNIFORM_SLOTS,
         );
 
         Self {
@@ -365,39 +722,18 @@ impl GpuCuller {
             scan_pipeline,
             scatter_pipeline,
             bind_group_layout,
-            uniform_buffer,
             dynamic_aabb_buffer,
             dynamic_aabb_capacity,
             dynamic_aabb_generation: 1,
             dynamic_aabb_data_revision: 0,
             dynamic_aabb_upload_cache: UploadCache::default(),
-            metadata_buffer,
-            metadata_capacity,
-            metadata_generation: 1,
-            compacted_instances,
-            compacted_capacity,
-            indirect_args,
-            indirect_capacity,
-            scratch_buffer,
-            scratch_capacity,
-            scratch_generation: 1,
-            output_generation: 1,
-            dynamic_bind_group: None,
-            static_bind_groups: FastMap::default(),
             aabb_scratch: Vec::new(),
-            metadata_scratch: Vec::new(),
-            uniform_scratch: Vec::new(),
-            pending_batches: Vec::new(),
-            dispatch_groups: Vec::new(),
-            source_ids_scratch: Vec::new(),
+            camera,
             batch_indirect_offsets: Vec::new(),
-            last_dispatch: None,
+            shadow,
+            shadow_indirect_offsets: Vec::new(),
+            shadow_batch_stride: 0,
             enabled: true,
-            dispatches: 0,
-            skipped_dispatches: 0,
-            indirect_draws_prepared: 0,
-            last_view_gpu_culled_batches: 0,
-            last_view_gpu_culled_input_instances: 0,
         }
     }
 
@@ -412,7 +748,7 @@ impl GpuCuller {
 
     fn create_compacted_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("GPU cull compacted opaque instances"),
+            label: Some("GPU cull compacted instances"),
             size: (capacity.max(1) * std::mem::size_of::<Instance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
@@ -445,13 +781,83 @@ impl GpuCuller {
     }
 
     #[inline]
+    pub(super) fn output_generation(&self) -> u64 {
+        self.camera.output_generation
+    }
+
+    #[inline]
+    pub(super) fn shadow_output_generation(&self) -> u64 {
+        self.shadow.output_generation
+    }
+
+    #[inline]
     pub(super) fn compacted_instances(&self) -> &wgpu::Buffer {
-        &self.compacted_instances
+        &self.camera.compacted_instances
     }
 
     #[inline]
     pub(super) fn indirect_args(&self) -> &wgpu::Buffer {
-        &self.indirect_args
+        &self.camera.indirect_args
+    }
+
+    #[inline]
+    pub(super) fn shadow_compacted_instances(&self) -> &wgpu::Buffer {
+        &self.shadow.compacted_instances
+    }
+
+    #[inline]
+    pub(super) fn shadow_indirect_args(&self) -> &wgpu::Buffer {
+        &self.shadow.indirect_args
+    }
+
+    #[inline]
+    pub(super) fn dispatches(&self) -> u64 {
+        self.camera.dispatches
+    }
+
+    #[inline]
+    pub(super) fn skipped_dispatches(&self) -> u64 {
+        self.camera.skipped_dispatches
+    }
+
+    #[inline]
+    pub(super) fn indirect_draws_prepared(&self) -> u64 {
+        self.camera.indirect_draws_prepared
+    }
+
+    #[inline]
+    pub(super) fn last_view_gpu_culled_batches(&self) -> u32 {
+        self.camera.last_view_batches
+    }
+
+    #[inline]
+    pub(super) fn last_view_gpu_culled_input_instances(&self) -> u32 {
+        self.camera.last_view_input_instances
+    }
+
+    #[inline]
+    pub(super) fn shadow_dispatches(&self) -> u64 {
+        self.shadow.dispatches
+    }
+
+    #[inline]
+    pub(super) fn shadow_skipped_dispatches(&self) -> u64 {
+        self.shadow.skipped_dispatches
+    }
+
+    #[inline]
+    pub(super) fn shadow_indirect_draws_prepared(&self) -> u64 {
+        self.shadow.indirect_draws_prepared
+    }
+
+    #[inline]
+    pub(super) fn last_view_shadow_gpu_culled_batches(&self) -> u32 {
+        self.shadow.last_view_batches
+    }
+
+    #[inline]
+    pub(super) fn last_view_shadow_gpu_culled_input_instances(&self) -> u32 {
+        self.shadow.last_view_input_instances
     }
 
     #[inline]
@@ -462,9 +868,58 @@ impl GpuCuller {
             .flatten()
     }
 
+    #[inline]
+    pub(super) fn shadow_indirect_offset(
+        &self,
+        frustum_idx: usize,
+        batch_index: usize,
+    ) -> Option<u64> {
+        if self.shadow_batch_stride == 0 || batch_index >= self.shadow_batch_stride {
+            return None;
+        }
+        self.shadow_indirect_offsets
+            .get(frustum_idx.saturating_mul(self.shadow_batch_stride) + batch_index)
+            .copied()
+            .flatten()
+    }
+
     pub(super) fn invalidate_cached_dispatch(&mut self) {
-        self.last_dispatch = None;
-        self.static_bind_groups.clear();
+        self.camera.invalidate();
+        self.shadow.invalidate();
+    }
+
+    fn sync_dynamic_aabbs(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        instance_world_bounds: &[(Vec3, Vec3)],
+    ) {
+        let upload_len = instance_world_bounds.len();
+        if upload_len == 0 {
+            return;
+        }
+        let mut resized = false;
+        if upload_len > self.dynamic_aabb_capacity {
+            self.dynamic_aabb_capacity = upload_len.next_power_of_two();
+            self.dynamic_aabb_buffer = Self::create_aabb_buffer(device, self.dynamic_aabb_capacity);
+            self.dynamic_aabb_generation = self.dynamic_aabb_generation.wrapping_add(1);
+            resized = true;
+        }
+        self.aabb_scratch.clear();
+        self.aabb_scratch.reserve(upload_len);
+        self.aabb_scratch.extend(
+            instance_world_bounds
+                .iter()
+                .map(|&(min, max)| GpuAabb::from_bounds(min, max)),
+        );
+        if self.dynamic_aabb_upload_cache.write_if_changed(
+            queue,
+            &self.dynamic_aabb_buffer,
+            &self.aabb_scratch,
+            resized,
+        ) {
+            self.dynamic_aabb_data_revision = self.dynamic_aabb_data_revision.wrapping_add(1);
+        }
     }
 
     /// Inspect `visible_opaque` for large intersecting opaque batches eligible for GPU compute
@@ -489,8 +944,8 @@ impl GpuCuller {
         F: Fn(&Batch) -> u32,
     {
         self.batch_indirect_offsets.clear();
-        self.last_view_gpu_culled_batches = 0;
-        self.last_view_gpu_culled_input_instances = 0;
+        self.camera.last_view_batches = 0;
+        self.camera.last_view_input_instances = 0;
         if !self.enabled {
             return;
         }
@@ -498,7 +953,7 @@ impl GpuCuller {
             return;
         };
 
-        self.pending_batches.clear();
+        self.camera.pending_batches.clear();
         let mut max_dynamic_end = 0usize;
         let mut total_compacted_needed = 0usize;
 
@@ -534,7 +989,8 @@ impl GpuCuller {
                 continue;
             }
             total_compacted_needed = total_compacted_needed.saturating_add(count as usize);
-            self.pending_batches.push(PendingBatch {
+            self.camera.pending_batches.push(PendingBatch {
+                frustum_idx: 0,
                 batch_index,
                 src_start: batch.start,
                 count,
@@ -543,38 +999,43 @@ impl GpuCuller {
             });
         }
 
-        if self.pending_batches.is_empty() {
+        if self.camera.pending_batches.is_empty() {
             return;
         }
 
-        // Partition pending batches by source buffer (`0` = shared dynamic buffer, `>0` = static
-        // InstanceSet buffer) while capping total source groups to `MAX_SOURCE_GROUPS`.
-        self.pending_batches
+        self.camera
+            .pending_batches
             .sort_by_key(|item| (item.static_buf_id, item.batch_index));
 
         self.batch_indirect_offsets.resize(batches.len(), None);
-        self.metadata_scratch.clear();
-        self.uniform_scratch.clear();
-        self.dispatch_groups.clear();
-        self.source_ids_scratch.clear();
+        self.camera.metadata_scratch.clear();
+        self.camera.uniform_scratch.clear();
+        self.camera.dispatch_groups.clear();
+        self.camera.source_ids_scratch.clear();
+        self.camera.frustum_bits_scratch.clear();
 
         let (planes, frustum_finite, frustum_bits) = pack_frustum_planes(frustum);
+        self.camera
+            .frustum_bits_scratch
+            .extend_from_slice(&frustum_bits);
         let mut dst_cursor = 0u32;
         let mut indirect_slot = 0u32;
         let mut max_group_scratch_needed = 0usize;
         let mut total_input_instances = 0u32;
 
         let mut i = 0usize;
-        while i < self.pending_batches.len() && self.dispatch_groups.len() < MAX_SOURCE_GROUPS {
-            let static_buf_id = self.pending_batches[i].static_buf_id;
+        while i < self.camera.pending_batches.len()
+            && self.camera.dispatch_groups.len() < MAX_DISPATCH_GROUPS
+        {
+            let static_buf_id = self.camera.pending_batches[i].static_buf_id;
             let group_start = i;
-            while i < self.pending_batches.len()
-                && self.pending_batches[i].static_buf_id == static_buf_id
+            while i < self.camera.pending_batches.len()
+                && self.camera.pending_batches[i].static_buf_id == static_buf_id
             {
                 i += 1;
             }
-            let group_slice = &self.pending_batches[group_start..i];
-            let batch_desc_base = self.metadata_scratch.len() as u32;
+            let group_slice = &self.camera.pending_batches[group_start..i];
+            let batch_desc_base = self.camera.metadata_scratch.len() as u32;
             let batch_count = group_slice.len() as u32;
             let mut wg_cursor = 0u32;
             let mut scratch_cursor = 0u32;
@@ -591,7 +1052,9 @@ impl GpuCuller {
                     indirect_slot,
                     scratch_start: scratch_cursor,
                 };
-                self.metadata_scratch.extend_from_slice(&desc.to_words());
+                self.camera
+                    .metadata_scratch
+                    .extend_from_slice(&desc.to_words());
                 self.batch_indirect_offsets[item.batch_index] = Some(
                     u64::from(indirect_slot)
                         * std::mem::size_of::<DrawIndexedIndirectArgs>() as u64,
@@ -603,12 +1066,12 @@ impl GpuCuller {
                 total_input_instances = total_input_instances.saturating_add(item.count);
             }
 
-            let wg_desc_base = self.metadata_scratch.len() as u32;
+            let wg_desc_base = self.camera.metadata_scratch.len() as u32;
             for (local_batch, item) in group_slice.iter().enumerate() {
                 let wg_count = item.count.div_ceil(WORKGROUP_SIZE);
                 for local_wg in 0..wg_count {
-                    self.metadata_scratch.push(local_batch as u32);
-                    self.metadata_scratch.push(local_wg);
+                    self.camera.metadata_scratch.push(local_batch as u32);
+                    self.camera.metadata_scratch.push(local_wg);
                 }
             }
 
@@ -617,8 +1080,8 @@ impl GpuCuller {
             let group_scratch_end = wg_offsets_base.saturating_add(wg_cursor) as usize;
             max_group_scratch_needed = max_group_scratch_needed.max(group_scratch_end);
 
-            let uniform_slot = self.uniform_scratch.len() as u32;
-            self.uniform_scratch.push(CullUniformSlot {
+            let uniform_slot = self.camera.uniform_scratch.len() as u32;
+            self.camera.uniform_scratch.push(CullUniformSlot {
                 uniforms: CullUniforms {
                     planes,
                     counts: [batch_count, wg_cursor, frustum_finite, wg_desc_base],
@@ -626,267 +1089,258 @@ impl GpuCuller {
                 },
                 _pad: [0; 48],
             });
-            self.dispatch_groups.push(DispatchGroup {
+            self.camera.dispatch_groups.push(DispatchGroup {
                 static_buf_id,
                 uniform_slot,
                 batch_count,
                 total_wgs: wg_cursor,
             });
-            self.source_ids_scratch.push(static_buf_id);
+            self.camera.source_ids_scratch.push(static_buf_id);
         }
 
-        // Grow GPU buffers lazily with power-of-two sizing.
-        let mut output_reallocated = false;
-        if total_compacted_needed > self.compacted_capacity {
-            self.compacted_capacity = total_compacted_needed.next_power_of_two();
-            self.compacted_instances =
-                Self::create_compacted_buffer(device, self.compacted_capacity);
-            output_reallocated = true;
-        }
-        if (indirect_slot as usize) > self.indirect_capacity {
-            self.indirect_capacity = (indirect_slot as usize).next_power_of_two();
-            self.indirect_args = Self::create_indirect_buffer(device, self.indirect_capacity);
-            output_reallocated = true;
-        }
-        if output_reallocated {
-            self.output_generation = self.output_generation.wrapping_add(1);
-            self.last_dispatch = None;
-        }
-        if self.metadata_scratch.len() > self.metadata_capacity {
-            self.metadata_capacity = self.metadata_scratch.len().next_power_of_two();
-            self.metadata_buffer = Self::create_u32_buffer(
-                device,
-                "GPU cull metadata",
-                self.metadata_capacity,
-                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            );
-            self.metadata_generation = self.metadata_generation.wrapping_add(1);
-        }
-        if max_group_scratch_needed > self.scratch_capacity {
-            self.scratch_capacity = max_group_scratch_needed.next_power_of_two();
-            self.scratch_buffer = Self::create_u32_buffer(
-                device,
-                "GPU cull scan scratch",
-                self.scratch_capacity,
-                wgpu::BufferUsages::STORAGE,
-            );
-            self.scratch_generation = self.scratch_generation.wrapping_add(1);
-        }
+        let (dyn_gen, dyn_rev, aabb_rev) = if max_dynamic_end > 0 {
+            self.sync_dynamic_aabbs(device, queue, instance_world_bounds);
+            (
+                dynamic_instance_gen,
+                dynamic_instance_data_revision,
+                self.dynamic_aabb_data_revision,
+            )
+        } else {
+            (0, 0, 0)
+        };
 
-        if max_dynamic_end > 0 {
-            let mut resized = false;
-            if max_dynamic_end > self.dynamic_aabb_capacity {
-                self.dynamic_aabb_capacity = max_dynamic_end.next_power_of_two();
-                self.dynamic_aabb_buffer =
-                    Self::create_aabb_buffer(device, self.dynamic_aabb_capacity);
-                self.dynamic_aabb_generation = self.dynamic_aabb_generation.wrapping_add(1);
-                resized = true;
-            }
-            self.aabb_scratch.clear();
-            self.aabb_scratch.reserve(max_dynamic_end);
-            self.aabb_scratch.extend(
-                instance_world_bounds[..max_dynamic_end]
-                    .iter()
-                    .map(|&(min, max)| GpuAabb::from_bounds(min, max)),
-            );
-            if self.dynamic_aabb_upload_cache.write_if_changed(
-                queue,
-                &self.dynamic_aabb_buffer,
-                &self.aabb_scratch,
-                resized,
-            ) {
-                self.dynamic_aabb_data_revision = self.dynamic_aabb_data_revision.wrapping_add(1);
-            }
-        }
+        self.camera.finish_dispatch(
+            device,
+            queue,
+            encoder,
+            &self.bind_group_layout,
+            &self.cull_pipeline,
+            &self.scan_pipeline,
+            &self.scatter_pipeline,
+            batches,
+            dynamic_instance_buffer,
+            &self.dynamic_aabb_buffer,
+            self.dynamic_aabb_generation,
+            dyn_gen,
+            dyn_rev,
+            aabb_rev,
+            total_compacted_needed,
+            indirect_slot,
+            max_group_scratch_needed,
+            total_input_instances,
+            "GPU frustum culling and indirect compaction",
+        );
+    }
 
-        self.last_view_gpu_culled_batches = indirect_slot;
-        self.last_view_gpu_culled_input_instances = total_input_instances;
-        self.indirect_draws_prepared = self
-            .indirect_draws_prepared
-            .saturating_add(u64::from(indirect_slot));
-
-        // If frustum, source buffers, dynamic instances/AABBs, and batch layout are byte-identical
-        // to the last dispatched view, `compacted_instances` and `indirect_args` are already valid.
-        let can_skip = self.last_dispatch.as_ref().is_some_and(|prev| {
-            prev.frustum_bits == frustum_bits
-                && prev.dynamic_instance_gen == dynamic_instance_gen
-                && prev.dynamic_instance_data_revision == dynamic_instance_data_revision
-                && prev.dynamic_aabb_data_revision == self.dynamic_aabb_data_revision
-                && prev.output_generation == self.output_generation
-                && prev.metadata == self.metadata_scratch
-                && prev.source_buf_ids == self.source_ids_scratch
-        });
-        if can_skip {
-            self.skipped_dispatches = self.skipped_dispatches.saturating_add(1);
+    /// Inspect all active shadow frustums (directional cascades + local shadow-atlas faces)
+    /// for large intersecting shadow-caster batches (`>= 512` instances) and record ONE unified
+    /// compute pass populating disjoint compacted slices and `DrawIndexedIndirectArgs` before
+    /// any shadow render pass opens.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_shadow_passes<F>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        batches: &[Batch],
+        shadow_frustums: &[ShadowCullFrustum],
+        visible_shadow: &[(usize, bool)],
+        dynamic_instance_buffer: &wgpu::Buffer,
+        dynamic_instance_gen: u64,
+        dynamic_instance_data_revision: u64,
+        instance_world_bounds: &[(Vec3, Vec3)],
+        index_count_for: F,
+    ) where
+        F: Fn(&Batch) -> u32,
+    {
+        self.shadow_indirect_offsets.clear();
+        self.shadow_batch_stride = 0;
+        self.shadow.last_view_batches = 0;
+        self.shadow.last_view_input_instances = 0;
+        if !self.enabled || shadow_frustums.is_empty() || batches.is_empty() {
             return;
         }
 
-        queue.write_buffer(
-            &self.uniform_buffer,
-            0,
-            bytemuck::cast_slice(&self.uniform_scratch),
-        );
-        queue.write_buffer(
-            &self.metadata_buffer,
-            0,
-            bytemuck::cast_slice(&self.metadata_scratch),
-        );
+        self.shadow.pending_batches.clear();
+        let mut max_dynamic_end = 0usize;
+        let mut total_compacted_needed = 0usize;
 
-        let shared_gens = [
-            self.metadata_generation,
-            self.output_generation,
-            self.scratch_generation,
-        ];
-        // Ensure bind groups exist for every source group before opening the compute pass.
-        for group in &self.dispatch_groups {
-            if group.static_buf_id == 0 {
-                let key = [
-                    dynamic_instance_gen,
-                    self.dynamic_aabb_generation,
-                    shared_gens[0],
-                    shared_gens[1],
-                    shared_gens[2],
-                ];
-                if self
-                    .dynamic_bind_group
-                    .as_ref()
-                    .is_none_or(|(cached, _)| *cached != key)
-                {
-                    let bg = self.create_bind_group(
-                        device,
-                        "GPU cull dynamic bind group",
-                        dynamic_instance_buffer,
-                        &self.dynamic_aabb_buffer,
-                    );
-                    self.dynamic_bind_group = Some((key, bg));
+        for (frustum_idx, sf) in shadow_frustums.iter().enumerate() {
+            for &(batch_index, is_inside) in &visible_shadow[sf.visible_start..sf.visible_end] {
+                if is_inside {
+                    continue;
                 }
-            } else {
-                let needs_create = self
-                    .static_bind_groups
-                    .get(&group.static_buf_id)
-                    .is_none_or(|(cached, _)| *cached != shared_gens);
-                if needs_create {
-                    let sample_batch = self
-                        .pending_batches
-                        .iter()
-                        .find(|b| b.static_buf_id == group.static_buf_id)
-                        .expect("static group has pending batch");
-                    let batch = &batches[sample_batch.batch_index];
-                    let src_buf = batch
-                        .static_instances
-                        .as_ref()
-                        .expect("static group has instance buffer");
-                    let bounds_buf = batch
-                        .static_bounds
-                        .as_ref()
-                        .expect("static group has bounds buffer");
-                    let bg = self.create_bind_group(
-                        device,
-                        "GPU cull static instance-set bind group",
-                        src_buf,
-                        bounds_buf,
-                    );
-                    if self.static_bind_groups.len() >= 64 {
-                        self.static_bind_groups.clear();
+                let batch = &batches[batch_index];
+                if batch.blended || !batch.casts_shadow || batch.world_bounds.is_none() {
+                    continue;
+                }
+                let count = batch.end.saturating_sub(batch.start);
+                if count < GPU_CULL_MIN_BATCH_INSTANCES {
+                    continue;
+                }
+                if batch.static_instances.is_some() {
+                    if batch.static_bounds.is_none() || batch.static_buffer_id == 0 {
+                        continue;
                     }
-                    self.static_bind_groups
-                        .insert(group.static_buf_id, (shared_gens, bg));
+                } else {
+                    if (batch.end as usize) > instance_world_bounds.len() {
+                        continue;
+                    }
+                    max_dynamic_end = max_dynamic_end.max(batch.end as usize);
+                }
+                let index_count = index_count_for(batch);
+                if index_count == 0 {
+                    continue;
+                }
+                total_compacted_needed = total_compacted_needed.saturating_add(count as usize);
+                self.shadow.pending_batches.push(PendingBatch {
+                    frustum_idx,
+                    batch_index,
+                    src_start: batch.start,
+                    count,
+                    index_count,
+                    static_buf_id: batch.static_buffer_id,
+                });
+            }
+        }
+
+        if self.shadow.pending_batches.is_empty() {
+            return;
+        }
+
+        self.shadow
+            .pending_batches
+            .sort_by_key(|item| (item.frustum_idx, item.static_buf_id, item.batch_index));
+
+        self.shadow_batch_stride = batches.len();
+        self.shadow_indirect_offsets
+            .resize(shadow_frustums.len().saturating_mul(batches.len()), None);
+        self.shadow.metadata_scratch.clear();
+        self.shadow.uniform_scratch.clear();
+        self.shadow.dispatch_groups.clear();
+        self.shadow.source_ids_scratch.clear();
+        self.shadow.frustum_bits_scratch.clear();
+
+        let mut dst_cursor = 0u32;
+        let mut indirect_slot = 0u32;
+        let mut max_group_scratch_needed = 0usize;
+        let mut total_input_instances = 0u32;
+
+        let mut i = 0usize;
+        while i < self.shadow.pending_batches.len()
+            && self.shadow.dispatch_groups.len() < MAX_DISPATCH_GROUPS
+        {
+            let frustum_idx = self.shadow.pending_batches[i].frustum_idx;
+            let static_buf_id = self.shadow.pending_batches[i].static_buf_id;
+            let group_start = i;
+            while i < self.shadow.pending_batches.len()
+                && self.shadow.pending_batches[i].frustum_idx == frustum_idx
+                && self.shadow.pending_batches[i].static_buf_id == static_buf_id
+            {
+                i += 1;
+            }
+            let (planes, frustum_finite, frustum_bits) =
+                pack_frustum_planes(&shadow_frustums[frustum_idx].frustum);
+            self.shadow
+                .frustum_bits_scratch
+                .extend_from_slice(&frustum_bits);
+            let group_slice = &self.shadow.pending_batches[group_start..i];
+            let batch_desc_base = self.shadow.metadata_scratch.len() as u32;
+            let batch_count = group_slice.len() as u32;
+            let mut wg_cursor = 0u32;
+            let mut scratch_cursor = 0u32;
+
+            for item in group_slice {
+                let wg_count = item.count.div_ceil(WORKGROUP_SIZE);
+                let desc = BatchDesc {
+                    src_start: item.src_start,
+                    count: item.count,
+                    dst_start: dst_cursor,
+                    index_count: item.index_count,
+                    wg_start: wg_cursor,
+                    wg_count,
+                    indirect_slot,
+                    scratch_start: scratch_cursor,
+                };
+                self.shadow
+                    .metadata_scratch
+                    .extend_from_slice(&desc.to_words());
+                let flat_idx = frustum_idx * self.shadow_batch_stride + item.batch_index;
+                self.shadow_indirect_offsets[flat_idx] = Some(
+                    u64::from(indirect_slot)
+                        * std::mem::size_of::<DrawIndexedIndirectArgs>() as u64,
+                );
+                dst_cursor = dst_cursor.saturating_add(item.count);
+                wg_cursor = wg_cursor.saturating_add(wg_count);
+                scratch_cursor = scratch_cursor.saturating_add(item.count);
+                indirect_slot = indirect_slot.saturating_add(1);
+                total_input_instances = total_input_instances.saturating_add(item.count);
+            }
+
+            let wg_desc_base = self.shadow.metadata_scratch.len() as u32;
+            for (local_batch, item) in group_slice.iter().enumerate() {
+                let wg_count = item.count.div_ceil(WORKGROUP_SIZE);
+                for local_wg in 0..wg_count {
+                    self.shadow.metadata_scratch.push(local_batch as u32);
+                    self.shadow.metadata_scratch.push(local_wg);
                 }
             }
-        }
 
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("GPU frustum culling and indirect compaction"),
-                timestamp_writes: None,
+            let wg_totals_base = scratch_cursor;
+            let wg_offsets_base = wg_totals_base.saturating_add(wg_cursor);
+            let group_scratch_end = wg_offsets_base.saturating_add(wg_cursor) as usize;
+            max_group_scratch_needed = max_group_scratch_needed.max(group_scratch_end);
+
+            let uniform_slot = self.shadow.uniform_scratch.len() as u32;
+            self.shadow.uniform_scratch.push(CullUniformSlot {
+                uniforms: CullUniforms {
+                    planes,
+                    counts: [batch_count, wg_cursor, frustum_finite, wg_desc_base],
+                    scratch_layout: [wg_totals_base, wg_offsets_base, batch_desc_base, 0],
+                },
+                _pad: [0; 48],
             });
-            for group in &self.dispatch_groups {
-                let bg = if group.static_buf_id == 0 {
-                    &self.dynamic_bind_group.as_ref().unwrap().1
-                } else {
-                    &self.static_bind_groups[&group.static_buf_id].1
-                };
-                let dynamic_offset = group.uniform_slot * UNIFORM_SLOT_STRIDE as u32;
-                pass.set_bind_group(0, bg, &[dynamic_offset]);
-                pass.set_pipeline(&self.cull_pipeline);
-                pass.dispatch_workgroups(group.total_wgs, 1, 1);
-                pass.set_pipeline(&self.scan_pipeline);
-                pass.dispatch_workgroups(group.batch_count, 1, 1);
-                pass.set_pipeline(&self.scatter_pipeline);
-                pass.dispatch_workgroups(group.total_wgs, 1, 1);
-            }
+            self.shadow.dispatch_groups.push(DispatchGroup {
+                static_buf_id,
+                uniform_slot,
+                batch_count,
+                total_wgs: wg_cursor,
+            });
+            self.shadow.source_ids_scratch.push(static_buf_id);
         }
 
-        self.dispatches = self.dispatches.saturating_add(1);
-        if let Some(prev) = &mut self.last_dispatch {
-            prev.frustum_bits = frustum_bits;
-            prev.dynamic_instance_gen = dynamic_instance_gen;
-            prev.dynamic_instance_data_revision = dynamic_instance_data_revision;
-            prev.dynamic_aabb_data_revision = self.dynamic_aabb_data_revision;
-            prev.output_generation = self.output_generation;
-            prev.metadata.clear();
-            prev.metadata.extend_from_slice(&self.metadata_scratch);
-            prev.source_buf_ids.clear();
-            prev.source_buf_ids
-                .extend_from_slice(&self.source_ids_scratch);
-        } else {
-            self.last_dispatch = Some(LastDispatchSignature {
-                frustum_bits,
+        let (dyn_gen, dyn_rev, aabb_rev) = if max_dynamic_end > 0 {
+            self.sync_dynamic_aabbs(device, queue, instance_world_bounds);
+            (
                 dynamic_instance_gen,
                 dynamic_instance_data_revision,
-                dynamic_aabb_data_revision: self.dynamic_aabb_data_revision,
-                output_generation: self.output_generation,
-                metadata: self.metadata_scratch.clone(),
-                source_buf_ids: self.source_ids_scratch.clone(),
-            });
-        }
-    }
+                self.dynamic_aabb_data_revision,
+            )
+        } else {
+            (0, 0, 0)
+        };
 
-    fn create_bind_group(
-        &self,
-        device: &wgpu::Device,
-        label: &str,
-        src_instances: &wgpu::Buffer,
-        src_aabbs: &wgpu::Buffer,
-    ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(label),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &self.uniform_buffer,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(std::mem::size_of::<CullUniforms>() as u64),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: src_instances.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: src_aabbs.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: self.metadata_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: self.compacted_instances.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: self.indirect_args.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: self.scratch_buffer.as_entire_binding(),
-                },
-            ],
-        })
+        self.shadow.finish_dispatch(
+            device,
+            queue,
+            encoder,
+            &self.bind_group_layout,
+            &self.cull_pipeline,
+            &self.scan_pipeline,
+            &self.scatter_pipeline,
+            batches,
+            dynamic_instance_buffer,
+            &self.dynamic_aabb_buffer,
+            self.dynamic_aabb_generation,
+            dyn_gen,
+            dyn_rev,
+            aabb_rev,
+            total_compacted_needed,
+            indirect_slot,
+            max_group_scratch_needed,
+            total_input_instances,
+            "GPU shadow frustum culling and indirect compaction",
+        );
     }
 }
 

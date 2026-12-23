@@ -798,9 +798,40 @@ impl SceneRenderer {
         self.opaque_bundles.invalidations
     }
 
-    /// Cumulative GPU compute frustum-culling pass dispatches.
+    /// Cumulative shadow `wgpu::RenderBundle` cache hits across directional cascades and local faces.
+    pub fn shadow_render_bundle_hits(&self) -> u64 {
+        self.opaque_bundles.shadow_hits
+    }
+
+    /// Cumulative shadow `wgpu::RenderBundle` cache misses (rebuilds) across directional cascades and local faces.
+    pub fn shadow_render_bundle_misses(&self) -> u64 {
+        self.opaque_bundles.shadow_misses
+    }
+
+    /// Cumulative shadow `wgpu::RenderBundle` explicit cache invalidations.
+    pub fn shadow_render_bundle_invalidations(&self) -> u64 {
+        self.opaque_bundles.shadow_invalidations
+    }
+
+    /// Cumulative GPU compute frustum-culling pass dispatches for camera opaque views.
     pub fn gpu_cull_dispatches(&self) -> u64 {
-        self.gpu_cull.as_ref().map_or(0, |c| c.dispatches)
+        self.gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::dispatches)
+    }
+
+    /// Cumulative GPU compute frustum-culling pass dispatches for shadow passes.
+    pub fn shadow_gpu_cull_dispatches(&self) -> u64 {
+        self.gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::shadow_dispatches)
+    }
+
+    /// Cumulative skipped GPU compute frustum-culling dispatches for unchanged shadow passes.
+    pub fn shadow_gpu_cull_skipped_dispatches(&self) -> u64 {
+        self.gpu_cull
+            .as_ref()
+            .map_or(0, gpu_cull::GpuCuller::shadow_skipped_dispatches)
     }
 
     /// Opaque 3D batches drawn in front-to-back Early-Z order on the last primary frame.

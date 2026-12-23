@@ -134,10 +134,10 @@ impl Ctx {
     /// simulation state untouched.
     pub fn prepare_and_draw(&mut self) -> Result<(), String> {
         let before = self.state_hash()?;
-        let entities = self.engine.presentation();
-        pollster::block_on(self.renderer.prepare_scene_render_pipeline(&entities)?)?;
+        let entities = self.engine.presentation_ref();
+        pollster::block_on(self.renderer.prepare_scene_render_pipeline(entities)?)?;
         self.renderer.set_presentation_time(0.)?;
-        self.renderer.draw_entities(&entities, &[])?;
+        self.renderer.draw_entities(entities, &[])?;
         if self.state_hash()? != before {
             return Err("Drawing mutated the simulation state".into());
         }
