@@ -1093,6 +1093,312 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     update_graphs_with_mode(world, true)
 }
 
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    crate::animation_controller::update_parallel(world, context, out)?;
+    if !world.has_component_type::<AnimationBlendGraph>() {
+        return Ok(());
+    }
+    let mut graph_handles = Vec::new();
+    for (handle, _) in world.iter_handles::<AnimationBlendGraph>()? {
+        graph_handles.push(handle);
+    }
+    if graph_handles.is_empty() {
+        return Ok(());
+    }
+    let has_any_root_motion = world.has_component_type::<crate::RootMotion>();
+    let has_any_ik = world.has_component_type::<crate::TwoBoneIk>()
+        || world.has_component_type::<crate::FullBodyIk>()
+        || world.has_component_type::<crate::FootPlant>()
+        || world.has_component_type::<crate::JointConstraint>();
+    let dense_table = crate::rig::take_dense_rig_table_read(world)?;
+    let mut scratch = BLEND_EVAL_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default()
+    });
+    let result = (|| -> Result<(), String> {
+        let mut poses_buf = Vec::new();
+        let mut weights_buf = eval::CompactBlendWeights::default();
+        let mut blend_state_writes = Vec::new();
+        let mut root_motion_writes = Vec::new();
+        let mut transform_writes = Vec::new();
+
+        for handle in graph_handles {
+            if world
+                .get_by_handle::<crate::AnimationController>(handle)?
+                .is_some()
+            {
+                return Err("Use controller helpers for controller-owned playback".into());
+            }
+            let id = world.entity_id(handle)?.ok_or("Unknown blend entity")?;
+            let graph = world
+                .get_by_handle::<AnimationBlendGraph>(handle)?
+                .ok_or("Entity has no blend graph")?;
+            let (rig_joints, rest_poses, clip_bindings) = dense_table.rig_for_handle(handle);
+
+            let (mut state, freshly_initialized) =
+                match world.get_by_handle::<AnimationBlendState>(handle)? {
+                    Some(existing) => (existing.clone(), false),
+                    None => (
+                        AnimationBlendState {
+                            playing: graph.autoplay,
+                            clips: graph
+                                .nodes
+                                .iter()
+                                .filter_map(|(node_id, node)| match node {
+                                    BlendNode::Clip { clip } => Some((
+                                        node_id.clone(),
+                                        BlendClipState {
+                                            clip: clip.clone(),
+                                            position_ticks: 0,
+                                            cycles: 0,
+                                        },
+                                    )),
+                                    _ => None,
+                                })
+                                .collect(),
+                            sampled_parameters: BTreeMap::new(),
+                            weights: BTreeMap::new(),
+                            sampled_tick: world.tick(),
+                        },
+                        true,
+                    ),
+                };
+
+            let active = world.is_entity_active(id)?;
+            if !state.playing || !active {
+                if freshly_initialized {
+                    stage_blend_commit_parallel(
+                        world,
+                        handle,
+                        id,
+                        graph,
+                        state,
+                        None,
+                        rig_joints,
+                        rest_poses,
+                        clip_bindings,
+                        has_any_root_motion,
+                        has_any_ik,
+                        &mut poses_buf,
+                        &mut weights_buf,
+                        &mut scratch,
+                        &mut blend_state_writes,
+                        &mut root_motion_writes,
+                        &mut transform_writes,
+                        out,
+                    )?;
+                } else if has_any_root_motion
+                    && let Some(output) =
+                        crate::root_motion::prepare_clear_output(world, id, &state, Some(graph))?
+                {
+                    root_motion_writes.push((id.to_owned(), output));
+                }
+                continue;
+            }
+
+            if world.get_by_handle::<RigState>(handle)?.is_some()
+                || world
+                    .get_by_handle::<crate::AnimationMachine>(handle)?
+                    .is_some()
+            {
+                return Err("Blend graph has conflicting playback authority".into());
+            }
+            let rig = world
+                .get_by_handle::<Rig>(handle)?
+                .ok_or("Blend graph requires Rig")?;
+            validate_clocks(graph, rig, &state)?;
+            let previous_clips = (has_any_root_motion
+                && world.get_by_handle::<crate::RootMotion>(handle)?.is_some())
+            .then(|| state.clips.clone());
+            for clock in state.clips.values_mut() {
+                let clip = &rig.clips[&clock.clip];
+                let next = clock.position_ticks + 1;
+                if clip.looped && next >= clip.duration_ticks {
+                    clock.cycles = clock
+                        .cycles
+                        .checked_add(1)
+                        .filter(|c| *c <= MAX_TICK)
+                        .ok_or("Blend cycle limit")?;
+                    clock.position_ticks = 0;
+                } else {
+                    clock.position_ticks = next.min(clip.duration_ticks);
+                }
+            }
+            stage_blend_commit_parallel(
+                world,
+                handle,
+                id,
+                graph,
+                state,
+                previous_clips.as_ref(),
+                rig_joints,
+                rest_poses,
+                clip_bindings,
+                has_any_root_motion,
+                has_any_ik,
+                &mut poses_buf,
+                &mut weights_buf,
+                &mut scratch,
+                &mut blend_state_writes,
+                &mut root_motion_writes,
+                &mut transform_writes,
+                out,
+            )?;
+        }
+
+        if !blend_state_writes.is_empty() {
+            out.set_components(blend_state_writes)?;
+        }
+        if !root_motion_writes.is_empty() {
+            out.set_components(root_motion_writes)?;
+        }
+        if !transform_writes.is_empty() {
+            out.set_components(transform_writes)?;
+        }
+        Ok(())
+    })();
+    BLEND_EVAL_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    crate::rig::return_dense_rig_table(dense_table);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_blend_commit_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    handle: EntityHandle,
+    id: &str,
+    graph: &AnimationBlendGraph,
+    mut state: AnimationBlendState,
+    previous_clips: Option<&BTreeMap<String, BlendClipState>>,
+    joints: &[crate::rig::DenseJoint],
+    rest_poses: &[Transform],
+    clip_bindings: &[crate::rig::DenseClipBinding],
+    has_any_root_motion: bool,
+    has_any_ik: bool,
+    poses_buf: &mut Vec<Transform>,
+    weights_buf: &mut eval::CompactBlendWeights,
+    scratch: &mut eval::BlendEvalScratch,
+    blend_state_writes: &mut Vec<(String, AnimationBlendState)>,
+    root_motion_writes: &mut Vec<(String, crate::RootMotionState)>,
+    transform_writes: &mut Vec<(String, Transform)>,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if world.get_by_handle::<RigState>(handle)?.is_some()
+        || world
+            .get_by_handle::<crate::AnimationMachine>(handle)?
+            .is_some()
+    {
+        return Err("Blend graph has conflicting playback authority".into());
+    }
+    let rig = world
+        .get_by_handle::<Rig>(handle)?
+        .ok_or("Blend graph requires Rig")?;
+    let bindings_valid = crate::rig::validate_rig_with_dense(rig, joints, clip_bindings)?;
+    let values = world
+        .get_by_handle::<AnimationParameters>(handle)?
+        .ok_or("Blend graph requires AnimationParameters")?;
+    for rest in rest_poses {
+        crate::rig::validate_pose(rest)?;
+    }
+    validate_blend_graph(graph)?;
+    let mut sampled_buf = [("", 0.0f64); 64];
+    let sampled_len =
+        validate_mapping_and_sample_params_stack(graph, rig, values, joints, &mut sampled_buf)?;
+    validate_clocks(graph, rig, &state)?;
+    let mut leaf_ticks = [("", 0u32); MAX_LEAVES];
+    let mut leaf_len = 0usize;
+    for (k, c) in &state.clips {
+        leaf_ticks[leaf_len] = (k.as_str(), c.position_ticks);
+        leaf_len += 1;
+    }
+    eval::evaluate_dense_with_scratch(
+        graph,
+        rig,
+        joints,
+        rest_poses,
+        clip_bindings,
+        bindings_valid,
+        &leaf_ticks[..leaf_len],
+        &sampled_buf[..sampled_len],
+        poses_buf,
+        weights_buf,
+        scratch,
+    )?;
+    weights_buf.validate()?;
+    write_sampled_parameters_in_place(&sampled_buf[..sampled_len], &mut state.sampled_parameters);
+    weights_buf.write_into(graph, &mut state.weights);
+    state.sampled_tick = world.tick();
+    validate_state(&state)?;
+
+    let has_root_motion =
+        has_any_root_motion && world.get_by_handle::<crate::RootMotion>(handle)?.is_some();
+    let has_ik = has_any_ik && crate::ik::owns_rig_read(world, id)?;
+    if !has_ik {
+        let root_motion = if has_root_motion {
+            crate::root_motion::prepare_sample_slice(
+                world,
+                id,
+                &state,
+                previous_clips,
+                joints,
+                poses_buf,
+            )?
+        } else {
+            None
+        };
+        for joint in joints {
+            if world.get_by_handle::<Transform>(joint.handle)?.is_none() {
+                return Err("Blend joint has no Transform".into());
+            }
+        }
+        blend_state_writes.push((id.to_owned(), state));
+        if let Some(output) = root_motion {
+            root_motion_writes.push((id.to_owned(), output));
+        }
+        for (joint, pose) in joints.iter().zip(poses_buf.iter()) {
+            transform_writes.push((joint.entity_id.to_string(), pose.clone()));
+        }
+        return Ok(());
+    }
+
+    let mut pose_map: BTreeMap<String, Transform> = joints
+        .iter()
+        .zip(poses_buf.iter().cloned())
+        .map(|(j, pose)| (j.name.to_string(), pose))
+        .collect();
+    let root_motion = if has_root_motion {
+        crate::root_motion::prepare_sample(world, id, &state, previous_clips, &mut pose_map)?
+    } else {
+        None
+    };
+    let modifiers = crate::ik::prepare_sample(world, id, &mut pose_map)?;
+    for joint in joints {
+        if world.get_by_handle::<Transform>(joint.handle)?.is_none() {
+            return Err("Blend joint has no Transform".into());
+        }
+    }
+    modifiers.commit_parallel(out)?;
+    blend_state_writes.push((id.to_owned(), state));
+    if let Some(output) = root_motion {
+        root_motion_writes.push((id.to_owned(), output));
+    }
+    for joint in joints {
+        if let Some(pose) = pose_map.remove(joint.name.as_ref()) {
+            transform_writes.push((joint.entity_id.to_string(), pose));
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ensure_state_with_dense_joints(
     world: &mut EngineWorld,

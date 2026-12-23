@@ -16,8 +16,7 @@ mod runtime;
 #[doc(hidden)]
 pub use clock::event_leaves;
 pub(crate) use clock::{advance_clocks, advance_leaf, interval_steps, validate_sync_clocks};
-pub(crate) use runtime::update;
-pub(crate) use runtime::{initialize, validate_world};
+pub(crate) use runtime::{initialize, update, update_parallel, validate_world};
 pub use runtime::{
     pause_animation_controller, reset_animation_controller, resume_animation_controller,
     sample_animation_controller, seek_animation_controller,
@@ -196,12 +195,18 @@ pub fn active_animation_graph<'a>(
     world: &'a EngineWorld,
     id: &str,
 ) -> Result<&'a AnimationBlendGraph, String> {
-    if let Some(controller) = world.get::<AnimationController>(id) {
-        if world.get::<AnimationBlendGraph>(id).is_some() {
+    active_animation_graph_read(world, id)
+}
+pub(crate) fn active_animation_graph_read<'a, W: crate::world_read::AnimWorldRead>(
+    world: &'a W,
+    id: &str,
+) -> Result<&'a AnimationBlendGraph, String> {
+    if let Some(controller) = world.get::<AnimationController>(id)? {
+        if world.get::<AnimationBlendGraph>(id)?.is_some() {
             return Err("Controller conflicts with standalone graph".into());
         }
         let state = world
-            .get::<AnimationControllerState>(id)
+            .get::<AnimationControllerState>(id)?
             .map_or(controller.initial.as_str(), |s| s.state.as_str());
         let node = controller
             .states
@@ -213,12 +218,18 @@ pub fn active_animation_graph<'a>(
             .ok_or("Unknown controller graph".into())
     } else {
         world
-            .get::<AnimationBlendGraph>(id)
+            .get::<AnimationBlendGraph>(id)?
             .ok_or("Entity has no graph playback authority".into())
     }
 }
 pub(crate) fn owns(world: &EngineWorld, id: &str) -> bool {
     world.get::<AnimationController>(id).is_some()
+}
+pub(crate) fn owns_read<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    id: &str,
+) -> Result<bool, String> {
+    Ok(world.get::<AnimationController>(id)?.is_some())
 }
 fn leaf<'a>(graph: &'a AnimationBlendGraph, id: &str, rig: &'a Rig) -> Result<&'a RigClip, String> {
     let Some(BlendNode::Clip { clip }) = graph.nodes.get(id) else {

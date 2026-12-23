@@ -138,24 +138,29 @@ fn bindings(nodes: &Nodes, d: &FullBodyIk) -> Result<(), String> {
     }
     Ok(())
 }
-fn selected(world: &EngineWorld) -> Result<Vec<(String, FullBodyIk)>, String> {
+fn selected<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+) -> Result<Vec<(String, FullBodyIk)>, String> {
     let mut found = Vec::new();
     let mut rigs = BTreeSet::new();
-    let ids = world.query::<FullBodyIk>();
+    let ids = world.query::<FullBodyIk>()?;
     if ids.is_empty() {
         return Ok(found);
     }
-    let nodes = world_nodes(world);
+    let nodes = world_nodes(world)?;
+    let two_bone_rigs = if world.has_component_type::<TwoBoneIk>() {
+        let mut set = BTreeSet::new();
+        world.for_each::<TwoBoneIk>(|_, d| {
+            set.insert(d.rig.clone());
+        })?;
+        set
+    } else {
+        BTreeSet::new()
+    };
     for id in ids {
-        let d = world.get::<FullBodyIk>(&id).unwrap();
+        let d = world.get::<FullBodyIk>(&id)?.unwrap();
         bindings(&nodes, d)?;
-        if !rigs.insert(d.rig.clone())
-            || rigs.len() > 8
-            || world
-                .query::<TwoBoneIk>()
-                .iter()
-                .any(|i| world.get::<TwoBoneIk>(i).unwrap().rig == d.rig)
-        {
+        if !rigs.insert(d.rig.clone()) || rigs.len() > 8 || two_bone_rigs.contains(&d.rig) {
             return Err(
                 "At most8 full-body rigs, one modifier per rig and no TwoBoneIk on that rig".into(),
             );
@@ -252,8 +257,8 @@ fn solve(
     state_valid(&state)?;
     Ok(state)
 }
-pub(crate) fn prepare(
-    world: &EngineWorld,
+pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<Vec<(String, FullBodyIkState)>, String> {
@@ -280,7 +285,7 @@ pub(crate) fn prepare(
             root_offset: [0.; 3],
         };
         state_valid(&state)?;
-        out.push((id, solve(&world_nodes(world), poses, state)?));
+        out.push((id, solve(&world_nodes(world)?, poses, state)?));
     }
     Ok(out)
 }
@@ -293,17 +298,17 @@ fn same_binding(a: &FullBodyIk, b: &FullBodyIk) -> bool {
             .zip(&b.effectors)
             .all(|(a, b)| a.chain == b.chain && a.target == b.target)
 }
-pub(crate) fn replay(
-    world: &EngineWorld,
+pub(crate) fn replay<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<(), String> {
     for (id, d) in selected(world)?.into_iter().filter(|(_, d)| d.rig == rig) {
-        if let Some(state) = world.get::<FullBodyIkState>(&id) {
+        if let Some(state) = world.get::<FullBodyIkState>(&id)? {
             state_valid(state)?;
             if state.sampled_tick > world.tick()
                 || !same_binding(&d, &state.sampled)
-                || solve(&world_nodes(world), poses, state.clone())? != *state
+                || solve(&world_nodes(world)?, poses, state.clone())? != *state
             {
                 return Err(
                     "Full-body saved output disagrees with replayed sampled inputs/base animation"
@@ -314,9 +319,20 @@ pub(crate) fn replay(
     }
     Ok(())
 }
-pub(crate) fn owns(world: &EngineWorld, rig: &str) -> bool {
-    world.has_component_type::<FullBodyIk>()
-        && world.iter::<FullBodyIk>().any(|(_, d)| d.rig == rig)
+pub(crate) fn owns_read<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    rig: &str,
+) -> Result<bool, String> {
+    if !world.has_component_type::<FullBodyIk>() {
+        return Ok(false);
+    }
+    let mut found = false;
+    world.for_each::<FullBodyIk>(|_, d| {
+        if d.rig == rig {
+            found = true;
+        }
+    })?;
+    Ok(found)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if world.has_component_type::<FullBodyIk>() {

@@ -487,8 +487,34 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn is_active(world: &EngineWorld, context: &TickContext) -> bool {
+    world.has_component_type::<UiWidget>()
+        || world.has_component_type::<UiWidgetState>()
+        || context.input.messages.iter().any(|message| {
+            message.channel == UI_EDIT_CHANNEL
+                || message.channel == crate::UI_COLLECTION_ACTIVATE_CHANNEL
+        })
+        || world
+            .resource::<crate::UiCollectionEvents>()
+            .is_some_and(|events| !events.events.is_empty())
+}
+
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    if world.has_component_type::<UiWidget>() || world.has_component_type::<UiWidgetState>() {
+    let has_widget_components =
+        world.has_component_type::<UiWidget>() || world.has_component_type::<UiWidgetState>();
+    let has_widget_messages = context.input.messages.iter().any(|message| {
+        message.channel == UI_EDIT_CHANNEL
+            || message.channel == crate::UI_COLLECTION_ACTIVATE_CHANNEL
+    });
+    if !has_widget_components
+        && !has_widget_messages
+        && world
+            .resource::<crate::UiCollectionEvents>()
+            .is_some_and(|events| events.events.is_empty())
+    {
+        return Ok(());
+    }
+    if has_widget_components {
         initialize(world)?;
     }
     crate::ui_collection_events::begin_frame(world, context);
@@ -589,6 +615,192 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             None,
             reason.as_deref().unwrap_or("UI value committed"),
         );
+    }
+    Ok(())
+}
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    let has_widget_components =
+        world.has_component_type::<UiWidget>() || world.has_component_type::<UiWidgetState>();
+    let has_widget_messages = context.input.messages.iter().any(|message| {
+        message.channel == UI_EDIT_CHANNEL
+            || message.channel == crate::UI_COLLECTION_ACTIVATE_CHANNEL
+    });
+    let current_events = world
+        .resource::<crate::UiCollectionEvents>()?
+        .ok_or("Missing collection events")?;
+    if !has_widget_components && !has_widget_messages && current_events.events.is_empty() {
+        return Ok(());
+    }
+
+    let mut updated_states: std::collections::BTreeMap<String, UiWidgetState> =
+        std::collections::BTreeMap::new();
+    if has_widget_components {
+        if world.has_component_type::<UiWidget>() {
+            for (id, widget) in world.iter::<UiWidget>()? {
+                if world.get::<UiWidgetState>(id)?.is_none() {
+                    let mut state = widget.initial_state();
+                    if let UiValue::Collection(value) = &mut state.value {
+                        value.owner_generation = world
+                            .entity_lifetime(id)?
+                            .ok_or("Missing collection owner")?
+                            .generation;
+                    }
+                    updated_states.insert(id.to_owned(), state);
+                }
+            }
+        }
+        crate::ui_collection_events::validate_world_read(world)?;
+        if world.has_component_type::<UiWidget>() {
+            let world_tick = world.tick();
+            for (id, widget) in world.iter::<UiWidget>()? {
+                validate_ui_widget(widget)?;
+                if world
+                    .get::<UiElement>(id)?
+                    .is_none_or(|ui| ui.action.is_some())
+                    || world.get::<crate::UiControl>(id)?.is_some()
+                {
+                    return Err(format!("UI widget {id} has conflicting ownership"));
+                }
+                let state = updated_states
+                    .get(id)
+                    .or(world.get::<UiWidgetState>(id)?)
+                    .ok_or("UI widget state is missing")?;
+                validate_ui_widget_state(state)?;
+                validate_widget_value(widget, &state.value, false)?;
+                if let UiValue::Collection(value) = &state.value
+                    && world
+                        .entity_lifetime(id)?
+                        .is_none_or(|owner| owner.generation != value.owner_generation)
+                {
+                    return Err("Collection value belongs to another owner incarnation".into());
+                }
+                if state
+                    .last_edit
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.tick > world_tick)
+                {
+                    return Err("UI receipt is from a future tick".into());
+                }
+            }
+        }
+    }
+
+    let mut next_events = crate::UiCollectionEvents {
+        tick: context.tick,
+        events: vec![],
+    };
+    for message in &context.input.messages {
+        if message.channel == crate::UI_COLLECTION_ACTIVATE_CHANNEL {
+            crate::ui_collection_events::admit_read(world, message, &mut next_events, out);
+            continue;
+        }
+        if message.channel != UI_EDIT_CHANNEL {
+            continue;
+        }
+        let Some(widget) = world.get::<UiWidget>(&message.entity)? else {
+            out.emit(
+                "ui.edit_rejected",
+                &message.entity,
+                None,
+                "UI widget is absent",
+            );
+            continue;
+        };
+        let result: Result<UiValue, String> = (|| {
+            if !crate::ui_focus::eligible_read(
+                world,
+                &message.entity,
+                &crate::ui_focus::routing_read(world)?,
+            )? {
+                return Err("UI widget is outside the active modal scope".into());
+            }
+            if widget.disabled
+                || widget.read_only
+                || world
+                    .get::<crate::UiStyle>(&message.entity)?
+                    .is_some_and(|s| s.disabled)
+            {
+                return Err("UI widget is disabled or read-only".into());
+            }
+            if !crate::ui_control::visible_in_tree_read(world, &message.entity)? {
+                return Err("UI widget is hidden".into());
+            }
+            let edit = UiEdit::deserialize(&message.payload)
+                .map_err(|e| format!("Invalid UI edit: {e}"))?;
+            let state = updated_states
+                .get(&message.entity)
+                .or(world.get::<UiWidgetState>(&message.entity)?)
+                .unwrap();
+            if state.revision != edit.expected_revision {
+                return Err("UI value revision conflict".into());
+            }
+            if state.revision == engine_core::MAX_TICK {
+                return Err("UI revision exhausted".into());
+            }
+            validate_widget_value(widget, &edit.value, true)?;
+            if let (
+                UiWidgetKind::Collection { collection },
+                UiValue::Collection(next),
+                UiValue::Collection(prior),
+            ) = (&widget.control, &edit.value, &state.value)
+            {
+                if next.owner_generation != prior.owner_generation {
+                    return Err("Collection owner incarnation conflict".into());
+                }
+                if next.selected.iter().any(|id| {
+                    !prior.selected.contains(id)
+                        && collection
+                            .items
+                            .iter()
+                            .any(|item| item.id == *id && item.disabled)
+                }) {
+                    return Err("Cannot select a disabled collection item".into());
+                }
+            }
+            Ok(edit.value)
+        })();
+        let mut state = updated_states
+            .get(&message.entity)
+            .or(world.get::<UiWidgetState>(&message.entity)?)
+            .unwrap()
+            .clone();
+        let accepted = result.is_ok();
+        let reason = match result {
+            Ok(value) => {
+                state.value = value;
+                state.revision += 1;
+                None
+            }
+            Err(message) => Some(message.chars().take(128).collect::<String>()),
+        };
+        state.last_edit = Some(UiEditReceipt {
+            tick: context.tick,
+            accepted,
+            reason: reason.clone(),
+        });
+        updated_states.insert(message.entity.clone(), state);
+        out.emit(
+            if accepted {
+                "ui.changed"
+            } else {
+                "ui.edit_rejected"
+            },
+            &message.entity,
+            None,
+            reason.as_deref().unwrap_or("UI value committed"),
+        );
+    }
+
+    if !updated_states.is_empty() {
+        out.set_components(updated_states.into_iter().collect())?;
+    }
+    if current_events != &next_events {
+        out.set_resource(next_events)?;
     }
     Ok(())
 }

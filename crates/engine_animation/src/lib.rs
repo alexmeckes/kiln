@@ -16,6 +16,7 @@ pub mod pose_constraints;
 pub mod rig;
 pub mod root_motion;
 pub mod sprite_animation;
+pub(crate) mod world_read;
 
 #[doc(hidden)]
 pub use animation_observations as behavior_animation;
@@ -82,6 +83,13 @@ pub mod __animation_internal {
     pub fn rig_update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
         crate::rig::update(world, ctx)
     }
+    pub fn rig_update_parallel(
+        world: &engine_core::ReadWorld<'_>,
+        ctx: &TickContext,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        crate::rig::update_parallel(world, ctx, out)
+    }
     pub fn rig_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::rig::validate_world(world)
     }
@@ -137,6 +145,13 @@ pub mod __animation_internal {
     ) -> Result<(), String> {
         crate::animation_machine::update(world, ctx)
     }
+    pub fn animation_machine_update_parallel(
+        world: &engine_core::ReadWorld<'_>,
+        ctx: &TickContext,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        crate::animation_machine::update_parallel(world, ctx, out)
+    }
     pub fn animation_machine_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::animation_machine::validate_world(world)
     }
@@ -151,6 +166,13 @@ pub mod __animation_internal {
         ctx: &TickContext,
     ) -> Result<(), String> {
         crate::animation_blend::update(world, ctx)
+    }
+    pub fn animation_blend_update_parallel(
+        world: &engine_core::ReadWorld<'_>,
+        ctx: &TickContext,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        crate::animation_blend::update_parallel(world, ctx, out)
     }
     pub fn animation_blend_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::animation_blend::validate_world(world)

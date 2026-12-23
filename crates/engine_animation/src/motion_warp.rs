@@ -181,7 +181,7 @@ fn state_valid(s: &MotionWarpState) -> Result<(), String> {
     Ok(())
 }
 fn target_frame(world: &EngineWorld, id: &str, target: &str) -> Result<[[f32; 4]; 4], String> {
-    let nodes = crate::ik::world_nodes(world);
+    let nodes = crate::ik::world_nodes(world)?;
     if nodes
         .get(target)
         .and_then(|n| n.transform.as_ref())

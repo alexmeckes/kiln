@@ -206,6 +206,50 @@ fn rig_event_source(rig: &Rig) -> RigEventSource<'_> {
     RigEventSource(rig)
 }
 
+pub(crate) fn source_hash_read<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    id: &str,
+    producer: AnimationProducer,
+) -> Result<String, String> {
+    match producer {
+        AnimationProducer::Sprite => {
+            let source = world
+                .get::<SpriteAnimation>(id)?
+                .ok_or("Sprite observations require sprite animation")?;
+            world
+                .get::<crate::SpriteAnimationState>(id)?
+                .map(|state| Ok(state.source_hash.clone()))
+                .unwrap_or_else(|| crate::sprite_animation_source_hash(source))
+        }
+        AnimationProducer::Rig => {
+            if world.get::<crate::AnimationBlendGraph>(id)?.is_some()
+                || world.get::<AnimationController>(id)?.is_some()
+            {
+                return Err("Rig observations conflict with graph/controller authority".into());
+            }
+            engine_core::canonical_hash(&(
+                "rig-observations-v1",
+                rig_event_source(
+                    world
+                        .get::<Rig>(id)?
+                        .ok_or("Rig observations require a rig")?,
+                ),
+            ))
+        }
+        AnimationProducer::Controller => engine_core::canonical_hash(&(
+            "controller-observations-v1",
+            rig_event_source(
+                world
+                    .get::<Rig>(id)?
+                    .ok_or("Controller observations require a rig")?,
+            ),
+            world
+                .get::<AnimationController>(id)?
+                .ok_or("Controller observations require a controller")?,
+        )),
+    }
+}
+
 /// Begin even paused frames so consumers distinguish an empty completed sample
 /// from old occurrences. Commands in a frame append without erasing the previous
 /// frame: behavior owner ordering cannot change another owner's observation.

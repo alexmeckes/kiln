@@ -361,19 +361,21 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     Ok(())
 }
 
-fn source<'a>(
-    world: &'a EngineWorld,
+fn source<'a, W: crate::world_read::AnimWorldRead>(
+    world: &'a W,
     id: &str,
     definition: &RootMotion,
 ) -> Result<&'a Joint, String> {
     validate_definition(definition)?;
-    if crate::active_animation_graph(world, id).is_err() || world.get::<Rig>(id).is_none() {
+    if crate::animation_controller::active_animation_graph_read(world, id).is_err()
+        || world.get::<Rig>(id)?.is_none()
+    {
         return Err("Root motion requires graph-owned Rig playback".into());
     }
     let joint = world
-        .get::<Joint>(&definition.source_joint)
+        .get::<Joint>(&definition.source_joint)?
         .ok_or("Root-motion source must have Joint")?;
-    if joint.rig != id || world.parent(&definition.source_joint) != Some(id) {
+    if joint.rig != id || world.parent(&definition.source_joint)? != Some(id) {
         return Err("Root-motion source must be a direct-child Joint of the same Rig".into());
     }
     validate_yaw_source(definition, joint)?;
@@ -572,8 +574,8 @@ fn leaf_interval(
     Ok((delta.to_array(), yaw))
 }
 
-fn displacement(
-    world: &EngineWorld,
+fn displacement<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &str,
     graph: &AnimationBlendGraph,
     definition: &RootMotion,
@@ -595,8 +597,8 @@ fn displacement(
         }
         return Ok(([0.; 3], 0.));
     }
-    let rig = world.get::<Rig>(id).unwrap();
-    let is_controller = crate::animation_controller::owns(world, id);
+    let rig = world.get::<Rig>(id)?.unwrap();
+    let is_controller = crate::animation_controller::owns_read(world, id)?;
     let mut leaves = BTreeMap::new();
     let mut yaw_leaves = BTreeMap::new();
     for (node, clock) in &state.clips {
@@ -645,8 +647,8 @@ fn displacement(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pose_displacement(
-    world: &EngineWorld,
+fn pose_displacement<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &str,
     graph: &AnimationBlendGraph,
     definition: &RootMotion,
@@ -691,12 +693,12 @@ pub fn resolved_root_motion_pose_intent(
 
 /// Keep the selected visual channels in place. Used by playback and restore
 /// validation so root-motion extraction never weakens exact joint-pose checks.
-pub(crate) fn strip_pose(
-    world: &EngineWorld,
+pub(crate) fn strip_pose<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<(), String> {
-    let Some(definition) = world.get::<RootMotion>(id) else {
+    let Some(definition) = world.get::<RootMotion>(id)? else {
         return Ok(());
     };
     let joint = source(world, id, definition)?;
@@ -704,13 +706,13 @@ pub(crate) fn strip_pose(
 }
 
 /// Keep the selected visual channels in place directly on a dense pose slice.
-pub(crate) fn strip_pose_slice(
-    world: &EngineWorld,
+pub(crate) fn strip_pose_slice<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &str,
     joints: &[crate::rig::DenseJoint],
     poses: &mut [Transform],
 ) -> Result<(), String> {
-    let Some(definition) = world.get::<RootMotion>(id) else {
+    let Some(definition) = world.get::<RootMotion>(id)? else {
         return Ok(());
     };
     let joint = source(world, id, definition)?;
@@ -763,18 +765,18 @@ fn strip_pose_for_joint(
 }
 
 /// Prepare without mutating the world directly against a dense pose slice.
-pub(crate) fn prepare_sample_slice(
-    world: &EngineWorld,
+pub(crate) fn prepare_sample_slice<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &str,
     state: &AnimationBlendState,
     previous_clips: Option<&BTreeMap<String, BlendClipState>>,
     joints: &[crate::rig::DenseJoint],
     poses: &mut [Transform],
 ) -> Result<Option<RootMotionState>, String> {
-    let Some(definition) = world.get::<RootMotion>(id) else {
+    let Some(definition) = world.get::<RootMotion>(id)? else {
         return Ok(None);
     };
-    let graph = crate::active_animation_graph(world, id)?;
+    let graph = crate::animation_controller::active_animation_graph_read(world, id)?;
     let joint = source(world, id, definition)?;
     let output = make_output(world, id, graph, definition, state, previous_clips)?;
     let idx = joints
@@ -786,32 +788,32 @@ pub(crate) fn prepare_sample_slice(
 
 /// Prepare without mutating the world; graph sampling commits both components
 /// only after all poses, clocks and derived output have passed validation.
-pub(crate) fn prepare_sample(
-    world: &EngineWorld,
+pub(crate) fn prepare_sample<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &str,
     state: &AnimationBlendState,
     previous_clips: Option<&BTreeMap<String, BlendClipState>>,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<Option<RootMotionState>, String> {
-    let Some(definition) = world.get::<RootMotion>(id) else {
+    let Some(definition) = world.get::<RootMotion>(id)? else {
         return Ok(None);
     };
-    let graph = crate::active_animation_graph(world, id)?;
+    let graph = crate::animation_controller::active_animation_graph_read(world, id)?;
     let joint = source(world, id, definition)?;
     let output = make_output(world, id, graph, definition, state, previous_clips)?;
     strip_pose_for_joint(definition, joint, poses)?;
     Ok(Some(output))
 }
 
-pub(crate) fn prepare_sample_for_graph(
-    world: &EngineWorld,
+pub(crate) fn prepare_sample_for_graph<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &str,
     graph: &AnimationBlendGraph,
     state: &AnimationBlendState,
     previous_clips: Option<&BTreeMap<String, BlendClipState>>,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<Option<RootMotionState>, String> {
-    let Some(definition) = world.get::<RootMotion>(id) else {
+    let Some(definition) = world.get::<RootMotion>(id)? else {
         return Ok(None);
     };
     let joint = source(world, id, definition)?;
@@ -820,8 +822,8 @@ pub(crate) fn prepare_sample_for_graph(
     Ok(Some(output))
 }
 
-fn make_output(
-    world: &EngineWorld,
+fn make_output<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &str,
     graph: &AnimationBlendGraph,
     definition: &RootMotion,
@@ -852,6 +854,24 @@ fn make_output(
     };
     validate_state(&output)?;
     Ok(output)
+}
+
+pub(crate) fn prepare_clear_output<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    id: &str,
+    state: &AnimationBlendState,
+    graph_override: Option<&AnimationBlendGraph>,
+) -> Result<Option<RootMotionState>, String> {
+    let Some(definition) = world.get::<RootMotion>(id)? else {
+        return Ok(None);
+    };
+    let graph = match graph_override {
+        Some(graph) => graph,
+        None => crate::animation_controller::active_animation_graph_read(world, id)?,
+    };
+    Ok(Some(make_output(
+        world, id, graph, definition, state, None,
+    )?))
 }
 
 pub(crate) fn clear_output(world: &mut EngineWorld, id: &str) -> Result<(), String> {

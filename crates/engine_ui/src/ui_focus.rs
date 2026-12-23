@@ -205,6 +205,98 @@ pub(crate) fn eligible(
         .as_ref()
         .is_none_or(|modal| ancestry(source, id).is_ok_and(|path| path.contains(modal))))
 }
+fn ancestry_read(world: &engine_core::ReadWorld<'_>, id: &str) -> Result<Vec<String>, String> {
+    let mut path = vec![];
+    let mut current = Some(id.to_owned());
+    while let Some(id) = current {
+        if path.len() >= 32 || path.contains(&id) {
+            return Err("UI focus ancestry is cyclic or exceeds 32 levels".into());
+        }
+        path.push(id.clone());
+        current = crate::ui_source::read_world_component::<UiLayout>(world, &id)?
+            .and_then(|v| v.parent.clone());
+    }
+    Ok(path)
+}
+fn scope_visible_read(world: &engine_core::ReadWorld<'_>, id: &str) -> Result<bool, String> {
+    for ancestor in ancestry_read(world, id)? {
+        let ui = crate::ui_source::read_world_component::<crate::UiElement>(world, &ancestor)?
+            .ok_or("UI scope ancestor requires a UI element")?;
+        if !ui.visible {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+pub(crate) fn routing_read(world: &engine_core::ReadWorld<'_>) -> Result<UiFocusRouting, String> {
+    let ids: Vec<&str> = world
+        .iter::<crate::UiElement>()?
+        .map(|(id, _)| id)
+        .take(crate::MAX_UI_ELEMENTS + 1)
+        .collect();
+    if ids.len() > crate::MAX_UI_ELEMENTS {
+        return Err("UI focus routing exceeds 1024 elements".into());
+    }
+    if !world.has_component_type::<UiFocusScope>() {
+        return Ok(UiFocusRouting::default());
+    }
+    let mut scopes = vec![];
+    for id in ids {
+        if let Some(scope) = crate::ui_source::read_world_component::<UiFocusScope>(world, id)? {
+            validate_ui_focus_scope(&scope)?;
+            if let Some(target) = &scope.default_focus
+                && (world.get::<crate::UiElement>(target)?.is_none()
+                    || !ancestry_read(world, target)?.contains(&id.to_string()))
+            {
+                return Err(format!(
+                    "UI scope {id} default focus must be a UI descendant"
+                ));
+            }
+            if scope.active && scope_visible_read(world, id)? {
+                scopes.push((
+                    scope.order,
+                    ancestry_read(world, id)?.len(),
+                    id.to_owned(),
+                    scope.into_owned(),
+                ));
+            }
+        }
+    }
+    scopes.sort_by(|a, b| (&a.1, &a.0, &a.2).cmp(&(&b.1, &b.0, &b.2)));
+    let modal_id = scopes.iter().rev().find(|v| v.3.modal).map(|v| v.2.clone());
+    let top = scopes
+        .iter()
+        .rev()
+        .find(|v| {
+            modal_id.as_ref().is_none_or(|modal| {
+                ancestry_read(world, &v.2).is_ok_and(|path| path.contains(modal))
+            })
+        })
+        .map(|v| v.2.clone());
+    if let Some(top) = top {
+        let path = ancestry_read(world, &top)?;
+        scopes.retain(|v| path.contains(&v.2));
+    }
+    let modal = scopes.iter().rev().find(|v| v.3.modal);
+    Ok(UiFocusRouting {
+        active_scopes: scopes.iter().map(|v| v.2.clone()).collect(),
+        active_modal: modal.map(|v| v.2.clone()),
+        default_focus: scopes.last().and_then(|v| v.3.default_focus.clone()),
+        eligible_controls: vec![],
+        lifetimes: BTreeMap::new(),
+        restorable_controls: vec![],
+    })
+}
+pub(crate) fn eligible_read(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+    route: &UiFocusRouting,
+) -> Result<bool, String> {
+    Ok(route
+        .active_modal
+        .as_ref()
+        .is_none_or(|modal| ancestry_read(world, id).is_ok_and(|path| path.contains(modal))))
+}
 pub(crate) fn apply(
     source: UiSource<'_>,
     ids: &[&str],

@@ -111,35 +111,35 @@ pub(super) struct CheckedController<'id> {
 }
 
 impl CheckedController<'_> {
-    pub(super) fn evaluate(
+    pub(super) fn evaluate<W: crate::world_read::AnimWorldRead>(
         &self,
-        world: &EngineWorld,
+        world: &W,
         graph: &AnimationBlendGraph,
         state: &AnimationBlendState,
     ) -> Result<(Pose, crate::animation_blend::GraphWeights), String> {
-        let rig = world.get::<Rig>(self.id).ok_or("Graph requires Rig")?;
+        let rig = world.get::<Rig>(self.id)?.ok_or("Graph requires Rig")?;
         crate::animation_blend::evaluate_controller_graph(rig, &self.joints, graph, state)
     }
 }
 
-fn definitions_with_joints<'id>(
-    world: &EngineWorld,
+fn definitions_with_joints<'id, W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &'id str,
     joints: crate::rig::RigJoints,
 ) -> Result<CheckedController<'id>, String> {
     let c = world
-        .get::<AnimationController>(id)
+        .get::<AnimationController>(id)?
         .ok_or("Entity has no animation controller")?;
-    if world.get::<AnimationBlendGraph>(id).is_some()
-        || world.get::<AnimationMachine>(id).is_some()
-        || world.get::<RigState>(id).is_some()
-        || world.get::<AnimationMachineState>(id).is_some()
+    if world.get::<AnimationBlendGraph>(id)?.is_some()
+        || world.get::<AnimationMachine>(id)?.is_some()
+        || world.get::<RigState>(id)?.is_some()
+        || world.get::<AnimationMachineState>(id)?.is_some()
     {
         return Err("AnimationController has conflicting playback authority".into());
     }
-    let rig = world.get::<Rig>(id).ok_or("Controller requires Rig")?;
+    let rig = world.get::<Rig>(id)?.ok_or("Controller requires Rig")?;
     let params = world
-        .get::<AnimationParameters>(id)
+        .get::<AnimationParameters>(id)?
         .ok_or("Controller requires parameters")?;
     for (_, rest) in joints.values() {
         crate::rig::validate_pose(rest)?;
@@ -179,15 +179,15 @@ fn initial_blend(graph: &AnimationBlendGraph, playing: bool, tick: u64) -> Anima
         sampled_tick: tick,
     }
 }
-fn raw_pose(
-    world: &EngineWorld,
+fn raw_pose<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     checked: &CheckedController<'_>,
     state: &AnimationControllerState,
     blend: &AnimationBlendState,
 ) -> Result<Pose, String> {
     let id = checked.id;
     let controller = world
-        .get::<AnimationController>(id)
+        .get::<AnimationController>(id)?
         .ok_or("Missing controller")?;
     let graph = &controller.graphs[&controller.states[&state.state].graph];
     let (mut poses, _) = checked.evaluate(world, graph, blend)?;
@@ -552,21 +552,327 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     }
     Ok(())
 }
-fn validate_owner_with_joints<'id>(
-    world: &EngineWorld,
+#[allow(clippy::type_complexity)]
+fn prepare_commit_read(
+    world: &engine_core::ReadWorld<'_>,
+    checked: &CheckedController<'_>,
+    mut state: AnimationControllerState,
+    mut blend: AnimationBlendState,
+) -> Result<
+    (
+        AnimationControllerState,
+        AnimationBlendState,
+        Option<crate::RootMotionState>,
+        crate::ik::PreparedModifiers,
+        Vec<(String, Transform)>,
+    ),
+    String,
+> {
+    let id = checked.id;
+    let controller = world.get::<AnimationController>(id)?.unwrap();
+    let node = controller
+        .states
+        .get(&state.state)
+        .ok_or("Unknown controller state")?;
+    let graph = &controller.graphs[&node.graph];
+    let rig = world.get::<Rig>(id)?.unwrap();
+    crate::animation_blend::validate_clocks(graph, rig, &blend)?;
+    validate_sync_clocks(node, rig, &blend.clips)?;
+    blend.sampled_parameters =
+        crate::animation_blend::parameters(graph, &state.sampled_parameters)?;
+    blend.sampled_tick = world.tick();
+    let (mut poses, weights) = checked.evaluate(world, graph, &blend)?;
+    blend.weights = weights;
+    let root = crate::root_motion::prepare_sample_for_graph(
+        world,
+        id,
+        graph,
+        &blend,
+        state.advanced.then_some(&state.previous_clips),
+        &mut poses,
+    )?;
+    fade::prepare(
+        world,
+        checked,
+        controller,
+        &state.sampled_parameters,
+        &mut state.fade,
+    )?;
+    fade::apply(world, checked, controller, &state, &mut poses)?;
+    state.events = clock::events(
+        node,
+        rig,
+        &state.previous_clips,
+        &blend.clips,
+        state.advanced,
+        &state.sampled_parameters,
+    )?;
+    validate_state(&state)?;
+    let ik = crate::ik::prepare_sample(world, id, &mut poses)?;
+    let joints = &checked.joints;
+    let mut transforms = Vec::with_capacity(poses.len());
+    for (name, pose) in poses {
+        let joint_id = &joints[&name].0;
+        if world.get::<Transform>(joint_id)?.is_none() {
+            return Err("Controller joint missing transform".into());
+        }
+        transforms.push((joint_id.clone(), pose));
+    }
+    Ok((state, blend, root, ik, transforms))
+}
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<AnimationController>() {
+        return Ok(());
+    }
+    let ids = world.query::<AnimationController>()?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut by_rig = crate::rig::joints_by_rig_read(world)?;
+    let mut controller_states = Vec::new();
+    let mut blend_states = Vec::new();
+    let mut root_states = Vec::new();
+    let mut obs_writes = Vec::new();
+    let mut transform_writes = Vec::new();
+
+    for id in ids {
+        let joints = by_rig.remove(&id).unwrap_or_default();
+        let (checked, mut state, mut blend, init_commit) = match (
+            world.get::<AnimationControllerState>(&id)?,
+            world.get::<AnimationBlendState>(&id)?,
+        ) {
+            (None, None) => {
+                let checked = definitions_with_joints(world, &id, joints)?;
+                let c = world.get::<AnimationController>(&id)?.unwrap();
+                let values = world.get::<AnimationParameters>(&id)?.unwrap().clone();
+                let blend = initial_blend(
+                    &c.graphs[&c.states[&c.initial].graph],
+                    c.autoplay,
+                    world.tick(),
+                );
+                let state = AnimationControllerState {
+                    state: c.initial.clone(),
+                    sampled_parameters: values.clone(),
+                    decision: decide(
+                        c,
+                        &c.initial,
+                        &values,
+                        None,
+                        world.tick(),
+                        AnimationDecisionKind::Initialize,
+                    )?,
+                    fade: None,
+                    previous_clips: blend.clips.clone(),
+                    advanced: false,
+                    events: Vec::new(),
+                };
+                let (state, blend, root, ik, transforms) =
+                    prepare_commit_read(world, &checked, state, blend)?;
+                (checked, state, blend, Some((root, ik, transforms)))
+            }
+            (Some(state), Some(blend)) => {
+                let checked = validate_owner_with_joints(world, &id, joints)?;
+                (checked, state.clone(), blend.clone(), None)
+            }
+            _ => {
+                definitions_with_joints(world, &id, joints)?;
+                return Err(
+                    "Controller and blend observation states must initialize together".into(),
+                );
+            }
+        };
+
+        let existing_obs = world.get::<AnimationObservations>(&id)?;
+        let mut obs = existing_obs.cloned().unwrap_or_default();
+        let source_hash = if obs.streams.contains_key(&AnimationProducer::Controller) {
+            String::new()
+        } else {
+            behavior_animation::source_hash_read(world, &id, AnimationProducer::Controller)?
+        };
+        let mut obs_dirty = behavior_animation::begin_frame_in_place(
+            &mut obs,
+            AnimationProducer::Controller,
+            world.tick(),
+            &source_hash,
+        );
+
+        if !blend.playing || !world.is_entity_active(&id)? {
+            let c = world.get::<AnimationController>(&id)?.unwrap();
+            let graph = &c.graphs[&c.states[&state.state].graph];
+            let cleared_root =
+                crate::root_motion::prepare_clear_output(world, &id, &blend, Some(graph))?;
+            if let Some((init_root, init_ik, init_transforms)) = init_commit {
+                init_ik.commit_parallel(out)?;
+                if let Some(root) = cleared_root.or(init_root) {
+                    root_states.push((id.clone(), root));
+                }
+                blend_states.push((id.clone(), blend));
+                controller_states.push((id.clone(), state));
+                transform_writes.extend(init_transforms);
+            } else if let Some(root) = cleared_root {
+                root_states.push((id.clone(), root));
+            }
+            if obs_dirty {
+                obs_writes.push((id, obs));
+            }
+            continue;
+        }
+
+        let c = world.get::<AnimationController>(&id)?.unwrap();
+        let rig = world.get::<Rig>(&id)?.unwrap();
+        let values = world.get::<AnimationParameters>(&id)?.unwrap().clone();
+        let decision = decide(
+            c,
+            &state.state,
+            &values,
+            progress(state.fade.as_ref()),
+            context.tick,
+            AnimationDecisionKind::Tick,
+        )?;
+        if decision.taken {
+            let index = decision.selected.unwrap();
+            let transition = &c.transitions[index as usize];
+            let (from_pose, live) = match transition.fade_mode {
+                AnimationFadeMode::Frozen => (raw_pose(world, &checked, &state, &blend)?, None),
+                AnimationFadeMode::Live => (
+                    BTreeMap::new(),
+                    Some(Box::new(AnimationControllerSource {
+                        state: state.state.clone(),
+                        blend: blend.clone(),
+                        previous_clips: blend.clips.clone(),
+                        fade: state.fade.clone(),
+                    })),
+                ),
+            };
+            let old_clips = blend.clips.clone();
+            state.state = transition.to.clone();
+            let node = &c.states[&state.state];
+            blend = initial_blend(&c.graphs[&node.graph], true, context.tick);
+            if let AnimationTransitionSync::Phase {
+                source_leaf,
+                target_leaf,
+            } = &transition.sync
+            {
+                let old = &old_clips[source_leaf];
+                let source_duration = rig.clips[&old.clip].duration_ticks;
+                let target = blend
+                    .clips
+                    .get_mut(target_leaf)
+                    .ok_or("Phase target leaf missing")?;
+                let clip = &rig.clips[&target.clip];
+                target.position_ticks = ((old.position_ticks as u64 * clip.duration_ticks as u64)
+                    / source_duration as u64) as u32;
+                if clip.looped && target.position_ticks == clip.duration_ticks {
+                    target.position_ticks = 0;
+                }
+            }
+            clock::synchronize(node, rig, &mut blend.clips)?;
+            state.fade = (transition.blend_ticks > 0).then_some(AnimationControllerFade {
+                transition: index,
+                from_pose,
+                elapsed_ticks: 0,
+                live,
+            });
+        }
+        state.sampled_parameters = values;
+        state.decision = decision;
+        state.previous_clips = blend.clips.clone();
+        state.advanced = true;
+        blend.clips = advance_clocks(&c.states[&state.state], rig, &state.previous_clips)?;
+        fade::advance(c, rig, &mut state.fade, true)?;
+
+        let (state, blend, root, ik, transforms) =
+            prepare_commit_read(world, &checked, state, blend)?;
+        let transition_json = if state.decision.taken {
+            Some(serde_json::to_string(&state.decision).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let events = if state.events.is_empty() {
+            Vec::new()
+        } else {
+            state.events.clone()
+        };
+
+        ik.commit_parallel(out)?;
+        if let Some(root) = root {
+            root_states.push((id.clone(), root));
+        }
+        blend_states.push((id.clone(), blend));
+        controller_states.push((id.clone(), state));
+        transform_writes.extend(transforms);
+
+        if let Some(payload) = transition_json {
+            out.emit("animation.controller.transition", &id, None, payload);
+        }
+        for event in events {
+            behavior_animation::record_in_place(
+                &mut obs,
+                AnimationProducer::Controller,
+                world.tick(),
+                &source_hash,
+                AnimationOccurrence {
+                    clip: event.clip.clone(),
+                    kind: event.kind.into(),
+                    marker: event.marker.clone(),
+                },
+            )?;
+            obs_dirty = true;
+            let kind = match event.kind {
+                AnimationControllerEventKind::Marker => "animation.controller.marker",
+                AnimationControllerEventKind::Looped => "animation.controller.looped",
+                AnimationControllerEventKind::Finished => "animation.controller.finished",
+            };
+            out.emit(
+                kind,
+                &id,
+                None,
+                serde_json::to_string(&event).map_err(|e| e.to_string())?,
+            );
+        }
+        if obs_dirty {
+            obs_writes.push((id, obs));
+        }
+    }
+
+    if !root_states.is_empty() {
+        out.set_components(root_states)?;
+    }
+    if !blend_states.is_empty() {
+        out.set_components(blend_states)?;
+    }
+    if !controller_states.is_empty() {
+        out.set_components(controller_states)?;
+    }
+    if !transform_writes.is_empty() {
+        out.set_components(transform_writes)?;
+    }
+    if !obs_writes.is_empty() {
+        out.set_components(obs_writes)?;
+    }
+    Ok(())
+}
+
+fn validate_owner_with_joints<'id, W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &'id str,
     joints: crate::rig::RigJoints,
 ) -> Result<CheckedController<'id>, String> {
     let checked = definitions_with_joints(world, id, joints)?;
-    let c = world.get::<AnimationController>(id).unwrap();
-    let Some(state) = world.get::<AnimationControllerState>(id) else {
-        if world.get::<AnimationBlendState>(id).is_some() {
+    let c = world.get::<AnimationController>(id)?.unwrap();
+    let Some(state) = world.get::<AnimationControllerState>(id)? else {
+        if world.get::<AnimationBlendState>(id)?.is_some() {
             return Err("Controller clock state is missing its observation".into());
         }
         return Ok(checked);
     };
     let blend = world
-        .get::<AnimationBlendState>(id)
+        .get::<AnimationBlendState>(id)?
         .ok_or("Controller observation has no clocks")?;
     validate_state(state)?;
     let node = c
@@ -574,7 +880,7 @@ fn validate_owner_with_joints<'id>(
         .get(&state.state)
         .ok_or("Unknown selected controller state")?;
     let graph = &c.graphs[&node.graph];
-    let rig = world.get::<Rig>(id).unwrap();
+    let rig = world.get::<Rig>(id)?.unwrap();
 
     // Definitions already checked this controller and rig, and validate_state
     // checked the sampled parameters. Their bindings still need checking
@@ -674,7 +980,7 @@ fn validate_owner_with_joints<'id>(
     crate::ik::validate_sample(world, id, &mut poses)?;
     let joints = &checked.joints;
     for (name, pose) in poses {
-        if world.get::<Transform>(&joints[&name].0) != Some(&pose) {
+        if world.get::<Transform>(&joints[&name].0)? != Some(&pose) {
             return Err(
                 "Controller joint pose disagrees with clocks, fade and sampled modifiers".into(),
             );

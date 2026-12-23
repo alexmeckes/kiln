@@ -94,54 +94,87 @@ impl Plugin for FeaturesPlugin {
             |w, _| w.has_component_type::<MorphAnimation>(),
             engine_animation::__animation_internal::morph_animation_update_parallel,
         )?;
-        builder.add_system(
+        builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.animation_machine")
                 .before("features.rig")
+                .reads(engine_core::system_access::ENTITIES)
                 .reads(ANIMATION_MACHINE)
                 .reads(ANIMATION_PARAMETERS)
+                .reads(RIG)
+                .reads(JOINT)
+                .reads(ANIMATION_BLEND_GRAPH)
+                .reads(ANIMATION_CONTROLLER)
                 .reads(TWO_BONE_IK)
                 .reads(FULL_BODY_IK)
+                .reads(FOOT_PLANT)
+                .reads(FOOT_PLANT_SURFACE)
+                .reads(JOINT_CONSTRAINT)
                 .writes(ANIMATION_MACHINE_STATE)
                 .writes(RIG_STATE)
                 .writes(TWO_BONE_IK_STATE)
                 .writes(FULL_BODY_IK_STATE)
+                .writes(FOOT_PLANT_STATE)
+                .writes(JOINT_CONSTRAINT_STATE)
                 .writes("engine.transform3d@1"),
-            engine_animation::__animation_internal::animation_machine_update,
+            |w, _| w.has_component_type::<AnimationMachine>(),
+            engine_animation::__animation_internal::animation_machine_update_parallel,
         )?;
-        builder.add_system(
+        builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.animation_blend")
                 .writes(ANIMATION_OBSERVATIONS)
                 .after("features.animation")
                 .before("features.rig")
+                .reads(engine_core::system_access::ENTITIES)
                 .reads(ANIMATION_BLEND_GRAPH)
                 .reads(ANIMATION_CONTROLLER)
                 .reads(ANIMATION_PARAMETERS)
+                .reads(ANIMATION_MACHINE)
+                .reads(ANIMATION_MACHINE_STATE)
                 .reads(RIG)
+                .reads(RIG_STATE)
                 .reads(JOINT)
                 .reads(ROOT_MOTION)
                 .reads(TWO_BONE_IK)
                 .reads(FULL_BODY_IK)
+                .reads(FOOT_PLANT)
+                .reads(FOOT_PLANT_SURFACE)
+                .reads(JOINT_CONSTRAINT)
                 .writes(TWO_BONE_IK_STATE)
                 .writes(FULL_BODY_IK_STATE)
+                .writes(FOOT_PLANT_STATE)
+                .writes(JOINT_CONSTRAINT_STATE)
                 .writes(ANIMATION_BLEND_STATE)
                 .writes(ANIMATION_CONTROLLER_STATE)
                 .writes(ROOT_MOTION_STATE)
                 .writes("engine.transform3d@1"),
-            engine_animation::__animation_internal::animation_blend_update,
+            |w, _| {
+                w.has_component_type::<AnimationBlendGraph>()
+                    || w.has_component_type::<AnimationController>()
+            },
+            engine_animation::__animation_internal::animation_blend_update_parallel,
         )?;
-        builder.add_system(
+        builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.rig")
                 .writes(ANIMATION_OBSERVATIONS)
                 .after("features.animation")
+                .reads(engine_core::system_access::ENTITIES)
                 .reads(RIG)
                 .reads(JOINT)
+                .reads(ANIMATION_BLEND_GRAPH)
+                .reads(ANIMATION_CONTROLLER)
                 .writes(RIG_STATE)
                 .reads(TWO_BONE_IK)
                 .reads(FULL_BODY_IK)
+                .reads(FOOT_PLANT)
+                .reads(FOOT_PLANT_SURFACE)
+                .reads(JOINT_CONSTRAINT)
                 .writes(TWO_BONE_IK_STATE)
                 .writes(FULL_BODY_IK_STATE)
+                .writes(FOOT_PLANT_STATE)
+                .writes(JOINT_CONSTRAINT_STATE)
                 .writes("engine.transform3d@1"),
-            engine_animation::__animation_internal::rig_update,
+            |w, _| w.has_component_type::<Rig>(),
+            engine_animation::__animation_internal::rig_update_parallel,
         )?;
         builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.motion_warp")

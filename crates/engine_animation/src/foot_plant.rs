@@ -28,12 +28,16 @@ fn surface_id(s: &FootPlantSurface) -> Result<(), String> {
         Err("Foot surface requires canonical external transform UUID".into())
     }
 }
-fn surface_matrix(world: &EngineWorld, id: &str, rig: &str) -> Result<Mat4, String> {
+fn surface_matrix<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    id: &str,
+    rig: &str,
+) -> Result<Mat4, String> {
     let mut current = Some(id);
     let mut count = 0;
     while let Some(id) = current {
         count += 1;
-        if count > 256 || id == rig || world.get::<crate::Joint>(id).is_some() {
+        if count > 256 || id == rig || world.get::<crate::Joint>(id)?.is_some() {
             return Err(
                 "Foot surface must be outside the planted rig and all animated joint hierarchies"
                     .into(),
@@ -41,10 +45,10 @@ fn surface_matrix(world: &EngineWorld, id: &str, rig: &str) -> Result<Mat4, Stri
         }
         crate::ik::uniform(
             world
-                .get::<engine_core::Transform>(id)
+                .get::<engine_core::Transform>(id)?
                 .ok_or("Foot surface hierarchy requires Transform")?,
         )?;
-        current = world.parent(id);
+        current = world.parent(id)?;
     }
     world.world_matrix(id)
 }
@@ -162,17 +166,17 @@ fn validate_state(state: &FootPlantState) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn prepare(
-    world: &EngineWorld,
+pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &str,
     ik: &mut TwoBoneIkState,
 ) -> Result<Option<FootPlantState>, String> {
-    let Some(definition) = world.get::<FootPlant>(id) else {
+    let Some(definition) = world.get::<FootPlant>(id)? else {
         return Ok(None);
     };
     validate(definition)?;
-    let previous = world.get::<FootPlantState>(id);
-    let surface = world.get::<FootPlantSurface>(id);
+    let previous = world.get::<FootPlantState>(id)?;
+    let surface = world.get::<FootPlantSurface>(id)?;
     if let Some(surface) = surface {
         if definition.tracking {
             return Err("Tracked foot contact cannot also own a FootPlantSurface".into());
@@ -270,17 +274,17 @@ pub(crate) fn prepare(
     ik.sampled.weight *= state.blend_weight;
     Ok(Some(state))
 }
-pub(crate) fn validate_sample(
-    world: &EngineWorld,
+pub(crate) fn validate_sample<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &str,
     _definition: &TwoBoneIk,
     ik: &TwoBoneIkState,
 ) -> Result<(), String> {
-    if world.get::<FootPlant>(id).is_none() {
+    if world.get::<FootPlant>(id)?.is_none() {
         return Ok(());
     }
     let state = world
-        .get::<FootPlantState>(id)
+        .get::<FootPlantState>(id)?
         .ok_or("Initialized foot IK has no captured foot state")?;
     validate_state(state)?;
     if state.sampled_tick > world.tick()
