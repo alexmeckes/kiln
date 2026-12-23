@@ -63,28 +63,29 @@ fn particle(soft: bool) -> ParticleRenderInstance {
         layer: 0,
     }
 }
-#[allow(clippy::too_many_arguments)]
-fn render(
-    renderer: &mut SceneRenderer,
+#[derive(Clone, Copy)]
+struct RenderCase {
     overscan: u32,
     compensated: bool,
     perspective: bool,
     target: f32,
     soft: bool,
     opaque: bool,
-) -> CapturedFrame {
-    let config = json!({"hdr":"required","resolution":{"size":[48,32],"filter":"nearest","overscan":overscan,"snap_camera":compensated,"subpixel_compensation":compensated},"post":{"tone_mapping":"none","fxaa":false,"bloom":{"enabled":false}},"environment":{"clear_color":[0,0,0],"fog_density":0,"shadows":false}});
+}
+
+fn render(renderer: &mut SceneRenderer, case: RenderCase) -> CapturedFrame {
+    let config = json!({"hdr":"required","resolution":{"size":[48,32],"filter":"nearest","overscan":case.overscan,"snap_camera":case.compensated,"subpixel_compensation":case.compensated},"post":{"tone_mapping":"none","fxaa":false,"bloom":{"enabled":false}},"environment":{"clear_color":[0,0,0],"fog_density":0,"shadows":false}});
     pollster::block_on(
         renderer
             .configure_render_pipeline(&config.to_string())
             .unwrap(),
     )
     .unwrap();
-    let entities = sources(opaque);
+    let entities = sources(case.opaque);
     pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
-    renderer.set_camera(&json!({"projection":if perspective {"perspective"} else {"2d"},"target":[target,0,0],"yaw":0,"pitch":0,"distance":8,"ortho_height":4,"fov_y":0.8,"near":0.05,"far":100}).to_string()).unwrap();
+    renderer.set_camera(&json!({"projection":if case.perspective {"perspective"} else {"2d"},"target":[case.target,0,0],"yaw":0,"pitch":0,"distance":8,"ortho_height":4,"fov_y":0.8,"near":0.05,"far":100}).to_string()).unwrap();
     renderer
-        .draw_entities(&entities, &[particle(soft)])
+        .draw_entities(&entities, &[particle(case.soft)])
         .unwrap();
     renderer.capture_rgba().unwrap()
 }
@@ -121,17 +122,67 @@ fn padded_perspective_compute_billboards_and_soft_depth_match_visible_view() {
         pollster::block_on(SceneRenderer::create_native_offscreen([192, 128])).unwrap();
     renderer.set_grid(false);
     renderer.set_gizmos(false);
-    let plain_hard = render(&mut renderer, 0, false, true, 0., false, true);
-    let padded_hard = render(&mut renderer, 2, false, true, 0., false, true);
+    let plain_hard = render(
+        &mut renderer,
+        RenderCase {
+            overscan: 0,
+            compensated: false,
+            perspective: true,
+            target: 0.,
+            soft: false,
+            opaque: true,
+        },
+    );
+    let padded_hard = render(
+        &mut renderer,
+        RenderCase {
+            overscan: 2,
+            compensated: false,
+            perspective: true,
+            target: 0.,
+            soft: false,
+            opaque: true,
+        },
+    );
     close(&plain_hard, &padded_hard);
-    let plain_soft = render(&mut renderer, 0, false, true, 0., true, true);
-    let padded_soft = render(&mut renderer, 2, false, true, 0., true, true);
+    let plain_soft = render(
+        &mut renderer,
+        RenderCase {
+            overscan: 0,
+            compensated: false,
+            perspective: true,
+            target: 0.,
+            soft: true,
+            opaque: true,
+        },
+    );
+    let padded_soft = render(
+        &mut renderer,
+        RenderCase {
+            overscan: 2,
+            compensated: false,
+            perspective: true,
+            target: 0.,
+            soft: true,
+            opaque: true,
+        },
+    );
     close(&plain_soft, &padded_soft);
     assert!(
         center_red(&padded_hard) > center_red(&padded_soft) + 20,
         "soft depth must visibly fade the intersecting red particle"
     );
-    let unoccluded = render(&mut renderer, 2, false, true, 0., true, false);
+    let unoccluded = render(
+        &mut renderer,
+        RenderCase {
+            overscan: 2,
+            compensated: false,
+            perspective: true,
+            target: 0.,
+            soft: true,
+            opaque: false,
+        },
+    );
     assert!(center_red(&unoccluded) > center_red(&padded_soft) + 20);
     assert!(
         green_pixels(&unoccluded) > green_pixels(&padded_soft),
@@ -141,8 +192,28 @@ fn padded_perspective_compute_billboards_and_soft_depth_match_visible_view() {
         green_pixels(&padded_soft) > 0,
         "compute particle pass must be observed"
     );
-    let before = render(&mut renderer, 2, true, false, 0., true, true);
-    let after = render(&mut renderer, 2, true, false, 0.03125, true, true);
+    let before = render(
+        &mut renderer,
+        RenderCase {
+            overscan: 2,
+            compensated: true,
+            perspective: false,
+            target: 0.,
+            soft: true,
+            opaque: true,
+        },
+    );
+    let after = render(
+        &mut renderer,
+        RenderCase {
+            overscan: 2,
+            compensated: true,
+            perspective: false,
+            target: 0.03125,
+            soft: true,
+            opaque: true,
+        },
+    );
     for y in 0..128usize {
         for x in 0..191usize {
             let a = (y * 192 + x + 1) * 4;

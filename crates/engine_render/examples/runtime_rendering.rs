@@ -5,7 +5,10 @@ mod allocations;
 mod decal_work;
 #[path = "support/effect_materials.rs"]
 mod effect_materials;
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "shared fixture module from engine_features; only scene() and OWNER are used here"
+)]
 #[path = "../../engine_features/examples/support/gpu_controls.rs"]
 mod gpu_controls;
 #[path = "support/gpu_shapes.rs"]
