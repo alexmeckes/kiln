@@ -2,6 +2,200 @@ use super::*;
 use engine_core::{EngineWorld, MAX_TICK};
 use engine_model::{Diagnostic, ValidationContext};
 use std::collections::BTreeSet;
+
+const SAFE_WIRE_U64: u64 = 9_007_199_254_740_991;
+const SAFE_WIRE_F32_LIMIT: f32 = 9_007_199_254_740_992.0;
+
+#[inline]
+pub(super) fn f32_wire_safe(value: f32) -> bool {
+    value.abs() < SAFE_WIRE_F32_LIMIT
+}
+
+#[inline]
+fn fade_wire_safe(fade: &AudioFade) -> bool {
+    f32_wire_safe(fade.from) && f32_wire_safe(fade.target)
+}
+
+pub(super) fn audio_mixer_wire_eligible(source: &AudioMixer) -> bool {
+    let AudioMixer {
+        seed: _,
+        voice_limit: _,
+        buses,
+        cues,
+        ducks,
+        music,
+    } = source;
+    cues.len() <= 128
+        && buses.values().all(|b| f32_wire_safe(b.gain))
+        && cues.iter().all(|(cue_name, cue)| {
+            cue_name.len() <= 96
+                && cue.variants.len() <= 16
+                && cue.speed.is_none_or(f32_wire_safe)
+                && cue
+                    .variants
+                    .iter()
+                    .all(|v| crate::asset_id(&v.asset) && f32_wire_safe(v.gain))
+                && cue.gain.iter().copied().all(f32_wire_safe)
+                && cue.pitch.iter().copied().all(f32_wire_safe)
+                && cue.dsp.low_pass_hz.is_none_or(f32_wire_safe)
+                && cue.dsp.high_pass_hz.is_none_or(f32_wire_safe)
+                && cue.dsp.compressor.as_ref().is_none_or(|c| {
+                    f32_wire_safe(c.threshold_db)
+                        && f32_wire_safe(c.knee_db)
+                        && f32_wire_safe(c.ratio)
+                        && f32_wire_safe(c.attack)
+                        && f32_wire_safe(c.release)
+                })
+                && cue.dsp.reverb.as_ref().is_none_or(|r| {
+                    r.impulse.as_deref().is_none_or(crate::asset_id)
+                        && f32_wire_safe(r.wet)
+                        && f32_wire_safe(r.decay_seconds)
+                        && f32_wire_safe(r.pre_delay_seconds)
+                        && f32_wire_safe(r.damping)
+                })
+                && cue.spatial.as_ref().is_none_or(|s| {
+                    f32_wire_safe(s.min_distance)
+                        && f32_wire_safe(s.max_distance)
+                        && s.physics
+                            .as_ref()
+                            .is_none_or(|p| f32_wire_safe(p.gain) && f32_wire_safe(p.low_pass_hz))
+                })
+        })
+        && ducks.iter().all(|d| f32_wire_safe(d.gain))
+        && music.as_ref().is_none_or(|m| {
+            m.states
+                .values()
+                .all(|layer_map| layer_map.values().copied().all(f32_wire_safe))
+        })
+}
+
+pub(super) fn validate_live_audio_mixer(mixer: &AudioMixer, path: &str) -> Option<Vec<Diagnostic>> {
+    if !audio_mixer_wire_eligible(mixer) {
+        return None;
+    }
+    Some(
+        validate_audio_mixer(mixer)
+            .err()
+            .map(|error| vec![Diagnostic::new("invalid_component", path, error)])
+            .unwrap_or_default(),
+    )
+}
+
+pub(super) fn validate_live_audio_mixer_assets(
+    mixer: &AudioMixer,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), Diagnostic> {
+    const MAX_VISITS: usize = 65_536;
+    const MAX_REFS: usize = 4_096;
+    let bump_visit = |visits: &mut usize| -> Result<(), Diagnostic> {
+        *visits += 1;
+        if *visits > MAX_VISITS {
+            return Err(Diagnostic::new(
+                "asset_reference_limit",
+                "",
+                "Asset resolution exceeds 65536 visited values per entity.",
+            ));
+        }
+        Ok(())
+    };
+    let bump_ref = |references: &mut usize| -> Result<(), Diagnostic> {
+        *references += 1;
+        if *references > MAX_REFS {
+            return Err(Diagnostic::new(
+                "asset_reference_limit",
+                "",
+                "Asset resolution exceeds 4096 references per entity.",
+            ));
+        }
+        Ok(())
+    };
+    // Declaration 1: /cues/*/variants/*/asset
+    bump_visit(visits)?;
+    bump_visit(visits)?;
+    for cue in mixer.cues.values() {
+        bump_visit(visits)?;
+        bump_visit(visits)?;
+        for variant in &cue.variants {
+            bump_visit(visits)?;
+            bump_visit(visits)?;
+            if !crate::asset_id(&variant.asset) {
+                return Err(Diagnostic::new(
+                    "invalid_asset_id",
+                    "",
+                    "Declared asset reference must be a 64-character lowercase SHA256 content ID.",
+                ));
+            }
+            bump_ref(references)?;
+        }
+    }
+    // Declaration 2: /cues/*/dsp?/reverb?/impulse?
+    bump_visit(visits)?;
+    bump_visit(visits)?;
+    for cue in mixer.cues.values() {
+        bump_visit(visits)?;
+        bump_visit(visits)?;
+        if let Some(reverb) = &cue.dsp.reverb {
+            bump_visit(visits)?;
+            if let Some(impulse) = &reverb.impulse {
+                bump_visit(visits)?;
+                if !crate::asset_id(impulse) {
+                    return Err(Diagnostic::new(
+                        "invalid_asset_id",
+                        "",
+                        "Declared asset reference must be a 64-character lowercase SHA256 content ID.",
+                    ));
+                }
+                bump_ref(references)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn audio_mixer_state_wire_eligible(state: &AudioMixerState) -> bool {
+    let AudioMixerState {
+        source_hash: _,
+        clock,
+        paused: _,
+        next_voice_id,
+        request_counter,
+        buses,
+        ducks,
+        voices,
+        cooldowns,
+        decisions,
+        music,
+    } = state;
+    *clock <= SAFE_WIRE_U64
+        && *next_voice_id <= SAFE_WIRE_U64
+        && *request_counter <= SAFE_WIRE_U64
+        && buses.values().all(|b| fade_wire_safe(&b.gain))
+        && ducks.iter().all(fade_wire_safe)
+        && voices.iter().all(|v| {
+            v.id <= SAFE_WIRE_U64
+                && v.request <= SAFE_WIRE_U64
+                && v.started_clock <= SAFE_WIRE_U64
+                && f32_wire_safe(v.play_gain)
+                && f32_wire_safe(v.random_gain)
+                && v.position
+                    .is_none_or(|p| p.iter().copied().all(f32_wire_safe))
+        })
+        && cooldowns.values().all(|&t| t <= SAFE_WIRE_U64)
+        && decisions.iter().all(|d| {
+            d.request <= SAFE_WIRE_U64
+                && d.clock <= SAFE_WIRE_U64
+                && d.voice.is_none_or(|v| v <= SAFE_WIRE_U64)
+                && d.stolen_voice.is_none_or(|v| v <= SAFE_WIRE_U64)
+        })
+        && music.as_ref().is_none_or(|m| {
+            m.pending
+                .as_ref()
+                .is_none_or(|p| p.at_clock <= SAFE_WIRE_U64)
+                && m.layers.values().all(fade_wire_safe)
+        })
+}
+
 pub fn audio_mixer_source_hash(source: &AudioMixer) -> Result<String, String> {
     engine_core::canonical_hash(&("engine-audio-mixer-v1", source))
 }
@@ -30,18 +224,23 @@ pub fn validate_audio_mixer(source: &AudioMixer) -> Result<(), String> {
                 "Invalid audio bus {id}: master is the sole root, gain 0..4"
             ));
         }
-        let mut visited = BTreeSet::new();
-        let mut cursor = Some(id);
+        let mut visited: [&str; 16] = [""; 16];
+        let mut visited_len = 0usize;
+        let mut cursor = Some(id.as_str());
         while let Some(key) = cursor {
-            if !visited.insert(key) {
+            if visited[..visited_len].contains(&key) {
                 return Err("Audio bus graph contains a cycle".into());
+            }
+            if visited_len < visited.len() {
+                visited[visited_len] = key;
+                visited_len += 1;
             }
             cursor = source
                 .buses
                 .get(key)
                 .ok_or("Audio bus parent is missing")?
                 .parent
-                .as_ref();
+                .as_deref();
         }
     }
     if source.cues.values().any(|cue| {
@@ -220,11 +419,21 @@ pub fn validate_audio_mixer_state(state: &AudioMixerState) -> Result<(), String>
     {
         return Err("Invalid audio bus/duck ramp or cooldown clock".into());
     }
-    let mut ids = BTreeSet::new();
-    for voice in &state.voices {
+    // Zero-allocation duplicate and strictly-increasing voice ID check:
+    // valid states always have strictly increasing IDs, so the fast path is O(V).
+    let mut prev_id = 0u64;
+    let mut out_of_order = false;
+    for (idx, voice) in state.voices.iter().enumerate() {
+        let duplicate = if voice.id > prev_id {
+            prev_id = voice.id;
+            false
+        } else {
+            out_of_order = true;
+            state.voices[..idx].iter().any(|prev| prev.id == voice.id)
+        };
         if voice.id == 0
             || voice.id >= state.next_voice_id
-            || !ids.insert(voice.id)
+            || duplicate
             || !name(&voice.cue)
             || voice.request > state.request_counter
             || !gain(voice.play_gain)
@@ -238,7 +447,7 @@ pub fn validate_audio_mixer_state(state: &AudioMixerState) -> Result<(), String>
             return Err("Invalid audio voice identity/clock/gain".into());
         }
     }
-    if !state.voices.windows(2).all(|v| v[0].id < v[1].id) {
+    if out_of_order {
         return Err("Audio voices must retain increasing stable IDs".into());
     }
     for d in &state.decisions {
@@ -276,9 +485,34 @@ pub fn validate_audio_mixer_state(state: &AudioMixerState) -> Result<(), String>
     }
     Ok(())
 }
+thread_local! {
+    static VALIDATED_MIXER_HASH: std::cell::RefCell<Option<(AudioMixer, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub(super) fn validate_pair(source: &AudioMixer, state: &AudioMixerState) -> Result<(), String> {
+    let cached_hit = VALIDATED_MIXER_HASH
+        .try_with(|cell| {
+            cell.try_borrow().ok().and_then(|slot| {
+                slot.as_ref()
+                    .filter(|(cached, _)| cached == source)
+                    .map(|(_, hash)| validate_admitted_pair(source, hash, state))
+            })
+        })
+        .ok()
+        .flatten();
+    if let Some(result) = cached_hit {
+        return result;
+    }
     validate_audio_mixer(source)?;
-    validate_admitted_pair(source, &audio_mixer_source_hash(source)?, state)
+    let hash = audio_mixer_source_hash(source)?;
+    let result = validate_admitted_pair(source, &hash, state);
+    let _ = VALIDATED_MIXER_HASH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = Some((source.clone(), hash));
+        }
+    });
+    result
 }
 /// Only the private immutable source admission may supply a retained hash.
 /// Public/raw scene validation still validates and hashes the complete source.
@@ -301,9 +535,15 @@ pub(super) fn validate_admitted_pair(
             return Err("Audio duck envelope is outside its rule".into());
         }
     }
-    let mut layers = BTreeSet::new();
-    let mut requests = BTreeSet::new();
-    let mut counts = BTreeMap::<&str, u32>::new();
+    // Bounded stack tracking eliminates per-tick BTreeSet/BTreeMap heap allocations:
+    // music layers <= 16, active voices <= 64.
+    let mut layers: [&str; 16] = [""; 16];
+    let mut layer_count = 0usize;
+    let mut requests = [0u64; 64];
+    let mut request_count = 0usize;
+    let mut max_request = 0u64;
+    let mut counts: [(&str, u32, u32); 64] = [("", 0, 0); 64];
+    let mut count_len = 0usize;
     for voice in &state.voices {
         let cue = source
             .cues
@@ -318,7 +558,10 @@ pub(super) fn validate_admitted_pair(
         }
         if let Some(layer) = &voice.music_layer {
             let music = source.music.as_ref().ok_or("Music voice without score")?;
-            if !layers.insert(layer)
+            let layer_str = layer.as_str();
+            let duplicate_layer = layers[..layer_count].contains(&layer_str);
+            if duplicate_layer
+                || layer_count >= layers.len()
                 || music.layers.get(layer).is_none_or(|l| l.cue != voice.cue)
                 || voice.request != 0
                 || voice.variant != 0
@@ -331,13 +574,23 @@ pub(super) fn validate_admitted_pair(
             {
                 return Err("Music voice differs from synchronized score".into());
             }
+            layers[layer_count] = layer_str;
+            layer_count += 1;
         } else {
+            let duplicate_request = if voice.request > max_request {
+                max_request = voice.request;
+                false
+            } else {
+                requests[..request_count].contains(&voice.request)
+            };
             if voice.request == 0
-                || !requests.insert(voice.request)
+                || duplicate_request
                 || voice.position.is_some() != cue.spatial.is_some()
             {
                 return Err("Cue voice request/spatial contract invalid".into());
             }
+            requests[request_count] = voice.request;
+            request_count += 1;
             if cue.spatial.as_ref().is_some_and(|s| s.physics.is_some())
                 && voice
                     .position
@@ -364,11 +617,20 @@ pub(super) fn validate_admitted_pair(
             {
                 return Err("Cue voice birth clock and transport disagree".into());
             }
-            *counts.entry(&voice.cue).or_default() += 1;
+            let cue_str = voice.cue.as_str();
+            if let Some(slot) = counts[..count_len]
+                .iter_mut()
+                .find(|(k, _, _)| *k == cue_str)
+            {
+                slot.1 += 1;
+            } else {
+                counts[count_len] = (cue_str, 1, cue.concurrency);
+                count_len += 1;
+            }
         }
     }
-    for (cue, count) in counts {
-        if count > source.cues[cue].concurrency {
+    for &(_, count, concurrency) in &counts[..count_len] {
+        if count > concurrency {
             return Err("Cue voices exceed authored concurrency".into());
         }
     }
@@ -380,8 +642,8 @@ pub(super) fn validate_admitted_pair(
                 || m.pending
                     .as_ref()
                     .is_some_and(|p| !score.states.contains_key(&p.state))
-                || (m.playing && layers.len() != score.layers.len())
-                || (!m.playing && (!layers.is_empty() || m.pending.is_some()))
+                || (m.playing && layer_count != score.layers.len())
+                || (!m.playing && (layer_count != 0 || m.pending.is_some()))
             {
                 return Err("Music state does not match its score".into());
             }
@@ -408,20 +670,29 @@ pub(super) fn validate_admitted_pair(
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     environment::validate_world(world)?;
-    let mut count = 0_usize;
-    for (id, _) in world.iter::<AudioMixer>() {
-        count += 1;
-        if count > 1 {
-            return Err("A scene supports one audio mixer".into());
-        }
-        let state = world
-            .get::<AudioMixerState>(id)
-            .ok_or("Audio mixer state missing")?;
-        runtime::validate_runtime_pair(world, id, state)?;
+    let has_mixer = world.has_component_type::<AudioMixer>();
+    let has_state = world.has_component_type::<AudioMixerState>();
+    if !has_mixer && !has_state {
+        return Ok(());
     }
-    for (id, _) in world.iter::<AudioMixerState>() {
-        if world.get::<AudioMixer>(id).is_none() {
-            return Err("Orphan audio mixer state".into());
+    let mut count = 0_usize;
+    if has_mixer {
+        for (handle, _) in world.iter_handles::<AudioMixer>() {
+            count += 1;
+            if count > 1 {
+                return Err("A scene supports one audio mixer".into());
+            }
+            let state = world
+                .get_by_handle::<AudioMixerState>(handle)
+                .ok_or("Audio mixer state missing")?;
+            runtime::validate_runtime_pair_handle(world, handle, state)?;
+        }
+    }
+    if has_state {
+        for (handle, _) in world.iter_handles::<AudioMixerState>() {
+            if world.get_by_handle::<AudioMixer>(handle).is_none() {
+                return Err("Orphan audio mixer state".into());
+            }
         }
     }
     Ok(())
@@ -434,15 +705,39 @@ pub(crate) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic>
             // Malformed mixers still count toward the scene limit. The component
             // validators own decode diagnostics for both source and state.
             count += 1;
-            if let Ok(Some(source)) = context.decode::<AudioMixer>(id, AUDIO_MIXER)
-                && let Ok(Some(state)) = context.decode::<AudioMixerState>(id, AUDIO_MIXER_STATE)
-                && let Err(message) = validate_pair(&source, &state)
-            {
-                errors.push(Diagnostic::new(
-                    "audio_mixer_state",
-                    format!("/entities/{id}/components/{AUDIO_MIXER_STATE}"),
-                    message,
-                ));
+            let live_source = context.runtime_component::<AudioMixer>(id, AUDIO_MIXER);
+            let live_state = context.runtime_component::<AudioMixerState>(id, AUDIO_MIXER_STATE);
+            if let (Some(source), Some(state)) = (live_source, live_state) {
+                if let Err(message) = validate_pair(source, state) {
+                    errors.push(Diagnostic::new(
+                        "audio_mixer_state",
+                        format!("/entities/{id}/components/{AUDIO_MIXER_STATE}"),
+                        message,
+                    ));
+                }
+            } else {
+                let decoded_source = match live_source {
+                    Some(_) => None,
+                    None => context.decode::<AudioMixer>(id, AUDIO_MIXER).ok().flatten(),
+                };
+                let decoded_state = match live_state {
+                    Some(_) => None,
+                    None => context
+                        .decode::<AudioMixerState>(id, AUDIO_MIXER_STATE)
+                        .ok()
+                        .flatten(),
+                };
+                let source = live_source.or(decoded_source.as_deref());
+                let state = live_state.or(decoded_state.as_deref());
+                if let (Some(source), Some(state)) = (source, state)
+                    && let Err(message) = validate_pair(source, state)
+                {
+                    errors.push(Diagnostic::new(
+                        "audio_mixer_state",
+                        format!("/entities/{id}/components/{AUDIO_MIXER_STATE}"),
+                        message,
+                    ));
+                }
             }
         }
     }

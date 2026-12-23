@@ -407,6 +407,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         runtime::AudioSourceCache::default(),
         |_| Ok(()),
     )?;
+    builder.enable_runtime_resource_hash::<runtime::AudioSourceCache>(
+        "engine.audio_source_cache@1",
+        |_| true,
+    )?;
     environment::register(builder)?;
     rooms::register(builder)?;
     builder.register_component::<AudioMixer>(AUDIO_MIXER,json!({
@@ -440,7 +444,24 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             ),
         ],
     )?;
+    builder
+        .model_registry_mut()
+        .replace_live_component_validator::<AudioMixer>(
+            AUDIO_MIXER,
+            validation::validate_live_audio_mixer,
+            Some(validation::validate_live_audio_mixer_assets),
+        )?;
+    builder.enable_runtime_component_validation::<AudioMixer>(
+        AUDIO_MIXER,
+        validation::audio_mixer_wire_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<AudioMixer>(AUDIO_MIXER)?;
     builder.register_component::<AudioMixerState>(AUDIO_MIXER_STATE,json!({"scope":"runtime","requires":[AUDIO_MIXER],"description":"Source hash, bounded voice pool, independent request counter, bus/duck ramps, cooldowns, bounded decision receipts and synchronized current/pending music. Complete checkpoint identity and clocks validated against source."}),validate_audio_mixer_state)?;
+    builder.enable_runtime_component_validation::<AudioMixerState>(
+        AUDIO_MIXER_STATE,
+        validation::audio_mixer_state_wire_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<AudioMixerState>(AUDIO_MIXER_STATE)?;
     // The mixer, acoustics and game validators can all inspect the same
     // immutable source. Keep pair admission and source hashing independent.
     let registry = builder.model_registry_mut();
@@ -449,6 +470,20 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     registry.register_context_scene_validator(
         "engine.audio_mixer.scene@1",
         validation::validate_scene,
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.audio_mixer.scene@1",
+        &[],
+        &[],
+        Some(&[AUDIO_MIXER]),
+    )?;
+    registry.declare_builtin_scene_validator_borrow::<AudioMixer>(
+        "engine.audio_mixer.scene@1",
+        AUDIO_MIXER,
+    )?;
+    registry.declare_builtin_scene_validator_borrow::<AudioMixerState>(
+        "engine.audio_mixer.scene@1",
+        AUDIO_MIXER_STATE,
     )?;
     Ok(())
 }
