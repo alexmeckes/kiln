@@ -609,6 +609,24 @@ fn run_carrier_options(blocked: bool, horizontal: bool, rotating: bool) -> Resul
             body([0., 2.3, 0.], [1., 0.3, 3.], "fixed", "box"),
         );
     }
+    if rotating {
+        // Ride docking assumes level supports, so a tilting carrier never loads.
+        let mut tilting = source.clone();
+        tilting
+            .entities
+            .get_mut(OBSTACLE)
+            .unwrap()
+            .components
+            .insert(
+                CHARACTER_PLATFORM.into(),
+                json!({"rotating":true,"tilting":true}),
+            );
+        match builder()?.build(tilting, 1) {
+            Err(e) if e.contains("upright character platforms") => {}
+            Err(e) => return Err(format!("Unexpected tilting carrier error: {e}")),
+            Ok(_) => return Err("Ride navigation admitted a tilting carrier".into()),
+        }
+    }
     let create = || {
         let mut b = builder()?;
         b.add_system(

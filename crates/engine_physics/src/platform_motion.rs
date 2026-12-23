@@ -11,10 +11,23 @@ pub(crate) fn eligible(world: &EngineWorld, id: &str) -> bool {
             .is_some_and(|p| p.yaw_speed == 0.)
         && world.get::<crate::CharacterController>(id).is_none()
 }
+pub(crate) fn tilting(world: &EngineWorld, id: &str) -> bool {
+    world
+        .get::<crate::CharacterPlatform>(id)
+        .is_some_and(|p| p.tilting)
+}
+/// Farthest solid extent from the body origin, valid in every orientation.
+/// Compound parts carry their own offsets, so transform scale cannot bound them.
+pub(crate) fn reach(collider: &Collider) -> f32 {
+    let local = collider.position_wrt_parent().copied().unwrap_or_default();
+    let bounds = collider.shape().compute_aabb(&local);
+    bounds.mins.abs().max(bounds.maxs.abs()).length()
+}
 pub(crate) fn admit(
     world: &EngineWorld,
     id: &str,
     body: &RigidBody,
+    colliders: &ColliderSet,
     request: &RotationMove,
     dt: f32,
 ) -> Result<(), KinematicOutcome> {
@@ -22,8 +35,11 @@ pub(crate) fn admit(
         .get::<crate::CharacterPlatform>(id)
         .ok_or(KinematicOutcome::UnsupportedBody)?;
     // A centered solid box makes the retained single COM segment exactly the
-    // center-translation/yaw path consumed by existing carrier sweeps.
-    if body.mass_properties().local_mprops.local_com != Vector::ZERO
+    // center-translation/yaw path consumed by existing carrier sweeps. Tilting
+    // platforms carry from complete endpoint poses, so any center is admitted.
+    if (!policy.tilting
+        && (body.mass_properties().local_mprops.local_com != Vector::ZERO
+            || request.axis != [0., 1., 0.]))
         || (!policy.rotating && request.angle != 0.)
     {
         return Err(KinematicOutcome::UnsupportedBody);
@@ -38,7 +54,15 @@ pub(crate) fn admit(
     .map_err(|_| KinematicOutcome::PoseOutOfRange)?;
     let speed = glam::Vec3::from_array(request.displacement) / dt;
     let turn = request.angle.abs() / dt;
-    let radius = glam::Vec2::new(t.scale[0], t.scale[2]).length() * 0.5;
+    let radius = if policy.tilting {
+        body.colliders()
+            .iter()
+            .filter_map(|h| colliders.get(*h))
+            .map(reach)
+            .fold(0., f32::max)
+    } else {
+        glam::Vec2::new(t.scale[0], t.scale[2]).length() * 0.5
+    };
     if !speed.is_finite()
         || speed.abs().max_element() > 10.
         || !turn.is_finite()
@@ -95,7 +119,11 @@ pub(crate) fn swept_push(
             continue;
         }
         let end = *body.next_position();
-        let radius = Vector::from_array(link.last_transform.scale).length() * 0.5;
+        let radius = if link.platform_policy.as_ref().is_some_and(|p| p.tilting) {
+            reach(platform)
+        } else {
+            Vector::from_array(link.last_transform.scale).length() * 0.5
+        };
         let min = body.translation().min(end.translation) - Vector::splat(radius);
         let max = body.translation().max(end.translation) + Vector::splat(radius);
         let start_bounds = collider.shape().compute_aabb(position);
@@ -108,7 +136,13 @@ pub(crate) fn swept_push(
             continue;
         }
         let motion =
-            NonlinearRigidMotion::new(*body.position(), Vector::ZERO, body.linvel(), body.angvel());
+            // Solver velocity describes the center of mass, not the body origin.
+            NonlinearRigidMotion::new(
+                *body.position(),
+                body.mass_properties().local_mprops.local_com,
+                body.linvel(),
+                body.angvel(),
+            );
         let Some(hit) = cast_shapes_nonlinear(
             &motion,
             platform.shape(),

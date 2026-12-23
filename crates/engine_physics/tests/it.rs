@@ -66,6 +66,8 @@ pub mod rope_break;
 pub mod terrain;
 #[path = "terrain_stream.rs"]
 pub mod terrain_stream;
+#[path = "tilting_platforms.rs"]
+pub mod tilting_platforms;
 #[path = "transform_constraints.rs"]
 pub mod transform_constraints;
 #[path = "vehicle_expansion.rs"]

@@ -1626,3 +1626,114 @@ fn parallel_character_vehicle_and_smoothing_exact_1t_mt_determinism() {
         .collect();
     assert_eq!(batch_paths, seq_paths);
 }
+
+#[test]
+fn tilting_platform_riders_match_sequential_order_exactly() {
+    const DECK: &str = "55200000-0000-4000-8000-000000000000";
+    let entity = |translation: [f32; 3], scale: [f32; 3], shape: &str| EntityDef {
+        label: shape.into(),
+        parent: None,
+        components: BTreeMap::from([
+            (
+                "engine.transform3d@1".into(),
+                json!(Transform {
+                    translation,
+                    scale,
+                    ..Default::default()
+                }),
+            ),
+            (
+                RIGID_BODY.into(),
+                json!(RigidBody {
+                    kind: "kinematic".into(),
+                    ..Default::default()
+                }),
+            ),
+            (COLLIDER.into(), json!({"shape": shape, "sensor": false})),
+        ]),
+    };
+    let mut deck = entity([0., -0.2, 0.], [24., 0.4, 8.], "box");
+    deck.components.insert(
+        CHARACTER_PLATFORM.into(),
+        json!({"rotating": true, "tilting": true}),
+    );
+    let mut entities = BTreeMap::from([(DECK.to_string(), deck)]);
+    // Sixteen riders 5 cm apart, half of them walking into their neighbours.
+    for i in 0..16usize {
+        let position = [(i % 8) as f32 * 0.85 - 3., 0.92, (i / 8) as f32 * 0.85];
+        let mut rider = entity(position, [0.8, 1.8, 0.8], "capsule");
+        rider.components.insert(
+            CHARACTER_CONTROLLER.into(),
+            json!(CharacterController::default()),
+        );
+        let speed = if i % 4 < 2 { 0. } else { 2. - i as f32 * 0.25 };
+        rider.components.insert(
+            CHARACTER_MOTOR.into(),
+            json!(CharacterMotor {
+                desired_velocity: [speed, 0.5 * speed],
+                jump: i == 5,
+                ..Default::default()
+            }),
+        );
+        entities.insert(format!("55210000-0000-4000-8000-{i:012}"), rider);
+    }
+    let scene = Scene {
+        schema_version: 1,
+        id: "55200000-0000-4000-8000-0000000000ff".into(),
+        label: "Tilting riders 1T vs MT".into(),
+        entities,
+    };
+    let make = || {
+        let mut b = EngineBuilder::new();
+        b.add_plugin(PhysicsPlugin).unwrap();
+        b.add_system(
+            engine_core::SystemDescriptor::new("test.tilt").before("physics.step"),
+            |world, context| {
+                use engine_core::kinematic_commands::*;
+                let done: Vec<_> = world
+                    .resource::<KinematicCommands<3>>()
+                    .unwrap()
+                    .records
+                    .iter()
+                    .filter(|record| record.outcome.is_some())
+                    .map(|record| record.id)
+                    .collect();
+                for id in done {
+                    acknowledge_kinematic_command::<3>(world, id)?;
+                }
+                // Rest every fourth stretch: riders then leave the shared frame.
+                if context.tick % 80 >= 60 {
+                    return Ok(());
+                }
+                let axis = if context.tick % 80 < 30 { 1. } else { -1. };
+                let deck = world.entity_lifetime(DECK).unwrap();
+                queue_platform_move(
+                    world,
+                    &deck,
+                    engine_core::rotation_move::RotationMove {
+                        displacement: [0.08, 0., 0.02],
+                        pivot: [0.; 3],
+                        axis: [0., 0., axis],
+                        angle: 0.003,
+                        max_pair_tests: 1024,
+                        max_samples: 1024,
+                    },
+                )
+                .map(|_| ())
+            },
+        )
+        .unwrap();
+        b.build(scene.clone(), 101).unwrap()
+    };
+    let (mut sequential, mut parallel) = (make(), make());
+    for _ in 0..160 {
+        character::set_force_sequential_character_sweeps(true);
+        sequential.step(InputState::default()).unwrap();
+        character::set_force_sequential_character_sweeps(false);
+        parallel.step(InputState::default()).unwrap();
+        assert_eq!(
+            sequential.state_hash().unwrap(),
+            parallel.state_hash().unwrap()
+        );
+    }
+}

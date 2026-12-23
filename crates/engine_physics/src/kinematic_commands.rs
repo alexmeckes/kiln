@@ -19,6 +19,14 @@ pub fn queue_kinematic_command(
     if !command_eligible(world, &target.entity_id, &command) {
         return Err("Kinematic command requires matching ordinary-body or explicit platform authority; controllers remain exclusive".into());
     }
+    if let KinematicCommand::MovePlatform { request } = &command
+        && request.axis != [0., 1., 0.]
+        && !crate::platform_motion::tilting(world, &target.entity_id)
+    {
+        return Err(
+            "Upright platform motion requires the +Y axis; other axes require tilting:true".into(),
+        );
+    }
     enqueue::<3>(world, target, command)
 }
 pub fn queue_platform_move(
@@ -278,7 +286,14 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
             body.recompute_mass_properties_from_colliders(&state.world.colliders);
             let com = body.mass_properties().local_mprops.local_com;
             if platform
-                && let Err(outcome) = crate::platform_motion::admit(world, id, &body, request, dt)
+                && let Err(outcome) = crate::platform_motion::admit(
+                    world,
+                    id,
+                    &body,
+                    &state.world.colliders,
+                    request,
+                    dt,
+                )
             {
                 r.outcome = Some(outcome);
                 continue;
