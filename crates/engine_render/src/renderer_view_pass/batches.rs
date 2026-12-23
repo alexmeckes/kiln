@@ -185,14 +185,8 @@ macro_rules! record_opaque_ops_impl {
                 state.material_slot = Some(material_slot);
             }
             if state.skin != Some(skin) {
-                $enc.set_bind_group(
-                    3,
-                    &skin
-                        .map(|i| &$renderer.skin_pool[i])
-                        .unwrap_or(&$renderer.identity_skin)
-                        .group,
-                    &[],
-                );
+                let offset = skin.map_or(0u32, |i| $renderer.skin_pool.dynamic_offset(i));
+                $enc.set_bind_group(3, $renderer.skin_pool.bind_group(), &[offset]);
                 state.skin = Some(skin);
             }
             if state.instance_source != Some(source) {
@@ -309,14 +303,8 @@ macro_rules! record_shadow_ops_impl {
                 state.material_slot = Some(material_slot);
             }
             if state.skin != Some(skin) {
-                $enc.set_bind_group(
-                    3,
-                    &skin
-                        .map(|i| &$renderer.skin_pool[i])
-                        .unwrap_or(&$renderer.identity_skin)
-                        .group,
-                    &[],
-                );
+                let offset = skin.map_or(0u32, |i| $renderer.skin_pool.dynamic_offset(i));
+                $enc.set_bind_group(3, $renderer.skin_pool.bind_group(), &[offset]);
                 state.skin = Some(skin);
             }
             if state.instance_source != Some(source) {
@@ -925,15 +913,10 @@ impl SceneRenderer {
             state.material_slot = Some(batch.material_slot);
         }
         if state.skin != Some(batch.skin) {
-            pass.set_bind_group(
-                3,
-                &batch
-                    .skin
-                    .map(|i| &self.skin_pool[i])
-                    .unwrap_or(&self.identity_skin)
-                    .group,
-                &[],
-            );
+            let offset = batch
+                .skin
+                .map_or(0u32, |i| self.skin_pool.dynamic_offset(i));
+            pass.set_bind_group(3, self.skin_pool.bind_group(), &[offset]);
             state.skin = Some(batch.skin);
         }
         if let Some(static_buf) = batch.static_instances.as_ref() {
@@ -1303,21 +1286,6 @@ impl SceneRenderer {
             Geometry::Asset(id, index) | Geometry::Morphed(id, index, _) => {
                 &self.assets.by_id(*id).parts[*index]
             }
-        }
-    }
-    pub(super) fn upload_skin(&mut self, slot: usize, palette: &skin::Palette) {
-        let matrices: [[[f32; 4]; 4]; engine_assets::MAX_JOINTS] =
-            std::array::from_fn(|i| palette[i].to_cols_array_2d());
-        let data: &[u8] = bytemuck::cast_slice(&matrices);
-        if let Some(existing) = self.skin_pool.get_mut(slot) {
-            if bytemuck::cast_slice::<_, u8>(&*existing.last_palette) != data {
-                self.queue.write_buffer(&existing.buffer, 0, data);
-                *existing.last_palette = matrices;
-            }
-        } else {
-            self.skin_pool
-                .push(skin_binding(&self.device, &self.skin_layout, palette));
-            self.skin_pool_generation = self.skin_pool_generation.wrapping_add(1);
         }
     }
     pub(super) fn upload_morph(&mut self, slot: usize, vertices: &[Vertex]) -> u32 {

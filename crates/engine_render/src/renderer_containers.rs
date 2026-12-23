@@ -256,10 +256,19 @@ pub(super) struct TextureAsset {
     pub(super) sprite_linear: wgpu::BindGroup,
     pub(super) bytes: usize,
 }
-pub(super) struct SkinBinding {
-    pub(super) buffer: wgpu::Buffer,
-    pub(super) group: wgpu::BindGroup,
-    pub(super) last_palette: Box<[[[f32; 4]; 4]; engine_assets::MAX_JOINTS]>,
+/// Deferred per-character skinning work queued during `collect_mesh_draws` and
+/// finalized/uploaded only if visible in the main camera or any active shadow frustum.
+pub(super) struct PendingSkinWork<'a> {
+    pub(super) slot_id: usize,
+    pub(super) entity: &'a RenderEntity,
+    pub(super) mesh_id: MeshId,
+    pub(super) skin_index: u32,
+    pub(super) world: Mat4,
+    pub(super) world_bounds: Option<(Vec3, Vec3)>,
+    pub(super) casts_shadow: bool,
+    pub(super) pose_unchanged: bool,
+    pub(super) morphed: bool,
+    pub(super) already_computed_in_collect: bool,
 }
 
 /// Bounded per-buffer upload cache that skips `queue.write_buffer` when a frame's
@@ -843,6 +852,9 @@ pub(super) struct ViewContainers {
     pub(super) shadow_frustum_visible: Vec<(usize, bool)>,
     pub(super) shadow_frustums: Vec<ShadowFrustumWork>,
     pub(super) shadow_cull_frustums: Vec<gpu_cull::ShadowCullFrustum>,
+    pub(super) pending_skins: Vec<PendingSkinWork<'static>>,
+    pub(super) skin_scratch: Vec<Mat4>,
+    pub(super) skin_shadow_frustums: Vec<gpu_bounds::FrustumPlanes>,
     pub(super) visible_instances: Vec<u32>,
     pub(super) bundle_ops: Vec<render_bundle::BundleDrawOp>,
     pub(super) bundle_op_batches: Vec<usize>,
@@ -905,6 +917,9 @@ impl ViewContainers {
         }
         self.shadow_frustums.clear();
         self.shadow_cull_frustums.clear();
+        self.pending_skins.clear();
+        self.skin_scratch.clear();
+        self.skin_shadow_frustums.clear();
         self.visible_instances.clear();
         if self.visible_instances.capacity() * std::mem::size_of::<u32>()
             > staging::PER_BUFFER_LIMIT

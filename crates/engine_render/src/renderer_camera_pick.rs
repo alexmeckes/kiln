@@ -532,7 +532,8 @@ impl SceneRenderer {
                                         .min_by(f32::total_cmp);
                                 }
                             }
-                            let points = skin::positions(&sampled, palette.as_ref(), model).ok()?;
+                            let points =
+                                skin::positions(&sampled, palette.as_deref(), model).ok()?;
                             let (min, max) = skin::bounds(points.iter().copied())?;
                             ray_bounds(origin, direction, min, max)?;
                             part.triangles
@@ -1139,7 +1140,7 @@ impl SceneRenderer {
                     &part.morph_weights,
                     entity.morph_weights.as_deref(),
                 )?,
-                palette.as_ref(),
+                palette.as_deref(),
                 transform,
             )? {
                 min = min.min(lo);

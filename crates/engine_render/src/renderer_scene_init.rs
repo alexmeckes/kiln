@@ -638,19 +638,13 @@ impl SceneRenderer {
                 visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(
-                        (engine_assets::MAX_JOINTS * 64) as u64,
-                    ),
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(skin::MAX_PALETTE_BYTES as u64),
                 },
                 count: None,
             }],
         });
-        let identity_skin = skin_binding(
-            &device,
-            &skin_layout,
-            &[Mat4::IDENTITY; engine_assets::MAX_JOINTS],
-        );
+        let skin_pool = skin_pool::SkinPool::new(&device, &skin_layout);
         let texture_layout = texture_gpu::layout(&device);
         let soft_layout = soft_particles::layout(&device);
         let white_image = texture::from_rgba(1, 1, vec![255; 4]);
@@ -1029,11 +1023,18 @@ impl SceneRenderer {
             lod_culled: 0,
             mesh_lod_receipts: Vec::new(),
             skin_layout,
-            identity_skin,
-            skin_pool: Vec::new(),
+            skin_pool,
             skin_draws: 0,
             toon_row_clamped: std::cell::Cell::new(0),
             skin_vertices: 0,
+            skin_palettes_uploaded: 0,
+            skin_palettes_skipped_unchanged: 0,
+            skin_palettes_skipped_culled: 0,
+            skin_bytes_uploaded: 0,
+            total_skin_palettes_uploaded: 0,
+            total_skin_palettes_skipped_unchanged: 0,
+            total_skin_palettes_skipped_culled: 0,
+            total_skin_bytes_uploaded: 0,
             texture_layout,
             soft_layout,
             environment_sampler,

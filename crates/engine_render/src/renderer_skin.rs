@@ -1,19 +1,61 @@
 //! Palette construction and CPU geometry use the same four-weight affine blend as WGSL.
 //! CPU work supports exact deformed picking/bounds; vertex deformation remains on the GPU.
-use super::{Vertex, transform::entity_matrix};
+use super::{Vertex, gpu_bounds, transform::entity_matrix};
 use engine_assets::{AssetNode, AssetSkin};
-use engine_core::RenderEntity;
+use engine_core::{RenderEntity, RenderSkin};
 use glam::{Mat3, Mat4, Vec3};
+use std::ops::{Deref, DerefMut};
 
 pub(super) const MAX_SKIN_BINDINGS: usize = 512;
 pub(super) const MAX_DEFORMED_VERTICES: usize = 2_000_000;
-pub(super) type Palette = [Mat4; engine_assets::MAX_JOINTS];
+/// Full 256-joint GPU uniform binding size (16 KiB), matching `arena.wgsl` and WebGL2 UBO limits.
+pub(super) const MAX_PALETTE_BYTES: usize =
+    engine_assets::MAX_JOINTS * std::mem::size_of::<[[f32; 4]; 4]>();
 
-pub(super) fn palette(
-    entity: &RenderEntity,
-    nodes: &[AssetNode],
-    skins: &[AssetSkin],
-) -> Result<Option<Palette>, String> {
+/// Compact active-joint skinning palette (`1..=MAX_JOINTS` matrices).
+/// Never allocates a full 16 KiB `[Mat4; 256]` array on the stack.
+#[derive(Clone, Debug)]
+pub(super) struct Palette {
+    matrices: Vec<Mat4>,
+}
+
+impl Palette {
+    #[cfg(test)]
+    pub(super) fn identity(joints: usize) -> Self {
+        Self {
+            matrices: vec![Mat4::IDENTITY; joints],
+        }
+    }
+}
+
+impl Deref for Palette {
+    type Target = [Mat4];
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.matrices
+    }
+}
+
+impl DerefMut for Palette {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.matrices
+    }
+}
+
+impl AsRef<[Mat4]> for Palette {
+    #[inline]
+    fn as_ref(&self) -> &[Mat4] {
+        &self.matrices
+    }
+}
+
+/// Validate structural mesh-node and skin binding metadata without computing matrices.
+pub(super) fn validate_binding<'a>(
+    entity: &'a RenderEntity,
+    nodes: &'a [AssetNode],
+    skins: &'a [AssetSkin],
+) -> Result<Option<(&'a AssetSkin, &'a RenderSkin)>, String> {
     let Some(index) = entity.mesh_node else {
         if entity.skin.is_some() || !skins.is_empty() {
             return Err("Skinned assets require an explicit mesh node and skin binding".into());
@@ -24,7 +66,7 @@ pub(super) fn palette(
         .get(index as usize)
         .filter(|n| n.active && n.mesh.is_some())
         .ok_or("Selected mesh node does not contain active geometry")?;
-    let Some(binding) = &entity.skin else {
+    let Some(binding) = entity.skin.as_deref() else {
         if node.skin.is_some() {
             return Err("Selected mesh node requires a skin binding".into());
         }
@@ -45,34 +87,119 @@ pub(super) fn palette(
             "Runtime skin palette must match the complete source joint order and size".into(),
         );
     }
-    let inverse_mesh = entity_matrix(entity).inverse();
+    Ok(Some((skin, binding)))
+}
+
+/// Compute only the active `joint_worlds.len()` skin matrices directly into reusable `out_mat4`
+/// and (optionally) packed raw GPU staging `out_raw`, avoiding any 16 KiB stack allocations.
+pub(super) fn write_palette_matrices(
+    world: Mat4,
+    joint_worlds: &[[[f32; 4]; 4]],
+    inv_binds: &[[[f32; 4]; 4]],
+    out_mat4: &mut Vec<Mat4>,
+    mut out_raw: Option<&mut [[[f32; 4]; 4]]>,
+) -> Result<(), String> {
+    let inverse_mesh = world.inverse();
     if !inverse_mesh.is_finite() {
         return Err("Skinned mesh world matrix must be invertible".into());
     }
-    let mut result = [Mat4::IDENTITY; engine_assets::MAX_JOINTS];
-    for (index, (world, bind)) in binding
-        .joint_world_matrices
-        .iter()
-        .zip(&skin.inverse_bind_matrices)
-        .enumerate()
-    {
+    out_mat4.clear();
+    out_mat4.reserve(joint_worlds.len());
+    for (index, (joint_world, bind)) in joint_worlds.iter().zip(inv_binds).enumerate() {
         let matrix =
-            inverse_mesh * Mat4::from_cols_array_2d(world) * Mat4::from_cols_array_2d(bind);
+            inverse_mesh * Mat4::from_cols_array_2d(joint_world) * Mat4::from_cols_array_2d(bind);
         if !matrix.is_finite() || !matrix.inverse().is_finite() {
             return Err(format!(
                 "Skin palette joint {index} is nonfinite or singular"
             ));
         }
-        result[index] = matrix;
+        out_mat4.push(matrix);
+        if let Some(raw) = out_raw.as_deref_mut() {
+            raw[index] = matrix.to_cols_array_2d();
+        }
     }
-    Ok(Some(result))
+    Ok(())
 }
 
-pub(super) fn blend(vertex: &Vertex, palette: &Palette) -> Mat4 {
-    palette[vertex.joints[0] as usize] * vertex.weights[0]
-        + palette[vertex.joints[1] as usize] * vertex.weights[1]
-        + palette[vertex.joints[2] as usize] * vertex.weights[2]
-        + palette[vertex.joints[3] as usize] * vertex.weights[3]
+/// Compute a mathematically conservative world-space AABB enclosing all four-weight convex blends
+/// of `[local_min, local_max]` across `joint_worlds * inv_binds` in `O(joints)` time.
+/// Returns `None` if any matrix or bound is non-finite (failing open to visible).
+pub(super) fn conservative_world_bounds(
+    local_min: Vec3,
+    local_max: Vec3,
+    joint_worlds: &[[[f32; 4]; 4]],
+    inv_binds: &[[[f32; 4]; 4]],
+) -> Option<(Vec3, Vec3)> {
+    if !local_min.is_finite() || !local_max.is_finite() || joint_worlds.is_empty() {
+        return None;
+    }
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for (joint_world, bind) in joint_worlds.iter().zip(inv_binds) {
+        let world_skin = Mat4::from_cols_array_2d(joint_world) * Mat4::from_cols_array_2d(bind);
+        if !world_skin.is_finite() {
+            return None;
+        }
+        let (jmin, jmax) = gpu_bounds::transform_aabb(local_min, local_max, world_skin);
+        if !jmin.is_finite() || !jmax.is_finite() {
+            return None;
+        }
+        min = min.min(jmin);
+        max = max.max(jmax);
+    }
+    if !min.is_finite() || !max.is_finite() {
+        return None;
+    }
+    // Generous ULP/weight-normalization safety pad so convex-hull rounding never falsely culls.
+    let pad = ((max - min) + Vec3::ONE) * 1e-3;
+    Some((min - pad, max + pad))
+}
+
+pub(super) fn palette_into(
+    entity: &RenderEntity,
+    nodes: &[AssetNode],
+    skins: &[AssetSkin],
+    out: &mut Vec<Mat4>,
+) -> Result<Option<usize>, String> {
+    let Some((skin, binding)) = validate_binding(entity, nodes, skins)? else {
+        out.clear();
+        return Ok(None);
+    };
+    write_palette_matrices(
+        entity_matrix(entity),
+        &binding.joint_world_matrices,
+        &skin.inverse_bind_matrices,
+        out,
+        None,
+    )?;
+    Ok(Some(skin.joints.len()))
+}
+
+pub(super) fn palette(
+    entity: &RenderEntity,
+    nodes: &[AssetNode],
+    skins: &[AssetSkin],
+) -> Result<Option<Palette>, String> {
+    let mut matrices = Vec::new();
+    match palette_into(entity, nodes, skins, &mut matrices)? {
+        Some(_) => Ok(Some(Palette { matrices })),
+        None => Ok(None),
+    }
+}
+
+#[inline]
+fn joint_matrix(palette: &[Mat4], joint: u16) -> Mat4 {
+    palette
+        .get(joint as usize)
+        .copied()
+        .unwrap_or(Mat4::IDENTITY)
+}
+
+pub(super) fn blend(vertex: &Vertex, palette: &[Mat4]) -> Mat4 {
+    joint_matrix(palette, vertex.joints[0]) * vertex.weights[0]
+        + joint_matrix(palette, vertex.joints[1]) * vertex.weights[1]
+        + joint_matrix(palette, vertex.joints[2]) * vertex.weights[2]
+        + joint_matrix(palette, vertex.joints[3]) * vertex.weights[3]
 }
 
 fn validate_linear(skin: Mat4) -> Result<(), String> {
@@ -96,7 +223,7 @@ fn validate_linear(skin: Mat4) -> Result<(), String> {
 #[inline]
 fn deform_local(
     vertex: &Vertex,
-    palette: &Palette,
+    palette: &[Mat4],
     joint_valid: &mut [u8; engine_assets::MAX_JOINTS],
 ) -> Result<Vec3, String> {
     // Single-bone vertices avoid the 4-matrix blend and validate each joint's
@@ -107,10 +234,12 @@ fn deform_local(
         && vertex.weights[3] == 0.
     {
         let joint = vertex.joints[0] as usize;
-        let matrix = palette[joint];
-        if joint_valid[joint] == 0 {
+        let matrix = joint_matrix(palette, vertex.joints[0]);
+        if joint < joint_valid.len() && joint_valid[joint] == 0 {
             validate_linear(matrix)?;
             joint_valid[joint] = 1;
+        } else if joint >= joint_valid.len() {
+            validate_linear(matrix)?;
         }
         return Ok(matrix.transform_point3(vertex.position.into()));
     }
@@ -124,7 +253,7 @@ const PARALLEL_SKIN_MIN_CHUNK: usize = 256;
 
 pub(super) fn positions(
     vertices: &[Vertex],
-    palette: Option<&Palette>,
+    palette: Option<&[Mat4]>,
     model: Mat4,
 ) -> Result<Vec<Vec3>, String> {
     positions_impl(vertices, palette, model, true)
@@ -132,7 +261,7 @@ pub(super) fn positions(
 
 fn positions_impl(
     vertices: &[Vertex],
-    palette: Option<&Palette>,
+    palette: Option<&[Mat4]>,
     model: Mat4,
     allow_parallel: bool,
 ) -> Result<Vec<Vec3>, String> {
@@ -183,7 +312,7 @@ fn positions_impl(
 
 pub(super) fn positions_bounds(
     vertices: &[Vertex],
-    palette: Option<&Palette>,
+    palette: Option<&[Mat4]>,
     model: Mat4,
 ) -> Result<Option<(Vec3, Vec3)>, String> {
     positions_bounds_impl(vertices, palette, model, true)
@@ -191,7 +320,7 @@ pub(super) fn positions_bounds(
 
 fn positions_bounds_impl(
     vertices: &[Vertex],
-    palette: Option<&Palette>,
+    palette: Option<&[Mat4]>,
     model: Mat4,
     allow_parallel: bool,
 ) -> Result<Option<(Vec3, Vec3)>, String> {
@@ -251,7 +380,7 @@ fn positions_bounds_impl(
 
 pub(super) fn validate_skin(
     vertices: &[Vertex],
-    palette: &Palette,
+    palette: &[Mat4],
     model: Mat4,
 ) -> Result<(), String> {
     validate_skin_impl(vertices, palette, model, true)
@@ -259,7 +388,7 @@ pub(super) fn validate_skin(
 
 fn validate_skin_impl(
     vertices: &[Vertex],
-    palette: &Palette,
+    palette: &[Mat4],
     model: Mat4,
     allow_parallel: bool,
 ) -> Result<(), String> {
@@ -333,9 +462,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn palette_avoids_16kib_stack_allocation() {
+        assert_eq!(MAX_PALETTE_BYTES, 256 * 64);
+        assert!(std::mem::size_of::<Palette>() <= 64);
+    }
+
+    #[test]
     fn parallel_skinning_positions_bounds_and_validation_match_sequential_bit_for_bit() {
         let count = 4_096usize;
-        let mut palette = [Mat4::IDENTITY; engine_assets::MAX_JOINTS];
+        let mut palette = Palette::identity(8);
         for (j, slot) in palette.iter_mut().enumerate().take(8) {
             let angle = (j as f32 + 1.0) * 0.23;
             *slot = Mat4::from_translation(Vec3::new(j as f32 * 0.4, -0.2, 0.1 * j as f32))
@@ -414,5 +549,51 @@ mod tests {
             validate_skin_impl(&vertices, &palette, model, true).unwrap_err(),
             validate_skin_impl(&vertices, &palette, model, false).unwrap_err()
         );
+    }
+
+    #[test]
+    fn conservative_world_bounds_encloses_exact_deformed_vertices() {
+        let joint_worlds = [
+            Mat4::from_translation(Vec3::new(10.0, 2.0, -4.0)).to_cols_array_2d(),
+            (Mat4::from_translation(Vec3::new(10.5, 4.0, -3.5)) * Mat4::from_rotation_z(0.4))
+                .to_cols_array_2d(),
+            (Mat4::from_translation(Vec3::new(11.0, 6.0, -3.0)) * Mat4::from_rotation_y(0.7))
+                .to_cols_array_2d(),
+            (Mat4::from_translation(Vec3::new(9.5, 7.5, -4.5)) * Mat4::from_rotation_x(-0.3))
+                .to_cols_array_2d(),
+        ];
+        let inv_binds = [
+            Mat4::IDENTITY.to_cols_array_2d(),
+            Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0)).to_cols_array_2d(),
+            Mat4::from_translation(Vec3::new(0.0, -2.0, 0.0)).to_cols_array_2d(),
+            Mat4::from_translation(Vec3::new(0.0, -3.0, 0.0)).to_cols_array_2d(),
+        ];
+        let local_min = Vec3::new(-0.5, 0.0, -0.5);
+        let local_max = Vec3::new(0.5, 3.0, 0.5);
+        let (cmin, cmax) =
+            conservative_world_bounds(local_min, local_max, &joint_worlds, &inv_binds).unwrap();
+        let world = Mat4::from_translation(Vec3::new(10.0, 2.0, -4.0));
+        let mut pal = Vec::new();
+        write_palette_matrices(world, &joint_worlds, &inv_binds, &mut pal, None).unwrap();
+        let verts: Vec<Vertex> = (0..64)
+            .map(|i| Vertex {
+                position: [
+                    -0.5 + (i % 4) as f32 / 3.0,
+                    (i / 16) as f32,
+                    -0.5 + ((i / 4) % 4) as f32 / 3.0,
+                ],
+                normal: [0.0, 1.0, 0.0],
+                uv: [0.0, 0.0],
+                uv1: [0.0, 0.0],
+                joints: [0, 1, 2, 3],
+                weights: [0.4, 0.3, 0.2, 0.1],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            })
+            .collect();
+        let (emin, emax) = positions_bounds(&verts, Some(&pal), world)
+            .unwrap()
+            .unwrap();
+        assert!(cmin.x <= emin.x && cmin.y <= emin.y && cmin.z <= emin.z);
+        assert!(cmax.x >= emax.x && cmax.y >= emax.y && cmax.z >= emax.z);
     }
 }
