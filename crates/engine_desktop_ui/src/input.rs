@@ -28,7 +28,7 @@ impl NativeUi {
     }
 
     pub fn pointer_move(&mut self, point: [f32; 2]) {
-        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.bump_non_scroll_interaction();
         let point = self.layout_point(point);
         if point.iter().all(|value| value.is_finite()) {
             self.widgets.pointer_move(point, &self.frame.layout);
@@ -46,14 +46,14 @@ impl NativeUi {
 
     /// Hover ends at the window boundary without releasing an owned drag/click.
     pub fn pointer_leave(&mut self) {
-        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.bump_non_scroll_interaction();
         self.popup_pointer = None;
         self.widgets.cancel_button_presses();
     }
 
     /// One primary pointer is supported. Returns whether authored UI owns it.
     pub fn pointer_button(&mut self, down: bool) -> bool {
-        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.bump_non_scroll_interaction();
         if down {
             if let Some(id) = self.hit(self.pointer, true) {
                 self.released.remove(&id);
@@ -152,7 +152,7 @@ impl NativeUi {
     /// At most ten independently captured controls. Ownership begins on touch
     /// down and never jumps to another control while a finger is held.
     pub fn touch(&mut self, finger: u64, phase: TouchPhase, point: [f32; 2]) -> bool {
-        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.bump_non_scroll_interaction();
         self.touch_at(
             finger,
             phase,
@@ -374,7 +374,7 @@ impl NativeUi {
     }
 
     pub fn text_input(&mut self, text: &str) -> bool {
-        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.bump_non_scroll_interaction();
         self.focused
             .as_ref()
             .is_some_and(|id| self.widgets.text(id, text))
@@ -399,7 +399,7 @@ impl NativeUi {
             .is_some_and(|id| self.widgets.is_text(id))
     }
     pub fn key(&mut self, code: &str, down: bool, repeat: bool, shift: bool) -> bool {
-        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.bump_non_scroll_interaction();
         if down && self.collection_touch.entity.is_some() {
             self.collection_touch_command(
                 &self.frame.layout.clone(),
@@ -642,7 +642,7 @@ impl NativeUi {
         {
             return Ok(InputState::default());
         }
-        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.bump_non_scroll_interaction();
         let mut layout = engine_features::resolve_world_ui_layout_projected(
             world,
             &UiLayoutRequest {

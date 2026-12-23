@@ -58,7 +58,7 @@ pub(super) fn dimension(node: &Node, axis: usize, available: f32, stretch: bool)
 #[allow(clippy::too_many_arguments)]
 pub(super) fn flow_sizes_into(
     tree: &Tree,
-    children: &[&str],
+    children: &[usize],
     axis: usize,
     available: f32,
     cross_available: f32,
@@ -71,8 +71,8 @@ pub(super) fn flow_sizes_into(
     let allocs_base = scratch.fill_allocs.len();
     scratch.floats.resize(sizes_base + children.len(), 0.);
     let mut remaining = available - gap * children.len().saturating_sub(1) as f32;
-    for (index, &id) in children.iter().enumerate() {
-        let node = &tree.nodes[id];
+    for (index, &child_idx) in children.iter().enumerate() {
+        let node = &tree.nodes[child_idx];
         if let Some(UiLength {
             kind: UiLengthKind::Fill,
             value,
@@ -240,8 +240,8 @@ pub(super) fn height_at_width(
             // those position content after its natural size is known.
             let child_height = if node.layout.direction == UiDirection::Overlay {
                 let mut height: f32 = 0.;
-                for &id in &node.children {
-                    let child = &tree.nodes[id];
+                for &child_idx in &node.children {
+                    let child = &tree.nodes[child_idx];
                     let child_width = dimension(child, 0, inner_width, false);
                     height = height.max(
                         height_at_width(tree, child, 0., child_width, false, scratch)?
@@ -294,8 +294,8 @@ pub(super) fn child_rects_into(
 ) -> Result<usize, String> {
     if node.layout.direction == UiDirection::Overlay {
         let out_base = scratch.child_rects.len();
-        for (slot, &id) in node.children.iter().enumerate() {
-            let child = &tree.nodes[id];
+        for (slot, &child_idx) in node.children.iter().enumerate() {
+            let child = &tree.nodes[child_idx];
             let width = dimension(child, 0, inner[2], false);
             let h = match height_at_width(tree, child, inner[3], width, false, scratch) {
                 Ok(h) => h,
@@ -335,8 +335,8 @@ pub(super) fn grid_rects_into(
     let mut y = inner[1];
     for (row_idx, row) in node.children.chunks(columns).enumerate() {
         let heights_base = scratch.floats.len();
-        for (column, &id) in row.iter().enumerate() {
-            let child = &tree.nodes[id];
+        for (column, &child_idx) in row.iter().enumerate() {
+            let child = &tree.nodes[child_idx];
             let col_w = scratch.floats[widths_base + column];
             let width = dimension(child, 0, col_w, node.layout.align == UiAlign::Stretch);
             let h = match height_at_width(tree, child, inner[3], width, false, scratch) {
@@ -355,8 +355,8 @@ pub(super) fn grid_rects_into(
             .fold(0., f32::max);
         let mut x = inner[0];
         let row_slot_base = row_idx * columns;
-        for (column, &id) in row.iter().enumerate() {
-            let child = &tree.nodes[id];
+        for (column, &child_idx) in row.iter().enumerate() {
+            let child = &tree.nodes[child_idx];
             let col_w = scratch.floats[widths_base + column];
             let cell_h = scratch.floats[heights_base + column];
             let width = dimension(child, 0, col_w, node.layout.align == UiAlign::Stretch);
@@ -401,8 +401,8 @@ pub(super) fn flow_rects_into(
     let lines_base = scratch.line_ranges.len();
     let mut line_start = 0;
     let mut used = 0.;
-    for (index, &id) in node.children.iter().enumerate() {
-        let child = &tree.nodes[id];
+    for (index, &child_idx) in node.children.iter().enumerate() {
+        let child = &tree.nodes[child_idx];
         let basis = if [child.layout.width, child.layout.height][axis]
             .is_some_and(|l| l.kind == UiLengthKind::Fill)
         {
@@ -459,8 +459,8 @@ pub(super) fn flow_rects_into(
             }
         };
         if axis == 1 {
-            for (index, &id) in line.iter().enumerate() {
-                let child = &tree.nodes[id];
+            for (index, &child_idx) in line.iter().enumerate() {
+                let child = &tree.nodes[child_idx];
                 if child
                     .layout
                     .height
@@ -481,8 +481,8 @@ pub(super) fn flow_rects_into(
             }
         }
         let cross_base = scratch.floats.len();
-        for (index, &id) in line.iter().enumerate() {
-            let child = &tree.nodes[id];
+        for (index, &child_idx) in line.iter().enumerate() {
+            let child = &tree.nodes[child_idx];
             let main_size = scratch.floats[sizes_base + index];
             let cross_size = if cross == 1 {
                 match height_at_width(tree, child, inner[3], main_size, stretch_cross, scratch) {
@@ -506,8 +506,8 @@ pub(super) fn flow_rects_into(
                 .copied()
                 .fold(0., f32::max);
             if cross == 1 && align == UiAlign::Stretch {
-                for (index, &id) in line.iter().enumerate() {
-                    let child = &tree.nodes[id];
+                for (index, &child_idx) in line.iter().enumerate() {
+                    let child = &tree.nodes[child_idx];
                     let stretchable = child.layout.height.is_none()
                         || child
                             .layout
@@ -541,8 +541,8 @@ pub(super) fn flow_rects_into(
             } else {
                 0.
             };
-        for (index, &id) in line.iter().enumerate() {
-            let child = &tree.nodes[id];
+        for (index, &child_idx) in line.iter().enumerate() {
+            let child = &tree.nodes[child_idx];
             let main_size = scratch.floats[sizes_base + index];
             let cross_size = scratch.floats[cross_base + index];
             let offset = match align {
@@ -576,14 +576,14 @@ pub(super) fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-pub(super) fn geometry<'a>(
-    tree: &Tree<'a>,
-    id: &'a str,
+pub(super) fn geometry(
+    tree: &Tree<'_>,
+    idx: usize,
     rect: [f32; 4],
-    output: &mut BTreeMap<&'a str, Geometry>,
+    output: &mut [Option<Geometry>],
     scratch: &mut UiLayoutScratch,
 ) -> Result<[f32; 4], String> {
-    let node = &tree.nodes[id];
+    let node = &tree.nodes[idx];
     let inner = inner_rect(rect, node.layout.padding);
     let text = node
         .text
@@ -610,10 +610,10 @@ pub(super) fn geometry<'a>(
     });
     let rects_base = child_rects_into(tree, node, inner, None, None, scratch)?;
     let rects_end = scratch.child_rects.len();
-    for idx in rects_base..rects_end {
-        let (slot, child_rect) = scratch.child_rects[idx];
-        let child = node.children[slot];
-        let child_extent = match geometry(tree, child, child_rect, output, scratch) {
+    for slot_idx in rects_base..rects_end {
+        let (slot, child_rect) = scratch.child_rects[slot_idx];
+        let child_idx = node.children[slot];
+        let child_extent = match geometry(tree, child_idx, child_rect, output, scratch) {
             Ok(ext) => ext,
             Err(err) => {
                 scratch.child_rects.truncate(rects_base);
@@ -634,16 +634,13 @@ pub(super) fn geometry<'a>(
         || extent[1] + extent[3] > inner[1] + inner[3] + OVERFLOW_EPSILON
         || node.layout.padding[1] + node.layout.padding[3] > rect[2] + OVERFLOW_EPSILON
         || node.layout.padding[0] + node.layout.padding[2] > rect[3] + OVERFLOW_EPSILON;
-    output.insert(
-        id,
-        Geometry {
-            text,
-            rect,
-            inner,
-            content_size,
-            overflows,
-        },
-    );
+    output[idx] = Some(Geometry {
+        text,
+        rect,
+        inner,
+        content_size,
+        overflows,
+    });
     if node.layout.overflow == UiOverflow::Visible {
         Ok(union(rect, extent))
     } else {

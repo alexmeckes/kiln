@@ -452,6 +452,9 @@ impl Player {
         self.renderer.replace(candidate);
         self.surface_size = physical;
         self.ui_upload.invalidate();
+        self.ui.invalidate_gpu_atlas();
+        self.gpu_ui = gpu_ui::GpuUiRenderer::default_headless().ok();
+        self.gpu_ui_active = false;
         self.last_ui_views_key = None;
         self.pixel_fit_stale = true;
         self.recovery_clock_reset = true;
@@ -555,71 +558,120 @@ impl Player {
             Default::default()
         };
         self.ui.set_device(Some(device));
-        let prev_upload_key = self.ui_upload.last_paint_key();
-        let (frame, ui_dirty_rects) = self.ui.render_with_projected_images_cached_dirty(
-            engine.world(),
-            self.size[0],
-            self.size[1],
-            &self.resources.ui_images,
-            &projections,
-            ui_world_key,
-            prev_upload_key,
-        )?;
-        let ui_views_key = (frame.paint_key, (self.scale as f32).to_bits());
-        if self.last_ui_views_key != Some(ui_views_key) {
-            self.renderer
-                .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
-            self.last_ui_views_key = Some(ui_views_key);
-        }
-        let overlay = frame.surface_overlay(overlay_surface);
-        let dirty_hints = (!overlay.oversized && overlay.size == [frame.width, frame.height])
-            .then_some(ui_dirty_rects)
-            .flatten();
-        self.renderer
-            .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
         self.perf_overlay.observe_presented_frame(Instant::now());
-        if self.perf_overlay.enabled {
-            let stats = self.renderer.frame_stats();
-            let ready = self.perf_hud.prepare_into(
-                overlay.size,
-                &self.perf_overlay,
-                engine.presentation_ref().len(),
-                Some(stats),
-                self.runtime.coop_stats(),
-                self.runtime.udp_coop_stats(),
-                self.hot_reloader.as_ref().map(SceneHotReloader::stats),
-            );
-            let hud_rect = ready.then(|| self.perf_hud.rect()).flatten();
-            let perf_ref = &self.perf_overlay;
-            let hud_ref = &self.perf_hud;
-            self.ui_upload.upload_with_hints_and_hud(
-                &mut self.renderer,
-                overlay.size,
-                &overlay.rgba,
-                frame.paint_key,
-                dirty_hints,
-                hud_rect,
-                &mut self.perf_overlay_scratch,
-                |buf, rect| {
-                    if ready {
-                        hud_ref.stamp_into_region(buf, rect, overlay.size, perf_ref);
+        let mut handled_by_gpu_ui = false;
+        if !self.perf_overlay.enabled && self.gpu_ui.is_some() {
+            let draw_list = self.ui.emit_gpu_draw_list_cached(
+                engine.world(),
+                self.size[0],
+                self.size[1],
+                &self.resources.ui_images,
+                &projections,
+                Some(ui_world_key),
+            )?;
+            if draw_list.eligible {
+                let ui_views_key = (draw_list.paint_key, (self.scale as f32).to_bits());
+                if self.last_ui_views_key != Some(ui_views_key) {
+                    self.renderer
+                        .set_ui_views(draw_list.layout.view_surfaces(self.scale as f32)?)?;
+                    self.last_ui_views_key = Some(ui_views_key);
+                }
+                if let Some(gpu_ui) = &mut self.gpu_ui {
+                    let stats = gpu_ui.render_offscreen(
+                        [draw_list.width, draw_list.height],
+                        draw_list.quads,
+                        draw_list.atlas_uploads,
+                        draw_list.atlas_reset,
+                        draw_list.atlas_size,
+                        Some(draw_list.paint_key),
+                    )?;
+                    if !self.gpu_ui_active {
+                        self.renderer.clear_ui_overlay();
+                        self.gpu_ui_active = true;
+                    } else {
+                        self.renderer.mark_ui_overlay_skipped();
                     }
-                },
-            )?;
-        } else {
-            if !self.perf_overlay_scratch.is_empty() {
-                self.perf_overlay_scratch = Vec::new();
+                    self.ui_upload.record_gpu_ui_frame(
+                        stats.quads,
+                        stats.atlas_uploads,
+                        stats.bytes_uploaded,
+                        !draw_list.changed,
+                    );
+                    handled_by_gpu_ui = true;
+                }
             }
-            self.ui_upload.upload_with_hints_and_hud(
-                &mut self.renderer,
-                overlay.size,
-                &overlay.rgba,
-                frame.paint_key,
-                dirty_hints,
-                None,
-                &mut self.perf_overlay_scratch,
-                |_, _| {},
+        }
+        if !handled_by_gpu_ui {
+            if self.gpu_ui_active {
+                self.ui_upload.invalidate();
+                self.gpu_ui_active = false;
+            }
+            let prev_upload_key = self.ui_upload.last_paint_key();
+            let (frame, ui_dirty_rects) = self.ui.render_with_projected_images_cached_dirty(
+                engine.world(),
+                self.size[0],
+                self.size[1],
+                &self.resources.ui_images,
+                &projections,
+                ui_world_key,
+                prev_upload_key,
             )?;
+            let ui_views_key = (frame.paint_key, (self.scale as f32).to_bits());
+            if self.last_ui_views_key != Some(ui_views_key) {
+                self.renderer
+                    .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
+                self.last_ui_views_key = Some(ui_views_key);
+            }
+            let overlay = frame.surface_overlay(overlay_surface);
+            let dirty_hints = (!overlay.oversized && overlay.size == [frame.width, frame.height])
+                .then_some(ui_dirty_rects)
+                .flatten();
+            self.renderer
+                .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
+            self.ui_upload.record_cpu_fallback_frame();
+            if self.perf_overlay.enabled {
+                let stats = self.renderer.frame_stats();
+                let ready = self.perf_hud.prepare_into(
+                    overlay.size,
+                    &self.perf_overlay,
+                    engine.presentation_ref().len(),
+                    Some(stats),
+                    self.runtime.coop_stats(),
+                    self.runtime.udp_coop_stats(),
+                    self.hot_reloader.as_ref().map(SceneHotReloader::stats),
+                );
+                let hud_rect = ready.then(|| self.perf_hud.rect()).flatten();
+                let perf_ref = &self.perf_overlay;
+                let hud_ref = &self.perf_hud;
+                self.ui_upload.upload_with_hints_and_hud(
+                    &mut self.renderer,
+                    overlay.size,
+                    &overlay.rgba,
+                    frame.paint_key,
+                    dirty_hints,
+                    hud_rect,
+                    &mut self.perf_overlay_scratch,
+                    |buf, rect| {
+                        if ready {
+                            hud_ref.stamp_into_region(buf, rect, overlay.size, perf_ref);
+                        }
+                    },
+                )?;
+            } else {
+                if !self.perf_overlay_scratch.is_empty() {
+                    self.perf_overlay_scratch = Vec::new();
+                }
+                self.ui_upload.upload_with_hints_and_hud(
+                    &mut self.renderer,
+                    overlay.size,
+                    &overlay.rgba,
+                    frame.paint_key,
+                    dirty_hints,
+                    None,
+                    &mut self.perf_overlay_scratch,
+                    |_, _| {},
+                )?;
+            }
         }
         self.input.set_keyboard_captured(self.ui.input_captured());
         self.renderer.set_presentation_tick(

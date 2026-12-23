@@ -83,7 +83,12 @@ impl crate::ui_source::UiComponent for UiProgress {
             .all(|v| v.is_finite())
     }
 }
-pub(crate) fn resolve(source: UiSource<'_>, id: &str) -> Result<Option<UiProgress>, String> {
+pub(crate) fn resolve_with_bindings(
+    source: UiSource<'_>,
+    id: &str,
+    typed_bindings: Option<&crate::ui_layout::UiTypedBindings>,
+    json_cache: &mut Vec<(String, serde_json::Value)>,
+) -> Result<Option<UiProgress>, String> {
     let Some(progress) = source.component::<UiProgress>(id, UI_PROGRESS)? else {
         return Ok(None);
     };
@@ -92,11 +97,32 @@ pub(crate) fn resolve(source: UiSource<'_>, id: &str) -> Result<Option<UiProgres
     // Authored inspection displays the authored fallback; live inspection reads
     // exactly the current resource without ticking or retaining another value.
     if let (Some(binding), UiSource::World(world)) = (&progress.binding, source) {
-        let resource = world.resource_json(&binding.resource)?;
-        let value = resource
-            .pointer(&binding.pointer)
-            .and_then(|v| v.as_f64())
-            .ok_or("UI progress binding must resolve to a numeric scalar")?;
+        let typed = typed_bindings
+            .and_then(|tb| {
+                tb.resolve(world, &binding.resource, &binding.pointer)
+                    .transpose()
+            })
+            .transpose()?;
+        let value = if let Some(bound_val) = typed {
+            bound_val
+                .as_f64()
+                .ok_or("UI progress binding must resolve to a numeric scalar")?
+        } else {
+            let resource = if let Some((_, cached)) = json_cache
+                .iter()
+                .find(|(name, _)| name == &binding.resource)
+            {
+                cached
+            } else {
+                let encoded = world.resource_json(&binding.resource)?;
+                json_cache.push((binding.resource.clone(), encoded));
+                &json_cache.last().unwrap().1
+            };
+            resource
+                .pointer(&binding.pointer)
+                .and_then(|v| v.as_f64())
+                .ok_or("UI progress binding must resolve to a numeric scalar")?
+        };
         progress.value = value as f32;
         validate_ui_progress(&progress)?;
     }

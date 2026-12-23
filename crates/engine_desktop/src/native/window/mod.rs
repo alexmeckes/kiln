@@ -28,6 +28,7 @@ use tao::{
     window::{Fullscreen, Window, WindowBuilder},
 };
 
+pub(crate) mod gpu_ui;
 mod host_loop;
 #[path = "../window_hud.rs"]
 mod hud;
@@ -398,6 +399,8 @@ struct Player {
     audio: NativeAudio,
     ui: NativeUi,
     ui_upload: DesktopUiUpload,
+    gpu_ui: Option<gpu_ui::GpuUiRenderer>,
+    gpu_ui_active: bool,
     input: NativeInput,
     gamepads: crate::native_gamepad::NativeGamepads,
     controller_ui: crate::native_gamepad::ControllerUi,
@@ -669,6 +672,8 @@ pub(super) fn run(
         audio,
         ui: NativeUi::new(),
         ui_upload: DesktopUiUpload::default(),
+        gpu_ui: gpu_ui::GpuUiRenderer::default_headless().ok(),
+        gpu_ui_active: false,
         input: NativeInput::default(),
         gamepads: crate::native_gamepad::NativeGamepads::new()?,
         controller_ui: Default::default(),

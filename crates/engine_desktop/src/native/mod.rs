@@ -30,6 +30,8 @@ mod mobile_viewport;
 mod runtime;
 pub(crate) mod ui_upload;
 #[cfg(feature = "native")]
+pub use ui_upload::UiUploadTelemetry;
+#[cfg(feature = "native")]
 mod window;
 #[cfg(feature = "native")]
 use crate::RendererBackend;
@@ -38,6 +40,8 @@ pub use runtime::{PlayerRuntime, SlotSave};
 #[cfg(feature = "native")]
 use serde_json::json;
 use std::path::PathBuf;
+#[cfg(feature = "native")]
+pub use window::gpu_ui::{GPU_UI_WGSL, GpuUiRenderer, GpuUiUploadStats};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WindowMode {
     #[default]

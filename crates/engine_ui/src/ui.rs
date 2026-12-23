@@ -165,6 +165,187 @@ fn binding_tokens(format: &str) -> Result<Vec<(usize, usize, TokenKind)>, String
     Ok(tokens)
 }
 
+/// Zero-DOM typed scalar value for direct UI resource bindings without intermediate
+/// `serde_json::Value` tree allocation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiBoundValue<'a> {
+    Str(std::borrow::Cow<'a, str>),
+    I64(i64),
+    U64(u64),
+    F32(f32),
+    F64(f64),
+    Bool(bool),
+    Null,
+}
+
+impl UiBoundValue<'_> {
+    pub fn as_f64(&self) -> Option<f64> {
+        match *self {
+            Self::I64(v) => Some(v as f64),
+            Self::U64(v) => Some(v as f64),
+            Self::F32(v) => v.is_finite().then_some(f64::from(v)),
+            Self::F64(v) => v.is_finite().then_some(v),
+            _ => None,
+        }
+    }
+
+    pub fn hash_into_u64(&self, h0: &mut u64, h1: &mut u64) {
+        let mix = |a: &mut u64, b: &mut u64, v: u64| {
+            *a = (*a ^ v).wrapping_mul(0x1000_0000_01b3);
+            *b = (*b ^ v.rotate_left(29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        };
+        match self {
+            Self::Str(s) => {
+                mix(h0, h1, 1);
+                mix(h0, h1, s.len() as u64);
+                for chunk in s.as_bytes().chunks(8) {
+                    let mut buf = [0u8; 8];
+                    buf[..chunk.len()].copy_from_slice(chunk);
+                    mix(h0, h1, u64::from_le_bytes(buf));
+                }
+            }
+            Self::I64(v) => {
+                mix(h0, h1, 2);
+                mix(h0, h1, *v as u64);
+            }
+            Self::U64(v) => {
+                mix(h0, h1, 3);
+                mix(h0, h1, *v);
+            }
+            Self::F32(v) => {
+                mix(h0, h1, 4);
+                mix(h0, h1, u64::from(v.to_bits()));
+            }
+            Self::F64(v) => {
+                mix(h0, h1, 5);
+                mix(h0, h1, v.to_bits());
+            }
+            Self::Bool(v) => {
+                mix(h0, h1, 6);
+                mix(h0, h1, u64::from(*v));
+            }
+            Self::Null => {
+                mix(h0, h1, 7);
+            }
+        }
+    }
+
+    pub fn hash_into(&self, hasher: &mut sha2::Sha256) {
+        use sha2::Digest as _;
+        match self {
+            Self::Str(s) => {
+                hasher.update([1u8]);
+                hasher.update((s.len() as u64).to_le_bytes());
+                hasher.update(s.as_bytes());
+            }
+            Self::I64(v) => {
+                hasher.update([2u8]);
+                hasher.update(v.to_le_bytes());
+            }
+            Self::U64(v) => {
+                hasher.update([3u8]);
+                hasher.update(v.to_le_bytes());
+            }
+            Self::F32(v) => {
+                hasher.update([4u8]);
+                hasher.update(v.to_bits().to_le_bytes());
+            }
+            Self::F64(v) => {
+                hasher.update([5u8]);
+                hasher.update(v.to_bits().to_le_bytes());
+            }
+            Self::Bool(v) => {
+                hasher.update([6u8, u8::from(*v)]);
+            }
+            Self::Null => {
+                hasher.update([7u8]);
+            }
+        }
+    }
+}
+
+fn scalar_text_typed(value: &UiBoundValue<'_>, kind: TokenKind) -> Result<String, String> {
+    let precision = match kind {
+        TokenKind::Big(big) => {
+            let json_val = match value {
+                UiBoundValue::Str(s) => Value::String(s.as_ref().to_owned()),
+                UiBoundValue::I64(v) => Value::from(*v),
+                UiBoundValue::U64(v) => Value::from(*v),
+                UiBoundValue::F32(v) => serde_json::Number::from_f64(f64::from(*v))
+                    .map(Value::Number)
+                    .ok_or("UI bindings must resolve to a finite scalar value")?,
+                UiBoundValue::F64(v) => serde_json::Number::from_f64(*v)
+                    .map(Value::Number)
+                    .ok_or("UI bindings must resolve to a finite scalar value")?,
+                UiBoundValue::Bool(v) => Value::Bool(*v),
+                UiBoundValue::Null => Value::Null,
+            };
+            return big.format(&json_val);
+        }
+        TokenKind::Scalar(precision) => precision,
+    };
+    if let Some(precision) = precision {
+        let number = value
+            .as_f64()
+            .ok_or("UI precision requires a numeric scalar")?;
+        return Ok(format!("{number:.precision$}"));
+    }
+    Ok(match value {
+        UiBoundValue::Str(s) => s.as_ref().to_owned(),
+        UiBoundValue::Null => String::new(),
+        UiBoundValue::I64(v) => v.to_string(),
+        UiBoundValue::U64(v) => v.to_string(),
+        UiBoundValue::F32(v) => {
+            if !v.is_finite() {
+                return Err("UI bindings must resolve to a finite scalar value".into());
+            }
+            v.to_string()
+        }
+        UiBoundValue::F64(wide) => {
+            if !wide.is_finite() {
+                return Err("UI bindings must resolve to a finite scalar value".into());
+            }
+            let narrow = *wide as f32;
+            if f64::from(narrow) == *wide {
+                narrow.to_string()
+            } else {
+                wide.to_string()
+            }
+        }
+        UiBoundValue::Bool(v) => v.to_string(),
+    })
+}
+
+/// Resolve a bound scalar directly from a typed value without allocating a `serde_json::Value`.
+pub fn resolve_ui_binding_typed(
+    binding: &UiBinding,
+    value: &UiBoundValue<'_>,
+) -> Result<String, String> {
+    let tokens = binding_tokens(&binding.format)?;
+    let mut result = String::with_capacity(binding.format.len() + 16);
+    let mut offset = 0;
+    for (start, end, kind) in tokens {
+        let text = scalar_text_typed(value, kind)?;
+        let literal = &binding.format[offset..start];
+        if result
+            .len()
+            .saturating_add(literal.len())
+            .saturating_add(text.len())
+            > 8192
+        {
+            return Err("Resolved UI text exceeds 8192 bytes".into());
+        }
+        result.push_str(literal);
+        result.push_str(&text);
+        offset = end;
+    }
+    if result.len().saturating_add(binding.format.len() - offset) > 8192 {
+        return Err("Resolved UI text exceeds 8192 bytes".into());
+    }
+    result.push_str(&binding.format[offset..]);
+    Ok(result)
+}
+
 fn scalar_text(value: &Value, kind: TokenKind) -> Result<String, String> {
     let precision = match kind {
         TokenKind::Big(big) => return big.format(value),
