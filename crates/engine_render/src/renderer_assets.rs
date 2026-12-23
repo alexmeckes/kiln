@@ -111,7 +111,11 @@ impl SceneRenderer {
             .compressed_images
             .values()
             .map(|ktx| {
-                if self.bc_textures_supported && ktx.is_block_aligned() {
+                if ktx
+                    .format
+                    .supported_by_gpu(self.bc_textures_supported, self.etc2_textures_supported)
+                    && ktx.is_block_aligned()
+                {
                     ktx.gpu_bytes()
                 } else {
                     ktx.levels
@@ -216,6 +220,7 @@ impl SceneRenderer {
                     texture_bytes,
                     aliased: self.view_formats_supported,
                     bc_textures_supported: self.bc_textures_supported,
+                    etc2_textures_supported: self.etc2_textures_supported,
                 },
             )
             .map_err(error)?,
@@ -264,7 +269,10 @@ impl SceneRenderer {
         let has_alpha = prepared.texture.has_alpha();
         let (gpu_bytes, color_space) = match &prepared.texture {
             texture::DecodedTexture::Compressed(ktx2)
-                if self.bc_textures_supported && ktx2.is_block_aligned() =>
+                if ktx2
+                    .format
+                    .supported_by_gpu(self.bc_textures_supported, self.etc2_textures_supported)
+                    && ktx2.is_block_aligned() =>
             {
                 (
                     ktx2.gpu_bytes(),
@@ -274,6 +282,12 @@ impl SceneRenderer {
                         }
                         engine_assets::moldpack::CompressedTextureFormat::Bc1RgbaUnormSrgb => {
                             "KTX2 BC1 sRGB compressed"
+                        }
+                        engine_assets::moldpack::CompressedTextureFormat::Etc2Rgb8UnormSrgb => {
+                            "KTX2 ETC2 sRGB compressed"
+                        }
+                        engine_assets::moldpack::CompressedTextureFormat::Etc2Rgb8Unorm => {
+                            "KTX2 ETC2 linear compressed"
                         }
                         _ => "KTX2 BCn linear compressed",
                     },
@@ -311,6 +325,7 @@ impl SceneRenderer {
                 prepared,
                 self.view_formats_supported,
                 self.bc_textures_supported,
+                self.etc2_textures_supported,
             )
             .map_err(error)?,
         );

@@ -179,13 +179,14 @@ fn build_skin_nodes(
     Ok((nodes, vec![asset_skin]))
 }
 
-/// Convert one `MOLDPAK1` [`PackAsset`] LOD (with optional KTX2 BC1/BC4/BC5/BC7 compressed
+/// Convert one `MOLDPAK1` [`PackAsset`] LOD (with optional KTX2 BC1/BC4/BC5/BC7/ETC2 compressed
 /// textures) into Kiln's [`glb::ImportedAsset`] representation ready for staged GPU upload.
 pub(super) fn convert_pack_asset(
     asset: &PackAsset,
     lod_index: usize,
     compressed_textures: &[PackCompressedTexture],
     bc_textures_supported: bool,
+    etc2_textures_supported: bool,
 ) -> Result<glb::ImportedAsset, String> {
     let mesh = asset.lods.get(lod_index).ok_or_else(|| {
         format!(
@@ -285,8 +286,9 @@ pub(super) fn convert_pack_asset(
         });
     }
 
-    // Resolve all referenced textures: prefer KTX2 BC1/BC4/BC5/BC7 when present, with automatic CPU
-    // fallback if `!bc_textures_supported` or non-4x4 aligned; otherwise decode embedded PNG.
+    // Resolve all referenced textures: prefer KTX2 BC1/BC4/BC5/BC7/ETC2 when present, with
+    // automatic CPU fallback if the format family is unsupported on GPU or non-4x4 aligned;
+    // otherwise decode embedded PNG.
     let mut uri_to_tex_id: BTreeMap<String, usize> = BTreeMap::new();
     let mut textures: BTreeMap<usize, glb::ImportedTexture> = BTreeMap::new();
     let mut images: BTreeMap<usize, texture::Image> = BTreeMap::new();
@@ -305,7 +307,11 @@ pub(super) fn convert_pack_asset(
             .or_else(|| compressed_textures.iter().find(|c| c.uri == uri))
         {
             let ktx = parse_ktx2(&comp.ktx2_bytes)?;
-            if bc_textures_supported && ktx.is_block_aligned() {
+            if ktx
+                .format
+                .supported_by_gpu(bc_textures_supported, etc2_textures_supported)
+                && ktx.is_block_aligned()
+            {
                 compressed_images.insert(next_id, ktx);
             } else {
                 let decoded = texture::ktx2_to_rgba_image(&ktx)?;
@@ -608,7 +614,12 @@ impl SceneRenderer {
         self.bc_textures_supported
     }
 
-    /// Decode and upload one `MOLDPAK1` [`PackAsset`] LOD (with optional KTX2 BC1/BC4/BC5/BC7
+    /// Returns `true` when the active GPU device enabled `wgpu::Features::TEXTURE_COMPRESSION_ETC2`.
+    pub fn etc2_textures_supported(&self) -> bool {
+        self.etc2_textures_supported
+    }
+
+    /// Decode and upload one `MOLDPAK1` [`PackAsset`] LOD (with optional KTX2 BC1/BC4/BC5/BC7/ETC2
     /// textures) into Kiln's GPU mesh cache under a 64-character SHA-256 `asset_id`.
     pub fn import_moldpack_asset(
         &mut self,
@@ -617,11 +628,12 @@ impl SceneRenderer {
         lod_index: usize,
         compressed_textures: &[PackCompressedTexture],
     ) -> Result<String, RenderError> {
-        let prepared = PreparedMesh::from_moldpack_asset(
+        let prepared = PreparedMesh::from_moldpack_asset_with_features(
             asset,
             lod_index,
             compressed_textures,
             self.bc_textures_supported,
+            self.etc2_textures_supported,
         )
         .map_err(error)?;
         self.import_prepared_mesh(asset_id, prepared)
@@ -653,7 +665,8 @@ mod tests {
     use engine_assets::moldpack::{
         ClearcoatSpec, CompressedTextureFormat, KTX2_IDENTIFIER, PackBone, PackMesh, PackSubMesh,
         PackTextureFormat, TextureReference, UvTransform, VK_FORMAT_BC1_RGB_SRGB_BLOCK,
-        VK_FORMAT_BC7_SRGB_BLOCK, VK_FORMAT_BC7_UNORM_BLOCK,
+        VK_FORMAT_BC7_SRGB_BLOCK, VK_FORMAT_BC7_UNORM_BLOCK, VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK,
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK,
     };
 
     fn test_ktx2_bc7_4x4(vk_format: u32, ep: [u8; 4]) -> Vec<u8> {
@@ -818,7 +831,7 @@ mod tests {
         }];
 
         // With BC support: keeps compressed KTX2 natively on GPU path.
-        let bc_imported = convert_pack_asset(&asset, 0, &compressed, true).unwrap();
+        let bc_imported = convert_pack_asset(&asset, 0, &compressed, true, false).unwrap();
         assert_eq!(bc_imported.skins.len(), 1);
         assert_eq!(bc_imported.skins[0].joints.len(), 128);
         assert_eq!(bc_imported.compressed_images.len(), 1);
@@ -827,7 +840,7 @@ mod tests {
         assert!((bc_imported.primitives[0].features.clearcoat - 0.7).abs() < 1e-6);
 
         // Without BC support (WebGL2/mobile): falls back automatically to decoded RGBA8.
-        let fallback_imported = convert_pack_asset(&asset, 0, &compressed, false).unwrap();
+        let fallback_imported = convert_pack_asset(&asset, 0, &compressed, false, true).unwrap();
         assert!(fallback_imported.compressed_images.is_empty());
         assert_eq!(fallback_imported.images.len(), 1);
         assert_eq!(fallback_imported.images[&0].levels[0].width, 4);
@@ -974,7 +987,7 @@ mod tests {
             },
         ];
 
-        let native = convert_pack_asset(&asset, 0, &compressed, true).unwrap();
+        let native = convert_pack_asset(&asset, 0, &compressed, true, false).unwrap();
         assert_eq!(native.compressed_images.len(), 2);
         assert!(native.images.is_empty());
         assert_eq!(
@@ -987,7 +1000,7 @@ mod tests {
             CompressedTextureFormat::Bc7RgbaUnorm
         );
 
-        let fallback = convert_pack_asset(&asset, 0, &compressed, false).unwrap();
+        let fallback = convert_pack_asset(&asset, 0, &compressed, false, true).unwrap();
         assert!(fallback.compressed_images.is_empty());
         assert_eq!(fallback.images.len(), 2);
         assert_eq!(
@@ -997,6 +1010,167 @@ mod tests {
         assert_eq!(
             &fallback.images[&1].levels[0].rgba[0..4],
             &[64, 192, 128, 254]
+        );
+    }
+
+    fn test_ktx2_etc2_4x4(vk_format: u32, r4: u8, g4: u8, b4: u8) -> Vec<u8> {
+        // Individual mode (diff = 0), both subblocks identical 4-bit color, table 0 (+2 on sel=0).
+        let hi: u32 = (u32::from(r4 & 0xF) << 28)
+            | (u32::from(r4 & 0xF) << 24)
+            | (u32::from(g4 & 0xF) << 20)
+            | (u32::from(g4 & 0xF) << 16)
+            | (u32::from(b4 & 0xF) << 12)
+            | (u32::from(b4 & 0xF) << 8);
+        let blk = (u64::from(hi) << 32).to_be_bytes();
+        let mut out = Vec::new();
+        out.extend_from_slice(&KTX2_IDENTIFIER);
+        out.extend_from_slice(&vk_format.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&112u64.to_le_bytes());
+        out.extend_from_slice(&8u64.to_le_bytes());
+        out.extend_from_slice(&8u64.to_le_bytes());
+        out.resize(112, 0);
+        out.extend_from_slice(&blk);
+        out
+    }
+
+    #[test]
+    fn etc2_ktx2_prepared_texture_native_upload_and_cpu_fallback() {
+        let srgb_bytes = test_ktx2_etc2_4x4(VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK, 12, 8, 4);
+        let unorm_bytes = test_ktx2_etc2_4x4(VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK, 4, 12, 8);
+
+        // 1. PreparedTexture::decode supports ETC2 sRGB & UNORM with accurate RGBA8 fallback.
+        // 4-bit (12, 8, 4) -> 8-bit (204, 136, 68) + table 0 sel 0 (+2) = (206, 138, 70, 255).
+        let prep_srgb = PreparedTexture::decode(&srgb_bytes).unwrap();
+        assert!(prep_srgb.is_compressed());
+        let (w, h, rgba) = prep_srgb.rgba();
+        assert_eq!((w, h), (4, 4));
+        assert_eq!(&rgba[0..4], &[206, 138, 70, 255]);
+
+        // 4-bit (4, 12, 8) -> 8-bit (68, 204, 136) + 2 = (70, 206, 138, 255).
+        let prep_unorm = PreparedTexture::decode(&unorm_bytes).unwrap();
+        assert!(prep_unorm.is_compressed());
+        let (_, _, rgba_lin) = prep_unorm.rgba();
+        assert_eq!(&rgba_lin[0..4], &[70, 206, 138, 255]);
+
+        // 2. Native GPU wgpu format + view-aliasing mapping for ETC2.
+        assert_eq!(
+            texture_gpu::wgpu_compressed_format(CompressedTextureFormat::Etc2Rgb8UnormSrgb),
+            wgpu::TextureFormat::Etc2Rgb8UnormSrgb
+        );
+        assert_eq!(
+            texture_gpu::wgpu_compressed_format(CompressedTextureFormat::Etc2Rgb8Unorm),
+            wgpu::TextureFormat::Etc2Rgb8Unorm
+        );
+        assert_eq!(
+            texture_gpu::compressed_view_formats(CompressedTextureFormat::Etc2Rgb8UnormSrgb, true),
+            &[wgpu::TextureFormat::Etc2Rgb8Unorm]
+        );
+        assert_eq!(
+            texture_gpu::compressed_linear_alias_format(CompressedTextureFormat::Etc2Rgb8UnormSrgb),
+            Some(wgpu::TextureFormat::Etc2Rgb8Unorm)
+        );
+        assert_eq!(
+            texture_gpu::compressed_linear_alias_format(CompressedTextureFormat::Etc2Rgb8Unorm),
+            None
+        );
+
+        // 3. convert_pack_asset routes ETC2 natively ONLY when etc2_textures_supported=true,
+        // and falls back to RGBA8 when etc2_textures_supported=false (even if bc_textures_supported=true).
+        let asset = PackAsset {
+            name: "etc2_prop".into(),
+            materials: vec![PackMaterial {
+                name: Some("etc2_mat".into()),
+                base_color_texture: Some(TextureReference {
+                    uri: "albedo.png".into(),
+                    tex_coord: 0,
+                }),
+                metallic_roughness_texture: Some(TextureReference {
+                    uri: "mr.png".into(),
+                    tex_coord: 0,
+                }),
+                ..PackMaterial::default()
+            }],
+            textures: Vec::new(),
+            lods: vec![PackMesh {
+                name: "etc2_prop_lod0".into(),
+                lod_level: 0,
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                tangents: vec![[1.0, 0.0, 0.0, 1.0]; 3],
+                colors: Vec::new(),
+                indices: vec![0, 1, 2],
+                submeshes: vec![PackSubMesh {
+                    material_index: 0,
+                    material_slot: 0,
+                    index_offset: 0,
+                    index_count: 3,
+                }],
+                bounds: ([0.0, 0.0, 0.0], [1.0, 1.0, 0.0]),
+                max_distance_error: 0.0,
+                max_normal_error_deg: 0.0,
+            }],
+            colliders: Vec::new(),
+            skin: None,
+        };
+        let compressed = vec![
+            PackCompressedTexture {
+                asset_name: "etc2_prop".into(),
+                uri: "albedo.png".into(),
+                format: PackTextureFormat::Ktx2Etc2Srgb,
+                width: 4,
+                height: 4,
+                mip_levels: 1,
+                ktx2_bytes: srgb_bytes,
+            },
+            PackCompressedTexture {
+                asset_name: "etc2_prop".into(),
+                uri: "mr.png".into(),
+                format: PackTextureFormat::Ktx2Etc2Unorm,
+                width: 4,
+                height: 4,
+                mip_levels: 1,
+                ktx2_bytes: unorm_bytes,
+            },
+        ];
+
+        let native = convert_pack_asset(&asset, 0, &compressed, false, true).unwrap();
+        assert_eq!(native.compressed_images.len(), 2);
+        assert!(native.images.is_empty());
+        assert_eq!(
+            native.compressed_images[&0].format,
+            CompressedTextureFormat::Etc2Rgb8UnormSrgb
+        );
+        assert_eq!(native.compressed_images[&0].levels[0].bytes_per_row, 8);
+        assert_eq!(
+            native.compressed_images[&1].format,
+            CompressedTextureFormat::Etc2Rgb8Unorm
+        );
+
+        let fallback = convert_pack_asset(&asset, 0, &compressed, true, false).unwrap();
+        assert!(fallback.compressed_images.is_empty());
+        assert_eq!(fallback.images.len(), 2);
+        assert_eq!(
+            &fallback.images[&0].levels[0].rgba[0..4],
+            &[206, 138, 70, 255]
+        );
+        assert_eq!(
+            &fallback.images[&1].levels[0].rgba[0..4],
+            &[70, 206, 138, 255]
         );
     }
 

@@ -5,10 +5,11 @@ use engine_assets::moldpack::{
     PackMesh, PackScene, PackSceneInstance, PackSkin, PackSource, PackSubMesh, PackTextureFormat,
     Pose, PoseKey, RangeCachePackSource, TrimeshBvh, VK_FORMAT_BC1_RGB_SRGB_BLOCK,
     VK_FORMAT_BC1_RGB_UNORM_BLOCK, VK_FORMAT_BC4_UNORM_BLOCK, VK_FORMAT_BC5_UNORM_BLOCK,
-    VK_FORMAT_BC7_SRGB_BLOCK, VK_FORMAT_BC7_UNORM_BLOCK, WorldPhysicsNav, decode_bc1_to_rgba8,
-    decode_bc4_to_rgba8, decode_bc5_to_rgba8, decode_bc7_to_rgba8, inspect_header_bytes,
-    inspect_index_from_source, is_ktx2, load_moldpack_bytes, parse_ktx2, plan_directory_range,
-    plan_missing_asset_ranges,
+    VK_FORMAT_BC7_SRGB_BLOCK, VK_FORMAT_BC7_UNORM_BLOCK, VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK,
+    VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK, WorldPhysicsNav, decode_bc1_to_rgba8, decode_bc4_to_rgba8,
+    decode_bc5_to_rgba8, decode_bc7_to_rgba8, decode_etc2_to_rgba8, decode_ktx2_mip_to_rgba8,
+    inspect_header_bytes, inspect_index_from_source, is_ktx2, load_moldpack_bytes, parse_ktx2,
+    plan_directory_range, plan_missing_asset_ranges,
 };
 
 /// Build a valid uncompressed KTX2 container matching Mold's exact writer layout.
@@ -632,4 +633,265 @@ fn moldpack_clip_events_and_bc7_compressed_texture_roundtrip() {
             "chain_open"
         ]
     );
+}
+
+fn pack_etc2_test_selectors(row_major_sel: &[u8; 16]) -> u32 {
+    let mut lo = 0u32;
+    for y in 0..4usize {
+        for x in 0..4usize {
+            let sel = u32::from(row_major_sel[y * 4 + x] & 0x3);
+            let col_idx = x * 4 + y;
+            lo |= (sel & 1) << col_idx;
+            lo |= ((sel >> 1) & 1) << (col_idx + 16);
+        }
+    }
+    lo
+}
+
+fn force_etc2_5bit_overflow(low2_base: u32, low2_delta: u32) -> (u32, u32) {
+    let lb = low2_base & 0x3;
+    let ld = low2_delta & 0x3;
+    if lb + ld >= 4 && ld > 0 {
+        (7, 0)
+    } else {
+        (0, 1)
+    }
+}
+
+#[test]
+fn ktx2_parse_and_cpu_fallback_decode_etc2_all_modes() {
+    // 1. Individual mode (diff = 0, flip = 0: left half vs right half) + full 8x8 -> 1x1 KTX2 sRGB pyramid.
+    let ind_hi: u32 = (0xEu32 << 28) // R1 = 14 -> 238
+        | (0x2u32 << 24) // R2 = 2 -> 34
+        | (0x4u32 << 20) // G1 = 4 -> 68
+        | (0xCu32 << 16) // G2 = 12 -> 204
+        | (0x2u32 << 12) // B1 = 2 -> 34
+        | (0xEu32 << 8) // B2 = 14 -> 238
+        | (1u32 << 5) // t1 = 1 (+5/+17/-5/-17)
+        | (2u32 << 2); // t2 = 2 (+9/+29/-9/-29), diff = 0, flip = 0
+    let mut ind_sels = [0u8; 16];
+    ind_sels[0] = 0; // (0,0) left -> +5
+    ind_sels[1] = 2; // (1,0) left -> -5
+    ind_sels[2] = 1; // (2,0) right -> +29
+    ind_sels[3] = 3; // (3,0) right -> -29
+    let ind_block =
+        ((u64::from(ind_hi) << 32) | u64::from(pack_etc2_test_selectors(&ind_sels))).to_be_bytes();
+
+    let etc2_mips = vec![
+        ind_block.repeat(4), // 8x8 = 2x2 blocks (32 B)
+        ind_block.to_vec(),  // 4x4 = 1x1 block (8 B)
+        ind_block.to_vec(),  // 2x2 = 1x1 block (8 B)
+        ind_block.to_vec(),  // 1x1 = 1x1 block (8 B)
+    ];
+    let ktx_srgb = build_test_ktx2(8, 8, VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK, &etc2_mips);
+    assert!(is_ktx2(&ktx_srgb));
+    let parsed = parse_ktx2(&ktx_srgb).unwrap();
+    assert_eq!(parsed.format, CompressedTextureFormat::Etc2Rgb8UnormSrgb);
+    assert!(parsed.format.is_srgb());
+    assert!(parsed.format.is_etc2());
+    assert!(!parsed.format.is_bc());
+    assert!(parsed.format.supported_by_gpu(false, true));
+    assert!(!parsed.format.supported_by_gpu(true, false));
+    assert_eq!(parsed.format.block_bytes(), 8);
+    assert_eq!(parsed.format.vk_format(), VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK);
+    assert!(parsed.is_block_aligned());
+    assert_eq!(parsed.levels.len(), 4);
+    assert_eq!(parsed.levels[0].bytes_per_row, 16);
+    assert_eq!(parsed.gpu_bytes(), 7 * 8);
+
+    let rgba_ind = decode_ktx2_mip_to_rgba8(parsed.format, &parsed.levels[1]).unwrap();
+    assert_eq!(&rgba_ind[0..4], &[243, 73, 39, 255]); // (238,68,34) + 5
+    assert_eq!(&rgba_ind[4..8], &[233, 63, 29, 255]); // (238,68,34) - 5
+    assert_eq!(&rgba_ind[8..12], &[63, 233, 255, 255]); // (34,204,238) + 29 (clamped B)
+    assert_eq!(&rgba_ind[12..16], &[5, 175, 209, 255]); // (34,204,238) - 29
+
+    // 2. Differential mode (diff = 1, flip = 1: top 2 rows vs bottom 2 rows).
+    // R1=16 (132), dR=+2 -> R2=18 (148); G1=10 (82), dG=-2 -> G2=8 (66); B1=20 (165), dB=+1 -> B2=21 (173).
+    let diff_hi: u32 = (16u32 << 27)
+        | (2u32 << 24)
+        | (10u32 << 19)
+        | ((6u32) << 16) // -2 in 3-bit two's complement = 0b110 = 6
+        | (20u32 << 11)
+        | (1u32 << 8)
+        | (0u32 << 5) // t1 = 0 (+2/+8/-2/-8)
+        | (0u32 << 2) // t2 = 0
+        | (1u32 << 1) // diff = 1
+        | 1u32; // flip = 1
+    let mut diff_sels = [0u8; 16];
+    diff_sels[0] = 1; // (0,0) top -> +8
+    diff_sels[8] = 2; // (0,2) bottom -> -2
+    let diff_block = ((u64::from(diff_hi) << 32) | u64::from(pack_etc2_test_selectors(&diff_sels)))
+        .to_be_bytes();
+    let ktx_unorm = build_test_ktx2(
+        4,
+        4,
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK,
+        &[diff_block.to_vec()],
+    );
+    let parsed_unorm = parse_ktx2(&ktx_unorm).unwrap();
+    assert_eq!(parsed_unorm.format, CompressedTextureFormat::Etc2Rgb8Unorm);
+    assert!(!parsed_unorm.format.is_srgb());
+    assert_eq!(
+        parsed_unorm.format.vk_format(),
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK
+    );
+    let rgba_diff = decode_etc2_to_rgba8(4, 4, &diff_block).unwrap();
+    assert_eq!(&rgba_diff[0..4], &[140, 90, 173, 255]); // (132,82,165) + 8
+    assert_eq!(&rgba_diff[8 * 4..9 * 4], &[146, 64, 171, 255]); // (148,66,173) - 2
+
+    // 3. T-mode (red overflow, diff = 1): c0 = 4-bit (15,0,0)->(255,0,0), c1 = (4,8,12)->(68,136,204), dist_idx=3 (d=16).
+    let r1a = 3u64;
+    let r1b = 3u64;
+    let (top3_r, dr_sign) = force_etc2_5bit_overflow(r1a as u32, r1b as u32);
+    let t_sels = [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3];
+    let t_word: u64 = (u64::from(top3_r) << 61)
+        | (r1a << 59)
+        | (u64::from(dr_sign) << 58)
+        | (r1b << 56)
+        | (0u64 << 52) // g1 = 0
+        | (0u64 << 48) // b1 = 0
+        | (4u64 << 44) // r2 = 4 -> 68
+        | (8u64 << 40) // g2 = 8 -> 136
+        | (12u64 << 36) // b2 = 12 -> 204
+        | (1u64 << 34) // da = 1
+        | (1u64 << 33) // diff = 1
+        | (1u64 << 32) // db = 1 -> (da<<1)|db = 3 -> d = 16
+        | u64::from(pack_etc2_test_selectors(&t_sels));
+    let rgba_t = decode_etc2_to_rgba8(4, 4, &t_word.to_be_bytes()).unwrap();
+    assert_eq!(&rgba_t[0..4], &[255, 0, 0, 255]); // pal[0] = c0
+    assert_eq!(&rgba_t[4..8], &[84, 152, 220, 255]); // pal[1] = c1 + 16
+    assert_eq!(&rgba_t[8..12], &[68, 136, 204, 255]); // pal[2] = c1
+    assert_eq!(&rgba_t[12..16], &[52, 120, 188, 255]); // pal[3] = c1 - 16
+
+    // 4. H-mode (no red overflow, green overflow, diff = 1):
+    // c0 = 4-bit (10,6,2)->(170,102,34), c1 = (4,12,8)->(68,204,136), val1(0xA62) >= val2(0x4C8) -> dc=1.
+    // Choose da=0, db=1 -> dist_idx = (0<<2)|(1<<1)|1 = 3 -> d = 16.
+    let (r1_4, g1_4, b1_4) = (10u64, 6u64, 2u64);
+    let (r2_4, g2_4, b2_4) = (4u64, 12u64, 8u64);
+    let g1a = (g1_4 >> 1) & 0x7;
+    let g1b = g1_4 & 0x1;
+    let b1a = (b1_4 >> 3) & 0x1;
+    let b1b = b1_4 & 0x7;
+    // Ensure r_hi(5b) + dr(3b) in 0..=31: r_hi = (b63<<4)|r1_4, dr = g1a(3b) -> g1a=3 (+3), b63=0 -> 10+3=13 ok.
+    // Trigger green overflow: g_hi = (top3_g<<2)|(g1b<<1)|b1a, dg = (dg_sign<<2)|(b1b>>1).
+    let (top3_g, dg_sign) =
+        force_etc2_5bit_overflow(((g1b << 1) | b1a) as u32, ((b1b >> 1) & 0x3) as u32);
+    let h_sels = [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3];
+    let h_word: u64 = (r1_4 << 59)
+        | (g1a << 56)
+        | (u64::from(top3_g) << 53)
+        | (g1b << 52)
+        | (b1a << 51)
+        | (u64::from(dg_sign) << 50)
+        | (b1b << 47)
+        | (r2_4 << 43)
+        | (g2_4 << 39)
+        | (b2_4 << 35)
+        | (0u64 << 34) // da = 0
+        | (1u64 << 33) // diff = 1
+        | (1u64 << 32) // db = 1
+        | u64::from(pack_etc2_test_selectors(&h_sels));
+    let rgba_h = decode_etc2_to_rgba8(4, 4, &h_word.to_be_bytes()).unwrap();
+    assert_eq!(&rgba_h[0..4], &[186, 118, 50, 255]); // c0 + 16
+    assert_eq!(&rgba_h[4..8], &[154, 86, 18, 255]); // c0 - 16
+    assert_eq!(&rgba_h[8..12], &[84, 220, 152, 255]); // c1 + 16
+    assert_eq!(&rgba_h[12..16], &[52, 188, 120, 255]); // c1 - 16
+
+    // 5. Planar mode (blue overflow, diff = 1): O=(0,0,0), H=(63,0,0)->(255,0,0), V=(0,127,63)->(0,255,255).
+    let (ro, go, bo) = (0u64, 0u64, 0u64);
+    let (rh, gh, bh) = (63u64, 0u64, 0u64);
+    let (rv, gv, bv) = (0u64, 127u64, 63u64);
+    let (top3_b, b42) = force_etc2_5bit_overflow(0, 0);
+    let planar_word: u64 = (ro << 57)
+        | ((go >> 6) << 56)
+        | ((go & 0x3F) << 49)
+        | ((bo >> 5) << 48)
+        | (u64::from(top3_b) << 45)
+        | (((bo >> 3) & 0x3) << 43)
+        | (u64::from(b42) << 42)
+        | ((bo & 0x7) << 39)
+        | ((rh >> 1) << 34)
+        | (1u64 << 33) // diff = 1
+        | ((rh & 1) << 32)
+        | (gh << 25)
+        | (bh << 19)
+        | (rv << 13)
+        | (gv << 6)
+        | bv;
+    let rgba_p = decode_etc2_to_rgba8(4, 4, &planar_word.to_be_bytes()).unwrap();
+    // (0,0) => O = (0,0,0,255)
+    assert_eq!(&rgba_p[0..4], &[0, 0, 0, 255]);
+    // (3,0) => (3*255 + 2) >> 2 = 191
+    assert_eq!(&rgba_p[3 * 4..4 * 4], &[191, 0, 0, 255]);
+    // (0,3) => (0, 191, 191, 255)
+    assert_eq!(&rgba_p[12 * 4..13 * 4], &[0, 191, 191, 255]);
+    // (3,3) => (191, 191, 191, 255)
+    assert_eq!(&rgba_p[15 * 4..16 * 4], &[191, 191, 191, 255]);
+
+    // 6. Non-block-aligned (3x2) clip verification.
+    let rgba_clip = decode_etc2_to_rgba8(3, 2, &planar_word.to_be_bytes()).unwrap();
+    assert_eq!(rgba_clip.len(), 3 * 2 * 4);
+    assert_eq!(&rgba_clip[0..4], &[0, 0, 0, 255]);
+}
+
+#[test]
+fn moldpack_etc2_compressed_texture_roundtrip() {
+    let ind_block = ((0xCC88_4400u64) << 32).to_be_bytes();
+    let ktx_srgb = build_test_ktx2(
+        4,
+        4,
+        VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK,
+        &[ind_block.to_vec()],
+    );
+    let ktx_unorm = build_test_ktx2(
+        4,
+        4,
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK,
+        &[ind_block.to_vec()],
+    );
+    let compressed = vec![
+        PackCompressedTexture {
+            asset_name: "mobile_prop".into(),
+            uri: "albedo.png".into(),
+            format: PackTextureFormat::Ktx2Etc2Srgb,
+            width: 4,
+            height: 4,
+            mip_levels: 1,
+            ktx2_bytes: ktx_srgb,
+        },
+        PackCompressedTexture {
+            asset_name: "mobile_prop".into(),
+            uri: "mr.png".into(),
+            format: PackTextureFormat::Ktx2Etc2Unorm,
+            width: 4,
+            height: 4,
+            mip_levels: 1,
+            ktx2_bytes: ktx_unorm,
+        },
+    ];
+    let pack = MoldPack {
+        assets: vec![sample_asset("mobile_prop")],
+        scenes: Vec::new(),
+    };
+    let archive = pack
+        .to_bytes_with_extensions(&WorldPhysicsNav::default(), &compressed)
+        .unwrap();
+
+    let loaded = load_moldpack_bytes(&archive).unwrap();
+    assert_eq!(loaded.compressed_textures.len(), 2);
+    assert_eq!(
+        loaded.compressed_textures[0].format,
+        PackTextureFormat::Ktx2Etc2Srgb
+    );
+    assert_eq!(
+        loaded.compressed_textures[1].format,
+        PackTextureFormat::Ktx2Etc2Unorm
+    );
+    let parsed_srgb = parse_ktx2(&loaded.compressed_textures[0].ktx2_bytes).unwrap();
+    let parsed_unorm = parse_ktx2(&loaded.compressed_textures[1].ktx2_bytes).unwrap();
+    assert_eq!(
+        parsed_srgb.format,
+        CompressedTextureFormat::Etc2Rgb8UnormSrgb
+    );
+    assert_eq!(parsed_unorm.format, CompressedTextureFormat::Etc2Rgb8Unorm);
 }

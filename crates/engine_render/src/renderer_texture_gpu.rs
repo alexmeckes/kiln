@@ -9,6 +9,8 @@ pub(super) fn wgpu_compressed_format(format: CompressedTextureFormat) -> wgpu::T
         CompressedTextureFormat::Bc5RgUnorm => wgpu::TextureFormat::Bc5RgUnorm,
         CompressedTextureFormat::Bc7RgbaUnormSrgb => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
         CompressedTextureFormat::Bc7RgbaUnorm => wgpu::TextureFormat::Bc7RgbaUnorm,
+        CompressedTextureFormat::Etc2Rgb8UnormSrgb => wgpu::TextureFormat::Etc2Rgb8UnormSrgb,
+        CompressedTextureFormat::Etc2Rgb8Unorm => wgpu::TextureFormat::Etc2Rgb8Unorm,
     }
 }
 
@@ -18,6 +20,7 @@ pub(super) fn compressed_linear_alias_format(
     match format {
         CompressedTextureFormat::Bc1RgbaUnormSrgb => Some(wgpu::TextureFormat::Bc1RgbaUnorm),
         CompressedTextureFormat::Bc7RgbaUnormSrgb => Some(wgpu::TextureFormat::Bc7RgbaUnorm),
+        CompressedTextureFormat::Etc2Rgb8UnormSrgb => Some(wgpu::TextureFormat::Etc2Rgb8Unorm),
         _ => None,
     }
 }
@@ -28,12 +31,14 @@ pub(super) fn compressed_view_formats(
 ) -> &'static [wgpu::TextureFormat] {
     const BC1_ALIASED: &[wgpu::TextureFormat] = &[wgpu::TextureFormat::Bc1RgbaUnorm];
     const BC7_ALIASED: &[wgpu::TextureFormat] = &[wgpu::TextureFormat::Bc7RgbaUnorm];
+    const ETC2_ALIASED: &[wgpu::TextureFormat] = &[wgpu::TextureFormat::Etc2Rgb8Unorm];
     if !view_formats_supported {
         return &[];
     }
     match format {
         CompressedTextureFormat::Bc1RgbaUnormSrgb => BC1_ALIASED,
         CompressedTextureFormat::Bc7RgbaUnormSrgb => BC7_ALIASED,
+        CompressedTextureFormat::Etc2Rgb8UnormSrgb => ETC2_ALIASED,
         _ => &[],
     }
 }

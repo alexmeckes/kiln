@@ -62,6 +62,7 @@ pub(super) struct MeshUploadMeta {
     pub(super) texture_bytes: usize,
     pub(super) aliased: bool,
     pub(super) bc_textures_supported: bool,
+    pub(super) etc2_textures_supported: bool,
 }
 
 impl PendingUpload {
@@ -95,12 +96,16 @@ impl PendingUpload {
         prepared: PreparedTexture,
         aliased: bool,
         bc_textures_supported: bool,
+        etc2_textures_supported: bool,
     ) -> Result<Self, String> {
         let (width, height) = prepared.texture.dimensions();
         let size = [width, height];
         let (bytes, work) = match prepared.texture {
             texture::DecodedTexture::Compressed(ktx2)
-                if bc_textures_supported && ktx2.is_block_aligned() =>
+                if ktx2
+                    .format
+                    .supported_by_gpu(bc_textures_supported, etc2_textures_supported)
+                    && ktx2.is_block_aligned() =>
             {
                 let bytes = ktx2.gpu_bytes();
                 let view_aliased = aliased && ktx2.format.is_srgb();
@@ -158,6 +163,7 @@ impl PendingUpload {
             texture_bytes,
             aliased,
             bc_textures_supported,
+            etc2_textures_supported,
         } = meta;
         let mut work = VecDeque::with_capacity(
             (parsed.images.len() + parsed.compressed_images.len()) * if aliased { 1 } else { 2 }
@@ -174,7 +180,11 @@ impl PendingUpload {
             }
         }
         for (key, ktx2) in parsed.compressed_images {
-            if bc_textures_supported && ktx2.is_block_aligned() {
+            if ktx2
+                .format
+                .supported_by_gpu(bc_textures_supported, etc2_textures_supported)
+                && ktx2.is_block_aligned()
+            {
                 let view_aliased = aliased && ktx2.format.is_srgb();
                 work.push_back(Self::compressed_image_work(key, ktx2, view_aliased));
             } else {
@@ -459,7 +469,7 @@ impl CompressedImageWork {
             let format = texture_gpu::wgpu_compressed_format(self.ktx2.format);
             let view_formats = texture_gpu::compressed_view_formats(self.ktx2.format, self.aliased);
             self.texture = Some(device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Staged compressed KTX2 BCn image"),
+                label: Some("Staged compressed KTX2 BCn/ETC2 image"),
                 size: wgpu::Extent3d {
                     width: self.ktx2.width,
                     height: self.ktx2.height,
