@@ -94,11 +94,92 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     // its recorded identity, never resamples eligibility or repeats an effect.
     Ok(())
 }
+pub(crate) fn validate_world_read(world: &engine_core::ReadWorld<'_>) -> Result<(), String> {
+    let frame = world
+        .resource::<UiCollectionEvents>()?
+        .ok_or("Missing collection events")?;
+    validate_frame(frame)?;
+    if frame.tick > world.tick() {
+        return Err("Collection activation frame from future tick".into());
+    }
+    Ok(())
+}
 pub(crate) fn begin_frame(world: &mut EngineWorld, context: &TickContext) {
     *world.resource_mut::<UiCollectionEvents>().unwrap() = UiCollectionEvents {
         tick: context.tick,
         events: vec![],
     };
+}
+pub(crate) fn admit_read(
+    world: &engine_core::ReadWorld<'_>,
+    message: &InputMessage,
+    events: &mut UiCollectionEvents,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) {
+    let result = (|| -> Result<UiCollectionActivation, String> {
+        let activation: UiCollectionActivation =
+            serde::Deserialize::deserialize(&message.payload).map_err(|e| e.to_string())?;
+        validate_activation(&activation)?;
+        let widget = world
+            .get::<UiWidget>(&message.entity)?
+            .ok_or("Collection owner absent")?;
+        let UiWidgetKind::Collection { collection } = &widget.control else {
+            return Err("Owner is not a collection".into());
+        };
+        if widget.disabled
+            || widget.read_only
+            || world
+                .get::<UiStyle>(&message.entity)?
+                .is_some_and(|s| s.disabled)
+            || !crate::ui_focus::eligible_read(
+                world,
+                &message.entity,
+                &crate::ui_focus::routing_read(world)?,
+            )?
+            || !crate::ui_control::visible_in_tree_read(world, &message.entity)?
+        {
+            return Err("Collection is not interactive in the active UI scope".into());
+        }
+        if world
+            .entity_lifetime(&message.entity)?
+            .is_none_or(|l| l.generation != activation.owner_generation)
+            || collection.source() != activation.source
+        {
+            return Err("Collection activation identity conflict".into());
+        }
+        let item = collection
+            .items
+            .iter()
+            .find(|i| i.id == activation.item)
+            .ok_or("Collection item absent")?;
+        let p = collection
+            .presentation
+            .as_ref()
+            .ok_or("Collection buttons absent")?;
+        let button = p
+            .items
+            .get(&activation.item)
+            .and_then(|i| i.buttons.get(&activation.button))
+            .ok_or("Collection button absent")?;
+        if item.disabled || button.disabled || !p.buttons.iter().any(|b| b.id == activation.button)
+        {
+            return Err("Collection button disabled or absent".into());
+        }
+        if events.events.len() >= 32 {
+            return Err("Collection activation frame exceeds 32 events".into());
+        }
+        Ok(activation)
+    })();
+    match result {
+        Ok(activation) => events.events.push(UiCollectionEvent {
+            owner: message.entity.clone(),
+            owner_generation: activation.owner_generation,
+            source: activation.source,
+            item: activation.item,
+            button: activation.button,
+        }),
+        Err(reason) => out.emit("ui.collection_rejected", &message.entity, None, reason),
+    }
 }
 pub(crate) fn admit(world: &mut EngineWorld, message: &InputMessage) {
     let result = (|| -> Result<UiCollectionActivation, String> {

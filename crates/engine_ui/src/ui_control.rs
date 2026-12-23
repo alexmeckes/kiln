@@ -225,6 +225,31 @@ pub(crate) fn visible_in_tree(source: UiSource<'_>, id: &str) -> Result<bool, St
     Ok(true)
 }
 
+pub(crate) fn visible_in_tree_read(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+) -> Result<bool, String> {
+    let mut current = Some(id.to_owned());
+    let mut visited = BTreeSet::new();
+    while let Some(id) = current {
+        if visited.len() >= 32 || !visited.insert(id.clone()) {
+            return Err("UI ancestry is cyclic or exceeds 32 levels".into());
+        }
+        if world.get::<UiElement>(&id)?.is_none() {
+            return Err("UI ancestor is absent".into());
+        }
+        let ui = crate::ui_source::read_world_component::<UiElement>(world, &id)?
+            .ok_or("UI control ancestry requires UI elements")?;
+        let state = crate::ui_source::read_world_component::<UiState>(world, &id)?;
+        if !ui.visible || state.is_some_and(|state| !state.visible) {
+            return Ok(false);
+        }
+        let layout = crate::ui_source::read_world_component::<UiLayout>(world, &id)?;
+        current = layout.and_then(|layout| layout.parent.clone());
+    }
+    Ok(true)
+}
+
 /// A bounded projection for UI queries, retaining current resolved visibility
 /// while avoiding unrelated animation/physics payloads. Not an authored scene.
 pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {

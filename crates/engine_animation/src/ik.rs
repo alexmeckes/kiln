@@ -107,10 +107,10 @@ pub(crate) struct Node {
     pub(crate) rig: bool,
 }
 pub(crate) type Nodes = BTreeMap<String, Node>;
-pub(crate) fn world_nodes_for<'a>(
-    world: &EngineWorld,
+pub(crate) fn world_nodes_for<'a, W: crate::world_read::AnimWorldRead>(
+    world: &W,
     seeds: impl IntoIterator<Item = &'a str>,
-) -> Nodes {
+) -> Result<Nodes, String> {
     let mut nodes = Nodes::new();
     for seed in seeds {
         let mut current = Some(seed);
@@ -119,38 +119,35 @@ pub(crate) fn world_nodes_for<'a>(
             if nodes.contains_key(id) || steps > 257 {
                 break;
             }
-            let Some(view) = world.entity_view(id) else {
+            if !world.contains(id)? {
                 break;
-            };
-            let parent = view.parent();
+            }
+            let parent = world.parent(id)?;
             let node = Node {
                 parent: parent.map(str::to_owned),
-                joint: view.get::<Joint>().cloned(),
-                transform: view.get::<Transform>().cloned(),
-                rig: view.get::<Rig>().is_some(),
+                joint: world.get::<Joint>(id)?.cloned(),
+                transform: world.get::<Transform>(id)?.cloned(),
+                rig: world.get::<Rig>(id)?.is_some(),
             };
             nodes.insert(id.to_owned(), node);
             current = parent;
             steps += 1;
         }
     }
-    nodes
+    Ok(nodes)
 }
-pub(crate) fn world_nodes(world: &EngineWorld) -> Nodes {
-    world
-        .ids()
-        .into_iter()
-        .map(|id| {
-            let view = world.entity_view(&id).expect("existing entity");
-            let node = Node {
-                parent: view.parent().map(str::to_owned),
-                joint: view.get::<Joint>().cloned(),
-                transform: view.get::<Transform>().cloned(),
-                rig: view.get::<Rig>().is_some(),
-            };
-            (id, node)
-        })
-        .collect()
+pub(crate) fn world_nodes<W: crate::world_read::AnimWorldRead>(world: &W) -> Result<Nodes, String> {
+    let mut nodes = Nodes::new();
+    for id in world.ids()? {
+        let node = Node {
+            parent: world.parent(&id)?.map(str::to_owned),
+            joint: world.get::<Joint>(&id)?.cloned(),
+            transform: world.get::<Transform>(&id)?.cloned(),
+            rig: world.get::<Rig>(&id)?.is_some(),
+        };
+        nodes.insert(id, node);
+    }
+    Ok(nodes)
 }
 pub(crate) fn ancestors<'a>(nodes: &'a Nodes, id: &'a str) -> Result<Vec<&'a str>, String> {
     let mut current = Some(id);
@@ -262,13 +259,13 @@ fn validate_bindings(nodes: &Nodes, definitions: &[(String, TwoBoneIk)]) -> Resu
     }
     Ok(())
 }
-fn definitions_with_nodes(
-    world: &EngineWorld,
+fn definitions_with_nodes<W: crate::world_read::AnimWorldRead>(
+    world: &W,
 ) -> Result<(Vec<(String, TwoBoneIk)>, Nodes), String> {
-    let definitions: Vec<_> = world
-        .iter::<TwoBoneIk>()
-        .map(|(id, d)| (id.to_owned(), d.clone()))
-        .collect();
+    let mut definitions = Vec::new();
+    world.for_each::<TwoBoneIk>(|id, d| {
+        definitions.push((id.to_owned(), d.clone()));
+    })?;
     if definitions.is_empty() {
         return Ok((definitions, Nodes::new()));
     }
@@ -284,7 +281,7 @@ fn definitions_with_nodes(
                 d.pole.as_str(),
             ]
         }),
-    );
+    )?;
     validate_bindings(&nodes, &definitions)?;
     Ok((definitions, nodes))
 }
@@ -466,7 +463,10 @@ fn solve(
     validate_state(&state)?;
     Ok(state)
 }
-fn sample_input(world: &EngineWorld, d: &TwoBoneIk) -> Result<TwoBoneIkState, String> {
+fn sample_input<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    d: &TwoBoneIk,
+) -> Result<TwoBoneIkState, String> {
     let matrix = world.world_matrix(&d.rig)?;
     if !matrix.is_finite() || matrix.determinant() <= 0. {
         return Err("IK rig frame must be finite and invertible".into());
@@ -515,9 +515,28 @@ impl PreparedModifiers {
         }
         Ok(())
     }
+
+    pub(crate) fn commit_parallel(
+        self,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        if !self.body.is_empty() {
+            out.set_components(self.body)?;
+        }
+        if !self.ik.is_empty() {
+            out.set_components(self.ik)?;
+        }
+        if !self.feet.is_empty() {
+            out.set_components(self.feet)?;
+        }
+        if !self.constraints.is_empty() {
+            out.set_components(self.constraints)?;
+        }
+        Ok(())
+    }
 }
-pub(crate) fn prepare_sample(
-    world: &EngineWorld,
+pub(crate) fn prepare_sample<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<PreparedModifiers, String> {
@@ -574,8 +593,8 @@ pub(crate) fn prepare_sample(
 }
 /// Replay sampled inputs. Missing state denotes a late-added, not-yet-sampled
 /// modifier; it must leave the existing base pose untouched until explicit sampling.
-pub(crate) fn validate_sample(
-    world: &EngineWorld,
+pub(crate) fn validate_sample<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<(), String> {
@@ -593,7 +612,7 @@ pub(crate) fn validate_sample(
             .collect();
         if !definitions.is_empty() {
             for (id, d) in definitions {
-                let Some(state) = world.get::<TwoBoneIkState>(&id) else {
+                let Some(state) = world.get::<TwoBoneIkState>(&id)? else {
                     continue;
                 };
                 validate_state(state)?;
@@ -635,12 +654,27 @@ pub fn sample_pose_modifiers(world: &mut EngineWorld, rig: &str) -> Result<(), S
     }
 }
 pub(crate) fn owns_rig(world: &EngineWorld, rig: &str) -> bool {
-    crate::full_body_ik::owns(world, rig)
-        || crate::pose_constraints::owns(world, rig)
-        || (world.has_component_type::<TwoBoneIk>()
-            && world
-                .iter::<TwoBoneIk>()
-                .any(|(_, definition)| definition.rig == rig))
+    owns_rig_read(world, rig).unwrap_or(false)
+}
+pub(crate) fn owns_rig_read<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    rig: &str,
+) -> Result<bool, String> {
+    if crate::full_body_ik::owns_read(world, rig)?
+        || crate::pose_constraints::owns_read(world, rig)?
+    {
+        return Ok(true);
+    }
+    if !world.has_component_type::<TwoBoneIk>() {
+        return Ok(false);
+    }
+    let mut found = false;
+    world.for_each::<TwoBoneIk>(|_, definition| {
+        if definition.rig == rig {
+            found = true;
+        }
+    })?;
+    Ok(found)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if world.has_component_type::<TwoBoneIk>() {

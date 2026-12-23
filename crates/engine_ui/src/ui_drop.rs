@@ -41,6 +41,23 @@ pub(super) fn validate_owner(
     Ok(())
 }
 
+pub(super) fn validate_owner_read(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+    target: &UiDropTarget,
+) -> Result<(), String> {
+    if world.get::<crate::UiElement>(id)?.is_none() {
+        return Err("Drop target requires UI".into());
+    }
+    if target.item_axis.is_some()
+        && crate::ui_source::read_world_component::<crate::UiWidget>(world, id)?
+            .is_none_or(|w| !matches!(w.control, crate::UiWidgetKind::Collection { .. }))
+    {
+        return Err("Item drop target requires a collection widget".into());
+    }
+    Ok(())
+}
+
 pub(super) fn target_at(
     report: &UiDragObservation,
     source: &str,
@@ -141,6 +158,35 @@ pub(super) fn destination_matches(
                     .any(|i| i.id == destination.item.id && !i.disabled)
         }
         _ => false,
+    }
+}
+
+pub(super) fn destination_matches_read(
+    world: &engine_core::ReadWorld<'_>,
+    event: &UiDragEvent,
+    target: &UiDropTarget,
+) -> Result<bool, String> {
+    match (target.item_axis, &event.destination) {
+        (None, None) => Ok(true),
+        (Some(axis), Some(destination)) if axis == destination.axis => {
+            let Some(target_id) = event.target.as_ref() else {
+                return Ok(false);
+            };
+            let Some(widget) = world.get::<crate::UiWidget>(target_id)? else {
+                return Ok(false);
+            };
+            let crate::UiWidgetKind::Collection { collection } = &widget.control else {
+                return Ok(false);
+            };
+            Ok(!widget.disabled
+                && !widget.read_only
+                && collection.source() == destination.item.source
+                && collection
+                    .items
+                    .iter()
+                    .any(|i| i.id == destination.item.id && !i.disabled))
+        }
+        _ => Ok(false),
     }
 }
 

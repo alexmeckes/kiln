@@ -377,6 +377,119 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     }
     Ok(())
 }
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    context: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<AnimationMachine>() {
+        return Ok(());
+    }
+    let mut machine_states = Vec::new();
+    let mut rig_states = Vec::new();
+    let mut transforms = BTreeMap::new();
+    let mut modifiers = Vec::new();
+
+    for (id, machine) in world.iter::<AnimationMachine>()? {
+        if !world.is_entity_active(id)? {
+            continue;
+        }
+        let mut pending_rig_state: Option<RigState> = None;
+        let mut pending_machine_state: Option<AnimationMachineState> = None;
+        if world.get::<AnimationMachineState>(id)?.is_none() {
+            crate::rig::start_parallel(
+                world,
+                id,
+                &machine.states[&machine.initial].clip,
+                0,
+                false,
+                &mut pending_rig_state,
+                &mut transforms,
+                &mut modifiers,
+            )?;
+            pending_machine_state = Some(AnimationMachineState {
+                state: machine.initial.clone(),
+                previous: None,
+                changed_tick: world.tick(),
+                transition: None,
+                reason: "initial state".into(),
+            });
+        }
+        let parameters = world
+            .get::<AnimationParameters>(id)?
+            .ok_or("Machine missing parameters")?;
+        let old = pending_machine_state
+            .as_ref()
+            .or(world.get::<AnimationMachineState>(id)?)
+            .unwrap()
+            .state
+            .clone();
+        let mut chosen: Option<(usize, &AnimationTransition)> = None;
+        for (index, transition) in machine.transitions.iter().enumerate() {
+            if transition.from != "*" && transition.from != old {
+                continue;
+            }
+            let mut matched = true;
+            for condition in &transition.conditions {
+                matched &= compare(condition, parameters)?;
+            }
+            if matched && chosen.is_none_or(|(_, best)| transition.priority > best.priority) {
+                chosen = Some((index, transition));
+            }
+        }
+        let chosen =
+            chosen
+                .filter(|(_, transition)| transition.to != old)
+                .map(|(index, transition)| {
+                    (
+                        index,
+                        transition.to.clone(),
+                        machine.states[&transition.to].clip.clone(),
+                        machine.blend_ticks,
+                    )
+                });
+        if let Some((index, next, clip, blend_ticks)) = chosen {
+            crate::rig::start_parallel(
+                world,
+                id,
+                &clip,
+                blend_ticks,
+                true,
+                &mut pending_rig_state,
+                &mut transforms,
+                &mut modifiers,
+            )?;
+            let reason = format!("transition[{index}]: {old} -> {next}");
+            pending_machine_state = Some(AnimationMachineState {
+                state: next,
+                previous: Some(old),
+                changed_tick: context.tick,
+                transition: Some(index as u32),
+                reason: reason.clone(),
+            });
+            out.emit("animation.transition", id, None, reason);
+        }
+        if let Some(rig_state) = pending_rig_state {
+            rig_states.push((id.to_owned(), rig_state));
+        }
+        if let Some(machine_state) = pending_machine_state {
+            machine_states.push((id.to_owned(), machine_state));
+        }
+    }
+    if !rig_states.is_empty() {
+        out.set_components(rig_states)?;
+    }
+    for m in modifiers {
+        m.commit_parallel(out)?;
+    }
+    if !transforms.is_empty() {
+        out.set_components(transforms.into_iter().collect())?;
+    }
+    if !machine_states.is_empty() {
+        out.set_components(machine_states)?;
+    }
+    Ok(())
+}
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if !world.has_component_type::<AnimationMachine>() {
         return Ok(());

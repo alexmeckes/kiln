@@ -59,8 +59,8 @@ fn tick(
     Ok((travel, canonical(turn)))
 }
 #[allow(clippy::too_many_arguments)]
-pub(super) fn displacement(
-    world: &EngineWorld,
+pub(super) fn displacement<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     id: &str,
     graph: &AnimationBlendGraph,
     definition: &RootMotion,
@@ -80,7 +80,7 @@ pub(super) fn displacement(
         }
         return Ok(([0.; 3], 0., identity_rotation()));
     }
-    let rig = world.get::<Rig>(id).unwrap();
+    let rig = world.get::<Rig>(id)?.unwrap();
     let mut translations = BTreeMap::new();
     let mut rotations = BTreeMap::new();
     for (node, current) in &state.clips {
@@ -89,7 +89,7 @@ pub(super) fn displacement(
             .get(&current.clip)
             .ok_or("Root-motion clock has missing clip")?;
         let before = &previous[node];
-        let steps = if crate::animation_controller::owns(world, id) {
+        let steps = if crate::animation_controller::owns_read(world, id)? {
             crate::animation_controller::interval_steps(clip, before, current)?
         } else {
             1

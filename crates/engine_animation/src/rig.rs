@@ -701,11 +701,21 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
 pub(crate) type RigJoints = BTreeMap<String, (String, Transform)>;
 
 pub(crate) fn joints(world: &EngineWorld, rig_id: &str) -> RigJoints {
-    world
-        .iter::<Joint>()
-        .filter(|&(_, joint)| joint.rig == rig_id)
-        .map(|(id, joint)| (joint.name.clone(), (id.to_owned(), joint.rest.clone())))
-        .collect()
+    joints_read(world, rig_id).unwrap_or_default()
+}
+pub(crate) fn joints_read<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    rig_id: &str,
+) -> Result<RigJoints, String> {
+    let mut out = RigJoints::new();
+    if world.has_component_type::<Joint>() {
+        world.for_each::<Joint>(|id, joint| {
+            if joint.rig == rig_id {
+                out.insert(joint.name.clone(), (id.to_owned(), joint.rest.clone()));
+            }
+        })?;
+    }
+    Ok(out)
 }
 /// Compact per-joint entry inside a cached [`DenseRigTable`].
 #[derive(Clone)]
@@ -766,47 +776,71 @@ pub(crate) struct DenseRigTable {
 }
 
 impl DenseRigTable {
-    fn is_in_sync(&self, world: &EngineWorld) -> bool {
+    fn is_in_sync<W: crate::world_read::AnimWorldRead>(&self, world: &W) -> Result<bool, String> {
         if !world.has_component_type::<Joint>() {
-            return self.verify_order.is_empty();
+            return Ok(self.verify_order.is_empty());
         }
         // First verify every cached rig's EntityHandle still points to the same rig UUID.
         for rig in &self.rigs {
-            let expected = world.entity_handle(rig.id.as_ref());
+            let expected = world.entity_handle(rig.id.as_ref())?;
             if expected != rig.handle {
-                return false;
+                return Ok(false);
             }
         }
         let mut count = 0usize;
-        for (handle, joint) in world.iter_handles::<Joint>() {
+        let mut mismatch = false;
+        let mut err: Option<String> = None;
+        world.for_each_handle::<Joint>(|handle, joint| {
+            if mismatch || err.is_some() {
+                return;
+            }
             let Some(&slot) = self.verify_order.get(count) else {
-                return false;
+                mismatch = true;
+                return;
             };
             if slot.handle != handle {
-                return false;
+                mismatch = true;
+                return;
             }
             let dj = &self.joints[slot.joint_global_idx as usize];
             let dr = &self.rigs[slot.rig_idx as usize];
+            let parent_handle = match world.parent_handle(handle) {
+                Ok(h) => h,
+                Err(e) => {
+                    err = Some(e);
+                    return;
+                }
+            };
             if dj.rest != joint.rest
                 || dj.name.as_ref() != joint.name.as_str()
                 || dr.id.as_ref() != joint.rig.as_str()
-                || dj.parent_handle != world.parent_handle(handle)
+                || dj.parent_handle != parent_handle
             {
-                return false;
+                mismatch = true;
+                return;
             }
             count += 1;
+        })?;
+        if let Some(e) = err {
+            return Err(e);
         }
-        count == self.verify_order.len()
+        Ok(!mismatch && count == self.verify_order.len())
     }
 
-    pub(crate) fn sync_from_world(&mut self, world: &EngineWorld) {
-        if self.is_in_sync(world) {
-            return;
+    pub(crate) fn sync_from_world<W: crate::world_read::AnimWorldRead>(
+        &mut self,
+        world: &W,
+    ) -> Result<(), String> {
+        if self.is_in_sync(world)? {
+            return Ok(());
         }
-        self.rebuild_from_world(world);
+        self.rebuild_from_world(world)
     }
 
-    fn rebuild_from_world(&mut self, world: &EngineWorld) {
+    fn rebuild_from_world<W: crate::world_read::AnimWorldRead>(
+        &mut self,
+        world: &W,
+    ) -> Result<(), String> {
         self.rigs.clear();
         self.joints.clear();
         self.rest_poses.clear();
@@ -814,39 +848,61 @@ impl DenseRigTable {
         self.handle_to_rig.clear();
 
         if !world.has_component_type::<Joint>() {
-            return;
+            return Ok(());
         }
 
-        struct RawJoint<'a> {
+        struct RawJoint {
             iter_pos: usize,
             handle: EntityHandle,
             parent_handle: Option<EntityHandle>,
-            rig_id: &'a str,
-            name: &'a str,
-            entity_id: &'a str,
+            rig_id: String,
+            name: String,
+            entity_id: String,
             rest: Transform,
         }
 
         let mut raw = Vec::new();
-        for (iter_pos, (handle, joint)) in world.iter_handles::<Joint>().enumerate() {
-            let Some(entity_id) = world.entity_id(handle) else {
-                continue;
+        let mut iter_pos = 0usize;
+        let mut err: Option<String> = None;
+        world.for_each_handle::<Joint>(|handle, joint| {
+            let pos = iter_pos;
+            iter_pos += 1;
+            if err.is_some() {
+                return;
+            }
+            let entity_id = match world.entity_id(handle) {
+                Ok(Some(id)) => id.to_owned(),
+                Ok(None) => return,
+                Err(e) => {
+                    err = Some(e);
+                    return;
+                }
+            };
+            let parent_handle = match world.parent_handle(handle) {
+                Ok(h) => h,
+                Err(e) => {
+                    err = Some(e);
+                    return;
+                }
             };
             raw.push(RawJoint {
-                iter_pos,
+                iter_pos: pos,
                 handle,
-                parent_handle: world.parent_handle(handle),
-                rig_id: joint.rig.as_str(),
-                name: joint.name.as_str(),
+                parent_handle,
+                rig_id: joint.rig.clone(),
+                name: joint.name.clone(),
                 entity_id,
                 rest: joint.rest.clone(),
             });
+        })?;
+        if let Some(e) = err {
+            return Err(e);
         }
         if raw.is_empty() {
-            return;
+            return Ok(());
         }
 
-        raw.sort_unstable_by(|a, b| a.rig_id.cmp(b.rig_id).then_with(|| a.name.cmp(b.name)));
+        raw.sort_unstable_by(|a, b| a.rig_id.cmp(&b.rig_id).then_with(|| a.name.cmp(&b.name)));
 
         self.joints.reserve(raw.len());
         self.rest_poses.reserve(raw.len());
@@ -861,13 +917,13 @@ impl DenseRigTable {
 
         let mut start = 0usize;
         while start < raw.len() {
-            let rig_id = raw[start].rig_id;
+            let rig_id = raw[start].rig_id.as_str();
             let mut end = start + 1;
             while end < raw.len() && raw[end].rig_id == rig_id {
                 end += 1;
             }
             let rig_idx = self.rigs.len() as u16;
-            let rig_handle = world.entity_handle(rig_id);
+            let rig_handle = world.entity_handle(rig_id)?;
             let joints_start = self.joints.len();
 
             for item in &raw[start..end] {
@@ -877,8 +933,8 @@ impl DenseRigTable {
                     parent_joint: None,
                     parent_handle: item.parent_handle,
                     rest: item.rest.clone(),
-                    name: Box::from(item.name),
-                    entity_id: Box::from(item.entity_id),
+                    name: Box::from(item.name.as_str()),
+                    entity_id: Box::from(item.entity_id.as_str()),
                 });
                 self.rest_poses.push(item.rest.clone());
                 self.verify_order[item.iter_pos] = JointVerifySlot {
@@ -905,7 +961,7 @@ impl DenseRigTable {
             // Pre-resolve clip track bindings for this rig if the Rig component exists.
             let mut clip_bindings = Vec::new();
             if let Some(rh) = rig_handle
-                && let Some(rig) = world.get_by_handle::<Rig>(rh)
+                && let Some(rig) = world.get_by_handle::<Rig>(rh)?
             {
                 let rig_joints = &self.joints[joints_start..joints_end];
                 clip_bindings.reserve(rig.clips.len());
@@ -950,6 +1006,7 @@ impl DenseRigTable {
             });
             start = end;
         }
+        Ok(())
     }
 
     #[inline]
@@ -985,13 +1042,19 @@ impl DenseRigTable {
 }
 
 pub(crate) fn take_dense_rig_table(world: &EngineWorld) -> DenseRigTable {
+    take_dense_rig_table_read(world).expect("EngineWorld dense rig table sync")
+}
+
+pub(crate) fn take_dense_rig_table_read<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+) -> Result<DenseRigTable, String> {
     let mut table = DENSE_RIG_TABLE_CACHE.with(|cell| {
         cell.try_borrow_mut()
             .map(|mut s| std::mem::take(&mut *s))
             .unwrap_or_default()
     });
-    table.sync_from_world(world);
-    table
+    table.sync_from_world(world)?;
+    Ok(table)
 }
 
 pub(crate) fn return_dense_rig_table(mut table: DenseRigTable) {
@@ -1011,14 +1074,21 @@ struct RigUpdateScratch {
 }
 
 pub(crate) fn joints_by_rig(world: &EngineWorld) -> BTreeMap<String, RigJoints> {
+    joints_by_rig_read(world).unwrap_or_default()
+}
+pub(crate) fn joints_by_rig_read<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+) -> Result<BTreeMap<String, RigJoints>, String> {
     let mut by_rig: BTreeMap<String, RigJoints> = BTreeMap::new();
-    for (id, joint) in world.iter::<Joint>() {
-        by_rig
-            .entry(joint.rig.clone())
-            .or_default()
-            .insert(joint.name.clone(), (id.to_owned(), joint.rest.clone()));
+    if world.has_component_type::<Joint>() {
+        world.for_each::<Joint>(|id, joint| {
+            by_rig
+                .entry(joint.rig.clone())
+                .or_default()
+                .insert(joint.name.clone(), (id.to_owned(), joint.rest.clone()));
+        })?;
     }
-    by_rig
+    Ok(by_rig)
 }
 fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     if world.get::<crate::AnimationBlendGraph>(id).is_some()
@@ -1696,8 +1766,443 @@ fn finish_rig_events(world: &mut EngineWorld, events: PendingRigEvents) -> Resul
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+    clip: &str,
+    fade_ticks: u32,
+    restart: bool,
+    pending_rig_state: &mut Option<RigState>,
+    pending_transforms: &mut BTreeMap<String, Transform>,
+    pending_modifiers: &mut Vec<crate::ik::PreparedModifiers>,
+) -> Result<(), String> {
+    if fade_ticks > 3600 {
+        return Err("Crossfade exceeds 3600 ticks".into());
+    }
+    let rig = world.get::<Rig>(id)?.ok_or("Entity has no rig")?;
+    if !rig.clips.contains_key(clip) {
+        return Err("Unknown rig clip".into());
+    }
+    if world.get::<crate::AnimationBlendGraph>(id)?.is_some()
+        || crate::animation_controller::owns_read(world, id)?
+    {
+        return Err("Rig playback is owned by its animation blend graph".into());
+    }
+    let rig_joints = joints_read(world, id)?;
+    if pending_rig_state.is_none() && world.get::<RigState>(id)?.is_none() {
+        if rig.clips.is_empty() {
+            return Err("Rig clips_asset must be hydrated before runtime playback".into());
+        }
+        let init_state = RigState {
+            clip: rig.autoplay.clone(),
+            playing: rig.autoplay.is_some(),
+            ..Default::default()
+        };
+        let mut init_poses = base_poses_from_rig(rig, &init_state, &rig_joints, false)?;
+        let modifiers = crate::ik::prepare_sample(world, id, &mut init_poses)?;
+        for name in init_poses.keys() {
+            if world.get::<Transform>(&rig_joints[name].0)?.is_none() {
+                return Err("Joint transform is missing".into());
+            }
+        }
+        *pending_rig_state = Some(init_state);
+        pending_modifiers.push(modifiers);
+        for (name, pose) in init_poses {
+            pending_transforms.insert(rig_joints[&name].0.clone(), pose);
+        }
+    }
+    let current_clip = pending_rig_state
+        .as_ref()
+        .or(world.get::<RigState>(id)?)
+        .and_then(|s| s.clip.as_deref());
+    if !restart && current_clip == Some(clip) {
+        return Ok(());
+    }
+    let blend = if fade_ticks == 0 {
+        None
+    } else {
+        let from_pose = if crate::ik::owns_rig_read(world, id)? {
+            let cur_state = pending_rig_state
+                .as_ref()
+                .or(world.get::<RigState>(id)?)
+                .ok_or("Rig state has not been initialized")?;
+            base_poses_from_rig(rig, cur_state, &rig_joints, false)?
+        } else {
+            let mut map = BTreeMap::new();
+            for (name, (joint_id, _)) in &rig_joints {
+                let pose = pending_transforms
+                    .get(joint_id)
+                    .or(world.get::<Transform>(joint_id)?)
+                    .cloned()
+                    .ok_or("Missing joint transform".to_owned())?;
+                map.insert(name.clone(), pose);
+            }
+            map
+        };
+        Some(RigBlend {
+            duration_ticks: fade_ticks,
+            elapsed_ticks: 0,
+            from_pose,
+        })
+    };
+    let next_state = RigState {
+        clip: Some(clip.into()),
+        playing: true,
+        position_ticks: 0,
+        cycles: 0,
+        blend,
+    };
+    let mut poses = base_poses_from_rig(rig, &next_state, &rig_joints, false)?;
+    let modifiers = crate::ik::prepare_sample(world, id, &mut poses)?;
+    for name in poses.keys() {
+        if world.get::<Transform>(&rig_joints[name].0)?.is_none() {
+            return Err("Joint transform is missing".into());
+        }
+    }
+    *pending_rig_state = Some(next_state);
+    pending_modifiers.push(modifiers);
+    for (name, pose) in poses {
+        pending_transforms.insert(rig_joints[&name].0.clone(), pose);
+    }
+    Ok(())
+}
+
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     update_with_mode(world, true)
+}
+
+pub(crate) fn update_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    _: &TickContext,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if !world.has_component_type::<Rig>() {
+        return Ok(());
+    }
+    let has_blend = world.has_component_type::<crate::AnimationBlendGraph>();
+    let has_controller = world.has_component_type::<crate::AnimationController>();
+    let has_ik = world.has_component_type::<crate::TwoBoneIk>()
+        || world.has_component_type::<crate::FullBodyIk>()
+        || world.has_component_type::<crate::FootPlant>()
+        || world.has_component_type::<crate::JointConstraint>();
+    let mut rig_handles = Vec::new();
+    for (handle, _) in world.iter_handles::<Rig>()? {
+        if (has_blend
+            && world
+                .get_by_handle::<crate::AnimationBlendGraph>(handle)?
+                .is_some())
+            || (has_controller
+                && world
+                    .get_by_handle::<crate::AnimationController>(handle)?
+                    .is_some())
+        {
+            continue;
+        }
+        rig_handles.push(handle);
+    }
+    if rig_handles.is_empty() {
+        return Ok(());
+    }
+
+    let dense_table = take_dense_rig_table_read(world)?;
+    let result = (|| -> Result<(), String> {
+        let mut rig_state_writes = Vec::new();
+        let mut transform_writes = Vec::new();
+        let mut obs_writes = Vec::new();
+        let mut poses = Vec::new();
+
+        for handle in rig_handles {
+            let id = world.entity_id(handle)?.ok_or("Unknown rig entity")?;
+            let rig = world
+                .get_by_handle::<Rig>(handle)?
+                .ok_or("Entity has no rig")?;
+            let (rig_joints, rest_poses, clip_bindings) = dense_table.rig_for_handle(handle);
+
+            let (state_cow, freshly_initialized) = match world.get_by_handle::<RigState>(handle)? {
+                Some(existing) => (std::borrow::Cow::Borrowed(existing), false),
+                None => {
+                    if rig.clips.is_empty() {
+                        return Err(
+                            "Rig clips_asset must be hydrated before runtime playback".into()
+                        );
+                    }
+                    let init_state = RigState {
+                        clip: rig.autoplay.clone(),
+                        playing: rig.autoplay.is_some(),
+                        ..Default::default()
+                    };
+                    validate_rig_state(&init_state)?;
+                    (std::borrow::Cow::Owned(init_state), true)
+                }
+            };
+
+            let existing_obs = world.get_by_handle::<crate::AnimationObservations>(handle)?;
+            let mut obs = existing_obs.cloned().unwrap_or_default();
+            let source_hash = if obs.streams.contains_key(&AnimationProducer::Rig) {
+                String::new()
+            } else {
+                behavior_animation::source_hash_read(world, id, AnimationProducer::Rig)?
+            };
+            let mut obs_dirty = behavior_animation::begin_frame_in_place(
+                &mut obs,
+                AnimationProducer::Rig,
+                world.tick(),
+                &source_hash,
+            );
+
+            validate_rig_state(state_cow.as_ref())?;
+            let active = world.is_entity_active(id)?;
+            if !state_cow.playing || !active {
+                if freshly_initialized {
+                    let clip_idx = state_cow
+                        .clip
+                        .as_deref()
+                        .and_then(|name| rig.clips.keys().position(|k| k.as_str() == name));
+                    evaluate_rig_poses_dense(
+                        rig,
+                        state_cow.clip.as_deref(),
+                        clip_idx,
+                        state_cow.position_ticks,
+                        None,
+                        rig_joints,
+                        rest_poses,
+                        clip_bindings,
+                        &mut poses,
+                        true,
+                    )?;
+                    stage_rig_commit_parallel(
+                        world,
+                        id,
+                        state_cow.into_owned(),
+                        &poses,
+                        rig_joints,
+                        has_ik,
+                        &mut rig_state_writes,
+                        &mut transform_writes,
+                        out,
+                    )?;
+                } else {
+                    validate_rig_with_dense(rig, rig_joints, clip_bindings)?;
+                }
+                if obs_dirty {
+                    obs_writes.push((id.to_owned(), obs));
+                }
+                continue;
+            }
+
+            let clip_name_ref = state_cow.clip.as_deref().ok_or("Playing rig has no clip")?;
+            let mut clip_idx = None;
+            let mut found_clip = None;
+            for (i, (k, v)) in rig.clips.iter().enumerate() {
+                if k.as_str() == clip_name_ref {
+                    clip_idx = Some(i);
+                    found_clip = Some(v);
+                    break;
+                }
+            }
+            let clip = found_clip.ok_or("Unknown rig clip")?;
+            if clip.duration_ticks == 0 {
+                validate_rig(rig)?;
+            }
+            if state_cow.position_ticks > clip.duration_ticks {
+                return Err("Rig state exceeds clip duration".into());
+            }
+            let previous = state_cow.position_ticks;
+            let next = previous.saturating_add(1);
+            let looped = clip.looped && next >= clip.duration_ticks;
+            let (next_position, next_cycles) = if looped {
+                let cycles = state_cow
+                    .cycles
+                    .checked_add(1)
+                    .filter(|v| *v <= engine_core::MAX_TICK)
+                    .ok_or("Rig cycle limit")?;
+                (0u32, cycles)
+            } else {
+                (next.min(clip.duration_ticks), state_cow.cycles)
+            };
+            let (blend_elapsed_ticks, blend_duration_ticks, clear_blend) =
+                if let Some(blend) = &state_cow.blend {
+                    let next_elapsed = blend.elapsed_ticks + 1;
+                    if next_elapsed >= blend.duration_ticks {
+                        (None, 0, true)
+                    } else {
+                        (Some(next_elapsed), blend.duration_ticks, false)
+                    }
+                } else {
+                    (None, 0, false)
+                };
+            let next_playing = !(!clip.looped
+                && next_position == clip.duration_ticks
+                && blend_elapsed_ticks.is_none());
+            let markers: Vec<_> = if clip.markers.is_empty() {
+                Vec::new()
+            } else {
+                clip.markers
+                    .iter()
+                    .filter(|marker| {
+                        (marker.tick > previous && marker.tick <= next.min(clip.duration_ticks))
+                            || (looped && marker.tick == 0)
+                    })
+                    .map(|marker| marker.name.clone())
+                    .collect()
+            };
+            let finished = !next_playing;
+
+            let blend_arg = blend_elapsed_ticks.and_then(|elapsed| {
+                state_cow
+                    .blend
+                    .as_ref()
+                    .map(|b| (b, elapsed, blend_duration_ticks))
+            });
+            evaluate_rig_poses_dense(
+                rig,
+                state_cow.clip.as_deref(),
+                clip_idx,
+                next_position,
+                blend_arg,
+                rig_joints,
+                rest_poses,
+                clip_bindings,
+                &mut poses,
+                true,
+            )?;
+
+            let mut next_state = state_cow.into_owned();
+            next_state.position_ticks = next_position;
+            next_state.cycles = next_cycles;
+            next_state.playing = next_playing;
+            if clear_blend {
+                next_state.blend = None;
+            } else if let (Some(elapsed), Some(blend)) =
+                (blend_elapsed_ticks, &mut next_state.blend)
+            {
+                blend.elapsed_ticks = elapsed;
+            }
+
+            let clip_name = next_state.clip.clone();
+            stage_rig_commit_parallel(
+                world,
+                id,
+                next_state,
+                &poses,
+                rig_joints,
+                has_ik,
+                &mut rig_state_writes,
+                &mut transform_writes,
+                out,
+            )?;
+
+            for marker in markers {
+                behavior_animation::record_in_place(
+                    &mut obs,
+                    AnimationProducer::Rig,
+                    world.tick(),
+                    &source_hash,
+                    AnimationOccurrence {
+                        clip: clip_name.clone().unwrap(),
+                        kind: AnimationOccurrenceKind::Marker,
+                        marker: Some(marker.clone()),
+                    },
+                )?;
+                obs_dirty = true;
+                out.emit("rig.marker", id, None, marker);
+            }
+            if looped {
+                let name = clip_name.clone().unwrap();
+                behavior_animation::record_in_place(
+                    &mut obs,
+                    AnimationProducer::Rig,
+                    world.tick(),
+                    &source_hash,
+                    AnimationOccurrence {
+                        clip: name.clone(),
+                        kind: AnimationOccurrenceKind::Looped,
+                        marker: None,
+                    },
+                )?;
+                obs_dirty = true;
+                out.emit("rig.looped", id, None, name);
+            }
+            if finished {
+                let name = clip_name.clone().unwrap();
+                behavior_animation::record_in_place(
+                    &mut obs,
+                    AnimationProducer::Rig,
+                    world.tick(),
+                    &source_hash,
+                    AnimationOccurrence {
+                        clip: name.clone(),
+                        kind: AnimationOccurrenceKind::Finished,
+                        marker: None,
+                    },
+                )?;
+                obs_dirty = true;
+                out.emit("rig.finished", id, None, name);
+            }
+            if obs_dirty {
+                obs_writes.push((id.to_owned(), obs));
+            }
+        }
+
+        if !rig_state_writes.is_empty() {
+            out.set_components(rig_state_writes)?;
+        }
+        if !transform_writes.is_empty() {
+            out.set_components(transform_writes)?;
+        }
+        if !obs_writes.is_empty() {
+            out.set_components(obs_writes)?;
+        }
+        Ok(())
+    })();
+    return_dense_rig_table(dense_table);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_rig_commit_parallel(
+    world: &engine_core::ReadWorld<'_>,
+    id: &str,
+    state: RigState,
+    poses: &[Transform],
+    joints: &[DenseJoint],
+    has_ik: bool,
+    rig_state_writes: &mut Vec<(String, RigState)>,
+    transform_writes: &mut Vec<(String, Transform)>,
+    out: &mut engine_core::ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    if has_ik && crate::ik::owns_rig_read(world, id)? {
+        let mut pose_map: BTreeMap<String, Transform> = joints
+            .iter()
+            .zip(poses.iter().cloned())
+            .map(|(j, pose)| (j.name.to_string(), pose))
+            .collect();
+        let modifiers = crate::ik::prepare_sample(world, id, &mut pose_map)?;
+        for joint in joints {
+            if world.get_by_handle::<Transform>(joint.handle)?.is_none() {
+                return Err("Joint transform is missing".into());
+            }
+        }
+        rig_state_writes.push((id.to_owned(), state));
+        modifiers.commit_parallel(out)?;
+        for joint in joints {
+            if let Some(pose) = pose_map.remove(joint.name.as_ref()) {
+                transform_writes.push((joint.entity_id.to_string(), pose));
+            }
+        }
+        return Ok(());
+    }
+    for joint in joints {
+        if world.get_by_handle::<Transform>(joint.handle)?.is_none() {
+            return Err("Joint transform is missing".into());
+        }
+    }
+    rig_state_writes.push((id.to_owned(), state));
+    for (joint, pose) in joints.iter().zip(poses.iter()) {
+        transform_writes.push((joint.entity_id.to_string(), pose.clone()));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -97,16 +97,38 @@ pub(super) fn register_types(builder: &mut EngineBuilder) -> Result<(), String> 
 }
 
 pub(super) fn install_systems(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.add_system(
-        SystemDescriptor::new("features.ui_drag").before("features.ui"),
-        engine_ui::__ui_internal::ui_drag_update,
+    builder.add_parallel_write_system_when(
+        SystemDescriptor::new("features.ui_drag")
+            .before("features.ui")
+            .reads(engine_core::system_access::ENTITIES)
+            .reads(UI)
+            .reads(UI_LAYOUT)
+            .reads(UI_STYLE)
+            .reads(UI_WIDGET)
+            .reads(UI_CONTROL)
+            .reads(UI_FOCUS_SCOPE)
+            .reads(UI_DRAG_SOURCE)
+            .reads(UI_DROP_TARGET)
+            .writes(UI_DRAG_SOURCE_STATE)
+            .writes(UI_DRAG_EVENTS),
+        engine_ui::__ui_internal::ui_drag_is_active,
+        engine_ui::__ui_internal::ui_drag_update_parallel,
     )?;
-    builder.add_system(
+    builder.add_parallel_write_system_when(
         SystemDescriptor::new("features.ui_widgets")
             .before("features.ui")
+            .reads(engine_core::system_access::ENTITIES)
+            .reads(UI)
+            .reads(UI_STATE)
+            .reads(UI_LAYOUT)
+            .reads(UI_STYLE)
+            .reads(UI_CONTROL)
+            .reads(UI_FOCUS_SCOPE)
             .reads(UI_WIDGET)
-            .writes(UI_WIDGET_STATE),
-        engine_ui::__ui_internal::ui_widgets_update,
+            .writes(UI_WIDGET_STATE)
+            .writes(UI_COLLECTION_EVENTS),
+        engine_ui::__ui_internal::ui_widgets_is_active,
+        engine_ui::__ui_internal::ui_widgets_update_parallel,
     )?;
     builder.add_parallel_write_system_when(
         SystemDescriptor::new("features.ui_locale")

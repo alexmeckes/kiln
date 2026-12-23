@@ -128,6 +128,16 @@ pub mod __ui_internal {
     pub fn ui_drag_update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
         crate::ui_drag::update(world, ctx)
     }
+    pub fn ui_drag_is_active(world: &EngineWorld, ctx: &TickContext) -> bool {
+        crate::ui_drag::is_active(world, ctx)
+    }
+    pub fn ui_drag_update_parallel(
+        world: &engine_core::ReadWorld<'_>,
+        ctx: &TickContext,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        crate::ui_drag::update_parallel(world, ctx, out)
+    }
     pub fn ui_drag_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::ui_drag::validate_world(world)
     }
@@ -151,6 +161,16 @@ pub mod __ui_internal {
     }
     pub fn ui_widgets_update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
         crate::ui_widgets::update(world, ctx)
+    }
+    pub fn ui_widgets_is_active(world: &EngineWorld, ctx: &TickContext) -> bool {
+        crate::ui_widgets::is_active(world, ctx)
+    }
+    pub fn ui_widgets_update_parallel(
+        world: &engine_core::ReadWorld<'_>,
+        ctx: &TickContext,
+        out: &mut engine_core::ParallelWriteBuffer<'_>,
+    ) -> Result<(), String> {
+        crate::ui_widgets::update_parallel(world, ctx, out)
     }
     pub fn ui_widgets_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::ui_widgets::validate_world(world)

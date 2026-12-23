@@ -69,8 +69,8 @@ pub(super) fn advance(
     Ok(())
 }
 
-pub(super) fn prepare(
-    world: &EngineWorld,
+pub(super) fn prepare<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     checked: &CheckedController<'_>,
     controller: &AnimationController,
     parameters: &AnimationParameters,
@@ -94,8 +94,8 @@ pub(super) fn prepare(
     Ok(())
 }
 
-pub(super) fn apply(
-    world: &EngineWorld,
+pub(super) fn apply<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     checked: &CheckedController<'_>,
     controller: &AnimationController,
     state: &AnimationControllerState,
@@ -108,8 +108,8 @@ pub(super) fn apply(
     Ok(())
 }
 
-fn apply_inner(
-    world: &EngineWorld,
+fn apply_inner<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     checked: &CheckedController<'_>,
     controller: &AnimationController,
     selected: &str,
@@ -138,7 +138,7 @@ fn apply_inner(
             .get(&source.state)
             .ok_or("Unknown outgoing state")?;
         let graph = &controller.graphs[&node.graph];
-        let rig = world.get::<Rig>(id).ok_or("Missing outgoing rig")?;
+        let rig = world.get::<Rig>(id)?.ok_or("Missing outgoing rig")?;
         crate::animation_blend::validate_clocks(graph, rig, &source.blend)?;
         validate_sync_clocks(node, rig, &source.blend.clips)?;
         let mut prior = source.blend.clone();
@@ -181,9 +181,9 @@ fn apply_inner(
     if poses.keys().ne(from.keys()) {
         return Err("Fade source must contain exactly the rig joints".into());
     }
-    if let Some(root) = world.get::<RootMotion>(id) {
+    if let Some(root) = world.get::<RootMotion>(id)? {
         let joint = world
-            .get::<Joint>(&root.source_joint)
+            .get::<Joint>(&root.source_joint)?
             .ok_or("Missing root-motion joint")?;
         for axis in 0..3 {
             if root.axes[axis]

@@ -218,29 +218,30 @@ fn bindings(
     }
     Ok(())
 }
-fn definitions(world: &EngineWorld) -> Result<Vec<(String, JointConstraint)>, String> {
-    let mut result: Vec<_> = world
-        .query::<JointConstraint>()
-        .into_iter()
-        .map(|id| {
-            let c = world.get::<JointConstraint>(&id).unwrap().clone();
-            (id, c)
-        })
-        .collect();
+fn definitions<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+) -> Result<Vec<(String, JointConstraint)>, String> {
+    let mut result = Vec::new();
+    for id in world.query::<JointConstraint>()? {
+        let c = world.get::<JointConstraint>(&id)?.unwrap().clone();
+        result.push((id, c));
+    }
     if result.is_empty() {
         return Ok(result);
     }
-    let ik: Vec<_> = world
-        .query::<TwoBoneIk>()
-        .iter()
-        .map(|id| world.get::<TwoBoneIk>(id).unwrap().clone())
-        .collect();
-    let body: Vec<_> = world
-        .query::<crate::FullBodyIk>()
-        .iter()
-        .map(|id| world.get::<crate::FullBodyIk>(id).unwrap().clone())
-        .collect();
-    bindings(&world_nodes(world), &result, &ik, &body)?;
+    let mut ik = Vec::new();
+    if world.has_component_type::<TwoBoneIk>() {
+        for id in world.query::<TwoBoneIk>()? {
+            ik.push(world.get::<TwoBoneIk>(&id)?.unwrap().clone());
+        }
+    }
+    let mut body = Vec::new();
+    if world.has_component_type::<crate::FullBodyIk>() {
+        for id in world.query::<crate::FullBodyIk>()? {
+            body.push(world.get::<crate::FullBodyIk>(&id)?.unwrap().clone());
+        }
+    }
+    bindings(&world_nodes(world)?, &result, &ik, &body)?;
     result.sort_by(|a, b| (a.1.order, &a.0).cmp(&(b.1.order, &b.0)));
     Ok(result)
 }
@@ -321,8 +322,8 @@ fn solve(
     validate_state(&state)?;
     Ok(state)
 }
-pub(crate) fn prepare(
-    world: &EngineWorld,
+pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<Vec<(String, JointConstraintState)>, String> {
@@ -330,7 +331,7 @@ pub(crate) fn prepare(
     if !definitions.iter().any(|(_, c)| c.rig == rig) {
         return Ok(Vec::new());
     }
-    let nodes = world_nodes(world);
+    let nodes = world_nodes(world)?;
     let inverse = world.world_matrix(rig)?.inverse();
     let (_, rig_rotation, _) = inverse.to_scale_rotation_translation();
     let mut inputs = Vec::new();
@@ -371,8 +372,8 @@ pub(crate) fn prepare(
         .map(|(id, state)| Ok((id, solve(&nodes, poses, state)?)))
         .collect()
 }
-pub(crate) fn replay(
-    world: &EngineWorld,
+pub(crate) fn replay<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<(), String> {
@@ -380,9 +381,9 @@ pub(crate) fn replay(
     if !definitions.iter().any(|(_, c)| c.rig == rig) {
         return Ok(());
     }
-    let nodes = world_nodes(world);
+    let nodes = world_nodes(world)?;
     for (id, c) in definitions.into_iter().filter(|(_, c)| c.rig == rig) {
-        let Some(state) = world.get::<JointConstraintState>(&id) else {
+        let Some(state) = world.get::<JointConstraintState>(&id)? else {
             continue;
         };
         validate_state(state)?;
@@ -403,9 +404,20 @@ pub(crate) fn replay(
     }
     Ok(())
 }
-pub(crate) fn owns(world: &EngineWorld, rig: &str) -> bool {
-    world.has_component_type::<JointConstraint>()
-        && world.iter::<JointConstraint>().any(|(_, c)| c.rig == rig)
+pub(crate) fn owns_read<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    rig: &str,
+) -> Result<bool, String> {
+    if !world.has_component_type::<JointConstraint>() {
+        return Ok(false);
+    }
+    let mut found = false;
+    world.for_each::<JointConstraint>(|_, c| {
+        if c.rig == rig {
+            found = true;
+        }
+    })?;
+    Ok(found)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if world.has_component_type::<JointConstraint>() {
