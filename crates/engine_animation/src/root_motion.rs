@@ -703,14 +703,28 @@ pub(crate) fn strip_pose(
     strip_pose_for_joint(definition, joint, poses)
 }
 
-fn strip_pose_for_joint(
+/// Keep the selected visual channels in place directly on a dense pose slice.
+pub(crate) fn strip_pose_slice(
+    world: &EngineWorld,
+    id: &str,
+    joints: &[crate::rig::DenseJoint],
+    poses: &mut [Transform],
+) -> Result<(), String> {
+    let Some(definition) = world.get::<RootMotion>(id) else {
+        return Ok(());
+    };
+    let joint = source(world, id, definition)?;
+    let idx = joints
+        .binary_search_by(|j| j.name.as_ref().cmp(joint.name.as_str()))
+        .map_err(|_| "Root-motion source is absent from sampled pose")?;
+    strip_pose_transform(definition, joint, &mut poses[idx])
+}
+
+fn strip_pose_transform(
     definition: &RootMotion,
     joint: &Joint,
-    poses: &mut BTreeMap<String, Transform>,
+    pose: &mut Transform,
 ) -> Result<(), String> {
-    let pose = poses
-        .get_mut(&joint.name)
-        .ok_or("Root-motion source is absent from sampled pose")?;
     for axis in 0..3 {
         if definition.axes[axis] {
             pose.translation[axis] = joint.rest.translation[axis];
@@ -735,6 +749,39 @@ fn strip_pose_for_joint(
         }
     }
     Ok(())
+}
+
+fn strip_pose_for_joint(
+    definition: &RootMotion,
+    joint: &Joint,
+    poses: &mut BTreeMap<String, Transform>,
+) -> Result<(), String> {
+    let pose = poses
+        .get_mut(&joint.name)
+        .ok_or("Root-motion source is absent from sampled pose")?;
+    strip_pose_transform(definition, joint, pose)
+}
+
+/// Prepare without mutating the world directly against a dense pose slice.
+pub(crate) fn prepare_sample_slice(
+    world: &EngineWorld,
+    id: &str,
+    state: &AnimationBlendState,
+    previous_clips: Option<&BTreeMap<String, BlendClipState>>,
+    joints: &[crate::rig::DenseJoint],
+    poses: &mut [Transform],
+) -> Result<Option<RootMotionState>, String> {
+    let Some(definition) = world.get::<RootMotion>(id) else {
+        return Ok(None);
+    };
+    let graph = crate::active_animation_graph(world, id)?;
+    let joint = source(world, id, definition)?;
+    let output = make_output(world, id, graph, definition, state, previous_clips)?;
+    let idx = joints
+        .binary_search_by(|j| j.name.as_ref().cmp(joint.name.as_str()))
+        .map_err(|_| "Root-motion source is absent from sampled pose")?;
+    strip_pose_transform(definition, joint, &mut poses[idx])?;
+    Ok(Some(output))
 }
 
 /// Prepare without mutating the world; graph sampling commits both components

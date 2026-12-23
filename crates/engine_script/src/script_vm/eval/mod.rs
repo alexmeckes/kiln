@@ -317,6 +317,35 @@ pub trait ScriptHost {
     fn set_var(&mut self, key: &str, value: ScriptValue) -> Result<(), String>;
     fn get_global(&self, key: &str) -> Option<ScriptValue>;
     fn set_global(&mut self, key: &str, value: ScriptValue) -> Result<(), String>;
+    fn get_var_lit(&mut self, _lit_idx: u16, key: &str) -> Option<ScriptValue> {
+        self.get_var(key)
+    }
+    fn set_var_lit(&mut self, _lit_idx: u16, key: &str, value: ScriptValue) -> Result<(), String> {
+        self.set_var(key, value)
+    }
+    fn get_global_lit(&mut self, _lit_idx: u16, key: &str) -> Option<ScriptValue> {
+        self.get_global(key)
+    }
+    fn set_global_lit(
+        &mut self,
+        _lit_idx: u16,
+        key: &str,
+        value: ScriptValue,
+    ) -> Result<(), String> {
+        self.set_global(key, value)
+    }
+    fn get_var_or_lit(&mut self, lit_idx: u16, key: &str) -> Option<ScriptValue> {
+        self.get_global_lit(lit_idx, key)
+            .or_else(|| self.get_var_lit(lit_idx, key))
+    }
+    fn cooldown_ready_fast(
+        &mut self,
+        _lit_idx: Option<u16>,
+        _cd_name: &str,
+        _interval: u64,
+    ) -> Result<Option<bool>, String> {
+        Ok(None)
+    }
     fn get_param(&self, key: &str) -> Option<ScriptValue>;
     fn action_pressed(&self, name: &str) -> bool;
     fn action_value(&self, name: &str) -> f64;

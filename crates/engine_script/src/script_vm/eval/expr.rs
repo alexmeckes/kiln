@@ -859,7 +859,12 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 }
                 Op::CallWorldLit1Fuel(wb, key_idx) => {
                     charge1!(op_ip);
-                    match self.exec_world_lit1(wb, program.str_at(key_idx), chunk.spans[op_ip]) {
+                    match self.exec_world_lit1(
+                        wb,
+                        key_idx,
+                        program.str_at(key_idx),
+                        chunk.spans[op_ip],
+                    ) {
                         Ok(val) => self.scratch.arg_stack.push(val),
                         Err(e) => break Err(e),
                     }
@@ -870,13 +875,11 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     }
                     let key = program.str_at(key_idx);
                     let found = match wb {
-                        WorldBuiltin::GetVar => self.host.get_var(key),
+                        WorldBuiltin::GetVar => self.host.get_var_lit(key_idx, key),
                         WorldBuiltin::GetGlobal | WorldBuiltin::GameGet => {
-                            self.host.get_global(key)
+                            self.host.get_global_lit(key_idx, key)
                         }
-                        WorldBuiltin::GetVarOr => {
-                            self.host.get_global(key).or_else(|| self.host.get_var(key))
-                        }
+                        WorldBuiltin::GetVarOr => self.host.get_var_or_lit(key_idx, key),
                         WorldBuiltin::GetParam => self.host.get_param(key),
                         _ => unreachable!(),
                     };
@@ -889,9 +892,12 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     if matches!(op, Op::CallWorldSetLit2Fuel(..)) {
                         charge1!(op_ip);
                     }
-                    if let Err(e) =
-                        self.exec_world_set_lit2(wb, program.str_at(key_idx), chunk.spans[op_ip])
-                    {
+                    if let Err(e) = self.exec_world_set_lit2(
+                        wb,
+                        key_idx,
+                        program.str_at(key_idx),
+                        chunk.spans[op_ip],
+                    ) {
                         break Err(e);
                     }
                 }
@@ -1154,6 +1160,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
     fn exec_world_lit1(
         &mut self,
         wb: WorldBuiltin,
+        key_idx: u16,
         key: &str,
         span: Span,
     ) -> Result<VmValue, EvalError> {
@@ -1179,14 +1186,18 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 VmValue::Null
             }
-            WorldBuiltin::GetVar => self.host.get_var(key).map_or(VmValue::Null, |v| {
-                VmValue::from_script(v, &mut self.scratch.owned_strings)
-            }),
-            WorldBuiltin::GetGlobal | WorldBuiltin::GameGet => {
-                self.host.get_global(key).map_or(VmValue::Null, |v| {
+            WorldBuiltin::GetVar => self
+                .host
+                .get_var_lit(key_idx, key)
+                .map_or(VmValue::Null, |v| {
                     VmValue::from_script(v, &mut self.scratch.owned_strings)
-                })
-            }
+                }),
+            WorldBuiltin::GetGlobal | WorldBuiltin::GameGet => self
+                .host
+                .get_global_lit(key_idx, key)
+                .map_or(VmValue::Null, |v| {
+                    VmValue::from_script(v, &mut self.scratch.owned_strings)
+                }),
             WorldBuiltin::GetParam => self.host.get_param(key).map_or(VmValue::Null, |v| {
                 VmValue::from_script(v, &mut self.scratch.owned_strings)
             }),
@@ -1198,6 +1209,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
     fn exec_world_set_lit2(
         &mut self,
         wb: WorldBuiltin,
+        key_idx: u16,
         key: &str,
         span: Span,
     ) -> Result<(), EvalError> {
@@ -1208,7 +1220,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 let val =
                     top_val.to_script_canonical(&self.program.strings, &self.scratch.owned_strings);
                 self.host
-                    .set_var(key, val)
+                    .set_var_lit(key_idx, key, val)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 self.scratch.arg_stack[top_idx] = VmValue::Null;
             }
@@ -1216,12 +1228,15 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 let val =
                     top_val.to_script_canonical(&self.program.strings, &self.scratch.owned_strings);
                 self.host
-                    .set_global(key, val)
+                    .set_global_lit(key_idx, key, val)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 self.scratch.arg_stack[top_idx] = VmValue::Null;
             }
             WorldBuiltin::GameAdd => {
-                let current = self.host.get_global(key).unwrap_or(ScriptValue::Int(0));
+                let current = self
+                    .host
+                    .get_global_lit(key_idx, key)
+                    .unwrap_or(ScriptValue::Int(0));
                 let next = match (&current, top_val) {
                     (ScriptValue::Null, VmValue::Int(d)) => {
                         ScriptValue::Int(Self::checked_i64(Some(d), Some(span))?)
@@ -1247,7 +1262,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     }
                 };
                 self.host
-                    .set_global(key, next.clone())
+                    .set_global_lit(key_idx, key, next.clone())
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 self.scratch.arg_stack[top_idx] =
                     VmValue::from_script(next, &mut self.scratch.owned_strings);

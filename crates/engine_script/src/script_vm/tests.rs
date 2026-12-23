@@ -3220,6 +3220,86 @@ set_var("outer", x);
 }
 
 #[test]
+fn handle_keyed_vars_cooldowns_and_despawn_preserve_canonical_state_hash() {
+    let e1 = "f5000000-0000-4000-8000-000000000001";
+    let e2 = "f5000000-0000-4000-8000-000000000002";
+    let scene = build_script_scene(vec![
+        (
+            e1,
+            script_entity(
+                "RunnerA",
+                [1.0, 0.0, 2.0],
+                ScriptComponent {
+                    enabled: true,
+                    source: r#"
+                        let c = get_var("count", 0) + 1;
+                        set_var("count", c);
+                        let dyn_key = "k_" + str(c % 2);
+                        set_var(dyn_key, c * 10);
+                        let dyn_val = get_var(dyn_key, -1);
+                        set_var("last_dyn", dyn_val);
+                        if cooldown_ready("pulse", 3) {
+                            game_add("pulses", 1);
+                        }
+                        let other = find_entity_by_label("RunnerB");
+                        if other != null {
+                            let d = distance(entity_id(), other);
+                            set_var("dist_b", d);
+                        }
+                        if c == 5 {
+                            despawn_self();
+                        }
+                    "#
+                    .into(),
+                    fuel_limit: DEFAULT_SCRIPT_FUEL,
+                    params: BTreeMap::new(),
+                },
+            ),
+        ),
+        (
+            e2,
+            script_entity(
+                "RunnerB",
+                [4.0, 0.0, 6.0],
+                ScriptComponent {
+                    enabled: true,
+                    source: r#"
+                        let p = get_pos();
+                        set_pos(p.x + 0.5, p.y, p.z);
+                        game_set("b_x", get_pos_x());
+                    "#
+                    .into(),
+                    fuel_limit: DEFAULT_SCRIPT_FUEL,
+                    params: BTreeMap::new(),
+                },
+            ),
+        ),
+    ]);
+
+    let run = || {
+        let mut engine = build_engine(scene.clone()).unwrap();
+        engine.advance(8, InputState::default()).unwrap();
+        let state = engine.world().resource::<ScriptState>().unwrap().clone();
+        let hash = engine.checkpoint().unwrap().checksum;
+        (state, hash)
+    };
+
+    let (s1, h1) = run();
+    let (s2, h2) = run();
+    assert_eq!(h1, h2, "state_hash must be bit-identical across runs");
+    assert_eq!(s1, s2);
+    assert!(s1.last_errors.is_empty());
+    // e1 despawned on tick 5 after firing cooldown_ready on ticks 0 and 3 -> 2 pulses!
+    assert_eq!(s1.globals.get("pulses"), Some(&ScriptValue::Int(2)));
+    assert_eq!(
+        s1.globals.get(&format!("__cd:{e1}:pulse")),
+        Some(&ScriptValue::Int(3))
+    );
+    assert!(!s1.entity_vars.contains_key(e1));
+    assert_eq!(s1.globals.get("b_x"), Some(&ScriptValue::Float(8.0)));
+}
+
+#[test]
 #[ignore]
 fn bench_script_vm_real_games_1000_ticks() {
     use std::path::Path;
