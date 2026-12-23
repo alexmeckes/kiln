@@ -724,7 +724,10 @@ impl<'a> QueryScene<'a> {
         Ok((shape, pose, groups))
     }
 
-    fn filtered_ray_cast_unchecked(&self, query: &RayQuery3d) -> Result<Option<RayHit3d>, String> {
+    pub(crate) fn filtered_ray_cast_unchecked(
+        &self,
+        query: &RayQuery3d,
+    ) -> Result<Option<RayHit3d>, String> {
         let (prepared, groups) = Self::prepare_ray_params(query)?;
         let entries = &self.index.colliders;
         if entries.is_empty() {
@@ -845,7 +848,7 @@ impl<'a> QueryScene<'a> {
         self.shape_cast_with_geometry_unchecked(query, None)
     }
 
-    fn shape_cast_with_geometry_unchecked(
+    pub(crate) fn shape_cast_with_geometry_unchecked(
         &self,
         query: &ShapeCastQuery3d,
         geometry: Option<SharedShape>,

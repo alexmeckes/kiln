@@ -5,7 +5,6 @@ use engine_core::{
     deferred_commands::EntityLifetime,
 };
 use rapier2d::prelude::*;
-use std::collections::BTreeMap;
 
 /// Optional body-local center and inertia for ordinary XY dynamic bodies.
 pub type BodyMassProperties2d = engine_core::body_mass_properties::BodyMassProperties<2>;
@@ -88,22 +87,54 @@ pub fn body_mass_properties(
 }
 
 pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
-    let mut desired: BTreeMap<String, Option<BodyMassProperties2d>> = world
-        .iter::<BodyMassProperties2d>()
-        .map(|(id, settings)| (id.to_owned(), Some(settings.clone())))
-        .collect();
+    if !world.has_component_type::<BodyMassProperties2d>()
+        && world
+            .resource::<crate::state::PhysicsState>()
+            .unwrap()
+            .clean_no_mass_properties
+    {
+        return Ok(());
+    }
+    let mut desired: Vec<(usize, Option<BodyMassProperties2d>)> = {
+        let state = world.resource::<crate::state::PhysicsState>().unwrap();
+        world
+            .iter_handles::<BodyMassProperties2d>()
+            .map(|(handle, settings)| {
+                let id = world.entity_id(handle).unwrap();
+                let idx = state
+                    .links
+                    .index_by_handle_checked(handle, id)
+                    .expect("2D physics link for BodyMassProperties2d");
+                (idx, Some(settings.clone()))
+            })
+            .collect()
+    };
     let state = world.resource_mut::<crate::state::PhysicsState>().unwrap();
     // Removed components must also reconcile back to automatic properties.
-    for (id, link) in &state.links {
-        if link.mass_properties.is_some() {
-            desired.entry(id.clone()).or_insert(None);
+    if !state.clean_no_mass_properties {
+        let before_len = desired.len();
+        for (idx, entry) in state.links.entries().iter().enumerate() {
+            if entry.value.mass_properties.is_some()
+                && desired[..before_len]
+                    .binary_search_by_key(&idx, |&(i, _)| i)
+                    .is_err()
+            {
+                desired.push((idx, None));
+            }
         }
+        if desired.len() > before_len {
+            desired.sort_unstable_by_key(|&(idx, _)| idx);
+        }
+    }
+    if desired.is_empty() {
+        state.clean_no_mass_properties = true;
+        return Ok(());
     }
     // Preflight every selected body before publishing changes. No-op settings
     // must not touch backend allocations or reset sleep/contact history.
     let mut updates = vec![];
-    for (id, settings) in desired {
-        let link = &state.links[&id];
+    for (idx, settings) in desired {
+        let link = &state.links.entries()[idx].value;
         let changed = settings.clone().unwrap_or_default()
             != link.mass_properties.clone().unwrap_or_default();
         let properties = if changed {
@@ -115,12 +146,14 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         } else {
             None
         };
-        updates.push((id, settings, properties));
+        updates.push((idx, settings, properties));
     }
+    let mut mutated = false;
     // Publish only after every selected distribution has resolved successfully.
-    for (id, settings, properties) in updates {
-        let link = state.links.get_mut(&id).unwrap();
+    for (idx, settings, properties) in updates {
+        let link = &mut state.links.get_index_mut(idx).value;
         if let Some(properties) = properties {
+            mutated = true;
             let collider = &mut state.world.colliders[link.collider];
             if settings
                 .as_ref()
@@ -134,11 +167,18 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             body.recompute_mass_properties_from_colliders(&state.world.colliders);
             body.wake_up(true);
         }
+        if link.mass_properties != settings {
+            mutated = true;
+        }
         link.mass_properties = settings;
         link.shape_proof.update_mass(
             link.mass_properties.clone(),
             state.world.colliders[link.collider].mass_properties(),
         );
     }
+    if mutated {
+        state.invalidate_live_validation();
+    }
+    state.clean_no_mass_properties = !state.links.values().any(|l| l.mass_properties.is_some());
     Ok(())
 }

@@ -221,6 +221,8 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     let physics = world
         .resource_mut::<PhysicsState>()
         .ok_or("Missing physics state")?;
+    physics.invalidate_live_validation();
+    physics.contacts_synced_live = false;
     for id in removed {
         let link = physics.joints.remove(&id).unwrap();
         physics.world.impulse_joints.remove(link.handle, true);
@@ -435,6 +437,8 @@ pub(crate) fn complete(world: &mut EngineWorld) -> Result<(), String> {
     let physics = world
         .resource_mut::<PhysicsState>()
         .ok_or("Missing physics state")?;
+    physics.invalidate_live_validation();
+    physics.contacts_synced_live = false;
     for (id, link) in &mut physics.joints {
         if link.broken {
             continue;
@@ -481,6 +485,8 @@ pub(crate) fn repair(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     let physics = world
         .resource_mut::<PhysicsState>()
         .ok_or("Missing physics state")?;
+    physics.invalidate_live_validation();
+    physics.contacts_synced_live = false;
     let link = physics
         .joints
         .get_mut(id)

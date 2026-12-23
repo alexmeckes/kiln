@@ -10,6 +10,27 @@ use engine_core::{EngineWorld, TickContext};
 use rapier2d::prelude::*;
 use std::cell::RefCell;
 
+#[cfg(test)]
+thread_local! {
+    static FORCE_SEQUENTIAL_CHARACTER_SWEEPS_2D: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_force_sequential_character_sweeps(force: bool) {
+    FORCE_SEQUENTIAL_CHARACTER_SWEEPS_2D.with(|cell| cell.set(force));
+}
+
+#[cfg(test)]
+fn force_sequential_character_sweeps() -> bool {
+    FORCE_SEQUENTIAL_CHARACTER_SWEEPS_2D.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+fn force_sequential_character_sweeps() -> bool {
+    false
+}
+
 struct CharacterStepScratch {
     inputs: Vec<(String, CharacterController2d, CharacterMotor2d)>,
     updates: Vec<(String, CharacterMotor2d, bool, bool, bool)>,
@@ -494,17 +515,139 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             } else {
                 None
             };
-            for (id, config, mut motor) in scratch.inputs.drain(..) {
-                let movement = move_character(
-                    physics,
-                    &before,
-                    after.as_ref().unwrap_or(&before),
-                    &id,
-                    &config,
-                    &mut motor,
-                    context.dt,
-                    has_moving_platforms,
-                )?;
+            let use_parallel = !force_sequential_character_sweeps()
+                && scratch.inputs.len() >= super::PARALLEL_CHARACTER_THRESHOLD2D;
+            struct ParallelCharOutcome {
+                motor: CharacterMotor2d,
+                movement: Movement,
+                start_aabb: Aabb,
+                end_aabb: Aabb,
+                query_envelope: Aabb,
+                moved: bool,
+            }
+            let mut speculative = if use_parallel {
+                let inputs_ref = scratch.inputs.as_slice();
+                let physics_ref = &*physics;
+                let before_ref = &before;
+                let after_ref = after.as_ref().unwrap_or(&before);
+                let dt = context.dt;
+                let min_chunk = (inputs_ref.len() / crate::parallel::worker_count()).max(2);
+                Some(crate::parallel::try_map_indexed(
+                    inputs_ref.len(),
+                    min_chunk,
+                    |idx| -> Result<ParallelCharOutcome, String> {
+                        let (id, config, motor) = &inputs_ref[idx];
+                        let mut motor = motor.clone();
+                        let link = &physics_ref.links[id.as_str()];
+                        let shape = physics_ref.world.colliders[link.collider].shape();
+                        let start = *physics_ref.world.bodies[link.body].position();
+                        let start_aabb = shape.compute_aabb(&start);
+                        let movement = move_character(
+                            physics_ref,
+                            before_ref,
+                            after_ref,
+                            id,
+                            config,
+                            &mut motor,
+                            dt,
+                            has_moving_platforms,
+                        )?;
+                        let destination = Pose::from_translation(movement.translation) * start;
+                        let end_aabb = shape.compute_aabb(&destination);
+                        let carry_len = Vector::from_array(motor.requested_carry).length();
+                        let pad = (config.max_speed + config.max_fall_speed.max(config.jump_speed))
+                            * dt
+                            + carry_len
+                            + config.step_height
+                            + config.ground_snap
+                            + config.skin_width
+                            + 0.1;
+                        let query_envelope = start_aabb.merged(&end_aabb).loosened(pad);
+                        Ok(ParallelCharOutcome {
+                            motor,
+                            movement,
+                            start_aabb,
+                            end_aabb,
+                            query_envelope,
+                            moved: destination != start,
+                        })
+                    },
+                )?)
+            } else {
+                None
+            };
+            let mut moved_aabbs: Vec<(Aabb, Aabb)> = if use_parallel {
+                Vec::with_capacity(scratch.inputs.len())
+            } else {
+                Vec::new()
+            };
+            for (idx, (id, config, mut motor)) in scratch.inputs.drain(..).enumerate() {
+                let (movement, start_aabb, end_aabb, moved) =
+                    if let Some(ref mut results) = speculative {
+                        let candidate = std::mem::replace(
+                            &mut results[idx],
+                            ParallelCharOutcome {
+                                motor: CharacterMotor2d::default(),
+                                movement: Movement {
+                                    translation: Vector::ZERO,
+                                    support: None,
+                                    jumped: false,
+                                    dropped: false,
+                                },
+                                start_aabb: Aabb::new_invalid(),
+                                end_aabb: Aabb::new_invalid(),
+                                query_envelope: Aabb::new_invalid(),
+                                moved: false,
+                            },
+                        );
+                        let conflict = moved_aabbs.iter().any(|(sa, ea)| {
+                            candidate.query_envelope.intersects(sa)
+                                || candidate.query_envelope.intersects(ea)
+                        });
+                        if conflict {
+                            let link = &physics.links[&id];
+                            let shape = physics.world.colliders[link.collider].shape();
+                            let start = *physics.world.bodies[link.body].position();
+                            let start_aabb = shape.compute_aabb(&start);
+                            let movement = move_character(
+                                physics,
+                                &before,
+                                after.as_ref().unwrap_or(&before),
+                                &id,
+                                &config,
+                                &mut motor,
+                                context.dt,
+                                has_moving_platforms,
+                            )?;
+                            let dest = Pose::from_translation(movement.translation) * start;
+                            (
+                                movement,
+                                start_aabb,
+                                shape.compute_aabb(&dest),
+                                dest != start,
+                            )
+                        } else {
+                            motor = candidate.motor;
+                            (
+                                candidate.movement,
+                                candidate.start_aabb,
+                                candidate.end_aabb,
+                                candidate.moved,
+                            )
+                        }
+                    } else {
+                        let movement = move_character(
+                            physics,
+                            &before,
+                            after.as_ref().unwrap_or(&before),
+                            &id,
+                            &config,
+                            &mut motor,
+                            context.dt,
+                            has_moving_platforms,
+                        )?;
+                        (movement, Aabb::new_invalid(), Aabb::new_invalid(), false)
+                    };
                 let landed = !motor.grounded && movement.support.is_some();
                 motor.jump = false;
                 motor.drop_through = false;
@@ -517,13 +660,19 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                 motor.support = movement.support.map(|support| support.id);
                 motor.applied_velocity = (movement.translation / context.dt).to_array();
                 let link = &physics.links[&id];
+                let body_handle = link.body;
+                let collider_handle = link.collider;
                 let destination = Pose::from_translation(movement.translation)
-                    * *physics.world.bodies[link.body].position();
-                physics.world.bodies[link.body].set_next_kinematic_position(destination);
+                    * *physics.world.bodies[body_handle].position();
+                physics.world.bodies[body_handle].set_next_kinematic_position(destination);
+                physics.mark_body_dirty(body_handle);
                 // Later UUIDs see earlier resolved characters in both query frames.
-                before.move_character(link.collider, destination);
+                before.move_character(collider_handle, destination);
                 if let Some(after_scene) = &mut after {
-                    after_scene.move_character(link.collider, destination);
+                    after_scene.move_character(collider_handle, destination);
+                }
+                if use_parallel && moved {
+                    moved_aabbs.push((start_aabb, end_aabb));
                 }
                 scratch
                     .updates

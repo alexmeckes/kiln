@@ -142,6 +142,21 @@ impl<V> LinkMap<V> {
     }
 
     #[inline]
+    pub(crate) fn index_by_handle_trusted(&self, handle: EntityHandle) -> Option<usize> {
+        if self.handle_index_valid
+            && let Some(&Some(idx)) = self.by_handle.get(handle.index())
+        {
+            let i = idx as usize;
+            if let Some(entry) = self.entries.get(i)
+                && entry.handle == Some(handle)
+            {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    #[inline]
     pub(crate) fn index_by_handle_checked(&self, handle: EntityHandle, id: &str) -> Option<usize> {
         if self.handle_index_valid
             && let Some(&Some(idx)) = self.by_handle.get(handle.index())

@@ -195,7 +195,9 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Vec<TransientFor
     // Candidate failures above cannot partly apply a command or consume its receipt.
     let state = world.resource_mut::<crate::PhysicsState>().unwrap();
     for (id, body) in staged {
-        *state.world.bodies.get_mut(state.links[&id].body).unwrap() = body;
+        let handle = state.links[&id].body;
+        *state.world.bodies.get_mut(handle).unwrap() = body;
+        state.mark_body_dirty(handle);
     }
     *world.resource_mut::<BodyControls<3>>().unwrap() = next;
     *world.resource_mut::<BodyInfluences<3>>().unwrap() = resolved;

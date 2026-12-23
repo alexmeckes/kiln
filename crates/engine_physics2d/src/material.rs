@@ -92,12 +92,25 @@ pub fn physics_material(world: &EngineWorld, id: &str) -> Result<PhysicsMaterial
         restitution_combine: public_rule(collider.restitution_combine_rule())?,
     })
 }
-pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+pub(crate) fn reconcile(
+    world: &mut EngineWorld,
+    legacy_material_dirty: bool,
+) -> Result<(), String> {
+    if !legacy_material_dirty
+        && !world.has_component_type::<PhysicsMaterial2d>()
+        && world
+            .resource::<crate::state::PhysicsState>()
+            .unwrap()
+            .clean_no_physics_material
+    {
+        return Ok(());
+    }
     let desired: BTreeMap<engine_core::EntityHandle, PhysicsMaterial2d> = world
         .iter_handles::<PhysicsMaterial2d>()
         .map(|(handle, material)| (handle, material.clone()))
         .collect();
     let state = world.resource_mut::<crate::state::PhysicsState>().unwrap();
+    let mut mutated = false;
     for entry in state.links.entries_mut() {
         let link = &mut entry.value;
         let material = entry.handle.and_then(|h| desired.get(&h));
@@ -108,6 +121,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         );
         // Avoid even mutable backend access on no-op or fully masked legacy edits.
         if !matches(&state.world.colliders[link.collider], values) {
+            mutated = true;
             let collider = &mut state.world.colliders[link.collider];
             collider.set_friction(values.0);
             collider.set_restitution(values.1);
@@ -125,8 +139,16 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             collider.set_collision_groups(groups);
             state.world.bodies[link.body].wake_up(true);
         }
+        if link.physics_material.as_ref() != material {
+            mutated = true;
+        }
         link.physics_material = material.cloned();
     }
+    if mutated {
+        state.invalidate_live_validation();
+        state.contacts_synced_live = false;
+    }
+    state.clean_no_physics_material = desired.is_empty();
     Ok(())
 }
 

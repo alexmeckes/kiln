@@ -54,6 +54,7 @@ pub use avoidance::{
     NavigationAvoidance, NavigationNeighbor, NavigationSteeringSample,
     PARALLEL_AVOIDANCE_THRESHOLD3D, steer_batch,
 };
+pub use smoothing::{PARALLEL_SMOOTHING_THRESHOLD3D, smooth_routes_batch};
 pub const NAV_AGENT: &str = "engine.navigation_agent@1";
 pub const NAVIGATION_AGENT_STATE: &str = "engine.navigation_agent_state@1";
 pub const MAX_NAVIGATION_AGENTS: usize = 128;

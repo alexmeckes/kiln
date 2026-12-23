@@ -147,6 +147,24 @@ impl<V> LinkMap<V> {
             .map(|entry| &mut entry.value)
     }
 
+    /// Resolve a dense entry index by `EntityHandle` in O(1) when the caller has already
+    /// verified that no entity spawn/despawn/reparent/removal occurred since the handle
+    /// index was synchronized (eliminating the per-entity UUID string comparison).
+    #[inline]
+    pub(crate) fn index_by_handle_trusted(&self, handle: EntityHandle) -> Option<usize> {
+        if self.handle_index_valid
+            && let Some(&Some(idx)) = self.by_handle.get(handle.index())
+        {
+            let i = idx as usize;
+            if let Some(entry) = self.entries.get(i)
+                && entry.handle == Some(handle)
+            {
+                return Some(i);
+            }
+        }
+        None
+    }
+
     /// Resolve a dense entry index by `EntityHandle` in O(1), verifying `id` for ABA safety
     /// against recycled entity slots, with a transparent binary-search fallback when cold.
     #[inline]

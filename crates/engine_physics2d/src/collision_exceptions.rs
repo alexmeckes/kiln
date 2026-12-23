@@ -39,6 +39,7 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
     // colliders so even resting/previously filtered pairs get reconsidered.
     // Rapier's hook setter alone does not mark narrow-phase groups dirty.
     let changed = collision_exceptions::changed_entities(&state.collision_exceptions, &next);
+    let mut mutated = false;
     for (id, link) in &state.links {
         let hooks = if next.iter().any(|p| p.other(id).is_some()) {
             ActiveHooks::FILTER_CONTACT_PAIRS | ActiveHooks::FILTER_INTERSECTION_PAIR
@@ -46,6 +47,7 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
             ActiveHooks::empty()
         };
         if changed.contains(id) || state.world.colliders[link.collider].active_hooks() != hooks {
+            mutated = true;
             let collider = &mut state.world.colliders[link.collider];
             collider.set_active_hooks(hooks);
             let groups = collider.collision_groups();
@@ -58,6 +60,10 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
             collider.set_collision_groups(groups);
             state.world.bodies[link.body].wake_up(true);
         }
+    }
+    if mutated || state.collision_exceptions != next {
+        state.invalidate_live_validation();
+        state.contacts_synced_live = false;
     }
     state.collision_exceptions = next;
     Ok(())
