@@ -17,7 +17,7 @@ mobile = ["player", "dep:winit", "dep:engine_platform", "dep:engine_platform_hos
 # The device lab and the D1 development report. Mobile builds without it ignore lab requests and write no report.
 lab = ["mobile"]
 capture = ["capabilities", "dep:pollster", "dep:engine_core", "dep:engine_runtime", "dep:engine_render", "dep:engine_desktop_ui", "engine_render/native"]
-player = ["capture", "dep:engine_desktop_audio", "dep:wgpu"]
+player = ["capture", "dep:engine_desktop_audio", "engine_desktop_audio?/output", "dep:wgpu"]
 
 [[bin]]
 name = "engine-game"

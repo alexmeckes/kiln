@@ -5,8 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+output = ["dep:cpal"]
+
 [dependencies]
-cpal = "=0.17.3"
+cpal = { version = "=0.17.3", optional = true }
 engine_assets.workspace = true
 engine_core.workspace = true
 engine_features.workspace = true

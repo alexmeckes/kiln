@@ -369,7 +369,7 @@ where
     })
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 fn fast_linker_config_arg(
     host_triple: &str,
     linker_name: &str,

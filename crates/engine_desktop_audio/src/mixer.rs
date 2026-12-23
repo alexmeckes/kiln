@@ -1072,7 +1072,7 @@ impl Mixer {
     /// frame-by-frame [`Self::next_frame`].
     pub fn render_chunk<T>(&mut self, data: &mut [T], channels: usize, output_rate: u32) -> u64
     where
-        T: cpal::SizedSample + cpal::FromSample<f32>,
+        T: OutputSample,
     {
         if self.voices.is_empty()
             || self
@@ -1080,7 +1080,7 @@ impl Mixer {
                 .iter()
                 .all(|voice| voice.intent.paused || voice.ended)
         {
-            data.fill(T::from_sample(0.));
+            data.fill(T::from_f32(0.));
             return 0;
         }
         let mut nonzero = 0u64;
@@ -1115,8 +1115,8 @@ impl Mixer {
                     let left = mixed[0].clamp(-1., 1.);
                     let right = mixed[1].clamp(-1., 1.);
                     nonzero += u64::from(left != 0.) + u64::from(right != 0.);
-                    output[0] = T::from_sample(left);
-                    output[1] = T::from_sample(right);
+                    output[0] = T::from_f32(left);
+                    output[1] = T::from_f32(right);
                 }
             }
         } else if channels == 1 {
@@ -1146,7 +1146,7 @@ impl Mixer {
                     let right = mixed[1].clamp(-1., 1.);
                     let value = (left + right) * 0.5;
                     nonzero += u64::from(value != 0.);
-                    *output = T::from_sample(value);
+                    *output = T::from_f32(value);
                 }
             }
         } else {
@@ -1155,7 +1155,7 @@ impl Mixer {
                 for (channel, sample) in output.iter_mut().enumerate() {
                     let value = stereo[channel];
                     nonzero += u64::from(value != 0.);
-                    *sample = T::from_sample(value);
+                    *sample = T::from_f32(value);
                 }
             }
         }
@@ -1185,5 +1185,25 @@ impl Mixer {
             );
         }
         [mixed[0].clamp(-1., 1.), mixed[1].clamp(-1., 1.)]
+    }
+}
+
+pub trait OutputSample: Copy {
+    fn from_f32(sample: f32) -> Self;
+}
+
+#[cfg(feature = "output")]
+impl<T: cpal::SizedSample + cpal::FromSample<f32>> OutputSample for T {
+    #[inline]
+    fn from_f32(sample: f32) -> Self {
+        T::from_sample(sample)
+    }
+}
+
+#[cfg(not(feature = "output"))]
+impl OutputSample for f32 {
+    #[inline]
+    fn from_f32(sample: f32) -> Self {
+        sample
     }
 }
