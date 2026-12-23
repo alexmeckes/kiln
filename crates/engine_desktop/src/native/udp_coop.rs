@@ -405,6 +405,35 @@ impl NativeUdpCoopSession {
         self.rollback.snapshot_ring()
     }
 
+    /// Deterministic O(dirty) 32-byte Merkle-chunk state fingerprint of the current
+    /// rollback simulation state.
+    pub fn fast_state_hash(&self) -> Result<[u8; 32]> {
+        self.rollback.fast_state_hash()
+    }
+
+    /// Compares the current rollback simulation state against `expected` using O(dirty)
+    /// 32-byte Merkle-chunk hashing.
+    pub fn verify_fast_state_hash(&self, expected: &[u8; 32]) -> Result<bool> {
+        self.rollback.verify_fast_state_hash(expected)
+    }
+
+    /// Enables or disables bounded per-tick O(dirty) `fast_state_hash()` tracking across
+    /// the rollback window for asynchronous confirmed-tick desync verification.
+    pub fn set_desync_tracking(&mut self, enabled: bool) {
+        self.rollback.set_desync_tracking(enabled);
+    }
+
+    /// Returns the recorded 32-byte Merkle-chunk state fingerprint at `tick` if tracked.
+    pub fn fast_state_hash_at(&self, tick: u64) -> Option<[u8; 32]> {
+        self.rollback.fast_state_hash_at(tick)
+    }
+
+    /// Checks a remote peer's 32-byte Merkle-chunk state fingerprint at `tick`.
+    /// Returns `Some(true)` on desync, `Some(false)` on match, or `None` if untracked.
+    pub fn verify_desync_at(&self, tick: u64, peer_fast_hash: &[u8; 32]) -> Option<bool> {
+        self.rollback.verify_desync_at(tick, peer_fast_hash)
+    }
+
     pub fn stats(&self) -> &UdpCoopStats {
         &self.stats
     }
@@ -1130,6 +1159,8 @@ mod tests {
 
         let mut alice = NativeUdpCoopSession::connect(alice_cfg, fixture_simulation()).unwrap();
         let mut bob = NativeUdpCoopSession::connect(bob_cfg, fixture_simulation()).unwrap();
+        alice.set_desync_tracking(true);
+        bob.set_desync_tracking(true);
         assert_eq!(alice.stats().transport, "UDP-RELAY");
         assert_eq!(bob.stats().transport, "UDP-RELAY");
 
@@ -1157,6 +1188,17 @@ mod tests {
         assert!(alice.stats().rollbacks > 0 || bob.stats().rollbacks > 0);
         assert!(!alice.snapshot_ring().is_empty());
         assert!(!bob.snapshot_ring().is_empty());
+        let bob_fast = bob.fast_state_hash().unwrap();
+        assert!(alice.verify_fast_state_hash(&bob_fast).unwrap());
+        assert_eq!(alice.fast_state_hash().unwrap(), bob_fast);
+        for t in 1..=12u64 {
+            let b_tick_hash = bob.fast_state_hash_at(t).expect("bob tracked fast hash");
+            assert_eq!(
+                alice.verify_desync_at(t, &b_tick_hash),
+                Some(false),
+                "UDP relay peers must match at confirmed tick {t}"
+            );
+        }
         assert_eq!(
             alice.rollback().state_hash().unwrap(),
             bob.rollback().state_hash().unwrap()
