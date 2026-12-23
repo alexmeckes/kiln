@@ -40,6 +40,7 @@ pub fn build_ios_player(
     project: &Path,
     sdk: &Path,
     platform: IosPlatform,
+    expected: Option<&desktop::ExpectedBuild>,
 ) -> Result<Value, CliError> {
     let project = fs::canonicalize(project).map_err(|e| CliError::io(project, e))?;
     let sdk = fs::canonicalize(sdk).map_err(|e| CliError::io(sdk, e))?;
@@ -59,20 +60,42 @@ pub fn build_ios_player(
         .open(&lock_path)
         .map_err(|e| CliError::io(&lock_path, e))?;
     fs2::FileExt::lock_exclusive(&lock).map_err(|e| CliError::io(&lock_path, e))?;
-    let independent = super::has_manifest(&project);
+    let independent =
+        super::has_manifest(&project) && !crate::scripted_runtime::is_scripted_project(&project);
     let settings = super::BuildSettings::for_project(&project)?;
     let before = desktop::native_sdk_inputs(&sdk, settings)?;
-    let status = if independent {
-        super::status(&project)?
+    let selected = if independent {
+        if let Some(expected) = expected {
+            Some(desktop::ExpectedBuild {
+                profile: expected.profile,
+                source_hash: expected.source_hash.clone(),
+                simulation: expected.simulation.clone(),
+                authoring: expected.authoring.clone(),
+            })
+        } else {
+            let status = super::status(&project)?;
+            let release = &status["retained_profiles"]["release"];
+            if release["status"] != "ready" || release["stale"] != false {
+                return Err(error(
+                    "Build the project's matching release application before iOS export",
+                ));
+            }
+            Some(desktop::ExpectedBuild {
+                profile: super::BuildProfile::Release,
+                source_hash: release["source_hash"].as_str().unwrap_or("").to_owned(),
+                simulation: release["identities"]["simulation"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+                authoring: release["identities"]["authoring"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+            })
+        }
     } else {
-        Value::Null
+        None
     };
-    let release = &status["retained_profiles"]["release"];
-    if independent && (release["status"] != "ready" || release["stale"] != false) {
-        return Err(error(
-            "Build the project's matching release application before iOS export",
-        ));
-    }
     let directory = if independent {
         let manifest = ios_manifest(&desktop::native_wrapper_manifest(&project, &sdk)?)?;
         let directory = project.join(".engine/ios-player");
@@ -128,11 +151,11 @@ pub fn build_ios_player(
         .current_dir(&directory)
         .env(
             "ENGINE_PROJECT_BUILD_ID",
-            release["identities"]["simulation"].as_str().unwrap_or(""),
+            selected.as_ref().map_or("", |s| s.simulation.as_str()),
         )
         .env(
             "ENGINE_PROJECT_AUTHORING_ID",
-            release["identities"]["authoring"].as_str().unwrap_or(""),
+            selected.as_ref().map_or("", |s| s.authoring.as_str()),
         )
         .env("IPHONEOS_DEPLOYMENT_TARGET", "16.0");
     super::cargo::target_dir(&mut command, &target);
@@ -148,15 +171,15 @@ pub fn build_ios_player(
     if before != desktop::native_sdk_inputs(&sdk, super::BuildSettings::for_project(&project)?)? {
         return Err(error("SDK inputs changed during iOS compilation"));
     }
-    if independent
-        && release["current_source_hash"]
-            != super::status(&project)?["retained_profiles"]["release"]["current_source_hash"]
+    if let Some(selected) = &selected
+        && super::status(&project)?["retained_profiles"][selected.profile.name()]["current_source_hash"]
+            != selected.source_hash
     {
         return Err(error("Project inputs changed during iOS compilation"));
     }
     let (sha256, bytes) = bounded_file_digest(&path, 128 * 1024 * 1024)?;
     Ok(
-        json!({"executable":path,"sha256":sha256,"bytes":bytes,"target":triple,"runtime":"native","profile":"release","application_source_hash":release["source_hash"],"simulation_identity":release["identities"]["simulation"],"source_hash":json_digest(&before)?,"diagnostics":diagnostics,"cargo_output":artifacts.report.summary()}),
+        json!({"executable":path,"sha256":sha256,"bytes":bytes,"target":triple,"runtime":"native","profile":"release","application_source_hash":selected.as_ref().map(|s| s.source_hash.as_str()),"simulation_identity":selected.as_ref().map(|s| s.simulation.as_str()),"source_hash":json_digest(&before)?,"diagnostics":diagnostics,"cargo_output":artifacts.report.summary()}),
     )
 }
 pub fn package_ios_app(

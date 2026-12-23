@@ -608,20 +608,14 @@ pub(super) fn derive_mobile_app_id(
         }
         return Ok(id.to_owned());
     }
-    let mut slug = String::new();
-    let mut last_was_sep = false;
-    for ch in app_name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            last_was_sep = false;
-        } else if !last_was_sep && !slug.is_empty() {
-            slug.push('_');
-            last_was_sep = true;
-        }
-    }
-    while slug.ends_with('_') {
-        slug.pop();
-    }
+    // Use only lowercase ASCII letters and digits so derived IDs satisfy BOTH
+    // `engine_desktop::DesktopConfig` (forbids `_`) and Android Java package
+    // naming rules (forbids `-`).
+    let mut slug: String = app_name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
     if slug.is_empty() {
         let hash = digest(root.to_string_lossy().as_bytes());
         slug = format!("p{}", &hash[..12]);
@@ -629,11 +623,22 @@ pub(super) fn derive_mobile_app_id(
         slug.insert(0, 'g');
     }
     slug.truncate(40);
-    while slug.ends_with('_') {
-        slug.pop();
-    }
     let derived = format!("dev.kiln.play.{slug}");
     crate::export::android::validate_id(&derived)?;
+    let probe = engine_desktop::DesktopConfig {
+        format: "engine-desktop".into(),
+        version: 1,
+        app_name: app_name.to_owned(),
+        app_id: derived.clone(),
+        app_version: "0.1.0".into(),
+        backend: engine_desktop::RendererBackend::Native,
+        width: 1280,
+        height: 720,
+        ui_raster: engine_desktop::UiRaster::default(),
+        restore: engine_desktop::RestorePolicy::Exact,
+        payloads: Vec::new(),
+    };
+    crate::export::validate_metadata(&probe)?;
     Ok(derived)
 }
 
@@ -853,7 +858,7 @@ emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm6
         let ios_id = derive_mobile_app_id(&project_dir, &name, MobilePlatform::Ios, None).unwrap();
         let android_id =
             derive_mobile_app_id(&project_dir, &name, MobilePlatform::Android, None).unwrap();
-        assert_eq!(ios_id, "dev.kiln.play.my_cool_3d_game");
+        assert_eq!(ios_id, "dev.kiln.play.mycool3dgame");
         assert_eq!(ios_id, android_id);
         crate::export::android::validate_id(&android_id).unwrap();
 
@@ -861,7 +866,7 @@ emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm6
         let numeric_id =
             derive_mobile_app_id(&project_dir, "2048 Arcade", MobilePlatform::Android, None)
                 .unwrap();
-        assert_eq!(numeric_id, "dev.kiln.play.g2048_arcade");
+        assert_eq!(numeric_id, "dev.kiln.play.g2048arcade");
         crate::export::android::validate_id(&numeric_id).unwrap();
 
         // Explicit hyphenated ID is rejected for Android but accepted for iOS.

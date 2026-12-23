@@ -37,9 +37,12 @@ pub fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
     report
         .observations
         .insert("host_native".into(), host_native_info());
-    // All current paired builds publish a matching Wasm artifact, even when the
-    // eventual export host is native. Probe presence without executing.
-    if crate::toolchain::has_manifest(root) {
+    // Paired web/desktop builds publish a matching Wasm artifact; native mobile
+    // targets (`ios`, `android`) and zero-compile scripted projects never invoke
+    // `wasm-bindgen`, so skip the Wasm prerequisite check for those targets.
+    let is_scripted = engine_cli_core::is_scripted_project(root);
+    let requires_wasm = !request.mobile() && !is_scripted;
+    if requires_wasm && crate::toolchain::has_manifest(root) {
         match crate::toolchain::manifest(root) {
             Ok((_, manifest)) => {
                 let probe = crate::toolchain::prerequisites::probe_bindgen(&manifest);
@@ -141,7 +144,10 @@ pub fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
         ExportTarget::Ios => Some(request.ios_platform.unwrap_or_default().triple()),
         _ => None,
     };
-    let mut targets = vec!["wasm32-unknown-unknown"];
+    let mut targets = Vec::new();
+    if requires_wasm {
+        targets.push("wasm32-unknown-unknown");
+    }
     if let Some(target) = mobile_target {
         targets.push(target);
     }
@@ -467,5 +473,37 @@ mod tests {
         let mut web_report = Report::new(&web_req);
         check(dir.path(), &web_req, &mut web_report);
         assert!(!web_report.observations.contains_key("mobile_readiness"));
+    }
+
+    #[test]
+    fn mobile_doctor_does_not_require_wasm_bindgen_or_wasm32_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = dir.path().join("sdk");
+        std::fs::create_dir_all(sdk.join("crates")).unwrap();
+        std::fs::create_dir_all(dir.path().join("game")).unwrap();
+        std::fs::write(
+            dir.path().join("engine.toml"),
+            "format_version = 1\nname = \"Mobile Game\"\nentry_scene = \"main.scene.json\"\ngame_crate = \"game\"\nengine_path = \"sdk\"\n",
+        )
+        .unwrap();
+        for target in [ExportTarget::Ios, ExportTarget::Android] {
+            let req = DoctorRequest {
+                target,
+                ..Default::default()
+            };
+            let mut report = Report::new(&req);
+            check(dir.path(), &req, &mut report);
+            assert!(
+                !report.observations.contains_key("wasm_bindgen"),
+                "mobile target {target:?} should not require wasm-bindgen"
+            );
+            let codes: Vec<&str> = report.findings.iter().map(|f| f.code.as_str()).collect();
+            assert!(
+                !report.findings.iter().any(|f| f.code == "bindgen_missing"
+                    || (f.code == "rust_target_missing"
+                        && f.details["expected"] == "wasm32-unknown-unknown")),
+                "mobile target {target:?} unexpectedly emitted Wasm findings: {codes:?}"
+            );
+        }
     }
 }
