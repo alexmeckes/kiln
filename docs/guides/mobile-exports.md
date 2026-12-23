@@ -1,10 +1,30 @@
 # Native mobile exports
 
 The first mobile target is an **Android development APK**, selected with
-`engine export --target android --backend native`. It runs the selected Rust
+`kiln export --project . --target android`. It runs the selected Rust
 application factory and the shared wgpu renderer through Vulkan. There is no
 Wasm, browser, WebView or authoring server in the APK. The [iOS host and export](ios-exports.md)
 shares the mobile loop and uses Metal, with separate Simulator/device packages.
+
+## Quick Start: 1-Command Export, Run & Test
+
+Check prerequisites, export a development APK (or signed Gradle AAB), and install/smoke-test
+it on a connected Android device or emulator directly from your game project:
+
+```sh
+# 1. Verify Android SDK, NDK, Java 17, and pinned Rust arm64-v8a target
+kiln doctor --project . --target android
+
+# 2. Export a development APK (use --overwrite to refresh an existing dir)
+kiln export --project . --target android --overwrite
+# Optional: build a signed Gradle App Bundle (AAB) instead
+kiln export --project . --target android --package aab --overwrite
+
+# 3. Run or smoke-test directly on an Android device or emulator
+kiln play --project . --target android --list-devices
+kiln play --project . --target android --device emulator-5554
+kiln play --project . --target android --smoke-test --screenshot test-results/android-smoke.png
+```
 
 ## Scope and prerequisites
 
@@ -30,10 +50,9 @@ providing an edge-to-edge UI. Other device configurations still require testing.
 ```sh
 rustup target add aarch64-linux-android
 cargo build -p engine_cli --locked
-./scripts/build-web.sh
 
-target/debug/engine export --project /absolute/game \
-  --scene scenes/main.scene.json --web /absolute/engine/web \
+kiln export --project /absolute/game \
+  --scene scenes/main.scene.json \
   --target android --backend native \
   --app-id com.example.game --app-name "Example Game" \
   --output /absolute/game/exports/android-1
@@ -117,8 +136,8 @@ that drives MobileCore through the [Engine Embedding ABI](../architecture/mobile
 JNI layer, and builds a signed bundle (`--package dev` keeps the `NativeActivity` and winit entry):
 
 ```sh
-target/debug/engine export --project /absolute/game \
-  --scene scenes/main.scene.json --web /absolute/engine/web \
+kiln export --project /absolute/game \
+  --scene scenes/main.scene.json \
   --target android --backend native --package aab --channel lab \
   --app-id com.example.game --app-name "Example Game" \
   --build-number 1 --output /absolute/game/exports/android-aab
@@ -193,7 +212,7 @@ development key, lab only) so `./gradlew --offline :engine-services:testDebugUni
 `:app:connectedLabAndroidTest` run from it.
 
 ```sh
-target/debug/engine verify-package --package /absolute/game/exports/android-aab --expect-channel lab
+kiln verify-package --package /absolute/game/exports/android-aab --expect-channel lab
 ```
 
 `engine verify-package` runs static checks and prints `{"passed", "checks": [...]}`; it

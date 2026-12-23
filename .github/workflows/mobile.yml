@@ -1,0 +1,163 @@
+name: Mobile game exports
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'hosts/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'scripts/verify/check-mobile-ci.py'
+      - 'scripts/package-android.py'
+      - 'scripts/package-ios.py'
+      - '.github/workflows/mobile.yml'
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'hosts/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'scripts/verify/check-mobile-ci.py'
+      - 'scripts/package-android.py'
+      - 'scripts/package-ios.py'
+      - '.github/workflows/mobile.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  ios-simulator:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install pinned Rust toolchain and iOS Simulator target
+        run: |
+          rustup show
+          rustup target add aarch64-apple-ios-sim
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: mobile-ios-downloads-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            mobile-ios-downloads-${{ runner.os }}-
+      - name: Check iOS scene host crate
+        run: cargo check -p engine_ios_scene --target aarch64-apple-ios-sim --locked
+      - name: Build kiln CLI
+        run: cargo build -p engine_cli --locked
+      - name: Mobile CI harness self-test
+        run: python3 scripts/verify/check-mobile-ci.py --self-test
+      - name: Export, verify, and smoke-launch iOS Simulator app
+        run: >-
+          python3 scripts/verify/check-mobile-ci.py --target ios --smoke-launch
+          --output test-results/mobile-ios
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: mobile-ios-${{ runner.os }}-${{ runner.arch }}
+          path: test-results/mobile-ios/
+          if-no-files-found: warn
+
+  android-dev-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install pinned Rust toolchain and Android arm64 target
+        run: |
+          rustup show
+          rustup target add aarch64-linux-android
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: mobile-android-downloads-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            mobile-android-downloads-${{ runner.os }}-
+      - name: Configure Java 17 and Android SDK/NDK
+        run: |
+          set -euo pipefail
+          JAVA17="${JAVA_HOME_17_X64:-${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}}"
+          if [[ ! -x "$JAVA17/bin/java" || ! -x "$JAVA17/bin/keytool" ]]; then
+            echo "Missing Java 17 at $JAVA17" >&2
+            exit 1
+          fi
+          echo "JAVA_HOME=$JAVA17" >> "$GITHUB_ENV"
+          echo "$JAVA17/bin" >> "$GITHUB_PATH"
+
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$SDK" ]]; then
+            echo "Missing Android SDK root at $SDK" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK"/cmdline-tools/*/bin/sdkmanager; do
+            if [[ -x "$candidate" ]]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          missing=()
+          [[ -f "$SDK/platforms/android-35/android.jar" ]] || missing+=("platforms;android-35")
+          [[ -f "$SDK/build-tools/35.0.0/apksigner" ]] || missing+=("build-tools;35.0.0")
+          NDK_HOME="$SDK/ndk/29.0.14206865"
+          NDK_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          [[ -f "$NDK_BIN/aarch64-linux-android26-clang" ]] || missing+=("ndk;29.0.14206865")
+
+          if (( ${#missing[@]} > 0 )); then
+            if [[ -z "$SDKMANAGER" ]]; then
+              echo "sdkmanager not found under $SDK to install: ${missing[*]}" >&2
+              exit 1
+            fi
+            yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK" "${missing[@]}"
+          fi
+
+          echo "ANDROID_NDK_HOME=$NDK_HOME" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK_BIN/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
+          echo "CC_aarch64_linux_android=$NDK_BIN/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_linux_android=$NDK_BIN/aarch64-linux-android26-clang++" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$NDK_BIN/llvm-ar" >> "$GITHUB_ENV"
+      - name: Check Android native host crate
+        run: cargo check -p engine_android --target aarch64-linux-android --locked
+      - name: Build kiln CLI
+        run: cargo build -p engine_cli --locked
+      - name: Mobile CI harness self-test
+        run: python3 scripts/verify/check-mobile-ci.py --self-test
+      - name: Export, verify, and check 16 KB alignment of Android dev APK
+        run: >-
+          python3 scripts/verify/check-mobile-ci.py --target android
+          --output test-results/mobile-android
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: mobile-android-${{ runner.os }}-${{ runner.arch }}
+          path: test-results/mobile-android/
+          if-no-files-found: warn
