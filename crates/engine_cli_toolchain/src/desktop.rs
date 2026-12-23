@@ -322,6 +322,14 @@ fn default_desktop_release_profile() -> toml::Value {
 }
 
 pub fn native_wrapper_manifest(project: &Path, sdk: &Path) -> Result<String, CliError> {
+    native_wrapper_manifest_with_dylib(project, sdk, false)
+}
+
+pub fn native_wrapper_manifest_with_dylib(
+    project: &Path,
+    sdk: &Path,
+    dylib: bool,
+) -> Result<String, CliError> {
     let root = manifest_value(&project.join("Cargo.toml"))?;
     let original = native_application_manifest(project)?;
     let base = original.parent().expect("manifest has parent");
@@ -436,11 +444,35 @@ pub fn native_wrapper_manifest(project: &Path, sdk: &Path) -> Result<String, Cli
         ("default-features", toml::Value::Boolean(false)),
     ]))
     .map_err(|e| native_contract(e.to_string()))?;
-    wrapper
+    let wrapper_deps = wrapper
         .get_mut("dependencies")
         .and_then(toml::Value::as_table_mut)
-        .expect("native app dependency table")
-        .insert("engine_desktop".into(), host_dependency);
+        .expect("native app dependency table");
+    wrapper_deps.insert("engine_desktop".into(), host_dependency);
+    if dylib && sdk.join("crates/engine_dylib/Cargo.toml").is_file() {
+        let mut dylib_features = Vec::new();
+        for (enabled, feature_name) in [
+            (settings.physics3d, "physics3d"),
+            (settings.physics2d, "physics2d"),
+            (true, "text-shaping"),
+        ] {
+            if enabled
+                && super::physics_selection::supports_feature(sdk, "engine_dylib", feature_name)?
+            {
+                dylib_features.push(toml::Value::String(feature_name.into()));
+            }
+        }
+        let dylib_dependency = toml::Value::try_from(BTreeMap::from([
+            (
+                "path",
+                toml::Value::String(sdk.join("crates/engine_dylib").to_string_lossy().into()),
+            ),
+            ("features", toml::Value::Array(dylib_features)),
+            ("default-features", toml::Value::Boolean(false)),
+        ]))
+        .map_err(|e| native_contract(e.to_string()))?;
+        wrapper_deps.insert("engine_dylib".into(), dylib_dependency);
+    }
     for key in ["profile", "patch", "replace"] {
         if let Some(value) = root.get(key) {
             let mut value = value.clone();
@@ -668,14 +700,19 @@ fn player_digest(
     expected: Option<&ExpectedBuild>,
     host: &str,
     profile: super::BuildProfile,
+    dylib: bool,
 ) -> Result<String, CliError> {
-    json_digest(&json!({
+    let mut payload = json!({
         "sdk":sdk,"wrapper":wrapper,
         "simulation_identity":expected.map_or("", |e| e.simulation.as_str()),
         "authoring_identity":expected.map_or("", |e| e.authoring.as_str()),
         "project_source_hash":expected.map(|e| e.source_hash.as_str()),
         "target":host,"profile":profile.name(),"features":["native"]
-    }))
+    });
+    if dylib && profile == super::BuildProfile::Dev {
+        payload["dylib"] = json!(true);
+    }
+    json_digest(&payload)
 }
 
 /// The application a native player must be compiled against: the source hash
@@ -757,16 +794,21 @@ pub fn build_native_player(
     let identity = expected.map_or("", |expected| expected.simulation.as_str());
     let authoring_identity = expected.map_or("", |expected| expected.authoring.as_str());
     let settings = super::BuildSettings::for_project(project)?;
+    let dylib_active = profile == super::BuildProfile::Dev && settings.use_dylib(profile);
+    let link_engine_dylib =
+        dylib_active && independent && sdk.join("crates/engine_dylib/Cargo.toml").is_file();
     let files = native_sdk_inputs(sdk, settings)?;
     let directory = if independent {
-        let manifest = native_wrapper_manifest(project, sdk)?;
+        let manifest = native_wrapper_manifest_with_dylib(project, sdk, link_engine_dylib)?;
         let directory = project.join(".engine/native-player");
         fs::create_dir_all(directory.join("src")).map_err(|e| CliError::io(&directory, e))?;
         write_if_changed(&directory.join("Cargo.toml"), manifest.as_bytes())?;
-        write_if_changed(
-            &directory.join("src/main.rs"),
-            b"fn main() { engine_desktop::native::main_entry(Some(game::application)); }\n",
-        )?;
+        let main_rs: &[u8] = if link_engine_dylib {
+            b"#[allow(unused_extern_crates)]\nextern crate engine_dylib;\nfn main() { engine_desktop::native::main_entry(Some(game::application)); }\n"
+        } else {
+            b"fn main() { engine_desktop::native::main_entry(Some(game::application)); }\n"
+        };
+        write_if_changed(&directory.join("src/main.rs"), main_rs)?;
         // Seed resolution from the game's lock and validate shared resolutions
         // below. Follow Cargo's network/offline policy so a first native export
         // can fetch host dependencies without requiring a separate warmup build.
@@ -806,7 +848,21 @@ pub fn build_native_player(
     let wrapper_inputs = independent
         .then(|| generated_inputs(&directory))
         .transpose()?;
-    let before = player_digest(&files, wrapper_inputs.as_ref(), expected, &host, profile)?;
+    let before = player_digest(
+        &files,
+        wrapper_inputs.as_ref(),
+        expected,
+        &host,
+        profile,
+        dylib_active,
+    )?;
+    let mut rpath_dirs = Vec::new();
+    if dylib_active {
+        let shared = super::cargo::resolve_desktop_build_dir(project, sdk);
+        rpath_dirs.push(shared.path().join(&host).join("debug/deps"));
+        rpath_dirs.push(target.join(&host).join("debug/deps"));
+        rpath_dirs.extend(super::dylib::rustc_sysroot_lib_dirs().iter().cloned());
+    }
     let mut command = Command::new("cargo");
     command.args([crate::prerequisites::rust_selector(), "build", "--locked"]);
     command.args(match profile {
@@ -826,7 +882,14 @@ pub fn build_native_player(
         .envs(profile.environment());
     super::cargo::desktop_target_dir(&mut command, project, sdk, &target);
     settings.apply(&mut command);
-    super::cargo::apply_fast_linker(&mut command, project, CargoPhase::DesktopBuild);
+    super::cargo::apply_linker_and_dylib_flags(
+        &mut command,
+        project,
+        profile,
+        CargoPhase::DesktopBuild,
+        dylib_active,
+        &rpath_dirs,
+    );
     super::cargo::apply_dev_codegen_backend(&mut command, profile, CargoPhase::DesktopBuild);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
@@ -943,11 +1006,17 @@ mod tests {
             simulation: "i".into(),
             authoring: "a".into(),
         };
-        let digest_for =
-            |profile| player_digest(&sdk, None, Some(&expected(profile)), "host", profile).unwrap();
-        let release = digest_for(BuildProfile::Release);
-        assert_ne!(release, digest_for(BuildProfile::Dev));
-        assert_eq!(release, digest_for(BuildProfile::Release));
+        let digest_for = |profile, dylib| {
+            player_digest(&sdk, None, Some(&expected(profile)), "host", profile, dylib).unwrap()
+        };
+        let release = digest_for(BuildProfile::Release, false);
+        assert_ne!(release, digest_for(BuildProfile::Dev, false));
+        assert_eq!(release, digest_for(BuildProfile::Release, false));
+        assert_eq!(release, digest_for(BuildProfile::Release, true));
+        assert_ne!(
+            digest_for(BuildProfile::Dev, false),
+            digest_for(BuildProfile::Dev, true)
+        );
     }
 
     #[test]
@@ -1393,5 +1462,43 @@ checksum = "host-version"
         )
         .unwrap();
         assert_ne!(before, generated_inputs(root.path()).unwrap());
+    }
+
+    #[test]
+    fn native_wrapper_manifest_with_dylib_wires_engine_dylib_when_opted_in() {
+        let root = native_project();
+        fs::create_dir_all(root.path().join("crates/engine_dylib")).unwrap();
+        fs::write(
+            root.path().join("crates/engine_dylib/Cargo.toml"),
+            "[package]\nname='engine_dylib'\nversion='0.1.0'\n[features]\nphysics3d=[]\nphysics2d=[]\ntext-shaping=[]\n",
+        )
+        .unwrap();
+        let static_manifest: toml::Value =
+            toml::from_str(&native_wrapper_manifest(root.path(), root.path()).unwrap()).unwrap();
+        assert!(
+            static_manifest["dependencies"]
+                .get("engine_dylib")
+                .is_none()
+        );
+
+        let dylib_manifest: toml::Value = toml::from_str(
+            &native_wrapper_manifest_with_dylib(root.path(), root.path(), true).unwrap(),
+        )
+        .unwrap();
+        let dep = &dylib_manifest["dependencies"]["engine_dylib"];
+        assert_eq!(dep["default-features"].as_bool(), Some(false));
+        assert!(
+            dep["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("crates/engine_dylib")
+        );
+        let feats: Vec<&str> = dep["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert_eq!(feats, vec!["physics3d", "physics2d", "text-shaping"]);
     }
 }

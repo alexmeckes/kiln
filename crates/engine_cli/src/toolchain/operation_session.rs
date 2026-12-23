@@ -126,13 +126,16 @@ enum StartError {
 
 impl WarmWorker {
     fn start(root: &Path, build_id: &str, native: &Path) -> Result<Self, StartError> {
-        let mut child = Command::new(native)
+        let mut command = Command::new(native);
+        command
             .args(["project-operation-worker", "--project"])
             .arg(root)
             .arg("--parent-watch")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        engine_cli_toolchain::dylib::apply_child_library_path(&mut command, root, native);
+        let mut child = command
             .spawn()
             .map_err(|e| StartError::Failed(CliError::io(native, e)))?;
         let stdin = BufWriter::with_capacity(64 * 1024, child.stdin.take().expect("piped stdin"));

@@ -12,10 +12,41 @@ use serde::ser::{
     SerializeTupleStruct, SerializeTupleVariant, Serializer,
 };
 
+const MIN_JSON_CAPACITY: usize = 256;
+const MAX_JSON_HINT_CAPACITY: usize = 256 * 1024;
+
 pub(crate) fn to_string<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<String> {
-    let mut out = Vec::with_capacity(256);
+    to_string_with_capacity(value, MIN_JSON_CAPACITY)
+}
+
+pub(crate) fn to_string_with_capacity<T: Serialize + ?Sized>(
+    value: &T,
+    capacity: usize,
+) -> serde_json::Result<String> {
+    let mut out = Vec::with_capacity(capacity.max(MIN_JSON_CAPACITY));
     let mut serializer = serde_json::Serializer::new(&mut out);
     value.serialize(F64Serializer(&mut serializer))?;
+    Ok(String::from_utf8(out).expect("serde_json emits valid UTF-8"))
+}
+
+pub(crate) fn to_string_hinted<T: Serialize + ?Sized>(
+    value: &T,
+    hint: &std::cell::Cell<usize>,
+) -> serde_json::Result<String> {
+    let cap = hint.get().clamp(MIN_JSON_CAPACITY, MAX_JSON_HINT_CAPACITY);
+    let out = to_string_with_capacity(value, cap)?;
+    hint.set(out.len().clamp(MIN_JSON_CAPACITY, MAX_JSON_HINT_CAPACITY));
+    Ok(out)
+}
+
+pub(crate) fn serde_to_string_hinted<T: Serialize + ?Sized>(
+    value: &T,
+    hint: &std::cell::Cell<usize>,
+) -> serde_json::Result<String> {
+    let cap = hint.get().clamp(MIN_JSON_CAPACITY, MAX_JSON_HINT_CAPACITY);
+    let mut out = Vec::with_capacity(cap);
+    serde_json::to_writer(&mut out, value)?;
+    hint.set(out.len().clamp(MIN_JSON_CAPACITY, MAX_JSON_HINT_CAPACITY));
     Ok(String::from_utf8(out).expect("serde_json emits valid UTF-8"))
 }
 

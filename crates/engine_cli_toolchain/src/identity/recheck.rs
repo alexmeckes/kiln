@@ -100,7 +100,9 @@ impl NativeObservation {
     ) -> Result<Self, CliError> {
         let (read_set, sources) = SourceReadSet::resolve(root, manifest)?;
         let mut environment = environment(profile);
-        manifest.build.normalize(&mut environment);
+        manifest
+            .build
+            .normalize_for_profile(profile, &mut environment);
         let inputs = sources.with_environment(profile, environment.clone());
         Ok(Self {
             inputs,
@@ -116,7 +118,9 @@ impl NativeObservation {
 
     pub fn verify(&self) -> Result<(), CliError> {
         let mut env = environment(self.profile);
-        self.inputs.build_settings.normalize(&mut env);
+        self.inputs
+            .build_settings
+            .normalize_for_profile(self.profile, &mut env);
         if env != self.environment {
             return Err(self.changed("build environment"));
         }

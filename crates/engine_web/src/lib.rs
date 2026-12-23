@@ -97,11 +97,20 @@ pub fn preview_trails_json(
     json_f64::to_string(&preview).map_err(error)
 }
 
+#[derive(Default)]
+struct FrameJsonHints {
+    host_state: std::cell::Cell<usize>,
+    ui_layout: std::cell::Cell<usize>,
+    presentation: std::cell::Cell<usize>,
+    state: std::cell::Cell<usize>,
+    particles: std::cell::Cell<usize>,
+}
+
 #[wasm_bindgen]
 pub struct WasmSimulation {
     runtime: BrowserRuntime,
     controllers: controllers::ControllerHost,
-    scene_json: String,
+    scene_json: std::sync::Arc<str>,
     seed: u64,
     editor_mode: bool,
     presentation: presentation::PresentationHistory,
@@ -110,6 +119,7 @@ pub struct WasmSimulation {
     page_owner: std::sync::Arc<()>,
     page_guard: Option<String>,
     network: Option<engine_runtime::network::PredictedClient>,
+    json_hints: FrameJsonHints,
 }
 
 enum BrowserRuntime {
@@ -205,7 +215,7 @@ impl WasmSimulation {
         let runtime = Self::construct(scene_json, u64::from(seed), false)?;
         Ok(Self {
             runtime,
-            scene_json: scene_json.to_owned(),
+            scene_json: std::sync::Arc::from(scene_json),
             seed: u64::from(seed),
             editor_mode: false,
             presentation: Default::default(),
@@ -215,6 +225,7 @@ impl WasmSimulation {
             network: None,
             visual_overrides: None,
             controllers: Default::default(),
+            json_hints: Default::default(),
         })
     }
 
@@ -231,7 +242,7 @@ impl WasmSimulation {
         apply_build_validation_policy(&mut simulation)?;
         Ok(Self {
             runtime: BrowserRuntime::Scene(Box::new(simulation)),
-            scene_json: scene_json.to_owned(),
+            scene_json: std::sync::Arc::from(scene_json),
             seed,
             editor_mode: false,
             presentation: Default::default(),
@@ -241,6 +252,7 @@ impl WasmSimulation {
             network: None,
             visual_overrides: None,
             controllers: Default::default(),
+            json_hints: Default::default(),
         })
     }
 
@@ -258,7 +270,7 @@ impl WasmSimulation {
         let session = WorldSession::from_save(bundle, save).map_err(error)?;
         Ok(Self {
             runtime: BrowserRuntime::World(Box::new(session)),
-            scene_json: world_json.to_owned(),
+            scene_json: std::sync::Arc::from(world_json),
             seed,
             editor_mode: false,
             presentation: Default::default(),
@@ -268,6 +280,7 @@ impl WasmSimulation {
             network: None,
             visual_overrides: None,
             controllers: Default::default(),
+            json_hints: Default::default(),
         })
     }
 
@@ -277,7 +290,7 @@ impl WasmSimulation {
         let runtime = Self::construct(scene_json, u64::from(seed), true)?;
         Ok(Self {
             runtime,
-            scene_json: scene_json.into(),
+            scene_json: std::sync::Arc::from(scene_json),
             seed: u64::from(seed),
             editor_mode: true,
             presentation: Default::default(),
@@ -287,6 +300,7 @@ impl WasmSimulation {
             network: None,
             visual_overrides: None,
             controllers: Default::default(),
+            json_hints: Default::default(),
         })
     }
 
@@ -305,7 +319,7 @@ impl WasmSimulation {
             Simulation::sequence_preview(scene, owner, ticks, u64::from(seed)).map_err(error)?;
         Ok(Self {
             runtime: BrowserRuntime::Scene(Box::new(simulation)),
-            scene_json: scene_json.into(),
+            scene_json: std::sync::Arc::from(scene_json),
             seed: u64::from(seed),
             editor_mode: true,
             presentation: Default::default(),
@@ -315,6 +329,7 @@ impl WasmSimulation {
             network: None,
             visual_overrides: None,
             controllers: Default::default(),
+            json_hints: Default::default(),
         })
     }
 
@@ -326,7 +341,7 @@ impl WasmSimulation {
             engine_runtime::effects_preview(scene, ticks, u64::from(seed)).map_err(error)?;
         Ok(Self {
             runtime: BrowserRuntime::Scene(Box::new(simulation)),
-            scene_json: scene_json.into(),
+            scene_json: std::sync::Arc::from(scene_json),
             seed: u64::from(seed),
             editor_mode: true,
             presentation: Default::default(),
@@ -336,6 +351,7 @@ impl WasmSimulation {
             network: None,
             visual_overrides: None,
             controllers: Default::default(),
+            json_hints: Default::default(),
         })
     }
 
@@ -346,7 +362,7 @@ impl WasmSimulation {
         let simulation = Simulation::ui_preview(scene, u64::from(seed)).map_err(error)?;
         Ok(Self {
             runtime: BrowserRuntime::Scene(Box::new(simulation)),
-            scene_json: scene_json.into(),
+            scene_json: std::sync::Arc::from(scene_json),
             seed: u64::from(seed),
             editor_mode: true,
             presentation: Default::default(),
@@ -356,6 +372,7 @@ impl WasmSimulation {
             network: None,
             visual_overrides: None,
             controllers: Default::default(),
+            json_hints: Default::default(),
         })
     }
 
@@ -391,7 +408,7 @@ impl WasmSimulation {
             camera: self.presentation.camera(engine, alpha).map_err(error)?,
             entities: self.visual_entities(alpha).map_err(error)?,
         };
-        json_f64::to_string(&reply).map_err(error)
+        json_f64::to_string_hinted(&reply, &self.json_hints.presentation).map_err(error)
     }
 
     /// CPU observations are opt-in, bounded and excluded from saves/replay identities.
@@ -452,11 +469,16 @@ impl WasmSimulation {
     /// All registered components/resources, not only the bundled game's HUD fields.
     pub fn state_json(&self) -> Result<String, JsValue> {
         match &self.runtime {
-            BrowserRuntime::World(session) => {
-                serde_json::to_string(&session.snapshot().map_err(error)?).map_err(error)
-            }
-            _ => serde_json::to_string(&self.simulation().engine().snapshot().map_err(error)?)
-                .map_err(error),
+            BrowserRuntime::World(session) => json_f64::serde_to_string_hinted(
+                &session.snapshot().map_err(error)?,
+                &self.json_hints.state,
+            )
+            .map_err(error),
+            _ => json_f64::serde_to_string_hinted(
+                &self.simulation().engine().snapshot().map_err(error)?,
+                &self.json_hints.state,
+            )
+            .map_err(error),
         }
     }
 
@@ -508,12 +530,15 @@ impl WasmSimulation {
             scene: &'a engine_model::Scene,
             tick: u64,
         }
-        json_f64::to_string(&HostState {
-            entities: engine.presentation_ref(),
-            events: engine.world().events(),
-            scene: &scene,
-            tick: engine.tick(),
-        })
+        json_f64::to_string_hinted(
+            &HostState {
+                entities: engine.presentation_ref(),
+                events: engine.world().events(),
+                scene: &scene,
+                tick: engine.tick(),
+            },
+            &self.json_hints.host_state,
+        )
         .map_err(error)
     }
 
@@ -523,7 +548,7 @@ impl WasmSimulation {
         let view = game_host::observe(self.simulation().engine());
         // Match host_state_json's Value-based numeric transport without allocating
         // an intermediate Value DOM or copying unrelated authored components.
-        json_f64::to_string(&view).map_err(error)
+        json_f64::to_string_hinted(&view, &self.json_hints.host_state).map_err(error)
     }
 
     /// Slim player host state: identical tick, device scene, events and audio mix as
@@ -531,7 +556,7 @@ impl WasmSimulation {
     /// for entities carrying an active `engine.audio_source@1` component.
     pub fn player_host_state_json(&self) -> Result<String, JsValue> {
         let view = game_host::observe_player(self.simulation().engine());
-        json_f64::to_string(&view).map_err(error)
+        json_f64::to_string_hinted(&view, &self.json_hints.host_state).map_err(error)
     }
 
     /// Stable-ID routes and physics receipts only. No stepping, pathfinding,
@@ -546,7 +571,7 @@ impl WasmSimulation {
     /// pools, stepping the runtime or populating presentation caches.
     pub fn particles_state_json(&self) -> Result<String, JsValue> {
         let view = particles::observe(self.simulation().engine()).map_err(error)?;
-        serde_json::to_string(&view).map_err(error)
+        json_f64::serde_to_string_hinted(&view, &self.json_hints.particles).map_err(error)
     }
 
     /// Immutable complete ribbon presentation. Float transport matches native
@@ -578,7 +603,7 @@ impl WasmSimulation {
             None => engine_features::resolve_world_ui_layout(world, &request),
         }
         .map_err(error)?;
-        json_f64::to_string(&report).map_err(error)
+        json_f64::to_string_hinted(&report, &self.json_hints.ui_layout).map_err(error)
     }
 
     /// Shared geometric hit predicate for captured device pointers.
@@ -819,7 +844,7 @@ impl WasmSimulation {
             ),
         }
         .map_err(error)?;
-        json_f64::to_string(&report).map_err(error)
+        json_f64::to_string_hinted(&report, &self.json_hints.ui_layout).map_err(error)
     }
 
     /// Font data for measured UI. Its matching OFL notice travels with the runtime.
@@ -961,7 +986,7 @@ impl WasmSimulation {
         let prepared = session.take_prepared(epoch).map_err(error)?;
         Ok(Self {
             runtime: BrowserRuntime::Prepared(Box::new(prepared)),
-            scene_json: String::new(),
+            scene_json: std::sync::Arc::from(""),
             seed: self.seed,
             editor_mode: false,
             presentation: Default::default(),
@@ -971,6 +996,7 @@ impl WasmSimulation {
             network: None,
             visual_overrides: None,
             controllers: Default::default(),
+            json_hints: Default::default(),
         })
     }
 
@@ -1032,7 +1058,7 @@ impl WasmSimulation {
         };
         let mut candidate = Self {
             runtime,
-            scene_json: self.scene_json.clone(),
+            scene_json: std::sync::Arc::clone(&self.scene_json),
             seed: self.seed,
             editor_mode: false,
             presentation: Default::default(),
@@ -1042,6 +1068,7 @@ impl WasmSimulation {
             network: None,
             visual_overrides: None,
             controllers: Default::default(),
+            json_hints: Default::default(),
         };
         candidate.profiler.enabled = self.profiler.enabled;
         candidate.presentation.set_enabled(
@@ -1291,7 +1318,7 @@ impl WasmSimulation {
         }
         let candidate = Self::construct(json, self.seed, self.editor_mode)?;
         self.runtime = candidate;
-        self.scene_json = json.to_owned();
+        self.scene_json = std::sync::Arc::from(json);
         self.reset_controller_capture();
         self.snap_presentation();
         Ok(())
@@ -1309,7 +1336,7 @@ impl WasmSimulation {
     }
 
     pub fn scene_json(&self) -> String {
-        self.scene_json.clone()
+        self.scene_json.as_ref().to_owned()
     }
 }
 
@@ -1372,5 +1399,44 @@ mod tests {
             editor.simulation().engine().validation_policy(),
             ValidationPolicy::Full
         );
+    }
+
+    #[test]
+    fn frame_json_hints_and_shared_scene_json_preserve_exact_output() {
+        let scene_json = sample_scene_json();
+        let runtime = WasmSimulation::new(&scene_json, 7).ok().unwrap();
+        assert_eq!(runtime.scene_json(), scene_json);
+
+        // First call populates capacity hints; second call must produce bit-identical JSON.
+        let host1 = runtime.host_state_json().ok().unwrap();
+        let host2 = runtime.host_state_json().ok().unwrap();
+        assert_eq!(host1, host2);
+        assert!(runtime.json_hints.host_state.get() >= 256);
+
+        let game1 = runtime.game_host_state_json().ok().unwrap();
+        let game2 = runtime.game_host_state_json().ok().unwrap();
+        assert_eq!(game1, game2);
+
+        let player1 = runtime.player_host_state_json().ok().unwrap();
+        let player2 = runtime.player_host_state_json().ok().unwrap();
+        assert_eq!(player1, player2);
+
+        let state1 = runtime.state_json().ok().unwrap();
+        let state2 = runtime.state_json().ok().unwrap();
+        assert_eq!(state1, state2);
+        assert!(runtime.json_hints.state.get() >= 256);
+
+        let particles1 = runtime.particles_state_json().ok().unwrap();
+        let particles2 = runtime.particles_state_json().ok().unwrap();
+        assert_eq!(particles1, particles2);
+
+        // Candidate creation shares scene_json via Arc<str> without copying bytes.
+        let save_json = runtime.save_game("slot-arc").ok().unwrap();
+        let candidate = runtime.saved_candidate(&save_json).ok().unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            &runtime.scene_json,
+            &candidate.scene_json
+        ));
+        assert_eq!(candidate.scene_json(), scene_json);
     }
 }

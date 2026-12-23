@@ -50,6 +50,8 @@ pub mod cli_source_stamp;
 #[cfg(feature = "full")]
 pub mod desktop;
 #[cfg(feature = "full")]
+pub mod dylib;
+#[cfg(feature = "full")]
 pub mod ios;
 #[cfg(feature = "full")]
 pub mod native_build;

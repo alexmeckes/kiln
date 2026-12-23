@@ -205,6 +205,7 @@ impl ServiceChild {
             .args(["--port", &request.port.to_string(), "--web"])
             .arg(request.web)
             .stdin(Stdio::piped());
+        super::dylib::apply_child_library_path(&mut command, request.project, request.native);
         Self::spawn_command(command, mode, io::stderr())
     }
 
@@ -248,6 +249,7 @@ impl ServiceChild {
         if let Some(ws_bind) = ws_bind {
             command.arg("--ws-bind").arg(ws_bind);
         }
+        super::dylib::apply_child_library_path(&mut command, request.project, request.native);
         Self::spawn_command(command, ServiceMode::Serve, io::stderr())
     }
     pub fn spawn_command<W: Write + Send + 'static>(

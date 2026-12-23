@@ -269,7 +269,16 @@ impl ArenaRenderer {
     }
     pub fn advance_upload(&mut self, byte_budget: usize) -> Result<String, JsValue> {
         let step = self.renderer.advance_upload(byte_budget)?;
-        Ok(serde_json::json!({"bytes":step.bytes,"metadata":step.metadata}).to_string())
+        #[derive(serde::Serialize)]
+        struct UploadStepReply<M> {
+            bytes: usize,
+            metadata: M,
+        }
+        serde_json::to_string(&UploadStepReply {
+            bytes: step.bytes,
+            metadata: step.metadata,
+        })
+        .map_err(error)
     }
     pub fn cancel_upload(&mut self) {
         self.renderer.cancel_upload();
@@ -501,13 +510,21 @@ impl ArenaRenderer {
     }
     pub fn missing_assets(&self, simulation: &WasmSimulation) -> String {
         let engine = simulation.simulation().engine();
+        let base = self.renderer.missing_assets(engine.presentation_ref());
+        let particle_meshes = engine_features::particle_mesh_ids(engine.world());
+        if particle_meshes.is_empty() {
+            return base;
+        }
         let mut missing: std::collections::BTreeSet<String> =
-            serde_json::from_str(&self.renderer.missing_assets(engine.presentation_ref()))
-                .expect("renderer missing mesh references");
-        for id in engine_features::particle_mesh_ids(engine.world()) {
+            serde_json::from_str(&base).expect("renderer missing mesh references");
+        let mut added = false;
+        for id in particle_meshes {
             if !self.renderer.has_render_asset("mesh", &id).unwrap_or(false) {
-                missing.insert(id);
+                added |= missing.insert(id);
             }
+        }
+        if !added {
+            return base;
         }
         serde_json::to_string(&missing).expect("mesh references")
     }

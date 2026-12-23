@@ -150,6 +150,11 @@ fn environment(profile: BuildProfile) -> BTreeMap<String, Option<String>> {
     for (name, value) in profile.environment() {
         values.insert(name.into(), Some(value.into()));
     }
+    if profile == BuildProfile::Dev
+        && let Ok(value) = std::env::var(super::settings::DYLIB_OVERRIDE)
+    {
+        values.insert(super::settings::DYLIB_OVERRIDE.into(), Some(value));
+    }
     values
 }
 
@@ -303,9 +308,17 @@ impl SourceObservation {
             boundary,
             settings,
         } = self;
-        settings.normalize(&mut environment);
+        settings.normalize_for_profile(profile, &mut environment);
         environment.remove("CARGO_BUILD_BUILD_DIR");
-        let context = json!({"execution_policy":1,"format_version":FORMAT_VERSION,"toolchain":crate::prerequisites::rust_channel(),"bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"physics2d":settings.physics2d,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
+        let dylib_active = profile == BuildProfile::Dev
+            && environment
+                .get(super::settings::DYLIB_OVERRIDE)
+                .and_then(|v| v.as_deref())
+                == Some("1");
+        let mut context = json!({"execution_policy":1,"format_version":FORMAT_VERSION,"toolchain":crate::prerequisites::rust_channel(),"bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"physics2d":settings.physics2d,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
+        if dylib_active {
+            context["dylib"] = json!(true);
+        }
         let subset = |selected| {
             files
                 .iter()
@@ -1809,5 +1822,81 @@ mod streaming_hash_tests {
         .unwrap();
         assert_eq!(parallel_out.len(), 48);
         assert_eq!(parallel_out, serial_out);
+    }
+
+    #[test]
+    fn dylib_mode_separates_dev_identities_and_never_perturbs_release() {
+        let files = BTreeMap::from([("project/game/src/lib.rs".into(), "aa".repeat(32))]);
+        let domains = BTreeMap::from([("project/game/src/lib.rs".into(), Domain::Simulation)]);
+        let static_obs = SourceObservation {
+            files: files.clone(),
+            domains: domains.clone(),
+            boundary: BoundaryEvidence::default(),
+            settings: super::super::BuildSettings::default(),
+        };
+        let dylib_obs = SourceObservation {
+            files,
+            domains,
+            boundary: BoundaryEvidence::default(),
+            settings: super::super::BuildSettings {
+                dylib: true,
+                ..Default::default()
+            },
+        };
+
+        let dev_static = static_obs.with_environment(BuildProfile::Dev, BTreeMap::new());
+        let dev_dylib_manifest = dylib_obs.with_environment(BuildProfile::Dev, BTreeMap::new());
+        let dev_dylib_env = static_obs.with_environment(
+            BuildProfile::Dev,
+            BTreeMap::from([(
+                super::super::settings::DYLIB_OVERRIDE.into(),
+                Some("1".into()),
+            )]),
+        );
+        let dev_dylib_disabled_by_env = dylib_obs.with_environment(
+            BuildProfile::Dev,
+            BTreeMap::from([(
+                super::super::settings::DYLIB_OVERRIDE.into(),
+                Some("0".into()),
+            )]),
+        );
+
+        assert_ne!(dev_static.source_hash, dev_dylib_manifest.source_hash);
+        assert_ne!(
+            dev_static.identities.native,
+            dev_dylib_manifest.identities.native
+        );
+        assert_ne!(
+            dev_static.identities.simulation,
+            dev_dylib_manifest.identities.simulation
+        );
+        assert!(dev_dylib_manifest.configuration.contains_key("dylib"));
+        assert!(!dev_static.configuration.contains_key("dylib"));
+
+        // Manifest `dylib = true` and env `ENGINE_USE_DYLIB=1` produce identical dev identities.
+        assert_eq!(dev_dylib_manifest.source_hash, dev_dylib_env.source_hash);
+        assert_eq!(
+            dev_dylib_manifest.identities.native,
+            dev_dylib_env.identities.native
+        );
+        // `ENGINE_USE_DYLIB=0` overrides `build.dylib = true` back to exact static dev identity.
+        assert_eq!(
+            dev_static.source_hash,
+            dev_dylib_disabled_by_env.source_hash
+        );
+
+        // Release builds are strictly static regardless of manifest or env opt-in.
+        let rel_static = static_obs.with_environment(BuildProfile::Release, BTreeMap::new());
+        let rel_manifest = dylib_obs.with_environment(BuildProfile::Release, BTreeMap::new());
+        let rel_env = static_obs.with_environment(
+            BuildProfile::Release,
+            BTreeMap::from([(
+                super::super::settings::DYLIB_OVERRIDE.into(),
+                Some("1".into()),
+            )]),
+        );
+        assert_eq!(rel_static.source_hash, rel_manifest.source_hash);
+        assert_eq!(rel_static.source_hash, rel_env.source_hash);
+        assert!(!rel_manifest.configuration.contains_key("dylib"));
     }
 }

@@ -9,6 +9,11 @@ use std::{collections::BTreeMap, ffi::OsStr, path::Path, process::Command};
 /// many jobs Cargo runs, never the project setting that identities record.
 pub const JOBS_OVERRIDE: &str = "ENGINE_BUILD_JOBS";
 
+/// Opt-in environment override (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`)
+/// enabling dynamic linking against `engine_dylib` for native `dev` builds.
+/// Release, Wasm, and CI builds remain statically linked even when set.
+pub const DYLIB_OVERRIDE: &str = "ENGINE_USE_DYLIB";
+
 /// Canonical `CARGO_BUILD_JOBS` identity value when `[build].jobs` is omitted
 /// (automatic host parallelism), keeping build identities deterministic across
 /// machines with different core counts.
@@ -40,6 +45,10 @@ pub struct BuildSettings {
     /// Retain 3D physics unless a 2D-only project explicitly opts out.
     #[serde(default = "default_true")]
     pub physics3d: bool,
+    /// Opt-in dynamic linking (`engine_dylib`) for faster native `dev` re-links.
+    /// Defaults to `false`; release, Wasm, and CI workflows remain statically linked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dylib: bool,
 }
 
 impl Default for BuildSettings {
@@ -48,6 +57,7 @@ impl Default for BuildSettings {
             jobs: None,
             physics2d: true,
             physics3d: true,
+            dylib: false,
         }
     }
 }
@@ -70,7 +80,30 @@ impl BuildSettings {
             ));
         }
         execution_jobs(self.jobs, std::env::var_os(JOBS_OVERRIDE).as_deref())?;
+        dylib_override(std::env::var_os(DYLIB_OVERRIDE).as_deref())?;
         Ok(())
+    }
+
+    /// Resolve whether dynamic linking (`engine_dylib`) is active for `profile`
+    /// given an explicit `ENGINE_USE_DYLIB` override value. Strictly dev-only:
+    /// always returns `Ok(false)` for `BuildProfile::Release`.
+    pub fn effective_dylib_with(
+        self,
+        profile: super::BuildProfile,
+        override_value: Option<&OsStr>,
+    ) -> Result<bool, CliError> {
+        let env_choice = dylib_override(override_value)?;
+        if profile != super::BuildProfile::Dev {
+            return Ok(false);
+        }
+        Ok(env_choice.unwrap_or(self.dylib))
+    }
+
+    /// Whether dynamic linking (`engine_dylib`) is enabled for `profile` under the
+    /// current process environment (`ENGINE_USE_DYLIB`) and project `engine.toml`.
+    pub fn use_dylib(self, profile: super::BuildProfile) -> bool {
+        self.effective_dylib_with(profile, std::env::var_os(DYLIB_OVERRIDE).as_deref())
+            .unwrap_or(self.dylib && profile == super::BuildProfile::Dev)
     }
 
     pub fn for_project(root: &Path) -> Result<Self, CliError> {
@@ -109,6 +142,60 @@ impl BuildSettings {
             "CARGO_BUILD_JOBS".into(),
             Some(self.identity_jobs().to_string()),
         );
+    }
+
+    /// Normalize compiler identity variables for `profile`, pinning canonical
+    /// `CARGO_BUILD_JOBS` and recording `ENGINE_USE_DYLIB="1"` only when dynamic
+    /// linking is effectively active on `BuildProfile::Dev`.
+    pub fn normalize_for_profile(
+        self,
+        profile: super::BuildProfile,
+        environment: &mut BTreeMap<String, Option<String>>,
+    ) {
+        self.normalize(environment);
+        let env_raw = environment
+            .get(DYLIB_OVERRIDE)
+            .and_then(|v| v.as_deref())
+            .map(OsStr::new);
+        let active = self
+            .effective_dylib_with(profile, env_raw)
+            .unwrap_or(self.dylib && profile == super::BuildProfile::Dev);
+        if active {
+            environment.insert(DYLIB_OVERRIDE.into(), Some("1".into()));
+        } else {
+            environment.remove(DYLIB_OVERRIDE);
+        }
+    }
+}
+
+/// Parse an optional `ENGINE_USE_DYLIB` environment override.
+/// Returns `Ok(None)` when unset, `Ok(Some(true/false))` for recognized boolean
+/// tokens, and `Err(invalid_use_dylib)` for unrecognized non-empty strings.
+pub fn dylib_override(value: Option<&OsStr>) -> Result<Option<bool>, CliError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let text = value.to_string_lossy();
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("0")
+        || trimmed.eq_ignore_ascii_case("false")
+        || trimmed.eq_ignore_ascii_case("no")
+        || trimmed.eq_ignore_ascii_case("off")
+    {
+        Ok(Some(false))
+    } else if trimmed.eq_ignore_ascii_case("1")
+        || trimmed.eq_ignore_ascii_case("true")
+        || trimmed.eq_ignore_ascii_case("yes")
+        || trimmed.eq_ignore_ascii_case("on")
+    {
+        Ok(Some(true))
+    } else {
+        Err(CliError::new(
+            "invalid_use_dylib",
+            "ENGINE_USE_DYLIB must be a boolean flag (1/0, true/false, yes/no, on/off)",
+            json!({"variable": DYLIB_OVERRIDE, "actual": text}),
+        ))
     }
 }
 
@@ -253,5 +340,92 @@ mod tests {
             auto_cmd.get_args().collect::<Vec<_>>(),
             ["--config", "build.jobs=12"]
         );
+    }
+
+    #[test]
+    fn dylib_setting_and_env_override_are_opt_in_and_dev_only() {
+        use crate::BuildProfile;
+
+        let default = toml::from_str::<BuildSettings>("").unwrap();
+        assert!(!default.dylib);
+        // Default serialization omits `dylib = false` to preserve clean manifests.
+        assert!(!toml::to_string(&default).unwrap().contains("dylib"));
+
+        let enabled = toml::from_str::<BuildSettings>("dylib = true").unwrap();
+        assert!(enabled.dylib);
+        assert!(toml::to_string(&enabled).unwrap().contains("dylib = true"));
+        assert!(toml::from_str::<BuildSettings>("dylib = 'yes'").is_err());
+
+        // mini_toml parity check.
+        let mini = crate::mini_toml::parse_manifest(
+            "format_version = 1\nname = 'test'\nentry_scene = 's.json'\ngame_crate = 'game'\n[build]\ndylib = true\n",
+        )
+        .unwrap();
+        assert!(mini.build.dylib);
+
+        // Env override parsing.
+        assert_eq!(dylib_override(None).unwrap(), None);
+        for truthy in ["1", "true", "TRUE", "yes", "On", " 1 "] {
+            assert_eq!(
+                dylib_override(Some(OsStr::new(truthy))).unwrap(),
+                Some(true),
+                "{truthy:?}"
+            );
+        }
+        for falsy in ["", "0", "false", "FALSE", "no", "off", " 0 "] {
+            assert_eq!(
+                dylib_override(Some(OsStr::new(falsy))).unwrap(),
+                Some(false),
+                "{falsy:?}"
+            );
+        }
+        for bad in ["2", "maybe", "cranelift"] {
+            let err = dylib_override(Some(OsStr::new(bad))).unwrap_err();
+            assert_eq!(err.code, "invalid_use_dylib", "{bad:?}");
+        }
+
+        // Dev-only enforcement: Release is always static even when manifest or env opts in.
+        assert!(
+            !default
+                .effective_dylib_with(BuildProfile::Dev, None)
+                .unwrap()
+        );
+        assert!(
+            default
+                .effective_dylib_with(BuildProfile::Dev, Some(OsStr::new("1")))
+                .unwrap()
+        );
+        assert!(
+            !default
+                .effective_dylib_with(BuildProfile::Release, Some(OsStr::new("1")))
+                .unwrap()
+        );
+        assert!(
+            enabled
+                .effective_dylib_with(BuildProfile::Dev, None)
+                .unwrap()
+        );
+        assert!(
+            !enabled
+                .effective_dylib_with(BuildProfile::Dev, Some(OsStr::new("0")))
+                .unwrap()
+        );
+        assert!(
+            !enabled
+                .effective_dylib_with(BuildProfile::Release, None)
+                .unwrap()
+        );
+
+        // Normalization pins ENGINE_USE_DYLIB="1" only on active dev builds.
+        let mut dev_env = BTreeMap::new();
+        enabled.normalize_for_profile(BuildProfile::Dev, &mut dev_env);
+        assert_eq!(
+            dev_env.get(DYLIB_OVERRIDE).and_then(|v| v.as_deref()),
+            Some("1")
+        );
+
+        let mut release_env = BTreeMap::from([(DYLIB_OVERRIDE.into(), Some("1".into()))]);
+        enabled.normalize_for_profile(BuildProfile::Release, &mut release_env);
+        assert!(!release_env.contains_key(DYLIB_OVERRIDE));
     }
 }

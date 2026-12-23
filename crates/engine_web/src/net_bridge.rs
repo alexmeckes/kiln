@@ -14,12 +14,90 @@
 
 use crate::error;
 use engine_runtime::network::channel::{
-    BrowserFramedTransport, DEFAULT_MAX_CHANNEL_PACKET_BYTES, DEFAULT_MAX_CHANNEL_QUEUE,
-    NetChannel, NetPacket, NetTransport, TransportKind, decode_browser_binary, decode_browser_json,
-    encode_browser_binary, encode_browser_json,
+    BROWSER_FRAME_HEADER_BYTES, BROWSER_FRAME_MAGIC, BROWSER_FRAME_VERSION, BrowserFramedTransport,
+    DEFAULT_MAX_CHANNEL_PACKET_BYTES, DEFAULT_MAX_CHANNEL_QUEUE, NetChannel, NetPacket,
+    NetTransport, TransportKind, decode_browser_json,
 };
+use serde::Serialize;
+use serde::ser::SerializeSeq;
 use std::collections::VecDeque;
 use wasm_bindgen::prelude::*;
+
+const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode_into(input: &[u8], out: &mut String) {
+    out.clear();
+    if input.is_empty() {
+        return;
+    }
+    let encoded_len = input.len().div_ceil(3).saturating_mul(4);
+    out.reserve(encoded_len);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] } else { 0 };
+        let triple = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        out.push(BASE64_TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(BASE64_TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(BASE64_TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(BASE64_TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct BorrowedNetPacket<'a> {
+    channel: NetChannel,
+    seq: u64,
+    payload: &'a [u8],
+}
+
+#[derive(Serialize)]
+struct BorrowedBrowserJsonFrame<'a> {
+    version: u8,
+    channel: NetChannel,
+    seq: u64,
+    payload_b64: &'a str,
+}
+
+struct OutboundJsonList<'a> {
+    pending: &'a VecDeque<String>,
+    fresh: &'a [String],
+}
+
+impl Serialize for OutboundJsonList<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.pending.len() + self.fresh.len()))?;
+        for frame in self.pending {
+            seq.serialize_element(frame)?;
+        }
+        for frame in self.fresh {
+            seq.serialize_element(frame)?;
+        }
+        seq.end()
+    }
+}
+
+fn serialize_packet_json(channel: NetChannel, seq: u64, payload: &[u8]) -> Result<String, String> {
+    let mut buf = Vec::with_capacity(64 + payload.len().saturating_mul(4));
+    serde_json::to_writer(
+        &mut buf,
+        &BorrowedNetPacket {
+            channel,
+            seq,
+            payload,
+        },
+    )
+    .map_err(|e| format!("NetPacket JSON encode failed: {e}"))?;
+    Ok(String::from_utf8(buf).expect("serde_json emits valid UTF-8"))
+}
 
 pub(crate) fn parse_channel(channel: &str) -> Result<NetChannel, String> {
     match channel {
@@ -46,24 +124,84 @@ pub(crate) fn encode_binary_frame(
     payload: &[u8],
 ) -> Result<Vec<u8>, String> {
     let channel = parse_channel(channel)?;
-    let packet = NetPacket::new(channel, seq, payload.to_vec());
-    encode_browser_binary(&packet, DEFAULT_MAX_CHANNEL_PACKET_BYTES)
+    if payload.len() > DEFAULT_MAX_CHANNEL_PACKET_BYTES {
+        return Err(format!(
+            "Browser binary payload length {} exceeds limit {DEFAULT_MAX_CHANNEL_PACKET_BYTES}",
+            payload.len()
+        ));
+    }
+    let payload_len = u32::try_from(payload.len())
+        .map_err(|_| "Browser binary payload length overflow".to_string())?;
+    let mut out = Vec::with_capacity(BROWSER_FRAME_HEADER_BYTES + payload.len());
+    out.extend_from_slice(&BROWSER_FRAME_MAGIC);
+    out.push(BROWSER_FRAME_VERSION);
+    out.push(channel.as_u8());
+    out.extend_from_slice(&seq.to_be_bytes());
+    out.extend_from_slice(&payload_len.to_be_bytes());
+    out.extend_from_slice(payload);
+    Ok(out)
 }
 
 pub(crate) fn decode_binary_frame_json(bytes: &[u8]) -> Result<String, String> {
-    let packet = decode_browser_binary(bytes, DEFAULT_MAX_CHANNEL_PACKET_BYTES)?;
-    serde_json::to_string(&packet).map_err(|e| format!("NetPacket JSON encode failed: {e}"))
+    if bytes.len() < BROWSER_FRAME_HEADER_BYTES {
+        return Err(format!(
+            "Browser binary frame length {} is shorter than header {BROWSER_FRAME_HEADER_BYTES}",
+            bytes.len()
+        ));
+    }
+    if bytes[0..4] != BROWSER_FRAME_MAGIC {
+        return Err("Invalid BrowserFramed binary magic".into());
+    }
+    let version = bytes[4];
+    if version != BROWSER_FRAME_VERSION {
+        return Err(format!("Unsupported BrowserFramed version {version}"));
+    }
+    let channel = NetChannel::from_u8(bytes[5])?;
+    let seq = u64::from_be_bytes([
+        bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13],
+    ]);
+    let payload_len = u32::from_be_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]) as usize;
+    if payload_len > DEFAULT_MAX_CHANNEL_PACKET_BYTES {
+        return Err(format!(
+            "Browser binary frame payload length {payload_len} exceeds limit {DEFAULT_MAX_CHANNEL_PACKET_BYTES}"
+        ));
+    }
+    if bytes.len() != BROWSER_FRAME_HEADER_BYTES + payload_len {
+        return Err(format!(
+            "Browser binary frame length {} does not match header payload_len {payload_len}",
+            bytes.len()
+        ));
+    }
+    serialize_packet_json(channel, seq, &bytes[BROWSER_FRAME_HEADER_BYTES..])
 }
 
 pub(crate) fn encode_json_frame(channel: &str, seq: u64, payload: &[u8]) -> Result<String, String> {
     let channel = parse_channel(channel)?;
-    let packet = NetPacket::new(channel, seq, payload.to_vec());
-    encode_browser_json(&packet, DEFAULT_MAX_CHANNEL_PACKET_BYTES)
+    if payload.len() > DEFAULT_MAX_CHANNEL_PACKET_BYTES {
+        return Err(format!(
+            "Browser JSON payload length {} exceeds limit {DEFAULT_MAX_CHANNEL_PACKET_BYTES}",
+            payload.len()
+        ));
+    }
+    let mut payload_b64 = String::new();
+    base64_encode_into(payload, &mut payload_b64);
+    let mut buf = Vec::with_capacity(64 + payload_b64.len());
+    serde_json::to_writer(
+        &mut buf,
+        &BorrowedBrowserJsonFrame {
+            version: BROWSER_FRAME_VERSION,
+            channel,
+            seq,
+            payload_b64: &payload_b64,
+        },
+    )
+    .map_err(|e| format!("Browser JSON encode failed: {e}"))?;
+    Ok(String::from_utf8(buf).expect("serde_json emits valid UTF-8"))
 }
 
 pub(crate) fn decode_json_frame_json(json: &str) -> Result<String, String> {
     let packet = decode_browser_json(json, DEFAULT_MAX_CHANNEL_PACKET_BYTES)?;
-    serde_json::to_string(&packet).map_err(|e| format!("NetPacket JSON encode failed: {e}"))
+    serialize_packet_json(packet.channel, packet.seq, &packet.payload)
 }
 
 /// Encodes `(channel, seq, payload)` into a compact 18-byte-header `ENGF` v1 binary frame.
@@ -162,9 +300,9 @@ impl FramedChannelCore {
 
     pub(crate) fn recv_json(&mut self) -> Result<Option<String>, String> {
         match self.transport.recv()? {
-            Some(packet) => serde_json::to_string(&packet)
-                .map(Some)
-                .map_err(|e| format!("NetPacket JSON encode failed: {e}")),
+            Some(packet) => {
+                serialize_packet_json(packet.channel, packet.seq, &packet.payload).map(Some)
+            }
             None => Ok(None),
         }
     }
@@ -184,9 +322,10 @@ impl FramedChannelCore {
         if self.transport.outbound_len() == 0 {
             return Ok(None);
         }
-        let frames = self.transport.take_outbound_binary()?;
-        self.pending_outbound_binary.extend(frames);
-        Ok(self.pending_outbound_binary.pop_front())
+        let mut iter = self.transport.take_outbound_binary()?.into_iter();
+        let first = iter.next();
+        self.pending_outbound_binary.extend(iter);
+        Ok(first)
     }
 
     pub(crate) fn take_outbound_json(&mut self) -> Result<Option<String>, String> {
@@ -196,17 +335,38 @@ impl FramedChannelCore {
         if self.transport.outbound_len() == 0 {
             return Ok(None);
         }
-        let frames = self.transport.take_outbound_json()?;
-        self.pending_outbound_json.extend(frames);
-        Ok(self.pending_outbound_json.pop_front())
+        let mut iter = self.transport.take_outbound_json()?.into_iter();
+        let first = iter.next();
+        self.pending_outbound_json.extend(iter);
+        Ok(first)
     }
 
     pub(crate) fn drain_outbound_json(&mut self) -> Result<String, String> {
-        let mut out: Vec<String> = self.pending_outbound_json.drain(..).collect();
-        if self.transport.outbound_len() > 0 {
-            out.extend(self.transport.take_outbound_json()?);
+        if self.pending_outbound_json.is_empty() && self.transport.outbound_len() == 0 {
+            return Ok("[]".to_owned());
         }
-        serde_json::to_string(&out).map_err(|e| format!("Outbound JSON array encode failed: {e}"))
+        let fresh = if self.transport.outbound_len() > 0 {
+            self.transport.take_outbound_json()?
+        } else {
+            Vec::new()
+        };
+        let estimated: usize = 2 + self
+            .pending_outbound_json
+            .iter()
+            .chain(fresh.iter())
+            .map(|s| s.len().saturating_add(16))
+            .sum::<usize>();
+        let mut buf = Vec::with_capacity(estimated);
+        serde_json::to_writer(
+            &mut buf,
+            &OutboundJsonList {
+                pending: &self.pending_outbound_json,
+                fresh: &fresh,
+            },
+        )
+        .map_err(|e| format!("Outbound JSON array encode failed: {e}"))?;
+        self.pending_outbound_json.clear();
+        Ok(String::from_utf8(buf).expect("serde_json emits valid UTF-8"))
     }
 }
 
@@ -485,5 +645,84 @@ mod tests {
             got,
             NetPacket::new(NetChannel::Heartbeat, 99, b"hi".to_vec())
         );
+    }
+
+    #[test]
+    fn zero_copy_codecs_match_runtime_reference_bit_for_bit() {
+        use engine_runtime::network::channel::{
+            decode_browser_binary, encode_browser_binary, encode_browser_json,
+        };
+        let payloads: [&[u8]; 6] = [
+            b"",
+            b"a",
+            b"ab",
+            b"abc",
+            b"kiln-net",
+            &[0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff],
+        ];
+        for (channel_name, channel) in [
+            ("reliable_control", NetChannel::ReliableControl),
+            ("unreliable_input", NetChannel::UnreliableInput),
+            ("unreliable_snapshot", NetChannel::UnreliableSnapshot),
+            ("heartbeat", NetChannel::Heartbeat),
+        ] {
+            for (i, payload) in payloads.iter().enumerate() {
+                let seq = (i as u64) * 1000 + 7;
+                let packet = NetPacket::new(channel, seq, payload.to_vec());
+                let ref_bin =
+                    encode_browser_binary(&packet, DEFAULT_MAX_CHANNEL_PACKET_BYTES).unwrap();
+                let fast_bin = encode_binary_frame(channel_name, seq, payload).unwrap();
+                assert_eq!(fast_bin, ref_bin);
+
+                let ref_decoded =
+                    decode_browser_binary(&ref_bin, DEFAULT_MAX_CHANNEL_PACKET_BYTES).unwrap();
+                let ref_decoded_json = serde_json::to_string(&ref_decoded).unwrap();
+                let fast_decoded_json = decode_binary_frame_json(&fast_bin).unwrap();
+                assert_eq!(fast_decoded_json, ref_decoded_json);
+
+                let ref_json =
+                    encode_browser_json(&packet, DEFAULT_MAX_CHANNEL_PACKET_BYTES).unwrap();
+                let fast_json = encode_json_frame(channel_name, seq, payload).unwrap();
+                assert_eq!(fast_json, ref_json);
+                assert_eq!(
+                    decode_json_frame_json(&fast_json).unwrap(),
+                    ref_decoded_json
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn drain_outbound_json_empty_fast_path_and_mixed_queue_order() {
+        let mut core = FramedChannelCore::new();
+        // Empty fast path returns exact "[]" without touching serializer queues.
+        assert_eq!(core.drain_outbound_json().unwrap(), "[]");
+
+        // Send 2 frames, pop 1 via take_outbound_json (leaving 1 in pending_outbound_json),
+        // then send 2 more (sitting in transport) and drain all in strict FIFO order.
+        core.send("reliable_control", 1, b"one").unwrap();
+        core.send("unreliable_input", 2, b"two").unwrap();
+        let first = core.take_outbound_json().unwrap().unwrap();
+        assert!(first.contains("\"seq\":1"));
+        assert_eq!(core.outbound_len(), 1);
+
+        core.send("unreliable_snapshot", 3, b"three").unwrap();
+        core.send("heartbeat", 4, b"four").unwrap();
+        assert_eq!(core.outbound_len(), 3);
+
+        let drained: Vec<String> =
+            serde_json::from_str(&core.drain_outbound_json().unwrap()).unwrap();
+        assert_eq!(drained.len(), 3);
+        let seqs: Vec<u64> = drained
+            .iter()
+            .map(|frame| {
+                let pkt: NetPacket =
+                    serde_json::from_str(&decode_json_frame_json(frame).unwrap()).unwrap();
+                pkt.seq
+            })
+            .collect();
+        assert_eq!(seqs, vec![2, 3, 4]);
+        assert_eq!(core.outbound_len(), 0);
+        assert_eq!(core.drain_outbound_json().unwrap(), "[]");
     }
 }

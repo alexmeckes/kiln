@@ -104,11 +104,13 @@ impl ScaffoldTemplate {
                 jobs: None,
                 physics2d: false,
                 physics3d: true,
+                dylib: false,
             },
             Self::Game | Self::Horde2d | Self::Tactics2d => BuildSettings {
                 jobs: None,
                 physics2d: true,
                 physics3d: false,
+                dylib: false,
             },
         }
     }
