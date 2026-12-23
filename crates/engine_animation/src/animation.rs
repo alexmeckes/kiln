@@ -42,8 +42,8 @@ pub struct Keyframe {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AnimationMarker {
-    pub tick: u32,
     pub name: String,
+    pub tick: u32,
 }
 #[derive(Component, Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]

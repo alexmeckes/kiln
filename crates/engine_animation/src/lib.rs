@@ -47,6 +47,34 @@ pub use sprite_animation::*;
 pub const ANIMATION: &str = "engine.animation@1";
 pub const ANIMATION_STATE: &str = "engine.animation_state@1";
 
+pub(crate) const SAFE_WIRE_F32_LIMIT: f32 = 9_007_199_254_740_992.0_f32;
+pub(crate) const SAFE_WIRE_F64_LIMIT: f64 = 9_007_199_254_740_991.0;
+pub(crate) const SAFE_WIRE_U64_LIMIT: u64 = 9_007_199_254_740_991;
+
+#[inline]
+pub(crate) fn wire_f32(v: f32) -> bool {
+    v.abs() < SAFE_WIRE_F32_LIMIT
+}
+
+#[inline]
+pub(crate) fn wire_f64(v: f64) -> bool {
+    v.is_finite() && v.abs() <= SAFE_WIRE_F64_LIMIT
+}
+
+#[inline]
+pub(crate) fn wire_u64(v: u64) -> bool {
+    v <= SAFE_WIRE_U64_LIMIT
+}
+
+#[inline]
+pub(crate) fn wire_transform(t: &engine_core::Transform) -> bool {
+    t.translation
+        .iter()
+        .chain(&t.rotation)
+        .chain(&t.scale)
+        .all(|&v| wire_f32(v))
+}
+
 pub(crate) fn asset_id(value: &str) -> bool {
     value.len() == 64
         && value

@@ -248,5 +248,11 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "variants":{"ellipse":{},"rounded_rect":{"radius":"finite layout units 0..4096, clamped to half size"},"polygon":{"points":"3..32 strictly convex normalized [x,y] vertices"}},
         "bounds":{"inherited_shapes":MAX_UI_MASKS}
     }), validate_ui_mask)?;
+    builder.enable_runtime_component_validation::<UiMask>(UI_MASK, |m| match m {
+        UiMask::Ellipse => true,
+        UiMask::RoundedRect { radius } => crate::wire_f32(*radius),
+        UiMask::Polygon { points } => points.iter().flatten().all(|&v| crate::wire_f32(v)),
+    })?;
+    builder.enable_runtime_component_hash::<UiMask>(UI_MASK)?;
     Ok(())
 }

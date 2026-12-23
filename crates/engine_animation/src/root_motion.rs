@@ -355,9 +355,26 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         }),
         validate_state,
     )?;
+    builder.enable_runtime_component_validation::<RootMotion>(ROOT_MOTION, |_| true)?;
+    builder.enable_runtime_component_hash::<RootMotion>(ROOT_MOTION)?;
+    builder.enable_runtime_component_validation::<RootMotionState>(ROOT_MOTION_STATE, |s| {
+        s.delta.iter().all(|&v| crate::wire_f32(v))
+            && crate::wire_u64(s.sampled_tick)
+            && crate::wire_f32(s.delta_yaw)
+            && s.delta_rotation.iter().all(|&v| crate::wire_f32(v))
+            && s.previous_clips.values().all(|c| crate::wire_u64(c.cycles))
+    })?;
+    builder.enable_runtime_component_hash::<RootMotionState>(ROOT_MOTION_STATE)?;
     let registry = builder.model_registry_mut();
     registry.cache_component_decode::<RootMotion>(ROOT_MOTION)?;
     registry.register_context_scene_validator("engine.root_motion.scene@1", validate_scene)?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.root_motion.scene@1",
+        &[ROOT_MOTION, crate::JOINT],
+        &[],
+        false,
+        true,
+    )?;
     Ok(())
 }
 

@@ -738,6 +738,19 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
         .map(|message| vec![Diagnostic::new("two_bone_ik_mapping", "/entities", message)])
         .unwrap_or_default()
 }
+fn two_bone_ik_runtime_eligible(definition: &TwoBoneIk) -> bool {
+    crate::wire_f32(definition.weight)
+}
+
+fn two_bone_ik_state_runtime_eligible(state: &TwoBoneIkState) -> bool {
+    two_bone_ik_runtime_eligible(&state.sampled)
+        && crate::wire_u64(state.sampled_tick)
+        && state.target_in_rig.iter().all(|&v| crate::wire_f32(v))
+        && state.pole_in_rig.iter().all(|&v| crate::wire_f32(v))
+        && state.tip_in_rig.iter().all(|&v| crate::wire_f32(v))
+        && crate::wire_f32(state.error)
+}
+
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<TwoBoneIk>(
         TWO_BONE_IK,
@@ -749,9 +762,26 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         state_schema(),
         validate_state,
     )?;
+    builder.enable_runtime_component_validation::<TwoBoneIk>(
+        TWO_BONE_IK,
+        two_bone_ik_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<TwoBoneIk>(TWO_BONE_IK)?;
+    builder.enable_runtime_component_validation::<TwoBoneIkState>(
+        TWO_BONE_IK_STATE,
+        two_bone_ik_state_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<TwoBoneIkState>(TWO_BONE_IK_STATE)?;
     let registry = builder.model_registry_mut();
     registry.cache_component_decode::<TwoBoneIk>(TWO_BONE_IK)?;
     registry.register_context_scene_validator("engine.two_bone_ik.scene@1", validate_scene)?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.two_bone_ik.scene@1",
+        &[TWO_BONE_IK, crate::JOINT, engine_model::TRANSFORM],
+        &[],
+        true,
+        true,
+    )?;
     Ok(())
 }
 fn definition_schema() -> serde_json::Value {

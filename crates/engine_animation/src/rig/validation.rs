@@ -4,10 +4,10 @@ use super::dense::{
     take_dense_rig_table,
 };
 use super::{
-    JOINT, Joint, JointTrack, MAX_JOINTS, MAX_RIG_CLIPS_ASSET_BYTES, MAX_RIG_KEYS, RIG,
-    RIG_CLIPS_FORMAT, RIG_CLIPS_VERSION, RIG_STATE, Rig, RigClip, RigClipsAsset, RigState,
+    JOINT, Joint, MAX_JOINTS, MAX_RIG_CLIPS_ASSET_BYTES, MAX_RIG_KEYS, RIG, RIG_CLIPS_FORMAT,
+    RIG_CLIPS_VERSION, RIG_STATE, Rig, RigClip, RigClipsAsset, RigState,
 };
-use crate::{AnimationProperty, Keyframe};
+use crate::AnimationProperty;
 use engine_core::{EngineBuilder, EngineWorld, Transform};
 use engine_model::{Diagnostic, ValidationContext};
 use serde_json::json;
@@ -258,7 +258,7 @@ pub fn validate_rig(rig: &Rig) -> Result<(), String> {
         }
         return Ok(());
     }
-    validate_rig_clips(&rig.clips)?;
+    rig.clips.validate_cached()?;
     if rig
         .autoplay
         .as_ref()
@@ -383,6 +383,13 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     registry.cache_component_decode::<Rig>(RIG)?;
     registry.cache_component_decode::<Joint>(JOINT)?;
     registry.register_context_scene_validator("engine.rig.scene@1", validate_scene)?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.rig.scene@1",
+        &[RIG, JOINT],
+        &[],
+        false,
+        true,
+    )?;
     Ok(())
 }
 
@@ -411,31 +418,7 @@ fn validate_live_rig_assets(
 // All timeline indices use u32. Only the keyframe scalars can fail the
 // JSON number roundtrip. Leave those cases to the original wire diagnostics.
 pub(super) fn runtime_eligible(rig: &Rig) -> bool {
-    let Rig {
-        clips,
-        clips_asset: _,
-        autoplay: _,
-    } = rig;
-    clips.values().all(|clip| {
-        let RigClip {
-            duration_ticks: _,
-            looped: _,
-            tracks,
-            markers: _,
-        } = clip;
-        tracks.iter().all(|track| {
-            let JointTrack {
-                joint: _,
-                property: _,
-                keys,
-            } = track;
-            keys.iter().all(|Keyframe { tick: _, value }| {
-                // 2^53 is exactly representable as f32. The strict comparison
-                // excludes it, larger magnitudes, infinities and NaNs.
-                value.iter().all(|v| v.abs() < 9_007_199_254_740_992.0_f32)
-            })
-        })
-    })
+    rig.clips.runtime_eligible_cached()
 }
 
 // The authored path shares the validation context's single decode. Never
@@ -579,14 +562,22 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             ));
         }
         let names = joint_names.get(id);
-        for clip in rig.clips.values() {
-            for track in &clip.tracks {
-                if !names.is_some_and(|names| names.contains(track.joint.as_str())) {
-                    errors.push(Diagnostic::new(
-                        "rig_track_target",
-                        format!("/entities/{id}/components/{RIG}"),
-                        format!("Missing joint {}", track.joint),
-                    ));
+        let all_present = names.is_some_and(|names| {
+            rig.clips
+                .track_joints_cached()
+                .iter()
+                .all(|joint| names.contains(joint.as_str()))
+        });
+        if !all_present {
+            for clip in rig.clips.values() {
+                for track in &clip.tracks {
+                    if !names.is_some_and(|names| names.contains(track.joint.as_str())) {
+                        errors.push(Diagnostic::new(
+                            "rig_track_target",
+                            format!("/entities/{id}/components/{RIG}"),
+                            format!("Missing joint {}", track.joint),
+                        ));
+                    }
                 }
             }
         }

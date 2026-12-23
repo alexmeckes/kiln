@@ -489,17 +489,123 @@ fn validate_state(state: &AnimationControllerState) -> Result<(), String> {
     }
     Ok(())
 }
+fn condition_runtime_eligible(condition: &AnimationCondition) -> bool {
+    match &condition.value {
+        AnimationParameter::Bool(_) | AnimationParameter::Text(_) => true,
+        AnimationParameter::Number(n) => crate::wire_f64(*n),
+    }
+}
+
+fn controller_runtime_eligible(controller: &AnimationController) -> bool {
+    controller
+        .graphs
+        .values()
+        .all(crate::animation_blend::graph_runtime_eligible)
+        && controller.states.values().all(|node| match &node.events {
+            AnimationEventPolicy::None | AnimationEventPolicy::Leaf { .. } => true,
+            AnimationEventPolicy::Sources { sources, .. } => sources
+                .iter()
+                .all(|s| s.condition.as_ref().is_none_or(condition_runtime_eligible)),
+        })
+        && controller
+            .transitions
+            .iter()
+            .all(|t| t.conditions.iter().all(condition_runtime_eligible))
+}
+
+fn fade_runtime_eligible(fade: &AnimationControllerFade) -> bool {
+    fade.from_pose.values().all(crate::wire_transform)
+        && fade.live.as_deref().is_none_or(|src| {
+            crate::animation_blend::blend_state_runtime_eligible(&src.blend)
+                && src
+                    .previous_clips
+                    .values()
+                    .all(|c| crate::wire_u64(c.cycles))
+                && src.fade.as_ref().is_none_or(fade_runtime_eligible)
+        })
+}
+
+fn controller_state_runtime_eligible(state: &AnimationControllerState) -> bool {
+    crate::animation_machine::parameters_runtime_eligible(&state.sampled_parameters)
+        && crate::wire_u64(state.decision.tick)
+        && state.fade.as_ref().is_none_or(fade_runtime_eligible)
+        && state
+            .previous_clips
+            .values()
+            .all(|c| crate::wire_u64(c.cycles))
+        && state.events.iter().all(|e| crate::wire_u64(e.cycle))
+}
+
+enum ValidationController<'a> {
+    Live(&'a AnimationController),
+    Decoded(std::rc::Rc<AnimationController>),
+}
+
+impl std::ops::Deref for ValidationController<'_> {
+    type Target = AnimationController;
+
+    fn deref(&self) -> &AnimationController {
+        match self {
+            Self::Live(controller) => controller,
+            Self::Decoded(controller) => controller,
+        }
+    }
+}
+
+fn validation_controller<'a>(
+    context: &'a ValidationContext<'_>,
+    id: &str,
+) -> Result<Option<ValidationController<'a>>, String> {
+    if let Some(controller) =
+        context.runtime_component::<AnimationController>(id, ANIMATION_CONTROLLER)
+    {
+        return Ok(Some(ValidationController::Live(controller)));
+    }
+    Ok(context
+        .decode::<AnimationController>(id, ANIMATION_CONTROLLER)?
+        .map(ValidationController::Decoded))
+}
+
+fn controller_parameters_valid(
+    controller: &AnimationController,
+    params: &AnimationParameters,
+) -> bool {
+    if crate::animation_machine::validate_parameters(params).is_err() {
+        return false;
+    }
+    for graph in controller.graphs.values() {
+        if !crate::animation_blend::blend_graph_parameters_valid(graph, params) {
+            return false;
+        }
+    }
+    for node in controller.states.values() {
+        if let AnimationEventPolicy::Sources { sources, .. } = &node.events {
+            for source in sources {
+                if let Some(condition) = &source.condition
+                    && crate::animation_machine::compare(condition, params).is_err()
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    for transition in &controller.transitions {
+        for condition in &transition.conditions {
+            if crate::animation_machine::compare(condition, params).is_err() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn validate_scene(
     context: &ValidationContext<'_>,
     rig_registration: &engine_model::RuntimeComponentRegistration,
 ) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     for (id, entity) in &context.scene().entities {
-        let Some(controller) = context
-            .decode::<AnimationController>(id, ANIMATION_CONTROLLER)
-            .ok()
-            .flatten()
-        else {
+        let Some(controller) = validation_controller(context, id).ok().flatten() else {
             continue;
         };
         let result = (|| {
@@ -515,12 +621,11 @@ fn validate_scene(
                 return Err("AnimationController cannot share standalone graph, machine or RigState authority".into());
             }
             let rig = crate::rig::validation_rig(context, id)?.ok_or("Controller requires Rig")?;
-            let params = context
-                .decode::<AnimationParameters>(id, ANIMATION_PARAMETERS)?
+            let params = crate::animation_machine::validation_parameters(context, id)?
                 .ok_or("Controller requires AnimationParameters")?;
             let mut names = BTreeSet::new();
             for joint_id in context.scene().entities.keys() {
-                if let Some(joint) = context.decode::<Joint>(joint_id, JOINT)?
+                if let Some(joint) = crate::rig::validation_joint(context, joint_id)?
                     && joint.rig == *id
                 {
                     names.insert(joint.name.clone());
@@ -587,6 +692,17 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "events": "Ordered {leaf,clip,kind,tick,cycle,marker} records from explicit admitted leaves, max 256 per sample"
         }
     }),validate_state)?;
+    builder.enable_runtime_component_validation::<AnimationController>(
+        ANIMATION_CONTROLLER,
+        controller_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<AnimationController>(ANIMATION_CONTROLLER)?;
+    builder.enable_runtime_component_validation::<AnimationControllerState>(
+        ANIMATION_CONTROLLER_STATE,
+        controller_state_runtime_eligible,
+    )?;
+    builder
+        .enable_runtime_component_hash::<AnimationControllerState>(ANIMATION_CONTROLLER_STATE)?;
     let registry = builder.model_registry_mut();
     registry.cache_component_decode::<AnimationController>(ANIMATION_CONTROLLER)?;
     let rig_registration = registry
@@ -595,6 +711,29 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     registry.register_context_scene_validator(
         "engine.animation_controller.scene@1",
         move |context| validate_scene(context, &rig_registration),
+    )?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.animation_controller.scene@1",
+        &[ANIMATION_CONTROLLER, RIG, ANIMATION_PARAMETERS, JOINT],
+        &[],
+        false,
+        false,
+    )?;
+    builder.register_scene_validator_live_guard(
+        "engine.animation_controller.scene@1",
+        &[ANIMATION_PARAMETERS],
+        |world, handle| {
+            let Some(view) = world.entity_view_by_handle(handle) else {
+                return false;
+            };
+            let Some(controller) = view.get::<AnimationController>() else {
+                return true;
+            };
+            let Some(params) = view.get::<AnimationParameters>() else {
+                return false;
+            };
+            controller_parameters_valid(controller, params)
+        },
     )?;
     Ok(())
 }

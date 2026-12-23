@@ -13,11 +13,32 @@ const MISSING_FRAME: &str = "Missing PhysicsBehaviorPlugin interaction observati
 
 pub type PhysicsInteractionFrame = DimensionInteractionFrame<3>;
 
+fn declare_interaction_validator(builder: &mut EngineBuilder) -> Result<(), String> {
+    let registry = builder.model_registry_mut();
+    registry.declare_builtin_scene_validator_reads(
+        PHYSICS_INTERACTION_FRAME,
+        &[],
+        &[(
+            &[engine_features::behavior::BEHAVIOR],
+            &[engine_features::behavior::BEHAVIOR],
+        )],
+        Some(&[engine_features::behavior::BEHAVIOR]),
+    )?;
+    registry.declare_builtin_scene_validator_watch(
+        PHYSICS_INTERACTION_FRAME,
+        &[engine_features::behavior::BEHAVIOR],
+        &[],
+        false,
+        false,
+    )
+}
+
 /// Authoring schemas and subscription capacity checks without executing physics.
 pub struct PhysicsBehaviorTypesPlugin;
 impl Plugin for PhysicsBehaviorTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
-        register_interaction_types::<3>(builder, PHYSICS_INTERACTION_FRAME, "physics")
+        register_interaction_types::<3>(builder, PHYSICS_INTERACTION_FRAME, "physics")?;
+        declare_interaction_validator(builder)
     }
 }
 
@@ -45,7 +66,8 @@ impl Plugin for PhysicsBehaviorPlugin {
                 sample,
                 validate_restored,
             },
-        )
+        )?;
+        declare_interaction_validator(builder)
     }
 }
 

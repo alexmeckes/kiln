@@ -352,6 +352,14 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiLocale>(UI_LOCALE,json!({"description":"Explicit locale catalog. No implicit browser locale; ordered fallback, literal named interpolation and cardinal plural messages with pinned CLDR rules.","fields":{"initial":"known locale id","fallbacks":"up to 4 distinct known locale ids","dictionaries":"up to16 locale -> (up to512 key -> string or {count,forms:{one?,other,...}}) maps;256KiB total; cardinal CLDR37, exact locale then language rules; required other"}}),validate_ui_locale)?;
     builder.register_component::<UiLocaleState>(UI_LOCALE_STATE,json!({"scope":"runtime","requires":[UI_LOCALE],"fields":{"selected":"known locale id","revision":"integer 0..MAX_TICK"}}),|state|if name(&state.selected)&&state.revision<=engine_core::MAX_TICK{Ok(())}else{Err("Invalid locale state".into())})?;
     builder.register_component::<UiLocalized>(UI_LOCALIZED,json!({"requires":[UI],"entity_references":["/catalog"],"description":"Replaces plain UI label. Cannot coexist with resource binding or explicit rich text spans. {name} interpolations are literal strings.","fields":{"catalog":{"type":"string","format":"uuid"},"key":"bounded dictionary key","arguments":"up to 16 named literal string arguments"}}),validate_ui_localized)?;
+    builder.enable_runtime_component_validation::<UiLocale>(UI_LOCALE, |_| true)?;
+    builder.enable_runtime_component_hash::<UiLocale>(UI_LOCALE)?;
+    builder.enable_runtime_component_validation::<UiLocaleState>(UI_LOCALE_STATE, |s| {
+        crate::wire_u64(s.revision)
+    })?;
+    builder.enable_runtime_component_hash::<UiLocaleState>(UI_LOCALE_STATE)?;
+    builder.enable_runtime_component_validation::<UiLocalized>(UI_LOCALIZED, |_| true)?;
+    builder.enable_runtime_component_hash::<UiLocalized>(UI_LOCALIZED)?;
     builder
         .model_registry_mut()
         .register_scene_validator("engine.ui_locale.scene@1", |scene| {
@@ -409,6 +417,15 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 })
                 .collect()
         })?;
+    builder
+        .model_registry_mut()
+        .declare_builtin_scene_validator_watch(
+            "engine.ui_locale.scene@1",
+            &[UI_LOCALIZED, UI_LOCALE, UI_LOCALE_STATE, UI, UI_TEXT],
+            &[],
+            false,
+            false,
+        )?;
     Ok(())
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {

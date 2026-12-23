@@ -131,7 +131,7 @@ pub(super) fn prepare(
         clips.insert(output.clip.name.clone(), clip);
     }
     let rig = Rig {
-        clips,
+        clips: clips.into(),
         clips_asset: None,
         autoplay: input.autoplay,
     };

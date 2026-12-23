@@ -140,7 +140,7 @@ fn animation_scene(rig_count: usize, blend_count: usize, joints_per_rig: usize) 
         let rig = Rig {
             autoplay: (!is_blend).then(|| "idle".into()),
             clips_asset: None,
-            clips,
+            clips: clips.into(),
         };
         let mut components = BTreeMap::from([
             ("engine.transform3d@1".into(), json!(Transform::default())),

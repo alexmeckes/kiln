@@ -132,6 +132,6 @@ pub use runtime::{
 };
 pub use validation::validate_blend_graph;
 pub(crate) use validation::{
-    parameters, register, validate_clip_map, validate_clocks, validate_mapping_with_options,
-    validate_world,
+    blend_graph_parameters_valid, blend_state_runtime_eligible, graph_runtime_eligible, parameters,
+    register, validate_clip_map, validate_clocks, validate_mapping_with_options, validate_world,
 };

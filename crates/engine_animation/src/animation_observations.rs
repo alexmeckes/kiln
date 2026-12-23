@@ -657,6 +657,30 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "engine.animation_observations.scene@1",
         validate_scene,
     )?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.animation_observations.scene@1",
+        &[ANIMATION_OBSERVATIONS],
+        &[],
+        false,
+        false,
+    )?;
+    builder.register_scene_validator_live_guard(
+        "engine.animation_observations.scene@1",
+        &[ANIMATION_OBSERVATIONS],
+        |world, handle| {
+            let Some(view) = world.entity_view_by_handle(handle) else {
+                return false;
+            };
+            let Some(obs) = view.get::<AnimationObservations>() else {
+                return true;
+            };
+            obs.streams.keys().all(|producer| match producer {
+                AnimationProducer::Sprite => view.get::<SpriteAnimation>().is_some(),
+                AnimationProducer::Rig => view.get::<Rig>().is_some(),
+                AnimationProducer::Controller => view.get::<AnimationController>().is_some(),
+            })
+        },
+    )?;
     Ok(())
 }
 

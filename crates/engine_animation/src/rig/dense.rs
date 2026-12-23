@@ -1,6 +1,6 @@
 //! Dense cached joint/clip-binding tables and steady-state pose evaluation for rigs.
-use super::validation::{valid_name, validate_pose, validate_rig_clips};
-use super::{Joint, MAX_JOINTS, MAX_RIG_KEYS, Rig, RigBlend, RigClip, RigJoints};
+use super::validation::{valid_name, validate_pose};
+use super::{Joint, MAX_JOINTS, Rig, RigBlend, RigClip, RigJoints};
 use crate::AnimationProperty;
 use engine_core::{EngineWorld, EntityHandle, Transform};
 use glam::{Quat, Vec3};
@@ -449,8 +449,8 @@ pub(crate) fn apply_clip_tracks_into_slice(
 }
 
 /// Validate `rig` and check whether pre-resolved `clip_bindings` still match `rig.clips`
-/// against `joints`. When bindings match (steady state), duplicate track detection uses an
-/// O(1) stack bitset instead of sorting track names, and sampling can index directly by `u16`.
+/// against `joints`. Steady-state clip validation is cached inside `SharedRigClips` (invalidated
+/// automatically on `DerefMut`), so repeated ticks only verify clip/track binding alignment.
 pub(crate) fn validate_rig_with_dense(
     rig: &Rig,
     joints: &[DenseJoint],
@@ -470,9 +470,7 @@ pub(crate) fn validate_rig_with_dense(
         }
         return Ok(false);
     }
-    if rig.clips.len() > 32 {
-        return Err("A rig requires 1..32 named clips".into());
-    }
+    rig.clips.validate_cached()?;
     if rig
         .autoplay
         .as_ref()
@@ -481,64 +479,20 @@ pub(crate) fn validate_rig_with_dense(
         return Err("Autoplay must name an existing rig clip".into());
     }
     if clip_bindings.len() != rig.clips.len() || joints.len() > MAX_JOINTS {
-        validate_rig_clips(&rig.clips)?;
         return Ok(false);
     }
-
-    let mut total_keys = 0usize;
     for ((clip_name, clip), binding) in rig.clips.iter().zip(clip_bindings.iter()) {
-        if clip_name.as_str() != binding.name.as_ref()
-            || clip.tracks.len() != binding.tracks.len()
-            || !valid_name(clip_name)
-            || clip.tracks.len() > MAX_JOINTS * 3
-            || clip.tracks.is_empty()
+        if clip_name.as_str() != binding.name.as_ref() || clip.tracks.len() != binding.tracks.len()
         {
-            validate_rig_clips(&rig.clips)?;
             return Ok(false);
         }
-        crate::animation::validate_markers(&clip.markers, clip.duration_ticks)?;
-        // 128 joints * 3 transform properties = 384 bits = 6 u64s on stack.
-        let mut seen = [0u64; 6];
         for (track, bound) in clip.tracks.iter().zip(binding.tracks.iter()) {
-            let j_idx = bound.joint_idx as usize;
-            let Some(joint) = joints.get(j_idx) else {
-                validate_rig_clips(&rig.clips)?;
+            let Some(joint) = joints.get(bound.joint_idx as usize) else {
                 return Ok(false);
             };
             if joint.name.as_ref() != track.joint.as_str() || bound.property != track.property {
-                validate_rig_clips(&rig.clips)?;
                 return Ok(false);
             }
-            let prop_idx = match track.property {
-                AnimationProperty::Translation => 0usize,
-                AnimationProperty::Rotation => 1usize,
-                AnimationProperty::Scale => 2usize,
-                _ => {
-                    return Err(
-                        "Rig tracks require unique joint/property targets and transform properties"
-                            .into(),
-                    );
-                }
-            };
-            let bit = j_idx * 3 + prop_idx;
-            let word = bit >> 6;
-            let mask = 1u64 << (bit & 63);
-            if (seen[word] & mask) != 0 {
-                return Err(
-                    "Rig tracks require unique joint/property targets and transform properties"
-                        .into(),
-                );
-            }
-            seen[word] |= mask;
-            total_keys += track.keys.len();
-            if total_keys > MAX_RIG_KEYS {
-                return Err("Rig exceeds 131072 authored keyframes; the scene's 8 MiB input limit also applies".into());
-            }
-            crate::animation::validate_track_keys(
-                track.property,
-                &track.keys,
-                clip.duration_ticks,
-            )?;
         }
     }
     Ok(true)

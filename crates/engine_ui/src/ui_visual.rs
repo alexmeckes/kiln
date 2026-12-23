@@ -712,6 +712,297 @@ pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
     }
     ids.into_iter().map(str::to_owned).collect()
 }
+fn image_wire_eligible(image: &UiImage) -> bool {
+    image.overlays.len() <= MAX_UI_IMAGE_OVERLAYS
+        && image.tint.iter().all(|&v| crate::wire_f32(v))
+        && image.overlays.iter().all(|o| {
+            o.rect.iter().all(|&v| crate::wire_f32(v)) && o.tint.iter().all(|&v| crate::wire_f32(v))
+        })
+}
+
+fn paint_wire_eligible(paint: &UiPaint) -> bool {
+    paint.face_image.as_ref().is_none_or(image_wire_eligible)
+        && paint
+            .face_offset
+            .is_none_or(|v| v.iter().all(|&c| crate::wire_f32(c)))
+        && paint
+            .face_inset
+            .is_none_or(|v| v.iter().all(|&c| crate::wire_f32(c)))
+        && paint
+            .text_outline
+            .as_ref()
+            .is_none_or(|o| o.color.iter().all(|&c| crate::wire_f32(c)))
+        && paint
+            .text_shadow
+            .as_ref()
+            .is_none_or(|s| s.color.iter().all(|&c| crate::wire_f32(c)))
+        && paint
+            .color
+            .is_none_or(|v| v.iter().all(|&c| crate::wire_f32(c)))
+        && paint
+            .background
+            .is_none_or(|v| v.iter().all(|&c| crate::wire_f32(c)))
+        && paint
+            .border_color
+            .is_none_or(|v| v.iter().all(|&c| crate::wire_f32(c)))
+        && paint.border_width.is_none_or(crate::wire_f32)
+}
+
+fn style_rule_wire_eligible(rule: &UiStyleRule) -> bool {
+    rule.font_size.is_none_or(crate::wire_f32)
+        && rule
+            .padding
+            .is_none_or(|v| v.iter().all(|&c| crate::wire_f32(c)))
+        && rule.gap.is_none_or(crate::wire_f32)
+        && rule.paints().all(paint_wire_eligible)
+}
+
+fn theme_wire_eligible(theme: &UiTheme) -> bool {
+    theme.styles.len() <= 64
+        && theme
+            .styles
+            .iter()
+            .all(|(k, rule)| k.len() <= 256 && style_rule_wire_eligible(rule))
+}
+
+fn style_wire_eligible(style: &UiStyle) -> bool {
+    style_rule_wire_eligible(&style.overrides)
+}
+
+fn bump_visits(visits: &mut usize, path: &str) -> Result<(), engine_model::Diagnostic> {
+    *visits += 1;
+    if *visits > engine_model::MAX_ASSET_REFERENCE_VISITS {
+        return Err(engine_model::Diagnostic::new(
+            "asset_reference_limit",
+            path,
+            "Asset resolution exceeds 65536 visited values per entity.",
+        ));
+    }
+    Ok(())
+}
+
+fn check_asset_leaf(
+    path: &str,
+    asset_id: &str,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    bump_visits(visits, path)?;
+    if !engine_model::is_lowercase_sha256(asset_id) {
+        return Err(engine_model::Diagnostic::new(
+            "invalid_asset_id",
+            path,
+            "Declared asset reference must be a 64-character lowercase SHA256 content ID.",
+        ));
+    }
+    *references += 1;
+    if *references > engine_model::MAX_RESOLVED_ASSET_REFERENCES {
+        return Err(engine_model::Diagnostic::new(
+            "asset_reference_limit",
+            path,
+            "Asset resolution exceeds 4096 references per entity.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_live_image_overlays(
+    prefix: &str,
+    overlays: &[UiImageOverlay],
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    if overlays.is_empty() {
+        return Ok(());
+    }
+    bump_visits(visits, &format!("{prefix}/overlays"))?;
+    for (index, overlay) in overlays.iter().enumerate() {
+        let item_path = format!("{prefix}/overlays/{index}");
+        bump_visits(visits, &item_path)?;
+        check_asset_leaf(
+            &format!("{item_path}/texture"),
+            &overlay.texture,
+            visits,
+            references,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_live_ui_image(image: &UiImage, path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    Some(
+        validate_ui_image(image)
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+fn validate_live_ui_image_assets(
+    image: &UiImage,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    engine_model::validate_required_field_asset_ref(
+        "/texture",
+        &image.texture,
+        visits,
+        references,
+    )?;
+    bump_visits(visits, "")?;
+    validate_live_image_overlays("", &image.overlays, visits, references)
+}
+
+const STYLE_STATES: [&str; 8] = [
+    "normal",
+    "hover",
+    "pressed",
+    "focused",
+    "disabled",
+    "selected",
+    "attention",
+    "released",
+];
+
+fn rule_state_paint<'a>(rule: &'a UiStyleRule, state: &str) -> (&'a UiPaint, bool) {
+    match state {
+        "normal" => (&rule.normal, true),
+        "hover" => (&rule.hover, true),
+        "pressed" => (&rule.pressed, true),
+        "focused" => (&rule.focused, true),
+        "disabled" => (&rule.disabled, true),
+        "selected" => (&rule.selected, !rule.selected.is_empty()),
+        "attention" => (&rule.attention, !rule.attention.is_empty()),
+        "released" => (&rule.released, !rule.released.is_empty()),
+        _ => unreachable!(),
+    }
+}
+
+fn validate_live_ui_style(style: &UiStyle, path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    Some(
+        validate_ui_style(style)
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+fn validate_live_ui_style_assets(
+    style: &UiStyle,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    for state in STYLE_STATES {
+        let (paint, paint_present) = rule_state_paint(&style.overrides, state);
+        // Declaration 1: main face_image texture
+        bump_visits(visits, "")?;
+        bump_visits(visits, "/overrides")?;
+        if paint_present {
+            let state_path = format!("/overrides/{state}");
+            bump_visits(visits, &state_path)?;
+            if let Some(face) = &paint.face_image {
+                let face_path = format!("{state_path}/face_image");
+                bump_visits(visits, &face_path)?;
+                check_asset_leaf(
+                    &format!("{face_path}/texture"),
+                    &face.texture,
+                    visits,
+                    references,
+                )?;
+            }
+        }
+        // Declaration 2: face_image overlays
+        bump_visits(visits, "")?;
+        bump_visits(visits, "/overrides")?;
+        if paint_present {
+            let state_path = format!("/overrides/{state}");
+            bump_visits(visits, &state_path)?;
+            if let Some(face) = &paint.face_image {
+                let face_path = format!("{state_path}/face_image");
+                bump_visits(visits, &face_path)?;
+                validate_live_image_overlays(&face_path, &face.overlays, visits, references)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_live_ui_theme(theme: &UiTheme, path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    Some(
+        validate_ui_theme(theme)
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+fn validate_live_ui_theme_assets(
+    theme: &UiTheme,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    for state in STYLE_STATES {
+        // Declaration 1: styles -> * -> state -> face_image -> texture
+        bump_visits(visits, "")?;
+        bump_visits(visits, "/styles")?;
+        for (name, rule) in &theme.styles {
+            let rule_path = format!("/styles/{}", engine_model::pointer_segment_escaped(name));
+            bump_visits(visits, &rule_path)?;
+            let (paint, paint_present) = rule_state_paint(rule, state);
+            if paint_present {
+                let state_path = format!("{rule_path}/{state}");
+                bump_visits(visits, &state_path)?;
+                if let Some(face) = &paint.face_image {
+                    let face_path = format!("{state_path}/face_image");
+                    bump_visits(visits, &face_path)?;
+                    check_asset_leaf(
+                        &format!("{face_path}/texture"),
+                        &face.texture,
+                        visits,
+                        references,
+                    )?;
+                }
+            }
+        }
+        // Declaration 2: styles -> * -> state -> face_image -> overlays -> * -> texture
+        bump_visits(visits, "")?;
+        bump_visits(visits, "/styles")?;
+        for (name, rule) in &theme.styles {
+            let rule_path = format!("/styles/{}", engine_model::pointer_segment_escaped(name));
+            bump_visits(visits, &rule_path)?;
+            let (paint, paint_present) = rule_state_paint(rule, state);
+            if paint_present {
+                let state_path = format!("{rule_path}/{state}");
+                bump_visits(visits, &state_path)?;
+                if let Some(face) = &paint.face_image {
+                    let face_path = format!("{state_path}/face_image");
+                    bump_visits(visits, &face_path)?;
+                    validate_live_image_overlays(&face_path, &face.overlays, visits, references)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiImage>(
         UI_IMAGE,
@@ -737,6 +1028,15 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             ),
         ],
     )?;
+    builder
+        .model_registry_mut()
+        .replace_live_component_validator::<UiImage>(
+            UI_IMAGE,
+            validate_live_ui_image,
+            Some(validate_live_ui_image_assets),
+        )?;
+    builder.enable_runtime_component_validation::<UiImage>(UI_IMAGE, image_wire_eligible)?;
+    builder.enable_runtime_component_hash::<UiImage>(UI_IMAGE)?;
     let paint = engine_model::parse_static_json(
         r#"{"type":"object","fields":{"color":{"type":"float_array_or_null","length":4,"range":[0,1]},"background":{"type":"float_array_or_null","length":4,"range":[0,1]},"border_color":{"type":"float_array_or_null","length":4,"range":[0,1]},"border_width":{"type":"number_or_null","range":[0,32]},"face_image":{"type":"object_or_null","description":"UiImage nine-slice face"},"face_offset":{"type":"float_array_or_null","length":2,"range":[-64,64]},"face_inset":{"type":"float_array_or_null","length":4,"range":[-64,64]},"text_outline":{"type":"object_or_null","fields":{"color":{"type":"float_array","length":4,"range":[0,1]},"width":{"type":"integer","range":[0,2],"default":1},"shape":{"type":"enum","values":["square","diamond"],"default":"square"}}},"text_shadow":{"type":"object_or_null","fields":{"color":{"type":"float_array","length":4,"range":[0,1]},"offset":{"type":"integer_array","length":2,"range":[-4,4],"default":[0,1]}}}}}"#,
     );
@@ -813,5 +1113,23 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         .collect();
         builder.register_component_asset_references(component, references)?;
     }
+    builder
+        .model_registry_mut()
+        .replace_live_component_validator::<UiTheme>(
+            UI_THEME,
+            validate_live_ui_theme,
+            Some(validate_live_ui_theme_assets),
+        )?;
+    builder.enable_runtime_component_validation::<UiTheme>(UI_THEME, theme_wire_eligible)?;
+    builder.enable_runtime_component_hash::<UiTheme>(UI_THEME)?;
+    builder
+        .model_registry_mut()
+        .replace_live_component_validator::<UiStyle>(
+            UI_STYLE,
+            validate_live_ui_style,
+            Some(validate_live_ui_style_assets),
+        )?;
+    builder.enable_runtime_component_validation::<UiStyle>(UI_STYLE, style_wire_eligible)?;
+    builder.enable_runtime_component_hash::<UiStyle>(UI_STYLE)?;
     Ok(())
 }

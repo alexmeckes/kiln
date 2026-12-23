@@ -228,7 +228,7 @@ fn build_scene(use_blend_graphs: bool) -> (Scene, Vec<String>) {
                 Some("walk".into())
             },
             clips_asset: None,
-            clips: clips.clone(),
+            clips: clips.clone().into(),
         };
         let mut rig_components = BTreeMap::from([
             (

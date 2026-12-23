@@ -485,5 +485,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "engine.audio_mixer.scene@1",
         AUDIO_MIXER_STATE,
     )?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.audio_mixer.scene@1",
+        &[AUDIO_MIXER, AUDIO_MIXER_STATE],
+        &[],
+        false,
+        false,
+    )?;
     Ok(())
 }

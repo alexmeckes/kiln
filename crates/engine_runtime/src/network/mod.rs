@@ -102,27 +102,40 @@ impl Plugin for NetworkPlugin {
             NETWORK_INPUTS,
             engine_core::ClockFields::new(&["/tick"]),
         )?;
-        b.model_registry_mut()
-            .register_scene_validator("engine.network.owners@1", |scene| {
-                let peers: BTreeSet<_> = scene
-                    .entities
-                    .values()
-                    .filter_map(|e| {
-                        e.components
-                            .get(NETWORK_OWNER)
-                            .and_then(|v| v["peer"].as_str())
-                    })
-                    .collect();
-                if peers.len() > MAX_PEERS {
-                    vec![engine_model::Diagnostic::new(
-                        "network_capacity",
-                        "/entities",
-                        "At most8 peer owners",
-                    )]
-                } else {
-                    vec![]
-                }
-            })?;
+        let registry = b.model_registry_mut();
+        registry.register_scene_validator("engine.network.owners@1", |scene| {
+            let peers: BTreeSet<_> = scene
+                .entities
+                .values()
+                .filter_map(|e| {
+                    e.components
+                        .get(NETWORK_OWNER)
+                        .and_then(|v| v["peer"].as_str())
+                })
+                .collect();
+            if peers.len() > MAX_PEERS {
+                vec![engine_model::Diagnostic::new(
+                    "network_capacity",
+                    "/entities",
+                    "At most8 peer owners",
+                )]
+            } else {
+                vec![]
+            }
+        })?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.network.owners@1",
+            &[],
+            &[(&[NETWORK_OWNER], &[NETWORK_OWNER])],
+            Some(&[NETWORK_OWNER]),
+        )?;
+        registry.declare_builtin_scene_validator_watch(
+            "engine.network.owners@1",
+            &[NETWORK_OWNER],
+            &[],
+            false,
+            false,
+        )?;
         Ok(())
     }
 }

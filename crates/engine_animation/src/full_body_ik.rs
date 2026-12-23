@@ -414,11 +414,48 @@ fn scene_valid(scene: &Scene) -> Vec<Diagnostic> {
         .map(|message| vec![Diagnostic::new("full_body_ik", "/entities", message)])
         .unwrap_or_default()
 }
+fn full_body_ik_runtime_eligible(d: &FullBodyIk) -> bool {
+    crate::wire_f32(d.max_root_offset) && d.effectors.iter().all(|e| crate::wire_f32(e.weight))
+}
+
+fn full_body_ik_state_runtime_eligible(s: &FullBodyIkState) -> bool {
+    full_body_ik_runtime_eligible(&s.sampled)
+        && crate::wire_u64(s.sampled_tick)
+        && s.targets_in_rig
+            .iter()
+            .flatten()
+            .all(|&v| crate::wire_f32(v))
+        && s.tips_in_rig.iter().flatten().all(|&v| crate::wire_f32(v))
+        && s.errors.iter().all(|&v| crate::wire_f32(v))
+        && s.root_offset.iter().all(|&v| crate::wire_f32(v))
+}
+
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<FullBodyIk>(FULL_BODY_IK,json!({"entity_references":["/rig","/root_joint","/effectors/*/chain/*","/effectors/*/target"],"description":"Fixed-budget shared-tree multi-effector CCD, optional bounded root-joint offset. No physical body movement, bone stretching or balance simulation. Exclusive with TwoBoneIk on a rig; orientation constraints run afterward.","fields":{"rig":"Rig UUID","root_joint":"direct child Joint UUID","effectors":"1..8 ordered {chain:2..16 direct Joint UUIDs starting at root,target:external transform UUID,weight:0..1}","iterations":"1..16","max_root_offset":"0..10 rig units","enabled":"bool"}}),definition)?;
     builder.register_component::<FullBodyIkState>(FULL_BODY_IK_STATE,json!({"requires":[FULL_BODY_IK],"scope":"runtime","description":"Sampled targets/config/tick and reconstructed tip/error/root-offset receipts. Restore replays base animation and fixed solver budget; pending target/weight changes do not alter the prior sample."}),state_valid)?;
-    builder
-        .model_registry_mut()
-        .register_scene_validator("engine.full_body_ik.scene@1", scene_valid)?;
+    builder.enable_runtime_component_validation::<FullBodyIk>(
+        FULL_BODY_IK,
+        full_body_ik_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<FullBodyIk>(FULL_BODY_IK)?;
+    builder.enable_runtime_component_validation::<FullBodyIkState>(
+        FULL_BODY_IK_STATE,
+        full_body_ik_state_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<FullBodyIkState>(FULL_BODY_IK_STATE)?;
+    let registry = builder.model_registry_mut();
+    registry.register_scene_validator("engine.full_body_ik.scene@1", scene_valid)?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.full_body_ik.scene@1",
+        &[
+            FULL_BODY_IK,
+            crate::TWO_BONE_IK,
+            crate::JOINT,
+            engine_model::TRANSFORM,
+        ],
+        &[],
+        true,
+        true,
+    )?;
     Ok(())
 }

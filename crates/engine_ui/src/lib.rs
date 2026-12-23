@@ -54,6 +54,25 @@ pub use ui_world_anchor::*;
 pub const UI: &str = "engine.ui@1";
 pub const UI_STATE: &str = "engine.ui_state@1";
 
+pub(crate) const SAFE_WIRE_F32_LIMIT: f32 = 9_007_199_254_740_992.0_f32;
+pub(crate) const SAFE_WIRE_F64_LIMIT: f64 = 9_007_199_254_740_991.0;
+pub(crate) const SAFE_WIRE_U64_LIMIT: u64 = 9_007_199_254_740_991;
+
+#[inline]
+pub(crate) fn wire_f32(v: f32) -> bool {
+    v.abs() < SAFE_WIRE_F32_LIMIT
+}
+
+#[inline]
+pub(crate) fn wire_f64(v: f64) -> bool {
+    v.is_finite() && v.abs() <= SAFE_WIRE_F64_LIMIT
+}
+
+#[inline]
+pub(crate) fn wire_u64(v: u64) -> bool {
+    v <= SAFE_WIRE_U64_LIMIT
+}
+
 struct ByteCounter(usize);
 impl std::io::Write for ByteCounter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {

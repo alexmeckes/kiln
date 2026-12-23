@@ -1024,37 +1024,58 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         }),
         validate_source_state,
     )?;
-    builder.register_resource(UI_DRAG_EVENTS, UiDragEvents::default(), validate_events)?;
+    builder.enable_runtime_component_validation::<UiDragSource>(UI_DRAG_SOURCE, |s| {
+        crate::wire_f32(s.threshold)
+    })?;
+    builder.enable_runtime_component_hash::<UiDragSource>(UI_DRAG_SOURCE)?;
+    builder.enable_runtime_component_validation::<UiDropTarget>(UI_DROP_TARGET, |_| true)?;
+    builder.enable_runtime_component_hash::<UiDropTarget>(UI_DROP_TARGET)?;
     builder
-        .model_registry_mut()
-        .register_scene_validator("engine.ui_drag.scene@1", |scene| {
-            scene
-                .entities
-                .iter()
-                .filter(|(_, e)| e.components.contains_key(UI_DRAG_SOURCE))
-                .filter(|(_, e)| {
-                    !e.components.contains_key(crate::UI)
-                        || e.components.get(crate::UI_WIDGET).is_some_and(|w| {
-                            w.pointer("/control/kind").and_then(|v| v.as_str())
-                                != Some("collection")
-                        })
-                        || e.components.contains_key(crate::UI_CONTROL)
-                        || e.components
-                            .get(crate::UI)
-                            .and_then(|u| u.get("action"))
-                            .is_some_and(|v| !v.is_null())
-                })
-                .map(|(id, _)| {
-                    engine_model::Diagnostic::new(
-                        "ui_drag_owner",
-                        format!("/entities/{id}"),
-                        "Drag source requires exclusive UI pointer ownership",
-                    )
-                })
-                .collect()
+        .enable_runtime_component_validation::<UiDragSourceState>(UI_DRAG_SOURCE_STATE, |s| {
+            crate::wire_u64(s.revision)
         })?;
-    builder
-        .model_registry_mut()
-        .register_scene_validator("engine.ui_drop.scene@1", drop::scene_diagnostics)?;
+    builder.enable_runtime_component_hash::<UiDragSourceState>(UI_DRAG_SOURCE_STATE)?;
+    builder.register_resource(UI_DRAG_EVENTS, UiDragEvents::default(), validate_events)?;
+    let registry = builder.model_registry_mut();
+    registry.register_scene_validator("engine.ui_drag.scene@1", |scene| {
+        scene
+            .entities
+            .iter()
+            .filter(|(_, e)| e.components.contains_key(UI_DRAG_SOURCE))
+            .filter(|(_, e)| {
+                !e.components.contains_key(crate::UI)
+                    || e.components.get(crate::UI_WIDGET).is_some_and(|w| {
+                        w.pointer("/control/kind").and_then(|v| v.as_str()) != Some("collection")
+                    })
+                    || e.components.contains_key(crate::UI_CONTROL)
+                    || e.components
+                        .get(crate::UI)
+                        .and_then(|u| u.get("action"))
+                        .is_some_and(|v| !v.is_null())
+            })
+            .map(|(id, _)| {
+                engine_model::Diagnostic::new(
+                    "ui_drag_owner",
+                    format!("/entities/{id}"),
+                    "Drag source requires exclusive UI pointer ownership",
+                )
+            })
+            .collect()
+    })?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.ui_drag.scene@1",
+        &[UI_DRAG_SOURCE, crate::UI, crate::UI_WIDGET],
+        &[],
+        false,
+        false,
+    )?;
+    registry.register_scene_validator("engine.ui_drop.scene@1", drop::scene_diagnostics)?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.ui_drop.scene@1",
+        &[UI_DROP_TARGET, crate::UI_WIDGET],
+        &[],
+        false,
+        false,
+    )?;
     Ok(())
 }

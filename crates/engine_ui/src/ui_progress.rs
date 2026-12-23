@@ -147,6 +147,13 @@ impl UiProgress {
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiProgress>(UI_PROGRESS,json!({"requires":[crate::UI],"description":"Read-only bounded progress fill; explicit resource binding wins over authored fallback during live observation. Out-of-range values clamp for painting.","fields":{"value":{"type":"number","default":0},"min":{"type":"number","default":0},"max":{"type":"number","default":1},"color":{"type":"float_array","length":4,"range":[0,1],"default":[1,1,1,1]},"direction":{"type":"string","enum":["right","left","up","down"],"default":"right"},"binding":{"type":"object_or_null","default":null,"fields":{"resource":{"type":"string"},"pointer":{"type":"string"}}}}}),validate_ui_progress)?;
+    builder.enable_runtime_component_validation::<UiProgress>(UI_PROGRESS, |p| {
+        crate::wire_f32(p.value)
+            && crate::wire_f32(p.min)
+            && crate::wire_f32(p.max)
+            && p.color.iter().all(|&c| crate::wire_f32(c))
+    })?;
+    builder.enable_runtime_component_hash::<UiProgress>(UI_PROGRESS)?;
     Ok(())
 }
 

@@ -491,6 +491,29 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         .map(|e| vec![Diagnostic::new("joint_constraint_mapping", "/entities", e)])
         .unwrap_or_default()
 }
+fn constraint_runtime_eligible(c: &JointConstraint) -> bool {
+    crate::wire_f32(c.weight)
+        && match &c.kind {
+            JointConstraintKind::AlignNormal { normal, axis } => {
+                normal.iter().chain(axis).all(|&v| crate::wire_f32(v))
+            }
+            JointConstraintKind::Aim { axis, .. } => axis.iter().all(|&v| crate::wire_f32(v)),
+            JointConstraintKind::CopyRotation { .. } => true,
+            JointConstraintKind::RotationLimit { minimum, maximum } => {
+                minimum.iter().chain(maximum).all(|&v| crate::wire_f32(v))
+            }
+        }
+}
+
+fn constraint_state_runtime_eligible(s: &JointConstraintState) -> bool {
+    constraint_runtime_eligible(&s.sampled)
+        && crate::wire_u64(s.sampled_tick)
+        && s.target_in_rig.iter().all(|&v| crate::wire_f32(v))
+        && s.target_rotation_in_rig.iter().all(|&v| crate::wire_f32(v))
+        && s.input_rotation.iter().all(|&v| crate::wire_f32(v))
+        && s.output_rotation.iter().all(|&v| crate::wire_f32(v))
+}
+
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<JointConstraint>(JOINT_CONSTRAINT,json!({
         "entity_references":["/rig","/joint","/kind/target"],
@@ -498,7 +521,29 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "fields":{"rig":"UUID","joint":"UUID","order":"u16, stable sorting key","kind":{"tag":"kind","variants":{"align_normal":{"normal":"unit world vector","axis":"unit local axis; shortest tilt preserves heading"},"aim":{"target":"UUID","axis":"unit local vector"},"copy_rotation":{"target":"UUID"},"rotation_limit":{"minimum":"XYZ radians [-pi,pi]","maximum":"XYZ radians [-pi,pi]"}}},"weight":"0..1, default1","enabled":"bool, defaulttrue"}
     }),validate)?;
     builder.register_component::<JointConstraintState>(JOINT_CONSTRAINT_STATE,json!({"scope":"runtime","requires":[JOINT_CONSTRAINT],"description":"Captured external targets and reconstructed input/output local rotations; exact replay validates solved poses."}),validate_state)?;
-    builder
-        .model_registry_mut()
-        .register_scene_validator("engine.joint_constraint.scene@1", validate_scene)
+    builder.enable_runtime_component_validation::<JointConstraint>(
+        JOINT_CONSTRAINT,
+        constraint_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<JointConstraint>(JOINT_CONSTRAINT)?;
+    builder.enable_runtime_component_validation::<JointConstraintState>(
+        JOINT_CONSTRAINT_STATE,
+        constraint_state_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<JointConstraintState>(JOINT_CONSTRAINT_STATE)?;
+    let registry = builder.model_registry_mut();
+    registry.register_scene_validator("engine.joint_constraint.scene@1", validate_scene)?;
+    registry.declare_builtin_scene_validator_watch(
+        "engine.joint_constraint.scene@1",
+        &[
+            JOINT_CONSTRAINT,
+            crate::TWO_BONE_IK,
+            crate::FULL_BODY_IK,
+            crate::JOINT,
+            engine_model::TRANSFORM,
+        ],
+        &[],
+        true,
+        true,
+    )
 }

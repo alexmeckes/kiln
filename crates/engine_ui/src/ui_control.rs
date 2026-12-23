@@ -75,6 +75,21 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "stick":{"x_action":"registered right action","y_action":"registered up action","x_scale":{"type":"number","minimum":-1,"maximum":1,"default":1},"y_scale":{"type":"number","minimum":-1,"maximum":1,"default":1},"deadzone":{"type":"number","minimum":0,"maximum":0.95,"default":0.15}}
         }}
     }), validate_ui_control)?;
+    builder.enable_runtime_component_validation::<UiControl>(
+        UI_CONTROL,
+        |control| match control {
+            UiControl::Hold { value, .. } => crate::wire_f32(*value),
+            UiControl::Stick {
+                x_scale,
+                y_scale,
+                deadzone,
+                ..
+            } => {
+                crate::wire_f32(*x_scale) && crate::wire_f32(*y_scale) && crate::wire_f32(*deadzone)
+            }
+        },
+    )?;
+    builder.enable_runtime_component_hash::<UiControl>(UI_CONTROL)?;
     Ok(())
 }
 
