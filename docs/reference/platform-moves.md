@@ -28,7 +28,7 @@ Discover `platform_move` inside the dimensional `kinematic_contract` descriptor.
 ## Explicit authority and bounds
 
 The target must have `CharacterPlatform` / `CharacterPlatform2d`, a kinematic
-body and its existing solid box geometry. Ordinary movement commands still reject
+body and its existing solid box geometry, or a box or compound in tilting mode. Ordinary movement commands still reject
 marked platforms. [Kinematic batches](kinematic-batches.md) continue to accept
 ordinary bodies only; platform commands are individually resolved against sampled
 external geometry, not coordinated with each other.
@@ -41,11 +41,12 @@ command executes once, then restores the platform's velocity-driven backend type
 and holds with zero velocity. Existing velocity-authored platforms retain their
 existing API and behavior.
 
-This first bridge uses a **centered box and center of mass**, zero pivot, and at
+An upright platform uses a **centered box and center of mass**, zero pivot, and at
 most **pi/16 radians per command**. XY turns use +Z; 3D turns use +Y, preserving
 upright yaw. Negative angles reverse the turn. A nonzero angle requires the
 platform's existing `rotating:true` opt-in. One-way 2D tops remain upright.
-A custom offset center of mass rejects with `UnsupportedBody`.
+A custom offset center of mass rejects with `UnsupportedBody`. Other 3D axes and
+geometry require the explicit [tilting mode](#tilting-3d-platforms).
 
 Requested speed must fit the existing platform contract before collision planning:
 
@@ -59,6 +60,39 @@ The complete geometry search shares the request's pair/contact budgets, each
 Unsupported geometry and numerical failure also reject before command publication.
 The queue retains its 128-record capacity. Coordinates and local-pose/velocity
 admission retain existing limits.
+
+## Tilting 3D platforms
+
+Set `tilting:true` with `rotating:true` on `CharacterPlatform` for a ship deck, a
+seesaw or any carrier that pitches and rolls:
+
+```json
+"engine.character_platform@1": { "rotating": true, "tilting": true }
+```
+
+- The body is kinematic with zero velocity and zero `yaw_speed`. Platform moves are
+  its only driver. Any authored orientation is admitted.
+- The collider is a solid box or a compound within the ordinary compound part limit,
+  with any center of mass derived from its parts. Explicit body-mass overrides remain
+  unsupported on platforms. The move still pivots about the body origin.
+- A command turns about any world unit axis, at most pi/16 radians. Speed limits are
+  unchanged, with tip speed measured to the farthest corner of the collider's local bounds.
+- The capsule stays upright. Slope limits still apply, so a deck steeper than the
+  controller's `max_slope_angle` no longer supports a rider.
+
+**The deck stays solid when a rider's carry is obstructed.** The rider keeps whatever
+carry was possible, slides along the deck and reports `carry_blocked`;
+`blocked_platform` stays empty. This also applies when a tilting platform pushes a
+character. Upright platforms keep the exclusion described below.
+
+Riders grounded on the same tilting platform share its frame. Their carry ignores one
+another, then each rider's own movement is swept against the others' end-of-tick
+poses. Closely packed riders therefore move together in every UUID order. A rider that
+jumps leaves the shared frame on that tick and does not inherit platform velocity. A
+rider joins the frame on the tick after landing; until then a close neighbour can
+still obstruct its carry for one tick.
+
+Rider heading does not turn with the platform.
 
 ## Collision, carry and push
 
@@ -88,7 +122,7 @@ on 3D `CharacterMotor` for commanded-platform crossings. These are declared live
 entity references, with ordinary reference validation/cleanup.
 
 **A blocked rider does not automatically stop the platform.** The rider remains
-constrained by its wall/ceiling sweep; the obstructed carrier is excluded until
+constrained by its wall/ceiling sweep; an obstructed upright carrier is excluded until
 separation so end-pose recovery cannot shove the character through that obstacle.
 The game reads the receipts and decides whether to stop issuing commands, reverse,
 apply damage or move the character to safety. This primitive does not implement
@@ -116,7 +150,9 @@ clipped away before reaching the capsule, pause, cancellation and exact mid-lift
 save continuation. Rust tests cover authority/bounds, corrupted histories,
 replacement and coexistence with ordinary turns that subdivide the solver.
 The verifier compares complete native-dev and release Node-Wasm snapshots and
-checkpoints using the shared cache. No new game, GPU, device or performance claim.
+checkpoints using the shared cache. Tilting rides, packed riders, rails, an external
+obstacle, a pinning second hull and exact restore are covered by
+`cargo test -p engine_physics --test it --locked -- tilting_platforms::`. No new game, GPU, device or performance claim.
 
 Recorded acceptance pins the verified sources,
 checks and artifacts. Earlier acceptance records retain their original scope.

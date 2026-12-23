@@ -225,6 +225,9 @@ pub(super) fn sample(
         if world.get::<crate::CharacterPlatform>(id).is_none() {
             return Err("Ride bindings require marked character platforms".into());
         }
+        if crate::platform_motion::tilting(world, id) {
+            return Err("Ride bindings require upright character platforms".into());
+        }
         let body = world
             .get::<crate::RigidBody>(id)
             .ok_or("Carrier body missing")?;
@@ -379,6 +382,15 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                                 .ok_or("Carrier binding entity missing")?;
                             if !entity.components.contains_key(crate::CHARACTER_PLATFORM) {
                                 return Err("Carrier binding requires character platform".into());
+                            }
+                            if entity.components[crate::CHARACTER_PLATFORM]
+                                .get("tilting")
+                                .and_then(|v| v.as_bool())
+                                == Some(true)
+                            {
+                                return Err(
+                                    "Ride bindings require upright character platforms".into()
+                                );
                             }
                             if index != b.carrier
                                 && entity

@@ -1,16 +1,23 @@
-//! Explicit translating3D character supports. Physics owns all carry displacement.
+//! Explicit translating, yawing or opt-in tilting 3D character supports. Physics owns all carry displacement.
 use super::*;
 pub const CHARACTER_PLATFORM: &str = "engine.character_platform@1";
 #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CharacterPlatform {
     pub rotating: bool,
-    /// World-Y angular intent. Pitch/roll supports remain unsupported.
+    /// World-Y angular intent. Pitch/roll comes only from commanded `tilting` moves.
     pub yaw_speed: f32,
+    /// Admit any orientation and compound geometry for commanded platform moves.
+    /// The platform stays solid to a rider whose carry is obstructed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tilting: bool,
 }
 pub(crate) fn policy(p: &CharacterPlatform) -> Result<(), String> {
     if !p.yaw_speed.is_finite() || p.yaw_speed.abs() > 1. || (!p.rotating && p.yaw_speed != 0.) {
         return Err("Platform yaw requires rotating opt-in and speed within +/-1 rad/s".into());
+    }
+    if p.tilting && (!p.rotating || p.yaw_speed != 0.) {
+        return Err("Tilting platforms require rotating:true and zero yaw_speed".into());
     }
     Ok(())
 }
@@ -23,6 +30,7 @@ pub(crate) fn validate(
     policy(p)?;
     let q = glam::Quat::from_array(t.rotation);
     if p.rotating
+        && !p.tilting
         && ((q * glam::Vec3::Y - glam::Vec3::Y).length_squared() > 1e-8
             || (body.kind == "fixed" && p.yaw_speed != 0.)
             || glam::Vec3::from_array(body.velocity).length()
@@ -30,6 +38,16 @@ pub(crate) fn validate(
                 > 10.)
     {
         return Err("Rotating platforms require upright yaw, fixed zero angular intent, and <=10m/s combined center/tip speed".into());
+    }
+    if p.tilting {
+        if body.kind != "kinematic"
+            || body.velocity != [0.; 3]
+            || !matches!(collider.shape.as_str(), "box" | "compound")
+            || collider.sensor
+        {
+            return Err("Tilting platforms require a resting kinematic solid box or compound, driven by platform moves".into());
+        }
+        return Ok(());
     }
     if (body.kind == "fixed" && body.velocity != [0.; 3])
         || !matches!(body.kind.as_str(), "fixed" | "kinematic")
@@ -73,7 +91,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<CharacterPlatform>(CHARACTER_PLATFORM,json!({"requires":[RIGID_BODY,COLLIDER,"engine.transform3d@1"],"description":"Opt-in bounded translating support. Solid unrotated fixed/kinematic box, <=10m/s per axis. Character carry is swept separately and reported; no double Rapier friction carry. Optional rotating:true admits world-Y yaw_speed within +/-1rad/s and combined center/tip speed10m/s; no pitch/roll.","fields":{"rotating":"boolean, default false","yaw_speed":"world-Y rad/s, default0"}}), policy)?;
+    builder.register_component::<CharacterPlatform>(CHARACTER_PLATFORM,json!({"requires":[RIGID_BODY,COLLIDER,"engine.transform3d@1"],"description":"Opt-in bounded translating support. Solid unrotated fixed/kinematic box, <=10m/s per axis. Character carry is swept separately and reported; no double Rapier friction carry. Optional rotating:true admits world-Y yaw_speed within +/-1rad/s and combined center/tip speed10m/s; no pitch/roll. Optional tilting:true (with rotating:true, zero yaw_speed and body velocity) admits any orientation and a kinematic box or compound driven by platform moves, and stays solid to a rider whose carry is obstructed.","fields":{"rotating":"boolean, default false","yaw_speed":"world-Y rad/s, default0","tilting":"boolean, default false"}}), policy)?;
     builder
         .model_registry_mut()
         .register_context_scene_validator("engine.character_platforms@2", |context| {

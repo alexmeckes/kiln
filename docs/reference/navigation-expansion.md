@@ -51,7 +51,7 @@ paths or guarantee attachment through arbitrary rotations. The 3D extension belo
 
 `engine.character_platform@1` accepts `rotating:true` and `yaw_speed` in world-Y
 radians/second (default0, range-1..1). Rotating supports stay upright: no pitch or
-roll. Fixed supports require zero velocity/yaw intent. Kinematics bound combined
+roll. Ride navigation rejects [tilting platforms](platform-moves.md#tilting-3d-platforms). Fixed supports require zero velocity/yaw intent. Kinematics bound combined
 center speed plus yaw tip speed to10m/s. The existing128-platform cap applies.
 Policy and angular velocity are bound to complete solver checkpoint state; zero-time
 policy edits update intent without advancing pose. Removing rotation opt-in requires

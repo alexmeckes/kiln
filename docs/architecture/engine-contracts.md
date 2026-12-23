@@ -335,6 +335,8 @@ targets over the full tick, accumulate joint peak loads and restore the fixed dt
 Keep pending intent and historical segments/hits on saves; never resample on restore.
 `docs/reference/platform-moves.md` bridges explicit marked-platform commands to resolved
 carry and swept pushes. Require resting authored velocity and a centered box/COM;
+explicit 3D `tilting:true` instead admits a box or compound with any derived COM,
+keeps its support solid to an obstructed rider and moves its riders in one frame;
 retain a single clipped path over the full tick even when other commands subdivide.
 Exclude capsule controllers from platform planning, then sweep their carry/push
 against obstacles. A blocked rider produces receipts, not automatic platform stop

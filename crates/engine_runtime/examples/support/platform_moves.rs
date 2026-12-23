@@ -209,6 +209,72 @@ pub fn motor<const D: u8>(e: &Engine) -> Value {
         )
     }
 }
+/// A compound deck with an offset center of mass turning about a slanted axis,
+/// carrying two close riders. Every tick is a complete saved boundary.
+fn tilting(samples: &mut Vec<Value>) -> Result<(), String> {
+    const NEIGHBOUR: &str = "bc030000-0000-4000-8000-000000000004";
+    let mut s = scene::<3>("lift");
+    turns::rotations::geometry::transform(&mut s, sweeps::PUSHER, [0.; 3], [1.; 3]);
+    let part = |center: [f32; 3], size: [f32; 3]| json!({"translation":center,"rotation":[0,0,0,1],"shape":{"kind":"box","size":size}});
+    let deck = &mut s.entities.get_mut(sweeps::PUSHER).unwrap().components;
+    deck.insert(
+        engine_physics::COLLIDER.into(),
+        json!({"shape":"compound","sensor":false}),
+    );
+    deck.insert(
+        engine_physics::COMPOUND_COLLIDER.into(),
+        json!({"parts":[
+            part([0.; 3], [4., 0.2, 4.]),
+            part([1.9, 0.5, 0.], [0.2, 0.8, 4.]),
+        ]}),
+    );
+    deck.insert(
+        engine_physics::CHARACTER_PLATFORM.into(),
+        json!({"rotating":true,"tilting":true}),
+    );
+    let mut neighbour = s.entities[ACTOR].clone();
+    neighbour.components.insert(
+        "engine.transform3d@1".into(),
+        json!(Transform {
+            translation: [0.55, 1.02, 0.],
+            scale: [0.5, 1.8, 0.5],
+            ..Default::default()
+        }),
+    );
+    s.entities.insert(NEIGHBOUR.into(), neighbour);
+    let mut e = sweeps::builder::<3>()?.build(s.clone(), 23)?;
+    sweeps::advance::<3>(&mut e, &s, 1)?;
+    for i in 0..8 {
+        let (next, t) = submit::<3>(
+            &e,
+            RotationMove {
+                displacement: [0.05, 0.01, 0.02],
+                pivot: [0.; 3],
+                axis: [0.6, 0., 0.8],
+                angle: if i < 5 { 0.012 } else { -0.012 },
+                max_pair_tests: 65536,
+                max_samples: 65536,
+            },
+        )?;
+        e = next;
+        record::<3>(&e, &s, &format!("tilt {i}: pending"), samples)?;
+        sweeps::advance::<3>(&mut e, &s, 1)?;
+        let r = kinematic_command_record::<3>(e.world(), t).unwrap();
+        check(
+            r.outcome == Some(KinematicOutcome::Applied),
+            &format!("tilt {i}: {:?}", r.outcome),
+        )?;
+        for id in [ACTOR, NEIGHBOUR] {
+            let m = e.world().get::<engine_physics::CharacterMotor>(id).unwrap();
+            check(
+                m.support.as_deref() == Some(sweeps::PUSHER) && !m.carry_blocked,
+                &format!("tilt {i}: rider {id} lost the deck: {m:?}"),
+            )?;
+        }
+        record::<3>(&e, &s, &format!("tilt {i}: completed"), samples)?;
+    }
+    Ok(())
+}
 fn trial<const D: u8>() -> Result<Value, String> {
     let mut samples = vec![];
     for case in [
@@ -323,6 +389,9 @@ fn trial<const D: u8>() -> Result<Value, String> {
         "Cancelled platform moved",
     )?;
     record::<D>(&e, &s, "cancelled lift", &mut samples)?;
+    if D == 3 {
+        tilting(&mut samples)?;
+    }
     Ok(json!({"dimension":D,"samples":samples}))
 }
 pub fn run() -> Result<Value, String> {

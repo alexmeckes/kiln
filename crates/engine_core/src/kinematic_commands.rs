@@ -100,12 +100,13 @@ impl KinematicCommand {
             .validate::<D>(),
             Self::MovePlatform { request } => {
                 request.validate::<D>()?;
-                let axis = if D == 2 { [0., 0., 1.] } else { [0., 1., 0.] };
+                // XYZ admits any unit axis here; the physics adapter keeps
+                // upright platforms on +Y and reserves the rest for tilting ones.
                 if request.pivot != [0.; 3]
-                    || request.axis != axis
+                    || (D == 2 && request.axis != [0., 0., 1.])
                     || request.angle.abs() > std::f32::consts::PI / 16.
                 {
-                    return Err("Platform motion requires a centered pivot, +Z (XY) or +Y axis, and a turn at most pi/16".into());
+                    return Err("Platform motion requires a centered pivot, +Z (XY) or unit XYZ axis, and a turn at most pi/16".into());
                 }
                 Ok(())
             }
@@ -363,7 +364,7 @@ pub fn validate<const D: u8>(state: &KinematicCommands<D>) -> Result<(), String>
                 ) => {
                     rotation.validate::<D>()?;
                     if (matches!(r.command, KinematicCommand::MovePlatform { .. })
-                        && (rotation.steps != 1 || rotation.local_com != [0.; 3]))
+                        && (rotation.steps != 1 || (D == 2 && rotation.local_com != [0.; 3])))
                         || &rotation.request != request
                         || rotation.path.body != r.target
                         || !crate::rotation_move::same_pose(&rotation.end(), &m.end)
@@ -394,7 +395,7 @@ fn kinematic_contract_descriptor(dimension: u8, coordinated_batches: &str) -> se
     const _: () = assert!(MAX_KINEMATIC_COMMANDS == 128);
     let mut v = engine_model::parse_static_json(
         r#"{
-        "version":11,"dimension":0,
+        "version":12,"dimension":0,
         "coordinated_batches":"",
         "batch_member_conflicts":"reject_while_pending",
         "commands":["move_to","move_and_collide","move_and_slide","move_and_rotate","move_platform","recover","teleport"],
@@ -485,6 +486,11 @@ fn kinematic_contract_descriptor(dimension: u8, coordinated_batches: &str) -> se
     v["dimension"] = dimension.into();
     v["coordinated_batches"] = coordinated_batches.into();
     v["platform_move"]["axis"] = (if dimension == 2 { "+Z" } else { "+Y" }).into();
+    if dimension == 3 {
+        v["platform_move"]["tilting"] = engine_model::parse_static_json(
+            r#"{"opt_in":"engine.character_platform@1/tilting","authority":"resting_marked_kinematic_box_or_compound","pivot":"body_origin","axis":"any_unit","center_of_mass":"any_derived_from_parts","rider_obstruction":"support_stays_solid"}"#,
+        );
+    }
     v["platform_move"]["max_angle"] = (std::f32::consts::PI / 16.).into();
     v["rotation_sweep"]["max_angle_radians"] = std::f32::consts::TAU.into();
     v
