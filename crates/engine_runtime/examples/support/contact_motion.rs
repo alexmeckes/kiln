@@ -128,6 +128,7 @@ fn trial<const D: u8>() -> Result<Value, String> {
         &e,
         KinematicCommand::MovePlatform {
             request: turn::<D>([0., -0.1, 0.]),
+            obstacles: PlatformObstacles::All,
         },
     )?;
     record::<D>(&e, &s, "ceiling lift pending", &mut samples)?;

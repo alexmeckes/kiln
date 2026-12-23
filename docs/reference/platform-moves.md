@@ -94,6 +94,41 @@ still obstruct its carry for one tick.
 
 Rider heading does not turn with the platform.
 
+## Choosing what can stop a move
+
+`queue_platform_move` stops at every solid the platform can collide with, including
+a stray projectile. `queue_platform_move_with` takes a `PlatformObstacles` value for
+one command, in 2D and 3D:
+
+| Value | What can stop the platform |
+| --- | --- |
+| `All` | Every colliding solid. The default |
+| `Groups { memberships }` | Only solids whose collision memberships intersect the nonzero mask |
+| `Ignore` | Nothing. The platform follows the request exactly |
+
+```rust
+use engine_core::kinematic_commands::PlatformObstacles;
+// Rocks stop the ship; cannonballs and other hulls in their own groups do not.
+let obstacles = PlatformObstacles::Groups { memberships: ROCKS };
+engine_physics::queue_platform_move_with(world, &ship, request, obstacles)?;
+```
+
+Ordinary masks, sensors and pair exceptions still apply first, and character
+controllers never stop a platform. The choice affects path planning only: an ignored
+dynamic body is still pushed by the solver, and riders still collide with everything.
+
+A body without a collision-groups component belongs to every group, so it matches
+every mask. Give projectiles and hulls explicit memberships. Chosen groups must hold
+only convex or compound solids: a heightfield or triangle mesh within reach rejects
+the move with `QueryFailed`, as it does by default.
+
+Planning treats other platforms as stationary, so two closing hulls can end a tick
+overlapped, and strict overlap stops a planned move. Large compounds can also exceed
+the pair budget. For such bodies use `Ignore`, or leave them out of `Groups`, and
+resolve hull contact in the game with a few simple shapes. In 3D, `Groups` skips
+bodies that the move cannot reach without spending pair tests; nearby bodies still
+count every child pair. An `Ignore` receipt reports no hit and no pair tests.
+
 ## Collision, carry and push
 
 Planning uses the existing [rotation sweeps](rotation-sweeps.md) on a single
@@ -104,7 +139,7 @@ uses [certified separation](contact-motion.md), so a clipped platform can revers
 away. Strict overlap stops; explicit `Recover` placement does not carry riders.
 
 Capsule character controllers are excluded from the platform's obstacle search,
-so an attached rider does not stop its own carrier. Other bodies use ordinary
+so an attached rider does not stop its own carrier. By default other bodies use ordinary
 mutual masks, pair exceptions and stationary reconciled geometry. This does not
 predict other queued movers or dynamic-body response.
 

@@ -23,6 +23,27 @@ pub(crate) fn reach(collider: &Collider) -> f32 {
     let bounds = collider.shape().compute_aabb(&local);
     bounds.mins.abs().max(bounds.maxs.abs()).length()
 }
+/// Whole-body rejection for a move that pivots about its origin. Conservative over
+/// the complete turn, so a skipped blocker can never have stopped the move.
+pub(crate) fn may_touch(
+    source: &Collider,
+    path: &engine_core::rotation_sweep::RotatingBodyPath,
+    blocker: &Collider,
+    blocker_body: &RigidBody,
+) -> bool {
+    let from = Vector::from_array(path.from.translation);
+    let to = from + Vector::from_array(path.displacement);
+    // Cover the origin's arc about an offset center of mass and contact tolerance.
+    let radius = reach(source);
+    let margin = Vector::splat(radius + radius * path.angle.abs() + 0.01);
+    // Cached collider poses can lag a body reconciled earlier on this tick.
+    let local = blocker.position_wrt_parent().copied().unwrap_or_default();
+    let bounds = blocker
+        .shape()
+        .compute_aabb(&(*blocker_body.position() * local));
+    !(from.min(to) - margin).cmpgt(bounds.maxs).any()
+        && !(from.max(to) + margin).cmplt(bounds.mins).any()
+}
 pub(crate) fn admit(
     world: &EngineWorld,
     id: &str,

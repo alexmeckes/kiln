@@ -44,7 +44,7 @@ Types-only plugins do not install the queue.
 - `MoveAndRotate { request }` collision-checks bounded signed-turn segments and executes
   them through at most 32 solver slices, preserving full winding. See [rotation moves](rotation-moves.md)
   for pivot approximation, global budgets, receipts and sampled-blocker limits.
-- `MovePlatform { request }` is the explicit marked-platform bridge. See
+- `MovePlatform { request, obstacles }` is the explicit marked-platform bridge. See
   [platform moves](platform-moves.md) for bounded centered turns, resolved carry and swept pushes.
 - `Teleport { pose }` changes the world pose before integration and clears velocity.
   It does not generate velocity from the displacement or sweep the path. Contacts
