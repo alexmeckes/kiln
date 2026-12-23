@@ -11,7 +11,7 @@ use crate::{
 };
 use std::{
     any::{Any, TypeId},
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, OnceLock},
 };
 
@@ -353,6 +353,135 @@ impl EngineWorld {
         self.presentation_reset_epoch = self.presentation_reset_epoch.wrapping_add(1);
         self.presentation_entity_versions.clear();
         self.tick_dirty.mark_world_swapped();
+        if let Ok(cache) = self.state_hash_cache.get_mut() {
+            cache.invalidate();
+        }
+        Ok(())
+    }
+}
+
+/// Bounded in-memory timeline ring buffer of [`FastSnapshot`]s keyed by strictly
+/// ascending simulation tick for sub-millisecond rollback, co-op reconciliation,
+/// and replay scrubbing.
+pub struct FastSnapshotRing {
+    capacity: usize,
+    entries: VecDeque<FastSnapshot>,
+}
+
+impl FastSnapshotRing {
+    /// Create a new bounded ring retaining at most `capacity` snapshots.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            entries: VecDeque::with_capacity(capacity.min(64)),
+        }
+    }
+
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Push a snapshot in tick order. Any existing snapshots at `>= snapshot.tick()`
+    /// (e.g., invalidated future timeline after a rollback) are truncated first, and
+    /// oldest entries are evicted once `capacity` is exceeded.
+    pub fn push(&mut self, snapshot: FastSnapshot) {
+        if self.capacity == 0 {
+            return;
+        }
+        let tick = snapshot.tick();
+        while self.entries.back().is_some_and(|back| back.tick() >= tick) {
+            self.entries.pop_back();
+        }
+        while self.entries.len() >= self.capacity {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(snapshot);
+    }
+
+    /// Capture a [`FastSnapshot`] from `engine`, push it into this ring, and return its tick.
+    pub fn capture(&mut self, engine: &Engine) -> Result<u64, String> {
+        let snapshot = engine.fast_snapshot()?;
+        let tick = snapshot.tick();
+        self.push(snapshot);
+        Ok(tick)
+    }
+
+    /// Look up the snapshot recorded at exact `tick` in O(log N).
+    pub fn get(&self, tick: u64) -> Option<&FastSnapshot> {
+        self.entries
+            .binary_search_by_key(&tick, FastSnapshot::tick)
+            .ok()
+            .and_then(|idx| self.entries.get(idx))
+    }
+
+    /// Return the newest snapshot at or before `tick` in O(log N).
+    pub fn latest_at_or_before(&self, tick: u64) -> Option<&FastSnapshot> {
+        match self.entries.binary_search_by_key(&tick, FastSnapshot::tick) {
+            Ok(idx) => self.entries.get(idx),
+            Err(0) => None,
+            Err(idx) => self.entries.get(idx - 1),
+        }
+    }
+
+    #[inline]
+    pub fn oldest(&self) -> Option<&FastSnapshot> {
+        self.entries.front()
+    }
+
+    #[inline]
+    pub fn latest(&self) -> Option<&FastSnapshot> {
+        self.entries.back()
+    }
+
+    /// Evict all snapshots older than `min_tick`.
+    pub fn retain_since(&mut self, min_tick: u64) {
+        while self
+            .entries
+            .front()
+            .is_some_and(|front| front.tick() < min_tick)
+        {
+            self.entries.pop_front();
+        }
+    }
+
+    /// Truncate all snapshots strictly newer than `max_tick`.
+    pub fn truncate_after(&mut self, max_tick: u64) {
+        while self
+            .entries
+            .back()
+            .is_some_and(|back| back.tick() > max_tick)
+        {
+            self.entries.pop_back();
+        }
+    }
+
+    /// Restore `engine` from the snapshot at exact `tick` without modifying this ring.
+    pub fn restore_tick(&self, engine: &mut Engine, tick: u64) -> Result<(), String> {
+        let snapshot = self
+            .get(tick)
+            .ok_or_else(|| format!("Missing FastSnapshot for tick {tick}"))?;
+        engine.fast_restore(snapshot)
+    }
+
+    /// Restore `engine` to exact `tick` and discard any snapshots recorded after `tick`.
+    pub fn rewind_to(&mut self, engine: &mut Engine, tick: u64) -> Result<(), String> {
+        self.restore_tick(engine, tick)?;
+        self.truncate_after(tick);
         Ok(())
     }
 }

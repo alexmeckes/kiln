@@ -68,6 +68,7 @@ pub struct EngineWorld {
     pub(crate) topology_token: Arc<fast_snapshot::TopologyToken>,
     pub(crate) hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
     pub(crate) scene_codecs_scratch: std::sync::Mutex<scene_projection::SceneCodecsScratch>,
+    pub(crate) state_hash_cache: std::sync::Mutex<canonical_hash::state::StateHashCache>,
     pub(crate) typed_query_cache: typed_queries::QueryCache,
     pub(crate) restore_projection: entity_lifecycle::RestoreProjection,
     pub(crate) ecs: EcsWorld,
@@ -128,6 +129,9 @@ impl EngineWorld {
             hierarchy: hierarchy::new_hierarchy(),
             scene_codecs_scratch: std::sync::Mutex::new(
                 scene_projection::SceneCodecsScratch::default(),
+            ),
+            state_hash_cache: std::sync::Mutex::new(
+                canonical_hash::state::StateHashCache::default(),
             ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
@@ -295,6 +299,9 @@ impl EngineWorld {
             scene_codecs_scratch: std::sync::Mutex::new(
                 scene_projection::SceneCodecsScratch::default(),
             ),
+            state_hash_cache: std::sync::Mutex::new(
+                canonical_hash::state::StateHashCache::default(),
+            ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
             ecs,
@@ -357,6 +364,9 @@ impl EngineWorld {
             hierarchy: hierarchy::new_hierarchy(),
             scene_codecs_scratch: std::sync::Mutex::new(
                 scene_projection::SceneCodecsScratch::default(),
+            ),
+            state_hash_cache: std::sync::Mutex::new(
+                canonical_hash::state::StateHashCache::default(),
             ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
@@ -526,7 +536,9 @@ impl EngineWorld {
                 );
             }
         }
-        self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())
+        let val = self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())?;
+        self.tick_dirty.mark_hash_dirty_handle(handle);
+        Some(val)
     }
     /// Allocation-free, canonical UUID order iteration yielding compact `Copy` [`EntityHandle`]s
     /// alongside component `T`, touching only contiguous handle/entity slices.
@@ -790,7 +802,7 @@ impl EngineWorld {
     }
     pub fn get_mut<T: Component<Mutability = Mutable>>(&mut self, id: &str) -> Option<&mut T> {
         self.ecs.components().get_id(TypeId::of::<T>())?;
-        let entity = self.entities.ecs_entity(id)?;
+        let (handle, entity) = self.entities.lookup(id)?;
         let need_invalidate =
             Self::is_hierarchy_component::<T>() && !self.hierarchy_cache_is_empty();
         let track = self.change_tracking_enabled();
@@ -815,7 +827,9 @@ impl EngineWorld {
                 );
             }
         }
-        self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())
+        let val = self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())?;
+        self.tick_dirty.mark_hash_dirty_handle(handle);
+        Some(val)
     }
     /// Returns true if entity `id` currently holds the registered component `name`.
     pub fn has_component_named(&self, id: &str, name: &str) -> bool {
@@ -903,6 +917,7 @@ impl EngineWorld {
         value: Box<dyn Any + Send + Sync>,
     ) -> Option<Box<dyn Any + Send + Sync>> {
         let slot = self.resource_slot_by_name(name)?;
+        self.tick_dirty.bump_resource_version(slot);
         self.resources
             .get_mut(slot)
             .map(|existing| std::mem::replace(existing, value))
@@ -1061,12 +1076,14 @@ impl EngineWorld {
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
-        let entity = self.entities.ecs_entity(id).ok_or("Unknown entity")?;
+        let (handle, entity) = self.entities.lookup(id).ok_or("Unknown entity")?;
         let existed = self.ecs.get::<T>(entity).is_some();
         let tracked_change = self.change_tracking_enabled().then(|| name.clone());
         self.ecs.entity_mut(entity).insert(value);
         if !existed {
             self.bump_topology_token();
+        } else {
+            self.tick_dirty.mark_hash_dirty_handle(handle);
         }
         self.invalidate_hierarchy_component_for::<T>(id, entity);
         if let Some(name) = tracked_change {

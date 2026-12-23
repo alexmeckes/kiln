@@ -125,7 +125,7 @@ pub(crate) use engine::LastStepRecord;
 pub use engine::{Checkpoint, Engine, Snapshot, StepDelta};
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub use entity_table::EntityHandle;
-pub use fast_snapshot::FastSnapshot;
+pub use fast_snapshot::{FastSnapshot, FastSnapshotRing};
 pub use gpu_particles::{GpuParticleEmitter, GpuParticleState};
 pub use hierarchy::HierarchyStats;
 pub use lighting2d::{Light2d, Light2dEnvironment, Light2dOccluder, Light2dReceiver};

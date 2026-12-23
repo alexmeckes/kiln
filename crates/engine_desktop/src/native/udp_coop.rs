@@ -400,6 +400,11 @@ impl NativeUdpCoopSession {
         &self.rollback
     }
 
+    /// Bounded in-memory [`engine_core::FastSnapshotRing`] backing deterministic UDP rollback.
+    pub fn snapshot_ring(&self) -> &engine_core::FastSnapshotRing {
+        self.rollback.snapshot_ring()
+    }
+
     pub fn stats(&self) -> &UdpCoopStats {
         &self.stats
     }
@@ -1150,6 +1155,8 @@ mod tests {
         assert_eq!(alice.stats().confirmed_tick, Some(11));
         assert_eq!(bob.stats().confirmed_tick, Some(11));
         assert!(alice.stats().rollbacks > 0 || bob.stats().rollbacks > 0);
+        assert!(!alice.snapshot_ring().is_empty());
+        assert!(!bob.snapshot_ring().is_empty());
         assert_eq!(
             alice.rollback().state_hash().unwrap(),
             bob.rollback().state_hash().unwrap()

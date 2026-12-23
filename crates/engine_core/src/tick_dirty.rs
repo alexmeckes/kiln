@@ -59,6 +59,15 @@ pub(crate) struct TickDirty {
     dirty_codecs: Vec<bool>,
     present_count: usize,
     computed: bool,
+    // Incremental canonical state_hash tracking (never serialized or part of checkpoints).
+    world_swap_epoch: u64,
+    hash_step_seq: u64,
+    resource_versions: Vec<u64>,
+    prev_hash_dirty_handles: Vec<u32>,
+    prev_hash_needs_ecs_scan: bool,
+    curr_hash_dirty_handles: Vec<u32>,
+    curr_hash_dirty_bits: Vec<u64>,
+    curr_hash_needs_ecs_scan: bool,
 }
 
 impl TickDirty {
@@ -74,12 +83,22 @@ impl TickDirty {
             dirty_codecs: Vec::new(),
             present_count: 0,
             computed: false,
+            world_swap_epoch: 1,
+            hash_step_seq: 0,
+            resource_versions: Vec::new(),
+            prev_hash_dirty_handles: Vec::new(),
+            prev_hash_needs_ecs_scan: false,
+            curr_hash_dirty_handles: Vec::new(),
+            curr_hash_dirty_bits: Vec::new(),
+            curr_hash_needs_ecs_scan: false,
         }
     }
     pub(crate) fn mark_world_swapped(&mut self) {
         self.world_swapped = true;
         self.cache.valid = false;
         self.computed = false;
+        self.world_swap_epoch = self.world_swap_epoch.wrapping_add(1);
+        self.curr_hash_needs_ecs_scan = true;
     }
     pub(crate) fn mark_structural(&mut self, ids: impl IntoIterator<Item = String>) {
         self.structural.extend(ids);
@@ -88,6 +107,59 @@ impl TickDirty {
         if !self.touched.contains(&slot) {
             self.touched.push(slot);
         }
+        self.bump_resource_version(slot);
+    }
+    #[inline]
+    pub(crate) fn bump_resource_version(&mut self, slot: usize) {
+        if slot >= self.resource_versions.len() {
+            self.resource_versions.resize(slot + 1, 1);
+        }
+        self.resource_versions[slot] = self.resource_versions[slot].wrapping_add(1);
+    }
+    #[inline]
+    pub(crate) fn resource_version(&self, slot: usize) -> u64 {
+        self.resource_versions.get(slot).copied().unwrap_or(1)
+    }
+    #[inline]
+    pub(crate) fn mark_hash_dirty_handle(&mut self, handle: EntityHandle) {
+        let idx = handle.index();
+        let word = idx >> 6;
+        let bit = 1u64 << (idx & 63);
+        if word >= self.curr_hash_dirty_bits.len() {
+            self.curr_hash_dirty_bits.resize(word + 1, 0);
+        }
+        if (self.curr_hash_dirty_bits[word] & bit) == 0 {
+            self.curr_hash_dirty_bits[word] |= bit;
+            self.curr_hash_dirty_handles.push(handle.raw());
+        }
+    }
+    #[inline]
+    pub(crate) fn mark_hash_needs_ecs_scan(&mut self) {
+        self.curr_hash_needs_ecs_scan = true;
+    }
+    #[inline]
+    pub(crate) fn world_swap_epoch(&self) -> u64 {
+        self.world_swap_epoch
+    }
+    #[inline]
+    pub(crate) fn hash_step_seq(&self) -> u64 {
+        self.hash_step_seq
+    }
+    #[inline]
+    pub(crate) fn prev_hash_dirty_handles(&self) -> &[u32] {
+        &self.prev_hash_dirty_handles
+    }
+    #[inline]
+    pub(crate) fn prev_hash_needs_ecs_scan(&self) -> bool {
+        self.prev_hash_needs_ecs_scan
+    }
+    #[inline]
+    pub(crate) fn curr_hash_dirty_handles(&self) -> &[u32] {
+        &self.curr_hash_dirty_handles
+    }
+    #[inline]
+    pub(crate) fn curr_hash_needs_ecs_scan(&self) -> bool {
+        self.curr_hash_needs_ecs_scan
     }
 }
 
@@ -127,6 +199,23 @@ impl EngineWorld {
         dirty.dirty_codecs.fill(false);
         dirty.present_count = 0;
         dirty.computed = false;
+        for &raw in &dirty.curr_hash_dirty_handles {
+            let word = (raw as usize) >> 6;
+            if let Some(slot) = dirty.curr_hash_dirty_bits.get_mut(word) {
+                *slot = 0;
+            }
+        }
+        std::mem::swap(
+            &mut dirty.prev_hash_dirty_handles,
+            &mut dirty.curr_hash_dirty_handles,
+        );
+        dirty.curr_hash_dirty_handles.clear();
+        if dirty.curr_hash_dirty_handles.capacity() > engine_model::MAX_ENTITIES {
+            dirty.curr_hash_dirty_handles.shrink_to_fit();
+        }
+        dirty.prev_hash_needs_ecs_scan = dirty.curr_hash_needs_ecs_scan;
+        dirty.curr_hash_needs_ecs_scan = false;
+        dirty.hash_step_seq = dirty.hash_step_seq.wrapping_add(1);
     }
 
     pub(crate) fn has_computed_dirty(&self) -> bool {

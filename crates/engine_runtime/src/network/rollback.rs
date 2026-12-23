@@ -13,7 +13,7 @@ use super::{
     Actions, MAX_PEERS, NETWORK_INPUTS, NetworkInputs, registered_actions, step_inputs, valid_peer,
 };
 use crate::Simulation;
-use engine_core::Checkpoint;
+use engine_core::FastSnapshotRing;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,7 +40,7 @@ pub struct RollbackSession {
     local_peer: String,
     remote_peers: BTreeSet<String>,
     max_rollback_ticks: usize,
-    checkpoints: BTreeMap<u64, Checkpoint>,
+    snapshots: FastSnapshotRing,
     local_inputs: BTreeMap<u64, Actions>,
     remote_predicted: BTreeMap<String, BTreeMap<u64, Actions>>,
     remote_confirmed: BTreeMap<String, BTreeMap<u64, Actions>>,
@@ -97,7 +97,7 @@ impl RollbackSession {
             local_peer,
             remote_peers: remotes,
             max_rollback_ticks,
-            checkpoints: BTreeMap::new(),
+            snapshots: FastSnapshotRing::new(max_rollback_ticks + 1),
             local_inputs: BTreeMap::new(),
             remote_predicted: BTreeMap::new(),
             remote_confirmed: BTreeMap::new(),
@@ -125,6 +125,11 @@ impl RollbackSession {
 
     pub fn max_rollback_ticks(&self) -> usize {
         self.max_rollback_ticks
+    }
+
+    /// Read-only view of the bounded in-memory [`FastSnapshotRing`] backing rollback rewind.
+    pub fn snapshot_ring(&self) -> &FastSnapshotRing {
+        &self.snapshots
     }
 
     pub fn current_tick(&self) -> u64 {
@@ -164,12 +169,12 @@ impl RollbackSession {
         })
     }
 
-    /// Saves a deterministic pre-tick checkpoint, predicts missing remote inputs,
+    /// Saves a fast typed in-memory pre-tick snapshot, predicts missing remote inputs,
     /// steps the simulation by one tick, and returns the new tick.
     pub fn advance_predicted(&mut self, local_actions: Actions) -> Result<u64, String> {
         registered_actions(&self.simulation, &local_actions)?;
         let tick = self.simulation.engine().tick();
-        let checkpoint = self.simulation.try_checkpoint()?;
+        let snapshot = self.simulation.engine().fast_snapshot()?;
 
         let mut peers = BTreeMap::new();
         peers.insert(self.local_peer.clone(), local_actions.clone());
@@ -182,7 +187,7 @@ impl RollbackSession {
 
         step_inputs(&mut self.simulation, NetworkInputs { tick, peers })?;
 
-        self.checkpoints.insert(tick, checkpoint);
+        self.snapshots.push(snapshot);
         self.local_inputs.insert(tick, local_actions);
         for (peer, input) in predicted_for_tick {
             self.remote_predicted
@@ -302,28 +307,38 @@ impl RollbackSession {
             return Ok(RollbackReport::default());
         };
 
-        let base_checkpoint = self.checkpoints.get(&from_tick).cloned().ok_or_else(|| {
-            format!(
+        if self.snapshots.get(from_tick).is_none() {
+            return Err(format!(
                 "Missing rollback checkpoint for tick {from_tick} (current_tick={current_tick})"
-            )
-        })?;
+            ));
+        }
 
-        let mut candidate = Simulation {
-            engine: self
-                .simulation
-                .engine()
-                .restored_candidate(base_checkpoint)?,
-        };
-        let mut rebuilt_checkpoints =
+        // Capture a fast in-memory guard snapshot so any resimulation failure leaves
+        // `self.simulation` atomically restored to its exact pre-rollback state.
+        let rollback_guard = self.simulation.engine().fast_snapshot()?;
+        if let Err(error) = self
+            .snapshots
+            .restore_tick(self.simulation.engine_mut(), from_tick)
+        {
+            let _ = self.simulation.engine_mut().fast_restore(&rollback_guard);
+            return Err(error);
+        }
+
+        let mut rebuilt_snapshots =
             Vec::with_capacity((current_tick - from_tick).saturating_sub(1) as usize);
         let mut rebuilt_predicted =
             Vec::with_capacity(((current_tick - from_tick) as usize) * self.remote_peers.len());
 
         for t in from_tick..current_tick {
-            // `self.checkpoints[&from_tick]` already holds the exact pre-tick checkpoint for `from_tick`.
+            // `self.snapshots.get(from_tick)` already holds the exact pre-tick snapshot for `from_tick`.
             if t > from_tick {
-                let cp = candidate.try_checkpoint()?;
-                rebuilt_checkpoints.push((t, cp));
+                match self.simulation.engine().fast_snapshot() {
+                    Ok(snap) => rebuilt_snapshots.push(snap),
+                    Err(error) => {
+                        let _ = self.simulation.engine_mut().fast_restore(&rollback_guard);
+                        return Err(error);
+                    }
+                }
             }
 
             let local_act = self.local_inputs.get(&t).cloned().unwrap_or_default();
@@ -334,13 +349,17 @@ impl RollbackSession {
                 rebuilt_predicted.push((remote.clone(), t, predicted_input.clone()));
                 peers.insert(remote.clone(), predicted_input);
             }
-            step_inputs(&mut candidate, NetworkInputs { tick: t, peers })?;
+            if let Err(error) = step_inputs(&mut self.simulation, NetworkInputs { tick: t, peers })
+            {
+                let _ = self.simulation.engine_mut().fast_restore(&rollback_guard);
+                return Err(error);
+            }
         }
 
-        // Atomic commit after full deterministic resimulation succeeds.
-        *self.simulation.engine_mut() = candidate.engine;
-        for (t, cp) in rebuilt_checkpoints {
-            self.checkpoints.insert(t, cp);
+        // Commit rebuilt fast snapshots and predicted inputs after full deterministic resimulation succeeds.
+        self.snapshots.truncate_after(from_tick);
+        for snap in rebuilt_snapshots {
+            self.snapshots.push(snap);
         }
         for (remote, t, predicted_input) in rebuilt_predicted {
             self.remote_predicted
@@ -382,7 +401,7 @@ impl RollbackSession {
     fn prune_old_history(&mut self) {
         let current = self.simulation.engine().tick();
         let min_keep = current.saturating_sub(self.max_rollback_ticks as u64);
-        self.checkpoints.retain(|&tick, _| tick >= min_keep);
+        self.snapshots.retain_since(min_keep);
         self.local_inputs.retain(|&tick, _| tick >= min_keep);
         for frames in self.remote_predicted.values_mut() {
             frames.retain(|&tick, _| tick >= min_keep);

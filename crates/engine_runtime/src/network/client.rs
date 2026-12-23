@@ -93,27 +93,32 @@ impl PredictedClient {
             tick: target,
             actions,
         };
-        let mut candidate = Simulation {
-            engine: sim.engine().restored_candidate(sim.try_checkpoint()?)?,
-        };
-        while candidate.engine().tick() < target {
-            let tick = candidate.engine().tick();
+        // Capture a fast in-memory rollback guard instead of round-tripping JSON
+        // checkpoint/restore on every predicted tick.
+        let guard = sim.engine().fast_snapshot()?;
+        let stepped = (|| -> Result<(), String> {
+            while sim.engine().tick() < target {
+                let tick = sim.engine().tick();
+                step_inputs(
+                    sim,
+                    NetworkInputs {
+                        tick,
+                        peers: BTreeMap::new(),
+                    },
+                )?;
+            }
             step_inputs(
-                &mut candidate,
+                sim,
                 NetworkInputs {
-                    tick,
-                    peers: BTreeMap::new(),
+                    tick: target,
+                    peers: BTreeMap::from([(self.peer.clone(), packet.actions.clone())]),
                 },
-            )?;
+            )
+        })();
+        if let Err(error) = stepped {
+            let _ = sim.engine_mut().fast_restore(&guard);
+            return Err(error);
         }
-        step_inputs(
-            &mut candidate,
-            NetworkInputs {
-                tick: target,
-                peers: BTreeMap::from([(self.peer.clone(), packet.actions.clone())]),
-            },
-        )?;
-        *sim.engine_mut() = candidate.engine;
         self.sequence = sequence;
         self.pending.insert(target, packet.clone());
         Ok(packet)
@@ -137,8 +142,19 @@ impl PredictedClient {
         sim: &mut Simulation,
         frame: ServerFrame,
     ) -> Result<PredictionReport, String> {
+        self.receive_with_authoritative(sim, frame, |_| {})
+    }
+    /// Reconcile an authoritative `ServerFrame` while observing the restored
+    /// authoritative engine once before pending local inputs are replayed, avoiding
+    /// duplicate JSON checkpoint restoration in co-op hosts.
+    pub fn receive_with_authoritative(
+        &mut self,
+        sim: &mut Simulation,
+        frame: ServerFrame,
+        on_authoritative: impl FnOnce(&engine_core::Engine),
+    ) -> Result<PredictionReport, String> {
         let fresh = frame.checkpoint.tick >= self.last_tick && frame.ownership_epoch >= self.epoch;
-        let report = self.receive_inner(sim, &frame)?;
+        let report = self.receive_inner(sim, &frame, on_authoritative)?;
         if fresh {
             self.authoritative = frame;
         }
@@ -148,6 +164,7 @@ impl PredictedClient {
         &mut self,
         sim: &mut Simulation,
         frame: &ServerFrame,
+        on_authoritative: impl FnOnce(&engine_core::Engine),
     ) -> Result<PredictionReport, String> {
         frame_bounds(frame)?;
         if frame.session != self.session
@@ -160,6 +177,13 @@ impl PredictedClient {
             );
         }
         if frame.checkpoint.tick < self.last_tick || frame.ownership_epoch < self.epoch {
+            return Ok(self.report(sim, true, 0, false));
+        }
+        if frame.checkpoint.tick == self.last_tick
+            && frame.ownership_epoch == self.epoch
+            && frame.checkpoint.checksum == self.last_checksum
+            && frame.checkpoint == self.authoritative.checkpoint
+        {
             return Ok(self.report(sim, true, 0, false));
         }
         let restored = sim.engine().restored_candidate(frame.checkpoint.clone())?;
@@ -184,7 +208,13 @@ impl PredictedClient {
         if end.saturating_sub(candidate.engine().tick()) > MAX_FUTURE_TICKS + 1 {
             return Err("Snapshot replay exceeds bounded prediction window".into());
         }
+        let mut on_authoritative = Some(on_authoritative);
         let replayed = end - candidate.engine().tick();
+        if replayed > 0
+            && let Some(observe) = on_authoritative.take()
+        {
+            observe(candidate.engine());
+        }
         while candidate.engine().tick() < end {
             let tick = candidate.engine().tick();
             let peers = pending
@@ -196,6 +226,9 @@ impl PredictedClient {
         let corrected = sim.engine().tick() == candidate.engine().tick()
             && sim.engine().state_hash()? != candidate.engine().state_hash()?;
         *sim.engine_mut() = candidate.engine;
+        if let Some(observe) = on_authoritative.take() {
+            observe(sim.engine());
+        }
         self.pending = pending;
         self.last_tick = frame.checkpoint.tick;
         self.last_checksum = frame.checkpoint.checksum.clone();
