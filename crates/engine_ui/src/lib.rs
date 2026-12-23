@@ -26,6 +26,7 @@ pub mod ui_viewport;
 pub mod ui_visual;
 pub mod ui_widgets;
 pub mod ui_world_anchor;
+pub(crate) mod ui_world_read;
 
 pub use ui::*;
 pub use ui_bitmap_font::*;

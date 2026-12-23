@@ -58,16 +58,18 @@ fn tick(
     };
     Ok((travel, canonical(turn)))
 }
-#[allow(clippy::too_many_arguments)]
 pub(super) fn displacement<W: crate::world_read::AnimWorldRead>(
     world: &W,
     id: &str,
-    graph: &AnimationBlendGraph,
-    definition: &RootMotion,
-    state: &AnimationBlendState,
-    previous: &BTreeMap<String, BlendClipState>,
-    advanced: bool,
+    input: super::DisplacementInput<'_>,
 ) -> Result<([f32; 3], f32, [f32; 4]), String> {
+    let super::DisplacementInput {
+        graph,
+        definition,
+        state,
+        previous,
+        advanced,
+    } = input;
     let joint = source(world, id, definition)?;
     if previous.len() != state.clips.len() || previous.keys().ne(state.clips.keys()) {
         return Err(

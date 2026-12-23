@@ -1,6 +1,7 @@
 //! Destination sampling and admission. Geometry is a device observation;
 //! IDs/content pins are rechecked at the fixed tick without re-hit-testing.
 use super::*;
+use crate::ui_world_read::{UiReadView, UiWorldRead};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -23,34 +24,17 @@ pub struct UiDropDestination {
     pub axis: UiDropAxis,
 }
 
-pub(super) fn validate_owner(
-    source: UiSource<'_>,
+pub(super) fn validate_owner<S: UiReadView + ?Sized>(
+    source: &S,
     id: &str,
     target: &UiDropTarget,
 ) -> Result<(), String> {
-    if !source.has_ui(id) {
+    if !source.has_ui_entity(id)? {
         return Err("Drop target requires UI".into());
     }
     if target.item_axis.is_some()
         && source
-            .component::<crate::UiWidget>(id, crate::UI_WIDGET)?
-            .is_none_or(|w| !matches!(w.control, crate::UiWidgetKind::Collection { .. }))
-    {
-        return Err("Item drop target requires a collection widget".into());
-    }
-    Ok(())
-}
-
-pub(super) fn validate_owner_read(
-    world: &engine_core::ReadWorld<'_>,
-    id: &str,
-    target: &UiDropTarget,
-) -> Result<(), String> {
-    if world.get::<crate::UiElement>(id)?.is_none() {
-        return Err("Drop target requires UI".into());
-    }
-    if target.item_axis.is_some()
-        && crate::ui_source::read_world_component::<crate::UiWidget>(world, id)?
+            .component_checked::<crate::UiWidget>(id, crate::UI_WIDGET)?
             .is_none_or(|w| !matches!(w.control, crate::UiWidgetKind::Collection { .. }))
     {
         return Err("Item drop target requires a collection widget".into());
@@ -131,38 +115,8 @@ pub(super) fn same_owner_valid(event: &UiDragEvent) -> bool {
     }
 }
 
-pub(super) fn destination_matches(
-    world: &EngineWorld,
-    event: &UiDragEvent,
-    target: &UiDropTarget,
-) -> bool {
-    match (target.item_axis, &event.destination) {
-        (None, None) => true,
-        (Some(axis), Some(destination)) if axis == destination.axis => {
-            let Some(widget) = event
-                .target
-                .as_ref()
-                .and_then(|id| world.get::<crate::UiWidget>(id))
-            else {
-                return false;
-            };
-            let crate::UiWidgetKind::Collection { collection } = &widget.control else {
-                return false;
-            };
-            !widget.disabled
-                && !widget.read_only
-                && collection.source() == destination.item.source
-                && collection
-                    .items
-                    .iter()
-                    .any(|i| i.id == destination.item.id && !i.disabled)
-        }
-        _ => false,
-    }
-}
-
-pub(super) fn destination_matches_read(
-    world: &engine_core::ReadWorld<'_>,
+pub(super) fn destination_matches<W: UiWorldRead>(
+    world: &W,
     event: &UiDragEvent,
     target: &UiDropTarget,
 ) -> Result<bool, String> {
@@ -197,7 +151,7 @@ pub(super) fn scene_diagnostics(scene: &engine_model::Scene) -> Vec<engine_model
         .filter_map(|(id, entity)| {
             let target: UiDropTarget =
                 serde_json::from_value(entity.components.get(UI_DROP_TARGET)?.clone()).ok()?;
-            validate_owner(UiSource::Scene(scene), id, &target)
+            validate_owner(&UiSource::Scene(scene), id, &target)
                 .err()
                 .map(|message| {
                     engine_model::Diagnostic::new(

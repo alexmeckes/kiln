@@ -320,6 +320,36 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     }
     validate_world(world)
 }
+fn select_transition(
+    machine: &AnimationMachine,
+    parameters: &AnimationParameters,
+    old: &str,
+) -> Result<Option<(usize, String, String, u32)>, String> {
+    let mut chosen: Option<(usize, &AnimationTransition)> = None;
+    for (index, transition) in machine.transitions.iter().enumerate() {
+        if transition.from != "*" && transition.from != old {
+            continue;
+        }
+        let mut matched = true;
+        for condition in &transition.conditions {
+            matched &= compare(condition, parameters)?;
+        }
+        if matched && chosen.is_none_or(|(_, best)| transition.priority > best.priority) {
+            chosen = Some((index, transition));
+        }
+    }
+    Ok(chosen
+        .filter(|(_, transition)| transition.to != old)
+        .map(|(index, transition)| {
+            (
+                index,
+                transition.to.clone(),
+                machine.states[&transition.to].clip.clone(),
+                machine.blend_ticks,
+            )
+        }))
+}
+
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     if !world.has_component_type::<AnimationMachine>() {
         return Ok(());
@@ -335,31 +365,9 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             .unwrap()
             .state
             .clone();
-        let mut chosen: Option<(usize, &AnimationTransition)> = None;
-        for (index, transition) in machine.transitions.iter().enumerate() {
-            if transition.from != "*" && transition.from != old {
-                continue;
-            }
-            let mut matched = true;
-            for condition in &transition.conditions {
-                matched &= compare(condition, parameters)?;
-            }
-            if matched && chosen.is_none_or(|(_, best)| transition.priority > best.priority) {
-                chosen = Some((index, transition));
-            }
-        }
-        let chosen =
-            chosen
-                .filter(|(_, transition)| transition.to != old)
-                .map(|(index, transition)| {
-                    (
-                        index,
-                        transition.to.clone(),
-                        machine.states[&transition.to].clip.clone(),
-                        machine.blend_ticks,
-                    )
-                });
-        if let Some((index, next, clip, blend_ticks)) = chosen {
+        if let Some((index, next, clip, blend_ticks)) =
+            select_transition(machine, parameters, &old)?
+        {
             restart_rig(world, &id, &clip, blend_ticks)?;
             let reason = format!("transition[{index}]: {old} -> {next}");
             world.insert(
@@ -387,14 +395,13 @@ pub(crate) fn update_parallel(
     }
     let mut machine_states = Vec::new();
     let mut rig_states = Vec::new();
-    let mut transforms = BTreeMap::new();
-    let mut modifiers = Vec::new();
+    let mut pending_rig = crate::rig::PendingRigStart::default();
 
     for (id, machine) in world.iter::<AnimationMachine>()? {
         if !world.is_entity_active(id)? {
             continue;
         }
-        let mut pending_rig_state: Option<RigState> = None;
+        pending_rig.rig_state = None;
         let mut pending_machine_state: Option<AnimationMachineState> = None;
         if world.get::<AnimationMachineState>(id)?.is_none() {
             crate::rig::start_parallel(
@@ -403,9 +410,7 @@ pub(crate) fn update_parallel(
                 &machine.states[&machine.initial].clip,
                 0,
                 false,
-                &mut pending_rig_state,
-                &mut transforms,
-                &mut modifiers,
+                &mut pending_rig,
             )?;
             pending_machine_state = Some(AnimationMachineState {
                 state: machine.initial.clone(),
@@ -424,41 +429,10 @@ pub(crate) fn update_parallel(
             .unwrap()
             .state
             .clone();
-        let mut chosen: Option<(usize, &AnimationTransition)> = None;
-        for (index, transition) in machine.transitions.iter().enumerate() {
-            if transition.from != "*" && transition.from != old {
-                continue;
-            }
-            let mut matched = true;
-            for condition in &transition.conditions {
-                matched &= compare(condition, parameters)?;
-            }
-            if matched && chosen.is_none_or(|(_, best)| transition.priority > best.priority) {
-                chosen = Some((index, transition));
-            }
-        }
-        let chosen =
-            chosen
-                .filter(|(_, transition)| transition.to != old)
-                .map(|(index, transition)| {
-                    (
-                        index,
-                        transition.to.clone(),
-                        machine.states[&transition.to].clip.clone(),
-                        machine.blend_ticks,
-                    )
-                });
-        if let Some((index, next, clip, blend_ticks)) = chosen {
-            crate::rig::start_parallel(
-                world,
-                id,
-                &clip,
-                blend_ticks,
-                true,
-                &mut pending_rig_state,
-                &mut transforms,
-                &mut modifiers,
-            )?;
+        if let Some((index, next, clip, blend_ticks)) =
+            select_transition(machine, parameters, &old)?
+        {
+            crate::rig::start_parallel(world, id, &clip, blend_ticks, true, &mut pending_rig)?;
             let reason = format!("transition[{index}]: {old} -> {next}");
             pending_machine_state = Some(AnimationMachineState {
                 state: next,
@@ -469,7 +443,7 @@ pub(crate) fn update_parallel(
             });
             out.emit("animation.transition", id, None, reason);
         }
-        if let Some(rig_state) = pending_rig_state {
+        if let Some(rig_state) = pending_rig.rig_state.take() {
             rig_states.push((id.to_owned(), rig_state));
         }
         if let Some(machine_state) = pending_machine_state {
@@ -479,11 +453,11 @@ pub(crate) fn update_parallel(
     if !rig_states.is_empty() {
         out.set_components(rig_states)?;
     }
-    for m in modifiers {
+    for m in pending_rig.modifiers {
         m.commit_parallel(out)?;
     }
-    if !transforms.is_empty() {
-        out.set_components(transforms.into_iter().collect())?;
+    if !pending_rig.transforms.is_empty() {
+        out.set_components(pending_rig.transforms.into_iter().collect())?;
     }
     if !machine_states.is_empty() {
         out.set_components(machine_states)?;

@@ -1,5 +1,7 @@
 //! Pure pose evaluation shared by playback and exact restore validation.
 use super::*;
+use crate::Rig;
+use engine_core::{EngineWorld, Transform};
 use glam::{Quat, Vec3};
 
 type Pose = BTreeMap<String, Transform>;
@@ -481,23 +483,44 @@ impl CompactBlendWeights {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct DenseEvalInput<'a> {
+    pub(super) bindings_valid: bool,
+    pub(super) leaf_ticks: &'a [(&'a str, u32)],
+    pub(super) sampled_params: &'a [(&'a str, f64)],
+}
+
+pub(super) struct DenseEvalOutput<'a> {
+    pub(super) dst_poses: &'a mut Vec<Transform>,
+    pub(super) dst_weights: &'a mut CompactBlendWeights,
+    pub(super) scratch: &'a mut BlendEvalScratch,
+}
+
 /// Evaluate a blend graph directly against a cached `DenseJoint` slice + pre-resolved
 /// `DenseClipBinding`s into reused `dst_poses` and `dst_weights` buffers with zero heap
 /// allocations in steady state.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_dense_with_scratch(
     graph: &AnimationBlendGraph,
     rig: &Rig,
-    joints: &[crate::rig::DenseJoint],
-    rest_poses: &[Transform],
-    clip_bindings: &[crate::rig::DenseClipBinding],
-    bindings_valid: bool,
-    leaf_ticks: &[(&str, u32)],
-    sampled_params: &[(&str, f64)],
-    dst_poses: &mut Vec<Transform>,
-    dst_weights: &mut CompactBlendWeights,
-    scratch: &mut BlendEvalScratch,
+    dense: crate::rig::DenseRigView<'_>,
+    input: DenseEvalInput<'_>,
+    output: DenseEvalOutput<'_>,
 ) -> Result<(), String> {
+    let crate::rig::DenseRigView {
+        joints,
+        rest_poses,
+        clip_bindings,
+    } = dense;
+    let DenseEvalInput {
+        bindings_valid,
+        leaf_ticks,
+        sampled_params,
+    } = input;
+    let DenseEvalOutput {
+        dst_poses,
+        dst_weights,
+        scratch,
+    } = output;
     let joint_count = joints.len();
     scratch.pose_arena.clear();
     scratch.pose_arena.reserve(graph.nodes.len() * joint_count);
@@ -760,18 +783,20 @@ pub(super) fn evaluate_dense_with_scratch(
 
 /// Validate a live blend graph against its saved `state.weights` and world `Transform`s
 /// directly in `scratch.pose_arena`, eliminating `BTreeMap` allocations for both poses and weights.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn validate_dense_with_scratch(
     world: &EngineWorld,
     id: &str,
     graph: &AnimationBlendGraph,
     rig: &Rig,
-    joints: &[crate::rig::DenseJoint],
-    rest_poses: &[Transform],
-    clip_bindings: &[crate::rig::DenseClipBinding],
+    dense: crate::rig::DenseRigView<'_>,
     state: &AnimationBlendState,
     scratch: &mut BlendEvalScratch,
 ) -> Result<(), String> {
+    let crate::rig::DenseRigView {
+        joints,
+        rest_poses,
+        clip_bindings,
+    } = dense;
     let joint_count = joints.len();
     let bindings_valid = clip_bindings.len() == rig.clips.len();
     scratch.pose_arena.clear();

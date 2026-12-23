@@ -195,20 +195,28 @@ fn raw_pose<W: crate::world_read::AnimWorldRead>(
     fade::apply(world, checked, controller, state, &mut poses)?;
     Ok(poses)
 }
-fn commit(
-    world: &mut EngineWorld,
+struct PreparedControllerCommit {
+    state: AnimationControllerState,
+    blend: AnimationBlendState,
+    root: Option<crate::RootMotionState>,
+    ik: crate::ik::PreparedModifiers,
+    transforms: Vec<(String, Transform)>,
+}
+
+fn prepare_commit<W: crate::world_read::AnimWorldRead>(
+    world: &W,
     checked: &CheckedController<'_>,
     mut state: AnimationControllerState,
     mut blend: AnimationBlendState,
-) -> Result<(), String> {
+) -> Result<PreparedControllerCommit, String> {
     let id = checked.id;
-    let controller = world.get::<AnimationController>(id).unwrap();
+    let controller = world.get::<AnimationController>(id)?.unwrap();
     let node = controller
         .states
         .get(&state.state)
         .ok_or("Unknown controller state")?;
     let graph = &controller.graphs[&node.graph];
-    let rig = world.get::<Rig>(id).unwrap();
+    let rig = world.get::<Rig>(id)?.unwrap();
     crate::animation_blend::validate_clocks(graph, rig, &blend)?;
     validate_sync_clocks(node, rig, &blend.clips)?;
     blend.sampled_parameters =
@@ -243,15 +251,35 @@ fn commit(
     validate_state(&state)?;
     let ik = crate::ik::prepare_sample(world, id, &mut poses)?;
     let joints = &checked.joints;
-    for name in poses.keys() {
-        if world.get::<Transform>(&joints[name].0).is_none() {
+    let mut transforms = Vec::with_capacity(poses.len());
+    for (name, pose) in poses {
+        let joint_id = &joints[&name].0;
+        if world.get::<Transform>(joint_id)?.is_none() {
             return Err("Controller joint missing transform".into());
         }
+        transforms.push((joint_id.clone(), pose));
     }
+    Ok(PreparedControllerCommit {
+        state,
+        blend,
+        root,
+        ik,
+        transforms,
+    })
+}
+
+fn commit(
+    world: &mut EngineWorld,
+    checked: &CheckedController<'_>,
+    state: AnimationControllerState,
+    blend: AnimationBlendState,
+) -> Result<(), String> {
+    let id = checked.id;
+    let prepared = prepare_commit(world, checked, state, blend)?;
     // All preparation is complete. Ordinary engine system-error quarantine still
     // applies if a trusted custom codec fails during the following writes.
-    ik.commit(world)?;
-    if let Some(output) = root {
+    prepared.ik.commit(world)?;
+    if let Some(output) = prepared.root {
         if let Some(slot) = world.get_mut::<crate::RootMotionState>(id) {
             *slot = output;
         } else {
@@ -259,19 +287,121 @@ fn commit(
         }
     }
     if let Some(slot) = world.get_mut::<AnimationBlendState>(id) {
-        *slot = blend;
+        *slot = prepared.blend;
     } else {
-        world.insert(id, blend)?;
+        world.insert(id, prepared.blend)?;
     }
     if let Some(slot) = world.get_mut::<AnimationControllerState>(id) {
-        *slot = state;
+        *slot = prepared.state;
     } else {
-        world.insert(id, state)?;
+        world.insert(id, prepared.state)?;
     }
-    for (name, pose) in poses {
-        *world.get_mut::<Transform>(&joints[&name].0).unwrap() = pose;
+    for (joint_id, pose) in prepared.transforms {
+        *world.get_mut::<Transform>(&joint_id).unwrap() = pose;
     }
     Ok(())
+}
+
+fn initial_controller_state<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    id: &str,
+) -> Result<(AnimationControllerState, AnimationBlendState), String> {
+    let c = world.get::<AnimationController>(id)?.unwrap();
+    let values = world.get::<AnimationParameters>(id)?.unwrap().clone();
+    let blend = initial_blend(
+        &c.graphs[&c.states[&c.initial].graph],
+        c.autoplay,
+        world.tick(),
+    );
+    let state = AnimationControllerState {
+        state: c.initial.clone(),
+        sampled_parameters: values.clone(),
+        decision: decide(
+            c,
+            &c.initial,
+            &values,
+            None,
+            world.tick(),
+            AnimationDecisionKind::Initialize,
+        )?,
+        fade: None,
+        previous_clips: blend.clips.clone(),
+        advanced: false,
+        events: Vec::new(),
+    };
+    Ok((state, blend))
+}
+
+fn advance_controller_tick<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    checked: &CheckedController<'_>,
+    state: &mut AnimationControllerState,
+    blend: &mut AnimationBlendState,
+    tick: u64,
+) -> Result<(), String> {
+    let id = checked.id;
+    let c = world.get::<AnimationController>(id)?.unwrap();
+    let rig = world.get::<Rig>(id)?.unwrap();
+    let values = world.get::<AnimationParameters>(id)?.unwrap().clone();
+    let decision = decide(
+        c,
+        &state.state,
+        &values,
+        progress(state.fade.as_ref()),
+        tick,
+        AnimationDecisionKind::Tick,
+    )?;
+    if decision.taken {
+        let index = decision.selected.unwrap();
+        let transition = &c.transitions[index as usize];
+        let (from_pose, live) = match transition.fade_mode {
+            AnimationFadeMode::Frozen => (raw_pose(world, checked, state, blend)?, None),
+            AnimationFadeMode::Live => (
+                BTreeMap::new(),
+                Some(Box::new(AnimationControllerSource {
+                    state: state.state.clone(),
+                    blend: blend.clone(),
+                    previous_clips: blend.clips.clone(),
+                    fade: state.fade.clone(),
+                })),
+            ),
+        };
+        let old_clips = blend.clips.clone();
+        state.state = transition.to.clone();
+        let node = &c.states[&state.state];
+        *blend = initial_blend(&c.graphs[&node.graph], true, tick);
+        if let AnimationTransitionSync::Phase {
+            source_leaf,
+            target_leaf,
+        } = &transition.sync
+        {
+            let old = &old_clips[source_leaf];
+            let source_duration = rig.clips[&old.clip].duration_ticks;
+            let target = blend
+                .clips
+                .get_mut(target_leaf)
+                .ok_or("Phase target leaf missing")?;
+            let clip = &rig.clips[&target.clip];
+            target.position_ticks = ((old.position_ticks as u64 * clip.duration_ticks as u64)
+                / source_duration as u64) as u32;
+            if clip.looped && target.position_ticks == clip.duration_ticks {
+                target.position_ticks = 0;
+            }
+        }
+        clock::synchronize(node, rig, &mut blend.clips)?;
+        state.fade = (transition.blend_ticks > 0).then_some(AnimationControllerFade {
+            transition: index,
+            from_pose,
+            elapsed_ticks: 0,
+            live,
+        });
+    }
+    state.sampled_parameters = values;
+    state.decision = decision;
+    state.previous_clips = blend.clips.clone();
+    state.advanced = true;
+    blend.clips = advance_clocks(&c.states[&state.state], rig, &state.previous_clips)?;
+    fade::advance(c, rig, &mut state.fade, true)
 }
 fn ensure_with_joints<'id>(
     world: &mut EngineWorld,
@@ -306,29 +436,7 @@ fn reset_with_joints<'id>(
     joints: crate::rig::RigJoints,
 ) -> Result<CheckedController<'id>, String> {
     let checked = definitions_with_joints(world, id, joints)?;
-    let c = world.get::<AnimationController>(id).unwrap();
-    let values = world.get::<AnimationParameters>(id).unwrap().clone();
-    let blend = initial_blend(
-        &c.graphs[&c.states[&c.initial].graph],
-        c.autoplay,
-        world.tick(),
-    );
-    let state = AnimationControllerState {
-        state: c.initial.clone(),
-        sampled_parameters: values.clone(),
-        decision: decide(
-            c,
-            &c.initial,
-            &values,
-            None,
-            world.tick(),
-            AnimationDecisionKind::Initialize,
-        )?,
-        fade: None,
-        previous_clips: blend.clips.clone(),
-        advanced: false,
-        events: Vec::new(),
-    };
+    let (state, blend) = initial_controller_state(world, id)?;
     commit(world, &checked, state, blend)?;
     Ok(checked)
 }
@@ -445,69 +553,8 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             }
         }
         let mut blend = world.get::<AnimationBlendState>(&id).unwrap().clone();
-        let c = world.get::<AnimationController>(&id).unwrap();
-        let rig = world.get::<Rig>(&id).unwrap();
         let mut state = world.get::<AnimationControllerState>(&id).unwrap().clone();
-        let values = world.get::<AnimationParameters>(&id).unwrap().clone();
-        let decision = decide(
-            c,
-            &state.state,
-            &values,
-            progress(state.fade.as_ref()),
-            context.tick,
-            AnimationDecisionKind::Tick,
-        )?;
-        if decision.taken {
-            let index = decision.selected.unwrap();
-            let transition = &c.transitions[index as usize];
-            let (from_pose, live) = match transition.fade_mode {
-                AnimationFadeMode::Frozen => (raw_pose(world, &checked, &state, &blend)?, None),
-                AnimationFadeMode::Live => (
-                    BTreeMap::new(),
-                    Some(Box::new(AnimationControllerSource {
-                        state: state.state.clone(),
-                        blend: blend.clone(),
-                        previous_clips: blend.clips.clone(),
-                        fade: state.fade.clone(),
-                    })),
-                ),
-            };
-            let old_clips = blend.clips.clone();
-            state.state = transition.to.clone();
-            let node = &c.states[&state.state];
-            blend = initial_blend(&c.graphs[&node.graph], true, context.tick);
-            if let AnimationTransitionSync::Phase {
-                source_leaf,
-                target_leaf,
-            } = &transition.sync
-            {
-                let old = &old_clips[source_leaf];
-                let source_duration = rig.clips[&old.clip].duration_ticks;
-                let target = blend
-                    .clips
-                    .get_mut(target_leaf)
-                    .ok_or("Phase target leaf missing")?;
-                let clip = &rig.clips[&target.clip];
-                target.position_ticks = ((old.position_ticks as u64 * clip.duration_ticks as u64)
-                    / source_duration as u64) as u32;
-                if clip.looped && target.position_ticks == clip.duration_ticks {
-                    target.position_ticks = 0;
-                }
-            }
-            clock::synchronize(node, rig, &mut blend.clips)?;
-            state.fade = (transition.blend_ticks > 0).then_some(AnimationControllerFade {
-                transition: index,
-                from_pose,
-                elapsed_ticks: 0,
-                live,
-            });
-        }
-        state.sampled_parameters = values;
-        state.decision = decision;
-        state.previous_clips = blend.clips.clone();
-        state.advanced = true;
-        blend.clips = advance_clocks(&c.states[&state.state], rig, &state.previous_clips)?;
-        fade::advance(c, rig, &mut state.fade, true)?;
+        advance_controller_tick(world, &checked, &mut state, &mut blend, context.tick)?;
         commit(world, &checked, state, blend)?;
         let (transition_json, events) = {
             let state = world.get::<AnimationControllerState>(&id).unwrap();
@@ -552,75 +599,6 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     }
     Ok(())
 }
-#[allow(clippy::type_complexity)]
-fn prepare_commit_read(
-    world: &engine_core::ReadWorld<'_>,
-    checked: &CheckedController<'_>,
-    mut state: AnimationControllerState,
-    mut blend: AnimationBlendState,
-) -> Result<
-    (
-        AnimationControllerState,
-        AnimationBlendState,
-        Option<crate::RootMotionState>,
-        crate::ik::PreparedModifiers,
-        Vec<(String, Transform)>,
-    ),
-    String,
-> {
-    let id = checked.id;
-    let controller = world.get::<AnimationController>(id)?.unwrap();
-    let node = controller
-        .states
-        .get(&state.state)
-        .ok_or("Unknown controller state")?;
-    let graph = &controller.graphs[&node.graph];
-    let rig = world.get::<Rig>(id)?.unwrap();
-    crate::animation_blend::validate_clocks(graph, rig, &blend)?;
-    validate_sync_clocks(node, rig, &blend.clips)?;
-    blend.sampled_parameters =
-        crate::animation_blend::parameters(graph, &state.sampled_parameters)?;
-    blend.sampled_tick = world.tick();
-    let (mut poses, weights) = checked.evaluate(world, graph, &blend)?;
-    blend.weights = weights;
-    let root = crate::root_motion::prepare_sample_for_graph(
-        world,
-        id,
-        graph,
-        &blend,
-        state.advanced.then_some(&state.previous_clips),
-        &mut poses,
-    )?;
-    fade::prepare(
-        world,
-        checked,
-        controller,
-        &state.sampled_parameters,
-        &mut state.fade,
-    )?;
-    fade::apply(world, checked, controller, &state, &mut poses)?;
-    state.events = clock::events(
-        node,
-        rig,
-        &state.previous_clips,
-        &blend.clips,
-        state.advanced,
-        &state.sampled_parameters,
-    )?;
-    validate_state(&state)?;
-    let ik = crate::ik::prepare_sample(world, id, &mut poses)?;
-    let joints = &checked.joints;
-    let mut transforms = Vec::with_capacity(poses.len());
-    for (name, pose) in poses {
-        let joint_id = &joints[&name].0;
-        if world.get::<Transform>(joint_id)?.is_none() {
-            return Err("Controller joint missing transform".into());
-        }
-        transforms.push((joint_id.clone(), pose));
-    }
-    Ok((state, blend, root, ik, transforms))
-}
-
 pub(crate) fn update_parallel(
     world: &engine_core::ReadWorld<'_>,
     context: &TickContext,
@@ -648,32 +626,14 @@ pub(crate) fn update_parallel(
         ) {
             (None, None) => {
                 let checked = definitions_with_joints(world, &id, joints)?;
-                let c = world.get::<AnimationController>(&id)?.unwrap();
-                let values = world.get::<AnimationParameters>(&id)?.unwrap().clone();
-                let blend = initial_blend(
-                    &c.graphs[&c.states[&c.initial].graph],
-                    c.autoplay,
-                    world.tick(),
-                );
-                let state = AnimationControllerState {
-                    state: c.initial.clone(),
-                    sampled_parameters: values.clone(),
-                    decision: decide(
-                        c,
-                        &c.initial,
-                        &values,
-                        None,
-                        world.tick(),
-                        AnimationDecisionKind::Initialize,
-                    )?,
-                    fade: None,
-                    previous_clips: blend.clips.clone(),
-                    advanced: false,
-                    events: Vec::new(),
-                };
-                let (state, blend, root, ik, transforms) =
-                    prepare_commit_read(world, &checked, state, blend)?;
-                (checked, state, blend, Some((root, ik, transforms)))
+                let (state, blend) = initial_controller_state(world, &id)?;
+                let prepared = prepare_commit(world, &checked, state, blend)?;
+                (
+                    checked,
+                    prepared.state,
+                    prepared.blend,
+                    Some((prepared.root, prepared.ik, prepared.transforms)),
+                )
             }
             (Some(state), Some(blend)) => {
                 let checked = validate_owner_with_joints(world, &id, joints)?;
@@ -723,89 +683,27 @@ pub(crate) fn update_parallel(
             continue;
         }
 
-        let c = world.get::<AnimationController>(&id)?.unwrap();
-        let rig = world.get::<Rig>(&id)?.unwrap();
-        let values = world.get::<AnimationParameters>(&id)?.unwrap().clone();
-        let decision = decide(
-            c,
-            &state.state,
-            &values,
-            progress(state.fade.as_ref()),
-            context.tick,
-            AnimationDecisionKind::Tick,
-        )?;
-        if decision.taken {
-            let index = decision.selected.unwrap();
-            let transition = &c.transitions[index as usize];
-            let (from_pose, live) = match transition.fade_mode {
-                AnimationFadeMode::Frozen => (raw_pose(world, &checked, &state, &blend)?, None),
-                AnimationFadeMode::Live => (
-                    BTreeMap::new(),
-                    Some(Box::new(AnimationControllerSource {
-                        state: state.state.clone(),
-                        blend: blend.clone(),
-                        previous_clips: blend.clips.clone(),
-                        fade: state.fade.clone(),
-                    })),
-                ),
-            };
-            let old_clips = blend.clips.clone();
-            state.state = transition.to.clone();
-            let node = &c.states[&state.state];
-            blend = initial_blend(&c.graphs[&node.graph], true, context.tick);
-            if let AnimationTransitionSync::Phase {
-                source_leaf,
-                target_leaf,
-            } = &transition.sync
-            {
-                let old = &old_clips[source_leaf];
-                let source_duration = rig.clips[&old.clip].duration_ticks;
-                let target = blend
-                    .clips
-                    .get_mut(target_leaf)
-                    .ok_or("Phase target leaf missing")?;
-                let clip = &rig.clips[&target.clip];
-                target.position_ticks = ((old.position_ticks as u64 * clip.duration_ticks as u64)
-                    / source_duration as u64) as u32;
-                if clip.looped && target.position_ticks == clip.duration_ticks {
-                    target.position_ticks = 0;
-                }
-            }
-            clock::synchronize(node, rig, &mut blend.clips)?;
-            state.fade = (transition.blend_ticks > 0).then_some(AnimationControllerFade {
-                transition: index,
-                from_pose,
-                elapsed_ticks: 0,
-                live,
-            });
-        }
-        state.sampled_parameters = values;
-        state.decision = decision;
-        state.previous_clips = blend.clips.clone();
-        state.advanced = true;
-        blend.clips = advance_clocks(&c.states[&state.state], rig, &state.previous_clips)?;
-        fade::advance(c, rig, &mut state.fade, true)?;
+        advance_controller_tick(world, &checked, &mut state, &mut blend, context.tick)?;
 
-        let (state, blend, root, ik, transforms) =
-            prepare_commit_read(world, &checked, state, blend)?;
-        let transition_json = if state.decision.taken {
-            Some(serde_json::to_string(&state.decision).map_err(|e| e.to_string())?)
+        let prepared = prepare_commit(world, &checked, state, blend)?;
+        let transition_json = if prepared.state.decision.taken {
+            Some(serde_json::to_string(&prepared.state.decision).map_err(|e| e.to_string())?)
         } else {
             None
         };
-        let events = if state.events.is_empty() {
+        let events = if prepared.state.events.is_empty() {
             Vec::new()
         } else {
-            state.events.clone()
+            prepared.state.events.clone()
         };
 
-        ik.commit_parallel(out)?;
-        if let Some(root) = root {
+        prepared.ik.commit_parallel(out)?;
+        if let Some(root) = prepared.root {
             root_states.push((id.clone(), root));
         }
-        blend_states.push((id.clone(), blend));
-        controller_states.push((id.clone(), state));
-        transform_writes.extend(transforms);
+        blend_states.push((id.clone(), prepared.blend));
+        controller_states.push((id.clone(), prepared.state));
+        transform_writes.extend(prepared.transforms);
 
         if let Some(payload) = transition_json {
             out.emit("animation.controller.transition", &id, None, payload);
