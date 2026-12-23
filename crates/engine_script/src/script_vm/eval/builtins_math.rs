@@ -1,6 +1,6 @@
 //! Deterministic `libm` scalar math, easing, interpolation, and vector builtins.
 
-use super::expr::{
+use super::args::{
     expect_1_num, expect_2_nums, expect_3_nums, expect_4_nums, expect_5_nums, shortest_angle_delta,
 };
 use super::{EvalError, Evaluator, ScriptHost, VmValue};

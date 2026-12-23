@@ -1,7 +1,7 @@
 //! Deterministic RNG, cooldowns, persistent variables, game blackboard globals,
 //! inputs, signals, events, audio cues, visual styling, HUD text, and camera shake builtins.
 
-use super::expr::{expect_1_num, expect_1_str, expect_3_nums, expect_4_nums, expect_key_arg};
+use super::args::{expect_1_num, expect_1_str, expect_3_nums, expect_4_nums, expect_key_arg};
 use super::{EvalError, Evaluator, ScriptHost, VmValue, deterministic_rand_f32, splitmix64_mix};
 use crate::script_vm::compiler::WorldBuiltin;
 use crate::script_vm::parser::Span;

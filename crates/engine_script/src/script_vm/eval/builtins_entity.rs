@@ -1,7 +1,7 @@
 //! Entity identity, transform, hierarchy, spatial query, visibility, activation,
 //! and dynamic primitive spawn/despawn builtins.
 
-use super::expr::{
+use super::args::{
     expect_0, expect_1_num, expect_1_str, expect_3_nums, expect_opt_1_str_or_self,
     expect_vec3_or_3_nums,
 };
