@@ -2,6 +2,34 @@ use super::*;
 use engine_core::{EngineBuilder, EngineWorld, InputState, SystemDescriptor, TickContext};
 use engine_model::{EntityDef, Scene};
 const MIXER: &str = "a0d10000-0000-4000-8000-000000000001";
+const MAX_PREVIEW_SCRATCH_CAP: usize = 128;
+
+thread_local! {
+    static PREVIEW_CMD_SCRATCH: std::cell::RefCell<Vec<AudioPreviewCommand>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn with_preview_scratch<R>(f: impl FnOnce(&mut Vec<AudioPreviewCommand>) -> R) -> R {
+    let mut buf = PREVIEW_CMD_SCRATCH
+        .try_with(|cell| {
+            cell.try_borrow_mut()
+                .map(|mut slot| std::mem::take(&mut *slot))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let result = f(&mut buf);
+    buf.clear();
+    if buf.capacity() > MAX_PREVIEW_SCRATCH_CAP {
+        buf.shrink_to_fit();
+    }
+    let _ = PREVIEW_CMD_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = buf;
+        }
+    });
+    result
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AudioPreviewCommand {
@@ -61,39 +89,75 @@ pub struct AudioMixerPreview {
 struct Commands {
     entries: Vec<AudioPreviewCommand>,
 }
+fn commands_wire_eligible(commands: &Commands) -> bool {
+    const SAFE_WIRE_U64: u64 = 9_007_199_254_740_991;
+    commands.entries.iter().all(|cmd| match cmd {
+        AudioPreviewCommand::Play { options, .. } => {
+            validation::f32_wire_safe(options.gain)
+                && options
+                    .position
+                    .is_none_or(|p| p.iter().copied().all(validation::f32_wire_safe))
+        }
+        AudioPreviewCommand::Bus { gain, .. } => validation::f32_wire_safe(*gain),
+        AudioPreviewCommand::Stop { voice, .. } => *voice <= SAFE_WIRE_U64,
+        AudioPreviewCommand::BusFlags { .. }
+        | AudioPreviewCommand::Music { .. }
+        | AudioPreviewCommand::Pause { .. } => true,
+    })
+}
 fn apply(world: &mut EngineWorld, at: u32) -> Result<(), String> {
-    let commands = world
-        .resource::<Commands>()
-        .ok_or("Missing audio preview commands")?
-        .entries
-        .clone();
-    for command in commands.iter().filter(|c| c.at() == at) {
-        match command {
-            AudioPreviewCommand::Play { cue, options, .. } => {
-                play_cue(world, MIXER, cue, options.clone())?;
-            }
-            AudioPreviewCommand::Bus {
-                bus,
-                gain,
-                fade_ticks,
-                ..
-            } => set_audio_bus(world, MIXER, bus, *gain, *fade_ticks)?,
-            AudioPreviewCommand::BusFlags {
-                bus, mute, solo, ..
-            } => set_audio_bus_flags(world, MIXER, bus, *mute, *solo)?,
-            AudioPreviewCommand::Music {
-                state,
-                quantize_ticks,
-                fade_ticks,
-                ..
-            } => set_music_state(world, MIXER, state, *quantize_ticks, *fade_ticks)?,
-            AudioPreviewCommand::Pause { paused, .. } => {
-                set_audio_mixer_paused(world, MIXER, *paused)?
-            }
-            AudioPreviewCommand::Stop { voice, .. } => stop_audio_voice(world, MIXER, *voice)?,
+    {
+        let entries = &world
+            .resource::<Commands>()
+            .ok_or("Missing audio preview commands")?
+            .entries;
+        let start = entries.partition_point(|c| c.at() < at);
+        if start >= entries.len() || entries[start].at() != at {
+            return Ok(());
         }
     }
-    Ok(())
+    with_preview_scratch(|batch| {
+        batch.clear();
+        {
+            let entries = &world
+                .resource::<Commands>()
+                .ok_or("Missing audio preview commands")?
+                .entries;
+            let start = entries.partition_point(|c| c.at() < at);
+            let mut end = start;
+            while end < entries.len() && entries[end].at() == at {
+                end += 1;
+            }
+            batch.extend_from_slice(&entries[start..end]);
+        }
+        for command in batch.iter() {
+            match command {
+                AudioPreviewCommand::Play { cue, options, .. } => {
+                    play_cue(world, MIXER, cue, options.clone())?;
+                }
+                AudioPreviewCommand::Bus {
+                    bus,
+                    gain,
+                    fade_ticks,
+                    ..
+                } => set_audio_bus(world, MIXER, bus, *gain, *fade_ticks)?,
+                AudioPreviewCommand::BusFlags {
+                    bus, mute, solo, ..
+                } => set_audio_bus_flags(world, MIXER, bus, *mute, *solo)?,
+                AudioPreviewCommand::Music {
+                    state,
+                    quantize_ticks,
+                    fade_ticks,
+                    ..
+                } => set_music_state(world, MIXER, state, *quantize_ticks, *fade_ticks)?,
+                AudioPreviewCommand::Pause { paused, .. } => {
+                    set_audio_mixer_paused(world, MIXER, *paused)?
+                }
+                AudioPreviewCommand::Stop { voice, .. } => stop_audio_voice(world, MIXER, *voice)?,
+            }
+        }
+        Ok(())
+    })
 }
 fn startup(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     apply(world, 0)
@@ -195,6 +259,10 @@ pub fn preview_audio_mixer(
         },
         |_| Ok(()),
     )?;
+    builder.enable_runtime_resource_hash::<Commands>(
+        "audio.preview_commands@1",
+        commands_wire_eligible,
+    )?;
     builder.add_startup_system(
         SystemDescriptor::new("audio.preview.initialize").after("features.initialize"),
         startup,
@@ -205,9 +273,13 @@ pub fn preview_audio_mixer(
     )?;
     let mut run = builder.build(scene, 0)?;
     run.advance(ticks, InputState::default())?;
+    let mixer_handle = run
+        .world()
+        .entity_handle(MIXER)
+        .ok_or("Preview mixer entity missing")?;
     let state = run
         .world()
-        .get::<AudioMixerState>(MIXER)
+        .get_by_handle::<AudioMixerState>(mixer_handle)
         .ok_or("Preview mixer state missing")?
         .clone();
     let mix = extract_audio_mix(run.world())?.ok_or("Preview mixer projection missing")?;

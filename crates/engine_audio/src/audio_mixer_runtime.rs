@@ -5,37 +5,31 @@ use super::{
     MusicState, MusicTransition, SoundCue, audio_mixer_source_hash, validate_audio_mixer,
     validate_world, validation,
 };
-use engine_core::{EngineWorld, MAX_TICK, TickContext};
+use engine_core::{EngineWorld, EntityHandle, MAX_TICK, TickContext};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::ops::Deref;
 use std::sync::Arc;
 
-const MAX_AUDIO_MIXER_IDS_CAP: usize = 64;
+const MAX_AUDIO_MIXER_HANDLES_CAP: usize = 64;
 const MAX_FINISHED_VOICES_CAP: usize = 256;
 const MAX_AUDIO_EVENT_MSG_CAP: usize = 64;
+const MAX_AUDIO_ENTITY_ID_CAP: usize = 64;
 
 #[derive(Default)]
 struct AudioMixerRuntimeScratch {
-    mixer_ids: Vec<String>,
+    mixer_handles: Vec<EntityHandle>,
     finished_voices: Vec<u64>,
     event_msg: String,
+    entity_id: String,
 }
 
 impl AudioMixerRuntimeScratch {
     fn reset_and_cap(&mut self) {
-        if self.mixer_ids.len() > MAX_AUDIO_MIXER_IDS_CAP {
-            self.mixer_ids.truncate(MAX_AUDIO_MIXER_IDS_CAP);
-        }
-        if self.mixer_ids.capacity() > MAX_AUDIO_MIXER_IDS_CAP {
-            self.mixer_ids.shrink_to_fit();
-        }
-        for id in &mut self.mixer_ids {
-            id.clear();
-            if id.capacity() > 64 {
-                id.shrink_to_fit();
-            }
+        self.mixer_handles.clear();
+        if self.mixer_handles.capacity() > MAX_AUDIO_MIXER_HANDLES_CAP {
+            self.mixer_handles.shrink_to_fit();
         }
         self.finished_voices.clear();
         if self.finished_voices.capacity() > MAX_FINISHED_VOICES_CAP {
@@ -45,18 +39,11 @@ impl AudioMixerRuntimeScratch {
         if self.event_msg.capacity() > MAX_AUDIO_EVENT_MSG_CAP {
             self.event_msg.shrink_to_fit();
         }
+        self.entity_id.clear();
+        if self.entity_id.capacity() > MAX_AUDIO_ENTITY_ID_CAP {
+            self.entity_id.shrink_to_fit();
+        }
     }
-}
-
-fn push_reused_id(ids: &mut Vec<String>, count: &mut usize, id: &str) {
-    if *count < ids.len() {
-        let slot = &mut ids[*count];
-        slot.clear();
-        slot.push_str(id);
-    } else {
-        ids.push(id.to_owned());
-    }
-    *count += 1;
 }
 
 thread_local! {
@@ -87,7 +74,7 @@ fn audio_mixer_scratch_caps() -> (usize, usize, usize) {
     AUDIO_MIXER_RUNTIME_SCRATCH.with(|cell| {
         let scratch = cell.borrow();
         (
-            scratch.mixer_ids.capacity(),
+            scratch.mixer_handles.capacity(),
             scratch.finished_voices.capacity(),
             scratch.event_msg.capacity(),
         )
@@ -172,12 +159,12 @@ impl AdmittedMixer {
         validation::validate_admitted_pair(&self.source, &self.hash, state)
     }
 }
-fn admitted_source_with_hit(
+fn admitted_source_with_hit_handle(
     world: &EngineWorld,
-    id: &str,
+    handle: EntityHandle,
 ) -> Result<(Arc<AdmittedMixer>, bool), String> {
     let source = world
-        .get::<AudioMixer>(id)
+        .get_by_handle::<AudioMixer>(handle)
         .ok_or("Entity has no audio mixer")?;
     if let Some(cached) = world
         .resource::<AudioSourceCache>()
@@ -190,15 +177,18 @@ fn admitted_source_with_hit(
     let hash = audio_mixer_source_hash(source)?;
     Ok((Arc::new(AdmittedMixer::new(source.clone(), hash)), false))
 }
-fn admitted_source(world: &EngineWorld, id: &str) -> Result<Arc<AdmittedMixer>, String> {
-    admitted_source_with_hit(world, id).map(|(source, _)| source)
-}
-pub(super) fn validate_runtime_pair(
+fn admitted_source_handle(
     world: &EngineWorld,
-    id: &str,
+    handle: EntityHandle,
+) -> Result<Arc<AdmittedMixer>, String> {
+    admitted_source_with_hit_handle(world, handle).map(|(source, _)| source)
+}
+pub(super) fn validate_runtime_pair_handle(
+    world: &EngineWorld,
+    handle: EntityHandle,
     state: &AudioMixerState,
 ) -> Result<(), String> {
-    admitted_source(world, id)?.validate(state)
+    admitted_source_handle(world, handle)?.validate(state)
 }
 
 fn next_safe_counter(value: u64) -> Result<u64, String> {
@@ -330,14 +320,14 @@ fn initial_state(admitted: &AdmittedMixer) -> Result<AudioMixerState, String> {
     }
     Ok(state)
 }
-fn load_validated_mixer(
+fn load_validated_mixer_handle(
     world: &mut EngineWorld,
-    id: &str,
+    handle: EntityHandle,
 ) -> Result<(Arc<AdmittedMixer>, AudioMixerState), String> {
     // Commands mutate this detached candidate. Validation and publication happen
     // together below, so an error cannot leak a partially updated mixer state.
-    let (source, hit) = admitted_source_with_hit(world, id)?;
-    let state = match world.get::<AudioMixerState>(id) {
+    let (source, hit) = admitted_source_with_hit_handle(world, handle)?;
+    let state = match world.get_by_handle::<AudioMixerState>(handle) {
         Some(s) => s.clone(),
         None => initial_state(&source)?,
     };
@@ -350,23 +340,9 @@ fn load_validated_mixer(
     }
     Ok((source, state))
 }
-fn empty_audio_mixer_state() -> AudioMixerState {
-    AudioMixerState {
-        source_hash: String::new(),
-        clock: 0,
-        paused: false,
-        next_voice_id: 1,
-        request_counter: 0,
-        buses: BTreeMap::new(),
-        ducks: Vec::new(),
-        voices: Vec::new(),
-        cooldowns: BTreeMap::new(),
-        decisions: Vec::new(),
-        music: None,
-    }
-}
-fn publish_validated_state(
+fn publish_validated_state_handle(
     world: &mut EngineWorld,
+    handle: EntityHandle,
     id: &str,
     source: &AdmittedMixer,
     state: AudioMixerState,
@@ -374,7 +350,7 @@ fn publish_validated_state(
     source.validate(&state)?;
     // The same complete typed validator just ran. Avoid a second JSON encoding
     // on an existing runtime component; initial insertion still uses the registry.
-    if let Some(current) = world.get_mut::<AudioMixerState>(id) {
+    if let Some(current) = world.get_mut_by_handle::<AudioMixerState>(handle) {
         *current = state;
         Ok(())
     } else {
@@ -389,8 +365,9 @@ pub fn inspect_audio_cue(
     cue_name: &str,
     options: &AudioPlayOptions,
 ) -> Result<AudioCueAdmission, String> {
-    let source = admitted_source(world, id)?;
-    let state = match world.get::<AudioMixerState>(id) {
+    let handle = world.entity_handle(id).ok_or("Entity has no audio mixer")?;
+    let source = admitted_source_handle(world, handle)?;
+    let state = match world.get_by_handle::<AudioMixerState>(handle) {
         Some(state) => std::borrow::Cow::Borrowed(state),
         None => std::borrow::Cow::Owned(initial_state(&source)?),
     };
@@ -461,7 +438,8 @@ pub fn play_cue(
     cue_name: &str,
     options: AudioPlayOptions,
 ) -> Result<AudioDecision, String> {
-    let (source, mut state) = load_validated_mixer(world, id)?;
+    let handle = world.entity_handle(id).ok_or("Entity has no audio mixer")?;
+    let (source, mut state) = load_validated_mixer_handle(world, handle)?;
     let allowed = admission(&source, &state, cue_name, &options)?;
     let accepted = allowed.accepted();
     state.request_counter = next_safe_counter(state.request_counter)?;
@@ -502,7 +480,7 @@ pub fn play_cue(
     if state.decisions.len() > MAX_AUDIO_DECISIONS {
         state.decisions.remove(0);
     }
-    publish_validated_state(world, id, &source, state)?;
+    publish_validated_state_handle(world, handle, id, &source, state)?;
     world.emit(
         "audio.cue",
         id,
@@ -512,7 +490,8 @@ pub fn play_cue(
     Ok(decision)
 }
 pub fn stop_audio_voice(world: &mut EngineWorld, id: &str, voice: u64) -> Result<(), String> {
-    let (source, mut state) = load_validated_mixer(world, id)?;
+    let handle = world.entity_handle(id).ok_or("Entity has no audio mixer")?;
+    let (source, mut state) = load_validated_mixer_handle(world, handle)?;
     if state
         .voices
         .iter()
@@ -521,16 +500,17 @@ pub fn stop_audio_voice(world: &mut EngineWorld, id: &str, voice: u64) -> Result
         return Err("Individual synchronized music layers cannot be stopped; use music states or mixer pause".into());
     }
     state.voices.retain(|v| v.id != voice);
-    publish_validated_state(world, id, &source, state)
+    publish_validated_state_handle(world, handle, id, &source, state)
 }
 pub fn set_audio_mixer_paused(
     world: &mut EngineWorld,
     id: &str,
     paused: bool,
 ) -> Result<(), String> {
-    let (source, mut state) = load_validated_mixer(world, id)?;
+    let handle = world.entity_handle(id).ok_or("Entity has no audio mixer")?;
+    let (source, mut state) = load_validated_mixer_handle(world, handle)?;
     state.paused = paused;
-    publish_validated_state(world, id, &source, state)
+    publish_validated_state_handle(world, handle, id, &source, state)
 }
 pub fn set_audio_bus(
     world: &mut EngineWorld,
@@ -542,12 +522,13 @@ pub fn set_audio_bus(
     if !validation::gain(gain) || fade_ticks > MAX_AUDIO_DURATION {
         return Err("Bus gain requires 0..4 and fade <=216000 ticks".into());
     }
-    let (source, mut state) = load_validated_mixer(world, id)?;
+    let handle = world.entity_handle(id).ok_or("Entity has no audio mixer")?;
+    let (source, mut state) = load_validated_mixer_handle(world, handle)?;
     let target = state.buses.get_mut(bus).ok_or("Unknown audio bus")?;
     if target.gain.target != gain {
         target.gain.retarget(gain, fade_ticks);
     }
-    publish_validated_state(world, id, &source, state)
+    publish_validated_state_handle(world, handle, id, &source, state)
 }
 pub fn set_audio_bus_flags(
     world: &mut EngineWorld,
@@ -556,11 +537,12 @@ pub fn set_audio_bus_flags(
     mute: bool,
     solo: bool,
 ) -> Result<(), String> {
-    let (source, mut state) = load_validated_mixer(world, id)?;
+    let handle = world.entity_handle(id).ok_or("Entity has no audio mixer")?;
+    let (source, mut state) = load_validated_mixer_handle(world, handle)?;
     let target = state.buses.get_mut(bus).ok_or("Unknown audio bus")?;
     target.mute = mute;
     target.solo = solo;
-    publish_validated_state(world, id, &source, state)
+    publish_validated_state_handle(world, handle, id, &source, state)
 }
 fn transition(source: &AudioMixer, state: &mut AudioMixerState, target: &str, fade_ticks: u32) {
     let score = source.music.as_ref().unwrap();
@@ -584,7 +566,8 @@ pub fn set_music_state(
     if !(1..=MAX_AUDIO_DURATION).contains(&quantize_ticks) || fade_ticks > MAX_AUDIO_DURATION {
         return Err("Music quantization requires 1..216000 ticks and fade <=216000".into());
     }
-    let (source, mut state) = load_validated_mixer(world, id)?;
+    let handle = world.entity_handle(id).ok_or("Entity has no audio mixer")?;
+    let (source, mut state) = load_validated_mixer_handle(world, handle)?;
     let score = source.music.as_ref().ok_or("Mixer has no music score")?;
     if !score.states.contains_key(target) {
         return Err("Unknown music state".into());
@@ -597,11 +580,11 @@ pub fn set_music_state(
     if music.pending.as_ref().is_some_and(|p| p.state == target)
         || (music.pending.is_none() && music.current == target)
     {
-        return publish_validated_state(world, id, &source, state);
+        return publish_validated_state_handle(world, handle, id, &source, state);
     }
     if music.current == target {
         state.music.as_mut().unwrap().pending = None;
-        return publish_validated_state(world, id, &source, state);
+        return publish_validated_state_handle(world, handle, id, &source, state);
     }
     let remainder = state.clock % quantize_ticks as u64;
     if remainder == 0 {
@@ -618,7 +601,7 @@ pub fn set_music_state(
             fade_ticks,
         });
     }
-    publish_validated_state(world, id, &source, state)
+    publish_validated_state_handle(world, handle, id, &source, state)
 }
 fn update_state(
     source: &AdmittedMixer,
@@ -756,10 +739,22 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     if !world.has_component_type::<AudioMixer>() {
         return validate_world(world);
     }
-    for id in world.query::<AudioMixer>() {
-        let (source, state) = load_validated_mixer(world, &id)?;
-        publish_validated_state(world, &id, &source, state)?;
-    }
+    with_audio_mixer_scratch(|scratch| {
+        scratch.mixer_handles.clear();
+        for (handle, _) in world.iter_handles::<AudioMixer>() {
+            scratch.mixer_handles.push(handle);
+        }
+        for idx in 0..scratch.mixer_handles.len() {
+            let handle = scratch.mixer_handles[idx];
+            let (source, state) = load_validated_mixer_handle(world, handle)?;
+            if let Some(id) = world.entity_id(handle) {
+                scratch.entity_id.clear();
+                scratch.entity_id.push_str(id);
+                publish_validated_state_handle(world, handle, &scratch.entity_id, &source, state)?;
+            }
+        }
+        Ok::<(), String>(())
+    })?;
     validate_world(world)
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
@@ -767,18 +762,26 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         return Ok(());
     }
     with_audio_mixer_scratch(|scratch| {
-        let mut mixer_count = 0usize;
-        for (view, _) in world.iter_views_with::<AudioMixer>() {
-            if view.is_active() {
-                push_reused_id(&mut scratch.mixer_ids, &mut mixer_count, view.id());
+        scratch.mixer_handles.clear();
+        let has_overrides = world.has_activation_overrides();
+        for (handle, _) in world.iter_handles::<AudioMixer>() {
+            let active = if !has_overrides {
+                true
+            } else {
+                world
+                    .entity_view_by_handle(handle)
+                    .is_some_and(|view| view.is_active())
+            };
+            if active {
+                scratch.mixer_handles.push(handle);
             }
         }
-        if mixer_count == 0 {
+        if scratch.mixer_handles.is_empty() {
             return Ok(());
         }
-        for idx in 0..mixer_count {
-            let id = &scratch.mixer_ids[idx];
-            let (source, hit) = admitted_source_with_hit(world, id)?;
+        for idx in 0..scratch.mixer_handles.len() {
+            let handle = scratch.mixer_handles[idx];
+            let (source, hit) = admitted_source_with_hit_handle(world, handle)?;
             if !hit {
                 world
                     .resource_mut::<AudioSourceCache>()
@@ -786,28 +789,44 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
                     .source = Some(Arc::clone(&source));
             }
             scratch.finished_voices.clear();
-            if let Some(current) = world.get::<AudioMixerState>(id) {
+            if let Some(current) = world.get_by_handle::<AudioMixerState>(handle) {
                 source.validate(current)?;
                 if current.paused {
                     continue;
                 }
-                let mut state = std::mem::replace(
-                    world.get_mut::<AudioMixerState>(id).unwrap(),
-                    empty_audio_mixer_state(),
-                );
-                let result = update_state(&source, &mut state, &mut scratch.finished_voices);
-                *world.get_mut::<AudioMixerState>(id).unwrap() = state;
-                result?;
+                let state = world.get_mut_by_handle::<AudioMixerState>(handle).unwrap();
+                update_state(&source, state, &mut scratch.finished_voices)?;
             } else {
                 let mut state = initial_state(&source)?;
                 source.validate(&state)?;
                 update_state(&source, &mut state, &mut scratch.finished_voices)?;
-                publish_validated_state(world, id, &source, state)?;
+                if let Some(id) = world.entity_id(handle) {
+                    scratch.entity_id.clear();
+                    scratch.entity_id.push_str(id);
+                    publish_validated_state_handle(
+                        world,
+                        handle,
+                        &scratch.entity_id,
+                        &source,
+                        state,
+                    )?;
+                }
             }
-            for voice in scratch.finished_voices.drain(..) {
-                scratch.event_msg.clear();
-                let _ = write!(&mut scratch.event_msg, "Voice {voice} finished");
-                world.emit("audio.voice_finished", id, None, &scratch.event_msg);
+            if !scratch.finished_voices.is_empty()
+                && let Some(id) = world.entity_id(handle)
+            {
+                scratch.entity_id.clear();
+                scratch.entity_id.push_str(id);
+                for voice in scratch.finished_voices.drain(..) {
+                    scratch.event_msg.clear();
+                    let _ = write!(&mut scratch.event_msg, "Voice {voice} finished");
+                    world.emit(
+                        "audio.voice_finished",
+                        &scratch.entity_id,
+                        None,
+                        &scratch.event_msg,
+                    );
+                }
             }
         }
         Ok(())
@@ -823,22 +842,24 @@ pub(crate) fn update_parallel(
         return Ok(());
     }
     with_audio_mixer_scratch(|scratch| {
-        let mut mixer_count = 0usize;
-        for (id, _) in world.iter::<AudioMixer>()? {
-            if world.is_entity_active(id)? {
-                push_reused_id(&mut scratch.mixer_ids, &mut mixer_count, id);
+        scratch.mixer_handles.clear();
+        for (handle, _) in world.iter_handles::<AudioMixer>()? {
+            if let Some(id) = world.entity_id(handle)?
+                && world.is_entity_active(id)?
+            {
+                scratch.mixer_handles.push(handle);
             }
         }
-        if mixer_count == 0 {
+        if scratch.mixer_handles.is_empty() {
             return Ok(());
         }
         let cached_source = world
             .resource::<AudioSourceCache>()?
             .and_then(|c| c.source.as_ref());
-        for idx in 0..mixer_count {
-            let id = &scratch.mixer_ids[idx];
+        for idx in 0..scratch.mixer_handles.len() {
+            let handle = scratch.mixer_handles[idx];
             let source_def = world
-                .get::<AudioMixer>(id)?
+                .get_by_handle::<AudioMixer>(handle)?
                 .ok_or("Entity has no audio mixer")?;
             let (source, hit) = if let Some(cached) = cached_source
                 && cached.source == *source_def
@@ -858,7 +879,10 @@ pub(crate) fn update_parallel(
                 })?;
             }
             scratch.finished_voices.clear();
-            if let Some(current) = world.get::<AudioMixerState>(id)? {
+            let id = world
+                .entity_id(handle)?
+                .ok_or("Audio mixer handle missing")?;
+            if let Some(current) = world.get_by_handle::<AudioMixerState>(handle)? {
                 source.validate(current)?;
                 if current.paused {
                     continue;
@@ -1064,19 +1088,15 @@ mod runtime_scratch_tests {
         // Bounded capacity cap enforcement after an oversized transient spike.
         let mut spike = AudioMixerRuntimeScratch::default();
         spike
-            .mixer_ids
-            .resize(MAX_AUDIO_MIXER_IDS_CAP + 32, "z".repeat(128));
+            .mixer_handles
+            .reserve(MAX_AUDIO_MIXER_HANDLES_CAP + 32);
         spike.finished_voices.reserve(MAX_FINISHED_VOICES_CAP + 64);
         spike.event_msg.reserve(MAX_AUDIO_EVENT_MSG_CAP + 128);
+        spike.entity_id.reserve(MAX_AUDIO_ENTITY_ID_CAP + 128);
         spike.reset_and_cap();
-        assert!(spike.mixer_ids.capacity() <= MAX_AUDIO_MIXER_IDS_CAP);
-        assert!(
-            spike
-                .mixer_ids
-                .iter()
-                .all(|s| s.is_empty() && s.capacity() <= 64)
-        );
+        assert!(spike.mixer_handles.capacity() <= MAX_AUDIO_MIXER_HANDLES_CAP);
         assert!(spike.finished_voices.capacity() <= MAX_FINISHED_VOICES_CAP);
         assert!(spike.event_msg.capacity() <= MAX_AUDIO_EVENT_MSG_CAP);
+        assert!(spike.entity_id.capacity() <= MAX_AUDIO_ENTITY_ID_CAP);
     }
 }

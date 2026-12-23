@@ -4,7 +4,7 @@ use super::{
     validate_world,
 };
 use engine_core::EngineWorld;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 fn project_mix(
     source: &AudioMixer,
@@ -12,16 +12,22 @@ fn project_mix(
     id: &str,
     persistent_root: bool,
 ) -> AudioMixFrame {
-    let solos: BTreeSet<_> = state
-        .buses
-        .iter()
-        .filter(|(_, b)| b.solo)
-        .map(|(key, _)| key.as_str())
-        .collect();
+    // At most 16 buses are allowed by mixer validation; track soloed buses on the stack.
+    let mut solos: [&str; 16] = [""; 16];
+    let mut solo_count = 0usize;
+    for (key, bus) in &state.buses {
+        if bus.solo && solo_count < solos.len() {
+            solos[solo_count] = key.as_str();
+            solo_count += 1;
+        }
+    }
+    let solo_slice = &solos[..solo_count];
     let mut buses = BTreeMap::new();
     for key in source.buses.keys() {
-        let audible =
-            solos.is_empty() || solos.iter().any(|solo| source.bus_descends_from(key, solo));
+        let audible = solo_slice.is_empty()
+            || solo_slice
+                .iter()
+                .any(|solo| source.bus_descends_from(key, solo));
         let mut value = if audible { 1. } else { 0. };
         let mut cursor = Some(key.as_str());
         // Preserve child-to-root multiplication and authored duck-rule order;
@@ -38,41 +44,38 @@ fn project_mix(
         }
         buses.insert(key.clone(), value);
     }
-    let voices = state
-        .voices
-        .iter()
-        .map(|v| {
-            let cue = &source.cues[&v.cue];
-            let variant = &cue.variants[v.variant as usize];
-            AudioMixVoice {
-                room: None,
-                speed_q8: cue.speed.map(|speed| (speed * 256.).round() as u16),
-                id: v.id,
-                physics_hit: None,
-                physics_scope: None,
-                pitch_q8: v.pitch_q8,
-                position_fraction: v.position_fraction,
-                dsp: cue.dsp.clone(),
-                occlusion_gain: 1.,
-                occluders: vec![],
-                cue: v.cue.clone(),
-                asset: variant.asset.clone(),
-                bus: cue.bus.clone(),
-                position_ticks: v.position_ticks,
-                duration_ticks: variant.duration_ticks,
-                looped: cue.looped,
-                gain: (variant.gain
-                    * v.random_gain
-                    * v.play_gain
-                    * state.voice_layer_gain(v)
-                    * buses[&cue.bus])
-                    .clamp(0., 4.),
-                position: v.position,
-                spatial: cue.spatial.clone(),
-                music_layer: v.music_layer.clone(),
-            }
-        })
-        .collect();
+    let mut voices = Vec::with_capacity(state.voices.len());
+    for v in &state.voices {
+        let cue = &source.cues[&v.cue];
+        let variant = &cue.variants[v.variant as usize];
+        voices.push(AudioMixVoice {
+            room: None,
+            speed_q8: cue.speed.map(|speed| (speed * 256.).round() as u16),
+            id: v.id,
+            physics_hit: None,
+            physics_scope: None,
+            pitch_q8: v.pitch_q8,
+            position_fraction: v.position_fraction,
+            dsp: cue.dsp.clone(),
+            occlusion_gain: 1.,
+            occluders: vec![],
+            cue: v.cue.clone(),
+            asset: variant.asset.clone(),
+            bus: cue.bus.clone(),
+            position_ticks: v.position_ticks,
+            duration_ticks: variant.duration_ticks,
+            looped: cue.looped,
+            gain: (variant.gain
+                * v.random_gain
+                * v.play_gain
+                * state.voice_layer_gain(v)
+                * buses[&cue.bus])
+                .clamp(0., 4.),
+            position: v.position,
+            spatial: cue.spatial.clone(),
+            music_layer: v.music_layer.clone(),
+        });
+    }
     AudioMixFrame {
         mixer: id.into(),
         listener: None,
@@ -86,17 +89,20 @@ fn project_mix(
 }
 pub fn extract_audio_mix(world: &EngineWorld) -> Result<Option<AudioMixFrame>, String> {
     validate_world(world)?;
-    let ids = world.query::<AudioMixer>();
-    let Some(id) = ids.first() else {
+    let Some((handle, source)) = world.iter_handles::<AudioMixer>().next() else {
         return Ok(None);
     };
+    let id = world.entity_id(handle).unwrap();
+    let state = world.get_by_handle::<AudioMixerState>(handle).unwrap();
     let mut frame = project_mix(
-        world.get::<AudioMixer>(id).unwrap(),
-        world.get::<AudioMixerState>(id).unwrap(),
+        source,
+        state,
         id,
         world.has_component_named(id, "engine.persistent_entity@1"),
     );
-    frame.paused |= !world.is_entity_active(id);
+    if world.has_activation_overrides() && !world.is_entity_active(id) {
+        frame.paused = true;
+    }
     super::environment::project(world, &mut frame)?;
     super::rooms::project(world, &mut frame)?;
     Ok(Some(frame))
