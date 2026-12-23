@@ -235,9 +235,12 @@ impl PendingUpload {
                 Work::CompressedImage(work) => {
                     let tex = work.texture.unwrap();
                     let primary = tex.create_view(&Default::default());
-                    let linear = if work.aliased {
+                    let linear = if work.aliased
+                        && let Some(alias_fmt) =
+                            texture_gpu::compressed_linear_alias_format(work.ktx2.format)
+                    {
                         tex.create_view(&wgpu::TextureViewDescriptor {
-                            format: Some(wgpu::TextureFormat::Bc1RgbaUnorm),
+                            format: Some(alias_fmt),
                             ..Default::default()
                         })
                     } else {

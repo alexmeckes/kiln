@@ -7,6 +7,18 @@ pub(super) fn wgpu_compressed_format(format: CompressedTextureFormat) -> wgpu::T
         CompressedTextureFormat::Bc1RgbaUnorm => wgpu::TextureFormat::Bc1RgbaUnorm,
         CompressedTextureFormat::Bc4RUnorm => wgpu::TextureFormat::Bc4RUnorm,
         CompressedTextureFormat::Bc5RgUnorm => wgpu::TextureFormat::Bc5RgUnorm,
+        CompressedTextureFormat::Bc7RgbaUnormSrgb => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
+        CompressedTextureFormat::Bc7RgbaUnorm => wgpu::TextureFormat::Bc7RgbaUnorm,
+    }
+}
+
+pub(super) fn compressed_linear_alias_format(
+    format: CompressedTextureFormat,
+) -> Option<wgpu::TextureFormat> {
+    match format {
+        CompressedTextureFormat::Bc1RgbaUnormSrgb => Some(wgpu::TextureFormat::Bc1RgbaUnorm),
+        CompressedTextureFormat::Bc7RgbaUnormSrgb => Some(wgpu::TextureFormat::Bc7RgbaUnorm),
+        _ => None,
     }
 }
 
@@ -15,10 +27,14 @@ pub(super) fn compressed_view_formats(
     view_formats_supported: bool,
 ) -> &'static [wgpu::TextureFormat] {
     const BC1_ALIASED: &[wgpu::TextureFormat] = &[wgpu::TextureFormat::Bc1RgbaUnorm];
-    if view_formats_supported && matches!(format, CompressedTextureFormat::Bc1RgbaUnormSrgb) {
-        BC1_ALIASED
-    } else {
-        &[]
+    const BC7_ALIASED: &[wgpu::TextureFormat] = &[wgpu::TextureFormat::Bc7RgbaUnorm];
+    if !view_formats_supported {
+        return &[];
+    }
+    match format {
+        CompressedTextureFormat::Bc1RgbaUnormSrgb => BC1_ALIASED,
+        CompressedTextureFormat::Bc7RgbaUnormSrgb => BC7_ALIASED,
+        _ => &[],
     }
 }
 
@@ -67,9 +83,11 @@ pub(super) fn upload_compressed(
         );
     }
     let primary = texture.create_view(&Default::default());
-    let linear = if !view_formats.is_empty() {
+    let linear = if !view_formats.is_empty()
+        && let Some(alias_fmt) = compressed_linear_alias_format(ktx2.format)
+    {
         texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(wgpu::TextureFormat::Bc1RgbaUnorm),
+            format: Some(alias_fmt),
             ..Default::default()
         })
     } else {

@@ -32,7 +32,7 @@ game_arena = { path = "crates/game_arena" }
 engine_runtime = { path = "crates/engine_runtime", default-features = false }
 engine_render = { path = "crates/engine_render", default-features = false }
 engine_desktop = { path = "crates/engine_desktop", default-features = false }
-mold-runtime = { git = "https://github.com/alexmeckes/mold", branch = "main", default-features = false }
+mold-runtime = { git = "https://github.com/alexmeckes/mold", tag = "v0.2.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10.9"

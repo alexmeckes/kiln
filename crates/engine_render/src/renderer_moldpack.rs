@@ -179,8 +179,8 @@ fn build_skin_nodes(
     Ok((nodes, vec![asset_skin]))
 }
 
-/// Convert one `MOLDPAK1` [`PackAsset`] LOD (with optional KTX2 BC1/BC4/BC5 compressed textures)
-/// into Kiln's [`glb::ImportedAsset`] representation ready for staged GPU upload.
+/// Convert one `MOLDPAK1` [`PackAsset`] LOD (with optional KTX2 BC1/BC4/BC5/BC7 compressed
+/// textures) into Kiln's [`glb::ImportedAsset`] representation ready for staged GPU upload.
 pub(super) fn convert_pack_asset(
     asset: &PackAsset,
     lod_index: usize,
@@ -278,7 +278,7 @@ pub(super) fn convert_pack_asset(
         });
     }
 
-    // Resolve all referenced textures: prefer KTX2 BC1/BC4/BC5 when present, with automatic CPU
+    // Resolve all referenced textures: prefer KTX2 BC1/BC4/BC5/BC7 when present, with automatic CPU
     // fallback if `!bc_textures_supported` or non-4x4 aligned; otherwise decode embedded PNG.
     let mut uri_to_tex_id: BTreeMap<String, usize> = BTreeMap::new();
     let mut textures: BTreeMap<usize, glb::ImportedTexture> = BTreeMap::new();
@@ -577,8 +577,8 @@ impl SceneRenderer {
         self.bc_textures_supported
     }
 
-    /// Decode and upload one `MOLDPAK1` [`PackAsset`] LOD (with optional KTX2 BC1/BC4/BC5 textures)
-    /// into Kiln's GPU mesh cache under a 64-character SHA-256 `asset_id`.
+    /// Decode and upload one `MOLDPAK1` [`PackAsset`] LOD (with optional KTX2 BC1/BC4/BC5/BC7
+    /// textures) into Kiln's GPU mesh cache under a 64-character SHA-256 `asset_id`.
     pub fn import_moldpack_asset(
         &mut self,
         asset_id: &str,
@@ -615,11 +615,58 @@ impl SceneRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::renderer::{PreparedTexture, skin};
+    use crate::renderer::{PreparedTexture, skin, texture_gpu};
     use engine_assets::moldpack::{
-        ClearcoatSpec, KTX2_IDENTIFIER, PackBone, PackMesh, PackSubMesh, PackTextureFormat,
-        TextureReference, UvTransform, VK_FORMAT_BC1_RGB_SRGB_BLOCK,
+        ClearcoatSpec, CompressedTextureFormat, KTX2_IDENTIFIER, PackBone, PackMesh, PackSubMesh,
+        PackTextureFormat, TextureReference, UvTransform, VK_FORMAT_BC1_RGB_SRGB_BLOCK,
+        VK_FORMAT_BC7_SRGB_BLOCK, VK_FORMAT_BC7_UNORM_BLOCK,
     };
+
+    fn test_ktx2_bc7_4x4(vk_format: u32, ep: [u8; 4]) -> Vec<u8> {
+        let p = ep[0] & 1;
+        let mut bits = 0u128;
+        let mut pos = 0u32;
+        let mut write = |val: u32, count: u32| {
+            bits |= u128::from(val & ((1u32 << count) - 1)) << pos;
+            pos += count;
+        };
+        write(1 << 6, 7); // Mode 6
+        for c in ep {
+            write(u32::from(c >> 1), 7);
+            write(u32::from(c >> 1), 7);
+        }
+        write(u32::from(p), 1);
+        write(u32::from(p), 1);
+        write(0, 3);
+        for _ in 1..16 {
+            write(0, 4);
+        }
+        assert_eq!(pos, 128);
+        let blk = bits.to_le_bytes();
+        let mut out = Vec::new();
+        out.extend_from_slice(&KTX2_IDENTIFIER);
+        out.extend_from_slice(&vk_format.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&112u64.to_le_bytes());
+        out.extend_from_slice(&16u64.to_le_bytes());
+        out.extend_from_slice(&16u64.to_le_bytes());
+        out.resize(112, 0);
+        out.extend_from_slice(&blk);
+        out
+    }
 
     fn test_ktx2_bc1_4x4() -> Vec<u8> {
         let mut blk = [0u8; 8];
@@ -792,5 +839,129 @@ mod tests {
         let (id2, _bytes2, count2) = cache.prepare_dirty_batch_table(&batch).unwrap().unwrap();
         assert_eq!(count2, 3);
         assert_ne!(id1, id2);
+    }
+
+    #[test]
+    fn bc7_ktx2_prepared_texture_native_upload_and_cpu_fallback() {
+        let srgb_bytes = test_ktx2_bc7_4x4(VK_FORMAT_BC7_SRGB_BLOCK, [200, 140, 80, 220]);
+        let unorm_bytes = test_ktx2_bc7_4x4(VK_FORMAT_BC7_UNORM_BLOCK, [64, 192, 128, 254]);
+
+        // 1. PreparedTexture::decode supports BC7 sRGB & UNORM with accurate RGBA8 fallback.
+        let prep_srgb = PreparedTexture::decode(&srgb_bytes).unwrap();
+        assert!(prep_srgb.is_compressed());
+        let (w, h, rgba) = prep_srgb.rgba();
+        assert_eq!((w, h), (4, 4));
+        assert_eq!(&rgba[0..4], &[200, 140, 80, 220]);
+
+        let prep_unorm = PreparedTexture::decode(&unorm_bytes).unwrap();
+        assert!(prep_unorm.is_compressed());
+        let (_, _, rgba_lin) = prep_unorm.rgba();
+        assert_eq!(&rgba_lin[0..4], &[64, 192, 128, 254]);
+
+        // 2. Native GPU wgpu format + view-aliasing mapping for BC7.
+        assert_eq!(
+            texture_gpu::wgpu_compressed_format(CompressedTextureFormat::Bc7RgbaUnormSrgb),
+            wgpu::TextureFormat::Bc7RgbaUnormSrgb
+        );
+        assert_eq!(
+            texture_gpu::wgpu_compressed_format(CompressedTextureFormat::Bc7RgbaUnorm),
+            wgpu::TextureFormat::Bc7RgbaUnorm
+        );
+        assert_eq!(
+            texture_gpu::compressed_view_formats(CompressedTextureFormat::Bc7RgbaUnormSrgb, true),
+            &[wgpu::TextureFormat::Bc7RgbaUnorm]
+        );
+        assert_eq!(
+            texture_gpu::compressed_linear_alias_format(CompressedTextureFormat::Bc7RgbaUnormSrgb),
+            Some(wgpu::TextureFormat::Bc7RgbaUnorm)
+        );
+        assert_eq!(
+            texture_gpu::compressed_linear_alias_format(CompressedTextureFormat::Bc7RgbaUnorm),
+            None
+        );
+
+        // 3. convert_pack_asset routes BC7 natively when supported and falls back to RGBA8 otherwise.
+        let asset = PackAsset {
+            name: "bc7_prop".into(),
+            materials: vec![PackMaterial {
+                name: Some("bc7_mat".into()),
+                base_color_texture: Some(TextureReference {
+                    uri: "albedo.png".into(),
+                    tex_coord: 0,
+                }),
+                metallic_roughness_texture: Some(TextureReference {
+                    uri: "mr.png".into(),
+                    tex_coord: 0,
+                }),
+                ..PackMaterial::default()
+            }],
+            textures: Vec::new(),
+            lods: vec![PackMesh {
+                name: "bc7_prop_lod0".into(),
+                lod_level: 0,
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                tangents: vec![[1.0, 0.0, 0.0, 1.0]; 3],
+                colors: Vec::new(),
+                indices: vec![0, 1, 2],
+                submeshes: vec![PackSubMesh {
+                    material_index: 0,
+                    material_slot: 0,
+                    index_offset: 0,
+                    index_count: 3,
+                }],
+                bounds: ([0.0, 0.0, 0.0], [1.0, 1.0, 0.0]),
+                max_distance_error: 0.0,
+                max_normal_error_deg: 0.0,
+            }],
+            colliders: Vec::new(),
+            skin: None,
+        };
+        let compressed = vec![
+            PackCompressedTexture {
+                asset_name: "bc7_prop".into(),
+                uri: "albedo.png".into(),
+                format: PackTextureFormat::Ktx2Bc7Srgb,
+                width: 4,
+                height: 4,
+                mip_levels: 1,
+                ktx2_bytes: srgb_bytes,
+            },
+            PackCompressedTexture {
+                asset_name: "bc7_prop".into(),
+                uri: "mr.png".into(),
+                format: PackTextureFormat::Ktx2Bc7Unorm,
+                width: 4,
+                height: 4,
+                mip_levels: 1,
+                ktx2_bytes: unorm_bytes,
+            },
+        ];
+
+        let native = convert_pack_asset(&asset, 0, &compressed, true).unwrap();
+        assert_eq!(native.compressed_images.len(), 2);
+        assert!(native.images.is_empty());
+        assert_eq!(
+            native.compressed_images[&0].format,
+            CompressedTextureFormat::Bc7RgbaUnormSrgb
+        );
+        assert_eq!(native.compressed_images[&0].levels[0].bytes_per_row, 16);
+        assert_eq!(
+            native.compressed_images[&1].format,
+            CompressedTextureFormat::Bc7RgbaUnorm
+        );
+
+        let fallback = convert_pack_asset(&asset, 0, &compressed, false).unwrap();
+        assert!(fallback.compressed_images.is_empty());
+        assert_eq!(fallback.images.len(), 2);
+        assert_eq!(
+            &fallback.images[&0].levels[0].rgba[0..4],
+            &[200, 140, 80, 220]
+        );
+        assert_eq!(
+            &fallback.images[&1].levels[0].rgba[0..4],
+            &[64, 192, 128, 254]
+        );
     }
 }

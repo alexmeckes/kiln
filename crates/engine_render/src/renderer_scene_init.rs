@@ -841,7 +841,7 @@ impl SceneRenderer {
             "selection":"deformed ray/triangle mesh picking + world bounds and axis gizmo",
             "mesh_limitations":["UV0/UV1 PNG/JPEG maps and KHR_texture_transform; no general material extensions","default sorted transparency; opt-in bounded weighted OIT is approximate, without exact refraction","point/spot/rect shadows bounded to twelve atlas faces; blend surfaces do not cast shadows","geometric picking ignores alpha pixels","skinned singular blends rejected"],
             "textures":{
-                "formats":["PNG 8-bit","JPEG 8-bit","KTX2 BC1/BC4/BC5"],
+                "formats":["PNG 8-bit","JPEG 8-bit","KTX2 BC1/BC4/BC5/BC7"],
                 "bc_compression":bc_textures_supported,
                 "color_space":"sRGB color/emissive and linear normal/metallic-roughness",
                 "view_format_aliasing":view_formats_supported,

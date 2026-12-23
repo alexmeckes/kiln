@@ -263,10 +263,14 @@ impl SceneRenderer {
             {
                 (
                     ktx2.gpu_bytes(),
-                    if ktx2.format.is_srgb() {
-                        "KTX2 BC1 sRGB compressed"
-                    } else {
-                        "KTX2 BCn linear compressed"
+                    match ktx2.format {
+                        engine_assets::moldpack::CompressedTextureFormat::Bc7RgbaUnormSrgb => {
+                            "KTX2 BC7 sRGB compressed"
+                        }
+                        engine_assets::moldpack::CompressedTextureFormat::Bc1RgbaUnormSrgb => {
+                            "KTX2 BC1 sRGB compressed"
+                        }
+                        _ => "KTX2 BCn linear compressed",
                     },
                 )
             }

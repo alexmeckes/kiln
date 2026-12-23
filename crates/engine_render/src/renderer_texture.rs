@@ -53,6 +53,8 @@ impl DecodedTexture {
                 ktx.format,
                 engine_assets::moldpack::CompressedTextureFormat::Bc1RgbaUnormSrgb
                     | engine_assets::moldpack::CompressedTextureFormat::Bc1RgbaUnorm
+                    | engine_assets::moldpack::CompressedTextureFormat::Bc7RgbaUnormSrgb
+                    | engine_assets::moldpack::CompressedTextureFormat::Bc7RgbaUnorm
             ),
         }
     }

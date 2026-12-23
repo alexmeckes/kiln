@@ -1,5 +1,5 @@
 //! Bounded `MOLDPAK1` binary asset loader, HTTP-Range cache `PackSource`,
-//! and `#![forbid(unsafe_code)]` KTX2 BC1/BC4/BC5 parser + CPU fallback decoder.
+//! and `#![forbid(unsafe_code)]` KTX2 BC1/BC4/BC5/BC7 parser + CPU fallback decoder.
 //!
 //! All math in this module avoids host `std` float transcendentals so native and
 //! `wasm32-unknown-unknown` builds stay deterministic under Kiln's math policy.
@@ -8,17 +8,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use mold_runtime::{
-    AlphaMode, BoneCapsule, CapsuleSweepHit, ClearcoatSpec, Clip, Frame, Frustum, InstanceBatch,
-    JointLimit, MOLDPAK_FLAG_COMPRESSED_TEXTURES, MOLDPAK_FLAG_EXTENDED_MATERIALS,
-    MOLDPAK_FLAG_EXTENDED_SKIN, MOLDPAK_FLAG_INDEXED, MOLDPAK_FLAG_WORLD_PHYSICS_NAV,
-    MOLDPAK_HEADER_BYTES, MOLDPAK_MAGIC, MOLDPAK_VERSION, MemoryPackSource, MoldPack,
-    MoldPackHeader, MoldPackIndex, NO_NEIGHBOR, NavMesh, NavPathScratch, NavPoly, NavPortal,
-    OffMeshLink, PackAsset, PackBone, PackCollider, PackCompressedTexture, PackEntryRef,
-    PackMaterial, PackMesh, PackMorphTarget, PackRagdollCapsule, PackScene, PackSceneInstance,
-    PackSkin, PackSocket, PackSource, PackSubMesh, PackTexture, PackTextureFormat, Pose, PoseKey,
-    RayHit, RuntimeError, SphereCastHit, StreamedInstance, StreamingDelta, TerrainSample,
-    TerrainSampleRef, TextureReference, TrimeshBvh, UvTransform, WorldPhysicsNav, WorldStreamer,
-    WorldStreamerConfig,
+    AlphaMode, BoneCapsule, CapsuleSweepHit, CharacterAnimator, ClearcoatSpec, Clip, ClipEvent,
+    ClipEventKind, Frame, Frustum, InstanceBatch, JointLimit, MOLDPAK_FLAG_CLIP_EVENTS,
+    MOLDPAK_FLAG_COMPRESSED_TEXTURES, MOLDPAK_FLAG_EXTENDED_MATERIALS, MOLDPAK_FLAG_EXTENDED_SKIN,
+    MOLDPAK_FLAG_INDEXED, MOLDPAK_FLAG_WORLD_PHYSICS_NAV, MOLDPAK_HEADER_BYTES, MOLDPAK_MAGIC,
+    MOLDPAK_VERSION, MemoryPackSource, MoldPack, MoldPackHeader, MoldPackIndex, NO_NEIGHBOR,
+    NavMesh, NavPathScratch, NavPoly, NavPortal, OffMeshLink, PackAsset, PackBone, PackClip,
+    PackCollider, PackCompressedTexture, PackEntryRef, PackMaterial, PackMesh, PackMorphTarget,
+    PackRagdollCapsule, PackScene, PackSceneInstance, PackSkin, PackSocket, PackSource,
+    PackSubMesh, PackTexture, PackTextureFormat, Pose, PoseKey, RayHit, RuntimeError,
+    SphereCastHit, StreamedInstance, StreamingDelta, TerrainSample, TerrainSampleRef,
+    TextureReference, TrimeshBvh, UvTransform, WorldPhysicsNav, WorldStreamer, WorldStreamerConfig,
+    animator_from_moldpack_asset,
 };
 #[cfg(feature = "native-fs")]
 pub use mold_runtime::{
@@ -49,6 +50,8 @@ pub const VK_FORMAT_BC1_RGBA_UNORM_BLOCK: u32 = 133;
 pub const VK_FORMAT_BC1_RGBA_SRGB_BLOCK: u32 = 134;
 pub const VK_FORMAT_BC4_UNORM_BLOCK: u32 = 139;
 pub const VK_FORMAT_BC5_UNORM_BLOCK: u32 = 141;
+pub const VK_FORMAT_BC7_UNORM_BLOCK: u32 = 145;
+pub const VK_FORMAT_BC7_SRGB_BLOCK: u32 = 146;
 
 /// Fully decoded `MOLDPAK1` archive including optional world physics/nav and KTX2 sections.
 #[derive(Clone, Debug, PartialEq)]
@@ -444,20 +447,22 @@ pub enum CompressedTextureFormat {
     Bc1RgbaUnorm,
     Bc4RUnorm,
     Bc5RgUnorm,
+    Bc7RgbaUnormSrgb,
+    Bc7RgbaUnorm,
 }
 
 impl CompressedTextureFormat {
-    /// Bytes per 4x4 texel block (`8` for BC1/BC4, `16` for BC5).
+    /// Bytes per 4x4 texel block (`8` for BC1/BC4, `16` for BC5/BC7).
     pub const fn block_bytes(self) -> u32 {
         match self {
             Self::Bc1RgbaUnormSrgb | Self::Bc1RgbaUnorm | Self::Bc4RUnorm => 8,
-            Self::Bc5RgUnorm => 16,
+            Self::Bc5RgUnorm | Self::Bc7RgbaUnormSrgb | Self::Bc7RgbaUnorm => 16,
         }
     }
 
     /// `true` when texels are sRGB-encoded color rather than linear data.
     pub const fn is_srgb(self) -> bool {
-        matches!(self, Self::Bc1RgbaUnormSrgb)
+        matches!(self, Self::Bc1RgbaUnormSrgb | Self::Bc7RgbaUnormSrgb)
     }
 
     /// Corresponding Vulkan format constant.
@@ -467,10 +472,12 @@ impl CompressedTextureFormat {
             Self::Bc1RgbaUnorm => VK_FORMAT_BC1_RGB_UNORM_BLOCK,
             Self::Bc4RUnorm => VK_FORMAT_BC4_UNORM_BLOCK,
             Self::Bc5RgUnorm => VK_FORMAT_BC5_UNORM_BLOCK,
+            Self::Bc7RgbaUnormSrgb => VK_FORMAT_BC7_SRGB_BLOCK,
+            Self::Bc7RgbaUnorm => VK_FORMAT_BC7_UNORM_BLOCK,
         }
     }
 
-    /// Parse a supported Vulkan BC1/BC4/BC5 format code.
+    /// Parse a supported Vulkan BC1/BC4/BC5/BC7 format code.
     pub fn from_vk_format(vk_format: u32) -> Result<Self, String> {
         match vk_format {
             VK_FORMAT_BC1_RGB_SRGB_BLOCK | VK_FORMAT_BC1_RGBA_SRGB_BLOCK => {
@@ -481,6 +488,8 @@ impl CompressedTextureFormat {
             }
             VK_FORMAT_BC4_UNORM_BLOCK => Ok(Self::Bc4RUnorm),
             VK_FORMAT_BC5_UNORM_BLOCK => Ok(Self::Bc5RgUnorm),
+            VK_FORMAT_BC7_SRGB_BLOCK => Ok(Self::Bc7RgbaUnormSrgb),
+            VK_FORMAT_BC7_UNORM_BLOCK => Ok(Self::Bc7RgbaUnorm),
             other => Err(format!("Unsupported KTX2 vkFormat {other}")),
         }
     }
@@ -497,7 +506,7 @@ pub struct Ktx2MipLevel {
     pub data: Vec<u8>,
 }
 
-/// Parsed, validated KTX2 container carrying BC1/BC4/BC5 mip levels (largest to smallest).
+/// Parsed, validated KTX2 container carrying BC1/BC4/BC5/BC7 mip levels (largest to smallest).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ktx2Texture {
     pub format: CompressedTextureFormat,
@@ -541,7 +550,7 @@ fn read_u64_le(bytes: &[u8], offset: usize) -> Result<u64, String> {
     ]))
 }
 
-/// Parse a bounded, uncompressed (no supercompression) KTX2 BC1/BC4/BC5 texture container.
+/// Parse a bounded, uncompressed (no supercompression) KTX2 BC1/BC4/BC5/BC7 texture container.
 pub fn parse_ktx2(bytes: &[u8]) -> Result<Ktx2Texture, String> {
     if bytes.len() > MAX_KTX2_BYTES {
         return Err(format!(
@@ -868,6 +877,428 @@ pub fn decode_bc5_to_rgba8(width: u32, height: u32, blocks: &[u8]) -> Result<Vec
     Ok(out)
 }
 
+const BC7_WEIGHTS_2: [u16; 4] = [0, 21, 43, 64];
+const BC7_WEIGHTS_3: [u16; 8] = [0, 9, 18, 27, 37, 46, 55, 64];
+const BC7_WEIGHTS_4: [u16; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
+
+/// Canonical Khronos / Direct3D11 BC7 2-subset 4x4 partition table (64 partitions).
+#[rustfmt::skip]
+const BC7_PARTITION_TABLE_2: [u16; 64] = [
+    0xCCCC, 0x8888, 0xEEEE, 0xECC8, 0xC880, 0xFEEC, 0xFEC8, 0xEC80,
+    0xC800, 0xFFEC, 0xFE80, 0xE800, 0xFFE8, 0xFF00, 0xFFF0, 0xF000,
+    0xF710, 0x008E, 0x7100, 0x08CE, 0x008C, 0x7310, 0x3100, 0x8CCE,
+    0x088C, 0x3110, 0x6666, 0x366C, 0x17E8, 0x0FF0, 0x718E, 0x399C,
+    0xAAAA, 0xF0F0, 0x5A5A, 0x33CC, 0x3C3C, 0x55AA, 0x9696, 0xA55A,
+    0x73CE, 0x13C8, 0x324C, 0x3BDC, 0x6996, 0xC33C, 0x9966, 0x0660,
+    0x0272, 0x04E4, 0x4E40, 0x2720, 0xC936, 0x936C, 0x39C6, 0x639C,
+    0x9336, 0x9CC6, 0x817E, 0xE718, 0xCCF0, 0x0FCC, 0x7744, 0xEE22,
+];
+
+/// Canonical Khronos / Direct3D11 BC7 subset-1 anchor index for each 2-subset partition.
+#[rustfmt::skip]
+const BC7_ANCHOR_INDEX_2: [u8; 64] = [
+    15, 15, 15, 15, 15, 15, 15, 15,
+    15, 15, 15, 15, 15, 15, 15, 15,
+    15,  2,  8,  2,  2,  8,  8, 15,
+     2,  8,  2,  2,  8,  8,  2,  2,
+    15, 15,  6,  8,  2,  8, 15, 15,
+     2,  8,  2,  2,  2, 15, 15,  6,
+     6,  2,  6,  8, 15, 15,  2,  2,
+    15, 15, 15, 15, 15,  2,  2, 15,
+];
+
+struct Bc7BitReader {
+    bits: u128,
+    pos: u32,
+}
+
+impl Bc7BitReader {
+    #[inline]
+    fn new(block: &[u8; 16]) -> Self {
+        Self {
+            bits: u128::from_le_bytes(*block),
+            pos: 0,
+        }
+    }
+
+    #[inline]
+    fn read(&mut self, count: u32) -> u32 {
+        let mask = if count == 32 {
+            u32::MAX
+        } else {
+            (1u32 << count) - 1
+        };
+        let v = ((self.bits >> self.pos) as u32) & mask;
+        self.pos += count;
+        v
+    }
+}
+
+#[inline]
+fn bc7_interp(e0: u8, e1: u8, weight: u16) -> u8 {
+    (((64 - weight) * u16::from(e0) + weight * u16::from(e1) + 32) >> 6) as u8
+}
+
+#[inline]
+fn bc7_unquant_bits(val: u8, bits: u32) -> u8 {
+    match bits {
+        5 => ((val & 0x1F) << 3) | ((val & 0x1F) >> 2),
+        6 => ((val & 0x3F) << 2) | ((val & 0x3F) >> 4),
+        7 => ((val & 0x7F) << 1) | ((val & 0x7F) >> 6),
+        8 => val,
+        _ => val,
+    }
+}
+
+#[inline]
+fn bc7_apply_rotation(mut px: [u8; 4], rotation: u32) -> [u8; 4] {
+    match rotation {
+        1 => px.swap(0, 3),
+        2 => px.swap(1, 3),
+        3 => px.swap(2, 3),
+        _ => {}
+    }
+    px
+}
+
+fn decode_bc7_block_rgba(block: &[u8; 16]) -> [[u8; 4]; 16] {
+    let low = block[0];
+    if low == 0 {
+        // Reserved BC7 block -> transparent black per Khronos Data Format Specification.
+        return [[0, 0, 0, 0]; 16];
+    }
+    let mode = low.trailing_zeros();
+    let mut r = Bc7BitReader::new(block);
+    let _mode_bits = r.read(mode + 1);
+
+    match mode {
+        // Mode 6: 1 subset, 7-bit RGBA + unique P-bits (full 8-bit endpoints), 4-bit indices.
+        6 => {
+            let mut e0 = [0u8; 4];
+            let mut e1 = [0u8; 4];
+            for c in 0..4 {
+                e0[c] = r.read(7) as u8;
+                e1[c] = r.read(7) as u8;
+            }
+            let p0 = r.read(1) as u8;
+            let p1 = r.read(1) as u8;
+            let ep0 = [
+                (e0[0] << 1) | p0,
+                (e0[1] << 1) | p0,
+                (e0[2] << 1) | p0,
+                (e0[3] << 1) | p0,
+            ];
+            let ep1 = [
+                (e1[0] << 1) | p1,
+                (e1[1] << 1) | p1,
+                (e1[2] << 1) | p1,
+                (e1[3] << 1) | p1,
+            ];
+            let mut out = [[0u8; 4]; 16];
+            for (i, dst) in out.iter_mut().enumerate() {
+                let idx = r.read(if i == 0 { 3 } else { 4 }) as usize;
+                let w = BC7_WEIGHTS_4[idx];
+                *dst = [
+                    bc7_interp(ep0[0], ep1[0], w),
+                    bc7_interp(ep0[1], ep1[1], w),
+                    bc7_interp(ep0[2], ep1[2], w),
+                    bc7_interp(ep0[3], ep1[3], w),
+                ];
+            }
+            out
+        }
+        // Mode 1: 2 subsets, 6-bit RGB + shared P-bits, 3-bit indices.
+        1 => {
+            let partition = r.read(6) as usize;
+            let mut raw = [[0u8; 3]; 4];
+            for c in 0..3 {
+                for ep in &mut raw {
+                    ep[c] = r.read(6) as u8;
+                }
+            }
+            let p0 = r.read(1) as u8;
+            let p1 = r.read(1) as u8;
+            let p_for = [p0, p0, p1, p1];
+            let mut eps = [[0u8; 3]; 4];
+            for k in 0..4 {
+                for c in 0..3 {
+                    eps[k][c] = bc7_unquant_bits((raw[k][c] << 1) | p_for[k], 7);
+                }
+            }
+            let anchor1 = BC7_ANCHOR_INDEX_2[partition] as usize;
+            let mask = BC7_PARTITION_TABLE_2[partition];
+            let mut out = [[0u8; 4]; 16];
+            for (i, dst) in out.iter_mut().enumerate() {
+                let idx = r.read(if i == 0 || i == anchor1 { 2 } else { 3 }) as usize;
+                let w = BC7_WEIGHTS_3[idx];
+                let s = usize::from((mask >> i) & 1);
+                let ep0 = eps[s * 2];
+                let ep1 = eps[s * 2 + 1];
+                *dst = [
+                    bc7_interp(ep0[0], ep1[0], w),
+                    bc7_interp(ep0[1], ep1[1], w),
+                    bc7_interp(ep0[2], ep1[2], w),
+                    255,
+                ];
+            }
+            out
+        }
+        // Mode 3: 2 subsets, 7-bit RGB + unique P-bits, 2-bit indices.
+        3 => {
+            let partition = r.read(6) as usize;
+            let mut raw = [[0u8; 3]; 4];
+            for c in 0..3 {
+                for ep in &mut raw {
+                    ep[c] = r.read(7) as u8;
+                }
+            }
+            let p = [
+                r.read(1) as u8,
+                r.read(1) as u8,
+                r.read(1) as u8,
+                r.read(1) as u8,
+            ];
+            let mut eps = [[0u8; 3]; 4];
+            for k in 0..4 {
+                for c in 0..3 {
+                    eps[k][c] = (raw[k][c] << 1) | p[k];
+                }
+            }
+            let anchor1 = BC7_ANCHOR_INDEX_2[partition] as usize;
+            let mask = BC7_PARTITION_TABLE_2[partition];
+            let mut out = [[0u8; 4]; 16];
+            for (i, dst) in out.iter_mut().enumerate() {
+                let idx = r.read(if i == 0 || i == anchor1 { 1 } else { 2 }) as usize;
+                let w = BC7_WEIGHTS_2[idx];
+                let s = usize::from((mask >> i) & 1);
+                let ep0 = eps[s * 2];
+                let ep1 = eps[s * 2 + 1];
+                *dst = [
+                    bc7_interp(ep0[0], ep1[0], w),
+                    bc7_interp(ep0[1], ep1[1], w),
+                    bc7_interp(ep0[2], ep1[2], w),
+                    255,
+                ];
+            }
+            out
+        }
+        // Mode 4: 1 subset, 2-bit rotation, 1-bit index selection, 5-bit RGB, 6-bit A,
+        // 2-bit + 3-bit separate index planes.
+        4 => {
+            let rotation = r.read(2);
+            let idx_mode = r.read(1);
+            let mut ep0 = [0u8; 3];
+            let mut ep1 = [0u8; 3];
+            for (c0, c1) in ep0.iter_mut().zip(&mut ep1) {
+                *c0 = bc7_unquant_bits(r.read(5) as u8, 5);
+                *c1 = bc7_unquant_bits(r.read(5) as u8, 5);
+            }
+            let a0 = bc7_unquant_bits(r.read(6) as u8, 6);
+            let a1 = bc7_unquant_bits(r.read(6) as u8, 6);
+            let mut idx2 = [0usize; 16];
+            let mut idx3 = [0usize; 16];
+            for (i, slot) in idx2.iter_mut().enumerate() {
+                *slot = r.read(if i == 0 { 1 } else { 2 }) as usize;
+            }
+            for (i, slot) in idx3.iter_mut().enumerate() {
+                *slot = r.read(if i == 0 { 2 } else { 3 }) as usize;
+            }
+            let mut out = [[0u8; 4]; 16];
+            for (i, dst) in out.iter_mut().enumerate() {
+                let (cw, aw) = if idx_mode == 0 {
+                    (BC7_WEIGHTS_2[idx2[i]], BC7_WEIGHTS_3[idx3[i]])
+                } else {
+                    (BC7_WEIGHTS_3[idx3[i]], BC7_WEIGHTS_2[idx2[i]])
+                };
+                *dst = bc7_apply_rotation(
+                    [
+                        bc7_interp(ep0[0], ep1[0], cw),
+                        bc7_interp(ep0[1], ep1[1], cw),
+                        bc7_interp(ep0[2], ep1[2], cw),
+                        bc7_interp(a0, a1, aw),
+                    ],
+                    rotation,
+                );
+            }
+            out
+        }
+        // Mode 5: 1 subset, 2-bit rotation, 7-bit RGB, 8-bit A, 2-bit color & 2-bit alpha indices.
+        5 => {
+            let rotation = r.read(2);
+            let mut ep0 = [0u8; 3];
+            let mut ep1 = [0u8; 3];
+            for (c0, c1) in ep0.iter_mut().zip(&mut ep1) {
+                *c0 = bc7_unquant_bits(r.read(7) as u8, 7);
+                *c1 = bc7_unquant_bits(r.read(7) as u8, 7);
+            }
+            let a0 = r.read(8) as u8;
+            let a1 = r.read(8) as u8;
+            let mut c_idx = [0usize; 16];
+            let mut a_idx = [0usize; 16];
+            for (i, slot) in c_idx.iter_mut().enumerate() {
+                *slot = r.read(if i == 0 { 1 } else { 2 }) as usize;
+            }
+            for (i, slot) in a_idx.iter_mut().enumerate() {
+                *slot = r.read(if i == 0 { 1 } else { 2 }) as usize;
+            }
+            let mut out = [[0u8; 4]; 16];
+            for (i, dst) in out.iter_mut().enumerate() {
+                let cw = BC7_WEIGHTS_2[c_idx[i]];
+                let aw = BC7_WEIGHTS_2[a_idx[i]];
+                *dst = bc7_apply_rotation(
+                    [
+                        bc7_interp(ep0[0], ep1[0], cw),
+                        bc7_interp(ep0[1], ep1[1], cw),
+                        bc7_interp(ep0[2], ep1[2], cw),
+                        bc7_interp(a0, a1, aw),
+                    ],
+                    rotation,
+                );
+            }
+            out
+        }
+        // Mode 7: 2 subsets, 5-bit RGBA + unique P-bits, 2-bit indices.
+        7 => {
+            let partition = r.read(6) as usize;
+            let mut raw = [[0u8; 4]; 4];
+            for c in 0..4 {
+                for ep in &mut raw {
+                    ep[c] = r.read(5) as u8;
+                }
+            }
+            let p = [
+                r.read(1) as u8,
+                r.read(1) as u8,
+                r.read(1) as u8,
+                r.read(1) as u8,
+            ];
+            let mut eps = [[0u8; 4]; 4];
+            for k in 0..4 {
+                for c in 0..4 {
+                    eps[k][c] = bc7_unquant_bits((raw[k][c] << 1) | p[k], 6);
+                }
+            }
+            let anchor1 = BC7_ANCHOR_INDEX_2[partition] as usize;
+            let mask = BC7_PARTITION_TABLE_2[partition];
+            let mut out = [[0u8; 4]; 16];
+            for (i, dst) in out.iter_mut().enumerate() {
+                let idx = r.read(if i == 0 || i == anchor1 { 1 } else { 2 }) as usize;
+                let w = BC7_WEIGHTS_2[idx];
+                let s = usize::from((mask >> i) & 1);
+                let ep0 = eps[s * 2];
+                let ep1 = eps[s * 2 + 1];
+                *dst = [
+                    bc7_interp(ep0[0], ep1[0], w),
+                    bc7_interp(ep0[1], ep1[1], w),
+                    bc7_interp(ep0[2], ep1[2], w),
+                    bc7_interp(ep0[3], ep1[3], w),
+                ];
+            }
+            out
+        }
+        // Modes 0 and 2 (3-subset opaque RGB): unpack all 6 endpoints cleanly and fall back to
+        // subset-0 midpoint color so external 3-subset BC7 blocks decode safely without blacking out.
+        0 => {
+            let _partition = r.read(4);
+            let mut raw = [[0u8; 3]; 6];
+            for c in 0..3 {
+                for ep in &mut raw {
+                    ep[c] = r.read(4) as u8;
+                }
+            }
+            let p0 = r.read(1) as u8;
+            let p1 = r.read(1) as u8;
+            let ep0 = [
+                bc7_unquant_bits((raw[0][0] << 1) | p0, 5),
+                bc7_unquant_bits((raw[0][1] << 1) | p0, 5),
+                bc7_unquant_bits((raw[0][2] << 1) | p0, 5),
+            ];
+            let ep1 = [
+                bc7_unquant_bits((raw[1][0] << 1) | p1, 5),
+                bc7_unquant_bits((raw[1][1] << 1) | p1, 5),
+                bc7_unquant_bits((raw[1][2] << 1) | p1, 5),
+            ];
+            [[
+                bc7_interp(ep0[0], ep1[0], 32),
+                bc7_interp(ep0[1], ep1[1], 32),
+                bc7_interp(ep0[2], ep1[2], 32),
+                255,
+            ]; 16]
+        }
+        2 => {
+            let _partition = r.read(6);
+            let mut raw = [[0u8; 3]; 6];
+            for c in 0..3 {
+                for ep in &mut raw {
+                    ep[c] = r.read(5) as u8;
+                }
+            }
+            let ep0 = [
+                bc7_unquant_bits(raw[0][0], 5),
+                bc7_unquant_bits(raw[0][1], 5),
+                bc7_unquant_bits(raw[0][2], 5),
+            ];
+            let ep1 = [
+                bc7_unquant_bits(raw[1][0], 5),
+                bc7_unquant_bits(raw[1][1], 5),
+                bc7_unquant_bits(raw[1][2], 5),
+            ];
+            [[
+                bc7_interp(ep0[0], ep1[0], 32),
+                bc7_interp(ep0[1], ep1[1], 32),
+                bc7_interp(ep0[2], ep1[2], 32),
+                255,
+            ]; 16]
+        }
+        _ => [[0, 0, 0, 0]; 16],
+    }
+}
+
+/// CPU fallback decoder: BC7 (`16 B / 4x4 block`) -> tightly packed RGBA8 pixels.
+///
+/// Decodes Khronos BC7 Modes 1, 3, 4, 5, 6, and 7 bit-accurately (plus safe fallback for Modes
+/// 0 and 2 and reserved blocks) using purely integer arithmetic (`#![forbid(unsafe_code)]`).
+pub fn decode_bc7_to_rgba8(width: u32, height: u32, blocks: &[u8]) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("BC7 decode requires nonzero dimensions".into());
+    }
+    let bx_count = width.div_ceil(4) as usize;
+    let by_count = height.div_ceil(4) as usize;
+    let expected = bx_count * by_count * 16;
+    if blocks.len() != expected {
+        return Err(format!(
+            "BC7 block buffer length {} != expected {expected} for {width}x{height}",
+            blocks.len()
+        ));
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let mut out = vec![0u8; w * h * 4];
+    for by in 0..by_count {
+        for bx in 0..bx_count {
+            let off = (by * bx_count + bx) * 16;
+            let mut blk = [0u8; 16];
+            blk.copy_from_slice(&blocks[off..off + 16]);
+            let pixels = decode_bc7_block_rgba(&blk);
+            for py in 0..4 {
+                let dy = by * 4 + py;
+                if dy >= h {
+                    continue;
+                }
+                for px in 0..4 {
+                    let dx = bx * 4 + px;
+                    if dx >= w {
+                        continue;
+                    }
+                    let dst = (dy * w + dx) * 4;
+                    out[dst..dst + 4].copy_from_slice(&pixels[py * 4 + px]);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Decode one [`Ktx2MipLevel`] to tightly packed RGBA8 pixels for GPUs without `TEXTURE_COMPRESSION_BC`.
 pub fn decode_ktx2_mip_to_rgba8(
     format: CompressedTextureFormat,
@@ -882,6 +1313,9 @@ pub fn decode_ktx2_mip_to_rgba8(
         }
         CompressedTextureFormat::Bc5RgUnorm => {
             decode_bc5_to_rgba8(level.width, level.height, &level.data)
+        }
+        CompressedTextureFormat::Bc7RgbaUnormSrgb | CompressedTextureFormat::Bc7RgbaUnorm => {
+            decode_bc7_to_rgba8(level.width, level.height, &level.data)
         }
     }
 }
