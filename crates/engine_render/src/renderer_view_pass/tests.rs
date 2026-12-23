@@ -6,6 +6,7 @@ fn test_batch(bounds: Option<(Vec3, Vec3)>, blended: bool) -> Batch {
         static_instances: None,
         static_buffer_id: 0,
         static_bounds: None,
+        lod_chain: None,
         casts_shadow: true,
         world_bounds: bounds,
         skin: None,
@@ -1118,4 +1119,488 @@ fn zero_copy_presentation_ref_renders_identical_to_cloned_presentation() {
     renderer.draw_entities(&cloned, &[]).unwrap();
     let cloned_sha = renderer.capture_rgba().unwrap().pixel_sha256();
     assert_eq!(zero_copy_sha, cloned_sha);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn make_test_lod_pack_asset(
+    name: &str,
+    half_w: f32,
+    height: f32,
+    pyramid: bool,
+) -> engine_assets::moldpack::PackAsset {
+    use engine_assets::moldpack::{PackAsset, PackMaterial, PackMesh, PackSubMesh};
+    let (positions, normals, indices, bounds) = if pyramid {
+        (
+            vec![
+                [-half_w, 0.0, -half_w],
+                [half_w, 0.0, -half_w],
+                [half_w, 0.0, half_w],
+                [-half_w, 0.0, half_w],
+                [0.0, height, 0.0],
+            ],
+            vec![
+                [0.0, -1.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            vec![0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4, 0, 2, 1, 0, 3, 2],
+            ([-half_w, 0.0, -half_w], [half_w, height, half_w]),
+        )
+    } else {
+        (
+            vec![
+                [-half_w, 0.0, -half_w],
+                [half_w, 0.0, -half_w],
+                [half_w, height, -half_w],
+                [-half_w, height, -half_w],
+                [-half_w, 0.0, half_w],
+                [half_w, 0.0, half_w],
+                [half_w, height, half_w],
+                [-half_w, height, half_w],
+            ],
+            vec![[0.0, 1.0, 0.0]; 8],
+            vec![
+                0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1, 2, 6, 7, 2, 7, 3, 0, 3, 7, 0,
+                7, 4, 1, 5, 6, 1, 6, 2,
+            ],
+            ([-half_w, 0.0, -half_w], [half_w, height, half_w]),
+        )
+    };
+    let vcount = positions.len();
+    let icount = indices.len() as u32;
+    PackAsset {
+        name: name.into(),
+        materials: vec![PackMaterial {
+            name: Some("lod_mat".into()),
+            base_color: [0.35, 0.65, 0.85, 1.0],
+            metallic: 0.1,
+            roughness: 0.55,
+            ..PackMaterial::default()
+        }],
+        textures: Vec::new(),
+        lods: vec![PackMesh {
+            name: format!("{name}_mesh"),
+            lod_level: 0,
+            positions,
+            normals,
+            uvs: vec![[0.0, 0.0]; vcount],
+            tangents: vec![[1.0, 0.0, 0.0, 1.0]; vcount],
+            colors: Vec::new(),
+            indices,
+            submeshes: vec![PackSubMesh {
+                material_index: 0,
+                material_slot: 0,
+                index_offset: 0,
+                index_count: icount,
+            }],
+            bounds,
+            max_distance_error: 0.0,
+            max_normal_error_deg: 0.0,
+        }],
+        colliders: Vec::new(),
+        skin: None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_chunk_table_bytes(chunk_idx: usize, count: usize) -> (String, Vec<u8>) {
+    use engine_model::instances::{InstanceRecord, InstanceTable};
+    use sha2::Digest;
+    let mut records = Vec::with_capacity(count);
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    let cx = (chunk_idx % 2) as f32 * 56.0 - 28.0;
+    let cz = (chunk_idx / 2) as f32 * 56.0 - 28.0;
+    for i in 0..count {
+        let gx = i % 32;
+        let gz = i / 32;
+        let pos = [
+            cx + (gx as f32 - 15.5) * 1.65,
+            0.0,
+            cz + (gz as f32 - 7.5) * 3.1,
+        ];
+        for axis in 0..3 {
+            min[axis] = min[axis].min(pos[axis]);
+            max[axis] = max[axis].max(pos[axis]);
+        }
+        records.push(InstanceRecord {
+            position: pos,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 0.9,
+            palette_row: 0,
+            reveal_key: 0,
+        });
+    }
+    let bytes = InstanceTable { min, max, records }.encode().unwrap();
+    let hash = format!("{:x}", sha2::Sha256::digest(&bytes));
+    (hash, bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn multi_draw_indexed_indirect_coalescing_and_fallback_preserve_pixels() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.45,
+                "pitch": 0.42,
+                "distance": 34.0,
+                "ortho_height": 12.0,
+                "fov_y": 0.85,
+                "near": 0.1,
+                "far": 120.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let mesh_id = format!("{:064x}", 0xB100_u64);
+    renderer
+        .import_moldpack_asset(
+            &mesh_id,
+            &make_test_lod_pack_asset("mdi_box", 0.55, 1.1, false),
+            0,
+            &[],
+        )
+        .unwrap();
+
+    let mut scene_entities = serde_json::Map::new();
+    for chunk in 0..4usize {
+        let (table_hash, table_bytes) = build_chunk_table_bytes(chunk, 512);
+        renderer
+            .import_instance_table(&table_hash, &table_bytes)
+            .unwrap();
+        let mut comps = serde_json::json!({
+            "engine.transform3d@1": {
+                "translation": [0.0, 0.0, 0.0],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0]
+            },
+            "engine.presentation@1": { "role": "decoration", "active": true },
+            "engine.material@1": {
+                "color": [0.32, 0.64, 0.86],
+                "roughness": 0.55,
+                "metallic": 0.1
+            },
+            "engine.instance_set@1": {
+                "table": table_hash,
+                "mesh": mesh_id,
+                "mesh_node": 0,
+                "visible": [0, 512],
+                "shadows": "none"
+            }
+        });
+        if chunk == 0 {
+            comps["engine.render_pipeline@1"] = serde_json::json!({
+                "hdr": "off",
+                "environment": { "shadows": false },
+                "views": []
+            });
+        }
+        scene_entities.insert(
+            format!("e6400000-0000-4000-8000-{:012}", chunk + 1),
+            serde_json::json!({
+                "label": format!("Chunk {chunk}"),
+                "parent": null,
+                "components": comps
+            }),
+        );
+    }
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e6400000-0000-4000-8000-000000000000",
+        "label": "MDI coalescing fixture",
+        "entities": scene_entities
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 11).unwrap();
+    let entities = engine.presentation_ref();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+
+    // 1. CPU BVH baseline (WebGL2 fallback).
+    renderer.set_gpu_culling_enabled(false);
+    renderer.set_render_bundles_enabled(false);
+    renderer.draw_entities(entities, &[]).unwrap();
+    let cpu_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+
+    // 2. Per-batch draw_indexed_indirect fallback (WebGPU fallback: MDI disabled).
+    renderer.set_gpu_culling_enabled(true);
+    renderer.set_multi_draw_indirect_enabled(false);
+    renderer.set_render_bundles_enabled(false);
+    renderer.draw_entities(entities, &[]).unwrap();
+    let per_batch_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(per_batch_sha, cpu_sha);
+    assert_eq!(renderer.mdi_coalesced_draws(), 0);
+
+    // 3. Direct RenderPass multi_draw_indexed_indirect (native Metal/Vulkan/DX12).
+    renderer.set_multi_draw_indirect_enabled(true);
+    renderer.set_render_bundles_enabled(false);
+    renderer.draw_entities(entities, &[]).unwrap();
+    let mdi_direct_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(mdi_direct_sha, cpu_sha);
+
+    // 4. Cached RenderBundle with coalesced MDI ops.
+    renderer.set_render_bundles_enabled(true);
+    renderer.draw_entities(entities, &[]).unwrap();
+    let mdi_bundle_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(mdi_bundle_sha, cpu_sha);
+
+    if renderer.gpu_culling_supported() && renderer.multi_draw_indirect_supported() {
+        let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+        assert_eq!(caps["culling"]["multi_draw_indirect"], true);
+        assert_eq!(caps["culling"]["multi_draw_indirect_active"], true);
+        assert!(
+            renderer.mdi_draw_calls() >= 2,
+            "expected coalesced MDI calls on direct + bundle passes"
+        );
+        assert!(
+            renderer.mdi_coalesced_draws() >= 6,
+            "expected 4 compatible chunks to coalesce into 1 MDI call (3 draws eliminated per pass)"
+        );
+        assert_eq!(caps["culling"]["mdi_last_view_draw_calls"], 1);
+        assert_eq!(caps["culling"]["mdi_last_view_coalesced_draws"], 3);
+    }
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn gpu_distance_mesh_lod_matches_cpu_lod_fallback_bit_for_bit() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    // 3 visually distinct LOD meshes so any tier mismatch changes pixel_sha256.
+    let lod0_id = format!("{:064x}", 0xC100_u64);
+    let lod1_id = format!("{:064x}", 0xC101_u64);
+    let lod2_id = format!("{:064x}", 0xC102_u64);
+    renderer
+        .import_moldpack_asset(
+            &lod0_id,
+            &make_test_lod_pack_asset("lod0_pillar", 0.45, 2.2, false),
+            0,
+            &[],
+        )
+        .unwrap();
+    renderer
+        .import_moldpack_asset(
+            &lod1_id,
+            &make_test_lod_pack_asset("lod1_cube", 0.65, 1.1, false),
+            0,
+            &[],
+        )
+        .unwrap();
+    renderer
+        .import_moldpack_asset(
+            &lod2_id,
+            &make_test_lod_pack_asset("lod2_pyramid", 0.85, 0.8, true),
+            0,
+            &[],
+        )
+        .unwrap();
+
+    let mut scene_entities = serde_json::Map::new();
+    for chunk in 0..4usize {
+        let (table_hash, table_bytes) = build_chunk_table_bytes(chunk, 512);
+        renderer
+            .import_instance_table(&table_hash, &table_bytes)
+            .unwrap();
+        let mut comps = serde_json::json!({
+            "engine.transform3d@1": {
+                "translation": [0.0, 0.0, 0.0],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0]
+            },
+            "engine.presentation@1": { "role": "decoration", "active": true },
+            "engine.material@1": {
+                "color": [0.38, 0.68, 0.46],
+                "roughness": 0.6,
+                "metallic": 0.05
+            },
+            "engine.mesh@1": { "asset": lod2_id, "node_index": 0 },
+            "engine.mesh_lod@1": {
+                "levels": [
+                    { "asset": lod0_id, "node_index": 0, "min_distance": 0.0 },
+                    { "asset": lod1_id, "node_index": 0, "min_distance": 24.0 },
+                    { "asset": lod2_id, "node_index": 0, "min_distance": 52.0 }
+                ],
+                "transition": 0.0
+            },
+            "engine.instance_set@1": {
+                "table": table_hash,
+                "mesh": lod0_id,
+                "mesh_node": 0,
+                "visible": [0, 512],
+                "shadows": "none"
+            }
+        });
+        if chunk == 0 {
+            comps["engine.render_pipeline@1"] = serde_json::json!({
+                "hdr": "off",
+                "environment": { "shadows": false },
+                "views": []
+            });
+        }
+        scene_entities.insert(
+            format!("e6410000-0000-4000-8000-{:012}", chunk + 1),
+            serde_json::json!({
+                "label": format!("LodChunk {chunk}"),
+                "parent": null,
+                "components": comps
+            }),
+        );
+    }
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e6410000-0000-4000-8000-000000000000",
+        "label": "GPU distance LOD parity fixture",
+        "entities": scene_entities
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 13).unwrap();
+    let entities = engine.presentation_ref();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+
+    for (yaw, distance) in [(0.3_f32, 18.0_f32), (1.1, 36.0), (2.2, 62.0)] {
+        renderer
+            .set_camera(
+                &serde_json::json!({
+                    "projection": "perspective",
+                    "target": [0.0, 0.0, 0.0],
+                    "yaw": yaw,
+                    "pitch": 0.44,
+                    "distance": distance,
+                    "ortho_height": 12.0,
+                    "fov_y": 0.85,
+                    "near": 0.1,
+                    "far": 150.0
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+        // CPU LOD fallback (WebGL2 path).
+        renderer.set_gpu_culling_enabled(false);
+        renderer.set_render_bundles_enabled(false);
+        renderer.draw_entities(entities, &[]).unwrap();
+        let cpu_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+
+        // GPU LOD + MDI direct RenderPass.
+        renderer.set_gpu_culling_enabled(true);
+        renderer.set_multi_draw_indirect_enabled(true);
+        renderer.set_render_bundles_enabled(false);
+        renderer.draw_entities(entities, &[]).unwrap();
+        let gpu_direct_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+        assert_eq!(
+            gpu_direct_sha, cpu_sha,
+            "GPU LOD + MDI direct pass must match CPU LOD fallback bit-for-bit at yaw={yaw}, distance={distance}"
+        );
+
+        // GPU LOD + MDI inside cached RenderBundle.
+        renderer.set_render_bundles_enabled(true);
+        renderer.draw_entities(entities, &[]).unwrap();
+        let gpu_bundle_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+        assert_eq!(
+            gpu_bundle_sha, cpu_sha,
+            "GPU LOD + MDI RenderBundle must match CPU LOD fallback bit-for-bit at yaw={yaw}, distance={distance}"
+        );
+
+        if renderer.gpu_culling_supported() {
+            assert_eq!(renderer.gpu_lod_batches(), 4);
+            assert_eq!(renderer.gpu_lod_instances(), 2048);
+            if renderer.multi_draw_indirect_supported() {
+                let caps: serde_json::Value =
+                    serde_json::from_str(&renderer.capabilities_json()).unwrap();
+                // 4 chunks x 3 LODs = 12 indirect draws coalesced into 3 MDI calls (9 draws saved).
+                assert_eq!(caps["culling"]["mdi_last_view_draw_calls"], 3);
+                assert_eq!(caps["culling"]["mdi_last_view_coalesced_draws"], 9);
+            }
+            // Static repeat skips GPU compute dispatch and hits the RenderBundle cache.
+            let disp_before = renderer.gpu_cull_dispatches();
+            let hits_before = renderer.render_bundle_hits();
+            renderer.draw_entities(entities, &[]).unwrap();
+            assert_eq!(renderer.capture_rgba().unwrap().pixel_sha256(), cpu_sha);
+            assert_eq!(renderer.gpu_cull_dispatches(), disp_before);
+            assert_eq!(renderer.render_bundle_hits(), hits_before + 1);
+        }
+    }
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn oit_cached_resolve_group_and_manual_post_pipeline_preserve_pixels_without_reallocation() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    let manual_json = serde_json::json!({
+        "hdr": "auto",
+        "transparency": "weighted",
+        "post": { "exposure": 1.1, "fxaa": true }
+    })
+    .to_string();
+    if !renderer.hdr_supported {
+        return;
+    }
+    pollster::block_on(renderer.configure_render_pipeline(&manual_json).unwrap()).unwrap();
+
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e6420000-0000-4000-8000-000000000000",
+        "label": "OIT + manual post fixture",
+        "entities": {
+            "e6420000-0000-4000-8000-000000000001": {
+                "label": "OpaqueBox",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.0, 0.0, -1.0], "rotation": [0,0,0,1], "scale": [1,1,1] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [0.25, 0.55, 0.8] }
+                }
+            },
+            "e6420000-0000-4000-8000-000000000002": {
+                "label": "GlassBox",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0.2, 0.1, 0.3], "rotation": [0,0,0,1], "scale": [0.9,0.9,0.9] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [0.9, 0.3, 0.2] },
+                    "engine.material@1": { "color": [0.9, 0.3, 0.2], "roughness": 0.4, "metallic": 0.0, "alpha_mode": "blend", "opacity": 0.55 }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 5).unwrap();
+    let entities = engine.presentation_ref();
+
+    renderer.draw_entities(entities, &[]).unwrap();
+    let first_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+    let before_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+
+    for _ in 0..4 {
+        renderer.draw_entities(entities, &[]).unwrap();
+        assert_eq!(renderer.capture_rgba().unwrap().pixel_sha256(), first_sha);
+    }
+    let after_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(before_caps["render_targets"], after_caps["render_targets"]);
+    assert!(renderer.fault.lock().unwrap().is_none());
 }

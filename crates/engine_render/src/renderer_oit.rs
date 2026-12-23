@@ -1,26 +1,65 @@
 //! Weighted blended transparency uses immutable per-view targets. It never reads
 //! simulation state. Float blending is required and failure is explicit at admission.
 use super::{GeometryPass, geometry_pipeline_mode, post, sprites_gpu, trails_gpu};
+pub(super) fn resolve_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("OIT resolve textures"),
+        entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }),
+    })
+}
+
 #[derive(Clone)]
 pub(super) struct Targets {
     pub accumulation: wgpu::TextureView,
     pub revealage: wgpu::TextureView,
+    /// Pre-built OIT resolve bind group cached with the target textures (zero per-frame creation).
+    pub resolve_group: wgpu::BindGroup,
 }
 impl Targets {
-    pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        resolve_layout: &wgpu::BindGroupLayout,
+        size: [u32; 2],
+    ) -> Self {
+        let accumulation = post::texture(
+            device,
+            size,
+            wgpu::TextureFormat::Rgba16Float,
+            "Weighted accumulation",
+        );
+        let revealage = post::texture(
+            device,
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            "Weighted revealage",
+        );
+        let resolve_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("OIT resolve inputs"),
+            layout: resolve_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&accumulation),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&revealage),
+                },
+            ],
+        });
         Self {
-            accumulation: post::texture(
-                device,
-                size,
-                wgpu::TextureFormat::Rgba16Float,
-                "Weighted accumulation",
-            ),
-            revealage: post::texture(
-                device,
-                size,
-                wgpu::TextureFormat::Rgba8Unorm,
-                "Weighted revealage",
-            ),
+            accumulation,
+            revealage,
+            resolve_group,
         }
     }
 }
@@ -73,7 +112,6 @@ pub(super) struct Pipelines {
     pub mesh: Pair,
     pub particles: Pair,
     pub trails: Pair,
-    layout: wgpu::BindGroupLayout,
     ldr: wgpu::RenderPipeline,
     hdr: wgpu::RenderPipeline,
 }
@@ -84,24 +122,12 @@ impl Pipelines {
         mesh_layout: &wgpu::PipelineLayout,
         sprite_layout: sprites_gpu::Layouts<'_>,
         trail_layout: trails_gpu::Layouts<'_>,
+        resolve_layout: &wgpu::BindGroupLayout,
         program: &str,
     ) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("OIT resolve textures"),
-            entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }),
-        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("OIT resolve"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(resolve_layout)],
             immediate_size: 0,
         });
         let resolve_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -195,31 +221,10 @@ impl Pipelines {
             },
             ldr: pipeline(wgpu::TextureFormat::Rgba8Unorm),
             hdr: pipeline(wgpu::TextureFormat::Rgba16Float),
-            layout,
         }
     }
-    pub fn resolve(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &post::Target,
-        hdr: bool,
-    ) {
+    pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder, target: &post::Target, hdr: bool) {
         let targets = target.oit.as_ref().expect("admitted weighted target");
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("OIT resolve inputs"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&targets.accumulation),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&targets.revealage),
-                },
-            ],
-        });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Weighted transparency resolve"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -234,7 +239,7 @@ impl Pipelines {
             ..Default::default()
         });
         pass.set_pipeline(if hdr { &self.hdr } else { &self.ldr });
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, &targets.resolve_group, &[]);
         pass.draw(0..3, 0..1);
     }
 }

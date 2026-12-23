@@ -163,7 +163,7 @@ impl SceneRenderer {
     pub(super) fn selected_render_config<'a>(
         &self,
         entities: &'a [RenderEntity],
-    ) -> Result<std::borrow::Cow<'a, engine_model::RenderPipeline>, RenderError> {
+    ) -> Result<post::SelectedConfig<'a>, RenderError> {
         let presence = EntityPresence::scan(entities);
         self.selected_render_config_with_presence(entities, presence)
     }
@@ -171,12 +171,12 @@ impl SceneRenderer {
         &self,
         entities: &'a [RenderEntity],
         presence: EntityPresence,
-    ) -> Result<std::borrow::Cow<'a, engine_model::RenderPipeline>, RenderError> {
+    ) -> Result<post::SelectedConfig<'a>, RenderError> {
         if !presence.render_pipeline && !presence.view_texture {
-            let config = self.render_cache.borrow().manual.clone();
+            let config = Rc::clone(&self.render_cache.borrow().manual);
             config.validate().map_err(error)?;
             self.validate_post_materials(&config.post)?;
-            return Ok(std::borrow::Cow::Owned(config));
+            return Ok(post::SelectedConfig::Shared(config));
         }
         let selected = if presence.render_pipeline {
             let mut authored = entities
@@ -192,8 +192,8 @@ impl SceneRenderer {
             None
         };
         let config = match selected {
-            Some(pipeline) => std::borrow::Cow::Borrowed(pipeline),
-            None => std::borrow::Cow::Owned(self.render_cache.borrow().manual.clone()),
+            Some(pipeline) => post::SelectedConfig::Borrowed(pipeline),
+            None => post::SelectedConfig::Shared(Rc::clone(&self.render_cache.borrow().manual)),
         };
         // Targets are shared by every configuration with the same allocation, so
         // the live fields of the selected one are validated here, every time.
@@ -301,7 +301,7 @@ impl SceneRenderer {
         entities
             .iter()
             .filter_map(|entity| entity.render_pipeline.as_deref())
-            .chain(std::iter::once(&cache.manual))
+            .chain(std::iter::once(cache.manual.as_ref()))
             .filter_map(|pipeline| pipeline.post.lut.as_ref())
             .flat_map(|lut| lut.texture_ids().map(str::to_owned))
             .collect()
@@ -457,7 +457,7 @@ impl SceneRenderer {
             // The allocation exists; only the live configuration changes.
             if manual {
                 cache.presentation_config = config.clone();
-                cache.manual = config;
+                cache.manual = Rc::new(config);
                 cache.manual_key = key;
             }
             return Ok(platform::ready(None));
@@ -505,7 +505,7 @@ impl SceneRenderer {
             }
             if manual {
                 cache.presentation_config = config.clone();
-                cache.manual = config;
+                cache.manual = Rc::new(config);
                 cache.manual_key = key;
             }
             cache.commit(candidate);

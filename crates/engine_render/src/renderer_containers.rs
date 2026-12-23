@@ -351,12 +351,36 @@ pub(super) struct ViewReceipt {
     pub(super) sprite_batches: u32,
     pub(super) post_passes: usize,
 }
+#[derive(serde::Serialize)]
+pub(super) struct InstanceSetReceipt {
+    pub(super) entity: String,
+    pub(super) table_count: usize,
+    pub(super) visible: [u32; 2],
+    pub(super) parts: usize,
+    pub(super) static_buffer_bytes: usize,
+    pub(super) culled: bool,
+}
+
+pub(super) const MAX_BATCH_LODS: usize = 4;
+
+/// Multi-LOD geometry & distance-threshold specification for GPU compute distance-based
+/// Mesh LOD selection (`gpu_cull.wgsl`) with deterministic CPU fallback on WebGL2.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct BatchLodChain {
+    pub(super) count: u8,
+    pub(super) geometries: [Geometry; MAX_BATCH_LODS],
+    /// `[t1, t2, t3, f32::MAX]` matching `MeshLodDefinition::levels[1..].min_distance`.
+    pub(super) thresholds: [f32; MAX_BATCH_LODS],
+}
+
 pub(super) struct Batch {
     pub(super) static_instances: Option<wgpu::Buffer>,
     /// Monotonic identifier for `static_instances` (`0` for dynamic batches).
     pub(super) static_buffer_id: u64,
     /// Precomputed GPU storage buffer of per-instance world AABBs for large static `InstanceSet`s.
     pub(super) static_bounds: Option<wgpu::Buffer>,
+    /// Optional multi-LOD chain (`2..=4` levels) resolved per-instance on GPU when supported.
+    pub(super) lod_chain: Option<BatchLodChain>,
     pub(super) casts_shadow: bool,
     /// Conservative world AABB `(min, max)` for main-camera and shadow frustum culling.
     /// `None` for skinned, morphed, or vertex-deformed batches (never culled).

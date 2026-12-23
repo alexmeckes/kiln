@@ -333,6 +333,9 @@ impl SceneRenderer {
                     continue;
                 }
             };
+            if e.instance_set.is_some() && e.mesh_lod.is_some() {
+                continue;
+            }
             if e.mesh_lod.is_some() {
                 self.mesh_lod_receipts.push(MeshLodReceipt {
                     entity: e.id.clone(),
@@ -748,6 +751,7 @@ impl SceneRenderer {
                 static_instances: None,
                 static_buffer_id: 0,
                 static_bounds: None,
+                lod_chain: None,
                 casts_shadow: true,
                 world_bounds,
                 skin,
@@ -814,7 +818,13 @@ impl SceneRenderer {
             }
         }
         let static_count = if presence.instance_set || !self.instance_sets.is_empty() {
-            self.append_instance_sets(entities, environment, buffers.batches)?
+            self.append_instance_sets(
+                entities,
+                environment,
+                buffers.instances,
+                buffers.instance_world_bounds,
+                buffers.batches,
+            )?
         } else {
             self.instance_set_receipts.clear();
             0
@@ -943,6 +953,7 @@ impl SceneRenderer {
                         static_instances: None,
                         static_buffer_id: 0,
                         static_bounds: None,
+                        lod_chain: None,
                         casts_shadow: true,
                         world_bounds: inst_bounds,
                         geometry,

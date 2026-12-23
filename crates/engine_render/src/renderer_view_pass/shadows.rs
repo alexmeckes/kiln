@@ -468,6 +468,7 @@ impl SceneRenderer {
             shadow_cull_frustums,
             shadow_frustum_visible,
             instance_world_bounds,
+            self.effective_camera().eye(),
         );
 
         self.shadow_culled_draws = 0;

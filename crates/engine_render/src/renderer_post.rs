@@ -83,17 +83,12 @@ impl AllocationKey {
         shadow_map_size: u32,
     ) -> Self {
         let pixel = config.pixel.as_ref().map(FitInputs::from);
+        let res = resolved(config, surface);
         Self {
             surface,
-            internal: pixel.map_or_else(
-                || resolved(config, surface).internal,
-                |p| p.target_size(surface),
-            ),
-            target: pixel.map_or_else(
-                || resolved(config, surface).target,
-                |p| p.target_size(surface),
-            ),
-            overscan: resolved(config, surface).overscan,
+            internal: pixel.map_or(res.internal, |p| p.target_size(surface)),
+            target: pixel.map_or(res.target, |p| p.target_size(surface)),
+            overscan: res.overscan,
             resolution_size: config.resolution.as_ref().and_then(|r| r.size),
             resolution_scale_bits: config
                 .resolution
@@ -274,9 +269,39 @@ pub(super) struct Prepared {
     pub views: Vec<Target>,
     pub compose: compose::Bindings,
 }
+/// Zero-allocation reference to either a scene-authored `RenderPipeline` or the
+/// renderer's `Rc`-shared manual configuration.
+pub(super) enum SelectedConfig<'a> {
+    Borrowed(&'a RenderPipeline),
+    Shared(Rc<RenderPipeline>),
+}
+impl SelectedConfig<'_> {
+    pub fn into_owned(self) -> RenderPipeline {
+        match self {
+            Self::Borrowed(config) => config.clone(),
+            Self::Shared(config) => (*config).clone(),
+        }
+    }
+}
+impl std::ops::Deref for SelectedConfig<'_> {
+    type Target = RenderPipeline;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(config) => config,
+            Self::Shared(config) => config,
+        }
+    }
+}
+impl AsRef<RenderPipeline> for SelectedConfig<'_> {
+    fn as_ref(&self) -> &RenderPipeline {
+        self
+    }
+}
+
 pub(super) struct Cache {
-    /// The host-selected configuration, used while no scene entity authors one.
-    pub manual: RenderPipeline,
+    /// The host-selected configuration, shared via `Rc` so frames without an authored
+    /// `engine.render_pipeline@1` component never clone `RenderPipeline` per frame.
+    pub manual: Rc<RenderPipeline>,
     pub manual_key: AllocationKey,
     pub prepared: Vec<Rc<Prepared>>,
     pub active_key: AllocationKey,
@@ -484,7 +509,7 @@ fn target(
     });
     Target {
         size,
-        oit: weighted.then(|| super::oit::Targets::new(device, size)),
+        oit: weighted.then(|| super::oit::Targets::new(device, &passes.oit_layout, size)),
         depth: texture(device, size, wgpu::TextureFormat::Depth24Plus, "View depth"),
         outline: outlines.map(|normals| passes.outline.target(device, size, &soft_depth, normals)),
         soft,
@@ -562,6 +587,7 @@ pub(super) struct Passes {
     pub effects: wgpu::BindGroupLayout,
     pub soft_layout: wgpu::BindGroupLayout,
     pub soft_sampler: wgpu::Sampler,
+    pub oit_layout: wgpu::BindGroupLayout,
     pub tone: tone::Tone,
     pub compose: compose::Compose,
     pub outline: outline::Passes,
@@ -572,11 +598,13 @@ impl Passes {
         surface: wgpu::TextureFormat,
         hdr_supported: bool,
         soft_layout: wgpu::BindGroupLayout,
+        oit_layout: wgpu::BindGroupLayout,
     ) -> Self {
         Self {
             effects: super::effects::layout(device),
             soft_layout,
             soft_sampler: super::soft_particles::sampler(device),
+            oit_layout,
             tone: tone::Tone::new(device, hdr_supported),
             compose: compose::Compose::new(device, surface),
             outline: outline::Passes::new(device, hdr_supported),

@@ -666,6 +666,7 @@ mod tests {
             static_instances: None,
             static_buffer_id: 0,
             static_bounds: None,
+            lod_chain: None,
             casts_shadow,
             world_bounds: bounds,
             skin: None,

@@ -4,12 +4,19 @@ use engine_model::instances::{InstanceShadows, InstanceTable};
 use sha2::Digest;
 
 pub(super) type PartMaterial = (material::Values, MaterialKey, [f32; 3], f32, f32);
+type ResolvedLodChain = (BatchLodChain, (Vec3, Vec3));
+type LodPartSpec = (Geometry, (Vec3, Vec3), PartMaterial);
 
 pub(super) struct CachedPart {
     pub buffer: wgpu::Buffer,
     pub buffer_id: u64,
     pub bounds_buffer: Option<wgpu::Buffer>,
     pub geometry: Geometry,
+    pub lod_chain: Option<BatchLodChain>,
+    /// Retained CPU instances & world AABBs only for multi-LOD sets so WebGL2 / disabled-GPU-cull
+    /// fallback routes instances into per-LOD direct batches without recomputing transforms.
+    pub cpu_lod_instances: Option<Vec<Instance>>,
+    pub cpu_lod_bounds: Option<Vec<(Vec3, Vec3)>>,
     pub cull_back: bool,
 }
 pub(super) struct CachedSet {
@@ -19,6 +26,7 @@ pub(super) struct CachedSet {
     pub local_bounds: (Vec3, Vec3),
     pub vertex_radius: f32,
     pub key: [u8; 32],
+    pub geometry_generation: u64,
     pub parts: Vec<CachedPart>,
     pub bounds: (Vec3, Vec3),
     pub bytes: usize,
@@ -128,6 +136,7 @@ fn instance_buffer_key(
         e.surface.as_deref(),
         set.shadows,
         e.dither_fade,
+        e.mesh_lod.as_deref(),
     );
     serde_json::to_writer(&mut writer, &payload).expect("instance buffer key serializes");
     writer.0.finalize().into()
@@ -241,10 +250,97 @@ impl SceneRenderer {
         Ok(result)
     }
 
+    /// Resolve an optional multi-LOD chain (`2..=4` resident static meshes with `transition == 0.0`)
+    /// attached to an `InstanceSet` entity via `engine.mesh_lod@1`.
+    fn resolve_instance_set_lod_chains(
+        &self,
+        e: &RenderEntity,
+        set: &engine_model::instances::InstanceSet,
+        base_part_count: usize,
+    ) -> Result<Option<Vec<ResolvedLodChain>>, RenderError> {
+        let Some(lod) = e.mesh_lod.as_deref() else {
+            return Ok(None);
+        };
+        if lod.validate().is_err() || lod.transition != 0.0 || lod.levels.len() < 2 {
+            return Ok(None);
+        }
+        let lod_count = lod.levels.len().min(MAX_BATCH_LODS);
+        let mut level_parts: Vec<Vec<LodPartSpec>> = Vec::with_capacity(lod_count);
+        for level in lod.levels.iter().take(lod_count) {
+            if !self.mesh_level_valid(level) {
+                return Ok(None);
+            }
+            let Some((lvl_mesh_id, lvl_asset)) = self.assets.get_with_id(&level.asset) else {
+                return Ok(None);
+            };
+            let target_node = level.node_index.unwrap_or(set.mesh_node) as usize;
+            let mut parts = Vec::with_capacity(base_part_count);
+            for (part_idx, part) in lvl_asset
+                .parts
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.node == Some(target_node))
+            {
+                if part.source_world != Mat4::IDENTITY {
+                    return Ok(None);
+                }
+                let pm = self.instance_part_material(e, lvl_mesh_id, part)?;
+                if pm.0.blended() {
+                    return Ok(None);
+                }
+                parts.push((
+                    Geometry::Asset(lvl_mesh_id, part_idx),
+                    part.local_bounds,
+                    pm,
+                ));
+            }
+            if parts.len() != base_part_count {
+                return Ok(None);
+            }
+            level_parts.push(parts);
+        }
+        let mut thresholds = [f32::MAX; MAX_BATCH_LODS];
+        for (slot, level) in thresholds.iter_mut().zip(lod.levels.iter().skip(1)) {
+            *slot = level.min_distance;
+        }
+        let mut chains = Vec::with_capacity(base_part_count);
+        for part_i in 0..base_part_count {
+            let base_mat = &level_parts[0][part_i].2;
+            let mut geometries = [level_parts[0][part_i].0; MAX_BATCH_LODS];
+            let mut union_min = level_parts[0][part_i].1.0;
+            let mut union_max = level_parts[0][part_i].1.1;
+            for (lvl_idx, lvl) in level_parts.iter().enumerate() {
+                let (geom, (lmin, lmax), pm) = &lvl[part_i];
+                if !e.material_override
+                    && (pm.1 != base_mat.1
+                        || pm.2 != base_mat.2
+                        || pm.3 != base_mat.3
+                        || pm.4 != base_mat.4)
+                {
+                    return Ok(None);
+                }
+                geometries[lvl_idx] = *geom;
+                union_min = union_min.min(*lmin);
+                union_max = union_max.max(*lmax);
+            }
+            chains.push((
+                BatchLodChain {
+                    count: lod_count as u8,
+                    geometries,
+                    thresholds,
+                },
+                (union_min, union_max),
+            ));
+        }
+        Ok(Some(chains))
+    }
+
     pub(super) fn append_instance_sets(
         &mut self,
         entities: &[RenderEntity],
         environment: &environment::Frame<'_>,
+        instances: &mut Vec<Instance>,
+        instance_world_bounds: &mut Vec<(Vec3, Vec3)>,
         batches: &mut Vec<Batch>,
     ) -> Result<usize, RenderError> {
         if !self.instance_sets.is_empty() {
@@ -260,8 +356,11 @@ impl SceneRenderer {
         }
         let mut total = 0usize;
         let mut sets = 0;
-        let clip = self.effective_camera().matrix(self.aspect());
-        self.instance_set_receipts.clear();
+        let cam = self.effective_camera();
+        let cam_eye = cam.eye();
+        let clip = cam.matrix(self.aspect());
+        let mut receipt_count = 0usize;
+        let mut lod_bucket_indices: [Vec<usize>; MAX_BATCH_LODS] = Default::default();
         for e in entities {
             let Some(set) = &e.instance_set else {
                 continue;
@@ -312,7 +411,12 @@ impl SceneRenderer {
             }
             let entity_mat = entity_matrix(e);
             let key = instance_buffer_key(e, set, entity_mat);
-            if self.instance_sets.get(&e.id).is_none_or(|c| c.key != key) {
+            let needs_rebuild = self
+                .instance_sets
+                .get(&e.id)
+                .is_none_or(|c| c.key != key || c.geometry_generation != self.geometry_generation);
+            if needs_rebuild {
+                let lod_chains = self.resolve_instance_set_lod_chains(e, set, part_count)?;
                 let bytes = part_count
                     .checked_mul(table.records.len())
                     .and_then(|n| n.checked_mul(std::mem::size_of::<Instance>()))
@@ -336,16 +440,23 @@ impl SceneRenderer {
                 let mut data = Vec::with_capacity(table.records.len());
                 let build_gpu_bounds = self.gpu_cull.is_some()
                     && table.records.len() >= gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES as usize;
+                let has_lod_chains = lod_chains.is_some();
                 let mut aabbs = if build_gpu_bounds {
                     Vec::with_capacity(table.records.len())
                 } else {
                     Vec::new()
                 };
-                for (index, part) in asset
+                let mut cpu_bounds_buf = if has_lod_chains {
+                    Vec::with_capacity(table.records.len())
+                } else {
+                    Vec::new()
+                };
+                for (part_ordinal, (index, part)) in asset
                     .parts
                     .iter()
                     .enumerate()
                     .filter(|(_, p)| p.node == Some(set.mesh_node as usize))
+                    .enumerate()
                 {
                     let (features, material, color, roughness, metallic) =
                         self.instance_part_material(e, mesh_id, part)?;
@@ -354,12 +465,17 @@ impl SceneRenderer {
                             "Instance sets require opaque or cutout mesh materials",
                         ));
                     }
-                    let part_corners = corners(
-                        part.local_bounds.0 - radius_vec,
-                        part.local_bounds.1 + radius_vec,
-                    );
+                    let (part_lod_chain, (base_lmin, base_lmax)) =
+                        lod_chains
+                            .as_ref()
+                            .map_or((None, part.local_bounds), |chains| {
+                                let (chain, union_bounds) = chains[part_ordinal];
+                                (Some(chain), union_bounds)
+                            });
+                    let part_corners = corners(base_lmin - radius_vec, base_lmax + radius_vec);
                     data.clear();
                     aabbs.clear();
+                    cpu_bounds_buf.clear();
                     for record in &table.records {
                         let local = Mat4::from_scale_rotation_translation(
                             Vec3::splat(record.scale),
@@ -376,13 +492,16 @@ impl SceneRenderer {
                             let p = model.transform_point3(p);
                             lo = lo.min(p);
                             hi = hi.max(p);
-                            if build_gpu_bounds {
+                            if build_gpu_bounds || has_lod_chains {
                                 inst_lo = inst_lo.min(p);
                                 inst_hi = inst_hi.max(p);
                             }
                         }
                         if build_gpu_bounds {
                             aabbs.push(gpu_cull::GpuAabb::from_bounds(inst_lo, inst_hi));
+                        }
+                        if has_lod_chains {
+                            cpu_bounds_buf.push((inst_lo, inst_hi));
                         }
                         let mut value = Instance::with_model(model, color, roughness, metallic);
                         value.color[3] = features.opacity;
@@ -417,12 +536,21 @@ impl SceneRenderer {
                                 usage: wgpu::BufferUsages::STORAGE,
                             })
                     });
+                    let (cpu_lod_instances, cpu_lod_bounds) = if part_lod_chain.is_some() {
+                        (Some(data.clone()), Some(cpu_bounds_buf.clone()))
+                    } else {
+                        (None, None)
+                    };
                     self.next_static_buffer_id = self.next_static_buffer_id.wrapping_add(1).max(1);
                     cached.push(CachedPart {
                         buffer,
                         buffer_id: self.next_static_buffer_id,
                         bounds_buffer,
-                        geometry: Geometry::Asset(mesh_id, index),
+                        geometry: part_lod_chain
+                            .map_or(Geometry::Asset(mesh_id, index), |c| c.geometries[0]),
+                        lod_chain: part_lod_chain,
+                        cpu_lod_instances,
+                        cpu_lod_bounds,
                         cull_back,
                     });
                 }
@@ -437,6 +565,7 @@ impl SceneRenderer {
                         local_bounds: (local_lo, local_hi),
                         vertex_radius: radius,
                         key,
+                        geometry_generation: self.geometry_generation,
                         parts: cached,
                         bounds: (lo, hi),
                         bytes,
@@ -462,14 +591,16 @@ impl SceneRenderer {
                 && (!culled || set.shadows == InstanceShadows::Cast)
             {
                 let selected_env = environment.select(entity_mat.transform_point3(Vec3::ZERO));
+                let gpu_lod_enabled = self.gpu_cull.as_ref().is_some_and(|c| c.enabled);
                 for part in &cached.parts {
-                    let Geometry::Asset(_, index) = &part.geometry else {
+                    let Geometry::Asset(part_mesh_id, index) = &part.geometry else {
                         unreachable!()
                     };
+                    let part_asset = self.assets.by_id(*part_mesh_id);
                     // Revalidate live references even on a transform-buffer cache hit.
                     let (_, material, _, _, _) =
-                        self.instance_part_material(e, mesh_id, &asset.parts[*index])?;
-                    self.count_toon_row_clamp(e, asset.parts[*index].material_name.as_deref());
+                        self.instance_part_material(e, *part_mesh_id, &part_asset.parts[*index])?;
+                    self.count_toon_row_clamp(e, part_asset.parts[*index].material_name.as_deref());
                     let has_vertex_program = material.program.is_some_and(|id| {
                         self.programs
                             .borrow()
@@ -484,25 +615,132 @@ impl SceneRenderer {
                     });
                     let attached_material = self.attach_environment(material, e, selected_env)?;
                     let cull_back = part.cull_back && attached_material.parameters[4] == 0;
-                    batches.push(Batch {
-                        skin: None,
-                        material: attached_material,
-                        material_slot: 0,
-                        blended: false,
-                        cull_back,
-                        geometry: part.geometry,
-                        start: set.visible[0],
-                        end,
-                        static_instances: Some(part.buffer.clone()),
-                        static_buffer_id: part.buffer_id,
-                        static_bounds: part.bounds_buffer.clone(),
-                        casts_shadow: set.shadows == InstanceShadows::Cast,
-                        world_bounds,
-                    });
+                    if let Some(chain) = part.lod_chain {
+                        let can_gpu_lod = gpu_lod_enabled
+                            && set.visible[1] >= gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES
+                            && world_bounds.is_some()
+                            && part.bounds_buffer.is_some();
+                        if can_gpu_lod {
+                            batches.push(Batch {
+                                skin: None,
+                                material: attached_material,
+                                material_slot: 0,
+                                blended: false,
+                                cull_back,
+                                geometry: chain.geometries[0],
+                                start: set.visible[0],
+                                end,
+                                static_instances: Some(part.buffer.clone()),
+                                static_buffer_id: part.buffer_id,
+                                static_bounds: part.bounds_buffer.clone(),
+                                lod_chain: Some(chain),
+                                casts_shadow: set.shadows == InstanceShadows::Cast,
+                                world_bounds,
+                            });
+                        } else if let (Some(cpu_insts), Some(cpu_bnds)) = (
+                            part.cpu_lod_instances.as_deref(),
+                            part.cpu_lod_bounds.as_deref(),
+                        ) {
+                            // Deterministic CPU distance-based Mesh LOD fallback (WebGL2 or GPU cull disabled).
+                            let lod_count = chain.count as usize;
+                            for bucket in lod_bucket_indices.iter_mut().take(lod_count) {
+                                bucket.clear();
+                            }
+                            let vis_start = set.visible[0] as usize;
+                            let vis_end = end as usize;
+                            for (local_i, inst) in cpu_insts[vis_start..vis_end].iter().enumerate()
+                            {
+                                let origin =
+                                    Vec3::new(inst.model[3][0], inst.model[3][1], inst.model[3][2]);
+                                let dist = cam_eye.distance(origin);
+                                let lod =
+                                    mesh_lod::select_lod_level(dist, lod_count, chain.thresholds);
+                                lod_bucket_indices[lod].push(vis_start + local_i);
+                            }
+                            for (lod, bucket) in
+                                lod_bucket_indices.iter().take(lod_count).enumerate()
+                            {
+                                if bucket.is_empty() {
+                                    continue;
+                                }
+                                let dst_start = instances.len() as u32;
+                                if instance_world_bounds.len() < dst_start as usize {
+                                    instance_world_bounds
+                                        .resize(dst_start as usize, (Vec3::ZERO, Vec3::ZERO));
+                                }
+                                instances.reserve(bucket.len());
+                                instance_world_bounds.reserve(bucket.len());
+                                let mut bmin = Vec3::splat(f32::INFINITY);
+                                let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+                                for &idx in bucket {
+                                    instances.push(cpu_insts[idx]);
+                                    let (imin, imax) = cpu_bnds[idx];
+                                    instance_world_bounds.push((imin, imax));
+                                    bmin = bmin.min(imin);
+                                    bmax = bmax.max(imax);
+                                }
+                                let dst_end = instances.len() as u32;
+                                batches.push(Batch {
+                                    skin: None,
+                                    material: attached_material,
+                                    material_slot: 0,
+                                    blended: false,
+                                    cull_back,
+                                    geometry: chain.geometries[lod],
+                                    start: dst_start,
+                                    end: dst_end,
+                                    static_instances: None,
+                                    static_buffer_id: 0,
+                                    static_bounds: None,
+                                    lod_chain: None,
+                                    casts_shadow: set.shadows == InstanceShadows::Cast,
+                                    world_bounds: (!has_vertex_program).then_some((bmin, bmax)),
+                                });
+                            }
+                        }
+                    } else {
+                        batches.push(Batch {
+                            skin: None,
+                            material: attached_material,
+                            material_slot: 0,
+                            blended: false,
+                            cull_back,
+                            geometry: part.geometry,
+                            start: set.visible[0],
+                            end,
+                            static_instances: Some(part.buffer.clone()),
+                            static_buffer_id: part.buffer_id,
+                            static_bounds: part.bounds_buffer.clone(),
+                            lod_chain: None,
+                            casts_shadow: set.shadows == InstanceShadows::Cast,
+                            world_bounds,
+                        });
+                    }
                 }
             }
-            self.instance_set_receipts.push(serde_json::json!({"entity":e.id,"table_count":table.records.len(),"visible":set.visible,"parts":cached.parts.len(),"static_buffer_bytes":cached.bytes,"culled":culled}));
+            if let Some(slot) = self.instance_set_receipts.get_mut(receipt_count) {
+                if slot.entity != e.id {
+                    slot.entity.clear();
+                    slot.entity.push_str(&e.id);
+                }
+                slot.table_count = table.records.len();
+                slot.visible = set.visible;
+                slot.parts = cached.parts.len();
+                slot.static_buffer_bytes = cached.bytes;
+                slot.culled = culled;
+            } else {
+                self.instance_set_receipts.push(InstanceSetReceipt {
+                    entity: e.id.clone(),
+                    table_count: table.records.len(),
+                    visible: set.visible,
+                    parts: cached.parts.len(),
+                    static_buffer_bytes: cached.bytes,
+                    culled,
+                });
+            }
+            receipt_count += 1;
         }
+        self.instance_set_receipts.truncate(receipt_count);
         Ok(batches
             .iter()
             .filter(|b| b.static_instances.is_some())

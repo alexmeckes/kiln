@@ -1,7 +1,25 @@
 //! Static mesh residency selection; device observations never mutate simulation.
 use super::*;
+
+/// Deterministic distance-based LOD selection matching `gpu_cull.wgsl::select_lod`
+/// and `engine_model::MeshLodDefinition::sample` for zero-transition multi-LOD instanced batches.
+#[inline]
+pub(super) fn select_lod_level(distance: f32, lod_count: usize, thresholds: [f32; 4]) -> usize {
+    let mut lod = 0usize;
+    if lod_count > 1 && distance >= thresholds[0] {
+        lod = 1;
+    }
+    if lod_count > 2 && distance >= thresholds[1] {
+        lod = 2;
+    }
+    if lod_count > 3 && distance >= thresholds[2] {
+        lod = 3;
+    }
+    lod
+}
+
 impl SceneRenderer {
-    fn mesh_level_valid(&self, level: &engine_model::MeshLevel) -> bool {
+    pub(super) fn mesh_level_valid(&self, level: &engine_model::MeshLevel) -> bool {
         self.assets.get(&level.asset).is_some_and(|asset| {
             asset.skins.is_empty()
                 && asset
@@ -66,6 +84,14 @@ impl SceneRenderer {
                 if lod.validate().is_err() {
                     continue;
                 }
+                if e.instance_set.is_some() {
+                    for level in &lod.levels {
+                        if !self.assets.contains_key(&level.asset) {
+                            missing.insert(level.asset.clone());
+                        }
+                    }
+                    continue;
+                }
                 let (wanted, blend) = lod.sample(
                     self.raster_observer_camera()
                         .eye()
@@ -120,6 +146,12 @@ impl SceneRenderer {
                 if lod.validate().is_err() {
                     continue;
                 }
+                if e.instance_set.is_some() {
+                    for level in &lod.levels {
+                        ids.insert(level.asset.clone());
+                    }
+                    continue;
+                }
                 let (wanted, blend) = lod.sample(
                     self.raster_observer_camera()
                         .eye()
@@ -137,5 +169,50 @@ impl SceneRenderer {
             }
         }
         ids
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_lod_level_matches_mesh_lod_definition_sample_for_all_tiers() {
+        let make_def = |distances: &[f32]| engine_model::MeshLodDefinition {
+            levels: distances
+                .iter()
+                .enumerate()
+                .map(|(i, &min_distance)| engine_model::MeshLevel {
+                    asset: format!("{i:064x}"),
+                    node_index: Some(0),
+                    min_distance,
+                })
+                .collect(),
+            transition: 0.0,
+        };
+        for distances in [
+            &[0.0, 20.0][..],
+            &[0.0, 15.0, 45.0][..],
+            &[0.0, 10.0, 30.0, 80.0][..],
+        ] {
+            let def = make_def(distances);
+            def.validate().unwrap();
+            let mut thresholds = [f32::MAX; 4];
+            for (slot, &d) in thresholds.iter_mut().zip(distances.iter().skip(1)) {
+                *slot = d;
+            }
+            for dist in [
+                0.0_f32, 0.01, 9.999, 10.0, 10.001, 14.999, 15.0, 19.999, 20.0, 29.999, 30.0,
+                44.999, 45.0, 79.999, 80.0, 80.001, 500.0,
+            ] {
+                let (expected, blend) = def.sample(dist);
+                assert_eq!(blend, 0.0);
+                assert_eq!(
+                    select_lod_level(dist, distances.len(), thresholds),
+                    expected,
+                    "mismatch for distances={distances:?}, dist={dist}"
+                );
+            }
+        }
     }
 }

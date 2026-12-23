@@ -123,6 +123,9 @@ pub(super) enum BundleDrawOp {
         skin: Option<usize>,
         geometry: Geometry,
         indirect_offset: u64,
+        /// Number of contiguous `DrawIndexedIndirectArgs` entries coalesced into this draw
+        /// (`1` for single indirect draw, `> 1` for `multi_draw_indexed_indirect` coalescing).
+        draw_count: u32,
     },
 }
 

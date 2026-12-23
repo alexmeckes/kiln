@@ -722,6 +722,7 @@ impl SceneRenderer {
         let scene_ldr = scene_builder.build(wgpu::TextureFormat::Rgba8Unorm);
         let scene_hdr =
             hdr_supported.then(|| scene_builder.build(wgpu::TextureFormat::Rgba16Float));
+        let oit_layout = oit::resolve_layout(&device);
         let oit = hdr_supported.then(|| {
             oit::Pipelines::new(
                 &device,
@@ -739,6 +740,7 @@ impl SceneRenderer {
                     material: &material_layout,
                     soft: &soft_layout,
                 },
+                &oit_layout,
                 &default_program,
             )
         });
@@ -771,8 +773,13 @@ impl SceneRenderer {
         );
         let sprite_capacity = 256;
         let sprite_buffer = sprites_gpu::instance_buffer(&device, sprite_capacity);
-        let post_passes =
-            post::Passes::new(&device, config.format, hdr_supported, soft_layout.clone());
+        let post_passes = post::Passes::new(
+            &device,
+            config.format,
+            hdr_supported,
+            soft_layout.clone(),
+            oit_layout,
+        );
         let default_pipeline = engine_model::RenderPipeline::default();
         let default_key = post::AllocationKey::new(
             &default_pipeline,
@@ -783,7 +790,7 @@ impl SceneRenderer {
         let prepared =
             post::prepare(&device, &post_passes, default_key, max_dimension).map_err(error)?;
         let render_cache = Rc::new(RefCell::new(post::Cache {
-            manual: default_pipeline.clone(),
+            manual: Rc::new(default_pipeline.clone()),
             manual_key: prepared.key.clone(),
             active_key: prepared.key.clone(),
             presentation_config: default_pipeline.clone(),
