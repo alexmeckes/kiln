@@ -59,6 +59,10 @@ opens also protect against races; existing files are never overwritten. A later
 failed operation can leave earlier successful images, and the process reports
 failure rather than publishing a passing report.
 
+Host requests run only with an explicit `--data-dir`. Even then a run starts without the
+durable progress stored there unless `--restore-progress` asks for it, so a tape stays
+reproducible; see [durable progress](native-player.md#durable-progress).
+
 Receipts include dimensions, exact simulation tick, actual sampled f32 alpha
 (and the requested alpha), SHA256 of the
 packed RGBA pixels and unchanged complete-state SHA256. The final report carries

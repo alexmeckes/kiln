@@ -127,5 +127,6 @@ Every PR is gated by automated offline policy checks in CI:
 | Work on ECS scheduling, checkpoints, or `kiln why` | `crates/engine_core/src/` · [`docs/architecture/system-access.md`](docs/architecture/system-access.md) |
 | Work on `engine.script@1` or `runtime = "scripted"` | `crates/engine_script/src/script_vm/` · `crates/engine_cli/src/scripted_runtime.rs` · [`docs/reference/scripting.md`](docs/reference/scripting.md) |
 | Work on 2D/3D rendering or `kiln see` | `crates/engine_render/src/` · `crates/engine_desktop/src/screen_report.rs` · [`docs/architecture/render-capabilities.md`](docs/architecture/render-capabilities.md) |
+| Work on desktop saves or launch progress | `crates/engine_desktop/src/{storage.rs, storage/progress_writes.rs}` · `crates/engine_desktop/src/native/{desktop_progress.rs, progress_slots.rs}` · [`docs/architecture/progress-saves.md`](docs/architecture/progress-saves.md) |
 | Work on Studio UI or browser player | `web/` · `crates/engine_web/src/` · [`web/AGENTS.md`](web/AGENTS.md) |
 | Look up any subsystem contract or benchmark | [`docs/README.md`](docs/README.md) · [`docs/reference/benchmarks.md`](docs/reference/benchmarks.md) |

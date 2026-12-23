@@ -217,9 +217,14 @@ be presented as exact continuation of an old checkpoint.
 
 ## Browser and desktop slots
 
-The mobile hosts restore progress at launch without a panel: see
-[saves across updates](../guides/mobile-exports.md#saves-across-updates) for the Android restore order
-and its `auto`/`previous` slots.
+The mobile hosts and the native desktop player restore progress at launch without a panel,
+from the same `auto` and `previous` slots. See
+[saves across updates](../guides/mobile-exports.md#saves-across-updates) for the Android restore order.
+The mobile hosts save on their own cadence beside an exact save and restore scene packages
+only. The desktop player saves only when the game raises `host.save_progress`, restores scene
+and world packages, and never restores an exact save by itself; see
+[durable progress on the desktop](../guides/native-player.md#durable-progress) for its save
+rules, flags and report.
 
 Studio and the standalone player share `ProgressPanel` and `ProgressSlots`.
 Inspect a named slot before saving or loading it. An empty slot has an explicit
@@ -236,7 +241,8 @@ the save location. Exact checkpoint slots remain separate. On the native desktop
 player, games can also trigger named exact checkpoint saves (`host.save`) and write
 bounded auxiliary JSON documents such as run logs or settings (`host.write_document`,
 stored under `<data_dir>/documents/<name>.json`, separate from checkpoint and
-progress slots); see [game-raised desktop host requests](../guides/native-player.md#game-raised-desktop-host-requests).
+progress slots). Nothing reads a document back into the game: a record that must
+return belongs in the progress contract. See [game-raised desktop host requests](../guides/native-player.md#game-raised-desktop-host-requests).
 
 Loading rechecks the observed slot revision and runtime owner, supplies the
 reviewed preparation hash, admits candidate assets and a first draw, then swaps
@@ -254,6 +260,8 @@ node crates/engine_core/examples/verify_progress.mjs
 node scripts/check-progress-storage.mjs
 node scripts/check-progress-admission.mjs
 node scripts/check-progress-storage-browser.mjs test-results/NEW_BROWSER_DIRECTORY
+cargo test -p engine_desktop --features native --lib --locked -- progress
+python3 scripts/browser/check-native-progress.py --output test-results/NEW_DESKTOP_DIRECTORY
 python3 scripts/check-progress-upgrade.py --game action-game --output test-results/NEW_SIGNAL_DIRECTORY
 python3 scripts/check-progress-upgrade.py --game tactics-game --output test-results/NEW_TACTICS_DIRECTORY
 ```
