@@ -20,13 +20,12 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
         let name = builtin.name();
         let strings = &self.program.strings;
         let args = &self.scratch.arg_stack[arg_base..];
-        let owned = &self.scratch.owned_strings;
+        let str_arena = self.scratch.str_arena.as_str();
+        let str_spans = self.scratch.str_spans.as_slice();
         match builtin {
             EntityBuiltin::EntityId => {
                 expect_0(name, args, span)?;
-                Ok(self
-                    .scratch
-                    .push_owned_str(self.host.entity_id().to_owned()))
+                Ok(self.scratch.push_str_copy(self.host.entity_id()))
             }
             EntityBuiltin::Tick => {
                 expect_0(name, args, span)?;
@@ -59,15 +58,18 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 match args.len() {
                     0 => Ok(VmValue::Float(canonical_f64(self.host.get_pos()[axis]))),
                     1 => {
-                        let id = args[0].as_str(strings, owned).ok_or_else(|| {
-                            EvalError::type_error(
-                                format!(
-                                    "{name}() entity_id must be str, got {}",
-                                    args[0].type_name()
-                                ),
-                                Some(span),
-                            )
-                        })?;
+                        let id =
+                            args[0]
+                                .as_str(strings, str_arena, str_spans)
+                                .ok_or_else(|| {
+                                    EvalError::type_error(
+                                        format!(
+                                            "{name}() entity_id must be str, got {}",
+                                            args[0].type_name()
+                                        ),
+                                        Some(span),
+                                    )
+                                })?;
                         Ok(match self.host.get_entity_pos(id) {
                             Some(pos) => VmValue::Float(canonical_f64(pos[axis])),
                             None => VmValue::Null,
@@ -124,7 +126,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 Ok(VmValue::Null)
             }
             EntityBuiltin::GetEntityPos => {
-                let id = expect_1_str(name, args, strings, owned, span)?;
+                let id = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 Ok(match self.host.get_entity_pos(id) {
                     Some([x, y, z]) => {
                         VmValue::Vec3([canonical_f64(x), canonical_f64(y), canonical_f64(z)])
@@ -141,15 +143,17 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         Some(span),
                     ));
                 }
-                let id = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "set_entity_pos() id must be str, got {}",
-                            args[0].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
+                let id = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "set_entity_pos() id must be str, got {}",
+                                args[0].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
                 let pos = expect_vec3_or_3_nums(name, &args[1..], span)?;
                 let updated = self
                     .host
@@ -180,11 +184,11 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         )?))
                     }
                     (a, b)
-                        if a.as_str(strings, owned).is_some()
-                            && b.as_str(strings, owned).is_some() =>
+                        if a.as_str(strings, str_arena, str_spans).is_some()
+                            && b.as_str(strings, str_arena, str_spans).is_some() =>
                     {
-                        let id_a = a.as_str(strings, owned).unwrap();
-                        let id_b = b.as_str(strings, owned).unwrap();
+                        let id_a = a.as_str(strings, str_arena, str_spans).unwrap();
+                        let id_b = b.as_str(strings, str_arena, str_spans).unwrap();
                         match (
                             self.host.get_entity_pos(id_a),
                             self.host.get_entity_pos(id_b),
@@ -215,15 +219,17 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                let prefix = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "find_nearest_entity() prefix must be str, got {}",
-                            args[0].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
+                let prefix = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "find_nearest_entity() prefix must be str, got {}",
+                                args[0].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
                 let max_radius = args[1].as_f64().ok_or_else(|| {
                     EvalError::type_error(
                         format!(
@@ -239,10 +245,17 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         Some(span),
                     ));
                 }
-                Ok(match self.host.find_nearest_entity(prefix, max_radius) {
-                    Some(found) => self.scratch.push_owned_str(found),
-                    None => VmValue::Null,
-                })
+                self.scratch.tmp_str.clear();
+                if self
+                    .host
+                    .copy_nearest_entity(prefix, max_radius, &mut self.scratch.tmp_str)
+                {
+                    let start = self.scratch.str_arena.len();
+                    self.scratch.str_arena.push_str(&self.scratch.tmp_str);
+                    Ok(self.scratch.finish_arena_str(start))
+                } else {
+                    Ok(VmValue::Null)
+                }
             }
             EntityBuiltin::EntityCount => {
                 expect_0(name, args, span)?;
@@ -361,45 +374,67 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 let Ok(idx) = usize::try_from(index) else {
                     return Ok(VmValue::Null);
                 };
-                Ok(match self.host.find_entity_in_radius(center, radius, idx) {
-                    Some(found) => self.scratch.push_owned_str(found),
-                    None => VmValue::Null,
-                })
+                let start = self.scratch.str_arena.len();
+                if self
+                    .host
+                    .copy_entity_in_radius(center, radius, idx, &mut self.scratch.str_arena)
+                {
+                    Ok(self.scratch.finish_arena_str(start))
+                } else {
+                    Ok(VmValue::Null)
+                }
             }
             EntityBuiltin::FindEntityByLabel => {
-                let label = expect_1_str(name, args, strings, owned, span)?;
-                Ok(match self.host.find_entity_by_label(label) {
-                    Some(found) => self.scratch.push_owned_str(found),
-                    None => VmValue::Null,
-                })
+                let label = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
+                self.scratch.tmp_str.clear();
+                if self
+                    .host
+                    .copy_entity_by_label(label, &mut self.scratch.tmp_str)
+                {
+                    let start = self.scratch.str_arena.len();
+                    self.scratch.str_arena.push_str(&self.scratch.tmp_str);
+                    Ok(self.scratch.finish_arena_str(start))
+                } else {
+                    Ok(VmValue::Null)
+                }
             }
             EntityBuiltin::GetLabel => {
-                let id = expect_1_str(name, args, strings, owned, span)?;
-                Ok(match self.host.get_label(id) {
-                    Some(label) => self.scratch.push_owned_str(label),
-                    None => VmValue::Null,
-                })
+                let id = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
+                self.scratch.tmp_str.clear();
+                if self.host.copy_label(id, &mut self.scratch.tmp_str) {
+                    let start = self.scratch.str_arena.len();
+                    self.scratch.str_arena.push_str(&self.scratch.tmp_str);
+                    Ok(self.scratch.finish_arena_str(start))
+                } else {
+                    Ok(VmValue::Null)
+                }
             }
             EntityBuiltin::GetParent => {
                 let id = expect_opt_1_str_or_self(
                     name,
                     args,
                     strings,
-                    owned,
+                    str_arena,
+                    str_spans,
                     self.host.entity_id(),
                     span,
                 )?;
-                Ok(match self.host.get_parent(id) {
-                    Some(parent) => self.scratch.push_owned_str(parent),
-                    None => VmValue::Null,
-                })
+                self.scratch.tmp_str.clear();
+                if self.host.copy_parent(id, &mut self.scratch.tmp_str) {
+                    let start = self.scratch.str_arena.len();
+                    self.scratch.str_arena.push_str(&self.scratch.tmp_str);
+                    Ok(self.scratch.finish_arena_str(start))
+                } else {
+                    Ok(VmValue::Null)
+                }
             }
             EntityBuiltin::GetChildrenCount => {
                 let id = expect_opt_1_str_or_self(
                     name,
                     args,
                     strings,
-                    owned,
+                    str_arena,
+                    str_spans,
                     self.host.entity_id(),
                     span,
                 )?;
@@ -408,48 +443,56 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 Ok(VmValue::Int(count))
             }
             EntityBuiltin::HasComponent => {
-                let (entity_id, kind) = match args.len() {
-                    1 => {
-                        let kind = args[0].as_str(strings, owned).ok_or_else(|| {
-                            EvalError::type_error(
-                                format!(
-                                    "has_component() component kind must be str, got {}",
-                                    args[0].type_name()
-                                ),
-                                Some(span),
-                            )
-                        })?;
-                        (self.host.entity_id(), kind)
-                    }
-                    2 => {
-                        let id = args[0].as_str(strings, owned).ok_or_else(|| {
-                            EvalError::type_error(
-                                format!(
-                                    "has_component() entity_id must be str, got {}",
-                                    args[0].type_name()
-                                ),
-                                Some(span),
-                            )
-                        })?;
-                        let kind = args[1].as_str(strings, owned).ok_or_else(|| {
-                            EvalError::type_error(
-                                format!(
-                                    "has_component() component kind must be str, got {}",
-                                    args[1].type_name()
-                                ),
-                                Some(span),
-                            )
-                        })?;
-                        (id, kind)
-                    }
-                    got => {
-                        return Err(EvalError::arity_error(name, "1 or 2", got, Some(span)));
-                    }
-                };
+                let (entity_id, kind) =
+                    match args.len() {
+                        1 => {
+                            let kind = args[0].as_str(strings, str_arena, str_spans).ok_or_else(
+                                || {
+                                    EvalError::type_error(
+                                        format!(
+                                            "has_component() component kind must be str, got {}",
+                                            args[0].type_name()
+                                        ),
+                                        Some(span),
+                                    )
+                                },
+                            )?;
+                            (self.host.entity_id(), kind)
+                        }
+                        2 => {
+                            let id =
+                                args[0]
+                                    .as_str(strings, str_arena, str_spans)
+                                    .ok_or_else(|| {
+                                        EvalError::type_error(
+                                            format!(
+                                                "has_component() entity_id must be str, got {}",
+                                                args[0].type_name()
+                                            ),
+                                            Some(span),
+                                        )
+                                    })?;
+                            let kind = args[1].as_str(strings, str_arena, str_spans).ok_or_else(
+                                || {
+                                    EvalError::type_error(
+                                        format!(
+                                            "has_component() component kind must be str, got {}",
+                                            args[1].type_name()
+                                        ),
+                                        Some(span),
+                                    )
+                                },
+                            )?;
+                            (id, kind)
+                        }
+                        got => {
+                            return Err(EvalError::arity_error(name, "1 or 2", got, Some(span)));
+                        }
+                    };
                 Ok(VmValue::Bool(self.host.has_component(entity_id, kind)))
             }
             EntityBuiltin::CountEntitiesWithComponent => {
-                let kind = expect_1_str(name, args, strings, owned, span)?;
+                let kind = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 let count = i64::try_from(self.host.count_entities_with_component(kind))
                     .map_err(|_| EvalError::int_overflow(Some(span)))?;
                 Ok(VmValue::Int(count))
@@ -463,15 +506,17 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         Some(span),
                     ));
                 }
-                let kind = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "find_nearest_with_component() component kind must be str, got {}",
-                            args[0].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
+                let kind = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "find_nearest_with_component() component kind must be str, got {}",
+                                args[0].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
                 let max_dist = match args.get(1) {
                     None => None,
                     Some(val) => {
@@ -493,22 +538,27 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         Some(d)
                     }
                 };
-                Ok(
-                    match self.host.find_nearest_with_component(kind, max_dist) {
-                        Some(found) => self.scratch.push_owned_str(found),
-                        None => VmValue::Null,
-                    },
-                )
+                self.scratch.tmp_str.clear();
+                if self
+                    .host
+                    .copy_nearest_with_component(kind, max_dist, &mut self.scratch.tmp_str)
+                {
+                    let start = self.scratch.str_arena.len();
+                    self.scratch.str_arena.push_str(&self.scratch.tmp_str);
+                    Ok(self.scratch.finish_arena_str(start))
+                } else {
+                    Ok(VmValue::Null)
+                }
             }
             EntityBuiltin::GetEntityRotation => {
-                let id = expect_1_str(name, args, strings, owned, span)?;
+                let id = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 match self.host.get_entity_rotation(id) {
                     Some(yaw) => Ok(VmValue::Float(Self::checked_f64(yaw, Some(span))?)),
                     None => Ok(VmValue::Null),
                 }
             }
             EntityBuiltin::GetEntityScale => {
-                let id = expect_1_str(name, args, strings, owned, span)?;
+                let id = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 match self.host.get_entity_scale(id) {
                     Some([sx, sy, sz]) => Ok(VmValue::Vec3([
                         Self::checked_f64(sx, Some(span))?,
@@ -523,7 +573,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     name,
                     args,
                     strings,
-                    owned,
+                    str_arena,
+                    str_spans,
                     self.host.entity_id(),
                     span,
                 )?;
@@ -535,8 +586,8 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 };
                 let other = match args.len() {
                     1 => match &args[0] {
-                        other if other.as_str(strings, owned).is_some() => {
-                            let other_id = other.as_str(strings, owned).unwrap();
+                        other if other.as_str(strings, str_arena, str_spans).is_some() => {
+                            let other_id = other.as_str(strings, str_arena, str_spans).unwrap();
                             let Some(pos) = self.host.get_entity_pos(other_id) else {
                                 return Ok(VmValue::Float(-1.0));
                             };
@@ -569,15 +620,17 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 if args.len() != 2 {
                     return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
                 }
-                let other_id = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "move_toward_entity() target entity_id must be str, got {}",
-                            args[0].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
+                let other_id = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "move_toward_entity() target entity_id must be str, got {}",
+                                args[0].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
                 let max_step = args[1].as_f64().ok_or_else(|| {
                     EvalError::type_error(
                         format!(
@@ -698,15 +751,17 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     Ok(VmValue::Bool(updated))
                 }
                 2 => {
-                    let id = args[0].as_str(strings, owned).ok_or_else(|| {
-                        EvalError::type_error(
-                            format!(
-                                "set_visible() entity_id must be str, got {}",
-                                args[0].type_name()
-                            ),
-                            Some(span),
-                        )
-                    })?;
+                    let id = args[0]
+                        .as_str(strings, str_arena, str_spans)
+                        .ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "set_visible() entity_id must be str, got {}",
+                                    args[0].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?;
                     let visible = args[1].as_bool().ok_or_else(|| {
                         EvalError::type_error(
                             format!(
@@ -738,15 +793,17 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                     Ok(VmValue::Null)
                 }
                 2 => {
-                    let id = args[0].as_str(strings, owned).ok_or_else(|| {
-                        EvalError::type_error(
-                            format!(
-                                "set_active() entity_id must be str, got {}",
-                                args[0].type_name()
-                            ),
-                            Some(span),
-                        )
-                    })?;
+                    let id = args[0]
+                        .as_str(strings, str_arena, str_spans)
+                        .ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "set_active() entity_id must be str, got {}",
+                                    args[0].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?;
                     let active = args[1].as_bool().ok_or_else(|| {
                         EvalError::type_error(
                             format!(
@@ -776,84 +833,91 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                         Some(span),
                     ));
                 }
-                let kind = args[0].as_str(strings, owned).ok_or_else(|| {
-                    EvalError::type_error(
-                        format!(
-                            "spawn_primitive() kind must be str, got {}",
-                            args[0].type_name()
-                        ),
-                        Some(span),
-                    )
-                })?;
-                let (pos, label, color, scale) = if let VmValue::Vec3(pos) = args[1] {
-                    if args.len() > 3 {
-                        return Err(EvalError::arity_error(
-                            name,
-                            "2 or 3 with vec3 position",
-                            args.len(),
+                let kind = args[0]
+                    .as_str(strings, str_arena, str_spans)
+                    .ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "spawn_primitive() kind must be str, got {}",
+                                args[0].type_name()
+                            ),
                             Some(span),
-                        ));
-                    }
-                    let label = if args.len() == 3 {
-                        Some(args[2].as_str(strings, owned).ok_or_else(|| {
-                            EvalError::type_error(
-                                format!(
-                                    "spawn_primitive() label must be str, got {}",
-                                    args[2].type_name()
-                                ),
+                        )
+                    })?;
+                let (pos, label, color, scale) =
+                    if let VmValue::Vec3(pos) = args[1] {
+                        if args.len() > 3 {
+                            return Err(EvalError::arity_error(
+                                name,
+                                "2 or 3 with vec3 position",
+                                args.len(),
                                 Some(span),
-                            )
-                        })?)
+                            ));
+                        }
+                        let label = if args.len() == 3 {
+                            Some(args[2].as_str(strings, str_arena, str_spans).ok_or_else(
+                                || {
+                                    EvalError::type_error(
+                                        format!(
+                                            "spawn_primitive() label must be str, got {}",
+                                            args[2].type_name()
+                                        ),
+                                        Some(span),
+                                    )
+                                },
+                            )?)
+                        } else {
+                            None
+                        };
+                        (pos, label, None, None)
                     } else {
-                        None
-                    };
-                    (pos, label, None, None)
-                } else {
-                    if !matches!(args.len(), 4 | 5 | 8 | 11) {
-                        return Err(EvalError::arity_error(
-                            name,
-                            "4, 5, 8, or 11",
-                            args.len(),
-                            Some(span),
-                        ));
-                    }
-                    let num_at = |idx: usize, field: &str| -> Result<f64, EvalError> {
-                        args[idx].as_f64().ok_or_else(|| {
-                            EvalError::type_error(
-                                format!(
-                                    "spawn_primitive() {field} must be numeric, got {}",
-                                    args[idx].type_name()
-                                ),
+                        if !matches!(args.len(), 4 | 5 | 8 | 11) {
+                            return Err(EvalError::arity_error(
+                                name,
+                                "4, 5, 8, or 11",
+                                args.len(),
                                 Some(span),
-                            )
-                        })
+                            ));
+                        }
+                        let num_at = |idx: usize, field: &str| -> Result<f64, EvalError> {
+                            args[idx].as_f64().ok_or_else(|| {
+                                EvalError::type_error(
+                                    format!(
+                                        "spawn_primitive() {field} must be numeric, got {}",
+                                        args[idx].type_name()
+                                    ),
+                                    Some(span),
+                                )
+                            })
+                        };
+                        let pos = [num_at(1, "x")?, num_at(2, "y")?, num_at(3, "z")?];
+                        let label = if args.len() >= 5 {
+                            Some(args[4].as_str(strings, str_arena, str_spans).ok_or_else(
+                                || {
+                                    EvalError::type_error(
+                                        format!(
+                                            "spawn_primitive() label must be str, got {}",
+                                            args[4].type_name()
+                                        ),
+                                        Some(span),
+                                    )
+                                },
+                            )?)
+                        } else {
+                            None
+                        };
+                        let color = if args.len() >= 8 {
+                            Some([num_at(5, "r")?, num_at(6, "g")?, num_at(7, "b")?])
+                        } else {
+                            None
+                        };
+                        let scale = if args.len() == 11 {
+                            Some([num_at(8, "sx")?, num_at(9, "sy")?, num_at(10, "sz")?])
+                        } else {
+                            None
+                        };
+                        (pos, label, color, scale)
                     };
-                    let pos = [num_at(1, "x")?, num_at(2, "y")?, num_at(3, "z")?];
-                    let label = if args.len() >= 5 {
-                        Some(args[4].as_str(strings, owned).ok_or_else(|| {
-                            EvalError::type_error(
-                                format!(
-                                    "spawn_primitive() label must be str, got {}",
-                                    args[4].type_name()
-                                ),
-                                Some(span),
-                            )
-                        })?)
-                    } else {
-                        None
-                    };
-                    let color = if args.len() >= 8 {
-                        Some([num_at(5, "r")?, num_at(6, "g")?, num_at(7, "b")?])
-                    } else {
-                        None
-                    };
-                    let scale = if args.len() == 11 {
-                        Some([num_at(8, "sx")?, num_at(9, "sy")?, num_at(10, "sz")?])
-                    } else {
-                        None
-                    };
-                    (pos, label, color, scale)
-                };
                 let uuid = self
                     .host
                     .spawn_primitive(kind, pos, label, color, scale)
@@ -861,7 +925,7 @@ impl<'a, 'b, H: ScriptHost> Evaluator<'a, 'b, H> {
                 Ok(self.scratch.push_owned_str(uuid))
             }
             EntityBuiltin::DespawnEntity => {
-                let id = expect_1_str(name, args, strings, owned, span)?;
+                let id = expect_1_str(name, args, strings, str_arena, str_spans, span)?;
                 let removed = self
                     .host
                     .despawn_entity(id)

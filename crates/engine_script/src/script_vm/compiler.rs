@@ -471,7 +471,7 @@ pub(crate) enum CallTarget {
 
 /// Flat arena expression node with pre-resolved local slots, interned string literals,
 /// pre-resolved field accessors, and enum-dispatched call targets.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum IRExpr {
     Null,
     Bool(bool),
@@ -589,7 +589,6 @@ pub(crate) struct CompiledProgram {
     pub(crate) on_tick_fn: Option<u16>,
     pub(crate) top_slot_count: u16,
     pub(crate) statements: Vec<IRStmt>,
-    pub(crate) uses_params: bool,
 }
 
 impl CompiledProgram {
@@ -662,7 +661,6 @@ struct Compiler {
     expr_spans: Vec<Span>,
     call_args: Vec<ExprId>,
     fn_indices: HashMap<String, u16>,
-    uses_params: bool,
 }
 
 impl Compiler {
@@ -678,7 +676,6 @@ impl Compiler {
             expr_spans: Vec::new(),
             call_args: Vec::new(),
             fn_indices,
-            uses_params: false,
         }
     }
 
@@ -713,9 +710,6 @@ impl Compiler {
             return CallTarget::Entity(e);
         }
         if let Some(w) = WorldBuiltin::from_name(callee) {
-            if w == WorldBuiltin::GetParam {
-                self.uses_params = true;
-            }
             return CallTarget::World(w);
         }
         CallTarget::Unknown(self.intern(callee))
@@ -1009,6 +1003,5 @@ pub(crate) fn compile_program(functions: &[FnDef], statements: &[Stmt]) -> Compi
         on_tick_fn,
         top_slot_count: top_scopes.max_slot,
         statements: compiled_stmts,
-        uses_params: compiler.uses_params,
     }
 }
