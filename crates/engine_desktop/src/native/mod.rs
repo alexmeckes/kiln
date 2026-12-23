@@ -108,6 +108,8 @@ pub struct Options {
     pub restore_progress: bool,
     /// Start without the durable progress an interactive launch restores.
     pub fresh_progress: bool,
+    /// Start with one record from `progress-kept`, by file name, and make it the current one.
+    pub restore_kept: Option<String>,
 }
 #[cfg(feature = "native")]
 pub fn main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
@@ -189,6 +191,11 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
             "--fps-overlay" => options.fps_overlay = true,
             "--restore-progress" => options.restore_progress = true,
             "--fresh-progress" => options.fresh_progress = true,
+            "--restore-kept" => {
+                options.restore_kept = Some(desktop_progress::parse_kept_name(
+                    args.next().ok_or("Missing --restore-kept value")?,
+                )?);
+            }
             "--fixed-step-only" => options.fixed_step_only = true,
             "--coop-join" => {
                 if coop_join.is_some() {
@@ -368,13 +375,18 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
 /// Refuse a progress flag that contradicts the rest of the launch.
 #[cfg(feature = "native")]
 fn validate_progress_flags(options: &Options) -> Result<()> {
-    let flag = match (options.restore_progress, options.fresh_progress) {
-        (false, false) => return Ok(()),
-        (true, true) => {
-            return Err("--restore-progress and --fresh-progress cannot be combined".into());
-        }
-        (true, false) => "--restore-progress",
-        (false, true) => "--fresh-progress",
+    let given: Vec<_> = [
+        (options.restore_progress, "--restore-progress"),
+        (options.fresh_progress, "--fresh-progress"),
+        (options.restore_kept.is_some(), "--restore-kept"),
+    ]
+    .into_iter()
+    .filter_map(|(given, flag)| given.then_some(flag))
+    .collect();
+    let flag = match given[..] {
+        [] => return Ok(()),
+        [flag] => flag,
+        [one, other, ..] => return Err(format!("{one} and {other} cannot be combined")),
     };
     if options.coop.is_some() || options.udp_coop.is_some() {
         return Err(format!(
@@ -386,8 +398,8 @@ fn validate_progress_flags(options: &Options) -> Result<()> {
             "{flag} cannot be combined with --verify, which never opens a save directory"
         ));
     }
-    if options.restore_progress && options.script.is_some() && options.data_dir.is_none() {
-        return Err("--restore-progress in a scripted run requires --data-dir".into());
+    if !options.fresh_progress && options.script.is_some() && options.data_dir.is_none() {
+        return Err(format!("{flag} in a scripted run requires --data-dir"));
     }
     Ok(())
 }
@@ -599,6 +611,11 @@ pub fn parse_desktop_host_event(
                     .map_err(|e| format!("Invalid host.save_progress payload: {e}"))
                     .and_then(|HostSaveProgressPayload { label }| {
                         valid_label(HOST_SAVE_PROGRESS_EVENT, &label)?;
+                        if label.chars().any(char::is_control) {
+                            return Err(
+                                "host.save_progress label cannot hold control characters".into()
+                            );
+                        }
                         Ok(DesktopHostRequest::SaveProgress { label })
                     }),
             )
@@ -662,6 +679,16 @@ impl HostRequestSink<'_> {
         }
         Ok(())
     }
+
+    /// Count what became of a requested progress save, if it came to an end.
+    pub fn settle(&mut self, outcome: Option<Result<bool>>) -> Result<()> {
+        let Some(outcome) = outcome else {
+            return Ok(());
+        };
+        let written = matches!(outcome, Ok(true));
+        self.stats.progress_saves = self.stats.progress_saves.saturating_add(written.into());
+        self.count(outcome.map(|_| ()))
+    }
 }
 
 /// Process all game-raised desktop host requests emitted during the tick that just ran.
@@ -720,12 +747,8 @@ pub(super) fn dispatch_desktop_host_requests(
             outcome => sink.count(outcome.map(|_| ()))?,
         }
     }
-    if let Some(outcome) = sink.progress.save_if_requested(runtime, sink.store) {
-        let written = matches!(outcome, Ok(true));
-        sink.stats.progress_saves = sink.stats.progress_saves.saturating_add(written.into());
-        sink.count(outcome.map(|_| ()))?;
-    }
-    Ok(())
+    let outcome = sink.progress.after_step(runtime, sink.store);
+    sink.settle(outcome)
 }
 
 #[cfg(all(test, feature = "native"))]
@@ -1177,7 +1200,12 @@ mod tests {
                 }
             );
         }
-        for message in ["auto", r#"{"label":""}"#, r#"{"slot":"auto"}"#] {
+        for message in [
+            "auto",
+            r#"{"label":""}"#,
+            r#"{"label":"Run\n7"}"#,
+            r#"{"slot":"auto"}"#,
+        ] {
             assert!(
                 parse_desktop_host_event(&mk(HOST_SAVE_PROGRESS_EVENT, message))
                     .unwrap()

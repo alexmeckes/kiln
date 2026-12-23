@@ -560,19 +560,14 @@ impl HostLoop {
         Ok(finished)
     }
 
-    /// A progress save that waited for a world transition gets its last chance here.
-    fn finish_progress(&mut self, failure: &mut Option<String>) {
+    /// A progress save that waited for a world transition or a full disk gets its last chance.
+    pub(super) fn finish_progress(&mut self, failure: &mut Option<String>) {
         let player = &mut self.player;
-        match player.progress.finish(&player.runtime, &player.store) {
-            Ok(written) => player.host_requests.progress_saves += u64::from(written),
-            Err(error) => {
-                eprintln!("Native player: {error}");
-                player.host_requests.failed += 1;
-                player.host_requests.last_error = Some(error.clone());
-                if self.script.is_some() {
-                    failure.get_or_insert(error);
-                }
-            }
+        let outcome = player
+            .progress
+            .finish(&player.runtime, &player.store, failure.is_some());
+        if let Err(error) = player.host_request_sink().1.settle(outcome) {
+            failure.get_or_insert(error);
         }
     }
 

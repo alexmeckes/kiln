@@ -1,17 +1,24 @@
 //! The desktop player's durable progress write: `auto`, the former `auto` as `previous`, and
 //! the records this run may not overwrite put aside first, all under one store lock.
-use super::{MAX_SLOTS, SaveStore, is_revision, reject_symlinks, sync_directory};
-use crate::Result;
+use super::{
+    MAX_RECORD_BYTES, MAX_SLOTS, SaveStore, is_revision, read_regular, reject_symlinks,
+    sync_directory,
+};
+use crate::{Result, digest};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
 
-/// Records put aside live in `<data_dir>/progress-kept/<app_id>/`, the newest eight.
+/// Records put aside live in `<data_dir>/progress-kept/<app_id>/`, for each reason the first
+/// one and the seven newest.
 const KEPT_DIR: &str = "progress-kept";
 const MAX_KEPT: usize = 8;
+/// Kept because this build cannot restore it.
+pub(crate) const UNRESTORABLE: &str = "unrestorable";
 
 /// What the caller knows about the records on disk.
 pub(crate) struct ProgressGuard<'a> {
@@ -20,8 +27,14 @@ pub(crate) struct ProgressGuard<'a> {
     pub own: Option<&'a str>,
     /// Whether an `auto` envelope already holds the domain data of the new one.
     pub unchanged: &'a dyn Fn(&str) -> bool,
-    /// Whether a `previous` envelope could be restored: only then may a rotation replace it.
-    pub restorable: &'a dyn Fn(&str) -> bool,
+    /// Why an envelope must be put aside even where a rotation would replace it: `None` for
+    /// one that could be restored.
+    pub hold: &'a dyn Fn(&str) -> Option<&'static str>,
+    /// Why an `auto` that could be restored is not this run's own.
+    pub stranger: &'static str,
+    /// Move a slot file that cannot be opened aside instead of failing: an earlier attempt
+    /// already waited for a passing cause.
+    pub move_unopened: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,16 +47,21 @@ pub(crate) enum ProgressWrite {
     },
 }
 
-/// One record moved or copied out of a slot, by its path below the data directory.
+/// One record moved or copied out of a slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct KeptRecord {
+    /// Its path below the data directory.
     pub file: String,
+    pub reason: &'static str,
+    /// The slot held no record this store can read, and its file was moved.
+    pub moved: bool,
     /// Older kept records removed to stay within the bound.
     pub dropped: usize,
 }
 
 enum OnDisk {
     Missing,
+    /// Also a newer engine's record, whose envelope no caller can read.
     Record(Value),
     Unreadable,
 }
@@ -75,7 +93,11 @@ impl SaveStore {
             .map(|namespace| format!("{namespace}:previous"))
             .ok_or("Progress writes require the progress auto slot")?;
         let (auto_path, previous_path) = (self.slot_path(&id)?, self.slot_path(&previous_id)?);
-        let auto = self.on_disk(&auto_path, &id)?;
+        let read = |path: &Path, id: &str| match self.on_disk(path, id) {
+            Err(_) if guard.move_unopened => Ok(OnDisk::Unreadable),
+            found => found,
+        };
+        let auto = read(&auto_path, &id)?;
         let on_disk = match &auto {
             OnDisk::Record(record) => Some(text(&record["revision"])),
             _ => None,
@@ -96,7 +118,7 @@ impl SaveStore {
             }
             _ => None,
         };
-        let previous = self.on_disk(&previous_path, &previous_id)?;
+        let previous = read(&previous_path, &previous_id)?;
         let new_slots = usize::from(matches!(auto, OnDisk::Missing))
             + usize::from(rotated.is_some() && matches!(previous, OnDisk::Missing));
         if new_slots > 0 && self.slot_files()? + new_slots > MAX_SLOTS {
@@ -106,45 +128,56 @@ impl SaveStore {
         }
         let mut kept = Vec::new();
         if let Some(rotated) = rotated {
-            let replaceable = match &previous {
-                OnDisk::Missing => true,
-                OnDisk::Record(_) => previous.envelope().is_some_and(guard.restorable),
-                OnDisk::Unreadable => false,
+            let hold = match &previous {
+                OnDisk::Missing => None,
+                OnDisk::Record(_) => previous.envelope().and_then(guard.hold),
+                OnDisk::Unreadable => Some(UNRESTORABLE),
             };
-            if !replaceable {
-                kept.push(self.put_aside(&previous_path, "previous", &previous)?);
+            if let Some(reason) = hold {
+                kept.push(self.put_aside(&previous_path, "previous", reason, &previous)?);
             }
             self.publish(&previous_path, &rotated)?;
         } else if !matches!(auto, OnDisk::Missing) {
-            kept.push(self.put_aside(&auto_path, "auto", &auto)?);
+            let reason = match auto.envelope() {
+                Some(json) => (guard.hold)(json).unwrap_or(guard.stranger),
+                None => UNRESTORABLE,
+            };
+            kept.push(self.put_aside(&auto_path, "auto", reason, &auto)?);
         }
         self.publish(&auto_path, &item)?;
         Ok(ProgressWrite::Written { revision, kept })
     }
 
-    /// Move a progress slot file the store itself cannot read out of the way: left in place it
-    /// would fail every later save, since a put checks the whole store. A record the store can
-    /// read stays where it is, even if this build cannot restore it.
+    /// Move a progress slot file that holds no record out of the way: left in place it would
+    /// fail every later save, since a put checks the whole store. An intact record stays where
+    /// it is even if this build cannot restore it, and so does a file that could not be opened:
+    /// that is an error, and its cause may pass.
     pub(crate) fn put_aside_unreadable(&self, id: &str) -> Result<Option<KeptRecord>> {
         let _lock = self.lock_store()?;
         let path = self.slot_path(id)?;
         match self.on_disk(&path, id)? {
             unreadable @ OnDisk::Unreadable => {
                 let slot = id.rsplit(':').next().unwrap_or("slot");
-                self.put_aside(&path, slot, &unreadable).map(Some)
+                self.put_aside(&path, slot, UNRESTORABLE, &unreadable)
+                    .map(Some)
             }
             _ => Ok(None),
         }
     }
 
+    /// `Err` when the file could not be opened or read, which says nothing about its content.
     fn on_disk(&self, path: &Path, id: &str) -> Result<OnDisk> {
-        match fs::symlink_metadata(path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(OnDisk::Missing),
-            Err(error) => Err(error.to_string()),
-            Ok(_) => Ok(self
-                .read_item(path, Some(id))
-                .map_or(OnDisk::Unreadable, OnDisk::Record)),
+        let found = match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(OnDisk::Missing),
+            found => found.map_err(|e| e.to_string())?,
+        };
+        if !found.is_file() || found.len() > MAX_RECORD_BYTES {
+            return Ok(OnDisk::Unreadable);
         }
+        let bytes = read_regular(path, MAX_RECORD_BYTES)?;
+        Ok(self
+            .parse_item(&bytes, path, Some(id), true)
+            .map_or(OnDisk::Unreadable, OnDisk::Record))
     }
 
     /// Slot files by name only: a record of another slot that cannot be read must not stop a
@@ -160,30 +193,43 @@ impl SaveStore {
         Ok(count)
     }
 
-    /// Numbered `000001-auto.json`, so the order needs no clock. An unreadable file is moved; a
-    /// readable record is copied, so its slot is never empty before the replacement lands.
-    fn put_aside(&self, path: &Path, slot: &str, found: &OnDisk) -> Result<KeptRecord> {
+    fn kept_directory(&self) -> Result<(PathBuf, &str)> {
         let app_id = self
             .prefix
             .strip_prefix("desktop:")
             .and_then(|rest| rest.strip_suffix(':'))
             .ok_or("Invalid save store identity")?;
-        let mut directory = self.root.clone();
-        for part in [KEPT_DIR, app_id] {
-            directory.push(part);
-            if fs::symlink_metadata(&directory).is_err() {
-                fs::create_dir(&directory).map_err(|e| e.to_string())?;
+        Ok((self.root.join(KEPT_DIR).join(app_id), app_id))
+    }
+
+    /// Named `000001-auto-REASON.json`, so the order needs no clock. An unreadable file is
+    /// moved; a record is copied, so its slot is never empty before the replacement lands.
+    /// Bytes that are already kept are not kept twice.
+    fn put_aside(
+        &self,
+        path: &Path,
+        slot: &str,
+        reason: &'static str,
+        found: &OnDisk,
+    ) -> Result<KeptRecord> {
+        let (directory, app_id) = self.kept_directory()?;
+        for part in [self.root.join(KEPT_DIR), directory.clone()] {
+            if fs::symlink_metadata(&part).is_err() {
+                fs::create_dir(&part).map_err(|e| e.to_string())?;
             }
-            reject_symlinks(&directory)?;
+            reject_symlinks(&part)?;
         }
-        let mut numbers = kept_numbers(&directory)?;
-        let next = numbers.last().map_or(1, |(number, _)| number + 1);
-        let name = format!("{next:06}-{slot}.json");
-        let target = directory.join(&name);
+        let kept = kept_records(&directory)?;
+        let next = kept.last().map_or(1, |last| last.number.saturating_add(1));
+        let same = kept.iter().find(|kept| same_bytes(path, &kept.path));
+        let target = same.map_or_else(
+            || directory.join(format!("{next:06}-{slot}-{reason}.json")),
+            |same| same.path.clone(),
+        );
         if matches!(found, OnDisk::Unreadable) {
             fs::rename(path, &target).map_err(|e| e.to_string())?;
             sync_directory(&self.root)?;
-        } else {
+        } else if same.is_none() {
             let mut source = fs::File::open(path).map_err(|e| e.to_string())?;
             let mut temporary =
                 tempfile::NamedTempFile::new_in(&directory).map_err(|e| e.to_string())?;
@@ -193,37 +239,117 @@ impl SaveStore {
                 .persist(&target)
                 .map_err(|e| e.error.to_string())?;
         }
-        numbers.push((next, target));
-        let excess = numbers.len().saturating_sub(MAX_KEPT);
-        for (_, old) in numbers.drain(..excess) {
-            fs::remove_file(old).map_err(|e| e.to_string())?;
+        // The first record of a reason is the one a series of incidents began with.
+        let alike: Vec<_> = kept.iter().filter(|kept| kept.reason == reason).collect();
+        let excess = (alike.len() + usize::from(same.is_none())).saturating_sub(MAX_KEPT);
+        for old in alike.iter().skip(1).take(excess) {
+            fs::remove_file(&old.path).map_err(|e| e.to_string())?;
         }
         sync_directory(&directory)?;
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
         Ok(KeptRecord {
             file: format!("{KEPT_DIR}/{app_id}/{name}"),
+            reason,
+            moved: matches!(found, OnDisk::Unreadable),
             dropped: excess,
         })
     }
+
+    /// The progress envelope of a kept record, by its file name.
+    pub(crate) fn kept_progress(&self, name: &str) -> Result<String> {
+        kept_name(name).ok_or("Not the file name of a kept record")?;
+        let _lock = self.lock_store()?;
+        let bytes = read_regular(&self.kept_directory()?.0.join(name), MAX_RECORD_BYTES)?;
+        let item: Value =
+            serde_json::from_slice(&bytes).map_err(|e| format!("The file holds no record: {e}"))?;
+        item["json"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or("The file holds no record".into())
+    }
+
+    fn launch_marks_path(&self) -> PathBuf {
+        self.root.join(format!(
+            "progress-{}.launches",
+            digest(self.prefix.as_bytes())
+        ))
+    }
+
+    /// How often in a row a launch of `build` with each record did not get past its first
+    /// ticks, by revision. Missing, damaged or another build's marks are no marks.
+    pub(crate) fn launch_marks(&self, build: &str) -> BTreeMap<String, u32> {
+        read_regular(&self.launch_marks_path(), 4096)
+            .ok()
+            .and_then(|bytes| {
+                serde_json::from_slice::<(String, BTreeMap<String, u32>)>(&bytes).ok()
+            })
+            .filter(|(of, _)| of == build)
+            .map(|(_, marks)| marks)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn put_launch_marks(
+        &self,
+        build: &str,
+        marks: &BTreeMap<String, u32>,
+    ) -> Result<()> {
+        let _lock = self.lock_store()?;
+        let path = self.launch_marks_path();
+        if marks.is_empty() {
+            return match fs::remove_file(path) {
+                Err(error) if error.kind() != ErrorKind::NotFound => Err(error.to_string()),
+                _ => Ok(()),
+            };
+        }
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
+        serde_json::to_writer(temporary.as_file_mut(), &(build, marks))
+            .map_err(|e| e.to_string())?;
+        temporary.persist(path).map_err(|e| e.error.to_string())?;
+        Ok(())
+    }
+}
+
+struct Kept {
+    number: u64,
+    reason: String,
+    path: PathBuf,
+}
+
+/// The number and reason in a kept record's file name; `None` for any other name.
+pub(crate) fn kept_name(name: &str) -> Option<(u64, &str)> {
+    let (number, rest) = name.strip_suffix(".json")?.split_once('-')?;
+    let (slot, reason) = rest.split_once('-')?;
+    let plain = |text: &str, allowed: fn(&u8) -> bool| {
+        !text.is_empty() && text.len() <= 20 && text.as_bytes().iter().all(allowed)
+    };
+    (plain(number, u8::is_ascii_digit)
+        && matches!(slot, "auto" | "previous")
+        && plain(reason, |b| b.is_ascii_lowercase() || *b == b'-'))
+    .then_some((number.parse().ok()?, reason))
 }
 
 /// The kept records of one application in order. Any other file there is left alone.
-fn kept_numbers(directory: &Path) -> Result<Vec<(u64, PathBuf)>> {
-    let mut numbers = Vec::new();
+fn kept_records(directory: &Path) -> Result<Vec<Kept>> {
+    let mut records = Vec::new();
     for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        if let Some(number) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.strip_suffix(".json"))
-            .and_then(|stem| stem.split_once('-'))
-            .filter(|(_, slot)| matches!(*slot, "auto" | "previous"))
-            .and_then(|(number, _)| number.parse().ok())
-        {
-            numbers.push((number, entry.path()));
+        if let Some((number, reason)) = entry.file_name().to_str().and_then(kept_name) {
+            records.push(Kept {
+                number,
+                reason: reason.to_owned(),
+                path: entry.path(),
+            });
         }
     }
-    numbers.sort_unstable();
-    Ok(numbers)
+    records.sort_unstable_by_key(|kept| kept.number);
+    Ok(records)
+}
+
+fn same_bytes(left: &Path, right: &Path) -> bool {
+    let size = |path| fs::symlink_metadata(path).map(|found| found.len()).ok();
+    size(left) == size(right)
+        && matches!((fs::read(left), fs::read(right)), (Ok(left), Ok(right)) if left == right)
 }
 
 #[cfg(test)]
@@ -250,12 +376,22 @@ mod tests {
             "updated_at":"tick-1","json":save})
     }
     fn write(store: &SaveStore, score: u32, own: Option<&str>) -> Result<ProgressWrite> {
+        write_as(store, score, own, "replaced")
+    }
+    fn write_as(
+        store: &SaveStore,
+        score: u32,
+        own: Option<&str>,
+        stranger: &'static str,
+    ) -> Result<ProgressWrite> {
         store.write_progress(
             item(score),
             ProgressGuard {
                 own,
                 unchanged: &|json| json.contains(&format!("\"score\":{score}}}")),
-                restorable: &|json| !json.contains("\"score\":666}"),
+                hold: &|json| json.contains("\"score\":666}").then_some(UNRESTORABLE),
+                stranger,
+                move_unopened: false,
             },
         )
     }
@@ -316,7 +452,7 @@ mod tests {
             fs::read(
                 store
                     .root
-                    .join("progress-kept/com.example.game/000001-auto.json")
+                    .join("progress-kept/com.example.game/000001-auto-replaced.json")
             )
             .unwrap(),
             newer
@@ -351,7 +487,7 @@ mod tests {
         let (next, _) = written(write(&store, 1, Some(&bad)));
         assert_eq!(score(&store, PREVIOUS), Some(666));
         let (_, kept) = written(write(&store, 2, Some(&next)));
-        assert!(kept[0].file.ends_with("-previous.json"));
+        assert!(kept[0].file.ends_with("-previous-unrestorable.json"));
         assert_eq!(score(&store, PREVIOUS), Some(1));
         // Another slot that cannot be read does not stop a progress write.
         fs::write(store.root.join(format!("{}.json", "c".repeat(64))), b"torn").unwrap();
@@ -368,13 +504,19 @@ mod tests {
         fs::write(directory.join("notes.txt"), b"not a record").unwrap();
         let (_, kept) = written(write(&store, 40, None));
         assert_eq!(kept[0].dropped, 1);
-        let numbers: Vec<_> = kept_numbers(&directory)
-            .unwrap()
-            .into_iter()
-            .map(|(number, _)| number)
-            .collect();
-        assert_eq!(numbers, (5..=12).collect::<Vec<_>>());
+        let numbers = || -> Vec<_> {
+            let records = kept_records(&directory).unwrap();
+            records.iter().map(|kept| kept.number).collect()
+        };
+        // The first one, where the series began, and the seven newest.
+        assert_eq!(numbers(), [1, 6, 7, 8, 9, 10, 11, 12]);
         assert!(directory.join("notes.txt").exists());
+        // Each reason has its own bound: a common one cannot push out a rare one.
+        for round in 50..70 {
+            written(write_as(&store, round, None, "startup"));
+        }
+        assert_eq!(numbers().len(), 16);
+        assert!(numbers().starts_with(&[1, 6, 7, 8, 9, 10, 11, 12, 13]));
 
         let (_temp, full) = self::store();
         for slot in 0..MAX_SLOTS {
@@ -387,5 +529,41 @@ mod tests {
         }
         assert!(write(&full, 1, None).unwrap_err().contains("64 slots"));
         assert_eq!(score(&full, AUTO), None);
+    }
+
+    #[test]
+    fn the_same_bytes_are_kept_once() {
+        let (_temp, store) = store();
+        written(write(&store, 1, None));
+        let first = fs::read(store.slot_path(AUTO).unwrap()).unwrap();
+        // A write that fails after the copy, repeated: `auto` cannot be replaced.
+        for _ in 0..12 {
+            let (_, kept) = written(write(&store, 2, None));
+            assert_eq!((kept.len(), kept[0].dropped), (1, 0));
+            fs::write(store.slot_path(AUTO).unwrap(), &first).unwrap();
+        }
+        assert_eq!(kept_count(&store), 1);
+        // A damaged file with known bytes leaves the slot too.
+        for _ in 0..3 {
+            fs::write(store.slot_path(AUTO).unwrap(), b"torn").unwrap();
+            assert!(store.put_aside_unreadable(AUTO).unwrap().unwrap().moved);
+            assert!(!store.slot_path(AUTO).unwrap().exists());
+        }
+        assert_eq!(kept_count(&store), 2);
+    }
+
+    #[test]
+    fn launch_marks_belong_to_one_build_and_leave_no_empty_file() {
+        let (_temp, store) = store();
+        let marks = BTreeMap::from([("a".repeat(64), 2)]);
+        assert!(store.launch_marks("one").is_empty());
+        store.put_launch_marks("one", &BTreeMap::new()).unwrap();
+        store.put_launch_marks("one", &marks).unwrap();
+        assert_eq!(store.launch_marks("one"), marks);
+        assert!(store.launch_marks("two").is_empty());
+        // They are no save slot.
+        assert_eq!(store.execute(StorageRequest::GetAll).unwrap(), json!([]));
+        store.put_launch_marks("one", &BTreeMap::new()).unwrap();
+        assert!(!store.launch_marks_path().exists());
     }
 }

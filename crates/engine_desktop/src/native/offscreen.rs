@@ -268,6 +268,17 @@ pub(super) fn run(
             }
         }
     }
+    if let Some(store) = &store {
+        let outcome = progress.finish(&runtime, store, false);
+        HostRequestSink {
+            store,
+            app_id: &package.config.app_id,
+            stats: &mut host_requests,
+            progress: &mut progress,
+            fail_fast: true,
+        }
+        .settle(outcome)?;
+    }
     let report = json!({"passed":true,"mode":"native_offscreen","window_created":false,"surface_created":false,"captures":receipts,"host_requests":host_requests,"progress":progress.report(),"final_state":runtime.observation()?,"renderer":capture.capabilities()?});
     let bytes = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     if bytes.len() > 32 * 1024 * 1024 {

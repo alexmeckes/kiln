@@ -2,7 +2,7 @@
 """Play a small game with a progress contract through several launches of the real
 native desktop player against one save directory, and check what each one starts with.
 
-Offscreen runs need a GPU but no window. `--window` adds one windowed run. The output
+Offscreen runs need a GPU but no window. `--window` adds windowed runs. The output
 owns packages, saves, reports and images; it never creates a game project.
 """
 
@@ -133,6 +133,12 @@ def offscreen_launches(proof):
     check(len(files) == 1 and (proof.data / files[0]).read_bytes() == kept,
           'The newer record was not kept')
 
+    name = files[0].rsplit('/', 1)[-1]
+    back = proof.play('6b-kept-comes-back', [{'op': 'step'}], release=3,
+                      flags=('--restore-kept', name))
+    check(back['record'] == {'runs': 2, 'best': 3} and back['progress']['writes'] == 1,
+          'The kept record did not come back by name')
+
     proof.slot('auto').write_bytes(b'torn')
     damaged = proof.play('7-damaged', [])
     check(damaged['progress']['restored_from'] == 'previous', 'A damaged auto did not fall back')
@@ -142,6 +148,40 @@ def offscreen_launches(proof):
     proof.play('8-world-first', [SCORE, FINISH], world=True, data=data)
     world = proof.play('9-world-second', [], world=True, data=data)
     check(world['record'] == {'runs': 1, 'best': 1}, 'A world package did not restore')
+
+
+def interactive_launch(proof, name, data, seconds):
+    """An ordinary launch without a script. Returns its log and whether it was still running."""
+    log_path = proof.output / f'{name}.log'
+    command = [proof.player, '--resources', proof.package(2), '--data-dir', data]
+    with log_path.open('w', encoding='utf-8') as log:
+        with start_process_group([str(part) for part in command], cwd=ROOT,
+                                 env={**os.environ, 'KILN_PROGRESS_RELEASE': '2'},
+                                 stdout=log, stderr=subprocess.STDOUT) as child:
+            try:
+                child.wait(timeout=seconds)
+                running = False
+            except subprocess.TimeoutExpired:
+                running = True
+            finally:
+                stop_process_group(child)
+    return log_path.read_text(encoding='utf-8'), running
+
+
+def crashing_record(proof):
+    """A record of 14 runs passes every launch check and breaks the game's first tick."""
+    data = proof.output / 'crash-saves'
+    proof.play('12-crash-record', [FINISH] * 14, data=data)
+    for name in ('13-crash', '14-crash'):
+        log, running = interactive_launch(proof, name, data, 120)
+        check(not running and 'breaks the first tick' in log, f'{name} did not end as expected')
+    log, running = interactive_launch(proof, '15-after-crashes', data, 30)
+    lines = [line for line in log.splitlines() if line.startswith('Progress:')]
+    proof.launches.append({'launch': '15-after-crashes', 'running': running, 'stderr': lines})
+    check(running, 'The third launch did not stay open')
+    check(any('the last 2 launches' in line for line in lines)
+          and any('restored from the previous slot' in line for line in lines),
+          'The third launch tried the record again')
 
 
 def windowed_launches(proof):
@@ -160,12 +200,13 @@ def windowed_launches(proof):
     second = proof.play('11-window-second', [{'op': 'step'}], data=data, offscreen=False)
     check(second['progress']['restored_from'] == 'auto' and second['record']['runs'] == 2,
           'The second windowed launch did not restore')
+    crashing_record(proof)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
-    parser.add_argument('--window', action='store_true', help='Add two windowed launches')
+    parser.add_argument('--window', action='store_true', help='Add windowed launches')
     parser.add_argument('--skip-build', action='store_true',
                         help='Use the current example binary; never claims build freshness')
     args = parser.parse_args()

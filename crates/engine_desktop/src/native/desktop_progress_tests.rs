@@ -13,7 +13,7 @@ use std::{
 
 #[path = "../../examples/support/native_progress.rs"]
 mod fixture;
-use fixture::{Record, Run};
+use fixture::{Record, Run, Startup};
 
 /// The application factory is installed once per thread, so every test runs on its own.
 fn isolated(test: impl FnOnce() + Send + 'static) {
@@ -91,6 +91,18 @@ impl Game {
         files.sort();
         files.iter().map(|path| fs::read(path).unwrap()).collect()
     }
+    fn kept_names(&self) -> Vec<String> {
+        let directory = self.data().join("progress-kept").join(fixture::APP);
+        let mut names: Vec<_> = fs::read_dir(directory)
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
 }
 fn options(args: &[&str]) -> Result<Options> {
     parse_args(args.iter().map(|arg| (*arg).to_owned()))
@@ -115,6 +127,7 @@ impl Launch {
     fn try_step(&mut self, action: &str, fail_fast: bool) -> Result<()> {
         let tick = self.runtime.engine().tick();
         let events = count_events_at_tick(&self.runtime, tick);
+        self.progress.before_step(&self.store);
         let mut input = InputState::default();
         if !action.is_empty() {
             input.actions.insert(action.into(), 1.);
@@ -151,8 +164,29 @@ impl Launch {
         self.progress.report()
     }
     fn load_quick(&mut self) {
-        self.runtime = self.runtime.read_slot(&self.store, fixture::APP).unwrap();
+        let loaded = self.runtime.read_slot(&self.store, fixture::APP).unwrap();
+        self.replace(loaded);
+    }
+    /// `Player::replace_runtime`.
+    fn replace(&mut self, runtime: PlayerRuntime) {
+        let outcome = self.progress.before_replace(&self.runtime, &self.store);
+        self.settle(outcome);
+        self.runtime = runtime;
         self.progress.runtime_replaced(&self.runtime, &self.store);
+    }
+    fn finish(&mut self) -> Option<Result<bool>> {
+        self.progress.finish(&self.runtime, &self.store, false)
+    }
+    fn settle(&mut self, outcome: Option<Result<bool>>) {
+        HostRequestSink {
+            store: &self.store,
+            app_id: fixture::APP,
+            stats: &mut self.stats,
+            progress: &mut self.progress,
+            fail_fast: false,
+        }
+        .settle(outcome)
+        .unwrap();
     }
 }
 fn record(runs: u32, best: u32) -> Record {
@@ -485,10 +519,10 @@ fn a_world_restores_into_its_entry_scene_and_a_save_waits_for_a_transition() {
         };
         sink(&mut run, tick);
         assert_eq!((run.stats.progress_saves, run.stats.failed), (1, 0));
-        // An exit now cannot save it, and says so.
-        let error = run.progress.finish(&run.runtime, &run.store).unwrap_err();
+        // An end now cannot save it, and says so.
+        let error = run.progress.flush(&run.runtime, &run.store);
+        let error = error.unwrap().unwrap_err();
         assert!(error.contains("transition was still pending"));
-        assert_eq!(run.report()["waiting"], true);
 
         let PlayerRuntime::World(world) = &mut run.runtime else {
             panic!("a world package");
@@ -498,7 +532,8 @@ fn a_world_restores_into_its_entry_scene_and_a_save_waits_for_a_transition() {
         run.step("");
         assert_eq!(run.stats.progress_saves, 2);
         assert_eq!(data_of(&game.slot(AUTO)), json!({"runs":2,"best":2}));
-        assert!(!run.progress.finish(&run.runtime, &run.store).unwrap());
+        assert!(run.finish().is_none());
+        assert_eq!(run.report()["waiting"], false);
 
         let next = game.launch(&package, &[]);
         assert_eq!(next.record(), record(2, 2));
@@ -625,10 +660,9 @@ fn a_scene_hot_reload_enters_with_the_saved_record() {
         run.step("score");
         let candidate = run
             .runtime
-            .hot_reload_candidate(fixture::scene(), run.progress.record())
+            .hot_reload_candidate_with(fixture::scene(), run.progress.record())
             .unwrap();
-        run.runtime = candidate;
-        run.progress.runtime_replaced(&run.runtime, &run.store);
+        run.replace(candidate);
         assert_eq!(run.record(), record(1, 6));
         assert_eq!(run.runtime.engine().tick(), 0);
         run.finish_run(1);
@@ -638,11 +672,402 @@ fn a_scene_hot_reload_enters_with_the_saved_record() {
 }
 
 #[test]
+fn slots_the_launch_refused_are_both_kept_when_the_run_replaces_them() {
+    isolated(|| {
+        let game = Game::new();
+        let mut run = game.play(2);
+        run.finish_run(1);
+        run.finish_run(2);
+        let auto = fs::read(game.slot(AUTO)).unwrap();
+        let previous = fs::read(game.slot(PREVIOUS)).unwrap();
+        // Both pass `progress::prepare`; the new release refuses what it builds from them.
+        let package = game.package(2, false);
+        let mut next = game.launch_admitting(&package, &[], &|_| {
+            Err("the scene refuses any record".into())
+        });
+        assert_eq!(next.report()["start"], "rejected");
+        next.finish_run(3);
+        assert_eq!(game.kept(), std::slice::from_ref(&auto));
+        next.finish_run(4);
+        assert_eq!(game.kept(), [auto, previous]);
+        assert_eq!(
+            game.kept_names(),
+            [
+                "000001-auto-unrestorable.json",
+                "000002-previous-unrestorable.json"
+            ]
+        );
+        next.finish_run(5);
+        assert_eq!(game.kept().len(), 2);
+    });
+}
+
+#[test]
+fn a_panic_while_a_record_is_admitted_rejects_the_slot() {
+    isolated(|| {
+        let game = Game::new();
+        game.play(2).finish_run(1);
+        let auto = fs::read(game.slot(AUTO)).unwrap();
+        fixture::set_startup(Startup::Panic);
+        let mut next = game.play(2);
+        assert_eq!(next.record(), record(0, 0));
+        let reason = next.report()["fallbacks"][0]["reason"].clone();
+        assert_eq!(reason, "the game panicked: startup cannot take a record");
+        next.finish_run(2);
+        assert_eq!(game.kept(), [auto]);
+    });
+}
+
+#[test]
+fn a_record_that_ends_two_launches_in_their_first_ticks_is_skipped() {
+    isolated(|| {
+        let game = Game::new();
+        let mut run = game.play(2);
+        for _ in 0..fixture::CRASHING_RUNS {
+            run.finish_run(0);
+        }
+        let crash = |mut launch: Launch| {
+            assert_eq!(launch.record().runs, fixture::CRASHING_RUNS);
+            let step = catch_unwind(AssertUnwindSafe(|| launch.step("")));
+            assert!(step.is_err());
+        };
+        let package = game.package(2, false);
+        // A scripted run neither writes nor reads the mark: it is the same every time.
+        let script = [
+            "--script",
+            "t.json",
+            "--report",
+            "r.json",
+            "--restore-progress",
+        ];
+        for _ in 0..3 {
+            crash(game.launch(&package, &script));
+        }
+        crash(game.play(2));
+        crash(game.play(2));
+        let mut third = game.play(2);
+        assert_eq!(third.record().runs, fixture::CRASHING_RUNS - 1);
+        let reason = third.report()["fallbacks"][0]["reason"].clone();
+        assert!(reason.as_str().unwrap().contains("the last 2 launches"));
+        // The skip outlives a good launch that saved nothing, and the flag overrides it.
+        for _ in 0..TRIAL_STEPS {
+            third.step("");
+        }
+        assert_eq!(game.play(2).report()["restored_from"], "previous");
+        assert_eq!(
+            game.launch(&package, &["--restore-progress"]).report()["restored_from"],
+            "auto"
+        );
+        // Another release tries it again.
+        assert_eq!(game.play(3).report()["restored_from"], "auto");
+        let unlucky = fs::read(game.slot(AUTO)).unwrap();
+        let mut run = game.play(2);
+        run.finish_run(1);
+        assert_eq!(game.kept(), [unlucky]);
+    });
+}
+
+#[test]
+fn a_launch_that_ran_or_closed_leaves_no_mark() {
+    isolated(|| {
+        let game = Game::new();
+        game.play(2).finish_run(1);
+        let marks = || {
+            fs::read_dir(game.data())
+                .unwrap()
+                .filter(|entry| {
+                    let name = entry.as_ref().unwrap().file_name();
+                    name.to_string_lossy().ends_with(".launches")
+                })
+                .count()
+        };
+        assert_eq!(marks(), 0);
+        let mut run = game.play(2);
+        assert_eq!(marks(), 0);
+        run.step("");
+        assert_eq!(marks(), 1);
+        for _ in 1..TRIAL_STEPS {
+            run.step("");
+        }
+        assert_eq!(marks(), 0);
+        for _ in 0..4 {
+            let mut closed = game.play(2);
+            closed.step("");
+            assert!(closed.finish().is_none());
+        }
+        assert_eq!(marks(), 0);
+        assert_eq!(game.play(2).report()["restored_from"], "auto");
+    });
+}
+
+#[test]
+fn a_startup_that_resets_the_record_cannot_wipe_it_unseen() {
+    isolated(|| {
+        let game = Game::new();
+        let mut run = game.play(2);
+        run.finish_run(7);
+        assert_eq!(run.report()["changed_at_startup"], false);
+        let good = fs::read(game.slot(AUTO)).unwrap();
+        fixture::set_startup(Startup::Reset);
+        let mut next = game.play(2);
+        let report = next.report();
+        assert_eq!(report["start"], "restored");
+        assert_eq!(report["changed_at_startup"], true);
+        for _ in 0..3 {
+            next.finish_run(0);
+        }
+        assert_eq!(game.kept(), [good]);
+        assert_eq!(game.kept_names(), ["000001-auto-startup.json"]);
+        // The same from `previous`, which a second save would rotate away.
+        let game = Game::new();
+        fixture::set_startup(Startup::Keep);
+        let mut run = game.play(2);
+        run.finish_run(7);
+        run.finish_run(8);
+        fs::remove_file(game.slot(AUTO)).unwrap();
+        let good = fs::read(game.slot(PREVIOUS)).unwrap();
+        fixture::set_startup(Startup::Reset);
+        let mut next = game.play(2);
+        next.finish_run(0);
+        next.finish_run(0);
+        assert_eq!(game.kept(), [good]);
+    });
+}
+
+#[test]
+fn a_save_the_disk_refused_is_tried_again_and_at_the_end() {
+    isolated(|| {
+        let game = Game::new();
+        let mut run = game.play(2);
+        // A directory in place of the lock file: nothing can be locked or written.
+        let lock = game.data().join(".lock");
+        let block = || {
+            fs::remove_file(&lock).ok();
+            fs::create_dir(&lock).unwrap();
+        };
+        block();
+        run.finish_run(1);
+        assert_eq!((run.stats.failed, run.stats.progress_saves), (1, 0));
+        for _ in 0..RETRY_STEPS {
+            run.step("");
+        }
+        let report = run.report();
+        // Reported once, tried twice.
+        assert_eq!(
+            (&report["failed_attempts"], run.stats.failed),
+            (&json!(2), 1)
+        );
+        fs::remove_dir(&lock).unwrap();
+        for _ in 0..RETRY_STEPS {
+            run.step("");
+        }
+        assert_eq!(run.stats.progress_saves, 1);
+        assert_eq!(data_of(&game.slot(AUTO)), json!({"runs":1,"best":1}));
+
+        // The newest state wins, and an exit does not wait for the interval.
+        block();
+        run.finish_run(2);
+        run.finish_run(3);
+        fs::remove_dir(&lock).unwrap();
+        let outcome = run.finish();
+        assert_eq!(outcome, Some(Ok(true)));
+        assert_eq!(data_of(&game.slot(AUTO)), json!({"runs":3,"best":3}));
+        assert_eq!(run.report()["waiting"], false);
+        assert!(run.finish().is_none());
+
+        let mut run = game.play(2);
+        block();
+        run.finish_run(9);
+        assert!(run.finish().unwrap().is_err());
+        assert_eq!(run.report()["waiting"], true);
+    });
+}
+
+#[test]
+fn a_save_that_waits_is_made_before_a_load_replaces_its_run() {
+    isolated(|| {
+        let game = Game::new();
+        let mut run = game.play(2);
+        run.runtime.write_slot(&run.store, fixture::APP).unwrap();
+        let lock = game.data().join(".lock");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        run.finish_run(6);
+        assert_eq!(run.stats.progress_saves, 0);
+        fs::remove_dir(&lock).unwrap();
+        run.load_quick();
+        assert_eq!(run.stats.progress_saves, 1);
+        assert_eq!(run.record(), record(0, 0));
+        assert_eq!(data_of(&game.slot(AUTO)), json!({"runs":1,"best":6}));
+
+        // One that cannot be made is counted, not dropped.
+        let package = game.package(2, true);
+        let mut world = game.launch(&package, &["--fresh-progress"]);
+        world
+            .runtime
+            .write_slot(&world.store, fixture::APP)
+            .unwrap();
+        let input = InputState {
+            actions: [("travel".to_owned(), 1.)].into(),
+            messages: Vec::new(),
+        };
+        world.runtime.step(input).unwrap();
+        world.progress.request("Run".into());
+        world.load_quick();
+        assert_eq!(world.stats.failed, 1);
+        let error = world.stats.last_error.clone().unwrap();
+        assert!(error.contains("transition was still pending"), "{error}");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn an_intact_record_that_cannot_be_opened_stays_in_its_slot() {
+    use std::os::unix::fs::PermissionsExt;
+    isolated(|| {
+        let game = Game::new();
+        let mut run = game.play(2);
+        run.finish_run(1);
+        run.finish_run(2);
+        let auto = game.slot(AUTO);
+        let intact = fs::read(&auto).unwrap();
+        let mode = |mode| fs::set_permissions(&auto, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        if fs::read(&auto).is_ok() {
+            return; // A superuser opens it anyway.
+        }
+        let mut next = game.play(2);
+        assert_eq!(next.report()["restored_from"], "previous");
+        assert!(auto.exists() && game.kept().is_empty());
+        // The cause passed: the next launch has it back.
+        mode(0o600);
+        assert_eq!(game.play(2).record(), record(2, 2));
+        // It did not: the save waits once, then moves the file aside rather than never saving.
+        mode(0o000);
+        next.finish_run(5);
+        assert_eq!((next.stats.failed, next.stats.progress_saves), (1, 0));
+        assert_eq!(next.finish(), Some(Ok(true)));
+        assert_eq!(data_of(&auto), json!({"runs":2,"best":5}));
+        let kept = game.data().join("progress-kept").join(fixture::APP);
+        let kept = kept.join(&game.kept_names()[0]);
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(kept).unwrap(), intact);
+    });
+}
+
+#[test]
+fn a_newer_envelope_stays_for_the_build_that_wrote_it() {
+    isolated(|| {
+        let game = Game::new();
+        let mut run = game.play(2);
+        run.finish_run(1);
+        run.finish_run(2);
+        let mut item: Value = serde_json::from_slice(&fs::read(game.slot(AUTO)).unwrap()).unwrap();
+        let mut save: Value = serde_json::from_str(item["json"].as_str().unwrap()).unwrap();
+        save["version"] = json!(3);
+        save["later"] = json!({"unknown":true});
+        let text = save.to_string();
+        item["revision"] = json!(crate::digest(text.as_bytes()));
+        item["json"] = json!(text);
+        let newer = serde_json::to_vec(&item).unwrap();
+        fs::write(game.slot(AUTO), &newer).unwrap();
+
+        let mut next = game.play(2);
+        let report = next.report();
+        assert_eq!(report["restored_from"], "previous");
+        assert_eq!(
+            report["fallbacks"][0]["reason"],
+            "Written by a newer engine: progress envelope version 3"
+        );
+        assert_eq!(fs::read(game.slot(AUTO)).unwrap(), newer);
+        // It blocks no other save, and is kept when this run replaces it.
+        next.runtime.write_slot(&next.store, fixture::APP).unwrap();
+        next.finish_run(3);
+        assert_eq!(game.kept(), [newer]);
+    });
+}
+
+#[test]
+fn a_kept_record_comes_back_by_name() {
+    isolated(|| {
+        let game = Game::new();
+        let mut run = game.play(2);
+        run.finish_run(1);
+        run.runtime.write_slot(&run.store, fixture::APP).unwrap();
+        run.finish_run(8);
+        run.load_quick();
+        run.finish_run(2);
+        assert_eq!(game.kept_names(), ["000001-auto-quick-load.json"]);
+        let rolled_back = fs::read(game.slot(AUTO)).unwrap();
+
+        let package = game.package(2, false);
+        let flags = ["--restore-kept", "000001-auto-quick-load.json"];
+        let mut back = game.launch(&package, &flags);
+        assert_eq!(back.record(), record(2, 8));
+        assert_eq!(back.report()["restored_from"], "kept");
+        back.step("");
+        assert_eq!(back.stats.progress_saves, 1);
+        assert_eq!(game.kept()[1], rolled_back);
+        assert_eq!(game.kept_names()[1], "000002-auto-replaced.json");
+        assert_eq!(game.play(2).record(), record(2, 8));
+
+        // Asked for by name, a record that cannot be restored ends the launch.
+        let mut args = vec!["--data-dir".to_owned(), game.data().display().to_string()];
+        args.extend(["--restore-kept", "000009-auto-startup.json"].map(str::to_owned));
+        let options = parse_args(args).unwrap();
+        let fresh = PlayerRuntime::from_package(&package).unwrap();
+        let error = DesktopProgress::launch(&package, fresh, &options, &|_| Ok(()))
+            .err()
+            .unwrap();
+        assert!(error.starts_with("--restore-kept 000009-auto-startup.json: "));
+    });
+}
+
+#[test]
+fn a_game_that_saves_every_tick_is_told_once() {
+    isolated(|| {
+        let game = Game::new();
+        let mut run = game.play(2);
+        for _ in 1..FREQUENT_WRITES {
+            run.finish_run(0);
+        }
+        assert_eq!(run.report()["too_frequent"], false);
+        run.finish_run(0);
+        assert_eq!(run.report()["too_frequent"], true);
+        let mut run = game.play(2);
+        for _ in 0..FREQUENT_WRITES {
+            run.finish_run(0);
+            for _ in 0..FREQUENT_STEPS {
+                run.step("");
+            }
+        }
+        assert_eq!(run.report()["too_frequent"], false);
+    });
+}
+
+#[test]
 fn contradictory_progress_flags_are_refused() {
     let script = ["--script", "tape.json", "--report", "report.json"];
     assert!(options(&["--restore-progress", "--fresh-progress"]).is_err());
     assert!(options(&["--restore-progress", "--verify"]).is_err());
     assert!(options(&["--fresh-progress", "--verify"]).is_err());
+    let name = "000001-auto-quick-load.json";
+    assert!(options(&["--restore-kept", name, "--verify"]).is_err());
+    assert!(options(&["--restore-kept", name, "--fresh-progress"]).is_err());
+    assert!(options(&[&script[..], &["--restore-kept", name]].concat()).is_err());
+    assert_eq!(
+        options(&["--restore-kept", name]).unwrap().restore_kept,
+        Some(name.into())
+    );
+    for bad in [
+        "../000001-auto-quick-load.json",
+        "000001-auto-../x.json",
+        "000001-quick-quick-load.json",
+        "auto-quick-load.json",
+        "000001-auto.json",
+    ] {
+        assert!(options(&["--restore-kept", bad]).is_err(), "{bad}");
+    }
     let restore = [&script[..], &["--restore-progress"]].concat();
     assert!(options(&restore).unwrap_err().contains("--data-dir"));
     for flags in [

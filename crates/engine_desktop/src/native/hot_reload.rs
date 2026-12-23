@@ -234,13 +234,15 @@ impl SceneHotReloader {
 /// Atomically validate and swap a candidate scene into `runtime` and snap
 /// `presentation` only when every parse and validation check succeeds.
 /// On failure, `runtime` and `presentation` remain completely untouched.
+/// The candidate starts from the registered resources: only the player itself, which knows the
+/// save directory, enters a reload with durable progress.
 pub fn apply_hot_reload_scene(
     reloader: &mut SceneHotReloader,
     runtime: &mut PlayerRuntime,
     presentation: &mut PresentationHistory,
     scene_result: Result<Scene>,
 ) -> Result<()> {
-    match scene_result.and_then(|scene| runtime.hot_reload_candidate(scene, None)) {
+    match scene_result.and_then(|scene| runtime.hot_reload_candidate(scene)) {
         Ok(candidate) => {
             *runtime = candidate;
             presentation.snap(runtime.engine());

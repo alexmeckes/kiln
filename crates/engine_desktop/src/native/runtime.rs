@@ -154,9 +154,12 @@ impl PlayerRuntime {
     }
     /// Build a validated single-scene hot-reload candidate preserving the active
     /// simulation's seed and validation policy. Never mutates `self` on failure.
+    pub fn hot_reload_candidate(&self, scene: engine_model::Scene) -> Result<Self> {
+        self.hot_reload_candidate_with(scene, None)
+    }
     /// `record` is the durable progress a relaunch would restore: the candidate enters the
     /// scene with it, and without one starts from the registered resources.
-    pub fn hot_reload_candidate(
+    pub fn hot_reload_candidate_with(
         &self,
         scene: engine_model::Scene,
         record: Option<ProgressSave>,

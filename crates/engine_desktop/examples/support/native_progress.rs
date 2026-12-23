@@ -16,6 +16,7 @@ pub const APP: &str = "com.engine.native-progress";
 pub const GAME: &str = "games.native-progress";
 pub const RECORD: &str = "demo.record@1";
 pub const RUN: &str = "demo.run@1";
+pub const CRASHING_RUNS: u32 = 14;
 const MAIN: &str = "cd000000-0000-4000-8000-000000000001";
 const LEVEL: &str = "cd000000-0000-4000-8000-000000000002";
 const OUT: &str = "cd000000-0000-4000-8000-000000000003";
@@ -37,7 +38,16 @@ pub struct Run {
     pub runs_at_startup: u32,
 }
 
+/// What startup does with the record it finds.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Startup {
+    Keep,
+    Reset,
+    Panic,
+}
+
 thread_local! {
+    static STARTUP: Cell<Startup> = const { Cell::new(Startup::Keep) };
     static SCHEMA: Cell<u32> = const { Cell::new(2) };
     static CONTRACT: Cell<bool> = const { Cell::new(true) };
 }
@@ -47,6 +57,10 @@ pub fn set_schema(version: u32) {
 }
 pub fn set_contract(registered: bool) {
     CONTRACT.set(registered);
+}
+
+pub fn set_startup(startup: Startup) {
+    STARTUP.set(startup);
 }
 
 fn validate(record: &Record) -> Result<(), String> {
@@ -125,6 +139,14 @@ pub fn application() -> Result<EngineBuilder, String> {
         builder.register_progress(contract()?)?;
     }
     builder.add_startup_system(SystemDescriptor::new("demo.start"), |world, _| {
+        match STARTUP.get() {
+            Startup::Keep => {}
+            Startup::Reset => {
+                *world.resource_mut::<Record>().ok_or("Missing record")? = Record::default();
+            }
+            Startup::Panic if capture(world)?.runs > 0 => panic!("startup cannot take a record"),
+            Startup::Panic => {}
+        }
         let runs = capture(world)?.runs;
         world
             .resource_mut::<Run>()
@@ -135,6 +157,10 @@ pub fn application() -> Result<EngineBuilder, String> {
     builder.add_system(
         SystemDescriptor::new("demo.play").before("features.ui"),
         |world, tick| {
+            // A launch with this many runs ends in its first tick, for a proof of the way out.
+            if tick.tick == 0 && capture(world)?.runs == CRASHING_RUNS {
+                panic!("a record of {CRASHING_RUNS} runs breaks the first tick");
+            }
             let pressed = |action| tick.input.action(action) > 0.5;
             if pressed("score") {
                 world.resource_mut::<Run>().ok_or("Missing run")?.score += 1;

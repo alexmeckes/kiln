@@ -757,6 +757,11 @@ pub(super) fn run(
         focus_scratch: FocusScratch::default(),
     };
     event_loop.run(move |event, _, control| {
+        // The OS can end the application without closing its window first.
+        if matches!(event, Event::LoopDestroyed) {
+            host.finish_progress(&mut None);
+            return;
+        }
         let outcome = match event {
             Event::WindowEvent { event, .. } => host.window_event(event, &window),
             Event::MainEventsCleared => host.advance(&window),
