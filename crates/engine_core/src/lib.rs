@@ -142,9 +142,10 @@ pub use registry::ResourceScope;
 pub(crate) use registry::{
     ComponentBinding, EntityMeta, FastLiveKind, FastMap, FastSet, FastStrBuildHasher,
     RegisteredSystem, Registry, ResourceBinding, RuntimeComponentBinding,
-    RuntimeComponentEligibility, RuntimeResourceHash, is_valid_builtin_material,
-    is_valid_builtin_mesh, is_valid_builtin_shape, is_valid_builtin_sprite,
-    is_valid_builtin_surface, is_valid_builtin_transform, is_valid_label,
+    RuntimeComponentEligibility, RuntimeResourceHash, SceneValidatorDirtyCheck,
+    SceneValidatorLiveGuard, is_valid_builtin_material, is_valid_builtin_mesh,
+    is_valid_builtin_shape, is_valid_builtin_sprite, is_valid_builtin_surface,
+    is_valid_builtin_transform, is_valid_label,
 };
 pub use render_extensions::{RenderPipeline, Surface, ViewTexture};
 pub use skin::{RenderSkin, Skin};

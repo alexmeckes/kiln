@@ -167,7 +167,10 @@ pub fn register<const D: u8>(
         })?;
     builder
         .model_registry_mut()
-        .declare_builtin_scene_validator_reads(name, &[], &[(&[name], &[body])], Some(&[name]))
+        .declare_builtin_scene_validator_reads(name, &[], &[(&[name], &[body])], Some(&[name]))?;
+    builder
+        .model_registry_mut()
+        .declare_builtin_scene_validator_watch(name, &[body], &[], false, false)
 }
 
 /// Validate that every live `BodyMassProperties<D>` belongs to an ordinary dynamic body.

@@ -132,6 +132,22 @@ impl EngineWorld {
         let cache = self.hierarchy.lock().unwrap();
         !cache.children.is_empty() && cache.children.contains_key(id)
     }
+    /// O(1) check whether any entity in the world has a parent.
+    pub(crate) fn has_any_parent(&self) -> bool {
+        !self.hierarchy.lock().unwrap().children_by_entity.is_empty()
+    }
+    /// O(1) zero-UUID-lookup check whether `entity` has any children.
+    pub(crate) fn entity_has_children(&self, entity: Entity) -> bool {
+        let cache = self.hierarchy.lock().unwrap();
+        !cache.children_by_entity.is_empty() && cache.children_by_entity.contains_key(&entity)
+    }
+    /// O(1) zero-UUID-lookup check whether the entity identified by `handle` has any children.
+    pub fn has_children_by_handle(&self, handle: EntityHandle) -> bool {
+        let Some(entity) = self.entities.ecs_by_handle(handle) else {
+            return false;
+        };
+        self.entity_has_children(entity)
+    }
     pub(crate) fn rebuild_hierarchy(&mut self) {
         let cache = self.hierarchy.get_mut().unwrap();
         cache.children.clear();

@@ -156,11 +156,95 @@ pub(crate) enum SceneValidatorCallback {
     Context(ContextSceneValidator),
 }
 
+/// Opt-in steady-state dirty-dependency declaration for a scene validator.
+///
+/// When a world was already fully validated on the prior tick and no structural
+/// change (spawn, despawn, component insert/remove, reparent, world swap, restore,
+/// or forced full validation) occurred, a watched scene validator only needs to
+/// re-run if at least one of its declared dependencies mutated on the current tick.
+///
+/// Unannotated / custom scene validators default to un-scoped ("always run"),
+/// preserving exact legacy behavior.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SceneValidatorWatch {
+    /// Component names whose in-place mutations require re-running this validator.
+    pub watched_components: Vec<String>,
+    /// Conditional component watches: `(triggers, watched)`. When any component in
+    /// `triggers` is present in the scene, in-place mutations to any component in
+    /// `watched` require re-running this validator.
+    pub conditional_watches: Vec<(Vec<String>, Vec<String>)>,
+    /// Whether in-place `Transform` mutations on any ancestor of a parented entity
+    /// require re-running this validator (no-op when no entity in the scene has a parent).
+    pub watch_ancestor_transforms: bool,
+    /// Whether parent/hierarchy changes require re-running this validator.
+    pub watch_hierarchy: bool,
+    /// Whether entity label changes require re-running this validator.
+    pub watch_labels: bool,
+    /// Whether any resource mutation requires re-running this validator.
+    pub watch_resources: bool,
+}
+
+impl SceneValidatorWatch {
+    pub fn new(watched_components: &[&str]) -> Self {
+        Self {
+            watched_components: watched_components.iter().map(|s| (*s).to_owned()).collect(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_conditional(mut self, conditional_watches: &[(&[&str], &[&str])]) -> Self {
+        self.conditional_watches
+            .extend(conditional_watches.iter().map(|(triggers, watched)| {
+                (
+                    triggers.iter().map(|s| (*s).to_owned()).collect(),
+                    watched.iter().map(|s| (*s).to_owned()).collect(),
+                )
+            }));
+        self
+    }
+
+    pub fn with_ancestor_transforms(mut self, watch: bool) -> Self {
+        self.watch_ancestor_transforms = watch;
+        self
+    }
+
+    pub fn with_hierarchy(mut self, watch: bool) -> Self {
+        self.watch_hierarchy = watch;
+        self
+    }
+
+    pub fn with_labels(mut self, watch: bool) -> Self {
+        self.watch_labels = watch;
+        self
+    }
+
+    pub fn with_resources(mut self, watch: bool) -> Self {
+        self.watch_resources = watch;
+        self
+    }
+
+    /// Resolve all component names watched for the given set of present components.
+    pub fn effective_watched_components<'a>(
+        &'a self,
+        present: &BTreeSet<&str>,
+    ) -> BTreeSet<&'a str> {
+        let mut out: BTreeSet<&'a str> =
+            self.watched_components.iter().map(String::as_str).collect();
+        for (triggers, watched) in &self.conditional_watches {
+            if triggers.iter().any(|t| present.contains(t.as_str())) {
+                out.extend(watched.iter().map(String::as_str));
+            }
+        }
+        out
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct RegisteredSceneValidator {
     pub(crate) identity: std::sync::Arc<()>,
     pub(crate) callback: SceneValidatorCallback,
     pub(crate) runtime_reads: Option<RuntimeSceneReads>,
+    pub(crate) watch: Option<SceneValidatorWatch>,
     pub(crate) builtin_surface_owners: bool,
 }
 
@@ -865,6 +949,7 @@ impl ComponentRegistry {
                 identity: std::sync::Arc::new(()),
                 callback: SceneValidatorCallback::Raw(std::sync::Arc::new(validate)),
                 runtime_reads: None,
+                watch: None,
                 builtin_surface_owners: false,
             },
         );
@@ -887,10 +972,102 @@ impl ComponentRegistry {
                 identity: std::sync::Arc::new(()),
                 callback: SceneValidatorCallback::Context(std::sync::Arc::new(validate)),
                 runtime_reads: None,
+                watch: None,
                 builtin_surface_owners: false,
             },
         );
         Ok(())
+    }
+
+    /// Register a context scene validator with an explicit steady-state watch
+    /// declaration so unchanged ticks can skip re-running it when none of its
+    /// watched dependencies mutated.
+    pub fn register_watched_context_scene_validator(
+        &mut self,
+        name: &str,
+        watch: SceneValidatorWatch,
+        validate: impl Fn(&ValidationContext<'_>) -> Vec<Diagnostic> + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        self.register_context_scene_validator(name, validate)?;
+        self.set_scene_validator_watch(name, watch)
+    }
+
+    /// Attach an opt-in steady-state dirty-dependency watch to an existing scene
+    /// validator. Unannotated validators default to un-scoped ("always run").
+    pub fn set_scene_validator_watch(
+        &mut self,
+        name: &str,
+        watch: SceneValidatorWatch,
+    ) -> Result<(), String> {
+        let validator = self
+            .scene_validators
+            .get_mut(name)
+            .ok_or_else(|| format!("Scene validator {name} is not registered."))?;
+        validator.watch = Some(watch);
+        Ok(())
+    }
+
+    /// Declare a steady-state dirty-dependency watch for a built-in engine scene validator.
+    #[doc(hidden)]
+    pub fn declare_builtin_scene_validator_watch(
+        &mut self,
+        name: &str,
+        watched_components: &[&str],
+        conditional_watches: &[(&[&str], &[&str])],
+        watch_ancestor_transforms: bool,
+        watch_hierarchy: bool,
+    ) -> Result<(), String> {
+        self.set_scene_validator_watch(
+            name,
+            SceneValidatorWatch::new(watched_components)
+                .with_conditional(conditional_watches)
+                .with_ancestor_transforms(watch_ancestor_transforms)
+                .with_hierarchy(watch_hierarchy),
+        )
+    }
+
+    /// Opaque identity of a registered scene validator, used by runtime live guards
+    /// to ensure overrides automatically invalidate previously paired guards.
+    #[doc(hidden)]
+    pub fn scene_validator_identity(&self, name: &str) -> Option<std::sync::Arc<()>> {
+        self.scene_validators
+            .get(name)
+            .map(|validator| std::sync::Arc::clone(&validator.identity))
+    }
+
+    /// Return all active scene validators for `present` along with their watch specs,
+    /// in canonical lexical registration-name order. Returns `None` if ANY active
+    /// scene validator is un-scoped (`watch == None`), preserving legacy behavior.
+    #[doc(hidden)]
+    pub fn active_watched_scene_validators(
+        &self,
+        present: &BTreeSet<&str>,
+    ) -> Option<Vec<(String, std::sync::Arc<()>, SceneValidatorWatch)>> {
+        let mut active = Vec::new();
+        for (name, validator) in &self.scene_validators {
+            let is_active = match validator.runtime_reads.as_ref() {
+                None => true,
+                Some(reads) => match reads.active_when_present.as_ref() {
+                    None => true,
+                    Some(triggers) => {
+                        triggers.iter().any(|t| present.contains(t.as_str()))
+                            || reads.active_when_pairs.iter().any(|(a, b)| {
+                                present.contains(a.as_str()) && present.contains(b.as_str())
+                            })
+                    }
+                },
+            };
+            if !is_active {
+                continue;
+            }
+            let watch = validator.watch.as_ref()?;
+            active.push((
+                name.clone(),
+                std::sync::Arc::clone(&validator.identity),
+                watch.clone(),
+            ));
+        }
+        Some(active)
     }
     pub fn validate_component(&self, name: &str, value: &Value) -> Vec<Diagnostic> {
         let Some(spec) = self.components.get(name) else {
@@ -1506,6 +1683,21 @@ pub fn builtin_registry() -> ComponentRegistry {
             Some(&["engine.render_pipeline@1", "engine.surface@1"]),
         )
         .expect("render extensions reads");
+    registry
+        .declare_builtin_scene_validator_watch(
+            "engine.render_extensions.owners@1",
+            &[],
+            &[
+                (&["engine.render_pipeline@1"], &["engine.presentation@1"]),
+                (
+                    &["engine.surface@1"],
+                    &["engine.particle_emitter@1", "engine.gpu_particle_emitter@1"],
+                ),
+            ],
+            false,
+            false,
+        )
+        .expect("render extensions watch");
     registry
         .declare_builtin_scene_validator_reads(
             "engine.dither_fade.mesh_lod@1",

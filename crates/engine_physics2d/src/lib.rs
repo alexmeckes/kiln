@@ -198,6 +198,54 @@ fn navigation_agent2d_runtime_eligible(a: &NavigationAgent2d) -> bool {
         && f32_wire_eligible(*arrival_radius)
 }
 
+fn character_controller2d_runtime_eligible(c: &CharacterController2d) -> bool {
+    let CharacterController2d {
+        max_speed,
+        jump_speed,
+        gravity,
+        max_fall_speed,
+        max_slope_angle,
+        step_height,
+        ground_snap,
+        skin_width,
+    } = c;
+    f32_wire_eligible(*max_speed)
+        && f32_wire_eligible(*jump_speed)
+        && f32_wire_eligible(*gravity)
+        && f32_wire_eligible(*max_fall_speed)
+        && f32_wire_eligible(*max_slope_angle)
+        && f32_wire_eligible(*step_height)
+        && f32_wire_eligible(*ground_snap)
+        && f32_wire_eligible(*skin_width)
+}
+
+fn character_motor2d_runtime_eligible(m: &CharacterMotor2d) -> bool {
+    let CharacterMotor2d {
+        desired_velocity,
+        jump: _,
+        drop_through: _,
+        vertical_velocity,
+        grounded: _,
+        ground_normal,
+        applied_velocity,
+        support: _,
+        support_tile: _,
+        ignored_tile: _,
+        ignored_platform: _,
+        blocked_platform: _,
+        pushed_by: _,
+        requested_carry,
+        applied_carry,
+        carry_blocked: _,
+    } = m;
+    f32_wire_eligible(*desired_velocity)
+        && f32_wire_eligible(*vertical_velocity)
+        && ground_normal.iter().copied().all(f32_wire_eligible)
+        && applied_velocity.iter().copied().all(f32_wire_eligible)
+        && requested_carry.iter().copied().all(f32_wire_eligible)
+        && applied_carry.iter().copied().all(f32_wire_eligible)
+}
+
 /// Authoring schemas and cross-component ownership validation, without simulation.
 pub struct Physics2dTypesPlugin;
 impl Plugin for Physics2dTypesPlugin {
@@ -220,6 +268,16 @@ impl Plugin for Physics2dTypesPlugin {
         material::register(builder)?;
         joints::register(builder)?;
         character::register(builder)?;
+        builder.enable_runtime_component_validation::<CharacterController2d>(
+            CHARACTER_CONTROLLER2D,
+            character_controller2d_runtime_eligible,
+        )?;
+        builder.enable_runtime_component_hash::<CharacterController2d>(CHARACTER_CONTROLLER2D)?;
+        builder.enable_runtime_component_validation::<CharacterMotor2d>(
+            CHARACTER_MOTOR2D,
+            character_motor2d_runtime_eligible,
+        )?;
+        builder.enable_runtime_component_hash::<CharacterMotor2d>(CHARACTER_MOTOR2D)?;
         top_down::register(builder)?;
         builder.enable_runtime_component_validation::<TopDownController2d>(
             TOP_DOWN_CONTROLLER2D,
@@ -316,8 +374,8 @@ impl Plugin for Physics2dTypesPlugin {
             Some(&[PLATFORMER_GRAPH2D, PLATFORMER_AGENT2D]),
         )?;
         // `engine.physics2d.scene@1` borrows withheld live `Transform`, `Collider2d`,
-        // `RigidBody2d`, `TopDownController2d`, and `TopDownMotor2d` via
-        // `ValidationContext::runtime_component`; only remaining non-live payloads
+        // `RigidBody2d`, `CharacterController2d`, `TopDownController2d`, and `TopDownMotor2d`
+        // via `ValidationContext::runtime_component`; only remaining non-live payloads
         // are declared when present.
         registry.declare_builtin_scene_validator_reads(
             "engine.physics2d.scene@1",
@@ -326,7 +384,6 @@ impl Plugin for Physics2dTypesPlugin {
                 (&[TILE_COLLIDER2D], &[TILE_COLLIDER2D]),
                 (&["engine.animation@1"], &["engine.animation@1"]),
                 (&[CHARACTER_PLATFORM2D], &[CHARACTER_PLATFORM2D]),
-                (&[CHARACTER_CONTROLLER2D], &[CHARACTER_CONTROLLER2D]),
             ],
             Some(&[
                 RIGID_BODY2D,
@@ -340,6 +397,149 @@ impl Plugin for Physics2dTypesPlugin {
                 "engine.rigid_body@1",
                 engine_model::BODY,
             ]),
+        )?;
+        registry.declare_builtin_scene_validator_borrow::<CharacterController2d>(
+            "engine.physics2d.scene@1",
+            CHARACTER_CONTROLLER2D,
+        )?;
+        // Declare exact steady-state dirty-scoped watch dependencies for every built-in
+        // 2D physics scene validator so unchanged ticks stay in O(dirty) Mode 1.
+        registry.declare_builtin_scene_validator_watch(
+            "engine.physics2d.joints@1",
+            &[],
+            &[(&[PHYSICS_JOINT2D], &[PHYSICS_JOINT2D, RIGID_BODY2D])],
+            false,
+            false,
+        )?;
+        registry.declare_builtin_scene_validator_watch(
+            "engine.collider_shadow2d@1",
+            &[
+                COLLIDER_OCCLUDER2D,
+                COLLIDER2D,
+                engine_model::TRANSFORM,
+                engine_model::LIGHT2D,
+                engine_model::LIGHT2D_OCCLUDER,
+                "engine.presentation@1",
+            ],
+            &[],
+            true,
+            true,
+        )?;
+        registry.declare_builtin_scene_validator_watch(
+            "engine.physics2d.navigation@1",
+            &[
+                NAVIGATION_AGENT2D,
+                engine_features::GRID_MAP,
+                TOP_DOWN_CONTROLLER2D,
+            ],
+            &[],
+            false,
+            false,
+        )?;
+        registry.declare_builtin_scene_validator_watch(
+            "engine.navigation_obstacle2d.scene@1",
+            &[NAVIGATION_OBSTACLE2D, engine_model::TRANSFORM],
+            &[],
+            true,
+            true,
+        )?;
+        registry.declare_builtin_scene_validator_watch(
+            "engine.platformer2d.scene@1",
+            &[
+                PLATFORMER_GRAPH2D,
+                PLATFORMER_AGENT2D,
+                CHARACTER_CONTROLLER2D,
+                CHARACTER_MOTOR2D,
+                CHARACTER_PLATFORM2D,
+                TILE_COLLIDER2D,
+                RIGID_BODY2D,
+                COLLIDER2D,
+                engine_model::TRANSFORM,
+            ],
+            &[],
+            true,
+            true,
+        )?;
+        registry.declare_builtin_scene_validator_watch(
+            "engine.physics2d.scene@1",
+            &[RIGID_BODY2D, COLLIDER2D, engine_model::TRANSFORM],
+            &[
+                (&[TILE_COLLIDER2D], &[TILE_COLLIDER2D]),
+                (&["engine.animation@1"], &["engine.animation@1"]),
+                (&[CHARACTER_PLATFORM2D], &[CHARACTER_PLATFORM2D]),
+                (&[CHARACTER_CONTROLLER2D], &[CHARACTER_CONTROLLER2D]),
+                (&[TOP_DOWN_CONTROLLER2D], &[TOP_DOWN_CONTROLLER2D]),
+                (&[TOP_DOWN_MOTOR2D], &[TOP_DOWN_MOTOR2D]),
+            ],
+            true,
+            true,
+        )?;
+        // Register O(dirty) live guard for `engine.physics2d.scene@1` so pure 2D body
+        // and character motion validates dirty entities directly in Mode 1 while catching
+        // every non-Z rotation, scale/shape, or body/controller violation immediately.
+        builder.register_scene_validator_live_guard(
+            "engine.physics2d.scene@1",
+            &[
+                RIGID_BODY2D,
+                COLLIDER2D,
+                engine_model::TRANSFORM,
+                CHARACTER_CONTROLLER2D,
+                TOP_DOWN_CONTROLLER2D,
+                TOP_DOWN_MOTOR2D,
+                CHARACTER_PLATFORM2D,
+            ],
+            |world, handle| {
+                let Some(view) = world.entity_view_by_handle(handle) else {
+                    return false;
+                };
+                if view.parent().is_some() || world.has_children_by_handle(handle) {
+                    return false;
+                }
+                let Some(body) = view.get::<RigidBody2d>() else {
+                    return true;
+                };
+                if view.get::<TileCollider2d>().is_some() {
+                    return false;
+                }
+                let (Some(local), Some(collider)) = (
+                    view.get::<engine_core::Transform>(),
+                    view.get::<Collider2d>(),
+                ) else {
+                    return false;
+                };
+                if geometry::validate_transform(local).is_err()
+                    || geometry::validate_shape(collider, local).is_err()
+                {
+                    return false;
+                }
+                if let Some(config) = view.get::<TopDownController2d>() {
+                    if top_down::validate_geometry(config, body, collider, local).is_err() {
+                        return false;
+                    }
+                    if view.get::<NavigationAgent2d>().is_some()
+                        && engine_features::validate_navigation_profile2d(
+                            &engine_features::NavigationProfile2d {
+                                radius: local.scale[0] * 0.5,
+                                skin_width: config.skin_width,
+                            },
+                        )
+                        .is_err()
+                    {
+                        return false;
+                    }
+                }
+                if let Some(policy) = view.get::<CharacterPlatform2d>()
+                    && platform::validate_motion(policy, body, collider, local).is_err()
+                {
+                    return false;
+                }
+                if let Some(config) = view.get::<CharacterController2d>()
+                    && character::validate_geometry(config, body, collider, local).is_err()
+                {
+                    return false;
+                }
+                true
+            },
         )?;
         Ok(())
     }
@@ -1626,5 +1826,254 @@ mod checked_encoder_tests {
             engine.state_hash().unwrap(),
             engine.snapshot().unwrap().state_hash
         );
+    }
+
+    #[test]
+    fn watched_physics2d_catches_invalid_rotation_scale_character_and_parent_on_exact_tick() {
+        use engine_core::{InputState, SystemDescriptor, Transform};
+        use engine_model::{EntityDef, Scene};
+        use serde_json::json;
+        use std::collections::BTreeMap;
+
+        fn uuid(n: u32) -> String {
+            format!("c4000000-0000-4000-8000-{n:012}")
+        }
+
+        fn legacy_validate(world: &engine_core::EngineWorld) -> Result<(), String> {
+            let scene = world.scene()?;
+            let diags = scene.validate_with_registry(world.model_registry());
+            if diags.is_empty() {
+                Ok(())
+            } else {
+                Err(serde_json::to_string(&diags).unwrap())
+            }
+        }
+
+        let base_scene = Scene {
+            schema_version: 1,
+            id: "c4000000-0000-4000-8000-ffffffffffff".into(),
+            label: "Watched2DRegression".into(),
+            entities: BTreeMap::from([
+                (
+                    uuid(1),
+                    EntityDef {
+                        label: "Floor2d".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (
+                                "engine.transform3d@1".into(),
+                                json!(Transform {
+                                    translation: [0.0, -3.0, 0.0],
+                                    scale: [40.0, 1.0, 1.0],
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                RIGID_BODY2D.into(),
+                                json!(RigidBody2d {
+                                    kind: BodyKind2d::Fixed,
+                                    ..Default::default()
+                                }),
+                            ),
+                            (COLLIDER2D.into(), json!(Collider2d::default())),
+                        ]),
+                    },
+                ),
+                (
+                    uuid(2),
+                    EntityDef {
+                        label: "MovingCircle2d".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (
+                                "engine.transform3d@1".into(),
+                                json!(Transform {
+                                    translation: [0.0, 2.0, 0.0],
+                                    scale: [1.0, 1.0, 1.0],
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                RIGID_BODY2D.into(),
+                                json!(RigidBody2d {
+                                    kind: BodyKind2d::Dynamic,
+                                    gravity_scale: 0.0,
+                                    velocity: [2.0, 0.0],
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                COLLIDER2D.into(),
+                                json!(Collider2d {
+                                    shape: ColliderShape2d::Circle,
+                                    ..Default::default()
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+            ]),
+        };
+
+        // 1. Non-Z rotation on tick 3 is caught immediately with bit-identical diagnostic.
+        let mut b = EngineBuilder::new();
+        b.add_plugin(Physics2dPlugin).unwrap();
+        b.add_system(
+            SystemDescriptor::new("bad_rot_2d").after("physics2d.step"),
+            |world, ctx| {
+                if ctx.tick == 3 {
+                    world.get_mut::<Transform>(&uuid(2)).unwrap().rotation =
+                        glam::Quat::from_rotation_x(0.4).to_array();
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        let mut engine = b.build(base_scene.clone(), 1).unwrap();
+        for _ in 0..3 {
+            engine.step(InputState::default()).unwrap();
+            assert_eq!(
+                engine.state_hash().unwrap(),
+                engine.snapshot().unwrap().state_hash
+            );
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert!(
+            err.contains("physics2d_authority"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(Err(err), legacy_validate(engine.world()));
+
+        // 2. Non-uniform XY scale on a 2D circle collider is caught immediately on tick 3.
+        let mut b = EngineBuilder::new();
+        b.add_plugin(Physics2dPlugin).unwrap();
+        b.add_system(
+            SystemDescriptor::new("bad_circle_scale_2d").after("physics2d.step"),
+            |world, ctx| {
+                if ctx.tick == 3 {
+                    world.get_mut::<Transform>(&uuid(2)).unwrap().scale = [1.0, 2.0, 1.0];
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        let mut engine = b.build(base_scene.clone(), 2).unwrap();
+        for _ in 0..3 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert!(
+            err.contains("physics2d_authority"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(Err(err), legacy_validate(engine.world()));
+
+        // 3. 2D character: unlocking rotation on RigidBody2d on tick 3 is caught immediately.
+        let mut char_scene = base_scene.clone();
+        char_scene.entities.insert(
+            uuid(10),
+            EntityDef {
+                label: "Char2d".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [3.0, 1.0, 0.0],
+                            scale: [0.8, 1.8, 1.0],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY2D.into(),
+                        json!(RigidBody2d {
+                            kind: BodyKind2d::Kinematic,
+                            lock_rotation: true,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER2D.into(),
+                        json!(Collider2d {
+                            shape: ColliderShape2d::Capsule,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        CHARACTER_CONTROLLER2D.into(),
+                        json!(CharacterController2d::default()),
+                    ),
+                    (
+                        CHARACTER_MOTOR2D.into(),
+                        json!(CharacterMotor2d {
+                            desired_velocity: 2.0,
+                            ..Default::default()
+                        }),
+                    ),
+                ]),
+            },
+        );
+        let mut b = EngineBuilder::new();
+        b.add_plugin(Physics2dPlugin).unwrap();
+        b.add_system(
+            SystemDescriptor::new("bad_char_unlock_2d").after("physics2d.step"),
+            |world, ctx| {
+                if ctx.tick == 3 {
+                    world
+                        .get_mut::<RigidBody2d>(&uuid(10))
+                        .unwrap()
+                        .lock_rotation = false;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        let mut engine = b.build(char_scene, 3).unwrap();
+        for _ in 0..3 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert!(
+            err.contains("physics2d_authority"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(Err(err), legacy_validate(engine.world()));
+
+        // 4. Parent anchor non-uniform XY scale above a RigidBody2d is caught immediately.
+        let mut parented_scene = base_scene;
+        parented_scene.entities.insert(
+            uuid(99),
+            EntityDef {
+                label: "Anchor2d".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    "engine.transform3d@1".into(),
+                    json!(Transform::default()),
+                )]),
+            },
+        );
+        parented_scene.entities.get_mut(&uuid(2)).unwrap().parent = Some(uuid(99));
+        let mut b = EngineBuilder::new();
+        b.add_plugin(Physics2dPlugin).unwrap();
+        b.add_system(
+            SystemDescriptor::new("bad_parent_2d").after("physics2d.step"),
+            |world, ctx| {
+                if ctx.tick == 3 {
+                    world.get_mut::<Transform>(&uuid(99)).unwrap().scale = [1.0, 2.0, 1.0];
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        let mut engine = b.build(parented_scene, 4).unwrap();
+        for _ in 0..3 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert!(
+            err.contains("physics2d_authority"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(Err(err), legacy_validate(engine.world()));
     }
 }

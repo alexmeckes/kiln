@@ -148,7 +148,7 @@ fn validate_motor(motor: &CharacterMotor) -> Result<(), String> {
     }
     Ok(())
 }
-fn validate_character(
+pub(super) fn validate_character(
     config: &CharacterController,
     body: &RigidBody,
     collider: &Collider,
@@ -1174,6 +1174,31 @@ fn character_controller_runtime_eligible(config: &CharacterController) -> bool {
         && ok(*skin_width)
 }
 
+fn character_motor_runtime_eligible(motor: &CharacterMotor) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    let CharacterMotor {
+        desired_velocity,
+        jump: _,
+        vertical_velocity,
+        grounded: _,
+        ground_normal,
+        applied_velocity,
+        support: _,
+        blocked_platform: _,
+        pushed_by: _,
+        requested_carry,
+        applied_carry,
+        carry_blocked: _,
+    } = motor;
+    let ok = |v: f32| v.is_finite() && f64::from(v).abs() <= SAFE;
+    desired_velocity.iter().copied().all(ok)
+        && ok(*vertical_velocity)
+        && ground_normal.iter().copied().all(ok)
+        && applied_velocity.iter().copied().all(ok)
+        && requested_carry.iter().copied().all(ok)
+        && applied_carry.iter().copied().all(ok)
+}
+
 pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     const _: () = assert!(MAX_CHARACTERS == 128);
     let mut controller = engine_model::parse_static_json(
@@ -1228,6 +1253,11 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         ),
         validate_motor,
     )?;
+    builder.enable_runtime_component_validation::<CharacterMotor>(
+        CHARACTER_MOTOR,
+        character_motor_runtime_eligible,
+    )?;
+    builder.enable_runtime_component_hash::<CharacterMotor>(CHARACTER_MOTOR)?;
     builder
         .model_registry_mut()
         .register_context_scene_validator("engine.physics.characters@1", |context| {

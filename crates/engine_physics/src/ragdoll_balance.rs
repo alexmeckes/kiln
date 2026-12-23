@@ -382,5 +382,20 @@ pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
                 })
                 .collect()
         })?;
+    b.model_registry_mut()
+        .declare_builtin_scene_validator_reads(
+            RAGDOLL_BALANCE,
+            &[],
+            &[(&[RAGDOLL_BALANCE], &[RAGDOLL_BALANCE, RAGDOLL])],
+            Some(&[RAGDOLL_BALANCE]),
+        )?;
+    b.model_registry_mut()
+        .declare_builtin_scene_validator_watch(
+            RAGDOLL_BALANCE,
+            &[RAGDOLL_BALANCE, RAGDOLL],
+            &[],
+            false,
+            false,
+        )?;
     Ok(())
 }

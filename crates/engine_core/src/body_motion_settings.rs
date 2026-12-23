@@ -102,7 +102,9 @@ pub fn register<const D: u8>(
                 .collect()
         })?;
     b.model_registry_mut()
-        .declare_builtin_scene_validator_reads(name, &[], &[(&[name], &[body])], Some(&[name]))
+        .declare_builtin_scene_validator_reads(name, &[], &[(&[name], &[body])], Some(&[name]))?;
+    b.model_registry_mut()
+        .declare_builtin_scene_validator_watch(name, &[body], &[], false, false)
 }
 
 /// Validate that every live `BodyMotionSettings<D>` belongs to an ordinary dynamic body.

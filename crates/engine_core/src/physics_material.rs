@@ -115,7 +115,10 @@ pub fn register<const D: u8>(
         })?;
     builder
         .model_registry_mut()
-        .declare_builtin_scene_validator_reads(name, &[], &[], Some(&[name]))
+        .declare_builtin_scene_validator_reads(name, &[], &[], Some(&[name]))?;
+    builder
+        .model_registry_mut()
+        .declare_builtin_scene_validator_watch(name, &[], &[], false, false)
 }
 
 /// Validate every live `PhysicsMaterial<D>` component has matching body `B` and collider `C`.

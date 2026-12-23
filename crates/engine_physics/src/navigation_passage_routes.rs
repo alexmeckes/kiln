@@ -524,6 +524,36 @@ pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     )?;
     b.model_registry_mut()
         .register_scene_validator("engine.physics.navigation_passage_routes@1", validate_scene)?;
+    b.model_registry_mut()
+        .declare_builtin_scene_validator_reads(
+            "engine.physics.navigation_passage_routes@1",
+            &[],
+            &[(
+                &[NAVIGATION_PASSAGE_ROUTE],
+                &[
+                    NAVIGATION_PASSAGE_ROUTE,
+                    NAVIGATION_PASSAGE,
+                    NAVIGATION_MESH,
+                    NAV_AGENT,
+                    NAVIGATION_OBSTACLE,
+                ],
+            )],
+            Some(&[NAVIGATION_PASSAGE_ROUTE]),
+        )?;
+    b.model_registry_mut()
+        .declare_builtin_scene_validator_watch(
+            "engine.physics.navigation_passage_routes@1",
+            &[
+                NAVIGATION_PASSAGE_ROUTE,
+                NAVIGATION_PASSAGE,
+                NAVIGATION_MESH,
+                NAV_AGENT,
+                NAVIGATION_OBSTACLE,
+            ],
+            &[],
+            false,
+            false,
+        )?;
     b.register_resource(NAVIGATION_PASSAGE_ROUTES, Routes::default(), validate_state)?;
     b.register_resource_clock_fields::<Routes>(
         NAVIGATION_PASSAGE_ROUTES,

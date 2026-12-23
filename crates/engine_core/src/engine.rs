@@ -1058,6 +1058,9 @@ impl Engine {
         let mut projection = None;
         if full.is_some() {
             if periodic {
+                // Forced validation under Periodic policy must execute a fresh full O(N) pass
+                // including all active scene validators rather than reusing steady-state cache.
+                self.world.invalidate_validation_cache();
                 profiling::skip_phase(&mut profiler, "component_validation");
             }
             let output = if self.world.registry.reuse_restore_projection {

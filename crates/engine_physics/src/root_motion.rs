@@ -96,6 +96,26 @@ impl Plugin for PhysicsRootMotionPlugin {
         builder
             .model_registry_mut()
             .register_scene_validator("engine.physics.character_root_motion@1", validate_scene)?;
+        builder
+            .model_registry_mut()
+            .declare_builtin_scene_validator_reads(
+                "engine.physics.character_root_motion@1",
+                &[],
+                &[(
+                    &[CHARACTER_ROOT_MOTION],
+                    &[CHARACTER_ROOT_MOTION, ROOT_MOTION, "engine.transform3d@1"],
+                )],
+                Some(&[CHARACTER_ROOT_MOTION]),
+            )?;
+        builder
+            .model_registry_mut()
+            .declare_builtin_scene_validator_watch(
+                "engine.physics.character_root_motion@1",
+                &[CHARACTER_ROOT_MOTION, ROOT_MOTION, "engine.transform3d@1"],
+                &[],
+                true,
+                true,
+            )?;
         builder.add_startup_system(
             SystemDescriptor::new("physics.root_motion.initialize")
                 .after("features.initialize")
