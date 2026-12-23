@@ -751,3 +751,207 @@ if get_pos_x() >= 2.0 {
     assert_eq!(hp_loss.outcomes.losses, 3);
     assert_eq!(hp_loss.outcomes.wins, 0);
 }
+
+fn large_mini_arena_scene(extra_props: usize) -> Scene {
+    let mut scene = mini_arena_scene();
+    for idx in 0..extra_props {
+        let id = format!("10000000-0000-4000-8000-{:012x}", idx + 0x1000);
+        scene.entities.insert(
+            id,
+            make_entity(
+                &format!("prop_{idx}"),
+                [(idx % 32) as f32 - 16.0, (idx / 32) as f32 - 16.0, 0.0],
+            ),
+        );
+    }
+    scene
+}
+
+#[test]
+fn playtest_fast_state_tracker_detects_single_entity_divergence_and_preserves_canonical_hashes() {
+    let scene = large_mini_arena_scene(120);
+    let mut sim_a =
+        super::config::build_episode_simulation(&scene, 99, Some(mini_arena_factory), true)
+            .unwrap();
+    let mut sim_b =
+        super::config::build_episode_simulation(&scene, 99, Some(mini_arena_factory), true)
+            .unwrap();
+
+    let mut tracker_a = PlaytestStateTracker::new();
+    let mut tracker_b = PlaytestStateTracker::new();
+    let (changed0, h0) = tracker_a.observe(sim_a.engine()).unwrap();
+    assert!(!changed0);
+    let (_, h0_b) = tracker_b.observe(sim_b.engine()).unwrap();
+    assert_eq!(h0, h0_b);
+
+    for tick in 0..20u32 {
+        let mut actions = BTreeMap::new();
+        actions.insert("move_x".into(), if tick % 2 == 0 { 1.0 } else { -0.5 });
+        let input_a = engine_core::InputState {
+            actions: actions.clone(),
+            messages: Vec::new(),
+        };
+        let input_b = engine_core::InputState {
+            actions,
+            messages: Vec::new(),
+        };
+        sim_a.engine_mut().step(input_a).unwrap();
+        sim_b.engine_mut().step(input_b).unwrap();
+
+        let (ch_a, ha) = tracker_a.observe(sim_a.engine()).unwrap();
+        let (ch_b, hb) = tracker_b.observe(sim_b.engine()).unwrap();
+        assert!(ch_a && ch_b);
+        assert_eq!(ha, hb);
+    }
+    assert_eq!(tracker_a.observations(), 21);
+    assert_eq!(tracker_a.changes(), 20);
+    assert_eq!(
+        sim_a.engine().state_hash().unwrap(),
+        sim_b.engine().state_hash().unwrap()
+    );
+
+    // Mutate a single background prop on sim_b -> both fast_state_hash and canonical state_hash detect it!
+    let target_prop = format!("10000000-0000-4000-8000-{:012x}", 55 + 0x1000);
+    let mutated = sim_b
+        .engine()
+        .edited_candidate(|w| {
+            w.get_mut::<Transform>(&target_prop)
+                .ok_or("missing prop")?
+                .translation[0] += 1e-4;
+            Ok(())
+        })
+        .unwrap();
+    *sim_b.engine_mut() = mutated;
+    let (changed_div, h_div) = tracker_b.observe(sim_b.engine()).unwrap();
+    assert!(changed_div);
+    assert_ne!(tracker_a.last_hash().unwrap(), h_div);
+    assert_ne!(
+        sim_a.engine().state_hash().unwrap(),
+        sim_b.engine().state_hash().unwrap()
+    );
+
+    tracker_a.reset();
+    assert_eq!(tracker_a.observations(), 0);
+    assert_eq!(tracker_a.changes(), 0);
+    assert_eq!(tracker_a.last_hash(), None);
+}
+
+#[test]
+#[ignore = "paired release benchmark: run with --release -- --ignored --nocapture"]
+fn bench_1000_entity_multi_seed_playtest_before_vs_after() {
+    use std::hint::black_box;
+
+    const EXTRA_PROPS: usize = 996; // 4 core entities + 996 props = 1,000 entities
+    const SEEDS: u64 = 6;
+    const TICKS_PER_SEED: u32 = 80;
+
+    let scene = large_mini_arena_scene(EXTRA_PROPS);
+    assert_eq!(scene.entities.len(), 1000);
+
+    // 1) Verify multi-seed playtest JSON report & pointer detection remain 100% deterministic.
+    let req = PlaytestRequest {
+        policy: BotPolicyKind::GoalSeek,
+        runs: SEEDS as usize,
+        max_ticks: TICKS_PER_SEED,
+        seed: 10,
+        hold_ticks: 4,
+        plane: SpatialPlane::Xy,
+        goal_entities: vec![GOAL_ID.into()],
+        hazard_entities: vec![HAZARD_ID.into()],
+        serial: true,
+        ..Default::default()
+    };
+    let report_a = run_scene_playtest_with_factory(
+        "scenes/bench1k.scene.json",
+        &scene,
+        req.clone(),
+        Some(mini_arena_factory),
+    )
+    .unwrap();
+    let report_b = run_scene_playtest_with_factory(
+        "scenes/bench1k.scene.json",
+        &scene,
+        req,
+        Some(mini_arena_factory),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&report_a).unwrap(),
+        serde_json::to_string(&report_b).unwrap()
+    );
+
+    // 2) Paired BEFORE vs AFTER multi-seed per-tick state-change fingerprinting benchmark.
+    let mut before_changes = 0u64;
+    let mut before_final_hashes = Vec::with_capacity(SEEDS as usize);
+    let t0 = Instant::now();
+    for seed_idx in 0..SEEDS {
+        let mut sim = super::config::build_episode_simulation(
+            &scene,
+            10 + seed_idx,
+            Some(mini_arena_factory),
+            true,
+        )
+        .unwrap();
+        let mut prev = sim.engine().state_hash().unwrap();
+        for tick in 0..TICKS_PER_SEED {
+            let mut actions = BTreeMap::new();
+            actions.insert("move_x".into(), if (tick / 4) % 2 == 0 { 1.0 } else { 0.5 });
+            actions.insert("move_y".into(), if tick % 6 < 3 { 0.25 } else { -0.25 });
+            sim.engine_mut()
+                .step(engine_core::InputState {
+                    actions,
+                    messages: Vec::new(),
+                })
+                .unwrap();
+            let cur = black_box(sim.engine().state_hash().unwrap());
+            if cur != prev {
+                before_changes += 1;
+            }
+            prev = cur;
+        }
+        before_final_hashes.push(prev);
+    }
+    let before_elapsed = t0.elapsed();
+
+    let mut after_changes = 0u64;
+    let mut after_final_hashes = Vec::with_capacity(SEEDS as usize);
+    let t1 = Instant::now();
+    for seed_idx in 0..SEEDS {
+        let mut sim = super::config::build_episode_simulation(
+            &scene,
+            10 + seed_idx,
+            Some(mini_arena_factory),
+            true,
+        )
+        .unwrap();
+        let mut tracker = PlaytestStateTracker::new();
+        let _ = tracker.observe(sim.engine()).unwrap();
+        for tick in 0..TICKS_PER_SEED {
+            let mut actions = BTreeMap::new();
+            actions.insert("move_x".into(), if (tick / 4) % 2 == 0 { 1.0 } else { 0.5 });
+            actions.insert("move_y".into(), if tick % 6 < 3 { 0.25 } else { -0.25 });
+            sim.engine_mut()
+                .step(engine_core::InputState {
+                    actions,
+                    messages: Vec::new(),
+                })
+                .unwrap();
+            let _ = black_box(tracker.observe(sim.engine()).unwrap());
+        }
+        after_changes += tracker.changes();
+        // Final summary receipt remains canonical `state_hash()`!
+        after_final_hashes.push(sim.engine().state_hash().unwrap());
+    }
+    let after_elapsed = t1.elapsed();
+
+    assert_eq!(before_changes, after_changes);
+    assert_eq!(before_final_hashes, after_final_hashes);
+
+    let before_ms = before_elapsed.as_secs_f64() * 1_000.0;
+    let after_ms = after_elapsed.as_secs_f64() * 1_000.0;
+    let speedup = before_ms / after_ms.max(1e-9);
+    println!(
+        "[BENCH PLAYTEST: 1000 entities x {SEEDS} seeds x {TICKS_PER_SEED} ticks] BEFORE (state_hash): {before_ms:.2} ms | AFTER (fast_state_hash + canonical final): {after_ms:.2} ms | Speedup: {speedup:.2}x | Changes: {before_changes}=={after_changes} | Final canonical hash[0]: {}",
+        after_final_hashes[0]
+    );
+}

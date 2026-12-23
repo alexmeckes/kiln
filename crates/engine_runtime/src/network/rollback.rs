@@ -45,6 +45,8 @@ pub struct RollbackSession {
     remote_predicted: BTreeMap<String, BTreeMap<u64, Actions>>,
     remote_confirmed: BTreeMap<String, BTreeMap<u64, Actions>>,
     last_confirmed_by_peer: BTreeMap<String, (u64, Actions)>,
+    desync_tracking: bool,
+    fast_hashes: BTreeMap<u64, [u8; 32]>,
     total_rollbacks: u64,
     total_mispredictions: u64,
 }
@@ -102,6 +104,8 @@ impl RollbackSession {
             remote_predicted: BTreeMap::new(),
             remote_confirmed: BTreeMap::new(),
             last_confirmed_by_peer: BTreeMap::new(),
+            desync_tracking: false,
+            fast_hashes: BTreeMap::new(),
             total_rollbacks: 0,
             total_mispredictions: 0,
         })
@@ -145,8 +149,63 @@ impl RollbackSession {
     }
 
     /// Returns the deterministic checkpoint checksum (`state_hash`) of the current simulation state.
+    ///
+    /// Canonical wire/persisted receipt checksum matching `Checkpoint::checksum`. For hot-path
+    /// per-tick local desync checks between peers running the same engine build, prefer
+    /// [`Self::fast_state_hash`] or [`Self::verify_fast_state_hash`].
     pub fn state_hash(&self) -> Result<String, String> {
         Ok(self.simulation.try_checkpoint()?.checksum)
+    }
+
+    /// Returns the deterministic O(dirty) 32-byte Merkle-chunk state fingerprint of the
+    /// current simulation state (zero JSON serialization, zero hex formatting).
+    pub fn fast_state_hash(&self) -> Result<[u8; 32], String> {
+        self.simulation.engine().fast_state_hash()
+    }
+
+    /// Lowercase hexadecimal representation of [`Self::fast_state_hash`].
+    pub fn fast_state_hash_hex(&self) -> Result<String, String> {
+        self.simulation.engine().fast_state_hash_hex()
+    }
+
+    /// Compares the current simulation state against `expected` using O(dirty) 32-byte
+    /// Merkle-chunk hashing. Returns `Ok(true)` when states match and `Ok(false)` on desync.
+    pub fn verify_fast_state_hash(&self, expected: &[u8; 32]) -> Result<bool, String> {
+        Ok(self.fast_state_hash()? == *expected)
+    }
+
+    /// Enables or disables bounded per-tick O(dirty) [`Self::fast_state_hash`] recording
+    /// across the rollback window for asynchronous confirmed-tick peer desync verification.
+    pub fn set_desync_tracking(&mut self, enabled: bool) {
+        self.desync_tracking = enabled;
+        if !enabled {
+            self.fast_hashes.clear();
+        }
+    }
+
+    /// Returns whether per-tick fast state fingerprint tracking is currently enabled.
+    pub fn desync_tracking(&self) -> bool {
+        self.desync_tracking
+    }
+
+    /// Returns the recorded 32-byte Merkle-chunk state fingerprint at `tick` (after tick
+    /// `tick - 1` completed, i.e. when `engine.tick() == tick`) if desync tracking is
+    /// enabled and `tick` is within the bounded rollback window.
+    pub fn fast_state_hash_at(&self, tick: u64) -> Option<[u8; 32]> {
+        self.fast_hashes.get(&tick).copied()
+    }
+
+    /// Checks a remote peer's 32-byte Merkle-chunk state fingerprint for `tick` against
+    /// the locally recorded fingerprint.
+    ///
+    /// Returns:
+    /// - `Some(false)` when local and remote states match identically at `tick`.
+    /// - `Some(true)` when a desync is detected at `tick`.
+    /// - `None` when `tick` was not recorded or has been pruned outside the rollback window.
+    pub fn verify_desync_at(&self, tick: u64, peer_fast_hash: &[u8; 32]) -> Option<bool> {
+        self.fast_hashes
+            .get(&tick)
+            .map(|local| local != peer_fast_hash)
     }
 
     /// Returns the highest simulated tick (`< current_tick`) for which every remote peer
@@ -187,6 +246,12 @@ impl RollbackSession {
 
         step_inputs(&mut self.simulation, NetworkInputs { tick, peers })?;
 
+        let new_tick = self.simulation.engine().tick();
+        if self.desync_tracking {
+            let fast_hash = self.simulation.engine().fast_state_hash()?;
+            self.fast_hashes.insert(new_tick, fast_hash);
+        }
+
         self.snapshots.push(snapshot);
         self.local_inputs.insert(tick, local_actions);
         for (peer, input) in predicted_for_tick {
@@ -196,7 +261,7 @@ impl RollbackSession {
                 .insert(tick, input);
         }
         self.prune_old_history();
-        Ok(self.simulation.engine().tick())
+        Ok(new_tick)
     }
 
     /// Applies one confirmed remote input frame for `(peer, tick)`.
@@ -328,6 +393,11 @@ impl RollbackSession {
             Vec::with_capacity((current_tick - from_tick).saturating_sub(1) as usize);
         let mut rebuilt_predicted =
             Vec::with_capacity(((current_tick - from_tick) as usize) * self.remote_peers.len());
+        let mut rebuilt_fast_hashes = if self.desync_tracking {
+            Vec::with_capacity((current_tick - from_tick) as usize)
+        } else {
+            Vec::new()
+        };
 
         for t in from_tick..current_tick {
             // `self.snapshots.get(from_tick)` already holds the exact pre-tick snapshot for `from_tick`.
@@ -354,6 +424,15 @@ impl RollbackSession {
                 let _ = self.simulation.engine_mut().fast_restore(&rollback_guard);
                 return Err(error);
             }
+            if self.desync_tracking {
+                match self.simulation.engine().fast_state_hash() {
+                    Ok(hash) => rebuilt_fast_hashes.push((t + 1, hash)),
+                    Err(error) => {
+                        let _ = self.simulation.engine_mut().fast_restore(&rollback_guard);
+                        return Err(error);
+                    }
+                }
+            }
         }
 
         // Commit rebuilt fast snapshots and predicted inputs after full deterministic resimulation succeeds.
@@ -366,6 +445,12 @@ impl RollbackSession {
                 .entry(remote)
                 .or_default()
                 .insert(t, predicted_input);
+        }
+        if self.desync_tracking {
+            self.fast_hashes.retain(|&tick, _| tick <= from_tick);
+            for (tick, hash) in rebuilt_fast_hashes {
+                self.fast_hashes.insert(tick, hash);
+            }
         }
         self.prune_old_history();
 
@@ -402,6 +487,7 @@ impl RollbackSession {
         let current = self.simulation.engine().tick();
         let min_keep = current.saturating_sub(self.max_rollback_ticks as u64);
         self.snapshots.retain_since(min_keep);
+        self.fast_hashes.retain(|&tick, _| tick >= min_keep);
         self.local_inputs.retain(|&tick, _| tick >= min_keep);
         for frames in self.remote_predicted.values_mut() {
             frames.retain(|&tick, _| tick >= min_keep);
@@ -792,5 +878,336 @@ mod tests {
                 session.receive_remote_batch(remote_peer, &batch).unwrap();
             }
         }
+    }
+
+    fn large_fixture_scene(entity_count: usize) -> engine_model::Scene {
+        let mut entities = serde_json::Map::new();
+        entities.insert(
+            ALICE_ID.into(),
+            json!({
+                "label": "Alice",
+                "components": {
+                    "engine.transform3d@1": Transform::default(),
+                    NETWORK_OWNER: { "peer": "alice" }
+                }
+            }),
+        );
+        entities.insert(
+            BOB_ID.into(),
+            json!({
+                "label": "Bob",
+                "components": {
+                    "engine.transform3d@1": Transform {
+                        translation: [0.0, 2.0, 0.0],
+                        ..Default::default()
+                    },
+                    NETWORK_OWNER: { "peer": "bob" }
+                }
+            }),
+        );
+        for idx in 2..entity_count {
+            let id = format!("e7900000-0000-4000-8000-{:012x}", idx + 10);
+            entities.insert(
+                id,
+                json!({
+                    "label": format!("Actor-{idx}"),
+                    "components": {
+                        "engine.transform3d@1": Transform {
+                            translation: [(idx % 64) as f32, 0.0, (idx / 64) as f32],
+                            ..Default::default()
+                        }
+                    }
+                }),
+            );
+        }
+        serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "e7900000-0000-4000-8000-000000000000",
+            "label": "Large rollback convergence fixture",
+            "entities": entities
+        }))
+        .unwrap()
+    }
+
+    fn large_fixture_simulation(entity_count: usize) -> Simulation {
+        let mut b = EngineBuilder::new();
+        b.set_application_identity(&engine_core::canonical_hash(&"rollback-large-v1").unwrap())
+            .unwrap();
+        b.add_plugin(NetworkPlugin).unwrap();
+        b.register_action("move_x", "Horizontal motion", -1.0, 1.0)
+            .unwrap();
+        b.add_system(
+            SystemDescriptor::new("fixture.rollback_motion_large")
+                .reads(NETWORK_INPUTS)
+                .reads(NETWORK_OWNER)
+                .writes("engine.transform3d@1"),
+            |w, c| {
+                for id in w.query::<NetworkOwner>() {
+                    let dx = owned_action(w, &id, "move_x");
+                    let t = w
+                        .get_mut::<Transform>(&id)
+                        .ok_or("Missing rollback fixture transform")?;
+                    t.translation[0] += dx * c.dt * 4.0;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        Simulation::from_builder(b, large_fixture_scene(entity_count), 42).unwrap()
+    }
+
+    #[test]
+    fn rollback_fast_state_hash_detects_single_entity_divergence_and_preserves_canonical_receipts()
+    {
+        let mut alice = RollbackSession::new(
+            large_fixture_simulation(128),
+            "alice".into(),
+            vec!["bob".into()],
+            16,
+        )
+        .unwrap();
+        let mut bob = RollbackSession::new(
+            large_fixture_simulation(128),
+            "bob".into(),
+            vec!["alice".into()],
+            16,
+        )
+        .unwrap();
+        alice.set_desync_tracking(true);
+        bob.set_desync_tracking(true);
+        assert!(alice.desync_tracking());
+
+        for tick in 0..8u64 {
+            let a_in = if tick % 3 == 0 {
+                move_x(1.0)
+            } else {
+                move_x(-0.25)
+            };
+            let b_in = if tick % 2 == 0 {
+                move_x(-0.5)
+            } else {
+                move_x(0.5)
+            };
+            alice.advance_predicted(a_in.clone()).unwrap();
+            bob.advance_predicted(b_in.clone()).unwrap();
+            // Deliver with 1-tick lag so rollbacks trigger and rebuild tracked fast hashes.
+            if tick >= 1 {
+                let prev = tick - 1;
+                let prev_a = if prev % 3 == 0 {
+                    move_x(1.0)
+                } else {
+                    move_x(-0.25)
+                };
+                let prev_b = if prev % 2 == 0 {
+                    move_x(-0.5)
+                } else {
+                    move_x(0.5)
+                };
+                alice.receive_remote_input("bob", prev, prev_b).unwrap();
+                bob.receive_remote_input("alice", prev, prev_a).unwrap();
+            }
+        }
+        // Confirm final tick 7 on both peers.
+        alice.receive_remote_input("bob", 7, move_x(0.5)).unwrap();
+        bob.receive_remote_input("alice", 7, move_x(-0.25)).unwrap();
+
+        assert!(alice.total_rollbacks() > 0 && bob.total_rollbacks() > 0);
+        let alice_fast = alice.fast_state_hash().unwrap();
+        let bob_fast = bob.fast_state_hash().unwrap();
+        assert_eq!(alice_fast, bob_fast);
+        assert!(alice.verify_fast_state_hash(&bob_fast).unwrap());
+        assert_eq!(
+            alice.fast_state_hash_hex().unwrap(),
+            bob.fast_state_hash_hex().unwrap()
+        );
+        // Every tracked tick in 1..=8 must match across peers after rollback convergence.
+        for t in 1..=8u64 {
+            let b_at = bob.fast_state_hash_at(t).expect("tracked bob hash");
+            assert_eq!(
+                alice.verify_desync_at(t, &b_at),
+                Some(false),
+                "peers must agree at confirmed tick {t}"
+            );
+        }
+        // Canonical checkpoint checksum receipt remains bit-identical.
+        let canonical_before = alice.state_hash().unwrap();
+        assert_eq!(canonical_before, bob.state_hash().unwrap());
+
+        // Perturb a SINGLE non-player background entity on Bob by 1e-4 -> both
+        // `fast_state_hash()` and canonical `state_hash()` must detect the divergence!
+        let target_id = format!("e7900000-0000-4000-8000-{:012x}", 75 + 10);
+        let mutated = bob
+            .simulation()
+            .engine()
+            .edited_candidate(|w| {
+                w.get_mut::<Transform>(&target_id)
+                    .ok_or("missing background actor")?
+                    .translation[0] += 1e-4;
+                Ok(())
+            })
+            .unwrap();
+        *bob.simulation_mut().engine_mut() = mutated;
+        let diverged_bob_fast = bob.fast_state_hash().unwrap();
+        assert_ne!(alice_fast, diverged_bob_fast);
+        assert!(!alice.verify_fast_state_hash(&diverged_bob_fast).unwrap());
+        assert_eq!(alice.verify_desync_at(8, &diverged_bob_fast), Some(true));
+        assert_ne!(canonical_before, bob.state_hash().unwrap());
+
+        // Disabling desync tracking clears recorded history cleanly.
+        alice.set_desync_tracking(false);
+        assert!(!alice.desync_tracking());
+        assert_eq!(alice.fast_state_hash_at(8), None);
+        assert_eq!(alice.verify_desync_at(8, &bob_fast), None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[ignore = "paired release benchmark: run with --release -- --ignored --nocapture"]
+    fn bench_1000_entity_coop_rollback_desync_before_vs_after() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const ENTITIES: usize = 1000;
+        const TICKS: u64 = 120;
+
+        let alice_script = |t: u64| -> Actions {
+            if t % 8 < 4 {
+                move_x(1.0)
+            } else {
+                move_x(-0.75)
+            }
+        };
+        let bob_script = |t: u64| -> Actions { if t % 6 < 3 { move_x(-1.0) } else { move_x(0.5) } };
+
+        // --- BEFORE: per-tick desync verification via canonical `engine.state_hash()` ---
+        let mut alice_before = RollbackSession::new(
+            large_fixture_simulation(ENTITIES),
+            "alice".into(),
+            vec!["bob".into()],
+            16,
+        )
+        .unwrap();
+        let mut bob_before = RollbackSession::new(
+            large_fixture_simulation(ENTITIES),
+            "bob".into(),
+            vec!["alice".into()],
+            16,
+        )
+        .unwrap();
+        // Warmup initial hash cache
+        let _ = alice_before.simulation().engine().state_hash().unwrap();
+        let _ = bob_before.simulation().engine().state_hash().unwrap();
+
+        let mut before_desync_checks = 0usize;
+        let mut before_mismatches = 0usize;
+        let t0 = Instant::now();
+        for tick in 0..TICKS {
+            alice_before.advance_predicted(alice_script(tick)).unwrap();
+            bob_before.advance_predicted(bob_script(tick)).unwrap();
+            if tick >= 2 {
+                let deliver = tick - 2;
+                alice_before
+                    .receive_remote_input("bob", deliver, bob_script(deliver))
+                    .unwrap();
+                bob_before
+                    .receive_remote_input("alice", deliver, alice_script(deliver))
+                    .unwrap();
+            }
+            let ha = black_box(alice_before.simulation().engine().state_hash().unwrap());
+            let hb = black_box(bob_before.simulation().engine().state_hash().unwrap());
+            before_desync_checks += 1;
+            if ha != hb {
+                before_mismatches += 1;
+            }
+        }
+        for tail in (TICKS - 2)..TICKS {
+            alice_before
+                .receive_remote_input("bob", tail, bob_script(tail))
+                .unwrap();
+            bob_before
+                .receive_remote_input("alice", tail, alice_script(tail))
+                .unwrap();
+        }
+        let before_final_a = alice_before.simulation().engine().state_hash().unwrap();
+        let before_final_b = bob_before.simulation().engine().state_hash().unwrap();
+        let before_elapsed = t0.elapsed();
+
+        // --- AFTER: per-tick desync verification via O(dirty) Merkle `fast_state_hash()` ---
+        let mut alice_after = RollbackSession::new(
+            large_fixture_simulation(ENTITIES),
+            "alice".into(),
+            vec!["bob".into()],
+            16,
+        )
+        .unwrap();
+        let mut bob_after = RollbackSession::new(
+            large_fixture_simulation(ENTITIES),
+            "bob".into(),
+            vec!["alice".into()],
+            16,
+        )
+        .unwrap();
+        let _ = alice_after.fast_state_hash().unwrap();
+        let _ = bob_after.fast_state_hash().unwrap();
+
+        let mut after_desync_checks = 0usize;
+        let mut after_mismatches = 0usize;
+        let t1 = Instant::now();
+        for tick in 0..TICKS {
+            alice_after.advance_predicted(alice_script(tick)).unwrap();
+            bob_after.advance_predicted(bob_script(tick)).unwrap();
+            if tick >= 2 {
+                let deliver = tick - 2;
+                alice_after
+                    .receive_remote_input("bob", deliver, bob_script(deliver))
+                    .unwrap();
+                bob_after
+                    .receive_remote_input("alice", deliver, alice_script(deliver))
+                    .unwrap();
+            }
+            let ha = black_box(alice_after.fast_state_hash().unwrap());
+            let hb = black_box(bob_after.fast_state_hash().unwrap());
+            after_desync_checks += 1;
+            if ha != hb {
+                after_mismatches += 1;
+            }
+        }
+        for tail in (TICKS - 2)..TICKS {
+            alice_after
+                .receive_remote_input("bob", tail, bob_script(tail))
+                .unwrap();
+            bob_after
+                .receive_remote_input("alice", tail, alice_script(tail))
+                .unwrap();
+        }
+        let after_final_fast_a = alice_after.fast_state_hash().unwrap();
+        let after_final_fast_b = bob_after.fast_state_hash().unwrap();
+        let after_elapsed = t1.elapsed();
+
+        let after_final_canonical_a = alice_after.simulation().engine().state_hash().unwrap();
+        let after_final_canonical_b = bob_after.simulation().engine().state_hash().unwrap();
+
+        assert_eq!(before_desync_checks, after_desync_checks);
+        assert_eq!(
+            before_mismatches, after_mismatches,
+            "fast_state_hash and state_hash must report identical transient divergence counts"
+        );
+        assert_eq!(before_final_a, before_final_b);
+        assert_eq!(after_final_fast_a, after_final_fast_b);
+        assert_eq!(after_final_canonical_a, before_final_a);
+        assert_eq!(after_final_canonical_b, before_final_b);
+        assert_eq!(
+            alice_before.state_hash().unwrap(),
+            alice_after.state_hash().unwrap()
+        );
+        assert!(alice_after.total_rollbacks() > 0 && bob_after.total_rollbacks() > 0);
+
+        let before_ms = before_elapsed.as_secs_f64() * 1_000.0;
+        let after_ms = after_elapsed.as_secs_f64() * 1_000.0;
+        let speedup = before_ms / after_ms.max(1e-9);
+        println!(
+            "[BENCH COOP ROLLBACK: {ENTITIES} entities x {TICKS} ticks ({} rollbacks/peer)] BEFORE (state_hash): {before_ms:.2} ms | AFTER (fast_state_hash): {after_ms:.2} ms | Speedup: {speedup:.2}x | Mismatches: {before_mismatches}=={after_mismatches} | Canonical final hash: {after_final_canonical_a}",
+            alice_after.total_rollbacks()
+        );
     }
 }

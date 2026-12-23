@@ -223,8 +223,13 @@ impl PredictedClient {
                 .unwrap_or_default();
             step_inputs(&mut candidate, NetworkInputs { tick, peers })?;
         }
+        // Local reconciliation equality check between the predicted engine and the
+        // authoritative replayed candidate in the same process: use the O(dirty)
+        // 32-byte Merkle `fast_state_hash()` (zero hex formatting, zero sequential
+        // full-world SHA-256) while keeping wire/receipt `Checkpoint.checksum` and
+        // `frame_revision` hashes 100% canonical and bit-identical.
         let corrected = sim.engine().tick() == candidate.engine().tick()
-            && sim.engine().state_hash()? != candidate.engine().state_hash()?;
+            && sim.engine().fast_state_hash()? != candidate.engine().fast_state_hash()?;
         *sim.engine_mut() = candidate.engine;
         if let Some(observe) = on_authoritative.take() {
             observe(sim.engine());
@@ -283,4 +288,183 @@ pub(super) fn frame_bounds(f: &ServerFrame) -> Result<(), String> {
         return Err("Invalid bounded server frame".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::{EngineBuilder, SystemDescriptor, Transform};
+    use serde_json::json;
+
+    const ALICE_ID: &str = "c11e0000-0000-4000-8000-000000000001";
+    const BOB_ID: &str = "c11e0000-0000-4000-8000-000000000002";
+
+    fn prediction_scene(extra_entities: usize) -> engine_model::Scene {
+        let mut entities = serde_json::Map::new();
+        entities.insert(
+            ALICE_ID.into(),
+            json!({
+                "label": "Alice",
+                "components": {
+                    "engine.transform3d@1": Transform::default(),
+                    NETWORK_OWNER: { "peer": "alice" }
+                }
+            }),
+        );
+        entities.insert(
+            BOB_ID.into(),
+            json!({
+                "label": "Bob",
+                "components": {
+                    "engine.transform3d@1": Transform {
+                        translation: [0.0, 2.0, 0.0],
+                        ..Default::default()
+                    },
+                    NETWORK_OWNER: { "peer": "bob" }
+                }
+            }),
+        );
+        for idx in 0..extra_entities {
+            let id = format!("c11e0000-0000-4000-8000-{:012x}", idx + 10);
+            entities.insert(
+                id,
+                json!({
+                    "label": format!("Prop-{idx}"),
+                    "components": {
+                        "engine.transform3d@1": Transform {
+                            translation: [(idx % 64) as f32, 0.0, (idx / 64) as f32],
+                            ..Default::default()
+                        }
+                    }
+                }),
+            );
+        }
+        serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "c11e0000-0000-4000-8000-000000000000",
+            "label": "PredictedClient fast_state_hash fixture",
+            "entities": entities
+        }))
+        .unwrap()
+    }
+
+    fn prediction_sim(extra_entities: usize) -> Simulation {
+        let mut b = EngineBuilder::new();
+        b.set_application_identity(&engine_core::canonical_hash(&"client-fast-hash-v1").unwrap())
+            .unwrap();
+        b.add_plugin(NetworkPlugin).unwrap();
+        b.register_action("move_x", "Horizontal motion", -1.0, 1.0)
+            .unwrap();
+        b.add_system(
+            SystemDescriptor::new("fixture.client_motion")
+                .reads(NETWORK_INPUTS)
+                .reads(NETWORK_OWNER)
+                .writes("engine.transform3d@1"),
+            |w, c| {
+                for id in w.query::<NetworkOwner>() {
+                    let dx = owned_action(w, &id, "move_x");
+                    let t = w
+                        .get_mut::<Transform>(&id)
+                        .ok_or("Missing client fixture transform")?;
+                    t.translation[0] += dx * c.dt * 4.0;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        Simulation::from_builder(b, prediction_scene(extra_entities), 77).unwrap()
+    }
+
+    #[test]
+    fn predicted_client_fast_state_hash_reconciliation_detects_single_entity_divergence_and_preserves_canonical_receipts()
+     {
+        let alice_ticket = "alice-fast-hash-ticket-0123456789abcdef0123456789";
+        let bob_ticket = "bob-fast-hash-ticket-0123456789abcdef0123456789ab";
+        let tickets = BTreeMap::from([
+            ("alice".into(), alice_ticket.into()),
+            ("bob".into(), bob_ticket.into()),
+        ]);
+        let mut server =
+            NetworkServer::new(prediction_sim(64), "pred-fast".into(), tickets).unwrap();
+        let mut alice_sim = prediction_sim(64);
+        let id = NetworkIdentity::of(&alice_sim);
+        let welcome = server.connect("alice", alice_ticket, &id).unwrap();
+        let bob_welcome = server.connect("bob", bob_ticket, &id).unwrap();
+        let mut alice = PredictedClient::connect(&mut alice_sim, welcome, 1).unwrap();
+
+        // 1) Matching prediction (only Alice moves; Bob is idle) -> zero correction.
+        let pkt0 = alice
+            .predict(&mut alice_sim, BTreeMap::from([("move_x".into(), 1.0)]))
+            .unwrap();
+        assert_eq!(
+            server.submit(alice_ticket, pkt0).unwrap(),
+            InputAdmission::Queued
+        );
+        // Step server twice to reach tick 2 (alice predicted tick 1, so engine tick == 2).
+        server.tick().unwrap();
+        server.tick().unwrap();
+        let frame0 = server
+            .poll("alice", alice_ticket, alice.generation())
+            .unwrap();
+        assert_eq!(
+            frame0.checkpoint.checksum,
+            server.simulation().try_checkpoint().unwrap().checksum
+        );
+        let rep0 = alice.receive(&mut alice_sim, frame0).unwrap();
+        assert!(
+            !rep0.corrected,
+            "matching prediction must not flag a correction"
+        );
+        assert_eq!(rep0.corrections, 0);
+        assert_eq!(
+            alice_sim.engine().state_hash().unwrap(),
+            server.simulation().engine().state_hash().unwrap()
+        );
+
+        // 2) Divergent remote action (Bob moves on tick 3 while Alice only predicted herself)
+        // -> single-entity divergence detected by `fast_state_hash()`!
+        let pkt1 = alice
+            .predict(&mut alice_sim, BTreeMap::from([("move_x".into(), 1.0)]))
+            .unwrap();
+        let bob_pkt = InputPacket {
+            session: bob_welcome.session.clone(),
+            peer: "bob".into(),
+            generation: bob_welcome.generation,
+            ownership_epoch: bob_welcome.ownership_epoch,
+            sequence: 1,
+            tick: pkt1.tick,
+            actions: BTreeMap::from([("move_x".into(), -0.5)]),
+        };
+        assert_eq!(
+            server.submit(alice_ticket, pkt1).unwrap(),
+            InputAdmission::Queued
+        );
+        assert_eq!(
+            server.submit(bob_ticket, bob_pkt).unwrap(),
+            InputAdmission::Queued
+        );
+        // Step server through both the idle lead tick and `pkt1.tick` where Bob's input applies.
+        server.tick().unwrap();
+        server.tick().unwrap();
+        let frame1 = server
+            .poll("alice", alice_ticket, alice.generation())
+            .unwrap();
+        let expected_canonical = server.simulation().engine().state_hash().unwrap();
+        let expected_cp_checksum = server.simulation().try_checkpoint().unwrap().checksum;
+        let rep1 = alice.receive(&mut alice_sim, frame1).unwrap();
+        assert!(
+            rep1.corrected,
+            "single-entity divergence must be detected via fast_state_hash()"
+        );
+        assert_eq!(rep1.corrections, 1);
+        assert_eq!(alice_sim.engine().state_hash().unwrap(), expected_canonical);
+        assert_eq!(
+            alice_sim.try_checkpoint().unwrap().checksum,
+            expected_cp_checksum
+        );
+        assert_eq!(
+            alice_sim.engine().fast_state_hash().unwrap(),
+            server.simulation().engine().fast_state_hash().unwrap()
+        );
+    }
 }

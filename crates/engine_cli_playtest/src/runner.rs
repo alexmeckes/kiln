@@ -509,10 +509,67 @@ fn matches_loss_script_value(
     }
 }
 
+/// Lightweight per-tick simulation state-change / divergence tracker backed by
+/// O(dirty) 32-byte Merkle [`Engine::fast_state_hash`] (zero hex formatting, zero
+/// full-world sequential SHA-256).
+///
+/// Use this for high-frequency local loop/divergence checks across thousands of
+/// playtest ticks while preserving canonical [`Engine::state_hash`] for final
+/// serialized receipts and cross-version determinism proofs.
+#[derive(Clone, Debug, Default)]
+pub struct PlaytestStateTracker {
+    last_hash: Option<[u8; 32]>,
+    observations: u64,
+    changes: u64,
+}
+
+impl PlaytestStateTracker {
+    /// Creates an empty tracker with no prior fingerprint.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Samples `engine.fast_state_hash()`, records whether the 32-byte Merkle
+    /// fingerprint changed since the previous sample, and returns `(changed, hash)`.
+    pub fn observe(&mut self, engine: &Engine) -> Result<(bool, [u8; 32]), String> {
+        let hash = engine.fast_state_hash()?;
+        let changed = self.last_hash.is_some_and(|prev| prev != hash);
+        self.last_hash = Some(hash);
+        self.observations = self.observations.saturating_add(1);
+        if changed {
+            self.changes = self.changes.saturating_add(1);
+        }
+        Ok((changed, hash))
+    }
+
+    /// Returns the most recently sampled 32-byte Merkle fingerprint, if any.
+    pub fn last_hash(&self) -> Option<[u8; 32]> {
+        self.last_hash
+    }
+
+    /// Total number of samples recorded via [`Self::observe`].
+    pub fn observations(&self) -> u64 {
+        self.observations
+    }
+
+    /// Number of transitions where the 32-byte Merkle fingerprint changed.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// Resets the tracker for a fresh episode (e.g. after `Engine::fast_restore`).
+    pub fn reset(&mut self) {
+        self.last_hash = None;
+        self.observations = 0;
+        self.changes = 0;
+    }
+}
+
 #[derive(Default)]
 struct TickPointerReader {
     cached_hash: Option<String>,
     cached_resource: Option<(String, Option<Value>)>,
+    cached_snapshot: Option<Value>,
 }
 
 impl TickPointerReader {
@@ -555,9 +612,15 @@ impl TickPointerReader {
         match read_engine_pointer(engine, &mut self.cached_hash, pointer)? {
             Some(opt) => Ok(opt),
             None => {
-                let snap = engine.snapshot()?;
-                let val = serde_json::to_value(&snap).map_err(|e| e.to_string())?;
-                Ok(val.pointer(pointer).cloned())
+                if self.cached_snapshot.is_none() {
+                    let snap = engine.snapshot()?;
+                    self.cached_snapshot =
+                        Some(serde_json::to_value(&snap).map_err(|e| e.to_string())?);
+                }
+                Ok(self
+                    .cached_snapshot
+                    .as_ref()
+                    .and_then(|val| val.pointer(pointer).cloned()))
             }
         }
     }

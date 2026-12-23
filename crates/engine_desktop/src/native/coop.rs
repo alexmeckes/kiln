@@ -489,6 +489,18 @@ impl<T: CoopTransport> NativeCoopSession<T> {
         &self.snapshots
     }
 
+    /// Deterministic O(dirty) 32-byte Merkle-chunk state fingerprint of the local
+    /// simulation state for zero-allocation desync verification.
+    pub fn fast_state_hash(&self) -> Result<[u8; 32]> {
+        self.simulation.engine().fast_state_hash()
+    }
+
+    /// Compares the local simulation state against `expected` using O(dirty) 32-byte
+    /// Merkle-chunk hashing.
+    pub fn verify_fast_state_hash(&self, expected: &[u8; 32]) -> Result<bool> {
+        Ok(self.fast_state_hash()? == *expected)
+    }
+
     pub fn presentation_mut(&mut self) -> &mut PresentationHistory {
         &mut self.presentation
     }
@@ -1133,5 +1145,95 @@ mod tests {
         bob.disconnect().unwrap();
         stop.store(true, Ordering::Relaxed);
         server_thread.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn coop_session_fast_state_hash_detects_single_entity_divergence_and_preserves_canonical_hashes()
+     {
+        let server = test_server();
+        let alice_cfg =
+            CoopJoinConfig::new(test_addr(), "alice".into(), test_ticket("alice"), 2).unwrap();
+        let bob_cfg =
+            CoopJoinConfig::new(test_addr(), "bob".into(), test_ticket("bob"), 2).unwrap();
+
+        let mut alice = NativeCoopSession::connect(
+            LoopbackCoopTransport::new(server.clone()),
+            alice_cfg,
+            test_simulation(),
+        )
+        .unwrap();
+        let mut bob = NativeCoopSession::connect(
+            LoopbackCoopTransport::new(server.clone()),
+            bob_cfg,
+            test_simulation(),
+        )
+        .unwrap();
+
+        for _ in 0..8 {
+            alice.step_actions(move_x(1.0)).unwrap();
+            bob.step_actions(move_x(-0.5)).unwrap();
+            server.lock().unwrap().tick().unwrap();
+            alice.poll_authoritative().unwrap();
+            bob.poll_authoritative().unwrap();
+        }
+        for _ in 0..4 {
+            server.lock().unwrap().tick().unwrap();
+            alice.poll_authoritative().unwrap();
+            bob.poll_authoritative().unwrap();
+        }
+
+        let server_guard = server.lock().unwrap();
+        let expected_fast = server_guard
+            .simulation()
+            .engine()
+            .fast_state_hash()
+            .unwrap();
+        let expected_canonical = server_guard.simulation().engine().state_hash().unwrap();
+        assert!(alice.verify_fast_state_hash(&expected_fast).unwrap());
+        assert!(bob.verify_fast_state_hash(&expected_fast).unwrap());
+        assert_eq!(
+            alice.fast_state_hash().unwrap(),
+            bob.fast_state_hash().unwrap()
+        );
+        assert_eq!(
+            alice.simulation().engine().state_hash().unwrap(),
+            expected_canonical
+        );
+        assert_eq!(
+            bob.simulation().engine().state_hash().unwrap(),
+            expected_canonical
+        );
+        drop(server_guard);
+
+        // Perturb a single entity in a fresh copy -> fast_state_hash detects divergence identically.
+        let mut diverged = test_simulation();
+        diverged
+            .engine_mut()
+            .restore(alice.simulation().try_checkpoint().unwrap())
+            .unwrap();
+        assert!(
+            alice
+                .verify_fast_state_hash(&diverged.engine().fast_state_hash().unwrap())
+                .unwrap()
+        );
+        let mutated = diverged
+            .engine()
+            .edited_candidate(|w| {
+                w.get_mut::<Transform>(BOB_ENTITY)
+                    .ok_or("missing bob")?
+                    .translation[1] += 1e-4;
+                Ok(())
+            })
+            .unwrap();
+        *diverged.engine_mut() = mutated;
+        assert!(
+            !alice
+                .verify_fast_state_hash(&diverged.engine().fast_state_hash().unwrap())
+                .unwrap()
+        );
+        assert_ne!(
+            alice.simulation().engine().state_hash().unwrap(),
+            diverged.engine().state_hash().unwrap()
+        );
     }
 }

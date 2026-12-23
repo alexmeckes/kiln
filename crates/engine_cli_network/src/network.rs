@@ -455,18 +455,20 @@ pub fn serve_ws_host(
         let _ = ws_server.poll().map_err(failure)?;
         if now >= next {
             server.tick().map_err(failure)?;
-            let cp = server.simulation().try_checkpoint().map_err(failure)?;
-            let packet = engine_runtime::network::NetPacket::from_json(
-                engine_runtime::network::NetChannel::UnreliableSnapshot,
-                seq,
-                &json!({
-                    "tick": cp.tick,
-                    "checksum": cp.checksum,
-                }),
-            )
-            .map_err(failure)?;
-            let _ = ws_server.broadcast(&packet);
-            seq = seq.wrapping_add(1);
+            if ws_server.peer_count() > 0 {
+                let cp = server.simulation().try_checkpoint().map_err(failure)?;
+                let packet = engine_runtime::network::NetPacket::from_json(
+                    engine_runtime::network::NetChannel::UnreliableSnapshot,
+                    seq,
+                    &json!({
+                        "tick": cp.tick,
+                        "checksum": cp.checksum,
+                    }),
+                )
+                .map_err(failure)?;
+                let _ = ws_server.broadcast(&packet);
+                seq = seq.wrapping_add(1);
+            }
             next += dt;
         }
         std::thread::sleep(Duration::from_millis(1));

@@ -355,7 +355,7 @@ pub(super) fn resolve_config(
     let reference_cell_count = compute_reference_cell_count(scene, plane, request.cell_size);
 
     // 4. Auto-detect outcome/score pointers when omitted (including scripted globals).
-    let (auto_win, auto_loss, auto_score) = detect_default_pointers(&mut probe, scene);
+    let (auto_win, auto_loss, auto_score) = detect_default_pointers(&mut probe, scene, &catalog);
     let win_pointer = request.win_pointer.clone().or(auto_win);
     let loss_pointer = request.loss_pointer.clone().or(auto_loss);
     let score_pointer = request.score_pointer.clone().or(auto_score);
@@ -868,18 +868,13 @@ fn collect_script_global_keys(scene: &Scene) -> BTreeSet<String> {
 fn detect_default_pointers(
     probe: &mut Simulation,
     scene: &Scene,
+    catalog: &Value,
 ) -> (Option<String>, Option<String>, Option<String>) {
     // Advance one empty tick on the throwaway probe so tick-0 script initializers
     // (e.g. `if tick() == 0 { game_set("score", 0); ... }`) populate `engine.script_state@1/globals`.
     let _ = probe.engine_mut().step(engine_core::InputState::default());
 
-    let Ok(snap) = probe.engine().snapshot() else {
-        return (None, None, None);
-    };
-    let Ok(snap_val) = serde_json::to_value(&snap) else {
-        return (None, None, None);
-    };
-    let Some(resources) = snap_val.get("resources").and_then(Value::as_object) else {
+    let Some(catalog_resources) = catalog.get("resources").and_then(Value::as_object) else {
         return (None, None, None);
     };
     let mut win_ptr = None;
@@ -887,10 +882,15 @@ fn detect_default_pointers(
     let mut score_ptr = None;
 
     // 1. Custom game resources (non-`engine.*`) take priority when present.
-    for (res_name, res_val) in resources {
+    // Read registered resources directly instead of building a full `Engine::snapshot()`
+    // (which serializes every entity and runs sequential canonical `state_hash()`).
+    for res_name in catalog_resources.keys() {
         if res_name.starts_with("engine.") {
             continue;
         }
+        let Ok(res_val) = probe.engine().world().checked_resource_json(res_name) else {
+            continue;
+        };
         let Some(obj) = res_val.as_object() else {
             continue;
         };
@@ -935,8 +935,18 @@ fn detect_default_pointers(
     // 2. Fallback to `engine.script_state@1/globals/*` (for `runtime = "scripted"` games).
     if win_ptr.is_none() || loss_ptr.is_none() || score_ptr.is_none() {
         let mut script_keys = collect_script_global_keys(scene);
-        let runtime_globals = resources
-            .get("engine.script_state@1")
+        let script_state_val = catalog_resources
+            .contains_key("engine.script_state@1")
+            .then(|| {
+                probe
+                    .engine()
+                    .world()
+                    .checked_resource_json("engine.script_state@1")
+                    .ok()
+            })
+            .flatten();
+        let runtime_globals = script_state_val
+            .as_ref()
             .and_then(|v| v.get("globals"))
             .and_then(Value::as_object);
         if let Some(globals) = runtime_globals {

@@ -22,7 +22,7 @@ pub use cli::{
     mcp_properties, parse_mcp_request, validate_request,
 };
 pub use config::resolve_scene_path;
-pub use runner::run_scene_playtest_with_factory;
+pub use runner::{PlaytestStateTracker, run_scene_playtest_with_factory};
 pub use telemetry::{
     ComparePlaytestReport, DominantStrategyWarning, EpisodeOutcomeKind, HeatmapCell,
     OutcomeSummary, OutlierSeed, OutlierSeeds, PacingWarning, PercentileStats,
