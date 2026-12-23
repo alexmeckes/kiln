@@ -19,7 +19,7 @@ pub fn queue_kinematic_command(
     if !command_eligible(world, &target.entity_id, &command) {
         return Err("Kinematic command requires matching ordinary-body or explicit platform authority; controllers remain exclusive".into());
     }
-    if let KinematicCommand::MovePlatform { request } = &command
+    if let KinematicCommand::MovePlatform { request, .. } = &command
         && request.axis != [0., 1., 0.]
         && !crate::platform_motion::tilting(world, &target.entity_id)
     {
@@ -34,7 +34,20 @@ pub fn queue_platform_move(
     target: &EntityLifetime,
     request: engine_core::rotation_move::RotationMove,
 ) -> Result<KinematicCommandId, String> {
-    queue_kinematic_command(world, target, KinematicCommand::MovePlatform { request })
+    queue_platform_move_with(world, target, request, PlatformObstacles::All)
+}
+/// Queue a platform move and choose which solids may stop it.
+pub fn queue_platform_move_with(
+    world: &mut EngineWorld,
+    target: &EntityLifetime,
+    request: engine_core::rotation_move::RotationMove,
+    obstacles: PlatformObstacles,
+) -> Result<KinematicCommandId, String> {
+    queue_kinematic_command(
+        world,
+        target,
+        KinematicCommand::MovePlatform { request, obstacles },
+    )
 }
 fn command_eligible(world: &EngineWorld, id: &str, command: &KinematicCommand) -> bool {
     if matches!(command, KinematicCommand::MovePlatform { .. }) {
@@ -281,7 +294,7 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
         let platform = matches!(r.command, KinematicCommand::MovePlatform { .. });
         let mut rotation = None;
         if let KinematicCommand::MoveAndRotate { request }
-        | KinematicCommand::MovePlatform { request } = &r.command
+        | KinematicCommand::MovePlatform { request, .. } = &r.command
         {
             body.recompute_mass_properties_from_colliders(&state.world.colliders);
             let com = body.mass_properties().local_mprops.local_com;
@@ -299,18 +312,28 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
                 continue;
             }
             let steps = if platform { 1 } else { rotation_steps };
+            let obstacles = match &r.command {
+                KinematicCommand::MovePlatform { obstacles, .. } => *obstacles,
+                _ => PlatformObstacles::All,
+            };
             let path = request.path(
                 r.target.clone(),
                 crate::rotation_move::observed(body.position()),
             );
-            let result =
-                match crate::rotation_move::plan(world, path, request, com.to_array(), steps) {
-                    Ok(result) => result,
-                    Err(_) => {
-                        r.outcome = Some(KinematicOutcome::QueryFailed);
-                        continue;
-                    }
-                };
+            let result = match crate::rotation_move::plan(
+                world,
+                path,
+                request,
+                com.to_array(),
+                steps,
+                obstacles,
+            ) {
+                Ok(result) => result,
+                Err(_) => {
+                    r.outcome = Some(KinematicOutcome::QueryFailed);
+                    continue;
+                }
+            };
             // Check every actual short solver path before publishing any body.
             let mut probe = body.clone();
             let mut failure = None;

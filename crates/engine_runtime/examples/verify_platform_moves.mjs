@@ -18,7 +18,7 @@ mkdirSync(output, { recursive: false });
 const report = {
   passed: false,
   scope:
-    'Complete native-dev/release-Node-Wasm collision-aware platforms, clipped carry, ceiling obstructions, rotation, fast crossings, 3D tilting compound decks, cancellation and save continuation. No game, GPU, device or performance claim.',
+    'Complete native-dev/release-Node-Wasm collision-aware platforms, clipped carry, ceiling obstructions, chosen obstacles, rotation, fast crossings, 3D tilting compound decks, cancellation and save continuation. No game, GPU, device or performance claim.',
 };
 const run = (program, args, capture = false) =>
   execFileSync(program, args, {
@@ -46,7 +46,7 @@ try {
   );
   for (const t of native.result.trials) {
     // XYZ adds eight pending and completed tilting-deck boundaries.
-    assert.equal(t.samples.length, t.dimension === 3 ? 45 : 29);
+    assert.equal(t.samples.length, t.dimension === 3 ? 49 : 33);
     assert(t.samples.every((s) => s.observation?.checkpoint && s.observation?.snapshot));
   }
   run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);

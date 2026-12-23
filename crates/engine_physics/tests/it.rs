@@ -54,6 +54,8 @@ pub mod parallel_waves_multi_subsystem;
 pub mod particle_collisions;
 #[path = "physical_characters.rs"]
 pub mod physical_characters;
+#[path = "platform_obstacles.rs"]
+pub mod platform_obstacles;
 #[path = "platform_rotation.rs"]
 pub mod platform_rotation;
 #[path = "ragdoll_expansion.rs"]

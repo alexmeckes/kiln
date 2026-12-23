@@ -209,6 +209,49 @@ pub fn motor<const D: u8>(e: &Engine) -> Value {
         )
     }
 }
+/// The wall that clips an ordinary move is outside the chosen groups, then ignored.
+fn unobstructed<const D: u8>(samples: &mut Vec<Value>) -> Result<(), String> {
+    for obstacles in [
+        PlatformObstacles::Groups { memberships: 2 },
+        PlatformObstacles::Ignore,
+    ] {
+        let mut s = scene::<D>("wall");
+        // The wall belongs to group 1 only.
+        let wall = &mut s.entities.get_mut(sweeps::WALL).unwrap().components;
+        if D == 2 {
+            let collider = wall.get_mut(engine_physics2d::COLLIDER2D).unwrap();
+            collider["memberships"] = json!(1);
+            collider["filter"] = json!(u32::MAX);
+        } else {
+            wall.insert(
+                engine_physics::COLLISION_GROUPS.into(),
+                json!({"memberships":1,"filter":u32::MAX}),
+            );
+        }
+        let e = sweeps::builder::<D>()?.build(s.clone(), 29)?;
+        let mut t = None;
+        let mut e = e.edited_candidate(|w| {
+            let pin = w.entity_lifetime(sweeps::PUSHER).unwrap();
+            let q = request::<D>("wall");
+            t = Some(if D == 2 {
+                engine_physics2d::queue_platform_move_with(w, &pin, q, obstacles)?
+            } else {
+                engine_physics::queue_platform_move_with(w, &pin, q, obstacles)?
+            });
+            Ok(())
+        })?;
+        record::<D>(&e, &s, &format!("{obstacles:?}: pending"), samples)?;
+        sweeps::advance::<D>(&mut e, &s, 1)?;
+        let r = kinematic_command_record::<D>(e.world(), t.unwrap()).unwrap();
+        let path = r.motion.as_ref().and_then(|m| m.rotation.as_ref());
+        check(
+            path.is_some_and(|p| p.hit.is_none() && p.completed_fraction() == 1.),
+            &format!("D{D} {obstacles:?}: {:?}", r.outcome),
+        )?;
+        record::<D>(&e, &s, &format!("{obstacles:?}: completed"), samples)?;
+    }
+    Ok(())
+}
 /// A compound deck with an offset center of mass turning about a slanted axis,
 /// carrying two close riders. Every tick is a complete saved boundary.
 fn tilting(samples: &mut Vec<Value>) -> Result<(), String> {
@@ -389,6 +432,7 @@ fn trial<const D: u8>() -> Result<Value, String> {
         "Cancelled platform moved",
     )?;
     record::<D>(&e, &s, "cancelled lift", &mut samples)?;
+    unobstructed::<D>(&mut samples)?;
     if D == 3 {
         tilting(&mut samples)?;
     }

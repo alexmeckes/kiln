@@ -1,6 +1,9 @@
 //! Plan against one reconciled snapshot before any command publishes movement.
 use engine_core::{
-    EngineWorld, Transform, kinematic_commands::KinematicPose, rotation_move::*, rotation_sweep::*,
+    EngineWorld, Transform,
+    kinematic_commands::{KinematicPose, PlatformObstacles},
+    rotation_move::*,
+    rotation_sweep::*,
 };
 use rapier2d::prelude::*;
 pub(crate) fn canonical(p: &KinematicPose) -> KinematicPose {
@@ -26,6 +29,7 @@ pub(crate) fn plan(
     request: &RotationMove,
     local_com: [f32; 3],
     steps: usize,
+    obstacles: PlatformObstacles,
 ) -> Result<RotationMoveResult, String> {
     path.validate::<2>()?;
     let state = crate::motion_test::admitted_state(world, &path.body)?;
@@ -40,6 +44,12 @@ pub(crate) fn plan(
     for (id, link) in &state.links {
         if (source.platform.is_some() && link.character.is_some())
             || id == &path.body.entity_id
+            || !obstacles.admits(
+                state.world.colliders[link.collider]
+                    .collision_groups()
+                    .memberships
+                    .bits(),
+            )
             || crate::relative_motion::pair_filter(state, &path.body.entity_id, id).is_some()
         {
             continue;

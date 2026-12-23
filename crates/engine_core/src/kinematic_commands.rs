@@ -36,6 +36,49 @@ impl KinematicPose {
         Ok(())
     }
 }
+/// Solids that may stop one commanded platform move. Character controllers never
+/// do, and ordinary masks, sensors and pair exceptions always apply first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlatformObstacles {
+    /// Every solid the platform can collide with.
+    #[default]
+    All,
+    /// Only solids whose collision memberships intersect this nonzero mask.
+    Groups { memberships: u32 },
+    /// Follow the requested path. The game owns any contact response.
+    Ignore,
+}
+// Serde's internally tagged unit variants ignore additional fields. Decode
+// empty struct variants so a misplaced mask fails closed.
+impl<'de> Deserialize<'de> for PlatformObstacles {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+        enum Wire {
+            All {},
+            Groups { memberships: u32 },
+            Ignore {},
+        }
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::All {} => Self::All,
+            Wire::Groups { memberships } => Self::Groups { memberships },
+            Wire::Ignore {} => Self::Ignore,
+        })
+    }
+}
+impl PlatformObstacles {
+    pub fn admits(&self, memberships: u32) -> bool {
+        match self {
+            Self::All => true,
+            Self::Groups { memberships: mask } => mask & memberships != 0,
+            Self::Ignore => false,
+        }
+    }
+    fn is_all(&self) -> bool {
+        *self == Self::All
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum KinematicCommand {
@@ -57,6 +100,8 @@ pub enum KinematicCommand {
     /// Collision-aware marked-platform motion; resolved velocity feeds character carry.
     MovePlatform {
         request: crate::rotation_move::RotationMove,
+        #[serde(default, skip_serializing_if = "PlatformObstacles::is_all")]
+        obstacles: PlatformObstacles,
     },
     /// Explicit bounded correction from the current boundary. Only a completely
     /// satisfied recovery is published, as a zero-velocity placement.
@@ -98,8 +143,11 @@ impl KinematicCommand {
                 max_iterations: *max_iterations,
             }
             .validate::<D>(),
-            Self::MovePlatform { request } => {
+            Self::MovePlatform { request, obstacles } => {
                 request.validate::<D>()?;
+                if *obstacles == (PlatformObstacles::Groups { memberships: 0 }) {
+                    return Err("Platform obstacle groups require a nonzero mask".into());
+                }
                 // XYZ admits any unit axis here; the physics adapter keeps
                 // upright platforms on +Y and reserves the rest for tilting ones.
                 if request.pivot != [0.; 3]
@@ -359,7 +407,7 @@ pub fn validate<const D: u8>(state: &KinematicCommands<D>) -> Result<(), String>
             match (&r.command, &m.rotation) {
                 (
                     KinematicCommand::MoveAndRotate { request }
-                    | KinematicCommand::MovePlatform { request },
+                    | KinematicCommand::MovePlatform { request, .. },
                     Some(rotation),
                 ) => {
                     rotation.validate::<D>()?;
@@ -370,6 +418,16 @@ pub fn validate<const D: u8>(state: &KinematicCommands<D>) -> Result<(), String>
                         || !crate::rotation_move::same_pose(&rotation.end(), &m.end)
                     {
                         return Err("Kinematic command/rotation receipt mismatch".into());
+                    }
+                    if matches!(
+                        r.command,
+                        KinematicCommand::MovePlatform {
+                            obstacles: PlatformObstacles::Ignore,
+                            ..
+                        }
+                    ) && (rotation.pair_tests != 0 || rotation.hit.is_some())
+                    {
+                        return Err("Unobstructed platform move reports a collision".into());
                     }
                 }
                 (
@@ -395,7 +453,7 @@ fn kinematic_contract_descriptor(dimension: u8, coordinated_batches: &str) -> se
     const _: () = assert!(MAX_KINEMATIC_COMMANDS == 128);
     let mut v = engine_model::parse_static_json(
         r#"{
-        "version":12,"dimension":0,
+        "version":13,"dimension":0,
         "coordinated_batches":"",
         "batch_member_conflicts":"reject_while_pending",
         "commands":["move_to","move_and_collide","move_and_slide","move_and_rotate","move_platform","recover","teleport"],
@@ -409,6 +467,7 @@ fn kinematic_contract_descriptor(dimension: u8, coordinated_batches: &str) -> se
             "authority":"resting_marked_kinematic_box","pivot":"centered_com",
             "axis":"","max_angle":0,
             "path":"single_resolved_com_segment_over_full_tick",
+            "obstacles":{"function":"queue_platform_move_with","all":"default_every_colliding_solid","groups":"nonzero_memberships_mask_after_ordinary_filters","ignore":"follow_request_game_owned_contact"},
             "characters":"excluded_from_platform_plan_explicit_swept_carry_and_push",
             "rider_obstruction":"receipt_game_owned_policy","batches":"ordinary_members_only"
         },
