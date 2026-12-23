@@ -510,6 +510,7 @@ impl<'a> Tree<'a> {
             HashMap::with_capacity(ui_ids.len().min(MAX_UI_ELEMENTS));
         #[cfg(feature = "text-shaping")]
         type LoadedFontEntry = (String, (String, std::sync::Arc<Vec<u8>>));
+        #[cfg(feature = "text-shaping")]
         let mut fonts: Vec<LoadedFontEntry> = Vec::new();
         let mut themes = crate::ui_visual::UiThemes::new();
         let mut bitmap_fonts: Vec<(String, Rc<PreparedBitmapFont<'a>>)> = Vec::new();
