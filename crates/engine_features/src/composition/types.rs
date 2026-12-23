@@ -19,10 +19,10 @@ impl Plugin for FeaturesTypesPlugin {
         engine_animation::__animation_internal::root_motion_register(builder)?;
         engine_animation::__animation_internal::motion_warp_register(builder)?;
         camera::register(builder)?;
-        navigation::register(builder)?;
-        particles::register(builder)?;
-        gpu_particles::register(builder)?;
-        trails::register(builder)?;
+        engine_navigation::__navigation_internal::navigation_register(builder)?;
+        engine_particles::__particles_internal::particles_register(builder)?;
+        engine_particles::__particles_internal::gpu_particles_register(builder)?;
+        engine_particles::__particles_internal::trails_register(builder)?;
         engine_animation::__animation_internal::sprite_animation_register(builder)?;
         builder.enable_runtime_component_validation::<SpriteAnimationState>(
             SPRITE_ANIMATION_STATE,
@@ -54,7 +54,7 @@ impl Plugin for FeaturesTypesPlugin {
         super::input_bundle::register_types(builder)?;
         super::prefab_bundle::register_types(builder)?;
         builder.register_component::<GridMap>(GRID_MAP, grid_map_schema(), validate_grid)?;
-        navigation2d::register(builder)?;
+        engine_navigation::__navigation_internal::navigation2d_register(builder)?;
         builder.register_component::<GridOccupant>(
             GRID_OCCUPANT,
             json!({
@@ -67,9 +67,10 @@ impl Plugin for FeaturesTypesPlugin {
             }),
             validate_occupant,
         )?;
-        builder
-            .model_registry_mut()
-            .register_scene_validator("engine.grid.scene@1", grid::validate_scene)?;
+        builder.model_registry_mut().register_scene_validator(
+            "engine.grid.scene@1",
+            engine_navigation::__navigation_internal::grid_validate_scene,
+        )?;
         builder
             .model_registry_mut()
             .register_context_scene_validator("engine.features.dependencies@1", validate_scene)?;

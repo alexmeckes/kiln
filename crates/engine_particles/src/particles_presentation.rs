@@ -581,7 +581,7 @@ mod tests {
             entities,
         };
         let mut builder = EngineBuilder::new();
-        builder.add_plugin(crate::FeaturesPlugin).unwrap();
+        builder.add_plugin(crate::ParticlesPlugin).unwrap();
         let mut engine = builder.build(scene, 0).unwrap();
         for _ in 0..5 {
             engine.step(InputState::default()).unwrap();

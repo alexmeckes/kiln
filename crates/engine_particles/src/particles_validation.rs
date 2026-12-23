@@ -793,7 +793,7 @@ mod tests {
 
         const EMITTER_ID: &str = "98000000-0000-4000-8000-000000000001";
         let mut builder = EngineBuilder::new();
-        builder.add_plugin(crate::FeaturesTypesPlugin).unwrap();
+        builder.add_plugin(crate::ParticlesTypesPlugin).unwrap();
 
         let present = BTreeSet::from([engine_model::TRANSFORM, PARTICLE_EMITTER, PARTICLE_STATE]);
         let live = builder

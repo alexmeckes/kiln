@@ -11,7 +11,7 @@ pub mod lab_tape;
 #[cfg(feature = "player")]
 pub mod native;
 #[cfg(feature = "player")]
-pub mod native_audio;
+pub use engine_desktop_audio as native_audio;
 #[cfg(feature = "capture")]
 pub mod native_capture;
 #[cfg(all(

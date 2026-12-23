@@ -240,7 +240,7 @@ pub fn build_trail_preview(
     let preview_identity =
         engine_core::canonical_hash(&("engine-trail-preview-v1", &isolated, emitter, request))?;
     let mut builder = EngineBuilder::new();
-    builder.add_plugin(crate::FeaturesPlugin)?;
+    builder.add_plugin(crate::ParticlesPlugin)?;
     builder.set_application_identity(&preview_identity)?;
     let stimulus = PreviewStimulus {
         emitter: emitter.into(),

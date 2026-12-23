@@ -3,6 +3,8 @@
 //! Simulation owns voice admission, clocks, gain and pitch. This adapter only
 //! decodes immutable clips and renders their resolved intent through CPAL. Its
 //! callback counters and sample phase are observations, never save authority.
+#![forbid(unsafe_code)]
+pub mod capabilities;
 mod decode;
 mod dsp;
 mod mixer;
@@ -34,7 +36,7 @@ pub const MAX_NATIVE_STREAM_VOICES: usize = 16;
 pub const MAX_NATIVE_AUDIO_STREAMS: usize = 128;
 pub use crate::capabilities::{MAX_NATIVE_AUDIO_ASSETS, MAX_NATIVE_AUDIO_BYTES};
 const MAX_DEVICE_ERROR_BYTES: usize = 512;
-pub(crate) const AUDIO_CAPACITY_ERROR: &str = "Native audio resident budget exceeded";
+pub const AUDIO_CAPACITY_ERROR: &str = "Native audio resident budget exceeded";
 
 /// The same complete clip admission without opening an OS audio device. Export
 /// verification uses this to reject unsupported dormant content before shipping.
@@ -46,8 +48,7 @@ pub struct NativeAudioAssets {
 
 /// Pre-validated audio clip metadata prepared off the main thread during
 /// multi-core package startup without retaining dormant PCM.
-#[cfg_attr(not(any(feature = "native", feature = "mobile")), allow(dead_code))]
-pub(crate) struct PreparedMetadataClip {
+pub struct PreparedMetadataClip {
     clip: Arc<Clip>,
 }
 
@@ -58,11 +59,7 @@ impl NativeAudioAssets {
 
     /// Validate an audio payload's SHA-256 and codec headers without mutating
     /// `NativeAudioAssets`, enabling deterministic parallel startup preparation.
-    #[cfg_attr(not(any(feature = "native", feature = "mobile")), allow(dead_code))]
-    pub(crate) fn prepare_metadata_clip(
-        id: &str,
-        bytes: &[u8],
-    ) -> Result<PreparedMetadataClip, String> {
+    pub fn prepare_metadata_clip(id: &str, bytes: &[u8]) -> Result<PreparedMetadataClip, String> {
         if format!("{:x}", Sha256::digest(bytes)) != id {
             return Err("Native audio asset SHA256 does not match its immutable ID".into());
         }
@@ -90,8 +87,7 @@ impl NativeAudioAssets {
         })
     }
 
-    #[cfg_attr(not(any(feature = "native", feature = "mobile")), allow(dead_code))]
-    pub(crate) fn insert_prepared_metadata(
+    pub fn insert_prepared_metadata(
         &mut self,
         id: &str,
         prepared: PreparedMetadataClip,
@@ -361,11 +357,10 @@ impl NativeAudio {
         self.clips.insert(clip.id, clip.clip);
         Ok(())
     }
-    #[cfg(any(feature = "native", feature = "mobile"))]
-    pub(crate) fn has_voices(&self) -> bool {
+    pub fn has_voices(&self) -> bool {
         self.mixer_has_voices
     }
-    pub(crate) fn resident_bytes(&self) -> Result<usize, String> {
+    pub fn resident_bytes(&self) -> Result<usize, String> {
         if !self.mixer_has_voices {
             return Ok(self.reserved_bytes);
         }

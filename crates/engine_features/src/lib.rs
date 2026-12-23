@@ -57,26 +57,20 @@ pub mod chunked_tiles;
 mod composition;
 pub use chunked_tiles::*;
 mod dormancy;
-pub mod gpu_particles;
-pub mod grid;
-pub mod input;
-pub mod interaction;
-pub mod moldpack_nav;
-pub mod navigation;
-pub mod navigation2d;
-mod navigation_links;
-mod navigation_mesh_prepare;
-pub use navigation_links::{
-    MAX_NAVIGATION_LINKS, NavigationLink, NavigationLinkKind, NavigationTraversalCapabilities,
-    navigation_link_flight,
-};
-pub use navigation_mesh_prepare::{
-    NavigationMeshBlocker, NavigationTriangleRecipe, PreparedTriangleNavigation,
+pub use engine_navigation::{
+    MAX_NAVIGATION_LINKS, MoldNavQuery, NavigationLink, NavigationLinkKind, NavigationMeshBlocker,
+    NavigationTraversalCapabilities, NavigationTriangleRecipe, PreparedTriangleNavigation, grid,
+    moldpack_nav, navigation_link_flight, navigation2d, navmesh_to_kiln_navigation_mesh,
     prepare_triangle_navigation,
 };
+pub use engine_particles::{
+    ParticlesPlugin, ParticlesTypesPlugin, gpu_particles, particles, trails,
+};
+pub mod input;
+pub mod interaction;
+pub mod navigation;
 pub mod navigation_prepare;
 pub mod parallel;
-pub mod particles;
 pub mod paths;
 pub mod perception;
 pub use perception::*;
@@ -96,7 +90,6 @@ pub mod spatial_hash3d;
 pub mod terrain;
 pub mod tile_animation;
 pub mod tiles;
-pub mod trails;
 pub mod transform_constraints;
 pub use engine_ui::{
     UI, UI_COLLECTION_ACTIVATE_CHANNEL, UI_STATE, UiCollectionActivation, UiCollectionButtonReport,
@@ -123,7 +116,6 @@ pub use engine_ui::*;
 pub use grid::*;
 pub use input::*;
 pub use interaction::*;
-pub use moldpack_nav::{MoldNavQuery, navmesh_to_kiln_navigation_mesh};
 pub use navigation::*;
 pub use navigation_prepare::*;
 pub use navigation2d::*;

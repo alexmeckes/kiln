@@ -235,7 +235,10 @@ impl Plugin for FeaturesPlugin {
         if builder.has_tick_system("physics2d.step") {
             particles = particles.after("physics2d.step");
         }
-        builder.add_system(particles, particles::update)?;
+        builder.add_system(
+            particles,
+            engine_particles::__particles_internal::particles_update,
+        )?;
         builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.gpu_particles")
                 .after("features.particles")
@@ -247,7 +250,7 @@ impl Plugin for FeaturesPlugin {
                 w.has_component_type::<gpu_particles::GpuParticleEmitter>()
                     || w.has_component_type::<gpu_particles::GpuParticleState>()
             },
-            gpu_particles::update_parallel,
+            engine_particles::__particles_internal::gpu_particles_update_parallel,
         )?;
         // Trail history observes completed pose and movement. Reciprocal edges
         // in each physics plugin cover the opposite plugin installation order.
@@ -268,7 +271,7 @@ impl Plugin for FeaturesPlugin {
         builder.add_parallel_write_system_when(
             trails,
             |w, _| w.has_component_type::<TrailEmitter>() || w.has_component_type::<TrailState>(),
-            trails::update_parallel,
+            engine_particles::__particles_internal::trails_update_parallel,
         )?;
         builder.add_parallel_write_system_when(
             SystemDescriptor::new("features.sprite_animation")
@@ -340,9 +343,9 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     engine_animation::__animation_internal::ik_validate_world(world)?;
     camera::validate_world(world)?;
     super::audio_bundle::validate_world(world)?;
-    particles::validate_world(world)?;
-    gpu_particles::validate_world(world)?;
-    trails::validate_world(world)?;
+    engine_particles::__particles_internal::particles_validate_world(world)?;
+    engine_particles::__particles_internal::gpu_particles_validate_world(world)?;
+    engine_particles::__particles_internal::trails_validate_world(world)?;
     engine_animation::__animation_internal::sprite_animation_validate_world(world)?;
     tile_animation::validate_world(world)?;
     behavior_animation::validate_world(world)?;
@@ -374,9 +377,9 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     transform_constraints::initialize(world)?;
     camera::initialize(world, context)?;
     super::audio_bundle::initialize(world, context)?;
-    particles::initialize(world, context)?;
-    gpu_particles::initialize(world, context)?;
-    trails::initialize(world, context)?;
+    engine_particles::__particles_internal::particles_initialize(world, context)?;
+    engine_particles::__particles_internal::gpu_particles_initialize(world, context)?;
+    engine_particles::__particles_internal::trails_initialize(world, context)?;
     engine_animation::__animation_internal::sprite_animation_initialize(world, context)?;
     tile_animation::initialize(world, context)?;
     super::ui_bundle::initialize_elements(world)?;

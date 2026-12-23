@@ -19,13 +19,7 @@ pub const PERCEPTION: &str = "engine.perception@1";
 pub const PERCEPTION_TARGET: &str = "engine.perception_target@1";
 pub const PERCEPTION_STATE: &str = "engine.perception_state@1";
 pub const PERCEPTION_SOUNDS: &str = "engine.perception_sounds@1";
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PerceptionDimension {
-    Xy,
-    #[default]
-    Xyz,
-}
+pub use engine_particles::PerceptionDimension;
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Perception {

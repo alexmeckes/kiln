@@ -540,7 +540,7 @@ mod tests {
             entities,
         };
         let mut builder = EngineBuilder::new();
-        builder.add_plugin(crate::FeaturesPlugin).unwrap();
+        builder.add_plugin(crate::ParticlesPlugin).unwrap();
         builder
             .register_resource(
                 "test.trail_motion@1",

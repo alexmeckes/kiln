@@ -14,7 +14,8 @@ text-shaping = ["engine_ui/text-shaping"]
 engine_core.workspace = true
 bevy_ecs.workspace = true
 engine_model.workspace = true
-mold-runtime.workspace = true
+engine_navigation.workspace = true
+engine_particles.workspace = true
 engine_ui = { path = "../engine_ui", default-features = false }
 engine_audio.workspace = true
 engine_animation.workspace = true
@@ -25,9 +26,9 @@ glam.workspace = true
 libm.workspace = true
 sha2.workspace = true
 uuid.workspace = true
-base64 = "=0.22.1"
 
 [dev-dependencies]
+base64 = "=0.22.1"
 engine_legacy = { workspace = true, features = ["arena-schema"] }
 wasm-bindgen.workspace = true
 

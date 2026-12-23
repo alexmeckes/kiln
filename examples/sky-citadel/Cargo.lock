@@ -951,17 +951,17 @@ dependencies = [
 name = "engine_features"
 version = "0.1.0"
 dependencies = [
- "base64",
  "bevy_ecs",
  "engine_animation",
  "engine_audio",
  "engine_core",
  "engine_model",
+ "engine_navigation",
+ "engine_particles",
  "engine_script",
  "engine_ui",
  "glam 0.30.10",
  "libm",
- "mold-runtime",
  "serde",
  "serde_json",
  "sha2",
@@ -992,6 +992,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_navigation"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bevy_ecs",
+ "engine_core",
+ "engine_model",
+ "glam 0.30.10",
+ "libm",
+ "mold-runtime",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+]
+
+[[package]]
 name = "engine_numeric"
 version = "0.1.0"
 dependencies = [
@@ -1002,6 +1019,21 @@ dependencies = [
 [[package]]
 name = "engine_parallel"
 version = "0.1.0"
+
+[[package]]
+name = "engine_particles"
+version = "0.1.0"
+dependencies = [
+ "bevy_ecs",
+ "engine_core",
+ "engine_model",
+ "glam 0.30.10",
+ "libm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+]
 
 [[package]]
 name = "engine_platform"

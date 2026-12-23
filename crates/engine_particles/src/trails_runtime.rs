@@ -501,7 +501,7 @@ mod parallel_tests {
         };
         let build = || {
             let mut b = EngineBuilder::new();
-            b.add_plugin(crate::FeaturesPlugin).unwrap();
+            b.add_plugin(crate::ParticlesPlugin).unwrap();
             b.add_system(
                 engine_core::SystemDescriptor::new("test.move_trails")
                     .writes(engine_model::TRANSFORM)
