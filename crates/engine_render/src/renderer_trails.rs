@@ -615,10 +615,23 @@ pub(super) fn xy_draws<'a>(quads: &[sprites::Quad<'a>], chunks: &[Chunk<'a>]) ->
     result
 }
 
+pub(super) type XyMergeEntry<'a> = (i32, f32, &'a str, u8, usize, usize);
+
+#[cfg(test)]
 pub(super) fn fill_xy_draws_merged<'a>(
     quads: &[sprites::Quad<'a>],
     chunks: &[Chunk<'a>],
     result: &mut Vec<XyDraw<'a>>,
+) {
+    let mut order = Vec::new();
+    fill_xy_draws_merged_with_scratch(quads, chunks, result, &mut order);
+}
+
+pub(super) fn fill_xy_draws_merged_with_scratch<'a>(
+    quads: &[sprites::Quad<'a>],
+    chunks: &[Chunk<'a>],
+    result: &mut Vec<XyDraw<'a>>,
+    order: &mut Vec<XyMergeEntry<'a>>,
 ) {
     if !chunks
         .iter()
@@ -652,7 +665,8 @@ pub(super) fn fill_xy_draws_merged<'a>(
         }
         return;
     }
-    let mut order: Vec<_> = Vec::with_capacity(quads.len() + chunks.len());
+    order.clear();
+    order.reserve(quads.len() + chunks.len());
     order.extend(
         quads
             .iter()
@@ -682,7 +696,7 @@ pub(super) fn fill_xy_draws_merged<'a>(
             .then_with(|| a.3.cmp(&b.3))
             .then_with(|| a.4.cmp(&b.4))
     });
-    for (_, _, _, kind, _, index) in order {
+    for &(_, _, _, kind, _, index) in order.iter() {
         if kind == 1 {
             let chunk = &chunks[index];
             if let Some(XyDraw::Trail(last)) = result.last_mut()

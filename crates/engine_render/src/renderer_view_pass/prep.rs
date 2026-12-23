@@ -7,6 +7,7 @@ pub(super) struct MeshCollectBuffers<'a, 'b> {
     pub(super) group_keys: &'a mut Vec<GroupKey>,
     pub(super) group_lists: &'a mut GroupListPool,
     pub(super) transparent: &'a mut Vec<TransparentPending<'b>>,
+    pub(super) shared_transparent: Option<&'a mut Vec<SharedTransparentMesh>>,
     pub(super) pending_skins: &'a mut Vec<PendingSkinWork<'b>>,
     pub(super) skin_scratch: &'a mut Vec<Mat4>,
     pub(super) camera_frustum: Option<&'a gpu_bounds::FrustumPlanes>,
@@ -168,6 +169,8 @@ impl SceneRenderer {
         sprite_quads: &[sprites::Quad<'_>],
         xy_draws: &[trails::XyDraw<'_>],
         upload_scratch: &mut Vec<sprites::Instance>,
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+        prior_view_in_encoder: &mut bool,
     ) {
         self.sprite_count = sprite_quads.len() as u32;
         self.sprite_batch_count = xy_draws
@@ -190,25 +193,65 @@ impl SceneRenderer {
             if sprite_quads.len() <= max_chunk {
                 staging::reserve_bounded(upload_scratch, sprite_quads.len());
                 upload_scratch.extend(sprite_quads.iter().map(|q| q.instance));
-                self.sprite_upload_cache.write_if_changed(
-                    &self.queue,
-                    &self.sprite_buffer,
-                    upload_scratch,
-                    resized,
-                );
+                if self
+                    .sprite_upload_cache
+                    .would_write(upload_scratch, resized)
+                {
+                    if *prior_view_in_encoder {
+                        self.flush_open_encoder(open_encoder);
+                        *prior_view_in_encoder = false;
+                    }
+                    self.sprite_upload_cache.write_if_changed(
+                        &self.queue,
+                        &self.sprite_buffer,
+                        upload_scratch,
+                        resized,
+                    );
+                    self.sprite_buffer_write_gen = self.sprite_buffer_write_gen.wrapping_add(1);
+                    self.large_sprite_chunk_hashes.clear();
+                    #[cfg(test)]
+                    {
+                        self.sprite_buffer_uploads += 1;
+                    }
+                }
             } else {
+                use sha2::{Digest, Sha256};
                 self.sprite_upload_cache.invalidate();
+                let chunk_count = sprite_quads.len().div_ceil(max_chunk);
+                if resized || self.large_sprite_chunk_hashes.len() != chunk_count {
+                    self.large_sprite_chunk_hashes.clear();
+                }
                 let stride = std::mem::size_of::<sprites::Instance>() as u64;
                 staging::reserve_bounded(upload_scratch, max_chunk);
+                let mut wrote_any = false;
                 for (chunk_idx, chunk) in sprite_quads.chunks(max_chunk).enumerate() {
                     upload_scratch.clear();
                     upload_scratch.extend(chunk.iter().map(|q| q.instance));
+                    let bytes: &[u8] = bytemuck::cast_slice(upload_scratch);
+                    let hash: [u8; 32] = Sha256::digest(bytes).into();
+                    if self.large_sprite_chunk_hashes.get(chunk_idx) == Some(&hash) {
+                        continue;
+                    }
+                    if *prior_view_in_encoder {
+                        self.flush_open_encoder(open_encoder);
+                        *prior_view_in_encoder = false;
+                    }
                     let byte_offset = (chunk_idx * max_chunk) as u64 * stride;
-                    self.queue.write_buffer(
-                        &self.sprite_buffer,
-                        byte_offset,
-                        bytemuck::cast_slice(upload_scratch),
-                    );
+                    self.queue
+                        .write_buffer(&self.sprite_buffer, byte_offset, bytes);
+                    if chunk_idx < self.large_sprite_chunk_hashes.len() {
+                        self.large_sprite_chunk_hashes[chunk_idx] = hash;
+                    } else {
+                        self.large_sprite_chunk_hashes.push(hash);
+                    }
+                    wrote_any = true;
+                }
+                if wrote_any {
+                    self.sprite_buffer_write_gen = self.sprite_buffer_write_gen.wrapping_add(1);
+                    #[cfg(test)]
+                    {
+                        self.sprite_buffer_uploads += 1;
+                    }
                 }
             }
         }
@@ -320,6 +363,8 @@ impl SceneRenderer {
         let view_direction = (cam.target - cam_eye).normalize();
         let mut skin_count = 0usize;
         let mut morph_uploads = 0usize;
+        let mut mesh_lod_count = 0usize;
+        let mut terrain_count = 0usize;
         for (entity_idx, (e, fade)) in selected_meshes
             .iter()
             .enumerate()
@@ -340,11 +385,23 @@ impl SceneRenderer {
                 continue;
             }
             if e.mesh_lod.is_some() {
-                self.mesh_lod_receipts.push(MeshLodReceipt {
-                    entity: e.id.clone(),
-                    asset: e.mesh_id.clone(),
-                    fade,
-                });
+                if let Some(slot) = self.mesh_lod_receipts.get_mut(mesh_lod_count) {
+                    if slot.entity != e.id {
+                        slot.entity.clear();
+                        slot.entity.push_str(&e.id);
+                    }
+                    if slot.asset != e.mesh_id {
+                        slot.asset = e.mesh_id.clone();
+                    }
+                    slot.fade = fade;
+                } else {
+                    self.mesh_lod_receipts.push(MeshLodReceipt {
+                        entity: e.id.clone(),
+                        asset: e.mesh_id.clone(),
+                        fade,
+                    });
+                }
+                mesh_lod_count += 1;
             }
             if !self.geometry_visible(e) {
                 self.lod_culled += 1;
@@ -716,6 +773,19 @@ impl SceneRenderer {
                                 index,
                             ),
                         ));
+                        if let Some(shared) = buffers.shared_transparent.as_deref_mut()
+                            && entity_idx != usize::MAX
+                        {
+                            shared.push(SharedTransparentMesh {
+                                draw_center,
+                                geometry,
+                                material,
+                                skin: palette_index,
+                                instance,
+                                entity_index: entity_idx,
+                                part_index: index,
+                            });
+                        }
                     } else {
                         let group_key = (geometry, material, palette_index);
                         let slot = if let Some((prev, slot)) = last_group
@@ -790,13 +860,30 @@ impl SceneRenderer {
                     };
                     let blend = terrain.lod_sample(cam_eye.distance(world_origin)).1;
                     terrain_blend = Some(blend);
-                    self.terrain_receipts.push(TerrainReceipt {
-                        entity: e.id.clone(),
-                        source: self.terrain_meshes.key_of(source).to_owned(),
-                        tier,
-                        blend,
-                        triangles: self.geometry(&key).count / 3,
-                    });
+                    let source_key = self.terrain_meshes.key_of(source);
+                    let triangles = self.geometry(&key).count / 3;
+                    if let Some(slot) = self.terrain_receipts.get_mut(terrain_count) {
+                        if slot.entity != e.id {
+                            slot.entity.clear();
+                            slot.entity.push_str(&e.id);
+                        }
+                        if slot.source != source_key {
+                            slot.source.clear();
+                            slot.source.push_str(source_key);
+                        }
+                        slot.tier = tier;
+                        slot.blend = blend;
+                        slot.triangles = triangles;
+                    } else {
+                        self.terrain_receipts.push(TerrainReceipt {
+                            entity: e.id.clone(),
+                            source: source_key.to_owned(),
+                            tier,
+                            blend,
+                            triangles,
+                        });
+                    }
+                    terrain_count += 1;
                     key
                 } else {
                     match e.kind.as_str() {
@@ -838,6 +925,19 @@ impl SceneRenderer {
                         (world_origin - cam_eye).dot(view_direction),
                         (key, material, None, instance, e.id.as_str(), 0),
                     ));
+                    if let Some(shared) = buffers.shared_transparent.as_deref_mut()
+                        && entity_idx != usize::MAX
+                    {
+                        shared.push(SharedTransparentMesh {
+                            draw_center: world_origin,
+                            geometry: key,
+                            material,
+                            skin: None,
+                            instance,
+                            entity_index: entity_idx,
+                            part_index: 0,
+                        });
+                    }
                 } else {
                     let group_key = (key, material, None);
                     let slot = if let Some((prev, slot)) = last_group
@@ -862,6 +962,8 @@ impl SceneRenderer {
                 }
             }
         }
+        self.mesh_lod_receipts.truncate(mesh_lod_count);
+        self.terrain_receipts.truncate(terrain_count);
         self.morph_uploads = morph_uploads;
         if self.morph_pool.len() > morph_uploads {
             let excess_bytes: usize = self.morph_pool[morph_uploads..]
@@ -1052,6 +1154,8 @@ impl SceneRenderer {
     pub(super) fn build_transparent_draws<'b>(
         &mut self,
         buffers: &mut TransparentBuildBuffers<'_, 'b>,
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+        prior_view_in_encoder: &mut bool,
     ) -> Result<(), RenderError> {
         for (pending_idx, &(depth, (_, _, _, _, entity, index))) in
             buffers.transparent.iter().enumerate()
@@ -1268,12 +1372,26 @@ impl SceneRenderer {
                 sprites_gpu::instance_buffer(&self.device, self.particle_capacity);
             resized = true;
         }
-        self.particle_upload_cache.write_if_changed(
-            &self.queue,
-            &self.particle_buffer,
-            buffers.billboard_instances,
-            resized,
-        );
+        if self
+            .particle_upload_cache
+            .would_write(buffers.billboard_instances, resized)
+        {
+            if *prior_view_in_encoder {
+                self.flush_open_encoder(open_encoder);
+                *prior_view_in_encoder = false;
+            }
+            self.particle_upload_cache.write_if_changed(
+                &self.queue,
+                &self.particle_buffer,
+                buffers.billboard_instances,
+                resized,
+            );
+            self.particle_buffer_write_gen = self.particle_buffer_write_gen.wrapping_add(1);
+            #[cfg(test)]
+            {
+                self.particle_buffer_uploads += 1;
+            }
+        }
         Ok(())
     }
 
@@ -1281,6 +1399,8 @@ impl SceneRenderer {
         &mut self,
         settings: &engine_model::PostProcessSettings,
         buffers: &mut MaterialResolveBuffers<'_, '_>,
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+        prior_view_in_encoder: &mut bool,
     ) -> Result<(), RenderError> {
         let mut resolve_sprite_material = |surface: Option<&engine_model::SurfaceDefinition>,
                                            normal: Option<&str>,
@@ -1403,6 +1523,10 @@ impl SceneRenderer {
         buffers
             .material_keys
             .extend(buffers.post_materials.iter().copied());
+        if *prior_view_in_encoder && !self.materials_all_admitted(buffers.material_keys) {
+            self.flush_open_encoder(open_encoder);
+            *prior_view_in_encoder = false;
+        }
         self.admit_materials(buffers.material_keys)?;
         for batch in buffers.batches.iter_mut() {
             batch.material_slot = self.materials.slot(&batch.material);

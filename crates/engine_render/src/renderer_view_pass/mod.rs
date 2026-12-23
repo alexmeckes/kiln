@@ -28,24 +28,37 @@ pub(super) struct ViewDrawRequest<'a> {
     pub(super) pre_debug: Option<&'a debug::Frame>,
     pub(super) presence: EntityPresence,
     pub(super) multi_view: bool,
-    pub(super) submit_now: bool,
+    pub(super) preserve_for_next_view: bool,
 }
 
 impl SceneRenderer {
     pub(super) fn draw_view(
         &mut self,
         request: ViewDrawRequest<'_>,
-    ) -> Result<Option<wgpu::CommandEncoder>, RenderError> {
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+    ) -> Result<(), RenderError> {
         // Every Result exit returns cleared, bounded storage to the renderer.
         // GPU writes copy these owned values; no borrowed scene data survives.
+        let preserve_for_next_view = request.preserve_for_next_view;
         let mut buffers = ViewScratch {
             uploads: self.cpu_staging.take(),
             particles: std::mem::take(&mut self.particle_scratch),
             containers: std::mem::take(&mut self.view_containers),
         };
-        let result = self.draw_view_staged(request, &mut buffers);
-        buffers.containers.recycle();
-        self.cpu_staging.finish(buffers.uploads, result.is_ok());
+        let result = self.draw_view_staged(request, open_encoder, &mut buffers);
+        if result.is_ok() && preserve_for_next_view && self.frame_prep.opaque_batches_final {
+            let preserve_meshes = self.frame_prep.live_instance_end;
+            let preserve_batches = self.frame_prep.opaque_batch_end;
+            let preserve_bounds = self.frame_prep.opaque_bounds_end;
+            buffers
+                .containers
+                .recycle_with_preserved(Some((preserve_batches, preserve_bounds)));
+            self.cpu_staging
+                .finish_preserving_meshes(buffers.uploads, preserve_meshes, true);
+        } else {
+            buffers.containers.recycle();
+            self.cpu_staging.finish(buffers.uploads, result.is_ok());
+        }
         self.particle_scratch = buffers.particles;
         self.view_containers = buffers.containers;
         result
@@ -54,8 +67,9 @@ impl SceneRenderer {
     fn draw_view_staged<'a>(
         &mut self,
         request: ViewDrawRequest<'a>,
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
         staging: &mut ViewScratch,
-    ) -> Result<Option<wgpu::CommandEncoder>, RenderError> {
+    ) -> Result<(), RenderError> {
         let ViewDrawRequest {
             entities,
             particle_instances,
@@ -66,8 +80,9 @@ impl SceneRenderer {
             pre_debug,
             presence,
             multi_view,
-            submit_now,
+            preserve_for_next_view,
         } = request;
+        let mut prior_view_in_encoder = open_encoder.is_some();
         #[cfg(feature = "allocation-tracing")]
         let mut work = crate::allocation_probe::Scope::new();
         // Use the exact padded/snapped projection used by this view's shaders.
@@ -90,17 +105,95 @@ impl SceneRenderer {
             gpu_visible.dedup();
         }
         let has_effects = !particle_instances.is_empty() || !trail_strips.is_empty();
+        let effects_key = (
+            entities.as_ptr() as usize,
+            entities.len(),
+            exclude_view_textures,
+        );
         let mut hidden_emitters: BorrowedVecLease<'_, &'static str, &'a str> =
             BorrowedVecLease::new(&mut staging.containers.hidden_emitters);
+        let mut effect_surfaces: BorrowedVecLease<
+            '_,
+            (&'static str, &'static engine_model::SurfaceDefinition),
+            (&'a str, &'a engine_model::SurfaceDefinition),
+        > = BorrowedVecLease::new(&mut staging.containers.effect_surfaces);
         if has_effects {
-            hidden_emitters.extend(
-                entities
-                    .iter()
-                    .filter(|e| !e.active && !(exclude_view_textures && e.view_texture.is_some()))
-                    .map(|e| e.id.as_str()),
-            );
-            hidden_emitters.sort_unstable();
-            hidden_emitters.dedup();
+            if self.frame_prep.effects_key == Some(effects_key) {
+                hidden_emitters.extend(
+                    self.frame_prep
+                        .hidden_emitter_indices
+                        .iter()
+                        .map(|&idx| entities[idx].id.as_str()),
+                );
+                if presence.surface {
+                    effect_surfaces.extend(self.frame_prep.effect_surface_indices.iter().map(
+                        |&idx| {
+                            let e = &entities[idx];
+                            (e.id.as_str(), e.surface.as_deref().unwrap())
+                        },
+                    ));
+                }
+            } else if multi_view {
+                self.frame_prep.hidden_emitter_indices.clear();
+                self.frame_prep.effect_surface_indices.clear();
+                for (idx, e) in entities.iter().enumerate() {
+                    if exclude_view_textures && e.view_texture.is_some() {
+                        continue;
+                    }
+                    if !e.active {
+                        self.frame_prep.hidden_emitter_indices.push(idx);
+                    }
+                    if presence.surface && e.surface.is_some() {
+                        self.frame_prep.effect_surface_indices.push(idx);
+                    }
+                }
+                self.frame_prep
+                    .hidden_emitter_indices
+                    .sort_unstable_by_key(|&idx| entities[idx].id.as_str());
+                self.frame_prep
+                    .hidden_emitter_indices
+                    .dedup_by_key(|idx| entities[*idx].id.as_str());
+                self.frame_prep
+                    .effect_surface_indices
+                    .sort_unstable_by_key(|&idx| entities[idx].id.as_str());
+                self.frame_prep.effects_key = Some(effects_key);
+                hidden_emitters.extend(
+                    self.frame_prep
+                        .hidden_emitter_indices
+                        .iter()
+                        .map(|&idx| entities[idx].id.as_str()),
+                );
+                if presence.surface {
+                    effect_surfaces.extend(self.frame_prep.effect_surface_indices.iter().map(
+                        |&idx| {
+                            let e = &entities[idx];
+                            (e.id.as_str(), e.surface.as_deref().unwrap())
+                        },
+                    ));
+                }
+            } else {
+                hidden_emitters.extend(
+                    entities
+                        .iter()
+                        .filter(|e| {
+                            !e.active && !(exclude_view_textures && e.view_texture.is_some())
+                        })
+                        .map(|e| e.id.as_str()),
+                );
+                hidden_emitters.sort_unstable();
+                hidden_emitters.dedup();
+                if presence.surface {
+                    effect_surfaces.extend(
+                        entities
+                            .iter()
+                            .filter(|e| !(exclude_view_textures && e.view_texture.is_some()))
+                            .filter_map(|e| {
+                                e.surface.as_deref().map(|surface| (e.id.as_str(), surface))
+                            }),
+                    );
+                    effect_surfaces.sort_unstable_by_key(|(id, _)| *id);
+                }
+            }
         }
         staging.containers.mesh_particles.clear();
         if particle_instances.iter().any(|p| p.mesh.is_some()) {
@@ -156,6 +249,9 @@ impl SceneRenderer {
         let view_camera = self.effective_camera();
         let view_aspect = self.aspect();
         let view_projection = self.view_projection;
+        let view_projection_bits = view_projection.to_cols_array().map(f32::to_bits);
+        let view_camera_bits = camera_bits(&view_camera);
+        let view_aspect_bits = view_aspect.to_bits();
         let view_frustum = view_projection
             .to_cols_array()
             .iter()
@@ -164,294 +260,642 @@ impl SceneRenderer {
         let sprite_batches = Arc::clone(&self.sprite_batches);
         let mut sprite_quads: BorrowedVecLease<'_, sprites::Quad<'static>, sprites::Quad<'_>> =
             BorrowedVecLease::new(&mut staging.containers.sprite_quads);
-        let sprite_statistics = if presence.sprite_or_tilemap || !sprite_batches.batches.is_empty()
-        {
-            #[cfg(feature = "allocation-tracing")]
-            let _preparation = crate::allocation_probe::PreparationScope::new(0);
-            let mut sprite_batch_chunks: BorrowedChunkVecLease<
-                '_,
-                sprites::Quad<'static>,
-                sprites::Quad<'_>,
-            > = BorrowedChunkVecLease::new(&mut staging.containers.sprite_batch_chunks);
-            let mut statistics = if presence.sprite_or_tilemap {
-                sprites::extract_visible_quads_into_with_scratch(
-                    entities,
-                    view_projection,
-                    &mut sprite_quads,
-                    &mut sprite_batch_chunks,
-                )
-                .map_err(error)?
-            } else {
-                sprites::VisibilityStatistics::default()
-            };
-            if !sprite_batches.batches.is_empty() {
-                sprites::append_validated_batch_quads_with_scratch(
-                    &sprite_batches,
-                    Some(view_projection),
-                    &mut sprite_quads,
-                    &mut sprite_batch_chunks,
-                    &mut statistics,
-                )
-                .map_err(error)?;
-            }
-            statistics
-        } else {
-            sprites::VisibilityStatistics::default()
-        };
-        for batch in &sprite_batches.batches {
-            if !self.textures.contains_key(&batch.texture)
-                && batch.instances.iter().any(|inst| inst.tint[3] > 0.)
-            {
-                return Err(error(format!(
-                    "Quad texture {} is not loaded",
-                    batch.texture
-                )));
-            }
-        }
-        self.sprite_visibility = sprite_statistics;
-        let sprite_materials = &mut staging.containers.sprite_materials;
-        let sprite_material_used = &mut staging.containers.sprite_material_used;
-        let sprite_material_cache = &mut staging.containers.sprite_material_cache;
-        // Camera visibility must not hide missing assets or invalid authored
-        // surface parameters. Host asset discovery/retention also stays complete.
-        if presence.sprite_or_tilemap {
-            for entity in entities.iter().filter(|entity| entity.active) {
-                let texture = if let Some(sprite) = &entity.sprite {
-                    (sprite.tint[3] > 0. || entity.surface.is_some()).then_some(&sprite.texture)
-                } else if let Some(map) = &entity.tilemap {
-                    (map.tint[3] > 0. || entity.surface.is_some()).then_some(&map.texture)
-                } else {
-                    None
-                };
-                if let Some(texture) = texture {
-                    let missing = !self.textures.contains_key(texture);
-                    if (missing || entity.surface.is_some())
-                        && (entity.sprite.is_some()
-                            || entity
-                                .tilemap
-                                .as_ref()
-                                .is_some_and(|map| map.tiles.iter().any(Option::is_some)))
-                    {
-                        if missing {
-                            return Err(missing_asset_error(
-                                "Quad texture",
-                                texture,
-                                "is not loaded",
-                            ));
-                        }
-                        let surface = entity.surface.as_deref();
-                        let normal = entity
-                            .light2d_receiver
-                            .as_ref()
-                            .and_then(|r| r.normal_texture.as_deref());
-                        let emissive_tex = entity
-                            .light2d_receiver
-                            .as_ref()
-                            .and_then(|r| r.emissive_texture.as_deref());
-                        let normal_id = match normal {
-                            Some(id) => Some(
-                                self.textures
-                                    .get_id(id)
-                                    .ok_or_else(|| texture_not_loaded_error(id))?,
-                            ),
-                            None => None,
-                        };
-                        let emissive_tex_id = match emissive_tex {
-                            Some(id) => Some(
-                                self.textures
-                                    .get_id(id)
-                                    .ok_or_else(|| texture_not_loaded_error(id))?,
-                            ),
-                            None => None,
-                        };
-                        let receiver_material =
-                            sprites::SpriteReceiverMaterial::from_entity(entity);
-                        let cache_key = (
-                            surface.map(|s| s as *const engine_model::SurfaceDefinition as usize),
-                            normal_id,
-                            emissive_tex_id,
-                            receiver_material,
-                        );
-                        if let std::collections::hash_map::Entry::Vacant(slot) =
-                            sprite_material_cache.entry(cache_key)
-                        {
-                            let key = self.sprite_material(
-                                surface,
-                                normal,
-                                emissive_tex,
-                                receiver_material,
-                                true,
-                            )?;
-                            let idx = sprite_materials.len();
-                            sprite_materials.push(key);
-                            sprite_material_used.push(false);
-                            slot.insert(idx);
-                        }
-                    }
-                }
-            }
-        }
-        let mut effect_surfaces: BorrowedVecLease<
-            '_,
-            (&'static str, &'static engine_model::SurfaceDefinition),
-            (&'a str, &'a engine_model::SurfaceDefinition),
-        > = BorrowedVecLease::new(&mut staging.containers.effect_surfaces);
-        if has_effects && presence.surface {
-            effect_surfaces.extend(
-                entities
-                    .iter()
-                    .filter(|e| !(exclude_view_textures && e.view_texture.is_some()))
-                    .filter_map(|e| e.surface.as_deref().map(|surface| (e.id.as_str(), surface))),
-            );
-            effect_surfaces.sort_unstable_by_key(|(id, _)| *id);
-        }
-        let mut particle_frame = staging.particles.lease();
-        if !particle_instances.is_empty() {
-            particles::fill_frame_with_view(
-                particle_instances,
-                particles::ParticleView {
-                    camera: &view_camera,
-                    aspect: view_aspect,
-                    precomputed: Some((view_projection, view_frustum)),
-                },
-                &hidden_emitters,
-                &effect_surfaces,
-                &mut particle_frame,
-            )
-            .map_err(error)?;
-        }
-        let (decal_input, decal_output) = self.prepare_decals(
-            entities,
-            presence,
-            view_frustum,
-            &mut staging.containers.decal_source,
-            &mut particle_frame.billboards,
-        )?;
-        self.effects_receipts = [decal_input, decal_output, particle_triangles];
-        let trail_scratch = &mut staging.containers.trail_scratch;
-        let mut trail_chunks: BorrowedVecLease<'_, trails::Chunk<'static>, trails::Chunk<'_>> =
-            BorrowedVecLease::new(&mut staging.containers.trail_chunks);
-        let (trail_statistics, trail_needs_soft_depth) = if trail_strips.is_empty() {
-            trail_scratch.vertices.clear();
-            (trails::Statistics::default(), false)
-        } else {
-            trails::fill_frame_sorted(
-                trail_strips,
-                &self.effective_camera(),
-                self.aspect(),
-                &hidden_emitters,
-                &effect_surfaces,
-                trail_scratch,
-                &mut trail_chunks,
-            )
-            .map_err(error)?
-        };
-        for chunk in trail_chunks.iter() {
-            if let Some(texture) = chunk.texture
-                && !self.textures.contains_key(texture)
-            {
-                return Err(missing_asset_error(
-                    "Trail texture",
-                    texture,
-                    "is not loaded",
-                ));
-            }
-        }
-        self.trail_vertex_count = trail_scratch.vertices.len();
-        self.culled_trails = trail_statistics.culled_strips as u32;
-        self.trail_statistics = trail_statistics;
-        let mut trail_resized = false;
-        if trail_scratch.vertices.len() > self.trail_capacity {
-            self.trail_capacity = trail_scratch.vertices.len().next_power_of_two();
-            self.trail_buffer = trails_gpu::vertex_buffer(&self.device, self.trail_capacity);
-            trail_resized = true;
-        }
-        self.trail_upload_cache.write_if_changed(
-            &self.queue,
-            &self.trail_buffer,
-            &trail_scratch.vertices,
-            trail_resized,
-        );
-        self.particle_count = particle_instances.len();
-        self.particle_culled = particle_frame.culled;
-        self.culled_particles = particle_frame.frustum_culled as u32;
-        self.particle_hidden = particle_frame.hidden;
-        sprite_quads.extend(particle_frame.xy.drain(..));
-        // Every quad in `sprite_quads` was already clip-tested against `view_projection`
-        // during sprite/tilemap/batch/XY-particle extraction; skip redundant AABB rescanning.
-        self.sprite_culled_quads = (self.sprite_visibility.culled_sprites as u32)
-            .saturating_add(self.sprite_visibility.culled_tile_quads as u32);
-        sprites::sort_quads_with_scratch(
-            &mut sprite_quads,
-            &mut staging.containers.sprite_sort_keys,
-        );
-        // Cutout pixel sprites leave the transparent painter list for the opaque pass.
-        // The stable sort keeps painter order inside each group, and the cutout group
-        // follows the blend group so one instance buffer serves both.
-        let blend_count = if presence.pixel_sprite {
-            let is_cutout = |quad: &sprites::Quad<'_>| quad.instance.pixel[2] > 0.5;
-            if sprite_quads.iter().any(is_cutout) {
-                sprite_quads.sort_by_key(is_cutout);
-                sprite_quads.partition_point(|quad| !is_cutout(quad))
-            } else {
-                sprite_quads.len()
-            }
-        } else {
-            sprite_quads.len()
-        };
-        for quad in &mut sprite_quads[blend_count..] {
-            quad.instance.pixel[3] = self.outline_frame.owner(quad.entity).unwrap_or(0) as f32;
-        }
         let mut xy_draws: BorrowedVecLease<'_, trails::XyDraw<'static>, trails::XyDraw<'_>> =
             BorrowedVecLease::new(&mut staging.containers.xy_draws);
-        fill_xy_draws(&sprite_quads[..blend_count], &trail_chunks, &mut xy_draws);
         let mut cutout_batches: BorrowedVecLease<
             '_,
             sprites::QuadBatch<'static>,
             sprites::QuadBatch<'_>,
         > = BorrowedVecLease::new(&mut staging.containers.cutout_batches);
-        fill_quad_batches(
-            &sprite_quads[blend_count..],
-            blend_count as u32,
-            &mut cutout_batches,
-        );
-        // Validate textures once per draw batch (and per billboard particle) instead of
-        // repeating up to 65,536 hashmap lookups per quad.
-        for draw in xy_draws.iter() {
-            if let trails::XyDraw::Quads(batch) = draw
-                && let Some(texture) = batch.texture
-                && !self.textures.contains_key(texture)
+        let sprite_materials = &mut staging.containers.sprite_materials;
+        let sprite_material_used = &mut staging.containers.sprite_material_used;
+        let sprite_material_cache = &mut staging.containers.sprite_material_cache;
+        let mut particle_frame = staging.particles.lease();
+        let trail_scratch = &mut staging.containers.trail_scratch;
+        let mut trail_chunks: BorrowedVecLease<'_, trails::Chunk<'static>, trails::Chunk<'_>> =
+            BorrowedVecLease::new(&mut staging.containers.trail_chunks);
+
+        let static_sprite_batch_eligible = !presence.sprite_or_tilemap
+            && !sprite_batches.batches.is_empty()
+            && particle_instances.is_empty()
+            && trail_strips.is_empty()
+            && !presence.decal
+            && !presence.pixel_sprite;
+        let static_sprite_batch_hit = static_sprite_batch_eligible
+            && self.static_sprite_batch_cache.valid
+            && self.static_sprite_batch_cache.sprite_batches_revision
+                == self.sprite_batches_revision
+            && self.static_sprite_batch_cache.view_projection_bits == view_projection_bits
+            && self.static_sprite_batch_cache.textures_generation == self.textures_generation
+            && self.static_sprite_batch_cache.sprite_buffer_write_gen
+                == self.sprite_buffer_write_gen;
+
+        let xy_only_particle_eligible = !presence.sprite_or_tilemap
+            && sprite_batches.batches.is_empty()
+            && !particle_instances.is_empty()
+            && trail_strips.is_empty()
+            && !presence.decal
+            && !presence.pixel_sprite
+            && mesh_particles.is_empty();
+        let same_view_xy_key = SameViewXyKey {
+            entities_ptr: entities.as_ptr() as usize,
+            entities_len: entities.len(),
+            exclude_view_textures,
+            particles_ptr: particle_instances.as_ptr() as usize,
+            particles_len: particle_instances.len(),
+            view_projection_bits,
+            camera_bits: view_camera_bits,
+            aspect_bits: view_aspect_bits,
+        };
+        let same_view_xy_hit = xy_only_particle_eligible
+            && self.frame_prep.same_view_xy_key == Some(same_view_xy_key)
+            && self.frame_prep.same_view_particle_is_xy;
+        let same_view_billboard_hit = xy_only_particle_eligible
+            && self.frame_prep.same_view_xy_key == Some(same_view_xy_key)
+            && !self.frame_prep.same_view_particle_is_xy;
+        let static_xy_particle_lookup = StaticParticleLookup {
+            view_projection_bits,
+            camera_bits: view_camera_bits,
+            aspect_bits: view_aspect_bits,
+            textures_generation: self.textures_generation,
+            buffer_write_gen: self.sprite_buffer_write_gen,
+            hidden_emitters: &hidden_emitters,
+            effect_surfaces: &effect_surfaces,
+        };
+        let static_xy_particle_hit = xy_only_particle_eligible
+            && !same_view_xy_hit
+            && self.static_particle_cache.is_xy_only
+            && self
+                .static_particle_cache
+                .matches(particle_instances, &static_xy_particle_lookup);
+
+        let billboard_only_particle_eligible = !particle_instances.is_empty()
+            && trail_strips.is_empty()
+            && !presence.decal
+            && mesh_particles.is_empty()
+            && !entities.iter().any(|e| {
+                e.active
+                    && (e.mesh_id.is_some()
+                        || e.procedural_mesh.is_some()
+                        || e.terrain.is_some()
+                        || e.material_features
+                            .as_deref()
+                            .is_some_and(|f| material::Values::authored(f).blended()))
+            });
+        let static_billboard_particle_lookup = StaticParticleLookup {
+            view_projection_bits,
+            camera_bits: view_camera_bits,
+            aspect_bits: view_aspect_bits,
+            textures_generation: self.textures_generation,
+            buffer_write_gen: self.particle_buffer_write_gen,
+            hidden_emitters: &hidden_emitters,
+            effect_surfaces: &effect_surfaces,
+        };
+        let static_billboard_particle_hit = billboard_only_particle_eligible
+            && !same_view_billboard_hit
+            && !self.static_particle_cache.is_xy_only
+            && self
+                .static_particle_cache
+                .matches(particle_instances, &static_billboard_particle_lookup);
+
+        let mut same_view_xy_materials_reused = false;
+        let trail_needs_soft_depth;
+        if static_sprite_batch_hit {
+            #[cfg(test)]
             {
-                return Err(missing_asset_error(
-                    "Quad texture",
-                    texture,
-                    "is not loaded",
-                ));
+                self.static_sprite_batch_cache.hits += 1;
+            }
+            self.sprite_visibility = self.static_sprite_batch_cache.statistics;
+            self.sprite_count = self.static_sprite_batch_cache.sprite_count;
+            self.sprite_batch_count = self.static_sprite_batch_cache.sprite_batch_count;
+            self.sprite_culled_quads = (self.sprite_visibility.culled_sprites as u32)
+                .saturating_add(self.sprite_visibility.culled_tile_quads as u32);
+            self.decal_receiver_visits = 0;
+            self.culled_decals = 0;
+            self.effects_receipts = [0, 0, 0];
+            trail_scratch.vertices.clear();
+            self.trail_vertex_count = 0;
+            self.culled_trails = 0;
+            self.trail_statistics = trails::Statistics::default();
+            trail_needs_soft_depth = false;
+            self.particle_count = 0;
+            self.particle_culled = 0;
+            self.culled_particles = 0;
+            self.particle_hidden = 0;
+            xy_draws.extend(self.static_sprite_batch_cache.draws.iter().map(|d| {
+                trails::XyDraw::Quads(sprites::QuadBatch {
+                    texture: d
+                        .texture_batch_idx
+                        .map(|idx| sprite_batches.batches[idx as usize].texture.as_str()),
+                    surface: None,
+                    normal_texture: None,
+                    emissive_texture: None,
+                    receiver_material: sprites::SpriteReceiverMaterial::default(),
+                    linear: d.linear,
+                    additive: d.additive,
+                    start: d.start,
+                    end: d.end,
+                })
+            }));
+        } else if same_view_xy_hit {
+            self.sprite_visibility = sprites::VisibilityStatistics::default();
+            self.sprite_count = self.frame_prep.same_view_sprite_count;
+            self.sprite_batch_count = self.frame_prep.same_view_sprite_batch_count;
+            self.sprite_culled_quads = 0;
+            self.decal_receiver_visits = 0;
+            self.culled_decals = 0;
+            self.effects_receipts = [0, 0, 0];
+            trail_scratch.vertices.clear();
+            self.trail_vertex_count = 0;
+            self.culled_trails = 0;
+            self.trail_statistics = trails::Statistics::default();
+            trail_needs_soft_depth = false;
+            let (p_count, p_culled, p_frustum, p_hidden) =
+                self.frame_prep.same_view_particle_counts;
+            self.particle_count = p_count;
+            self.particle_culled = p_culled;
+            self.culled_particles = p_frustum;
+            self.particle_hidden = p_hidden;
+            xy_draws.extend(self.frame_prep.same_view_xy_draws.iter().map(|d| {
+                trails::XyDraw::Quads(sprites::QuadBatch {
+                    texture: if d.sample_particle_idx == u32::MAX {
+                        None
+                    } else {
+                        particle_instances[d.sample_particle_idx as usize]
+                            .texture
+                            .as_deref()
+                    },
+                    surface: d.surface_idx.map(|i| effect_surfaces[i as usize].1),
+                    normal_texture: None,
+                    emissive_texture: None,
+                    receiver_material: sprites::SpriteReceiverMaterial::default(),
+                    linear: true,
+                    additive: d.additive,
+                    start: d.start,
+                    end: d.end,
+                })
+            }));
+            same_view_xy_materials_reused = true;
+        } else if same_view_billboard_hit {
+            self.sprite_visibility = sprites::VisibilityStatistics::default();
+            self.sprite_count = 0;
+            self.sprite_batch_count = 0;
+            self.sprite_culled_quads = 0;
+            self.decal_receiver_visits = 0;
+            self.culled_decals = 0;
+            self.effects_receipts = [0, 0, 0];
+            trail_scratch.vertices.clear();
+            self.trail_vertex_count = 0;
+            self.culled_trails = 0;
+            self.trail_statistics = trails::Statistics::default();
+            trail_needs_soft_depth = false;
+            let (p_count, p_culled, p_frustum, p_hidden) =
+                self.frame_prep.same_view_particle_counts;
+            self.particle_count = p_count;
+            self.particle_culled = p_culled;
+            self.culled_particles = p_frustum;
+            self.particle_hidden = p_hidden;
+            same_view_xy_materials_reused = true;
+        } else if static_xy_particle_hit {
+            #[cfg(test)]
+            {
+                self.static_particle_cache.hits += 1;
+            }
+            self.sprite_visibility = sprites::VisibilityStatistics::default();
+            self.sprite_count = self.static_particle_cache.quad_count;
+            self.sprite_batch_count = self.static_particle_cache.draws.len() as u32;
+            self.sprite_culled_quads = 0;
+            self.decal_receiver_visits = 0;
+            self.culled_decals = 0;
+            self.effects_receipts = [0, 0, 0];
+            trail_scratch.vertices.clear();
+            self.trail_vertex_count = 0;
+            self.culled_trails = 0;
+            self.trail_statistics = trails::Statistics::default();
+            trail_needs_soft_depth = false;
+            self.particle_count = particle_instances.len();
+            self.particle_culled = self.static_particle_cache.culled;
+            self.culled_particles = self.static_particle_cache.frustum_culled;
+            self.particle_hidden = self.static_particle_cache.hidden;
+            xy_draws.extend(self.static_particle_cache.draws.iter().map(|d| {
+                trails::XyDraw::Quads(sprites::QuadBatch {
+                    texture: if d.sample_particle_idx == u32::MAX {
+                        None
+                    } else {
+                        particle_instances[d.sample_particle_idx as usize]
+                            .texture
+                            .as_deref()
+                    },
+                    surface: d.surface_idx.map(|i| effect_surfaces[i as usize].1),
+                    normal_texture: None,
+                    emissive_texture: None,
+                    receiver_material: sprites::SpriteReceiverMaterial::default(),
+                    linear: true,
+                    additive: d.additive,
+                    start: d.start,
+                    end: d.end,
+                })
+            }));
+        } else {
+            let sprite_statistics =
+                if presence.sprite_or_tilemap || !sprite_batches.batches.is_empty() {
+                    #[cfg(feature = "allocation-tracing")]
+                    let _preparation = crate::allocation_probe::PreparationScope::new(0);
+                    let mut sprite_batch_chunks: BorrowedChunkVecLease<
+                        '_,
+                        sprites::Quad<'static>,
+                        sprites::Quad<'_>,
+                    > = BorrowedChunkVecLease::new(&mut staging.containers.sprite_batch_chunks);
+                    let mut statistics = if presence.sprite_or_tilemap {
+                        sprites::extract_visible_quads_into_with_scratch(
+                            entities,
+                            view_projection,
+                            &mut sprite_quads,
+                            &mut sprite_batch_chunks,
+                        )
+                        .map_err(error)?
+                    } else {
+                        sprites::VisibilityStatistics::default()
+                    };
+                    if !sprite_batches.batches.is_empty() {
+                        sprites::append_validated_batch_quads_with_scratch(
+                            &sprite_batches,
+                            Some(view_projection),
+                            &mut sprite_quads,
+                            &mut sprite_batch_chunks,
+                            &mut statistics,
+                        )
+                        .map_err(error)?;
+                    }
+                    statistics
+                } else {
+                    sprites::VisibilityStatistics::default()
+                };
+            for batch in &sprite_batches.batches {
+                if !self.textures.contains_key(&batch.texture)
+                    && batch.instances.iter().any(|inst| inst.tint[3] > 0.)
+                {
+                    return Err(error(format!(
+                        "Quad texture {} is not loaded",
+                        batch.texture
+                    )));
+                }
+            }
+            self.sprite_visibility = sprite_statistics;
+            // Camera visibility must not hide missing assets or invalid authored
+            // surface parameters. Host asset discovery/retention also stays complete.
+            if presence.sprite_or_tilemap {
+                for entity in entities.iter().filter(|entity| entity.active) {
+                    let texture = if let Some(sprite) = &entity.sprite {
+                        (sprite.tint[3] > 0. || entity.surface.is_some()).then_some(&sprite.texture)
+                    } else if let Some(map) = &entity.tilemap {
+                        (map.tint[3] > 0. || entity.surface.is_some()).then_some(&map.texture)
+                    } else {
+                        None
+                    };
+                    if let Some(texture) = texture {
+                        let missing = !self.textures.contains_key(texture);
+                        if (missing || entity.surface.is_some())
+                            && (entity.sprite.is_some()
+                                || entity
+                                    .tilemap
+                                    .as_ref()
+                                    .is_some_and(|map| map.tiles.iter().any(Option::is_some)))
+                        {
+                            if missing {
+                                return Err(missing_asset_error(
+                                    "Quad texture",
+                                    texture,
+                                    "is not loaded",
+                                ));
+                            }
+                            let surface = entity.surface.as_deref();
+                            let normal = entity
+                                .light2d_receiver
+                                .as_ref()
+                                .and_then(|r| r.normal_texture.as_deref());
+                            let emissive_tex = entity
+                                .light2d_receiver
+                                .as_ref()
+                                .and_then(|r| r.emissive_texture.as_deref());
+                            let normal_id = match normal {
+                                Some(id) => Some(
+                                    self.textures
+                                        .get_id(id)
+                                        .ok_or_else(|| texture_not_loaded_error(id))?,
+                                ),
+                                None => None,
+                            };
+                            let emissive_tex_id = match emissive_tex {
+                                Some(id) => Some(
+                                    self.textures
+                                        .get_id(id)
+                                        .ok_or_else(|| texture_not_loaded_error(id))?,
+                                ),
+                                None => None,
+                            };
+                            let receiver_material =
+                                sprites::SpriteReceiverMaterial::from_entity(entity);
+                            let cache_key = (
+                                surface
+                                    .map(|s| s as *const engine_model::SurfaceDefinition as usize),
+                                normal_id,
+                                emissive_tex_id,
+                                receiver_material,
+                            );
+                            if let std::collections::hash_map::Entry::Vacant(slot) =
+                                sprite_material_cache.entry(cache_key)
+                            {
+                                let key = self.sprite_material(
+                                    surface,
+                                    normal,
+                                    emissive_tex,
+                                    receiver_material,
+                                    true,
+                                )?;
+                                let idx = sprite_materials.len();
+                                sprite_materials.push(key);
+                                sprite_material_used.push(false);
+                                slot.insert(idx);
+                            }
+                        }
+                    }
+                }
+            }
+            if !particle_instances.is_empty() && !static_billboard_particle_hit {
+                particles::fill_frame_with_view(
+                    particle_instances,
+                    particles::ParticleView {
+                        camera: &view_camera,
+                        aspect: view_aspect,
+                        precomputed: Some((view_projection, view_frustum)),
+                    },
+                    &hidden_emitters,
+                    &effect_surfaces,
+                    &mut particle_frame,
+                )
+                .map_err(error)?;
+            }
+            let (decal_input, decal_output) = self.prepare_decals(
+                entities,
+                presence,
+                view_frustum,
+                &mut staging.containers.decal_source,
+                &mut particle_frame.billboards,
+            )?;
+            self.effects_receipts = [decal_input, decal_output, particle_triangles];
+            let (trail_statistics, needs_soft) = if trail_strips.is_empty() {
+                trail_scratch.vertices.clear();
+                (trails::Statistics::default(), false)
+            } else {
+                trails::fill_frame_sorted(
+                    trail_strips,
+                    &self.effective_camera(),
+                    self.aspect(),
+                    &hidden_emitters,
+                    &effect_surfaces,
+                    trail_scratch,
+                    &mut trail_chunks,
+                )
+                .map_err(error)?
+            };
+            trail_needs_soft_depth = needs_soft;
+            for chunk in trail_chunks.iter() {
+                if let Some(texture) = chunk.texture
+                    && !self.textures.contains_key(texture)
+                {
+                    return Err(missing_asset_error(
+                        "Trail texture",
+                        texture,
+                        "is not loaded",
+                    ));
+                }
+            }
+            self.trail_vertex_count = trail_scratch.vertices.len();
+            self.culled_trails = trail_statistics.culled_strips as u32;
+            self.trail_statistics = trail_statistics;
+            let mut trail_resized = false;
+            if trail_scratch.vertices.len() > self.trail_capacity {
+                self.trail_capacity = trail_scratch.vertices.len().next_power_of_two();
+                self.trail_buffer = trails_gpu::vertex_buffer(&self.device, self.trail_capacity);
+                trail_resized = true;
+            }
+            if self
+                .trail_upload_cache
+                .would_write(&trail_scratch.vertices, trail_resized)
+            {
+                if prior_view_in_encoder {
+                    self.flush_open_encoder(open_encoder);
+                    prior_view_in_encoder = false;
+                }
+                self.trail_upload_cache.write_if_changed(
+                    &self.queue,
+                    &self.trail_buffer,
+                    &trail_scratch.vertices,
+                    trail_resized,
+                );
+            }
+            if static_billboard_particle_hit {
+                #[cfg(test)]
+                {
+                    self.static_particle_cache.hits += 1;
+                }
+                self.particle_count = particle_instances.len();
+                self.particle_culled = self.static_particle_cache.culled;
+                self.culled_particles = self.static_particle_cache.frustum_culled;
+                self.particle_hidden = self.static_particle_cache.hidden;
+            } else {
+                self.particle_count = particle_instances.len();
+                self.particle_culled = particle_frame.culled;
+                self.culled_particles = particle_frame.frustum_culled as u32;
+                self.particle_hidden = particle_frame.hidden;
+            }
+            let particle_xy_only = xy_only_particle_eligible
+                && !static_billboard_particle_hit
+                && particle_frame.billboards.is_empty();
+            sprite_quads.extend(particle_frame.xy.drain(..));
+            // Every quad in `sprite_quads` was already clip-tested against `view_projection`
+            // during sprite/tilemap/batch/XY-particle extraction; skip redundant AABB rescanning.
+            self.sprite_culled_quads = (self.sprite_visibility.culled_sprites as u32)
+                .saturating_add(self.sprite_visibility.culled_tile_quads as u32);
+            sprites::sort_quads_with_scratch(
+                &mut sprite_quads,
+                &mut staging.containers.sprite_sort_keys,
+            );
+            // Cutout pixel sprites leave the transparent painter list for the opaque pass.
+            // The stable sort keeps painter order inside each group, and the cutout group
+            // follows the blend group so one instance buffer serves both.
+            let blend_count = if presence.pixel_sprite {
+                let is_cutout = |quad: &sprites::Quad<'_>| quad.instance.pixel[2] > 0.5;
+                if sprite_quads.iter().any(is_cutout) {
+                    sprite_quads.sort_by_key(is_cutout);
+                    sprite_quads.partition_point(|quad| !is_cutout(quad))
+                } else {
+                    sprite_quads.len()
+                }
+            } else {
+                sprite_quads.len()
+            };
+            for quad in &mut sprite_quads[blend_count..] {
+                quad.instance.pixel[3] = self.outline_frame.owner(quad.entity).unwrap_or(0) as f32;
+            }
+            let mut xy_merge_order: BorrowedVecLease<
+                '_,
+                trails::XyMergeEntry<'static>,
+                trails::XyMergeEntry<'_>,
+            > = BorrowedVecLease::new(&mut staging.containers.xy_merge_order);
+            fill_xy_draws(
+                &sprite_quads[..blend_count],
+                &trail_chunks,
+                &mut xy_draws,
+                &mut xy_merge_order,
+            );
+            fill_quad_batches(
+                &sprite_quads[blend_count..],
+                blend_count as u32,
+                &mut cutout_batches,
+            );
+            // Validate textures once per draw batch (and per billboard particle) instead of
+            // repeating up to 65,536 hashmap lookups per quad.
+            for draw in xy_draws.iter() {
+                if let trails::XyDraw::Quads(batch) = draw
+                    && let Some(texture) = batch.texture
+                    && !self.textures.contains_key(texture)
+                {
+                    return Err(missing_asset_error(
+                        "Quad texture",
+                        texture,
+                        "is not loaded",
+                    ));
+                }
+            }
+            for batch in cutout_batches.iter() {
+                if let Some(texture) = batch.texture
+                    && !self.textures.contains_key(texture)
+                {
+                    return Err(missing_asset_error(
+                        "Quad texture",
+                        texture,
+                        "is not loaded",
+                    ));
+                }
+            }
+            for billboard in &particle_frame.billboards {
+                if let Some(texture) = billboard.quad.texture
+                    && !self.textures.contains_key(texture)
+                {
+                    return Err(missing_asset_error(
+                        "Quad texture",
+                        texture,
+                        "is not loaded",
+                    ));
+                }
+            }
+            self.upload_sprite_quads(
+                &sprite_quads,
+                &xy_draws,
+                &mut staging.uploads.sprites,
+                open_encoder,
+                &mut prior_view_in_encoder,
+            );
+            if static_sprite_batch_eligible {
+                self.static_sprite_batch_cache.valid = true;
+                self.static_sprite_batch_cache.sprite_batches_revision =
+                    self.sprite_batches_revision;
+                self.static_sprite_batch_cache.view_projection_bits = view_projection_bits;
+                self.static_sprite_batch_cache.textures_generation = self.textures_generation;
+                self.static_sprite_batch_cache.sprite_buffer_write_gen =
+                    self.sprite_buffer_write_gen;
+                self.static_sprite_batch_cache.statistics = self.sprite_visibility;
+                self.static_sprite_batch_cache.sprite_count = self.sprite_count;
+                self.static_sprite_batch_cache.sprite_batch_count = self.sprite_batch_count;
+                self.static_sprite_batch_cache.draws.clear();
+                for draw in xy_draws.iter() {
+                    if let trails::XyDraw::Quads(batch) = draw {
+                        let texture_batch_idx = batch.texture.and_then(|tex| {
+                            sprite_batches
+                                .batches
+                                .iter()
+                                .position(|b| b.texture.as_str() == tex)
+                                .map(|i| i as u32)
+                        });
+                        self.static_sprite_batch_cache
+                            .draws
+                            .push(CachedSpriteBatchDraw {
+                                texture_batch_idx,
+                                linear: batch.linear,
+                                additive: batch.additive,
+                                start: batch.start,
+                                end: batch.end,
+                            });
+                    }
+                }
+            } else if particle_xy_only
+                && effect_surfaces.len() <= u16::MAX as usize
+                && particle_instances.len() <= u32::MAX as usize
+            {
+                self.static_particle_cache.scratch_draws.clear();
+                let mut all_mappable = true;
+                for draw in xy_draws.iter() {
+                    let trails::XyDraw::Quads(batch) = draw else {
+                        all_mappable = false;
+                        break;
+                    };
+                    let sample_particle_idx = match batch.texture {
+                        None => u32::MAX,
+                        Some(tex) => {
+                            let Some(pos) = particle_instances
+                                .iter()
+                                .position(|p| p.texture.as_deref() == Some(tex))
+                            else {
+                                all_mappable = false;
+                                break;
+                            };
+                            pos as u32
+                        }
+                    };
+                    let surface_idx = match batch.surface {
+                        None => None,
+                        Some(surf) => {
+                            let Some(pos) = effect_surfaces
+                                .iter()
+                                .position(|&(_, s)| std::ptr::eq(s, surf))
+                            else {
+                                all_mappable = false;
+                                break;
+                            };
+                            Some(pos as u16)
+                        }
+                    };
+                    self.static_particle_cache
+                        .scratch_draws
+                        .push(CachedParticleBatchDraw {
+                            sample_particle_idx,
+                            surface_idx,
+                            additive: batch.additive,
+                            start: batch.start,
+                            end: batch.end,
+                        });
+                }
+                if all_mappable {
+                    let store_lookup = StaticParticleLookup {
+                        buffer_write_gen: self.sprite_buffer_write_gen,
+                        ..static_xy_particle_lookup
+                    };
+                    self.static_particle_cache.store_from_scratch(
+                        true,
+                        particle_instances,
+                        &store_lookup,
+                        (
+                            self.sprite_count,
+                            self.particle_culled,
+                            self.culled_particles,
+                            self.particle_hidden,
+                        ),
+                    );
+                }
             }
         }
-        for batch in cutout_batches.iter() {
-            if let Some(texture) = batch.texture
-                && !self.textures.contains_key(texture)
-            {
-                return Err(missing_asset_error(
-                    "Quad texture",
-                    texture,
-                    "is not loaded",
-                ));
-            }
-        }
-        for billboard in &particle_frame.billboards {
-            if let Some(texture) = billboard.quad.texture
-                && !self.textures.contains_key(texture)
-            {
-                return Err(missing_asset_error(
-                    "Quad texture",
-                    texture,
-                    "is not loaded",
-                ));
-            }
-        }
-        self.upload_sprite_quads(&sprite_quads, &xy_draws, &mut staging.uploads.sprites);
         self.skin_draws = 0;
         self.toon_row_clamped.set(0);
         self.skin_vertices = 0;
@@ -465,14 +909,6 @@ impl SceneRenderer {
         self.morph_vertices = 0;
         self.lod_culled = 0;
         self.dither_skipped = 0;
-        self.mesh_lod_receipts.clear();
-        self.terrain_receipts.clear();
-        self.environment_receipts.begin_view();
-        let environment = if presence.environment {
-            environment::frame(entities).map_err(error)?
-        } else {
-            environment::Frame::default()
-        };
         #[cfg(feature = "allocation-tracing")]
         work.stage(1);
         // Ordinary entities are already complete projections. Only mesh LOD
@@ -482,7 +918,22 @@ impl SceneRenderer {
             && entities
                 .iter()
                 .any(|e| e.mesh_lod.is_some() && e.instance_set.is_none());
-        let selected_meshes = if has_entity_mesh_lod {
+        let can_share_mesh_prep = multi_view
+            && !has_entity_mesh_lod
+            && !presence.lod
+            && !presence.terrain
+            && !presence.skin
+            && !presence.morph
+            && mesh_particles.is_empty();
+        let mesh_key = (
+            entities.as_ptr() as usize,
+            entities.len(),
+            exclude_view_textures,
+        );
+        let mesh_prep_hit = can_share_mesh_prep
+            && self.frame_prep.opaque_batches_final
+            && self.frame_prep.mesh_key == Some(mesh_key);
+        let selected_meshes = if !mesh_prep_hit && has_entity_mesh_lod {
             selection::Selection::new(entities, |e| {
                 (e.active
                     && !(exclude_view_textures && e.view_texture.is_some())
@@ -503,52 +954,155 @@ impl SceneRenderer {
         let camera_frustum = (!view_camera.flat_2d).then_some(view_frustum).flatten();
         #[cfg(feature = "allocation-tracing")]
         work.stage(2);
-        let prepared_storage = if !has_entity_mesh_lod {
-            self.prepare_entity_transforms(entities, multi_view);
-            (self.prepared_transforms_key == Some((entities.as_ptr() as usize, entities.len())))
-                .then(|| std::mem::take(&mut self.prepared_transforms))
+        let (
+            static_count,
+            opaque_instance_end,
+            opaque_batch_end,
+            opaque_bounds_end,
+            transparent_range_start,
+        ) = if mesh_prep_hit {
+            #[cfg(test)]
+            {
+                self.frame_prep.mesh_prep_hits += 1;
+            }
+            self.dither_skipped = self.frame_prep.dither_skipped;
+            self.toon_row_clamped.set(self.frame_prep.toon_row_clamped);
+            self.mesh_lod_receipts.clear();
+            self.terrain_receipts.clear();
+            let cam_eye = view_camera.eye();
+            let view_direction = (view_camera.target - cam_eye).normalize();
+            transparent.reserve(self.frame_prep.transparent_meshes.len());
+            for item in &self.frame_prep.transparent_meshes {
+                transparent.push((
+                    (item.draw_center - cam_eye).dot(view_direction),
+                    (
+                        item.geometry,
+                        item.material,
+                        item.skin,
+                        item.instance,
+                        entities[item.entity_index].id.as_str(),
+                        item.part_index,
+                    ),
+                ));
+            }
+            #[cfg(feature = "allocation-tracing")]
+            work.stage(3);
+            let opaque_instance_end = self.frame_prep.opaque_instance_end;
+            let view_transparent_count = transparent.len();
+            if opaque_instance_end + view_transparent_count > 50_000 {
+                return Err(error(
+                    "Renderer exceeds the 50,000 primitive-instance budget",
+                ));
+            }
+            if !prior_view_in_encoder
+                || self.frame_prep.live_instance_end + view_transparent_count > 50_000
+            {
+                if prior_view_in_encoder {
+                    self.flush_open_encoder(open_encoder);
+                    prior_view_in_encoder = false;
+                }
+                staging.uploads.meshes.truncate(opaque_instance_end);
+                self.frame_prep.live_instance_end = opaque_instance_end;
+            }
+            let transparent_range_start = staging.uploads.meshes.len();
+            (
+                self.frame_prep.static_count,
+                opaque_instance_end,
+                self.frame_prep.opaque_batch_end,
+                self.frame_prep.opaque_bounds_end,
+                transparent_range_start,
+            )
         } else {
-            None
+            staging.uploads.meshes.clear();
+            staging.containers.batches.clear();
+            staging.containers.instance_world_bounds.clear();
+            self.frame_prep.opaque_batches_final = false;
+            self.frame_prep.scene_caster_cache = None;
+            self.environment_receipts.begin_view();
+            if presence.morph && prior_view_in_encoder {
+                self.flush_open_encoder(open_encoder);
+                prior_view_in_encoder = false;
+            }
+            let mut env_probes: BorrowedVecLease<
+                '_,
+                environment::Probe<'static>,
+                environment::Probe<'_>,
+            > = BorrowedVecLease::new(&mut staging.containers.environment_probes);
+            let environment = if presence.environment {
+                let env_vec = std::mem::take(&mut env_probes.active);
+                environment::frame_with_probes(entities, env_vec).map_err(error)?
+            } else {
+                environment::Frame::default()
+            };
+            let prepared_storage = if !has_entity_mesh_lod {
+                self.prepare_entity_transforms(entities, multi_view);
+                (self.prepared_transforms_key == Some((entities.as_ptr() as usize, entities.len())))
+                    .then(|| std::mem::take(&mut self.prepared_transforms))
+            } else {
+                None
+            };
+            let mut shared_transparent = if can_share_mesh_prep && preserve_for_next_view {
+                let mut v = std::mem::take(&mut self.frame_prep.transparent_meshes);
+                v.clear();
+                Some(v)
+            } else {
+                None
+            };
+            let collect_result = self.collect_mesh_draws(
+                &selected_meshes,
+                prepared_storage.as_deref(),
+                mesh_particles,
+                exclude_view_textures,
+                &environment,
+                &mut MeshCollectBuffers {
+                    group_map: &mut staging.containers.group_map,
+                    group_keys: &mut staging.containers.group_keys,
+                    group_lists: &mut staging.containers.group_lists,
+                    transparent: &mut transparent,
+                    shared_transparent: shared_transparent.as_mut(),
+                    pending_skins: &mut pending_skins,
+                    skin_scratch: &mut staging.containers.skin_scratch,
+                    camera_frustum: camera_frustum.as_ref(),
+                },
+            );
+            if let Some(storage) = prepared_storage {
+                self.prepared_transforms = storage;
+            }
+            if let Some(st) = shared_transparent {
+                self.frame_prep.transparent_meshes = st;
+            }
+            collect_result?;
+            #[cfg(feature = "allocation-tracing")]
+            work.stage(3);
+            let static_count = self.build_opaque_batches(
+                entities,
+                presence,
+                &environment,
+                &mut OpaqueBatchBuffers {
+                    group_keys: &staging.containers.group_keys,
+                    group_lists: &mut staging.containers.group_lists,
+                    group_order: &mut staging.containers.group_order,
+                    instances: &mut staging.uploads.meshes,
+                    batches: &mut staging.containers.batches,
+                    instance_world_bounds: &mut staging.containers.instance_world_bounds,
+                    bounds_spans: &mut staging.containers.bounds_spans,
+                },
+            )?;
+            env_probes.active = environment.into_probes();
+            let opaque_instance_end = staging.uploads.meshes.len();
+            let opaque_batch_end = staging.containers.batches.len();
+            let opaque_bounds_end = staging.containers.instance_world_bounds.len();
+            (
+                static_count,
+                opaque_instance_end,
+                opaque_batch_end,
+                opaque_bounds_end,
+                opaque_instance_end,
+            )
         };
-        let collect_result = self.collect_mesh_draws(
-            &selected_meshes,
-            prepared_storage.as_deref(),
-            mesh_particles,
-            exclude_view_textures,
-            &environment,
-            &mut MeshCollectBuffers {
-                group_map: &mut staging.containers.group_map,
-                group_keys: &mut staging.containers.group_keys,
-                group_lists: &mut staging.containers.group_lists,
-                transparent: &mut transparent,
-                pending_skins: &mut pending_skins,
-                skin_scratch: &mut staging.containers.skin_scratch,
-                camera_frustum: camera_frustum.as_ref(),
-            },
-        );
-        if let Some(storage) = prepared_storage {
-            self.prepared_transforms = storage;
-        }
-        collect_result?;
-        #[cfg(feature = "allocation-tracing")]
-        work.stage(3);
-        let static_count = self.build_opaque_batches(
-            entities,
-            presence,
-            &environment,
-            &mut OpaqueBatchBuffers {
-                group_keys: &staging.containers.group_keys,
-                group_lists: &mut staging.containers.group_lists,
-                group_order: &mut staging.containers.group_order,
-                instances: &mut staging.uploads.meshes,
-                batches: &mut staging.containers.batches,
-                instance_world_bounds: &mut staging.containers.instance_world_bounds,
-                bounds_spans: &mut staging.containers.bounds_spans,
-            },
-        )?;
-        let opaque_instance_end = staging.uploads.meshes.len();
         #[cfg(feature = "allocation-tracing")]
         work.stage(4);
+        let view_transparent_mesh_count = transparent.len();
         let mut transparent_order: BorrowedVecLease<
             '_,
             particles::TransparentEntry<'static>,
@@ -560,54 +1114,245 @@ impl SceneRenderer {
             TransparentDraw<'_>,
         > = BorrowedVecLease::new(&mut staging.containers.transparent_draws);
         let weighted = target.oit.is_some();
-        self.build_transparent_draws(&mut TransparentBuildBuffers {
-            entities,
-            gpu_visible: &gpu_visible,
-            transparent: &mut transparent,
-            transparent_order: &mut transparent_order,
-            transparent_sort_order: &mut staging.containers.transparent_sort_order,
-            transparent_draws: &mut transparent_draws,
-            batches: &mut staging.containers.batches,
-            instances: &mut staging.uploads.meshes,
-            instance_world_bounds: &mut staging.containers.instance_world_bounds,
-            billboards: &particle_frame.billboards,
-            billboard_instances: &mut staging.uploads.billboards,
-            trail_chunks: &trail_chunks,
-            xy_draws: &xy_draws,
-            weighted,
-        })?;
+        if (static_billboard_particle_hit || same_view_billboard_hit) && transparent.is_empty() {
+            let source_draws = if same_view_billboard_hit {
+                &self.frame_prep.same_view_xy_draws
+            } else {
+                &self.static_particle_cache.draws
+            };
+            transparent_draws.extend(source_draws.iter().map(|d| {
+                TransparentDraw::Particles(sprites::QuadBatch {
+                    surface: d.surface_idx.map(|i| effect_surfaces[i as usize].1),
+                    normal_texture: None,
+                    emissive_texture: None,
+                    receiver_material: sprites::SpriteReceiverMaterial::default(),
+                    texture: if d.sample_particle_idx == u32::MAX {
+                        None
+                    } else {
+                        particle_instances[d.sample_particle_idx as usize]
+                            .texture
+                            .as_deref()
+                    },
+                    linear: true,
+                    additive: d.additive,
+                    start: d.start,
+                    end: d.end,
+                })
+            }));
+            self.trail_batch_count = 0;
+            self.particle_batch_count = transparent_draws.len();
+        } else {
+            let transparent_was_empty = transparent.is_empty();
+            self.build_transparent_draws(
+                &mut TransparentBuildBuffers {
+                    entities,
+                    gpu_visible: &gpu_visible,
+                    transparent: &mut transparent,
+                    transparent_order: &mut transparent_order,
+                    transparent_sort_order: &mut staging.containers.transparent_sort_order,
+                    transparent_draws: &mut transparent_draws,
+                    batches: &mut staging.containers.batches,
+                    instances: &mut staging.uploads.meshes,
+                    instance_world_bounds: &mut staging.containers.instance_world_bounds,
+                    billboards: &particle_frame.billboards,
+                    billboard_instances: &mut staging.uploads.billboards,
+                    trail_chunks: &trail_chunks,
+                    xy_draws: &xy_draws,
+                    weighted,
+                },
+                open_encoder,
+                &mut prior_view_in_encoder,
+            )?;
+            if billboard_only_particle_eligible
+                && transparent_was_empty
+                && particle_frame.xy.is_empty()
+                && !particle_frame.billboards.is_empty()
+                && effect_surfaces.len() <= u16::MAX as usize
+                && particle_instances.len() <= u32::MAX as usize
+                && !weighted
+            {
+                self.static_particle_cache.scratch_draws.clear();
+                let mut all_mappable = true;
+                for draw in transparent_draws.iter() {
+                    let TransparentDraw::Particles(batch) = draw else {
+                        all_mappable = false;
+                        break;
+                    };
+                    let sample_particle_idx = match batch.texture {
+                        None => u32::MAX,
+                        Some(tex) => {
+                            let Some(pos) = particle_instances
+                                .iter()
+                                .position(|p| p.texture.as_deref() == Some(tex))
+                            else {
+                                all_mappable = false;
+                                break;
+                            };
+                            pos as u32
+                        }
+                    };
+                    let surface_idx = match batch.surface {
+                        None => None,
+                        Some(surf) => {
+                            let Some(pos) = effect_surfaces
+                                .iter()
+                                .position(|&(_, s)| std::ptr::eq(s, surf))
+                            else {
+                                all_mappable = false;
+                                break;
+                            };
+                            Some(pos as u16)
+                        }
+                    };
+                    self.static_particle_cache
+                        .scratch_draws
+                        .push(CachedParticleBatchDraw {
+                            sample_particle_idx,
+                            surface_idx,
+                            additive: batch.additive,
+                            start: batch.start,
+                            end: batch.end,
+                        });
+                }
+                if all_mappable {
+                    let store_lookup = StaticParticleLookup {
+                        buffer_write_gen: self.particle_buffer_write_gen,
+                        ..static_billboard_particle_lookup
+                    };
+                    self.static_particle_cache.store_from_scratch(
+                        false,
+                        particle_instances,
+                        &store_lookup,
+                        (
+                            staging.uploads.billboards.len() as u32,
+                            self.particle_culled,
+                            self.culled_particles,
+                            self.particle_hidden,
+                        ),
+                    );
+                }
+            }
+        }
         #[cfg(feature = "allocation-tracing")]
         work.stage(5);
-        self.resolve_view_materials(
-            settings,
-            &mut MaterialResolveBuffers {
-                batches: &mut staging.containers.batches,
-                xy_draws: &xy_draws,
-                cutout_batches: &cutout_batches,
-                transparent_draws: &transparent_draws,
-                sprite_materials,
-                sprite_material_used,
-                sprite_material_cache,
-                xy_materials: &mut staging.containers.xy_materials,
-                cutout_materials: &mut staging.containers.cutout_materials,
-                transparent_materials: &mut staging.containers.transparent_materials,
-                material_keys: &mut staging.containers.material_keys,
-                post_materials: &mut staging.containers.post_materials,
-                sprite_material_slots: &mut staging.containers.sprite_material_slots,
-                post_material_slots: &mut staging.containers.post_material_slots,
-            },
-        )?;
+        let mesh_only_this_view = xy_draws.is_empty()
+            && cutout_batches.is_empty()
+            && settings.effects.is_empty()
+            && !transparent_draws
+                .iter()
+                .any(|d| !matches!(d, TransparentDraw::Mesh(_)));
+        let can_skip_mesh_materials = mesh_prep_hit
+            && self.frame_prep.mesh_only_materials
+            && mesh_only_this_view
+            && self.materials.generation() == self.frame_prep.materials_generation;
+        let can_skip_same_view_xy_materials = same_view_xy_materials_reused
+            && staging.containers.batches.is_empty()
+            && cutout_batches.is_empty()
+            && settings.effects.is_empty()
+            && self.materials.generation() == self.frame_prep.same_view_materials_generation
+            && ((same_view_xy_hit && transparent_draws.is_empty())
+                || (same_view_billboard_hit && xy_draws.is_empty()));
+        if can_skip_mesh_materials {
+            for batch in &mut staging.containers.batches[opaque_batch_end..] {
+                batch.material_slot = self.materials.slot(&batch.material);
+            }
+            staging
+                .containers
+                .transparent_materials
+                .resize(transparent_draws.len(), None);
+        } else if can_skip_same_view_xy_materials {
+            staging
+                .containers
+                .xy_materials
+                .extend_from_slice(&self.frame_prep.same_view_xy_materials);
+            staging
+                .containers
+                .transparent_materials
+                .extend_from_slice(&self.frame_prep.same_view_transparent_materials);
+            sprite_materials.extend_from_slice(&self.frame_prep.same_view_sprite_materials);
+            staging
+                .containers
+                .sprite_material_slots
+                .extend_from_slice(&self.frame_prep.same_view_sprite_material_slots);
+        } else {
+            self.resolve_view_materials(
+                settings,
+                &mut MaterialResolveBuffers {
+                    batches: &mut staging.containers.batches,
+                    xy_draws: &xy_draws,
+                    cutout_batches: &cutout_batches,
+                    transparent_draws: &transparent_draws,
+                    sprite_materials,
+                    sprite_material_used,
+                    sprite_material_cache,
+                    xy_materials: &mut staging.containers.xy_materials,
+                    cutout_materials: &mut staging.containers.cutout_materials,
+                    transparent_materials: &mut staging.containers.transparent_materials,
+                    material_keys: &mut staging.containers.material_keys,
+                    post_materials: &mut staging.containers.post_materials,
+                    sprite_material_slots: &mut staging.containers.sprite_material_slots,
+                    post_material_slots: &mut staging.containers.post_material_slots,
+                },
+                open_encoder,
+                &mut prior_view_in_encoder,
+            )?;
+            let can_cache_same_view = preserve_for_next_view
+                && xy_only_particle_eligible
+                && staging.containers.batches.is_empty()
+                && cutout_batches.is_empty()
+                && settings.effects.is_empty()
+                && self.static_particle_cache.valid
+                && ((self.static_particle_cache.is_xy_only && transparent_draws.is_empty())
+                    || (!self.static_particle_cache.is_xy_only && xy_draws.is_empty()));
+            if can_cache_same_view {
+                self.frame_prep.same_view_xy_key = Some(same_view_xy_key);
+                self.frame_prep.same_view_particle_is_xy = self.static_particle_cache.is_xy_only;
+                self.frame_prep.same_view_xy_draws.clear();
+                self.frame_prep
+                    .same_view_xy_draws
+                    .extend_from_slice(&self.static_particle_cache.draws);
+                self.frame_prep.same_view_xy_materials.clear();
+                self.frame_prep
+                    .same_view_xy_materials
+                    .extend_from_slice(&staging.containers.xy_materials);
+                self.frame_prep.same_view_transparent_materials.clear();
+                self.frame_prep
+                    .same_view_transparent_materials
+                    .extend_from_slice(&staging.containers.transparent_materials);
+                self.frame_prep.same_view_sprite_materials.clear();
+                self.frame_prep
+                    .same_view_sprite_materials
+                    .extend_from_slice(sprite_materials);
+                self.frame_prep.same_view_sprite_material_slots.clear();
+                self.frame_prep
+                    .same_view_sprite_material_slots
+                    .extend_from_slice(&staging.containers.sprite_material_slots);
+                self.frame_prep.same_view_materials_generation = self.materials.generation();
+                self.frame_prep.same_view_sprite_count = self.sprite_count;
+                self.frame_prep.same_view_sprite_batch_count = self.sprite_batch_count;
+                self.frame_prep.same_view_particle_counts = (
+                    self.particle_count,
+                    self.particle_culled,
+                    self.culled_particles,
+                    self.particle_hidden,
+                );
+            }
+        }
         let instances = &staging.uploads.meshes;
         let batches = &staging.containers.batches;
-        if instances.len() > 50_000 {
+        if opaque_instance_end + view_transparent_mesh_count > 50_000 {
             return Err(error(
                 "Renderer exceeds the 50,000 primitive-instance budget",
             ));
         }
-        self.mesh_instance_count = instances.len() + static_count;
+        self.mesh_instance_count = opaque_instance_end + view_transparent_mesh_count + static_count;
         self.mesh_batch_count = batches.len();
         let mut instance_resized = false;
         if instances.len() > self.instance_capacity {
+            if prior_view_in_encoder {
+                self.flush_open_encoder(open_encoder);
+                prior_view_in_encoder = false;
+            }
             self.instance_capacity = instances.len().next_power_of_two();
             self.instance_buffer = instance_buffer(
                 &self.device,
@@ -617,19 +1362,63 @@ impl SceneRenderer {
             self.instance_buffer_generation = self.instance_buffer_generation.wrapping_add(1);
             instance_resized = true;
         }
-        let (instances_changed, opaque_instances_changed) =
-            self.instance_upload_cache.write_if_changed_with_prefix(
+        if mesh_prep_hit && !instance_resized {
+            if self.instance_upload_cache.write_tail_if_changed(
                 &self.queue,
                 &self.instance_buffer,
                 instances,
-                opaque_instance_end,
-                instance_resized,
-            );
-        if instances_changed {
-            self.instance_data_revision = self.instance_data_revision.wrapping_add(1);
-        }
-        if opaque_instances_changed {
-            self.opaque_instance_data_revision = self.opaque_instance_data_revision.wrapping_add(1);
+                transparent_range_start,
+                false,
+            ) {
+                self.instance_data_revision = self.instance_data_revision.wrapping_add(1);
+            }
+            self.frame_prep.live_instance_end = instances.len();
+        } else {
+            if prior_view_in_encoder
+                && self
+                    .instance_upload_cache
+                    .would_write(instances, instance_resized)
+            {
+                self.flush_open_encoder(open_encoder);
+                prior_view_in_encoder = false;
+            }
+            let (instances_changed, opaque_instances_changed) =
+                self.instance_upload_cache.write_if_changed_with_prefix(
+                    &self.queue,
+                    &self.instance_buffer,
+                    instances,
+                    opaque_instance_end,
+                    instance_resized,
+                );
+            if instances_changed {
+                self.instance_data_revision = self.instance_data_revision.wrapping_add(1);
+            }
+            if opaque_instances_changed {
+                self.opaque_instance_data_revision =
+                    self.opaque_instance_data_revision.wrapping_add(1);
+            }
+            if can_share_mesh_prep && preserve_for_next_view && !mesh_prep_hit {
+                self.frame_prep.mesh_key = Some(mesh_key);
+                self.frame_prep.opaque_instance_end = opaque_instance_end;
+                self.frame_prep.opaque_batch_end = opaque_batch_end;
+                self.frame_prep.opaque_bounds_end = opaque_bounds_end;
+                self.frame_prep.live_instance_end = instances.len();
+                self.frame_prep.opaque_batches_final = true;
+                self.frame_prep.has_lod_chain = batches[..opaque_batch_end]
+                    .iter()
+                    .any(|b| b.lod_chain.is_some());
+                self.frame_prep.static_count = static_count;
+                self.frame_prep.dither_skipped = self.dither_skipped;
+                self.frame_prep.toon_row_clamped = self.toon_row_clamped.get();
+                self.frame_prep.materials_generation = self.materials.generation();
+                self.frame_prep.mesh_only_materials = mesh_only_this_view;
+                #[cfg(test)]
+                {
+                    self.frame_prep.mesh_prep_builds += 1;
+                }
+            } else if mesh_prep_hit {
+                self.frame_prep.live_instance_end = instances.len();
+            }
         }
         let shadow_plan = self.prepare_lighting_and_uniforms(
             entities,
@@ -641,6 +1430,8 @@ impl SceneRenderer {
                 lighting2d_active,
                 lighting2d_scratch: staging.containers.lighting2d_scratch.as_deref(),
             },
+            open_encoder,
+            &mut prior_view_in_encoder,
         )?;
         let lines = &mut staging.containers.lines;
         let grid_count = self.fill_editor_lines(entities, exclude_view_textures, lines);
@@ -662,16 +1453,24 @@ impl SceneRenderer {
         let debug_depth_end = lines.len() as u32;
         lines.extend_from_slice(&debug.overlay);
         let has_debug_lines = !debug.depth.is_empty() || !debug.overlay.is_empty();
-        self.line_upload_cache
-            .write_if_changed(&self.queue, &self.line_buffer, lines, false);
+        if self.line_upload_cache.would_write(lines, false) {
+            if prior_view_in_encoder {
+                self.flush_open_encoder(open_encoder);
+                prior_view_in_encoder = false;
+            }
+            self.line_upload_cache
+                .write_if_changed(&self.queue, &self.line_buffer, lines, false);
+        }
         let line_counts = OverlayLineCounts {
             grid_count,
             editor_count,
             debug_depth_end,
             total_lines: lines.len() as u32,
         };
-        self.scene_bvh
-            .sync(batches, &staging.containers.instance_world_bounds);
+        if !mesh_prep_hit {
+            self.scene_bvh
+                .sync(batches, &staging.containers.instance_world_bounds);
+        }
         if !pending_skins.is_empty() {
             let shadow_frustums = &mut staging.containers.skin_shadow_frustums;
             shadow_frustums.clear();
@@ -692,15 +1491,13 @@ impl SceneRenderer {
                 camera_frustum.as_ref(),
                 shadow_frustums,
                 &mut staging.containers.skin_scratch,
+                open_encoder,
+                &mut prior_view_in_encoder,
             )?;
         }
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Scene frame"),
-            });
         self.encode_shadow_passes(
-            &mut encoder,
+            open_encoder,
+            &mut prior_view_in_encoder,
             &shadow_plan,
             shadows::ShadowSceneData {
                 batches,
@@ -743,7 +1540,8 @@ impl SceneRenderer {
             (0, 0)
         };
         self.prepare_gpu_cull(
-            &mut encoder,
+            open_encoder,
+            &mut prior_view_in_encoder,
             batches::CameraGpuCullRequest {
                 batches,
                 visible_opaque,
@@ -753,6 +1551,32 @@ impl SceneRenderer {
                 has_outline_pass: target.outline.is_some(),
             },
         );
+        if presence.gpu_particles && prior_view_in_encoder {
+            self.flush_open_encoder(open_encoder);
+            prior_view_in_encoder = false;
+        }
+        if self.sky_settings.enabled && prior_view_in_encoder {
+            let sky_params = sky::SkyParams {
+                sky: &self.sky_settings,
+                light_direction: self.light_direction,
+                light_color: self.light_color,
+                fog_sun_scatter: self.fog_sun_scatter,
+                view_projection: self.view_projection,
+                eye: self.effective_camera().eye(),
+                time_seconds: self.presentation_time,
+            };
+            if self.sky_pass.would_upload(&sky_params) {
+                self.flush_open_encoder(open_encoder);
+                prior_view_in_encoder = false;
+            }
+        }
+        let _ = prior_view_in_encoder;
+        let mut encoder = open_encoder.take().unwrap_or_else(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Scene frame"),
+                })
+        });
         self.encode_opaque_prepass(
             &mut encoder,
             &PrepassContext {
@@ -845,12 +1669,8 @@ impl SceneRenderer {
             &staging.containers.post_material_slots,
             line_counts,
         );
-        if submit_now {
-            self.queue.submit([encoder.finish()]);
-            Ok(None)
-        } else {
-            Ok(Some(encoder))
-        }
+        *open_encoder = Some(encoder);
+        Ok(())
     }
 
     /// Compute, validate, and upload compact active-joint palettes ONLY for skinned characters
@@ -862,6 +1682,8 @@ impl SceneRenderer {
         camera_frustum: Option<&gpu_bounds::FrustumPlanes>,
         shadow_frustums: &[gpu_bounds::FrustumPlanes],
         skin_scratch: &mut Vec<Mat4>,
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+        prior_view_in_encoder: &mut bool,
     ) -> Result<(), RenderError> {
         let mut uploaded = 0usize;
         let mut skipped_unchanged = 0usize;
@@ -945,6 +1767,10 @@ impl SceneRenderer {
             uploaded += 1;
         }
 
+        if uploaded > 0 && *prior_view_in_encoder {
+            self.flush_open_encoder(open_encoder);
+            *prior_view_in_encoder = false;
+        }
         let (bytes_uploaded, resized) =
             self.skin_pool
                 .flush_dirty(&self.device, &self.queue, &self.skin_layout);

@@ -2304,3 +2304,532 @@ fn static_shadow_map_cache_invalidates_on_skinned_caster_animation_and_skips_whe
     assert!(cached.fault.lock().unwrap().is_none());
     assert!(reference.fault.lock().unwrap().is_none());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn upload_cache_partial_prefix_and_disjoint_tail_invariants() {
+    let Ok(renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([16, 16])) else {
+        return;
+    };
+    let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("UploadCache unit test buffer"),
+        size: 64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: false,
+    });
+    let mut cache: UploadCache<u32> = UploadCache::default();
+
+    // Initial write: both changed and prefix_changed are true.
+    let v0 = [1u32, 2, 3, 4, 10, 20];
+    assert!(cache.would_write(&v0, true));
+    assert_eq!(
+        cache.write_if_changed_with_prefix(&renderer.queue, &buffer, &v0, 4, true),
+        (true, true)
+    );
+    assert!(!cache.would_write(&v0, false));
+    assert_eq!(
+        cache.write_if_changed_with_prefix(&renderer.queue, &buffer, &v0, 4, false),
+        (false, false)
+    );
+
+    // Tail-only mutation (prefix [0..4] identical): partial suffix write, prefix_changed = false.
+    let v1 = [1u32, 2, 3, 4, 20, 10];
+    assert!(cache.would_write(&v1, false));
+    assert_eq!(
+        cache.write_if_changed_with_prefix(&renderer.queue, &buffer, &v1, 4, false),
+        (true, false)
+    );
+    assert_eq!(
+        cache.write_if_changed_with_prefix(&renderer.queue, &buffer, &v1, 4, false),
+        (false, false)
+    );
+
+    // Disjoint second-view tail [6..8] appended after [0..6]: uploads only [6..8], skips on repeat.
+    let v1_ext = [1u32, 2, 3, 4, 20, 10, 30, 40];
+    assert!(cache.write_tail_if_changed(&renderer.queue, &buffer, &v1_ext, 6, false));
+    assert!(!cache.write_tail_if_changed(&renderer.queue, &buffer, &v1_ext, 6, false));
+    // First-view slice [0..6] is STILL cached unchanged!
+    assert_eq!(
+        cache.write_if_changed_with_prefix(&renderer.queue, &buffer, &v1, 4, false),
+        (false, false)
+    );
+
+    // Prefix mutation triggers full rewrite and prefix_changed = true.
+    let v2 = [9u32, 2, 3, 4, 20, 10];
+    assert_eq!(
+        cache.write_if_changed_with_prefix(&renderer.queue, &buffer, &v2, 4, false),
+        (true, true)
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn multiview_shared_frame_prep_and_single_encoder_match_and_invalidate() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.45,
+                "pitch": 0.4,
+                "distance": 14.0,
+                "ortho_height": 10.0,
+                "fov_y": 0.8,
+                "near": 0.1,
+                "far": 80.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let make_pipeline = |v0_yaw: f64| {
+        serde_json::json!({
+            "hdr": "off",
+            "environment": {
+                "light_direction": [0.55, 0.8, 0.25],
+                "light_color": [3.5, 3.4, 3.2],
+                "ambient": [0.2, 0.22, 0.26],
+                "fog_density": 0.0,
+                "shadows": true,
+                "shadow": {
+                    "bounds": { "center": [0.0, 0.0, 0.0], "radius": 18.0 },
+                    "map_size": 512,
+                    "snap": true,
+                    "cascades": 2,
+                    "cascade_split": 0.3,
+                    "cascade_blend": 0.1
+                }
+            },
+            "views": [
+                {
+                    "id": "v0",
+                    "size": [32, 32],
+                    "camera": {
+                        "projection": "perspective",
+                        "target": [0.0, 0.0, 0.0],
+                        "yaw": v0_yaw,
+                        "pitch": 0.45,
+                        "distance": 12.0,
+                        "ortho_height": 10.0,
+                        "fov_y": 0.8,
+                        "near": 0.1,
+                        "far": 80.0
+                    },
+                    "rect": [0.0, 0.0, 0.5, 0.5]
+                },
+                {
+                    "id": "v1",
+                    "size": [32, 32],
+                    "camera": {
+                        "projection": "perspective",
+                        "target": [3.0, 0.0, -3.0],
+                        "yaw": 0.9,
+                        "pitch": 0.5,
+                        "distance": 13.0,
+                        "ortho_height": 10.0,
+                        "fov_y": 0.8,
+                        "near": 0.1,
+                        "far": 80.0
+                    },
+                    "rect": [0.5, 0.0, 0.5, 0.5]
+                }
+            ]
+        })
+    };
+
+    let mut scene_entities = serde_json::Map::new();
+    scene_entities.insert(
+        "e6700000-0000-4000-8000-000000000001".into(),
+        serde_json::json!({
+            "label": "Ground",
+            "parent": null,
+            "components": {
+                "engine.transform3d@1": { "translation": [0.0, -0.5, 0.0], "rotation": [0,0,0,1], "scale": [24.0, 0.5, 24.0] },
+                "engine.presentation@1": { "role": "decoration", "active": true },
+                "engine.shape@1": { "kind": "box", "color": [0.45, 0.48, 0.52] },
+                "engine.render_pipeline@1": make_pipeline(-0.6)
+            }
+        }),
+    );
+    for i in 0..8usize {
+        let x = (i as f32 - 3.5) * 1.4;
+        let z = if i % 2 == 0 { -1.2 } else { 1.2 };
+        let blended = i >= 5;
+        let mut comps = serde_json::json!({
+            "engine.transform3d@1": { "translation": [x, 0.6, z], "rotation": [0,0,0,1], "scale": [0.9, 1.2, 0.9] },
+            "engine.presentation@1": { "role": "decoration", "active": true },
+            "engine.shape@1": { "kind": if i % 2 == 0 { "box" } else { "sphere" }, "color": [0.25 + i as f32 * 0.08, 0.6, 0.8 - i as f32 * 0.05] }
+        });
+        if blended {
+            comps["engine.material@1"] = serde_json::json!({
+                "color": [0.25, 0.78, 0.88],
+                "roughness": 0.35,
+                "metallic": 0.0,
+                "alpha_mode": "blend",
+                "opacity": 0.6
+            });
+        }
+        scene_entities.insert(
+            format!("e6700000-0000-4000-8000-{:012}", i + 2),
+            serde_json::json!({ "label": format!("Obj {i}"), "parent": null, "components": comps }),
+        );
+    }
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e6700000-0000-4000-8000-000000000000",
+        "label": "Multi-view shared prep regression",
+        "entities": scene_entities
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 5).unwrap();
+    let mut entities = engine.presentation_ref().to_vec();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+    // Warmup frame (may resize instance buffer once).
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let sha_warm = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(renderer.frame_prep.mesh_prep_builds, 1);
+    assert_eq!(renderer.frame_prep.mesh_prep_hits, 2);
+
+    // Steady-state frame: 1 shared mesh prep build, 2 shared prep hits, and ONE queue.submit!
+    let submits_before = renderer.queue_submits;
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let sha_steady = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(sha_steady, sha_warm);
+    assert_eq!(renderer.frame_prep.mesh_prep_builds, 2);
+    assert_eq!(renderer.frame_prep.mesh_prep_hits, 4);
+    assert_eq!(
+        renderer.queue_submits - submits_before,
+        1,
+        "steady-state 3-view frame must share one CommandEncoder and submit once"
+    );
+
+    // Mutate an opaque entity's transform -> pixels must change cleanly.
+    let obj_idx = entities.iter().position(|e| e.label == "Obj 1").unwrap();
+    entities[obj_idx].translation[0] += 1.5;
+    entities[obj_idx].world_matrix = Some(
+        Mat4::from_scale_rotation_translation(
+            Vec3::from_array(entities[obj_idx].scale),
+            glam::Quat::from_array(entities[obj_idx].rotation),
+            Vec3::from_array(entities[obj_idx].translation),
+        )
+        .to_cols_array_2d(),
+    );
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let sha_moved = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_ne!(
+        sha_moved, sha_steady,
+        "moving an opaque object must invalidate shared FramePrep"
+    );
+
+    // Mutate a secondary view camera -> secondary view must re-render cleanly.
+    let ground_idx = entities.iter().position(|e| e.label == "Ground").unwrap();
+    entities[ground_idx].render_pipeline = Some(Box::new(
+        engine_model::RenderPipeline::parse_value(make_pipeline(1.1)).unwrap(),
+    ));
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let sha_cam = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_ne!(
+        sha_cam, sha_moved,
+        "rotating secondary view camera must update secondary view pixels"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn static_sprite_batch_and_chunked_upload_cache_skip_and_invalidate() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    let ortho = serde_json::json!({
+        "projection": "orthographic",
+        "target": [0.0, 0.0, 0.0],
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "distance": 4.0,
+        "ortho_height": 4.0,
+        "fov_y": 0.8,
+        "near": 0.05,
+        "far": 100.0
+    })
+    .to_string();
+    renderer.set_camera(&ortho).unwrap();
+
+    // Import a 2x2 white RGBA PNG texture.
+    let mut png = Vec::new();
+    let mut img = image::RgbaImage::new(2, 2);
+    for p in img.pixels_mut() {
+        *p = image::Rgba([255, 255, 255, 255]);
+    }
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let tex_id = format!("{:064x}", 0xA701_u64);
+    renderer.import_texture(&tex_id, &png).unwrap();
+
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e6710000-0000-4000-8000-000000000000",
+        "label": "Static sprite batch cache fixture",
+        "entities": {
+            "e6710000-0000-4000-8000-000000000001": {
+                "label": "Pipeline",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0,0,0], "rotation": [0,0,0,1], "scale": [1,1,1] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.render_pipeline@1": { "hdr": "off", "environment": { "shadows": false }, "views": [] }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 3).unwrap();
+    let entities = engine.presentation_ref();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+
+    let make_batches = |count: usize, tint: [f32; 4]| {
+        let mut instances = Vec::with_capacity(count);
+        for i in 0..count {
+            let x = ((i % 32) as f32 - 15.5) * 0.08;
+            let y = (((i / 32) % 32) as f32 - 15.5) * 0.08;
+            instances.push(engine_model::SpriteInstance2d {
+                position: [x, y, 0.0],
+                size: [0.06, 0.06],
+                rotation: 0.0,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                tint,
+                ..engine_model::SpriteInstance2d::default()
+            });
+        }
+        engine_model::SpriteBatches2d {
+            batches: vec![engine_model::SpriteBatch2d {
+                texture: tex_id.clone(),
+                layer: 0,
+                filter: "nearest".into(),
+                blend: engine_model::SpriteBlend::Alpha,
+                instances,
+            }],
+        }
+    };
+
+    // 1. Small static batch: frame 1 uploads, frame 2 hits StaticSpriteBatchCache with 0 uploads.
+    renderer
+        .set_sprite_batches(make_batches(64, [0.2, 0.8, 0.4, 1.0]))
+        .unwrap();
+    renderer.draw_entities(entities, &[]).unwrap();
+    let sha_1 = renderer.capture_rgba().unwrap().pixel_sha256();
+    let uploads_after_1 = renderer.sprite_buffer_uploads;
+    assert!(uploads_after_1 >= 1);
+
+    renderer.draw_entities(entities, &[]).unwrap();
+    let sha_2 = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(sha_2, sha_1);
+    assert_eq!(
+        renderer.sprite_buffer_uploads, uploads_after_1,
+        "static SpriteBatches2d must skip GPU buffer upload on unchanged frame"
+    );
+    assert_eq!(renderer.static_sprite_batch_cache.hits, 1);
+
+    // Mutate tint -> invalidates cache and changes pixels.
+    renderer
+        .set_sprite_batches(make_batches(64, [0.9, 0.25, 0.2, 1.0]))
+        .unwrap();
+    renderer.draw_entities(entities, &[]).unwrap();
+    let sha_3 = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_ne!(sha_3, sha_1);
+    assert_eq!(renderer.sprite_buffer_uploads, uploads_after_1 + 1);
+
+    // 2. Large (> staging::max_elements = 13,107) chunked sprite batch: chunk SHA-256 cache skips upload!
+    renderer
+        .set_sprite_batches(make_batches(14_000, [0.3, 0.5, 0.9, 1.0]))
+        .unwrap();
+    renderer.draw_entities(entities, &[]).unwrap();
+    let sha_big_1 = renderer.capture_rgba().unwrap().pixel_sha256();
+    let uploads_big_1 = renderer.sprite_buffer_uploads;
+
+    // Even when StaticSpriteBatchCache is bypassed (e.g. re-setting identical batch content),
+    // chunk SHA-256 skips queue.write_buffer!
+    renderer
+        .set_sprite_batches(make_batches(14_000, [0.3, 0.5, 0.9, 1.0]))
+        .unwrap();
+    renderer.draw_entities(entities, &[]).unwrap();
+    let sha_big_2 = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(sha_big_2, sha_big_1);
+    assert_eq!(
+        renderer.sprite_buffer_uploads, uploads_big_1,
+        "chunked large sprite upload must skip unchanged chunks via SHA-256 cache"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn static_particle_cache_xy_billboard_and_animated_surface_invalidate() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    let ortho = serde_json::json!({
+        "projection": "orthographic",
+        "target": [0.0, 0.0, 0.0],
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "distance": 4.0,
+        "ortho_height": 3.0,
+        "fov_y": 0.8,
+        "near": 0.05,
+        "far": 100.0
+    })
+    .to_string();
+    renderer.set_camera(&ortho).unwrap();
+
+    let source = serde_json::json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "parameters": { "amount": { "type": "float", "default": 0.25 } },
+        "source": "fn material_effect(input: MaterialInput) -> MaterialOutput { var output = material_default(input); output.base_color = vec4<f32>(param_amount(), 0.2, 1.0 - param_amount(), 0.85); return output; }"
+    })
+    .to_string();
+    use sha2::Digest;
+    let program_id = format!("{:x}", sha2::Sha256::digest(source.as_bytes()));
+    pollster::block_on(
+        renderer
+            .import_material_program(&program_id, source.as_bytes())
+            .unwrap(),
+    )
+    .unwrap();
+
+    let emitter_id = "e6720000-0000-4000-8000-000000000001";
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e6720000-0000-4000-8000-000000000000",
+        "label": "Static particle cache fixture",
+        "entities": {
+            emitter_id: {
+                "label": "Emitter",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0,0,0], "rotation": [0,0,0,1], "scale": [1,1,1] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.surface@1": { "program": program_id, "parameters": { "amount": 0.2 } },
+                    "engine.particle_emitter@1": { "autoplay": false, "capacity": 16, "lifetime_ticks": [60, 60] },
+                    "engine.render_pipeline@1": { "hdr": "off", "environment": { "shadows": false }, "views": [] }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let mut builder = engine_core::EngineBuilder::new();
+    builder.add_plugin(engine_features::FeaturesPlugin).unwrap();
+    let engine = builder.build(scene, 7).unwrap();
+    let mut entities = engine.presentation_ref().to_vec();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+    for dimension in [
+        engine_features::ParticleDimension::Xy,
+        engine_features::ParticleDimension::Billboard,
+    ] {
+        let mut particles: Vec<engine_features::ParticleRenderInstance> = (0..16u32)
+            .map(|i| engine_features::ParticleRenderInstance {
+                emitter: emitter_id.into(),
+                serial: i,
+                position: [
+                    (i % 4) as f32 * 0.35 - 0.525,
+                    (i / 4) as f32 * 0.35 - 0.525,
+                    0.0,
+                ],
+                size: 0.22,
+                rotation: 0.0,
+                color: [1.0, 1.0, 1.0, 1.0],
+                texture: None,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                mesh: None,
+                dimension,
+                blend: engine_features::ParticleBlend::Alpha,
+                layer: 0,
+                soft_distance: 0.0,
+                billboard: None,
+                velocity: None,
+            })
+            .collect();
+
+        // Reset surface amount to 0.2.
+        entities[0]
+            .surface
+            .as_mut()
+            .unwrap()
+            .parameters
+            .insert("amount".into(), serde_json::json!(0.2));
+
+        // Frame 1: Cold draw populates StaticParticleCache and uploads GPU buffer.
+        renderer.draw_entities(&entities, &particles).unwrap();
+        let sha_1 = renderer.capture_rgba().unwrap().pixel_sha256();
+        let uploads_1 = if dimension == engine_features::ParticleDimension::Xy {
+            renderer.sprite_buffer_uploads
+        } else {
+            renderer.particle_buffer_uploads
+        };
+        let hits_1 = renderer.static_particle_cache.hits;
+
+        // Frame 2: Static particles -> cache HIT, 0 GPU buffer uploads, bit-identical pixels!
+        renderer.draw_entities(&entities, &particles).unwrap();
+        let sha_2 = renderer.capture_rgba().unwrap().pixel_sha256();
+        let uploads_2 = if dimension == engine_features::ParticleDimension::Xy {
+            renderer.sprite_buffer_uploads
+        } else {
+            renderer.particle_buffer_uploads
+        };
+        assert_eq!(sha_2, sha_1);
+        assert_eq!(uploads_2, uploads_1);
+        assert_eq!(renderer.static_particle_cache.hits, hits_1 + 1);
+
+        // Frame 3: Animated surface parameter with static particles -> STILL hits particle cache
+        // (0 vertex buffer uploads!) while resolving live SurfaceDefinition so pixels update!
+        entities[0]
+            .surface
+            .as_mut()
+            .unwrap()
+            .parameters
+            .insert("amount".into(), serde_json::json!(0.9));
+        renderer.draw_entities(&entities, &particles).unwrap();
+        let sha_3 = renderer.capture_rgba().unwrap().pixel_sha256();
+        let uploads_3 = if dimension == engine_features::ParticleDimension::Xy {
+            renderer.sprite_buffer_uploads
+        } else {
+            renderer.particle_buffer_uploads
+        };
+        assert_ne!(
+            sha_3, sha_1,
+            "animated surface shader parameter must update pixels even on StaticParticleCache hit"
+        );
+        assert_eq!(uploads_3, uploads_1);
+        assert_eq!(renderer.static_particle_cache.hits, hits_1 + 2);
+
+        // Frame 4: Move a particle -> cache MISS, GPU buffer uploads, pixels update!
+        particles[0].position[0] += 0.15;
+        renderer.draw_entities(&entities, &particles).unwrap();
+        let sha_4 = renderer.capture_rgba().unwrap().pixel_sha256();
+        let uploads_4 = if dimension == engine_features::ParticleDimension::Xy {
+            renderer.sprite_buffer_uploads
+        } else {
+            renderer.particle_buffer_uploads
+        };
+        assert_ne!(sha_4, sha_3);
+        assert_eq!(uploads_4, uploads_1 + 1);
+        assert_eq!(renderer.static_particle_cache.hits, hits_1 + 2);
+    }
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

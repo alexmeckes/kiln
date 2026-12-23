@@ -280,6 +280,12 @@ impl SelectedConfig<'_> {
             Self::Shared(config) => (*config).clone(),
         }
     }
+    pub fn to_rc(&self) -> Rc<RenderPipeline> {
+        match self {
+            Self::Borrowed(config) => Rc::new((*config).clone()),
+            Self::Shared(config) => Rc::clone(config),
+        }
+    }
 }
 impl std::ops::Deref for SelectedConfig<'_> {
     type Target = RenderPipeline;
@@ -304,9 +310,9 @@ pub(super) struct Cache {
     pub prepared: Vec<Rc<Prepared>>,
     pub active_key: AllocationKey,
     /// The configuration of the last completed draw, read by capabilities.
-    pub active_config: RenderPipeline,
+    pub active_config: Rc<RenderPipeline>,
     /// Admitted primary mapping, including configuration changes before the next draw.
-    pub presentation_config: RenderPipeline,
+    pub presentation_config: Rc<RenderPipeline>,
     pub generation: u64,
     pub pending_bytes: u64,
     /// Counted by every `prepare` call, so a test can prove a frame allocated nothing.

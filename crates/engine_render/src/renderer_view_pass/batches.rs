@@ -44,6 +44,14 @@ pub(super) struct CameraGpuCullRequest<'a> {
     pub(super) has_outline_pass: bool,
 }
 
+pub(super) struct ShadowGpuCullRequest<'a> {
+    pub(super) batches: &'a [Batch],
+    pub(super) shadow_cull_frustums: &'a [gpu_cull::ShadowCullFrustum],
+    pub(super) shadow_frustum_visible: &'a [(usize, bool)],
+    pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
+    pub(super) camera_eye: Vec3,
+}
+
 pub(super) struct ShadowFrustumBundleData<'a> {
     pub(super) frustum_idx: usize,
     pub(super) work: &'a ShadowFrustumWork,
@@ -130,7 +138,7 @@ fn push_indirect_op(
 
 macro_rules! record_opaque_ops_impl {
     ($kind:ident, $enc:expr, $renderer:expr, $programs:expr, $batches:expr, $mode:expr, $ops:expr, $op_batches:expr) => {{
-        $enc.set_bind_group(0, &$renderer.camera_group, &[]);
+        $enc.set_bind_group(0, $renderer.active_camera_group(), &[]);
         $enc.set_bind_group(1, &$renderer.shadow_group, &[]);
         let mut state = BatchPassState::default();
         for (&op, &batch_index) in $ops.iter().zip($op_batches.iter()) {
@@ -485,15 +493,26 @@ fn batch_nearest_dist_sq(bounds: Option<(Vec3, Vec3)>, eye: Vec3) -> f32 {
 
 /// Sort a pre-culled visible opaque batch list front-to-back by squared distance from `eye`
 /// to each batch's nearest AABB point, preserving original batch index order on ties.
+/// Skinned batches quantize distance into coarse front-to-back bands so minor bone sway
+/// does not permute equal-depth characters and thrash `OpaqueBundleCache`.
 pub(in crate::renderer) fn order_visible_opaque_batches_front_to_back(
     batches: &[Batch],
     eye: Vec3,
     visible: &mut [(usize, bool)],
 ) {
     if visible.len() > 1 {
+        let sort_key = |batch: &Batch| {
+            let d = batch_nearest_dist_sq(batch.world_bounds, eye);
+            if batch.skin.is_some() && d.is_finite() {
+                let band = (d.sqrt() * 0.25).floor();
+                band * band * 16.0
+            } else {
+                d
+            }
+        };
         visible.sort_unstable_by(|&(a, _), &(b, _)| {
-            let da = batch_nearest_dist_sq(batches[a].world_bounds, eye);
-            let db = batch_nearest_dist_sq(batches[b].world_bounds, eye);
+            let da = sort_key(&batches[a]);
+            let db = sort_key(&batches[b]);
             da.total_cmp(&db).then_with(|| a.cmp(&b))
         });
     }
@@ -612,12 +631,36 @@ impl SceneRenderer {
     /// Automatically no-ops on WebGL2 or constrained adapters lacking compute/indirect support.
     pub(super) fn prepare_gpu_cull(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+        prior_view_in_encoder: &mut bool,
         request: CameraGpuCullRequest<'_>,
     ) {
         let Some(mut culler) = self.gpu_cull.take() else {
             return;
         };
+        if *prior_view_in_encoder
+            && culler.enabled
+            && request.frustum.is_some()
+            && request
+                .visible_opaque
+                .iter()
+                .any(|&(batch_index, is_inside)| {
+                    let b = &request.batches[batch_index];
+                    (!is_inside || b.lod_chain.is_some())
+                        && !b.blended
+                        && b.world_bounds.is_some()
+                        && b.end.saturating_sub(b.start) >= gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES
+                })
+        {
+            self.flush_open_encoder(open_encoder);
+            *prior_view_in_encoder = false;
+        }
+        let encoder = open_encoder.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Scene frame"),
+                })
+        });
         culler.prepare_view(
             &self.device,
             &self.queue,
@@ -628,7 +671,7 @@ impl SceneRenderer {
                 dynamic: gpu_cull::DynamicInstanceSource {
                     buffer: &self.instance_buffer,
                     generation: self.instance_buffer_generation,
-                    data_revision: self.instance_data_revision,
+                    data_revision: self.opaque_instance_data_revision,
                     world_bounds: request.instance_world_bounds,
                 },
                 frustum: request.frustum,
@@ -878,6 +921,7 @@ impl SceneRenderer {
                 | (u8::from(ctx.has_debug_lines) << 2);
             let header = render_bundle::BundleHeader {
                 mode: pass_mode,
+                camera_slot: self.active_camera_slot,
                 sample_count: 1,
                 surface_generation: self.surface_generation,
                 shadow_group_generation: self.shadow_group_generation,
@@ -986,7 +1030,7 @@ impl SceneRenderer {
 
     fn shadow_camera_group(&self, slot: render_bundle::ShadowBundleSlot) -> &wgpu::BindGroup {
         match slot {
-            render_bundle::ShadowBundleSlot::DirectionalCascade0 => &self.camera_group,
+            render_bundle::ShadowBundleSlot::DirectionalCascade0 => self.active_camera_group(),
             render_bundle::ShadowBundleSlot::DirectionalCascade1 => {
                 &self
                     .far_shadow_uniforms
@@ -1005,16 +1049,43 @@ impl SceneRenderer {
     /// Automatically no-ops on WebGL2 or constrained adapters lacking compute/indirect support.
     pub(super) fn prepare_shadow_gpu_cull(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        batches: &[Batch],
-        shadow_cull_frustums: &[gpu_cull::ShadowCullFrustum],
-        shadow_frustum_visible: &[(usize, bool)],
-        instance_world_bounds: &[(Vec3, Vec3)],
-        camera_eye: Vec3,
+        open_encoder: &mut Option<wgpu::CommandEncoder>,
+        prior_view_in_encoder: &mut bool,
+        request: ShadowGpuCullRequest<'_>,
     ) {
+        let ShadowGpuCullRequest {
+            batches,
+            shadow_cull_frustums,
+            shadow_frustum_visible,
+            instance_world_bounds,
+            camera_eye,
+        } = request;
         let Some(mut culler) = self.gpu_cull.take() else {
             return;
         };
+        if *prior_view_in_encoder
+            && culler.enabled
+            && !shadow_cull_frustums.is_empty()
+            && shadow_frustum_visible
+                .iter()
+                .any(|&(batch_index, is_inside)| {
+                    let b = &batches[batch_index];
+                    (!is_inside || b.lod_chain.is_some())
+                        && !b.blended
+                        && b.casts_shadow
+                        && b.world_bounds.is_some()
+                        && b.end.saturating_sub(b.start) >= gpu_cull::GPU_CULL_MIN_BATCH_INSTANCES
+                })
+        {
+            self.flush_open_encoder(open_encoder);
+            *prior_view_in_encoder = false;
+        }
+        let encoder = open_encoder.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Scene frame"),
+                })
+        });
         culler.prepare_shadow_passes(
             &self.device,
             &self.queue,
@@ -1026,7 +1097,7 @@ impl SceneRenderer {
                 dynamic: gpu_cull::DynamicInstanceSource {
                     buffer: &self.instance_buffer,
                     generation: self.instance_buffer_generation,
-                    data_revision: self.instance_data_revision,
+                    data_revision: self.opaque_instance_data_revision,
                     world_bounds: instance_world_bounds,
                 },
                 camera_eye,
@@ -1263,8 +1334,17 @@ impl SceneRenderer {
 
         if self.opaque_bundles.enabled {
             let pass_mode = render_bundle::BundlePassMode::Shadow(work.slot);
+            let camera_slot = if matches!(
+                work.slot,
+                render_bundle::ShadowBundleSlot::DirectionalCascade0
+            ) {
+                self.active_camera_slot
+            } else {
+                0
+            };
             let header = render_bundle::BundleHeader {
                 mode: pass_mode,
+                camera_slot,
                 sample_count: 1,
                 surface_generation: self.surface_generation,
                 shadow_group_generation: self.shadow_group_generation,
@@ -1549,7 +1629,7 @@ impl SceneRenderer {
             state.pipeline = Some(pipeline_key);
         }
         if !state.camera_bound {
-            pass.set_bind_group(0, &self.camera_group, &[]);
+            pass.set_bind_group(0, self.active_camera_group(), &[]);
             state.camera_bound = true;
         }
         let tex_key = TransparentGroup1::Texture {
@@ -1593,7 +1673,7 @@ impl SceneRenderer {
             state.pipeline = Some(TransparentPipelineKey::Mesh);
         }
         if !state.camera_bound {
-            pass.set_bind_group(0, &self.camera_group, &[]);
+            pass.set_bind_group(0, self.active_camera_group(), &[]);
             state.camera_bound = true;
         }
         if state.group1 != Some(TransparentGroup1::Shadow) {
@@ -1635,7 +1715,7 @@ impl SceneRenderer {
                     state.pipeline = Some(TransparentPipelineKey::Mesh);
                 }
                 if !state.camera_bound {
-                    pass.set_bind_group(0, &self.camera_group, &[]);
+                    pass.set_bind_group(0, self.active_camera_group(), &[]);
                     state.camera_bound = true;
                 }
                 if state.group1 != Some(TransparentGroup1::Shadow) {
@@ -1686,7 +1766,7 @@ impl SceneRenderer {
                     state.pipeline = Some(pipeline_key);
                 }
                 if !state.camera_bound {
-                    pass.set_bind_group(0, &self.camera_group, &[]);
+                    pass.set_bind_group(0, self.active_camera_group(), &[]);
                     state.camera_bound = true;
                 }
                 let tex_key = TransparentGroup1::Texture {

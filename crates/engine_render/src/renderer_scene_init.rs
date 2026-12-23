@@ -781,7 +781,7 @@ impl SceneRenderer {
             soft_layout.clone(),
             oit_layout,
         );
-        let default_pipeline = engine_model::RenderPipeline::default();
+        let default_pipeline = Rc::new(engine_model::RenderPipeline::default());
         let default_key = post::AllocationKey::new(
             &default_pipeline,
             [width, height],
@@ -791,10 +791,10 @@ impl SceneRenderer {
         let prepared =
             post::prepare(&device, &post_passes, default_key, max_dimension).map_err(error)?;
         let render_cache = Rc::new(RefCell::new(post::Cache {
-            manual: Rc::new(default_pipeline.clone()),
+            manual: Rc::clone(&default_pipeline),
             manual_key: prepared.key.clone(),
             active_key: prepared.key.clone(),
-            presentation_config: default_pipeline.clone(),
+            presentation_config: Rc::clone(&default_pipeline),
             active_config: default_pipeline,
             allocations: 1,
             allocation_bytes: prepared.bytes,
@@ -969,9 +969,22 @@ impl SceneRenderer {
             sprite_batch_count: 0,
             sprite_visibility: Default::default(),
             sprite_batches: Arc::new(engine_model::SpriteBatches2d::default()),
+            sprite_batches_revision: 0,
             empty_sprite_batches: Arc::new(engine_model::SpriteBatches2d::default()),
             interpolated_sprite_batches: Arc::new(engine_model::SpriteBatches2d::default()),
             validated_sprite_batch_pair: None,
+            static_sprite_batch_cache: StaticSpriteBatchCache::default(),
+            static_particle_cache: StaticParticleCache::default(),
+            large_sprite_chunk_hashes: Vec::new(),
+            sprite_buffer_write_gen: 0,
+            particle_buffer_write_gen: 0,
+            textures_generation: 0,
+            #[cfg(test)]
+            sprite_buffer_uploads: 0,
+            #[cfg(test)]
+            particle_buffer_uploads: 0,
+            #[cfg(test)]
+            queue_submits: 0,
             post_passes,
             render_cache,
             hdr_supported,
@@ -1000,6 +1013,8 @@ impl SceneRenderer {
             camera_uniform_uploads: 0,
             camera_layout,
             camera_group,
+            secondary_camera_uniforms: Vec::new(),
+            active_camera_slot: 0,
             shadow_group,
             shadow_depth,
             local_shadow_depth,
@@ -1078,6 +1093,7 @@ impl SceneRenderer {
             next_static_buffer_id: 0,
             prepared_transforms: Vec::new(),
             prepared_transforms_key: None,
+            frame_prep: FramePrep::default(),
             shadow_cache: ShadowMapCache::default(),
             frame_lights: None,
             material_binding_creations: 0,

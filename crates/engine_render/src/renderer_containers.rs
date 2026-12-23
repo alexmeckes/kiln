@@ -315,6 +315,22 @@ impl<T: Pod> UploadCache<T> {
         }
     }
 
+    pub(super) fn would_write(&self, data: &[T], resized: bool) -> bool {
+        if data.is_empty() {
+            return false;
+        }
+        if resized {
+            return true;
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(data);
+        if bytes.len() <= staging::PER_BUFFER_LIMIT {
+            !(self.last.len() >= data.len()
+                && bytemuck::cast_slice::<T, u8>(&self.last[..data.len()]) == bytes)
+        } else {
+            true
+        }
+    }
+
     pub(super) fn write_if_changed(
         &mut self,
         queue: &wgpu::Queue,
@@ -330,6 +346,10 @@ impl<T: Pod> UploadCache<T> {
     /// `(any_changed, prefix_changed)` where `prefix_changed` tracks exact byte-for-byte
     /// changes within `data[..prefix_len]` (e.g., opaque shadow-caster instances before
     /// camera-sorted transparent instances).
+    ///
+    /// Maintains the exact invariant: for every `i < self.last.len()`, `buffer[i] == self.last[i]`.
+    /// When the opaque prefix `data[..prefix_len]` is unchanged on GPU, only the changed
+    /// transparent tail `data[prefix_len..]` is uploaded via `queue.write_buffer`.
     pub(super) fn write_if_changed_with_prefix(
         &mut self,
         queue: &wgpu::Queue,
@@ -347,17 +367,38 @@ impl<T: Pod> UploadCache<T> {
         let prefix_len = prefix_len.min(data.len());
         let bytes: &[u8] = bytemuck::cast_slice(data);
         if bytes.len() <= staging::PER_BUFFER_LIMIT {
-            if !resized && bytemuck::cast_slice::<T, u8>(&self.last) == bytes {
+            if !resized
+                && self.last.len() >= data.len()
+                && bytemuck::cast_slice::<T, u8>(&self.last[..data.len()]) == bytes
+            {
                 return (false, false);
             }
-            let prefix_changed = resized
-                || self.last.len() < prefix_len
-                || bytemuck::cast_slice::<T, u8>(&self.last[..prefix_len])
-                    != bytemuck::cast_slice::<T, u8>(&data[..prefix_len]);
+            let prefix_unchanged = !resized
+                && self.last.len() >= prefix_len
+                && bytemuck::cast_slice::<T, u8>(&self.last[..prefix_len])
+                    == bytemuck::cast_slice::<T, u8>(&data[..prefix_len]);
+            if prefix_unchanged {
+                if prefix_len == data.len() {
+                    return (false, false);
+                }
+                let offset = prefix_len * std::mem::size_of::<T>();
+                queue.write_buffer(buffer, offset as u64, &bytes[offset..]);
+                if self.last.len() >= data.len() {
+                    self.last[prefix_len..data.len()].copy_from_slice(&data[prefix_len..]);
+                } else {
+                    self.last.truncate(prefix_len);
+                    self.last.extend_from_slice(&data[prefix_len..]);
+                }
+                return (true, false);
+            }
             queue.write_buffer(buffer, 0, bytes);
-            self.last.clear();
-            self.last.extend_from_slice(data);
-            (true, prefix_changed)
+            if self.last.len() >= data.len() {
+                self.last[..data.len()].copy_from_slice(data);
+            } else {
+                self.last.clear();
+                self.last.extend_from_slice(data);
+            }
+            (true, true)
         } else {
             if self.last.capacity() * std::mem::size_of::<T>() > staging::PER_BUFFER_LIMIT {
                 self.last = Vec::new();
@@ -366,6 +407,55 @@ impl<T: Pod> UploadCache<T> {
             }
             queue.write_buffer(buffer, 0, bytes);
             (true, true)
+        }
+    }
+
+    /// Compare and upload only the disjoint tail `data[range_start..]` at byte offset
+    /// `range_start * size_of::<T>()`, assuming `data[..range_start]` is already live in `buffer`.
+    /// Returns `true` if a `queue.write_buffer` call was issued.
+    pub(super) fn write_tail_if_changed(
+        &mut self,
+        queue: &wgpu::Queue,
+        buffer: &wgpu::Buffer,
+        data: &[T],
+        range_start: usize,
+        resized: bool,
+    ) -> bool {
+        if resized {
+            return self
+                .write_if_changed_with_prefix(queue, buffer, data, range_start, true)
+                .0;
+        }
+        if range_start >= data.len() {
+            return false;
+        }
+        let total_bytes = std::mem::size_of_val(data);
+        let tail = &data[range_start..];
+        let tail_bytes: &[u8] = bytemuck::cast_slice(tail);
+        if total_bytes <= staging::PER_BUFFER_LIMIT && self.last.len() >= range_start {
+            if self.last.len() >= data.len()
+                && bytemuck::cast_slice::<T, u8>(&self.last[range_start..data.len()]) == tail_bytes
+            {
+                return false;
+            }
+            let offset = range_start * std::mem::size_of::<T>();
+            queue.write_buffer(buffer, offset as u64, tail_bytes);
+            if self.last.len() >= data.len() {
+                self.last[range_start..data.len()].copy_from_slice(tail);
+            } else {
+                self.last.truncate(range_start);
+                self.last.extend_from_slice(tail);
+            }
+            true
+        } else {
+            if self.last.capacity() * std::mem::size_of::<T>() > staging::PER_BUFFER_LIMIT {
+                self.last = Vec::new();
+            } else {
+                self.last.clear();
+            }
+            let offset = range_start * std::mem::size_of::<T>();
+            queue.write_buffer(buffer, offset as u64, tail_bytes);
+            true
         }
     }
 }
@@ -516,8 +606,9 @@ pub(super) fn fill_xy_draws<'a>(
     quads: &[sprites::Quad<'a>],
     chunks: &[trails::Chunk<'a>],
     out: &mut Vec<trails::XyDraw<'a>>,
+    order_scratch: &mut Vec<trails::XyMergeEntry<'a>>,
 ) {
-    trails::fill_xy_draws_merged(quads, chunks, out);
+    trails::fill_xy_draws_merged_with_scratch(quads, chunks, out, order_scratch);
 }
 
 #[derive(serde::Serialize)]
@@ -540,7 +631,10 @@ pub(super) struct TerrainReceipt {
 /// subsystems skip redundant full-scene scans without altering validation semantics.
 #[derive(Clone, Copy, Default)]
 pub(super) struct EntityPresence {
+    pub(super) lod: bool,
     pub(super) mesh_lod: bool,
+    pub(super) skin: bool,
+    pub(super) morph: bool,
     pub(super) debug_draw: bool,
     pub(super) gpu_particles: bool,
     pub(super) gpu_particle_state: bool,
@@ -565,7 +659,10 @@ impl EntityPresence {
     pub(super) fn scan(entities: &[RenderEntity]) -> Self {
         let mut p = Self::default();
         for e in entities {
+            p.lod |= e.lod.is_some();
             p.mesh_lod |= e.mesh_lod.is_some();
+            p.skin |= e.skin.is_some();
+            p.morph |= e.morph_weights.is_some();
             p.debug_draw |= e.debug_draw.is_some();
             p.gpu_particles |= e.gpu_particle_emitter.is_some();
             p.gpu_particle_state |= e.gpu_particle_state.is_some();
@@ -1021,6 +1118,8 @@ pub(super) struct ViewContainers {
     pub(super) hidden_emitters: Vec<&'static str>,
     pub(super) effect_surfaces: Vec<(&'static str, &'static engine_model::SurfaceDefinition)>,
     pub(super) xy_draws: Vec<trails::XyDraw<'static>>,
+    pub(super) xy_merge_order: Vec<trails::XyMergeEntry<'static>>,
+    pub(super) environment_probes: Vec<environment::Probe<'static>>,
     pub(super) cutout_batches: Vec<sprites::QuadBatch<'static>>,
     pub(super) sprite_quads: Vec<sprites::Quad<'static>>,
     pub(super) sprite_batch_chunks: Vec<Vec<sprites::Quad<'static>>>,
@@ -1039,6 +1138,10 @@ pub(super) struct ViewContainers {
 
 impl ViewContainers {
     pub(super) fn recycle(&mut self) {
+        self.recycle_with_preserved(None);
+    }
+
+    pub(super) fn recycle_with_preserved(&mut self, preserve: Option<(usize, usize)>) {
         self.group_map.clear();
         self.group_keys.clear();
         self.group_lists.recycle(staging::PER_BUFFER_LIMIT);
@@ -1090,7 +1193,21 @@ impl ViewContainers {
         {
             self.bounds_spans = Vec::new();
         }
-        self.batches.clear();
+        if let Some((batch_len, bounds_len)) = preserve {
+            self.batches.truncate(batch_len);
+            self.instance_world_bounds.truncate(bounds_len);
+        } else {
+            self.batches.clear();
+            self.instance_world_bounds.clear();
+            if self.instance_world_bounds.capacity() * std::mem::size_of::<(Vec3, Vec3)>()
+                > staging::PER_BUFFER_LIMIT
+            {
+                self.instance_world_bounds = Vec::new();
+            }
+            if self.batches.capacity() * std::mem::size_of::<Batch>() > staging::PER_BUFFER_LIMIT {
+                self.batches = Vec::new();
+            }
+        }
         self.sprite_materials.clear();
         self.sprite_material_used.clear();
         self.sprite_material_slots.clear();
@@ -1116,16 +1233,7 @@ impl ViewContainers {
         {
             self.decal_source = Vec::new();
         }
-        self.instance_world_bounds.clear();
-        if self.instance_world_bounds.capacity() * std::mem::size_of::<(Vec3, Vec3)>()
-            > staging::PER_BUFFER_LIMIT
-        {
-            self.instance_world_bounds = Vec::new();
-        }
         // Bound oversized retained capacities to the same per-lane limit as CPU staging.
-        if self.batches.capacity() * std::mem::size_of::<Batch>() > staging::PER_BUFFER_LIMIT {
-            self.batches = Vec::new();
-        }
         if self.group_keys.capacity()
             * std::mem::size_of::<(Geometry, MaterialKey, Option<usize>)>()
             > staging::PER_BUFFER_LIMIT
@@ -1195,6 +1303,11 @@ impl ViewContainers {
         {
             self.xy_draws = Vec::new();
         }
+        if self.xy_merge_order.capacity() * std::mem::size_of::<trails::XyMergeEntry<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.xy_merge_order = Vec::new();
+        }
         if self.cutout_batches.capacity() * std::mem::size_of::<sprites::QuadBatch<'static>>()
             > staging::PER_BUFFER_LIMIT
         {
@@ -1211,6 +1324,430 @@ impl ViewContainers {
         {
             self.trail_chunks = Vec::new();
         }
+    }
+}
+
+/// View-independent transparent mesh record collected once per multi-view frame.
+/// Views 1..N compute only scalar depth `(draw_center - cam_eye).dot(view_direction)` and sort.
+#[derive(Clone, Copy)]
+pub(super) struct SharedTransparentMesh {
+    pub(super) draw_center: Vec3,
+    pub(super) geometry: Geometry,
+    pub(super) material: MaterialKey,
+    pub(super) skin: Option<usize>,
+    pub(super) instance: Instance,
+    pub(super) entity_index: usize,
+    pub(super) part_index: usize,
+}
+
+/// Per-frame shared view-independent preparation cache across secondary and primary views
+/// of one `draw_entities_with_trails` call. Cleared before returning so no cross-frame
+/// pointer assumptions or borrowed scene data ever persist.
+#[derive(Default)]
+pub(super) struct FramePrep {
+    /// `(entities.as_ptr() as usize, entities.len(), exclude_view_textures)` for shared mesh/opaque prep.
+    pub(super) mesh_key: Option<(usize, usize, bool)>,
+    pub(super) opaque_instance_end: usize,
+    pub(super) opaque_batch_end: usize,
+    pub(super) opaque_bounds_end: usize,
+    /// Current end of `staging.uploads.meshes` (including disjoint transparent slices from
+    /// earlier views sharing the open command encoder).
+    pub(super) live_instance_end: usize,
+    pub(super) opaque_batches_final: bool,
+    pub(super) has_lod_chain: bool,
+    pub(super) static_count: usize,
+    pub(super) dither_skipped: usize,
+    pub(super) toon_row_clamped: u32,
+    pub(super) transparent_meshes: Vec<SharedTransparentMesh>,
+    /// Material admission fast-path signature from view 0: when view 1..N has no sprite/particle/
+    /// trail/post differences and `self.materials.generation()` matches, skip `admit_materials`.
+    pub(super) materials_generation: u64,
+    pub(super) mesh_only_materials: bool,
+    /// Cached `sync_scene_caster_revision` result from view 0 when `opaque_batches_final && !has_lod_chain`.
+    pub(super) scene_caster_cache: Option<(u64, bool, bool)>,
+    /// Shared effects index caches for `(entities_ptr, entities_len, exclude_view_textures)` within a frame.
+    pub(super) effects_key: Option<(usize, usize, bool)>,
+    pub(super) hidden_emitter_indices: Vec<usize>,
+    pub(super) effect_surface_indices: Vec<usize>,
+    /// Same-frame identical-view particle/sprite material fast-path (e.g. multi-view identical cameras).
+    pub(super) same_view_xy_key: Option<SameViewXyKey>,
+    pub(super) same_view_particle_is_xy: bool,
+    pub(super) same_view_xy_draws: Vec<CachedParticleBatchDraw>,
+    pub(super) same_view_xy_materials: Vec<usize>,
+    pub(super) same_view_transparent_materials: Vec<Option<usize>>,
+    pub(super) same_view_sprite_materials: Vec<MaterialKey>,
+    pub(super) same_view_sprite_material_slots: Vec<usize>,
+    pub(super) same_view_materials_generation: u64,
+    pub(super) same_view_sprite_count: u32,
+    pub(super) same_view_sprite_batch_count: u32,
+    pub(super) same_view_particle_counts: (usize, usize, u32, usize),
+    #[cfg(test)]
+    pub(super) mesh_prep_hits: u64,
+    #[cfg(test)]
+    pub(super) mesh_prep_builds: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SameViewXyKey {
+    pub(super) entities_ptr: usize,
+    pub(super) entities_len: usize,
+    pub(super) exclude_view_textures: bool,
+    pub(super) particles_ptr: usize,
+    pub(super) particles_len: usize,
+    pub(super) view_projection_bits: [u32; 16],
+    pub(super) camera_bits: [u32; 11],
+    pub(super) aspect_bits: u32,
+}
+
+impl FramePrep {
+    pub(super) fn clear(&mut self) {
+        self.mesh_key = None;
+        self.opaque_instance_end = 0;
+        self.opaque_batch_end = 0;
+        self.opaque_bounds_end = 0;
+        self.live_instance_end = 0;
+        self.opaque_batches_final = false;
+        self.has_lod_chain = false;
+        self.static_count = 0;
+        self.dither_skipped = 0;
+        self.toon_row_clamped = 0;
+        self.transparent_meshes.clear();
+        if self.transparent_meshes.capacity() * std::mem::size_of::<SharedTransparentMesh>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.transparent_meshes = Vec::new();
+        }
+        self.materials_generation = 0;
+        self.mesh_only_materials = false;
+        self.scene_caster_cache = None;
+        self.effects_key = None;
+        self.hidden_emitter_indices.clear();
+        self.effect_surface_indices.clear();
+        self.same_view_xy_key = None;
+        self.same_view_particle_is_xy = false;
+        self.same_view_xy_draws.clear();
+        self.same_view_xy_materials.clear();
+        self.same_view_transparent_materials.clear();
+        self.same_view_sprite_materials.clear();
+        self.same_view_sprite_material_slots.clear();
+        self.same_view_materials_generation = 0;
+        self.same_view_sprite_count = 0;
+        self.same_view_sprite_batch_count = 0;
+        self.same_view_particle_counts = (0, 0, 0, 0);
+    }
+}
+
+/// Cached draw descriptor for a static `SpriteBatches2d` draw run already uploaded in `sprite_buffer`.
+#[derive(Clone, Copy)]
+pub(super) struct CachedSpriteBatchDraw {
+    pub(super) texture_batch_idx: Option<u32>,
+    pub(super) linear: bool,
+    pub(super) additive: bool,
+    pub(super) start: u32,
+    pub(super) end: u32,
+}
+
+/// Cross-frame cache for static `Arc<SpriteBatches2d>` scenes (no entity sprites/tilemaps or XY
+/// particles/trails) that skips CPU quad extraction, sorting, staging copy, and `queue.write_buffer`.
+#[derive(Default)]
+pub(super) struct StaticSpriteBatchCache {
+    pub(super) valid: bool,
+    pub(super) sprite_batches_revision: u64,
+    pub(super) view_projection_bits: [u32; 16],
+    pub(super) textures_generation: u64,
+    pub(super) sprite_buffer_write_gen: u64,
+    pub(super) statistics: sprites::VisibilityStatistics,
+    pub(super) sprite_count: u32,
+    pub(super) sprite_batch_count: u32,
+    pub(super) draws: Vec<CachedSpriteBatchDraw>,
+    #[cfg(test)]
+    pub(super) hits: u64,
+}
+
+/// Exact collision-free per-particle key for cross-frame static CPU particle caching.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct CachedParticleKey {
+    pub(super) emitter_idx: u16,
+    pub(super) texture_idx: Option<u16>,
+    pub(super) serial: u32,
+    pub(super) pos_bits: [u32; 3],
+    pub(super) size_bits: u32,
+    pub(super) rot_bits: u32,
+    pub(super) color_bits: [u32; 4],
+    pub(super) uv_bits: [u32; 4],
+    pub(super) soft_bits: u32,
+    pub(super) layer: i32,
+    pub(super) flags: u8,
+    pub(super) billboard_bits: [u32; 4],
+    pub(super) velocity_bits: [u32; 3],
+}
+
+impl CachedParticleKey {
+    #[inline]
+    pub(super) fn pack_flags(
+        dimension: engine_features::ParticleDimension,
+        blend: engine_features::ParticleBlend,
+        has_billboard: bool,
+        has_velocity: bool,
+    ) -> u8 {
+        u8::from(dimension == engine_features::ParticleDimension::Billboard)
+            | (u8::from(blend == engine_features::ParticleBlend::Additive) << 1)
+            | (u8::from(has_billboard) << 2)
+            | (u8::from(has_velocity) << 3)
+    }
+
+    #[inline]
+    pub(super) fn pack_billboard(b: Option<&engine_model::ParticleBillboard>) -> [u32; 4] {
+        match b {
+            Some(s) => [
+                s.aspect_ratio.to_bits(),
+                u32::from(s.velocity_aligned),
+                s.stretch_seconds.to_bits(),
+                s.max_length.to_bits(),
+            ],
+            None => [0; 4],
+        }
+    }
+
+    #[inline]
+    pub(super) fn pack_velocity(v: Option<[f32; 3]>) -> [u32; 3] {
+        match v {
+            Some(vel) => vel.map(f32::to_bits),
+            None => [0; 3],
+        }
+    }
+
+    #[inline]
+    pub(super) fn matches(
+        &self,
+        p: &engine_features::ParticleRenderInstance,
+        emitters: &[String],
+        textures: &[String],
+    ) -> bool {
+        if p.mesh.is_some()
+            || self.serial != p.serial
+            || self.layer != p.layer
+            || self.size_bits != p.size.to_bits()
+            || self.rot_bits != p.rotation.to_bits()
+            || self.soft_bits != p.soft_distance.to_bits()
+            || self.pos_bits != p.position.map(f32::to_bits)
+            || self.color_bits != p.color.map(f32::to_bits)
+            || self.uv_bits != p.uv_rect.map(f32::to_bits)
+        {
+            return false;
+        }
+        let flags = Self::pack_flags(
+            p.dimension,
+            p.blend,
+            p.billboard.is_some(),
+            p.velocity.is_some(),
+        );
+        if self.flags != flags {
+            return false;
+        }
+        if p.billboard.is_some()
+            && self.billboard_bits != Self::pack_billboard(p.billboard.as_ref())
+        {
+            return false;
+        }
+        if p.velocity.is_some() && self.velocity_bits != Self::pack_velocity(p.velocity) {
+            return false;
+        }
+        if emitters.get(self.emitter_idx as usize).map(String::as_str) != Some(p.emitter.as_str()) {
+            return false;
+        }
+        let expected_tex = self
+            .texture_idx
+            .and_then(|idx| textures.get(idx as usize).map(String::as_str));
+        expected_tex == p.texture.as_deref()
+    }
+}
+
+/// Cached draw run for static XY or billboard particles already uploaded in GPU instance buffers.
+/// Stores live index handles (`sample_particle_idx`, `surface_idx`) so animated `SurfaceDefinition`
+/// parameters resolve fresh every frame while skipping CPU expansion, sorting, and GPU buffer upload.
+#[derive(Clone, Copy)]
+pub(super) struct CachedParticleBatchDraw {
+    pub(super) sample_particle_idx: u32,
+    pub(super) surface_idx: Option<u16>,
+    pub(super) additive: bool,
+    pub(super) start: u32,
+    pub(super) end: u32,
+}
+
+/// Cross-frame exact content cache for static CPU particles (XY-only or billboard-only) that
+/// skips `particles::fill_frame_with_view`, sorting, staging copy, and `queue.write_buffer`.
+#[derive(Default)]
+pub(super) struct StaticParticleCache {
+    pub(super) valid: bool,
+    pub(super) is_xy_only: bool,
+    pub(super) view_projection_bits: [u32; 16],
+    pub(super) camera_bits: [u32; 11],
+    pub(super) aspect_bits: u32,
+    pub(super) textures_generation: u64,
+    pub(super) buffer_write_gen: u64,
+    pub(super) hidden_emitters: Vec<String>,
+    pub(super) surface_emitters: Vec<String>,
+    pub(super) emitter_names: Vec<String>,
+    pub(super) texture_names: Vec<String>,
+    pub(super) particles: Vec<CachedParticleKey>,
+    pub(super) draws: Vec<CachedParticleBatchDraw>,
+    pub(super) scratch_draws: Vec<CachedParticleBatchDraw>,
+    pub(super) quad_count: u32,
+    pub(super) culled: usize,
+    pub(super) frustum_culled: u32,
+    pub(super) hidden: usize,
+    #[cfg(test)]
+    pub(super) hits: u64,
+}
+
+/// Exact view/generation key for `StaticParticleCache::matches` / `store`.
+#[derive(Clone, Copy)]
+pub(super) struct StaticParticleLookup<'a> {
+    pub(super) view_projection_bits: [u32; 16],
+    pub(super) camera_bits: [u32; 11],
+    pub(super) aspect_bits: u32,
+    pub(super) textures_generation: u64,
+    pub(super) buffer_write_gen: u64,
+    pub(super) hidden_emitters: &'a [&'a str],
+    pub(super) effect_surfaces: &'a [(&'a str, &'a engine_model::SurfaceDefinition)],
+}
+
+impl StaticParticleCache {
+    pub(super) fn matches(
+        &self,
+        particles: &[engine_features::ParticleRenderInstance],
+        lookup: &StaticParticleLookup<'_>,
+    ) -> bool {
+        if !self.valid
+            || self.particles.len() != particles.len()
+            || self.view_projection_bits != lookup.view_projection_bits
+            || self.camera_bits != lookup.camera_bits
+            || self.aspect_bits != lookup.aspect_bits
+            || self.textures_generation != lookup.textures_generation
+            || self.buffer_write_gen != lookup.buffer_write_gen
+            || self.hidden_emitters.len() != lookup.hidden_emitters.len()
+            || self.surface_emitters.len() != lookup.effect_surfaces.len()
+        {
+            return false;
+        }
+        if self
+            .hidden_emitters
+            .iter()
+            .zip(lookup.hidden_emitters.iter())
+            .any(|(a, &b)| a.as_str() != b)
+        {
+            return false;
+        }
+        if self
+            .surface_emitters
+            .iter()
+            .zip(lookup.effect_surfaces.iter())
+            .any(|(a, &(b, _))| a.as_str() != b)
+        {
+            return false;
+        }
+        particles
+            .iter()
+            .zip(self.particles.iter())
+            .all(|(p, ck)| ck.matches(p, &self.emitter_names, &self.texture_names))
+    }
+
+    pub(super) fn store_from_scratch(
+        &mut self,
+        is_xy_only: bool,
+        particles: &[engine_features::ParticleRenderInstance],
+        lookup: &StaticParticleLookup<'_>,
+        counts: (u32, usize, u32, usize),
+    ) {
+        self.valid = true;
+        self.is_xy_only = is_xy_only;
+        self.view_projection_bits = lookup.view_projection_bits;
+        self.camera_bits = lookup.camera_bits;
+        self.aspect_bits = lookup.aspect_bits;
+        self.textures_generation = lookup.textures_generation;
+        self.buffer_write_gen = lookup.buffer_write_gen;
+        let sync_strings = |dst: &mut Vec<String>, src: &[&str]| {
+            for (i, &s) in src.iter().enumerate() {
+                if let Some(existing) = dst.get_mut(i) {
+                    if existing.as_str() != s {
+                        existing.clear();
+                        existing.push_str(s);
+                    }
+                } else {
+                    dst.push(s.to_owned());
+                }
+            }
+            dst.truncate(src.len());
+        };
+        sync_strings(&mut self.hidden_emitters, lookup.hidden_emitters);
+        for (i, &(s, _)) in lookup.effect_surfaces.iter().enumerate() {
+            if let Some(existing) = self.surface_emitters.get_mut(i) {
+                if existing.as_str() != s {
+                    existing.clear();
+                    existing.push_str(s);
+                }
+            } else {
+                self.surface_emitters.push(s.to_owned());
+            }
+        }
+        self.surface_emitters.truncate(lookup.effect_surfaces.len());
+        let mut emitter_len = 0usize;
+        let mut texture_len = 0usize;
+        self.particles.clear();
+        self.particles.reserve(particles.len());
+        let intern = |table: &mut Vec<String>, active_len: &mut usize, s: &str| -> u16 {
+            if let Some(pos) = table[..*active_len].iter().position(|e| e == s) {
+                pos as u16
+            } else {
+                let idx = *active_len;
+                if let Some(existing) = table.get_mut(idx) {
+                    if existing.as_str() != s {
+                        existing.clear();
+                        existing.push_str(s);
+                    }
+                } else {
+                    table.push(s.to_owned());
+                }
+                *active_len += 1;
+                idx as u16
+            }
+        };
+        for p in particles {
+            let emitter_idx = intern(&mut self.emitter_names, &mut emitter_len, &p.emitter);
+            let texture_idx = p
+                .texture
+                .as_deref()
+                .map(|t| intern(&mut self.texture_names, &mut texture_len, t));
+            self.particles.push(CachedParticleKey {
+                emitter_idx,
+                texture_idx,
+                serial: p.serial,
+                pos_bits: p.position.map(f32::to_bits),
+                size_bits: p.size.to_bits(),
+                rot_bits: p.rotation.to_bits(),
+                color_bits: p.color.map(f32::to_bits),
+                uv_bits: p.uv_rect.map(f32::to_bits),
+                soft_bits: p.soft_distance.to_bits(),
+                layer: p.layer,
+                flags: CachedParticleKey::pack_flags(
+                    p.dimension,
+                    p.blend,
+                    p.billboard.is_some(),
+                    p.velocity.is_some(),
+                ),
+                billboard_bits: CachedParticleKey::pack_billboard(p.billboard.as_ref()),
+                velocity_bits: CachedParticleKey::pack_velocity(p.velocity),
+            });
+        }
+        self.emitter_names.truncate(emitter_len);
+        self.texture_names.truncate(texture_len);
+        std::mem::swap(&mut self.draws, &mut self.scratch_draws);
+        self.scratch_draws.clear();
+        self.quad_count = counts.0;
+        self.culled = counts.1;
+        self.frustum_culled = counts.2;
+        self.hidden = counts.3;
     }
 }
 

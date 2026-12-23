@@ -72,6 +72,7 @@ struct Owner {
     input: wgpu::Buffer,
     compute_group: wgpu::BindGroup,
     render_group: wgpu::BindGroup,
+    last_input: Rc<RefCell<Option<Box<Input>>>>,
 }
 #[derive(Clone)]
 pub(super) struct Cache {
@@ -335,6 +336,7 @@ impl Cache {
             input,
             compute_group,
             render_group,
+            last_input: Rc::new(RefCell::new(None)),
         }
     }
 }
@@ -719,10 +721,21 @@ impl SceneRenderer {
                         .map_or([[0.; 4]; 2], |k| [[k.time, 0., 0., 0.], k.value])
                 }),
             };
-            self.queue
-                .write_buffer(&owner.input, 0, bytemuck::bytes_of(&input));
-            draws[draw_count] = Some((owner, live_count));
-            draw_count += 1;
+            let input_bytes = bytemuck::bytes_of(&input);
+            let mut last = owner.last_input.borrow_mut();
+            let unchanged = last
+                .as_deref()
+                .is_some_and(|prev| bytemuck::bytes_of(prev) == input_bytes);
+            if !unchanged {
+                self.queue.write_buffer(&owner.input, 0, input_bytes);
+                if let Some(cached) = last.as_deref_mut() {
+                    *cached = input;
+                } else {
+                    *last = Some(Box::new(input));
+                }
+                draws[draw_count] = Some((owner, live_count));
+                draw_count += 1;
+            }
         }
         if draw_count == 0 {
             return Ok(());

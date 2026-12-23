@@ -372,6 +372,7 @@ impl PendingUpload {
                     sprite_linear,
                 };
                 renderer.textures.insert(self.id, asset);
+                renderer.textures_generation = renderer.textures_generation.wrapping_add(1);
                 renderer.material_alpha_test_generation =
                     renderer.material_alpha_test_generation.wrapping_add(1);
                 renderer.shadow_cache.invalidate_all();

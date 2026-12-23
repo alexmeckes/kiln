@@ -260,7 +260,9 @@ impl SceneRenderer {
         {
             let mut cache = self.render_cache.borrow_mut();
             if cache.prepared.iter().any(|prepared| prepared.key == key) {
-                cache.presentation_config = config.as_ref().clone();
+                if *cache.presentation_config != *config {
+                    cache.presentation_config = config.to_rc();
+                }
                 self.active_view_size =
                     post::resolved(&config, [self.config.width, self.config.height]).internal;
             }

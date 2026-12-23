@@ -31,81 +31,57 @@ pub(super) struct CachedSet {
     pub bounds: (Vec3, Vec3),
     pub bytes: usize,
 }
-struct Sha256Writer(sha2::Sha256);
-impl std::io::Write for Sha256Writer {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+fn update_str(h: &mut sha2::Sha256, s: &str) {
+    h.update((s.len() as u64).to_le_bytes());
+    h.update(s.as_bytes());
+}
+fn update_opt_str(h: &mut sha2::Sha256, s: Option<&str>) {
+    match s {
+        Some(v) => {
+            h.update([1u8]);
+            update_str(h, v);
+        }
+        None => h.update([0u8]),
     }
 }
-#[derive(serde::Serialize)]
-struct BorrowedBufferFeatures<'a> {
-    shading: &'a engine_model::MaterialShading,
-    opacity: f32,
-    alpha_mode: &'a engine_model::AlphaMode,
-    alpha_cutoff: f32,
-    normal_texture: &'a Option<String>,
-    normal_scale: f32,
-    metallic_roughness_texture: &'a Option<String>,
-    emissive: &'a [f32; 3],
-    emissive_texture: &'a Option<String>,
-    double_sided: bool,
-    occlusion_texture: &'a Option<String>,
-    occlusion_strength: f32,
-    clearcoat: f32,
-    clearcoat_roughness: f32,
-    sheen: f32,
-    sheen_roughness: f32,
-    rim: f32,
-    texture_transforms: &'a engine_model::MaterialTextureTransforms,
+fn update_f32(h: &mut sha2::Sha256, v: f32) {
+    h.update(v.to_bits().to_le_bytes());
 }
-impl<'a> From<&'a engine_model::MaterialFeatures> for BorrowedBufferFeatures<'a> {
-    fn from(features: &'a engine_model::MaterialFeatures) -> Self {
-        let engine_model::MaterialFeatures {
-            shading,
-            toon: _,
-            outline: _,
-            opacity,
-            alpha_mode,
-            alpha_cutoff,
-            normal_texture,
-            normal_scale,
-            metallic_roughness_texture,
-            emissive,
-            emissive_texture,
-            double_sided,
-            occlusion_texture,
-            occlusion_strength,
-            clearcoat,
-            clearcoat_roughness,
-            sheen,
-            sheen_roughness,
-            rim,
-            uv_scroll: _,
-            texture_transforms,
-        } = features;
-        Self {
-            shading,
-            opacity: *opacity,
-            alpha_mode,
-            alpha_cutoff: *alpha_cutoff,
-            normal_texture,
-            normal_scale: *normal_scale,
-            metallic_roughness_texture,
-            emissive,
-            emissive_texture,
-            double_sided: *double_sided,
-            occlusion_texture,
-            occlusion_strength: *occlusion_strength,
-            clearcoat: *clearcoat,
-            clearcoat_roughness: *clearcoat_roughness,
-            sheen: *sheen,
-            sheen_roughness: *sheen_roughness,
-            rim: *rim,
-            texture_transforms,
+fn update_json_value(h: &mut sha2::Sha256, v: &serde_json::Value) {
+    match v {
+        serde_json::Value::Null => h.update([0u8]),
+        serde_json::Value::Bool(b) => h.update([1u8, u8::from(*b)]),
+        serde_json::Value::Number(n) => {
+            h.update([2u8]);
+            if let Some(i) = n.as_i64() {
+                h.update([0u8]);
+                h.update(i.to_le_bytes());
+            } else if let Some(u) = n.as_u64() {
+                h.update([1u8]);
+                h.update(u.to_le_bytes());
+            } else if let Some(f) = n.as_f64() {
+                h.update([2u8]);
+                h.update(f.to_bits().to_le_bytes());
+            }
+        }
+        serde_json::Value::String(s) => {
+            h.update([3u8]);
+            update_str(h, s);
+        }
+        serde_json::Value::Array(arr) => {
+            h.update([4u8]);
+            h.update((arr.len() as u64).to_le_bytes());
+            for item in arr {
+                update_json_value(h, item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            h.update([5u8]);
+            h.update((map.len() as u64).to_le_bytes());
+            for (k, val) in map {
+                update_str(h, k);
+                update_json_value(h, val);
+            }
         }
     }
 }
@@ -117,29 +93,105 @@ fn instance_buffer_key(
     // Toon and outline settings live in material bindings, not these immutable transforms.
     // In particular palette row animation must not upload the static table again.
     // Visible range is deliberately excluded: prefix edits never rebuild GPU data.
-    let buffer_features = e
-        .material_features
-        .as_deref()
-        .map(BorrowedBufferFeatures::from);
-    let mut writer = Sha256Writer(sha2::Sha256::new());
-    let payload = (
-        set.table.as_str(),
-        set.mesh.as_str(),
-        set.mesh_node,
-        entity_mat.to_cols_array(),
-        e.color,
-        e.roughness,
-        e.metallic,
-        e.material_override,
-        e.color_texture.as_deref(),
-        buffer_features,
-        e.surface.as_deref(),
-        set.shadows,
-        e.dither_fade,
-        e.mesh_lod.as_deref(),
-    );
-    serde_json::to_writer(&mut writer, &payload).expect("instance buffer key serializes");
-    writer.0.finalize().into()
+    let mut h = sha2::Sha256::new();
+    update_str(&mut h, &set.table);
+    update_str(&mut h, &set.mesh);
+    h.update(set.mesh_node.to_le_bytes());
+    for v in entity_mat.to_cols_array() {
+        update_f32(&mut h, v);
+    }
+    for v in e.color {
+        update_f32(&mut h, v);
+    }
+    update_f32(&mut h, e.roughness);
+    update_f32(&mut h, e.metallic);
+    h.update([u8::from(e.material_override)]);
+    update_opt_str(&mut h, e.color_texture.as_deref());
+    match e.material_features.as_deref() {
+        None => h.update([0u8]),
+        Some(f) => {
+            h.update([1u8]);
+            h.update([match f.shading {
+                engine_model::MaterialShading::Pbr => 0u8,
+                engine_model::MaterialShading::Unlit => 1u8,
+                engine_model::MaterialShading::Toon => 2u8,
+            }]);
+            update_f32(&mut h, f.opacity);
+            h.update([match f.alpha_mode {
+                engine_model::AlphaMode::Opaque => 0u8,
+                engine_model::AlphaMode::Mask => 1u8,
+                engine_model::AlphaMode::Blend => 2u8,
+            }]);
+            update_f32(&mut h, f.alpha_cutoff);
+            update_opt_str(&mut h, f.normal_texture.as_deref());
+            update_f32(&mut h, f.normal_scale);
+            update_opt_str(&mut h, f.metallic_roughness_texture.as_deref());
+            for v in f.emissive {
+                update_f32(&mut h, v);
+            }
+            update_opt_str(&mut h, f.emissive_texture.as_deref());
+            h.update([u8::from(f.double_sided)]);
+            update_opt_str(&mut h, f.occlusion_texture.as_deref());
+            update_f32(&mut h, f.occlusion_strength);
+            update_f32(&mut h, f.clearcoat);
+            update_f32(&mut h, f.clearcoat_roughness);
+            update_f32(&mut h, f.sheen);
+            update_f32(&mut h, f.sheen_roughness);
+            update_f32(&mut h, f.rim);
+            for t in f.texture_transforms.maps() {
+                update_f32(&mut h, t.offset[0]);
+                update_f32(&mut h, t.offset[1]);
+                update_f32(&mut h, t.scale[0]);
+                update_f32(&mut h, t.scale[1]);
+                update_f32(&mut h, t.rotation);
+                h.update(t.tex_coord.to_le_bytes());
+            }
+        }
+    }
+    match e.surface.as_deref() {
+        None => h.update([0u8]),
+        Some(s) => {
+            h.update([1u8]);
+            update_str(&mut h, &s.program);
+            h.update((s.parameters.len() as u64).to_le_bytes());
+            for (k, v) in &s.parameters {
+                update_str(&mut h, k);
+                update_json_value(&mut h, v);
+            }
+        }
+    }
+    h.update([match set.shadows {
+        InstanceShadows::None => 0u8,
+        InstanceShadows::Cast => 1u8,
+        InstanceShadows::ReceiveOnly => 2u8,
+    }]);
+    match e.dither_fade {
+        None => h.update([0u8]),
+        Some(d) => {
+            h.update([1u8]);
+            update_f32(&mut h, d.fade);
+        }
+    }
+    match e.mesh_lod.as_deref() {
+        None => h.update([0u8]),
+        Some(lod) => {
+            h.update([1u8]);
+            update_f32(&mut h, lod.transition);
+            h.update((lod.levels.len() as u64).to_le_bytes());
+            for lvl in &lod.levels {
+                update_str(&mut h, &lvl.asset);
+                match lvl.node_index {
+                    None => h.update([0u8]),
+                    Some(n) => {
+                        h.update([1u8]);
+                        h.update(n.to_le_bytes());
+                    }
+                }
+                update_f32(&mut h, lvl.min_distance);
+            }
+        }
+    }
+    h.finalize().into()
 }
 
 impl SceneRenderer {

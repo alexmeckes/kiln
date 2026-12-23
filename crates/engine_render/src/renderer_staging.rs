@@ -94,7 +94,15 @@ impl<M, Q> Pool<M, Q> {
         self.leased_capacities = self.buffers.capacities();
         std::mem::take(&mut self.buffers)
     }
-    pub fn finish(&mut self, mut buffers: Buffers<M, Q>, success: bool) {
+    pub fn finish(&mut self, buffers: Buffers<M, Q>, success: bool) {
+        self.finish_preserving_meshes(buffers, 0, success);
+    }
+    pub fn finish_preserving_meshes(
+        &mut self,
+        mut buffers: Buffers<M, Q>,
+        preserve_mesh_len: usize,
+        success: bool,
+    ) {
         for (index, capacity) in buffers.capacities().into_iter().enumerate() {
             if capacity > self.leased_capacities[index] {
                 self.growth_views[index] = self.growth_views[index].saturating_add(1);
@@ -102,15 +110,24 @@ impl<M, Q> Pool<M, Q> {
         }
         self.last_lengths = buffers.lengths();
         self.last_success = success;
+        if success && preserve_mesh_len > 0 && preserve_mesh_len <= buffers.meshes.len() {
+            buffers.meshes.truncate(preserve_mesh_len);
+        } else if recycle(&mut buffers.meshes) {
+            self.trims[0] = self.trims[0].saturating_add(1);
+        }
         let trimmed = [
-            recycle(&mut buffers.meshes),
             recycle(&mut buffers.sprites),
             recycle(&mut buffers.billboards),
         ];
         for (index, trimmed) in trimmed.into_iter().enumerate() {
-            self.trims[index] = self.trims[index].saturating_add(u64::from(trimmed));
+            self.trims[index + 1] = self.trims[index + 1].saturating_add(u64::from(trimmed));
         }
         self.buffers = buffers;
+    }
+    pub fn clear_preserved_meshes(&mut self) {
+        if !self.buffers.meshes.is_empty() && recycle(&mut self.buffers.meshes) {
+            self.trims[0] = self.trims[0].saturating_add(1);
+        }
     }
     pub fn receipt(&self) -> Value {
         let sizes = [

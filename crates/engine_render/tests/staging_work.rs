@@ -64,3 +64,21 @@ fn oversized_capacity_is_released_even_after_rejection() {
     }
     assert_eq!(pool.receipt()["trims"], json!([2, 2, 2]));
 }
+#[test]
+fn preserved_meshes_survive_between_views_and_clear_cleanly() {
+    let mut pool = staging::Pool::<u32, u32>::default();
+    let mut data = pool.take();
+    data.meshes.extend_from_slice(&[10, 20, 30, 40]);
+    data.sprites.push(1);
+    data.billboards.push(2);
+    pool.finish_preserving_meshes(data, 3, true);
+    let next = pool.take();
+    assert_eq!(next.meshes, vec![10, 20, 30]);
+    assert!(next.sprites.is_empty());
+    assert!(next.billboards.is_empty());
+    pool.finish_preserving_meshes(next, 2, true);
+    pool.clear_preserved_meshes();
+    let fresh = pool.take();
+    assert!(fresh.meshes.is_empty());
+    pool.finish(fresh, true);
+}

@@ -87,6 +87,7 @@ pub(super) struct BundleHeader {
     pub(super) instance_set_generation: u64,
     pub(super) gpu_cull_generation: u64,
     pub(super) light_projection_hash: u64,
+    pub(super) camera_slot: u8,
     pub(super) debug_overlay_flags: u8,
 }
 
@@ -294,6 +295,7 @@ mod tests {
             instance_set_generation: 0,
             gpu_cull_generation: 0,
             light_projection_hash: 0,
+            camera_slot: 0,
             debug_overlay_flags: debug_flags,
         }
     }
