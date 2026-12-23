@@ -91,6 +91,7 @@ pub fn register<const D: u8>(
     )?;
     builder
         .enable_runtime_component_validation::<PhysicsMaterial<D>>(name, runtime_eligible::<D>)?;
+    builder.enable_runtime_component_hash::<PhysicsMaterial<D>>(name)?;
     builder
         .model_registry_mut()
         .register_scene_validator(name, move |scene| {

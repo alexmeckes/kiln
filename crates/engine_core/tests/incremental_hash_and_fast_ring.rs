@@ -1,10 +1,13 @@
 use engine_core::{
-    Component, Engine, EngineBuilder, EngineWorld, EntityBatch, EntityHandle, FastSnapshotRing,
-    InputState, Presentation, PresentationMode, Shape, Sprite, SystemDescriptor, TickContext,
-    Transform, ValidationPolicy,
+    Body, Camera2d, Component, Engine, EngineBuilder, EngineWorld, EntityBatch, EntityHandle,
+    FastSnapshotRing, InputState, Mesh, Presentation, PresentationMode, Shape, Sprite,
+    SpriteBatch2d, SpriteBatches2d, SpriteInstance2d, Surface, SystemDescriptor, TickContext,
+    Tilemap, Transform, ValidationPolicy,
     typed_queries::{OptionalWrite, Write},
 };
-use engine_model::{EntityDef, Scene, SpriteAlpha, SpriteBlend, SpriteDepth, SpriteOrientation};
+use engine_model::{
+    EntityDef, Scene, SpriteAlpha, SpriteBlend, SpriteDepth, SpriteOrientation, SurfaceDefinition,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,6 +128,23 @@ fn assert_hash_parity(engine: &Engine, context: &str) {
     assert_eq!(
         cached_again, uncached,
         "memoized state_hash mismatch at {context}"
+    );
+    let fast = engine.fast_state_hash().unwrap();
+    let fast_uncached = engine.fast_state_hash_uncached().unwrap();
+    assert_eq!(
+        fast, fast_uncached,
+        "cached vs uncached fast_state_hash mismatch at {context}"
+    );
+    let fast_again = engine.fast_state_hash().unwrap();
+    assert_eq!(
+        fast_again, fast_uncached,
+        "memoized fast_state_hash mismatch at {context}"
+    );
+    let fast_hex = engine.fast_state_hash_hex().unwrap();
+    let expected_hex: String = fast.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        fast_hex, expected_hex,
+        "fast_state_hash_hex mismatch at {context}"
     );
     let snap = engine.snapshot().unwrap();
     assert_eq!(
@@ -353,6 +373,7 @@ fn incremental_state_hash_matches_uncached_across_fuzz_mutations() {
 
     let mut saved_checkpoints = Vec::new();
     let mut saved_hashes = Vec::new();
+    let mut saved_fast_hashes = Vec::new();
 
     for tick in 0..84u64 {
         engine.step(InputState::default()).unwrap();
@@ -366,6 +387,7 @@ fn incremental_state_hash_matches_uncached_across_fuzz_mutations() {
             ring.capture(&engine).unwrap();
             saved_checkpoints.push((engine.tick(), engine.checkpoint().unwrap()));
             saved_hashes.push((engine.tick(), engine.state_hash().unwrap()));
+            saved_fast_hashes.push((engine.tick(), engine.fast_state_hash().unwrap()));
         }
 
         // Test replace_resources() invalidation (both valid and rejected).
@@ -401,18 +423,28 @@ fn incremental_state_hash_matches_uncached_across_fuzz_mutations() {
     }
 
     // Exercise FastSnapshotRing restore across both same-topology and structural-change boundaries!
-    for &(tick, ref expected_hash) in saved_hashes.iter().rev() {
+    for (&(tick, ref expected_hash), &(_, expected_fast)) in saved_hashes
+        .iter()
+        .rev()
+        .zip(saved_fast_hashes.iter().rev())
+    {
         if ring.get(tick).is_some() {
             ring.restore_tick(&mut engine, tick).unwrap();
             assert_hash_parity(&engine, &format!("after fast_restore tick {tick}"));
             assert_eq!(engine.state_hash().unwrap(), *expected_hash);
+            assert_eq!(engine.fast_state_hash().unwrap(), expected_fast);
         }
     }
 
     // Exercise JSON restore() invalidation!
-    for (tick, cp) in saved_checkpoints.into_iter().take(3) {
+    for ((tick, cp), &(_, expected_fast)) in saved_checkpoints
+        .into_iter()
+        .zip(saved_fast_hashes.iter())
+        .take(3)
+    {
         engine.restore(cp).unwrap();
         assert_hash_parity(&engine, &format!("after JSON restore tick {tick}"));
+        assert_eq!(engine.fast_state_hash().unwrap(), expected_fast);
         // Step once after JSON restore to confirm incremental cache warms cleanly.
         engine.step(InputState::default()).unwrap();
         assert_hash_parity(
@@ -499,12 +531,17 @@ fn incremental_state_hash_preserves_wire_errors_and_recovers_cleanly() {
     assert_hash_parity(&engine, "wire valid");
 
     // Tick 1 -> step faults on validation because u64::MAX exceeds JS safe range;
-    // state_hash() must return the EXACT same Err as state_hash_uncached()!
+    // state_hash() and fast_state_hash() must return the EXACT same Err as uncached!
     let _ = engine.step(InputState::default());
     let cached_err = engine.state_hash();
     let uncached_err = engine.state_hash_uncached();
     assert!(cached_err.is_err());
     assert_eq!(cached_err, uncached_err);
+    let fast_err = engine.fast_state_hash();
+    let fast_uncached_err = engine.fast_state_hash_uncached();
+    assert!(fast_err.is_err());
+    assert_eq!(fast_err, fast_uncached_err);
+    assert_eq!(fast_err.unwrap_err(), uncached_err.unwrap_err());
 
     // Restoring a clean checkpoint recovers both engine and hash cache cleanly.
     let mut clean_engine = EngineBuilder::new()
@@ -608,6 +645,353 @@ fn fast_snapshot_ring_timeline_scrubbing_eviction_and_branching() {
     assert!(ring.is_empty());
 }
 
+#[test]
+fn fast_state_hash_detects_every_single_field_mutation_and_matches_fresh_build() {
+    #[derive(Component, Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+    struct EdgeFloats {
+        z_map: BTreeMap<String, f64>,
+        a_val: f32,
+        b_opt: Option<f32>,
+    }
+
+    let mut builder = EngineBuilder::new();
+    builder.enable_action_edges().unwrap();
+    builder.enable_sprite_batches().unwrap();
+    builder
+        .register_action("move_x", "horizontal", -1.0, 1.0)
+        .unwrap();
+    builder
+        .register_component::<CustomBag>(CUSTOM_BAG, json!({}), |_| Ok(()))
+        .unwrap();
+    builder
+        .register_component::<EdgeFloats>("test.edge_floats@1", json!({}), |_| Ok(()))
+        .unwrap();
+    builder
+        .register_resource(SCORE_RES, ScoreRes::default(), |_| Ok(()))
+        .unwrap();
+    builder
+        .register_resource(CONFIG_RES, ConfigRes::default(), |_| Ok(()))
+        .unwrap();
+
+    let mut entities = BTreeMap::new();
+    // Entity 1: Transform + Mesh + Surface + CustomBag + EdgeFloats
+    entities.insert(
+        uuid(1),
+        EntityDef {
+            label: "MeshSurface".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    serde_json::to_value(Transform::default()).unwrap(),
+                ),
+                (
+                    "engine.mesh@1".into(),
+                    serde_json::to_value(Mesh {
+                        asset: sha256_id(10),
+                        node_index: Some(2),
+                    })
+                    .unwrap(),
+                ),
+                (
+                    "engine.surface@1".into(),
+                    serde_json::to_value(Surface(SurfaceDefinition {
+                        program: sha256_id(11),
+                        parameters: BTreeMap::from([
+                            ("gain".into(), json!(0.5)),
+                            ("tint".into(), json!([1.0, 0.5, 0.25])),
+                        ]),
+                    }))
+                    .unwrap(),
+                ),
+                (
+                    CUSTOM_BAG.into(),
+                    serde_json::to_value(CustomBag {
+                        note: "alpha".into(),
+                        weights: vec![1.0, -0.0],
+                        tags: BTreeMap::from([("k".into(), 1)]),
+                    })
+                    .unwrap(),
+                ),
+                (
+                    "test.edge_floats@1".into(),
+                    serde_json::to_value(EdgeFloats {
+                        z_map: BTreeMap::from([("b".into(), 2.0), ("a".into(), -0.0)]),
+                        a_val: 0.0,
+                        b_opt: Some(1.5),
+                    })
+                    .unwrap(),
+                ),
+            ]),
+        },
+    );
+    // Entity 2: Transform + Camera2d + Tilemap
+    entities.insert(
+        uuid(2),
+        EntityDef {
+            label: "CamTile".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    serde_json::to_value(Transform::default()).unwrap(),
+                ),
+                (
+                    "engine.camera2d@1".into(),
+                    serde_json::to_value(Camera2d {
+                        height: 10.0,
+                        minimum_width: 12.0,
+                        viewport_insets: [0.0; 4],
+                        offset: [0.0, 0.0],
+                    })
+                    .unwrap(),
+                ),
+                (
+                    "engine.tilemap@1".into(),
+                    serde_json::to_value(Tilemap {
+                        texture: sha256_id(12),
+                        tile_size: [1.0, 1.0],
+                        atlas_columns: 4,
+                        atlas_rows: 4,
+                        columns: 2,
+                        tiles: vec![Some(0), None, Some(3), Some(1)],
+                        tint: [1.0; 4],
+                        layer: 0,
+                        filter: "nearest".into(),
+                    })
+                    .unwrap(),
+                ),
+            ]),
+        },
+    );
+    // Entity 3: Transform + Sprite + Presentation
+    entities.insert(uuid(3), rich_entity_def("SpriteEnt", None, 3));
+    // Entity 4: Transform + Shape + Body + Presentation
+    entities.insert(uuid(4), rich_entity_def("ShapeBodyEnt", None, 4));
+    // Populate >64 entities so we span multiple Merkle chunks!
+    for i in 5..=70usize {
+        entities.insert(
+            uuid(i as u64),
+            rich_entity_def(&format!("Extra{i}"), None, i),
+        );
+    }
+
+    let scene = Scene {
+        schema_version: 1,
+        id: uuid(888_001),
+        label: "SingleFieldSensitivity".into(),
+        entities,
+    };
+
+    let base_engine = builder.clone().build(scene.clone(), 101).unwrap();
+    let base_fast = base_engine.fast_state_hash().unwrap();
+    assert_hash_parity(&base_engine, "sensitivity base");
+
+    // Independent fresh build with same scene & seed must match identically.
+    let fresh_same = builder.clone().build(scene.clone(), 101).unwrap();
+    assert_eq!(fresh_same.fast_state_hash().unwrap(), base_fast);
+
+    // Different seed must produce a different fast_state_hash.
+    let diff_seed = builder.clone().build(scene.clone(), 102).unwrap();
+    assert_ne!(diff_seed.fast_state_hash().unwrap(), base_fast);
+    assert_hash_parity(&diff_seed, "diff seed");
+
+    // Different scene label / source_revision must produce a different fast_state_hash.
+    let mut diff_scene = scene.clone();
+    diff_scene.label = "SingleFieldSensitivityB".into();
+    let diff_rev = builder.clone().build(diff_scene, 101).unwrap();
+    assert_ne!(diff_rev.fast_state_hash().unwrap(), base_fast);
+    assert_hash_parity(&diff_rev, "diff scene label");
+
+    // Quiet tick (tick 0 -> 1, 0 entity/resource mutations) must change fast_state_hash.
+    let mut stepped = builder.clone().build(scene.clone(), 101).unwrap();
+    assert_eq!(stepped.fast_state_hash().unwrap(), base_fast);
+    stepped.step(InputState::default()).unwrap();
+    assert_ne!(stepped.fast_state_hash().unwrap(), base_fast);
+    assert_hash_parity(&stepped, "quiet tick advance");
+
+    // -0.0 vs +0.0 normalization must keep both state_hash() and fast_state_hash() equal!
+    let neg_zero = base_engine
+        .edited_candidate(|w| {
+            w.get_mut::<Transform>(&uuid(1)).unwrap().translation[0] = -0.0;
+            w.get_mut::<EdgeFloats>(&uuid(1)).unwrap().a_val = -0.0;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(neg_zero.fast_state_hash().unwrap(), base_fast);
+    assert_eq!(
+        neg_zero.state_hash().unwrap(),
+        base_engine.state_hash().unwrap()
+    );
+
+    // Every single-field mutation below MUST change fast_state_hash() and maintain full parity!
+    type MutFn = (
+        &'static str,
+        Box<dyn Fn(&mut EngineWorld) -> Result<(), String>>,
+    );
+    let mutations: Vec<MutFn> = vec![
+        (
+            "transform.translation",
+            Box::new(|w| {
+                w.get_mut::<Transform>(&uuid(1)).unwrap().translation[0] = 0.001;
+                Ok(())
+            }),
+        ),
+        (
+            "transform.last_chunk",
+            Box::new(|w| {
+                w.get_mut::<Transform>(&uuid(70)).unwrap().translation[2] = 0.5;
+                Ok(())
+            }),
+        ),
+        (
+            "mesh.node_index",
+            Box::new(|w| {
+                w.get_mut::<Mesh>(&uuid(1)).unwrap().node_index = None;
+                Ok(())
+            }),
+        ),
+        (
+            "surface.parameters",
+            Box::new(|w| {
+                w.get_mut::<Surface>(&uuid(1))
+                    .unwrap()
+                    .0
+                    .parameters
+                    .insert("gain".into(), json!(0.75));
+                Ok(())
+            }),
+        ),
+        (
+            "camera2d.offset",
+            Box::new(|w| {
+                w.get_mut::<Camera2d>(&uuid(2)).unwrap().offset = [0.25, 0.0];
+                Ok(())
+            }),
+        ),
+        (
+            "tilemap.tiles",
+            Box::new(|w| {
+                w.get_mut::<Tilemap>(&uuid(2)).unwrap().tiles[1] = Some(2);
+                Ok(())
+            }),
+        ),
+        (
+            "sprite.flip_x",
+            Box::new(|w| {
+                w.get_mut::<Sprite>(&uuid(3)).unwrap().flip_x = true;
+                Ok(())
+            }),
+        ),
+        (
+            "shape.color",
+            Box::new(|w| {
+                w.get_mut::<Shape>(&uuid(4)).unwrap().color[2] = 0.5;
+                Ok(())
+            }),
+        ),
+        (
+            "body.solid",
+            Box::new(|w| {
+                w.get_mut::<Body>(&uuid(4)).unwrap().solid = false;
+                Ok(())
+            }),
+        ),
+        (
+            "presentation.role",
+            Box::new(|w| {
+                w.get_mut::<Presentation>(&uuid(4)).unwrap().role = "boss".into();
+                Ok(())
+            }),
+        ),
+        (
+            "custom_bag.note",
+            Box::new(|w| {
+                w.get_mut::<CustomBag>(&uuid(1)).unwrap().note = "beta".into();
+                Ok(())
+            }),
+        ),
+        (
+            "entity.parent",
+            Box::new(|w| w.set_parent(&uuid(2), Some(&uuid(1)))),
+        ),
+        (
+            "entity.spawn",
+            Box::new(|w| {
+                w.spawn(&uuid(999), rich_entity_def("New", None, 999))
+                    .map(|_| ())
+            }),
+        ),
+        (
+            "entity.despawn",
+            Box::new(|w| {
+                w.despawn(&uuid(70))?;
+                Ok(())
+            }),
+        ),
+        (
+            "resource.custom_score",
+            Box::new(|w| {
+                w.resource_mut::<ScoreRes>().unwrap().points = 1;
+                Ok(())
+            }),
+        ),
+        (
+            "resource.sprite_batches2d",
+            Box::new(|w| {
+                w.resource_mut::<SpriteBatches2d>()
+                    .unwrap()
+                    .batches
+                    .push(SpriteBatch2d {
+                        texture: sha256_id(99),
+                        filter: "nearest".into(),
+                        layer: 1,
+                        blend: SpriteBlend::Additive,
+                        instances: vec![SpriteInstance2d {
+                            id: 1,
+                            position: [1.0, 2.0, 0.0],
+                            rotation: 0.5,
+                            flip_x: true,
+                            ..Default::default()
+                        }],
+                    });
+                Ok(())
+            }),
+        ),
+        (
+            "world.emit_event",
+            Box::new(|w| {
+                w.emit("ping", &uuid(1), None, "detail");
+                Ok(())
+            }),
+        ),
+    ];
+
+    let mut seen_hashes = BTreeSet::from([base_fast]);
+    for (label, mutate) in mutations {
+        let candidate = base_engine.edited_candidate(|w| mutate(w)).unwrap();
+        assert_hash_parity(&candidate, label);
+        let h = candidate.fast_state_hash().unwrap();
+        assert_ne!(h, base_fast, "fast_state_hash missed mutation: {label}");
+        assert!(
+            seen_hashes.insert(h),
+            "unexpected fast_state_hash collision on mutation: {label}"
+        );
+    }
+
+    // Exercise PreviousActions resource via an input action on step.
+    let mut action_engine = builder.build(scene, 101).unwrap();
+    let mut input = InputState::default();
+    input.actions.insert("move_x".into(), 0.75);
+    action_engine.step(input).unwrap();
+    assert_hash_parity(&action_engine, "previous_actions populated");
+    assert_ne!(
+        action_engine.fast_state_hash().unwrap(),
+        stepped.fast_state_hash().unwrap(),
+        "fast_state_hash must detect PreviousActions resource mutation"
+    );
+}
+
 fn build_bench_scene(count: usize) -> Scene {
     let mut entities = BTreeMap::new();
     for i in 1..=count {
@@ -627,16 +1011,18 @@ fn bench_incremental_state_hash_and_fast_snapshot_rollback() {
     use std::hint::black_box;
     use std::time::Instant;
 
-    fn bench_move<const MOVE_PCT: usize>(
+    fn bench_move<const MOVE_PCT: usize, const SCATTERED: bool>(
         world: &mut EngineWorld,
         ctx: &TickContext,
     ) -> Result<(), String> {
         let handles = world.handles();
-        let move_count = (handles.len() * MOVE_PCT / 100).max(1);
-        let offset = (ctx.tick as usize * 7) % handles.len();
+        let len = handles.len();
+        let move_count = (len * MOVE_PCT / 100).max(1);
+        let offset = (ctx.tick as usize * 7) % len;
+        let stride = if SCATTERED { 97 } else { 1 };
         let mut to_move = Vec::with_capacity(move_count);
         for i in 0..move_count {
-            to_move.push(handles[(offset + i) % handles.len()]);
+            to_move.push(handles[(offset + i * stride) % len]);
         }
         for h in to_move {
             if let Some(t) = world.get_mut_by_handle::<Transform>(h) {
@@ -646,7 +1032,13 @@ fn bench_incremental_state_hash_and_fast_snapshot_rollback() {
         Ok(())
     }
 
-    for &(entity_count, move_pct) in &[(1_000usize, 1usize), (1_000, 5), (4_000, 1), (4_000, 5)] {
+    for &(entity_count, move_pct, scattered) in &[
+        (1_000usize, 1usize, false),
+        (1_000, 5, false),
+        (4_000, 1, false),
+        (4_000, 5, false),
+        (4_000, 1, true),
+    ] {
         let mut builder = EngineBuilder::new();
         builder
             .register_component::<CustomBag>(
@@ -655,11 +1047,13 @@ fn bench_incremental_state_hash_and_fast_snapshot_rollback() {
                 |_| Ok(()),
             )
             .unwrap();
-        let move_fn: fn(&mut EngineWorld, &TickContext) -> Result<(), String> = match move_pct {
-            1 => bench_move::<1>,
-            5 => bench_move::<5>,
-            _ => unreachable!(),
-        };
+        let move_fn: fn(&mut EngineWorld, &TickContext) -> Result<(), String> =
+            match (move_pct, scattered) {
+                (1, false) => bench_move::<1, false>,
+                (5, false) => bench_move::<5, false>,
+                (1, true) => bench_move::<1, true>,
+                _ => unreachable!(),
+            };
         builder
             .add_system(SystemDescriptor::new("bench_move"), move_fn)
             .unwrap();
@@ -671,6 +1065,12 @@ fn bench_incremental_state_hash_and_fast_snapshot_rollback() {
             .set_validation_policy(ValidationPolicy::Periodic { every: 600 })
             .unwrap();
 
+        let mut fast_engine = builder.clone().build(scene.clone(), 42).unwrap();
+        fast_engine.set_presentation_mode(PresentationMode::Disabled);
+        fast_engine
+            .set_validation_policy(ValidationPolicy::Periodic { every: 600 })
+            .unwrap();
+
         let mut uncached_engine = builder.build(scene, 42).unwrap();
         uncached_engine.set_presentation_mode(PresentationMode::Disabled);
         uncached_engine
@@ -679,17 +1079,24 @@ fn bench_incremental_state_hash_and_fast_snapshot_rollback() {
 
         // Warm up caches.
         let _ = cached_engine.state_hash().unwrap();
+        let _ = fast_engine.fast_state_hash().unwrap();
         let _ = uncached_engine.state_hash_uncached().unwrap();
 
         let ticks = 100usize;
         let mut cached_total_ns = 0u128;
+        let mut fast_total_ns = 0u128;
         let mut uncached_total_ns = 0u128;
 
-        for _ in 0..ticks {
+        for tick in 0..ticks {
             cached_engine.step(InputState::default()).unwrap();
             let t0 = Instant::now();
             let h_cached = cached_engine.state_hash().unwrap();
             cached_total_ns += t0.elapsed().as_nanos();
+
+            fast_engine.step(InputState::default()).unwrap();
+            let t_fast = Instant::now();
+            let h_fast = fast_engine.fast_state_hash().unwrap();
+            fast_total_ns += t_fast.elapsed().as_nanos();
 
             uncached_engine.step(InputState::default()).unwrap();
             let t1 = Instant::now();
@@ -700,7 +1107,14 @@ fn bench_incremental_state_hash_and_fast_snapshot_rollback() {
                 h_cached, h_uncached,
                 "bit-identical SHA-256 parity violated for {entity_count} entities @ {move_pct}%"
             );
-            black_box(h_cached);
+            if tick == ticks - 1 {
+                assert_eq!(
+                    h_fast,
+                    fast_engine.fast_state_hash_uncached().unwrap(),
+                    "Merkle fast_state_hash parity violated for {entity_count} entities @ {move_pct}%"
+                );
+            }
+            black_box((h_cached, h_fast));
         }
 
         // Also time repeated no-mutation call (memoized path).
@@ -711,11 +1125,21 @@ fn bench_incremental_state_hash_and_fast_snapshot_rollback() {
         }
         let memo_us = t_memo.elapsed().as_secs_f64() * 1e6 / memo_iters as f64;
 
+        let t_fast_memo = Instant::now();
+        for _ in 0..memo_iters {
+            black_box(fast_engine.fast_state_hash().unwrap());
+        }
+        let fast_memo_us = t_fast_memo.elapsed().as_secs_f64() * 1e6 / memo_iters as f64;
+
         let uncached_us = (uncached_total_ns as f64) / 1_000.0 / ticks as f64;
         let cached_us = (cached_total_ns as f64) / 1_000.0 / ticks as f64;
+        let fast_us = (fast_total_ns as f64) / 1_000.0 / ticks as f64;
+        let pattern = if scattered { "scattered" } else { "contiguous" };
         println!(
-            "[BENCH HASH: {entity_count} entities ({move_pct}% moving)] Uncached: {uncached_us:.2} us/tick | Incremental cached: {cached_us:.2} us/tick ({:.2}x) | Repeated same-state: {memo_us:.3} us",
-            uncached_us / cached_us
+            "[BENCH HASH: {entity_count} entities ({move_pct}% {pattern})] Uncached: {uncached_us:.2} us/tick | Incremental state_hash: {cached_us:.2} us/tick ({:.2}x) | Merkle fast_state_hash: {fast_us:.2} us/tick ({:.2}x vs uncached, {:.2}x vs state_hash) | Memo: {memo_us:.3} / {fast_memo_us:.3} us",
+            uncached_us / cached_us,
+            uncached_us / fast_us,
+            cached_us / fast_us,
         );
     }
 

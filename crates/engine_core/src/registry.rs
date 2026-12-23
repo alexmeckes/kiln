@@ -32,6 +32,7 @@ pub(crate) struct ComponentBinding {
     pub(crate) read_ref:
         for<'world> fn(bevy_ecs::world::EntityRef<'world>) -> Option<&'world (dyn Any + Sync)>,
     pub(crate) runtime_eligible: Option<RuntimeComponentBinding>,
+    pub(crate) stream_hash: Option<canonical_hash::state::ComponentWriter>,
     pub(crate) trusted_decode: bool,
 }
 
@@ -199,6 +200,7 @@ pub(crate) struct ResourceBinding {
     pub(crate) encode_checked: Option<ResourceCheckedEncoder>,
     pub(crate) validate: ResourceValidator,
     pub(crate) hash: Option<RuntimeResourceHash>,
+    pub(crate) stream_hash: Option<canonical_hash::state::ResourceWriter>,
 }
 
 impl ResourceBinding {

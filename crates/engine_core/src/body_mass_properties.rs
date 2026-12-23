@@ -138,6 +138,7 @@ pub fn register<const D: u8>(
         name,
         runtime_eligible::<D>,
     )?;
+    builder.enable_runtime_component_hash::<BodyMassProperties<D>>(name)?;
     builder
         .model_registry_mut()
         .register_scene_validator(name, move |scene| {

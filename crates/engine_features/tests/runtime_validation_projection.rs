@@ -267,3 +267,147 @@ fn custom_raw_and_context_callbacks_before_or_after_features_stay_opaque() {
         }
     }
 }
+
+#[test]
+fn feature_components_and_resources_stream_identically_in_state_and_fast_hash() {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesTypesPlugin).unwrap();
+    let entity_a = "10000000-0000-4000-8000-000000000010";
+    let entity_b = "10000000-0000-4000-8000-000000000011";
+    let valid_anim = SpriteAnimation {
+        frames: std::collections::BTreeMap::from([(
+            "idle0".into(),
+            SpriteAnimationFrame {
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                pivot: [0.5, 0.5],
+                size: None,
+                flip_x: false,
+                flip_y: false,
+            },
+        )]),
+        clips: std::collections::BTreeMap::from([(
+            "idle".into(),
+            SpriteAnimationClip {
+                frames: vec![SpriteAnimationStep {
+                    frame: "idle0".into(),
+                    duration_ticks: 4,
+                    marker: None,
+                }],
+                looped: true,
+            },
+        )]),
+        initial_clip: "idle".into(),
+        autoplay: true,
+    };
+    let valid_hash = sprite_animation_source_hash(&valid_anim).unwrap();
+    let scene = engine_model::Scene {
+        schema_version: 1,
+        id: "10000000-0000-4000-8000-000000000099".into(),
+        label: "FeatureStreamHashParity".into(),
+        entities: std::collections::BTreeMap::from([
+            (
+                entity_a.into(),
+                engine_model::EntityDef {
+                    label: "AnimatedSprite".into(),
+                    parent: None,
+                    components: std::collections::BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(engine_core::Transform::default()),
+                        ),
+                        (
+                            "engine.sprite@1".into(),
+                            json!(engine_core::Sprite {
+                                texture: "a".repeat(64),
+                                ..Default::default()
+                            }),
+                        ),
+                        (SPRITE_ANIMATION.into(), json!(valid_anim)),
+                        (
+                            SPRITE_ANIMATION_STATE.into(),
+                            json!(SpriteAnimationState {
+                                source_hash: valid_hash,
+                                clip: "idle".into(),
+                                position_ticks: 1,
+                                cycles: 0,
+                                playing: true,
+                                flip_x: false,
+                                flip_y: false,
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                entity_b.into(),
+                engine_model::EntityDef {
+                    label: "CamAndUi".into(),
+                    parent: None,
+                    components: std::collections::BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(engine_core::Transform::default()),
+                        ),
+                        (
+                            "engine.camera2d@1".into(),
+                            json!(engine_core::Camera2d {
+                                height: 10.0,
+                                minimum_width: 0.0,
+                                viewport_insets: [0.0; 4],
+                                offset: [0.0, 0.0],
+                            }),
+                        ),
+                        (CAMERA_SHAKE2D.into(), json!(CameraShake2d::default())),
+                        (UI.into(), json!(UiElement::default())),
+                        (
+                            UI_STATE.into(),
+                            json!(UiState {
+                                text: "hello".into(),
+                                visible: true,
+                            }),
+                        ),
+                    ]),
+                },
+            ),
+        ]),
+    };
+
+    let mut engine = builder.build(scene, 42).unwrap();
+    let check = |eng: &engine_core::Engine, tag: &str| {
+        let cached = eng.state_hash().unwrap();
+        let uncached = eng.state_hash_uncached().unwrap();
+        let snap = eng.snapshot().unwrap().state_hash;
+        assert_eq!(cached, uncached, "state_hash mismatch at {tag}");
+        assert_eq!(cached, snap, "snapshot state_hash mismatch at {tag}");
+        let fast = eng.fast_state_hash().unwrap();
+        let fast_uncached = eng.fast_state_hash_uncached().unwrap();
+        assert_eq!(fast, fast_uncached, "fast_state_hash mismatch at {tag}");
+        fast
+    };
+
+    let initial_fast = check(&engine, "initial");
+    let cp = engine.checkpoint().unwrap();
+
+    // Mutate feature components and verify both state_hash and fast_state_hash track changes.
+    let edited = engine
+        .edited_candidate(|world| {
+            world
+                .get_mut::<SpriteAnimationState>(entity_a)
+                .unwrap()
+                .position_ticks = 3;
+            world.get_mut::<CameraShake2d>(entity_b).unwrap().trauma = 0.5;
+            world.get_mut::<UiState>(entity_b).unwrap().text = "updated".into();
+            Ok(())
+        })
+        .unwrap();
+    let edited_fast = check(&edited, "edited");
+    assert_ne!(edited_fast, initial_fast);
+
+    // Step and restore checkpoint.
+    engine.step(Default::default()).unwrap();
+    let stepped_fast = check(&engine, "stepped");
+    assert_ne!(stepped_fast, initial_fast);
+
+    engine.restore(cp).unwrap();
+    assert_eq!(check(&engine, "restored"), initial_fast);
+}

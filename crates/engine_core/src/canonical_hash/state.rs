@@ -3,13 +3,15 @@
 //! and canonical order, streaming straight into SHA-256 without buffering maps.
 use super::{CanonicalEncoder, CanonicalError, CanonicalSerializer, WIRE_ERROR};
 use crate::{
-    Body, CORE_VERSION, Component, Engine, EngineWorld, EntityMeta, Presentation, Projection,
-    ResourceBinding, Scene, SceneCodecs, Shape, Sprite, Transform, scene_projection,
+    Body, CORE_VERSION, Camera2d, Component, Engine, EngineWorld, EntityMeta, GameEvent, Mesh,
+    Presentation, PreviousActions, Projection, ResourceBinding, Scene, SceneCodecs, Shape, Sprite,
+    SpriteBatches2d, Surface, Tilemap, Transform, entity_lifecycle, scene_projection,
 };
 use bevy_ecs::{change_detection::Tick, component::ComponentId, world::WorldId};
 use engine_model::{SpriteAlpha, SpriteBlend, SpriteDepth, SpriteOrientation};
 use serde::ser::{Serialize, SerializeTuple, Serializer};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -177,6 +179,92 @@ impl ComponentWriter {
             Ok(())
         }))
     }
+
+    pub(crate) fn for_mesh() -> Option<Self> {
+        if !Self::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let m = borrowed
+                .downcast_ref::<Mesh>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            encoder.write_key(name);
+            encoder.write_object_header(1 + usize::from(m.node_index.is_some()));
+            encoder.write_str_field("asset", &m.asset);
+            if let Some(node_index) = m.node_index {
+                encoder.write_u32_field("node_index", node_index);
+            }
+            Ok(())
+        }))
+    }
+
+    pub(crate) fn for_camera2d() -> Option<Self> {
+        if !Self::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let c = borrowed
+                .downcast_ref::<Camera2d>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            let has_offset = c.offset[0] != 0. || c.offset[1] != 0.;
+            encoder.write_key(name);
+            encoder.write_object_header(3 + usize::from(has_offset));
+            encoder.write_f32_field("height", c.height);
+            encoder.write_f32_field("minimum_width", c.minimum_width);
+            if has_offset {
+                encoder.write_f32_array_field("offset", &c.offset);
+            }
+            encoder.write_f32_array_field("viewport_insets", &c.viewport_insets);
+            Ok(())
+        }))
+    }
+
+    pub(crate) fn for_tilemap() -> Option<Self> {
+        if !Self::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let t = borrowed
+                .downcast_ref::<Tilemap>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            encoder.write_key(name);
+            encoder.write_object_header(9);
+            encoder.write_u32_field("atlas_columns", t.atlas_columns);
+            encoder.write_u32_field("atlas_rows", t.atlas_rows);
+            encoder.write_u32_field("columns", t.columns);
+            encoder.write_str_field("filter", &t.filter);
+            encoder.write_i32_field("layer", t.layer);
+            encoder.write_str_field("texture", &t.texture);
+            encoder.write_f32_array_field("tile_size", &t.tile_size);
+            encoder.write_key("tiles");
+            encoder.write_tag_len(b'a', t.tiles.len());
+            for &cell in &t.tiles {
+                encoder.write_optional_u32(cell);
+            }
+            encoder.write_f32_array_field("tint", &t.tint);
+            Ok(())
+        }))
+    }
+
+    pub(crate) fn for_surface() -> Option<Self> {
+        if !Self::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let s = borrowed
+                .downcast_ref::<Surface>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            encoder.write_key(name);
+            encoder.write_object_header(2);
+            encoder.write_key("parameters");
+            encoder.write_object_header(s.0.parameters.len());
+            for (key, value) in &s.0.parameters {
+                encoder.field(key, value)?;
+            }
+            encoder.write_str_field("program", &s.0.program);
+            Ok(())
+        }))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -186,7 +274,7 @@ pub(crate) struct ResourceWriter(
 
 impl ResourceWriter {
     pub(crate) fn for_type<T: Serialize + 'static>() -> Option<Self> {
-        if Value::from(0.1_f32).as_f64() != Some(f64::from(0.1_f32)) {
+        if !ComponentWriter::f32_exact_json() {
             return None;
         }
         Some(Self(|encoder, name, borrowed| {
@@ -196,24 +284,154 @@ impl ResourceWriter {
             encoder.field(name, value)
         }))
     }
+
+    pub(crate) fn for_entity_lifecycle() -> Option<Self> {
+        if !ComponentWriter::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let l = borrowed
+                .downcast_ref::<entity_lifecycle::EntityLifecycle>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            encoder.write_key(name);
+            encoder.write_object_header(2);
+            encoder.write_key("generations");
+            encoder.write_object_header(l.generations.len());
+            for (id, &generation) in &l.generations {
+                encoder.write_u64_field(id, generation);
+            }
+            encoder.write_u64_field("serial", l.serial);
+            Ok(())
+        }))
+    }
+
+    pub(crate) fn for_previous_actions() -> Option<Self> {
+        if !ComponentWriter::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let p = borrowed
+                .downcast_ref::<PreviousActions>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            encoder.write_key(name);
+            if p.actions.is_empty() {
+                encoder.write_object_header(0);
+            } else {
+                encoder.write_object_header(1);
+                encoder.write_key("actions");
+                encoder.write_object_header(p.actions.len());
+                for (action, &value) in &p.actions {
+                    encoder.write_f32_field(action, value);
+                }
+            }
+            Ok(())
+        }))
+    }
+
+    pub(crate) fn for_sprite_batches2d() -> Option<Self> {
+        if !ComponentWriter::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let s = borrowed
+                .downcast_ref::<SpriteBatches2d>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            encoder.write_key(name);
+            if s.batches.is_empty() {
+                encoder.write_object_header(0);
+                return Ok(());
+            }
+            encoder.write_object_header(1);
+            encoder.write_key("batches");
+            encoder.write_tag_len(b'a', s.batches.len());
+            for batch in &s.batches {
+                let has_blend = !batch.blend.is_default();
+                encoder.write_object_header(4 + usize::from(has_blend));
+                if has_blend {
+                    let blend = match batch.blend {
+                        SpriteBlend::Alpha => "alpha",
+                        SpriteBlend::Additive => "additive",
+                    };
+                    encoder.write_str_field("blend", blend);
+                }
+                encoder.write_str_field("filter", &batch.filter);
+                encoder.write_key("instances");
+                encoder.write_tag_len(b'a', batch.instances.len());
+                for inst in &batch.instances {
+                    let has_flip_x = inst.flip_x;
+                    let has_flip_y = inst.flip_y;
+                    let has_id = inst.id != 0;
+                    let has_rotation = inst.rotation != 0.;
+                    let field_count = 5
+                        + usize::from(has_flip_x)
+                        + usize::from(has_flip_y)
+                        + usize::from(has_id)
+                        + usize::from(has_rotation);
+                    encoder.write_object_header(field_count);
+                    encoder.write_f32_array_field("anchor", &inst.anchor);
+                    if has_flip_x {
+                        encoder.write_bool_field("flip_x", true);
+                    }
+                    if has_flip_y {
+                        encoder.write_bool_field("flip_y", true);
+                    }
+                    if has_id {
+                        encoder.write_u32_field("id", inst.id);
+                    }
+                    encoder.write_f32_array_field("position", &inst.position);
+                    if has_rotation {
+                        encoder.write_f32_field("rotation", inst.rotation);
+                    }
+                    encoder.write_f32_array_field("size", &inst.size);
+                    encoder.write_f32_array_field("tint", &inst.tint);
+                    encoder.write_f32_array_field("uv_rect", &inst.uv_rect);
+                }
+                encoder.write_i32_field("layer", batch.layer);
+                encoder.write_str_field("texture", &batch.texture);
+            }
+            Ok(())
+        }))
+    }
 }
 
 const HASH_CHUNK_ENTITIES: usize = 64;
 const MAX_SAFE_CHANGE_TICK_DELTA: u32 = 1_000_000;
+const MERKLE_ROOT_DOMAIN: &[u8] = b"engine-merkle-state-v1\0";
+const MERKLE_CHUNK_DOMAIN: &[u8] = b"engine-merkle-chunk-v1\0";
+const MERKLE_ENTITY_DOMAIN: &[u8] = b"engine-merkle-entity-v1\0";
+const MERKLE_RESOURCE_DOMAIN: &[u8] = b"engine-merkle-resource-v1\0";
+const MERKLE_EVENTS_DOMAIN: &[u8] = b"engine-merkle-events-v1\0";
+
+#[inline]
+fn full_chunk_mask(len: usize) -> u64 {
+    debug_assert!(len <= HASH_CHUNK_ENTITIES);
+    if len >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << len) - 1
+    }
+}
 
 #[derive(Default)]
 struct EntityHashChunk {
     bytes: Vec<u8>,
     spans: Vec<(u32, u32)>,
+    entity_digests: Vec<[u8; 32]>,
+    dirty_entity_mask: u64,
+    digest: [u8; 32],
+    digest_valid: bool,
 }
 
 #[derive(Default)]
 struct CachedResourceEntry {
     version: u64,
     bytes: Vec<u8>,
+    digest: [u8; 32],
+    digest_valid: bool,
 }
 
-/// Per-world incremental canonical byte cache for `Engine::state_hash()`.
+/// Per-world incremental canonical byte & Merkle-chunk digest cache for
+/// `Engine::state_hash()` and `Engine::fast_state_hash()`.
 /// Never serialized and never participates in checkpoints or snapshots.
 #[derive(Default)]
 pub(crate) struct StateHashCache {
@@ -232,6 +450,10 @@ pub(crate) struct StateHashCache {
     resources: Vec<CachedResourceEntry>,
     dirty_positions: Vec<u32>,
     dirty_resource_slots: Vec<usize>,
+    events_digest_valid: bool,
+    events_digest_emitted: u64,
+    events_digest_len: usize,
+    events_digest: [u8; 32],
     memo_valid: bool,
     memo_tick: u64,
     memo_seed: u64,
@@ -239,17 +461,28 @@ pub(crate) struct StateHashCache {
     memo_events_emitted: u64,
     memo_events_len: usize,
     memo_digest: String,
+    fast_memo_valid: bool,
+    fast_memo_tick: u64,
+    fast_memo_seed: u64,
+    fast_memo_source_revision: String,
+    fast_memo_events_emitted: u64,
+    fast_memo_events_len: usize,
+    fast_memo_digest: [u8; 32],
 }
 
 impl StateHashCache {
     pub(crate) fn invalidate(&mut self) {
         self.initialized = false;
         self.memo_valid = false;
+        self.fast_memo_valid = false;
+        self.events_digest_valid = false;
     }
 
     fn patch_entity(&mut self, pos: usize, encoded: &[u8]) {
         let chunk = &mut self.chunks[pos / HASH_CHUNK_ENTITIES];
         let local = pos % HASH_CHUNK_ENTITIES;
+        chunk.dirty_entity_mask |= 1u64 << local;
+        chunk.digest_valid = false;
         let (start, end) = chunk.spans[local];
         let start_usize = start as usize;
         let end_usize = end as usize;
@@ -287,7 +520,173 @@ pub(crate) fn hash_uncached(engine: &Engine) -> Result<String, String> {
     encoder.finish()
 }
 
-fn hash_with_cache(engine: &Engine, cache: &mut StateHashCache) -> Result<String, String> {
+pub(crate) fn fast_hash(engine: &Engine) -> Result<[u8; 32], String> {
+    let world = engine.world();
+    let Ok(mut cache) = world.state_hash_cache.try_lock() else {
+        return fast_hash_uncached(engine);
+    };
+    fast_hash_with_cache(engine, &mut cache)
+}
+
+pub(crate) fn fast_hash_hex(engine: &Engine) -> Result<String, String> {
+    Ok(CanonicalEncoder::hex_encode(&fast_hash(engine)?))
+}
+
+#[inline]
+fn hash_merkle_entity(entity_bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(MERKLE_ENTITY_DOMAIN);
+    hasher.update(entity_bytes);
+    hasher.finalize().into()
+}
+
+#[inline]
+fn hash_merkle_chunk_leaves(entity_digests: &[[u8; 32]]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(MERKLE_CHUNK_DOMAIN);
+    hasher.update((entity_digests.len() as u64).to_be_bytes());
+    for digest in entity_digests {
+        hasher.update(digest);
+    }
+    hasher.finalize().into()
+}
+
+#[inline]
+fn hash_merkle_resource(resource_bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(MERKLE_RESOURCE_DOMAIN);
+    hasher.update(resource_bytes);
+    hasher.finalize().into()
+}
+
+fn hash_merkle_events(events: &[GameEvent]) -> Result<[u8; 32], String> {
+    let mut encoder = CanonicalEncoder::new_with_prefix(MERKLE_EVENTS_DOMAIN);
+    encoder.write_bytes(b"a");
+    encoder.write_len(events.len());
+    for event in events {
+        event
+            .serialize(CanonicalSerializer {
+                encoder: &mut encoder,
+            })
+            .map_err(|error| error.0)?;
+    }
+    encoder.finish_bytes()
+}
+
+#[inline]
+fn update_len_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
+    hasher.update((bytes.len() as u64).to_be_bytes());
+    hasher.update(bytes);
+}
+
+fn combine_merkle_root(
+    engine: &Engine,
+    world: &EngineWorld,
+    chunk_digests: impl ExactSizeIterator<Item = [u8; 32]>,
+    resource_digests: impl ExactSizeIterator<Item = [u8; 32]>,
+    events_digest: &[u8; 32],
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(MERKLE_ROOT_DOMAIN);
+    update_len_prefixed(&mut hasher, engine.source_revision.as_bytes());
+    hasher.update(engine.tick().to_be_bytes());
+    hasher.update(engine.seed().to_be_bytes());
+    update_len_prefixed(&mut hasher, world.scene_id.as_bytes());
+    update_len_prefixed(&mut hasher, world.scene_label.as_bytes());
+    hasher.update(scene_projection::SCHEMA_VERSION.to_be_bytes());
+    hasher.update((world.entities.len() as u64).to_be_bytes());
+    hasher.update((HASH_CHUNK_ENTITIES as u64).to_be_bytes());
+    hasher.update((chunk_digests.len() as u64).to_be_bytes());
+    for digest in chunk_digests {
+        hasher.update(digest);
+    }
+    hasher.update((resource_digests.len() as u64).to_be_bytes());
+    for digest in resource_digests {
+        hasher.update(digest);
+    }
+    hasher.update(events_digest);
+    hasher.finalize().into()
+}
+
+pub(crate) fn fast_hash_uncached(engine: &Engine) -> Result<[u8; 32], String> {
+    let world = engine.world();
+    let entity_count = world.entities.len();
+    let chunk_count = entity_count.div_ceil(HASH_CHUNK_ENTITIES);
+    let mut chunk_digests = Vec::with_capacity(chunk_count);
+
+    let mut scratch_guard = world.scene_codecs_scratch.try_lock().ok();
+    let mut fallback_scratch = crate::scene_projection::SceneCodecsScratch::default();
+    let codecs_scratch = match scratch_guard.as_deref_mut() {
+        Some(scratch) => scratch,
+        None => &mut fallback_scratch,
+    };
+    let mut codecs = SceneCodecs::with_scratch(world, Projection::Digest, codecs_scratch);
+    let mut buf_encoder = CanonicalEncoder::new_buffered();
+    let mut leaf_digests = Vec::with_capacity(HASH_CHUNK_ENTITIES);
+    let mut any_wire_error = false;
+
+    let handles = world.entities.ordered_handles();
+    for chunk_idx in 0..chunk_count {
+        leaf_digests.clear();
+        let start_pos = chunk_idx * HASH_CHUNK_ENTITIES;
+        let end_pos = (start_pos + HASH_CHUNK_ENTITIES).min(entity_count);
+        for &handle in &handles[start_pos..end_pos] {
+            let (id, meta) = world
+                .entities
+                .get_by_handle(handle)
+                .expect("ordered handle is live");
+            buf_encoder.reset_buffered();
+            write_entity_entry(&mut buf_encoder, world, &mut codecs, id, meta)
+                .map_err(|error| error.0)?;
+            if buf_encoder.has_wire_error() {
+                any_wire_error = true;
+                continue;
+            }
+            if !any_wire_error {
+                leaf_digests.push(hash_merkle_entity(buf_encoder.buffered_bytes()));
+            }
+        }
+        if !any_wire_error {
+            chunk_digests.push(hash_merkle_chunk_leaves(&leaf_digests));
+        }
+    }
+
+    let mut resource_digests = Vec::with_capacity(world.resources.len());
+    for ((name, binding), boxed) in world.registry.resources.iter().zip(&world.resources) {
+        buf_encoder.reset_buffered();
+        write_resource_entry(&mut buf_encoder, name, binding, boxed.as_ref())
+            .map_err(|error| error.0)?;
+        if buf_encoder.has_wire_error() {
+            any_wire_error = true;
+            continue;
+        }
+        if !any_wire_error {
+            resource_digests.push(hash_merkle_resource(buf_encoder.buffered_bytes()));
+        }
+    }
+
+    if any_wire_error {
+        return Err(WIRE_ERROR.into());
+    }
+
+    let events_digest = hash_merkle_events(world.events())?;
+    Ok(combine_merkle_root(
+        engine,
+        world,
+        chunk_digests.into_iter(),
+        resource_digests.into_iter(),
+        &events_digest,
+    ))
+}
+
+struct CacheSyncStatus {
+    can_memoize: bool,
+}
+
+fn sync_state_hash_cache(
+    engine: &Engine,
+    cache: &mut StateHashCache,
+) -> Result<CacheSyncStatus, String> {
     let world = engine.world();
     let this_run = world.ecs.read_change_tick();
     let closed_tick = Tick::new(this_run.get().wrapping_sub(1));
@@ -299,6 +698,7 @@ fn hash_with_cache(engine: &Engine, cache: &mut StateHashCache) -> Result<String
     let step_seq = world.tick_dirty.hash_step_seq();
     let curr_dirty_log = world.tick_dirty.curr_hash_dirty_handles();
     let curr_needs_scan = world.tick_dirty.curr_hash_needs_ecs_scan();
+    let can_memoize = curr_dirty_log.is_empty() && !curr_needs_scan;
 
     let needs_full_rebuild = !cache.initialized
         || cache.ecs_id != Some(world.ecs.id())
@@ -328,91 +728,97 @@ fn hash_with_cache(engine: &Engine, cache: &mut StateHashCache) -> Result<String
         cache.last_closed_tick = closed_tick;
         cache.last_hash_step_seq = step_seq;
         cache.memo_valid = false;
-    } else {
-        cache.dirty_positions.clear();
-        let use_fast_log = if step_seq == cache.last_hash_step_seq {
-            !curr_needs_scan
-        } else if step_seq == cache.last_hash_step_seq.wrapping_add(1) {
-            !world.tick_dirty.prev_hash_needs_ecs_scan() && !curr_needs_scan
-        } else {
-            false
-        };
+        cache.fast_memo_valid = false;
+        cache.events_digest_valid = false;
+        return Ok(CacheSyncStatus { can_memoize });
+    }
 
-        if use_fast_log {
-            if step_seq == cache.last_hash_step_seq.wrapping_add(1) {
-                for &raw in world.tick_dirty.prev_hash_dirty_handles() {
-                    if let Some(&pos) = cache.handle_to_pos.get(raw as usize)
-                        && pos != u32::MAX
-                    {
-                        cache.dirty_positions.push(pos);
-                    }
-                }
-            }
-            for &raw in curr_dirty_log {
+    cache.dirty_positions.clear();
+    let use_fast_log = if step_seq == cache.last_hash_step_seq {
+        !curr_needs_scan
+    } else if step_seq == cache.last_hash_step_seq.wrapping_add(1) {
+        !world.tick_dirty.prev_hash_needs_ecs_scan() && !curr_needs_scan
+    } else {
+        false
+    };
+
+    if use_fast_log {
+        if step_seq == cache.last_hash_step_seq.wrapping_add(1) {
+            for &raw in world.tick_dirty.prev_hash_dirty_handles() {
                 if let Some(&pos) = cache.handle_to_pos.get(raw as usize)
                     && pos != u32::MAX
                 {
                     cache.dirty_positions.push(pos);
                 }
             }
-            if cache.dirty_positions.len() > 1 {
-                cache.dirty_positions.sort_unstable();
-                cache.dirty_positions.dedup();
-            }
-        } else {
-            let since = cache.last_closed_tick;
-            for (pos, &ent) in world.entities.ordered_ecs().iter().enumerate() {
-                let entity_ref = world.ecs.entity(ent);
-                let arch_idx = entity_ref.archetype().id().index();
-                if cache.arch_comp_ids[arch_idx].iter().any(|&comp_id| {
-                    entity_ref
-                        .get_change_ticks_by_id(comp_id)
-                        .is_some_and(|ticks| ticks.is_changed(since, this_run))
-                }) {
-                    cache.dirty_positions.push(pos as u32);
-                }
+        }
+        for &raw in curr_dirty_log {
+            if let Some(&pos) = cache.handle_to_pos.get(raw as usize)
+                && pos != u32::MAX
+            {
+                cache.dirty_positions.push(pos);
             }
         }
+        if cache.dirty_positions.len() > 1 {
+            cache.dirty_positions.sort_unstable();
+            cache.dirty_positions.dedup();
+        }
+    } else {
+        let since = cache.last_closed_tick;
+        for (pos, &ent) in world.entities.ordered_ecs().iter().enumerate() {
+            let entity_ref = world.ecs.entity(ent);
+            let arch_idx = entity_ref.archetype().id().index();
+            if cache.arch_comp_ids[arch_idx].iter().any(|&comp_id| {
+                entity_ref
+                    .get_change_ticks_by_id(comp_id)
+                    .is_some_and(|ticks| ticks.is_changed(since, this_run))
+            }) {
+                cache.dirty_positions.push(pos as u32);
+            }
+        }
+    }
 
-        cache.dirty_resource_slots.clear();
-        for slot in 0..resource_count {
-            if cache.resources[slot].version != world.tick_dirty.resource_version(slot) {
-                cache.dirty_resource_slots.push(slot);
-            }
+    cache.dirty_resource_slots.clear();
+    for slot in 0..resource_count {
+        if cache.resources[slot].version != world.tick_dirty.resource_version(slot) {
+            cache.dirty_resource_slots.push(slot);
         }
+    }
 
-        if cache.memo_valid
-            && cache.dirty_positions.is_empty()
-            && cache.dirty_resource_slots.is_empty()
-            && curr_dirty_log.is_empty()
-            && !curr_needs_scan
-            && cache.memo_tick == engine.tick()
-            && cache.memo_seed == engine.seed()
-            && cache.memo_events_emitted == world.events_emitted
-            && cache.memo_events_len == world.events.len()
-            && cache.memo_source_revision == engine.source_revision
-        {
-            cache.last_closed_tick = closed_tick;
-            cache.last_hash_step_seq = step_seq;
-            return Ok(cache.memo_digest.clone());
+    if !cache.dirty_positions.is_empty() || !cache.dirty_resource_slots.is_empty() {
+        if let Err(error) = patch_state_hash_cache(world, cache) {
+            cache.invalidate();
+            return Err(error);
         }
+        cache.memo_valid = false;
+        cache.fast_memo_valid = false;
+    }
 
-        if !cache.dirty_positions.is_empty() || !cache.dirty_resource_slots.is_empty() {
-            if let Err(error) = patch_state_hash_cache(world, cache) {
-                cache.invalidate();
-                return Err(error);
-            }
-            cache.memo_valid = false;
-        }
-        cache.last_closed_tick = closed_tick;
-        cache.last_hash_step_seq = step_seq;
+    cache.last_closed_tick = closed_tick;
+    cache.last_hash_step_seq = step_seq;
+    Ok(CacheSyncStatus { can_memoize })
+}
+
+fn hash_with_cache(engine: &Engine, cache: &mut StateHashCache) -> Result<String, String> {
+    let status = sync_state_hash_cache(engine, cache)?;
+    let world = engine.world();
+
+    if cache.memo_valid
+        && status.can_memoize
+        && cache.memo_tick == engine.tick()
+        && cache.memo_seed == engine.seed()
+        && cache.memo_events_emitted == world.events_emitted
+        && cache.memo_events_len == world.events.len()
+        && cache.memo_source_revision == engine.source_revision
+    {
+        return Ok(cache.memo_digest.clone());
     }
 
     let mut encoder = CanonicalEncoder::new();
     stream_cached_state(&mut encoder, engine, cache).map_err(|error| error.0)?;
     let digest = encoder.finish()?;
 
-    if curr_dirty_log.is_empty() && !curr_needs_scan {
+    if status.can_memoize {
         cache.memo_valid = true;
         cache.memo_tick = engine.tick();
         cache.memo_seed = engine.seed();
@@ -424,6 +830,87 @@ fn hash_with_cache(engine: &Engine, cache: &mut StateHashCache) -> Result<String
         cache.memo_digest.push_str(&digest);
     } else {
         cache.memo_valid = false;
+    }
+
+    Ok(digest)
+}
+
+fn fast_hash_with_cache(engine: &Engine, cache: &mut StateHashCache) -> Result<[u8; 32], String> {
+    let status = sync_state_hash_cache(engine, cache)?;
+    let world = engine.world();
+
+    if cache.fast_memo_valid
+        && status.can_memoize
+        && cache.fast_memo_tick == engine.tick()
+        && cache.fast_memo_seed == engine.seed()
+        && cache.fast_memo_events_emitted == world.events_emitted
+        && cache.fast_memo_events_len == world.events.len()
+        && cache.fast_memo_source_revision == engine.source_revision
+    {
+        return Ok(cache.fast_memo_digest);
+    }
+
+    for chunk in &mut cache.chunks {
+        if !chunk.digest_valid {
+            let len = chunk.spans.len();
+            let valid_mask = full_chunk_mask(len);
+            let mut mask = if chunk.entity_digests.len() != len {
+                chunk.entity_digests.resize(len, [0u8; 32]);
+                valid_mask
+            } else {
+                chunk.dirty_entity_mask & valid_mask
+            };
+            while mask != 0 {
+                let local = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let (start, end) = chunk.spans[local];
+                chunk.entity_digests[local] =
+                    hash_merkle_entity(&chunk.bytes[start as usize..end as usize]);
+            }
+            chunk.dirty_entity_mask = 0;
+            chunk.digest = hash_merkle_chunk_leaves(&chunk.entity_digests);
+            chunk.digest_valid = true;
+        }
+    }
+
+    for entry in &mut cache.resources {
+        if !entry.digest_valid {
+            entry.digest = hash_merkle_resource(&entry.bytes);
+            entry.digest_valid = true;
+        }
+    }
+
+    if !cache.events_digest_valid
+        || cache.events_digest_emitted != world.events_emitted
+        || cache.events_digest_len != world.events.len()
+    {
+        cache.events_digest = hash_merkle_events(world.events())?;
+        cache.events_digest_emitted = world.events_emitted;
+        cache.events_digest_len = world.events.len();
+        cache.events_digest_valid = true;
+    }
+
+    let digest = combine_merkle_root(
+        engine,
+        world,
+        cache.chunks.iter().map(|chunk| chunk.digest),
+        cache.resources.iter().map(|res| res.digest),
+        &cache.events_digest,
+    );
+
+    if status.can_memoize {
+        cache.fast_memo_valid = true;
+        cache.fast_memo_tick = engine.tick();
+        cache.fast_memo_seed = engine.seed();
+        cache.fast_memo_source_revision.clear();
+        cache
+            .fast_memo_source_revision
+            .push_str(&engine.source_revision);
+        cache.fast_memo_events_emitted = world.events_emitted;
+        cache.fast_memo_events_len = world.events.len();
+        cache.fast_memo_digest = digest;
+    } else {
+        cache.fast_memo_valid = false;
     }
 
     Ok(digest)
@@ -484,6 +971,9 @@ fn rebuild_state_hash_cache(world: &EngineWorld, cache: &mut StateHashCache) -> 
     for (chunk_idx, chunk) in cache.chunks.iter_mut().enumerate() {
         chunk.bytes.clear();
         chunk.spans.clear();
+        chunk.entity_digests.clear();
+        chunk.dirty_entity_mask = u64::MAX;
+        chunk.digest_valid = false;
         let start_pos = chunk_idx * HASH_CHUNK_ENTITIES;
         let end_pos = (start_pos + HASH_CHUNK_ENTITIES).min(entity_count);
         for &handle in &handles[start_pos..end_pos] {
@@ -537,6 +1027,7 @@ fn rebuild_state_hash_cache(world: &EngineWorld, cache: &mut StateHashCache) -> 
             entry.bytes.clear();
             entry.bytes.extend_from_slice(buf_encoder.buffered_bytes());
             entry.version = world.tick_dirty.resource_version(slot);
+            entry.digest_valid = false;
         }
     }
     if any_wire_error {
@@ -603,6 +1094,7 @@ fn patch_state_hash_cache(world: &EngineWorld, cache: &mut StateHashCache) -> Re
                 entry.bytes.clear();
                 entry.bytes.extend_from_slice(buf_encoder.buffered_bytes());
                 entry.version = world.tick_dirty.resource_version(slot);
+                entry.digest_valid = false;
             }
         }
     }
@@ -668,6 +1160,16 @@ fn write_entity_entry(
                 .hash
                 .expect("Digest projection requires an exact writer");
             (writer.0)(encoder, name, borrowed)?;
+        } else if let Some(writer) = slot.binding.stream_hash
+            && let Some(borrowed) = (slot.binding.read)(&world.ecs, meta.entity)
+        {
+            let saved = encoder.take_flags();
+            let res = (writer.0)(encoder, name, borrowed);
+            let (comp_wire_error, _comp_non_finite) = encoder.restore_flags(saved);
+            res?;
+            if comp_wire_error {
+                return Err(CanonicalError(format!("Component {name}: {WIRE_ERROR}")));
+            }
         } else {
             let value = (slot.binding.encode_checked)(&world.ecs, meta.entity, name)
                 .map_err(CanonicalError)?
@@ -691,6 +1193,25 @@ fn write_resource_entry(
         && (fast.eligible)(resource)
     {
         (fast.writer.0)(encoder, name, resource)
+    } else if binding.encode_checked.is_none()
+        && let Some(writer) = binding.stream_hash
+    {
+        let saved = encoder.take_flags();
+        let res = (writer.0)(encoder, name, resource);
+        let (res_wire_error, res_non_finite) = encoder.restore_flags(saved);
+        res?;
+        if res_wire_error {
+            return Err(CanonicalError(format!("Resource {name}: {WIRE_ERROR}")));
+        }
+        if res_non_finite {
+            // Preserve exact serde decode-roundtrip rejection on non-finite floats
+            // (e.g. NaN encoded as null for a required float field). If decode succeeds
+            // (e.g. Option<f64>), the `z` (null) already streamed is byte-identical.
+            binding
+                .encode_checked(name, resource)
+                .map_err(CanonicalError)?;
+        }
+        Ok(())
     } else {
         let value = binding
             .encode_checked(name, resource)
@@ -844,5 +1365,338 @@ impl CanonicalEncoder {
     fn field(&mut self, name: &str, value: &impl Serialize) -> Result<(), CanonicalError> {
         self.write_key(name);
         value.serialize(CanonicalSerializer { encoder: self })
+    }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+    use crate::{SpriteBatch2d, SpriteInstance2d};
+    use engine_model::SurfaceDefinition;
+    use serde_json::json;
+
+    fn assert_component_writer_byte_identical<T: Component + Serialize>(
+        writer: ComponentWriter,
+        name: &str,
+        value: &T,
+    ) {
+        let mut direct_enc = CanonicalEncoder::new_buffered();
+        (writer.0)(&mut direct_enc, name, value).expect("direct writer succeeds");
+        let direct_bytes = direct_enc.buffered_bytes().to_vec();
+        let direct_wire_err = direct_enc.has_wire_error();
+
+        let dom = serde_json::to_value(value).expect("serde_json::to_value succeeds");
+        let mut dom_enc = CanonicalEncoder::new_buffered();
+        dom_enc.field(name, &dom).expect("dom encoder succeeds");
+        let dom_bytes = dom_enc.buffered_bytes().to_vec();
+        let dom_wire_err = dom_enc.has_wire_error();
+
+        assert_eq!(
+            direct_bytes, dom_bytes,
+            "direct ComponentWriter bytes differ from serde_json::to_value for {name}"
+        );
+        assert_eq!(
+            direct_wire_err, dom_wire_err,
+            "direct ComponentWriter wire_error differs from serde_json::to_value for {name}"
+        );
+    }
+
+    fn assert_resource_writer_byte_identical<T: Serialize + 'static>(
+        writer: ResourceWriter,
+        name: &str,
+        value: &T,
+    ) {
+        let mut direct_enc = CanonicalEncoder::new_buffered();
+        (writer.0)(&mut direct_enc, name, value).expect("direct writer succeeds");
+        let direct_bytes = direct_enc.buffered_bytes().to_vec();
+        let direct_wire_err = direct_enc.has_wire_error();
+
+        let dom = serde_json::to_value(value).expect("serde_json::to_value succeeds");
+        let mut dom_enc = CanonicalEncoder::new_buffered();
+        dom_enc.field(name, &dom).expect("dom encoder succeeds");
+        let dom_bytes = dom_enc.buffered_bytes().to_vec();
+        let dom_wire_err = dom_enc.has_wire_error();
+
+        assert_eq!(
+            direct_bytes, dom_bytes,
+            "direct ResourceWriter bytes differ from serde_json::to_value for {name}"
+        );
+        assert_eq!(
+            direct_wire_err, dom_wire_err,
+            "direct ResourceWriter wire_error differs from serde_json::to_value for {name}"
+        );
+    }
+
+    #[test]
+    fn all_direct_component_writers_are_byte_identical_to_serde_json_value() {
+        let Some(w_transform) = ComponentWriter::for_transform() else {
+            return;
+        };
+        for t in [
+            Transform::default(),
+            Transform {
+                translation: [-0.0, 1.25, -42.5],
+                rotation: [0.0, -0.0, 0.70710677, 0.70710677],
+                scale: [2.0, 0.5, 1.0],
+            },
+            Transform {
+                translation: [f32::NAN, f32::INFINITY, f32::NEG_INFINITY],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [f32::MAX, 1.0, 1.0],
+            },
+        ] {
+            assert_component_writer_byte_identical(w_transform, "engine.transform3d@1", &t);
+        }
+
+        let w_sprite = ComponentWriter::for_sprite().unwrap();
+        for s in [
+            Sprite::default(),
+            Sprite {
+                texture: "a".repeat(64),
+                size: [2.5, 3.25],
+                anchor: [-0.0, 0.5],
+                uv_rect: [0.1, 0.2, 0.8, 0.9],
+                flip_x: true,
+                flip_y: true,
+                tint: [1.5, 0.0, -0.0, 1.0],
+                layer: -12,
+                filter: "linear".into(),
+                orientation: SpriteOrientation::CameraPlane,
+                pixel_scale: true,
+                depth: SpriteDepth::Pivot,
+                alpha: SpriteAlpha::Cutout,
+                outline_ids: false,
+                blend: SpriteBlend::Additive,
+            },
+            Sprite {
+                tint: [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX],
+                ..Default::default()
+            },
+        ] {
+            assert_component_writer_byte_identical(w_sprite, "engine.sprite@1", &s);
+        }
+
+        let w_pres = ComponentWriter::for_presentation().unwrap();
+        for p in [
+            Presentation::default(),
+            Presentation {
+                active: false,
+                role: "hero_🧩".into(),
+            },
+        ] {
+            assert_component_writer_byte_identical(w_pres, "engine.presentation@1", &p);
+        }
+
+        let w_shape = ComponentWriter::for_shape().unwrap();
+        for sh in [
+            Shape {
+                kind: "box".into(),
+                color: [0.1, -0.0, 0.9],
+            },
+            Shape {
+                kind: "sphere".into(),
+                color: [f32::NAN, f32::INFINITY, f32::MAX],
+            },
+        ] {
+            assert_component_writer_byte_identical(w_shape, "engine.shape@1", &sh);
+        }
+
+        let w_body = ComponentWriter::for_body().unwrap();
+        for b in [
+            Body {
+                kind: "dynamic".into(),
+                solid: true,
+            },
+            Body {
+                kind: "unknown".into(),
+                solid: false,
+            },
+        ] {
+            assert_component_writer_byte_identical(w_body, "engine.body@1", &b);
+        }
+
+        let w_mesh = ComponentWriter::for_mesh().unwrap();
+        for m in [
+            Mesh {
+                asset: "b".repeat(64),
+                node_index: None,
+            },
+            Mesh {
+                asset: "c".repeat(64),
+                node_index: Some(0),
+            },
+            Mesh {
+                asset: "d".repeat(64),
+                node_index: Some(u32::MAX),
+            },
+        ] {
+            assert_component_writer_byte_identical(w_mesh, "engine.mesh@1", &m);
+        }
+
+        let w_cam = ComponentWriter::for_camera2d().unwrap();
+        for c in [
+            Camera2d {
+                height: 10.0,
+                minimum_width: 0.0,
+                viewport_insets: [0.0; 4],
+                offset: [0.0, 0.0],
+            },
+            Camera2d {
+                height: 12.5,
+                minimum_width: 16.0,
+                viewport_insets: [1.0, 2.0, 3.0, 4.0],
+                offset: [-0.0, 0.0],
+            },
+            Camera2d {
+                height: 12.5,
+                minimum_width: 16.0,
+                viewport_insets: [0.0, -0.0, 5.5, 6.25],
+                offset: [0.25, -0.5],
+            },
+            Camera2d {
+                height: f32::NAN,
+                minimum_width: f32::INFINITY,
+                viewport_insets: [f32::NEG_INFINITY, f32::MAX, 0.0, 1.0],
+                offset: [f32::NAN, 0.0],
+            },
+        ] {
+            assert_component_writer_byte_identical(w_cam, "engine.camera2d@1", &c);
+        }
+
+        let w_tilemap = ComponentWriter::for_tilemap().unwrap();
+        for tm in [
+            Tilemap::default(),
+            Tilemap {
+                texture: "e".repeat(64),
+                tile_size: [1.5, 2.0],
+                atlas_columns: 8,
+                atlas_rows: 4,
+                columns: 3,
+                tiles: vec![Some(0), None, Some(7), Some(u32::MAX), None],
+                tint: [1.0, 0.5, -0.0, 0.75],
+                layer: -3,
+                filter: "linear".into(),
+            },
+            Tilemap {
+                tile_size: [f32::NAN, f32::INFINITY],
+                tint: [f32::MAX, 1.0, 1.0, 1.0],
+                ..Default::default()
+            },
+        ] {
+            assert_component_writer_byte_identical(w_tilemap, "engine.tilemap@1", &tm);
+        }
+
+        let w_surface = ComponentWriter::for_surface().unwrap();
+        for sf in [
+            Surface(SurfaceDefinition {
+                program: "f".repeat(64),
+                parameters: BTreeMap::new(),
+            }),
+            Surface(SurfaceDefinition {
+                program: "1".repeat(64),
+                parameters: BTreeMap::from([
+                    ("z_param".into(), json!([1.0, -0.0, 3.5])),
+                    ("a_param".into(), json!(0.25)),
+                    ("nested".into(), json!({"z": 1, "a": [null, true, "é"]})),
+                ]),
+            }),
+            Surface(SurfaceDefinition {
+                program: "2".repeat(64),
+                parameters: BTreeMap::from([("huge".into(), json!(u64::MAX))]),
+            }),
+        ] {
+            assert_component_writer_byte_identical(w_surface, "engine.surface@1", &sf);
+        }
+    }
+
+    #[test]
+    fn all_direct_resource_writers_are_byte_identical_to_serde_json_value() {
+        let Some(w_lifecycle) = ResourceWriter::for_entity_lifecycle() else {
+            return;
+        };
+        for l in [
+            entity_lifecycle::EntityLifecycle::default(),
+            entity_lifecycle::EntityLifecycle {
+                serial: 42,
+                generations: BTreeMap::from([
+                    ("20000000-0000-4000-8000-000000000002".into(), 2),
+                    ("20000000-0000-4000-8000-000000000001".into(), 1),
+                ]),
+            },
+            entity_lifecycle::EntityLifecycle {
+                serial: u64::MAX,
+                generations: BTreeMap::from([("a".into(), u64::MAX)]),
+            },
+        ] {
+            assert_resource_writer_byte_identical(
+                w_lifecycle,
+                entity_lifecycle::ENTITY_LIFECYCLE,
+                &l,
+            );
+        }
+
+        let w_actions = ResourceWriter::for_previous_actions().unwrap();
+        for pa in [
+            PreviousActions::default(),
+            PreviousActions {
+                actions: BTreeMap::from([
+                    ("move_x".into(), -0.0),
+                    ("jump".into(), 1.0),
+                    ("dash".into(), 0.5),
+                ]),
+            },
+            PreviousActions {
+                actions: BTreeMap::from([("nan".into(), f32::NAN), ("big".into(), f32::MAX)]),
+            },
+        ] {
+            assert_resource_writer_byte_identical(w_actions, crate::PREVIOUS_ACTIONS, &pa);
+        }
+
+        let w_batches = ResourceWriter::for_sprite_batches2d().unwrap();
+        for sb in [
+            SpriteBatches2d::default(),
+            SpriteBatches2d {
+                batches: vec![
+                    SpriteBatch2d {
+                        texture: "a".repeat(64),
+                        filter: "nearest".into(),
+                        layer: 0,
+                        blend: SpriteBlend::Alpha,
+                        instances: vec![SpriteInstance2d::default()],
+                    },
+                    SpriteBatch2d {
+                        texture: "b".repeat(64),
+                        filter: "linear".into(),
+                        layer: -5,
+                        blend: SpriteBlend::Additive,
+                        instances: vec![
+                            SpriteInstance2d {
+                                id: 7,
+                                position: [1.0, -0.0, 2.5],
+                                rotation: 0.75,
+                                size: [2.0, 3.0],
+                                anchor: [0.25, 0.75],
+                                uv_rect: [0.0, 0.0, 0.5, 0.5],
+                                tint: [1.0, 0.8, 0.6, 0.9],
+                                flip_x: true,
+                                flip_y: true,
+                            },
+                            SpriteInstance2d {
+                                id: 0,
+                                position: [f32::NAN, f32::INFINITY, f32::MAX],
+                                rotation: -0.0,
+                                ..Default::default()
+                            },
+                            SpriteInstance2d {
+                                rotation: f32::NAN,
+                                ..Default::default()
+                            },
+                        ],
+                    },
+                ],
+            },
+        ] {
+            assert_resource_writer_byte_identical(w_batches, crate::SPRITE_BATCHES2D, &sb);
+        }
     }
 }

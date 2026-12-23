@@ -74,6 +74,7 @@ pub fn register<const D: u8>(
         "can_sleep":{"type":"boolean","default":true},"ccd_enabled":{"type":"boolean","default":true}},"dimension":D
     }),BodyMotionSettings::<D>::validate)?;
     b.enable_runtime_component_validation::<BodyMotionSettings<D>>(name, runtime_eligible::<D>)?;
+    b.enable_runtime_component_hash::<BodyMotionSettings<D>>(name)?;
     b.model_registry_mut()
         .register_scene_validator(name, move |scene| {
             scene

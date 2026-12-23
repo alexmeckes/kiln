@@ -84,6 +84,7 @@ struct CanonicalEncoder {
     entry_spans: Vec<EntrySpan>,
     reorder_scratch: Vec<u8>,
     wire_error: bool,
+    non_finite: bool,
 }
 
 impl Drop for CanonicalEncoder {
@@ -119,9 +120,13 @@ impl Drop for CanonicalEncoder {
 
 impl CanonicalEncoder {
     fn new() -> Self {
+        Self::new_with_prefix(b"engine-semantic-json-v1\0")
+    }
+
+    pub(super) fn new_with_prefix(prefix: &[u8]) -> Self {
+        debug_assert!(prefix.len() <= 4096);
         let mut out = [0u8; 4096];
-        const PREFIX: &[u8] = b"engine-semantic-json-v1\0";
-        out[..PREFIX.len()].copy_from_slice(PREFIX);
+        out[..prefix.len()].copy_from_slice(prefix);
         let scratch = CANONICAL_SCRATCH
             .try_with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
             .ok()
@@ -130,12 +135,13 @@ impl CanonicalEncoder {
         Self {
             digest: Sha256::new(),
             out,
-            out_len: PREFIX.len(),
+            out_len: prefix.len(),
             buf: scratch.buf,
             buf_depth: 0,
             entry_spans: scratch.entry_spans,
             reorder_scratch: scratch.reorder_scratch,
             wire_error: false,
+            non_finite: false,
         }
     }
 
@@ -154,6 +160,7 @@ impl CanonicalEncoder {
             entry_spans: scratch.entry_spans,
             reorder_scratch: scratch.reorder_scratch,
             wire_error: false,
+            non_finite: false,
         }
     }
 
@@ -162,6 +169,23 @@ impl CanonicalEncoder {
         self.buf.clear();
         self.entry_spans.clear();
         self.wire_error = false;
+        self.non_finite = false;
+    }
+
+    #[inline]
+    pub(super) fn take_flags(&mut self) -> (bool, bool) {
+        let saved = (self.wire_error, self.non_finite);
+        self.wire_error = false;
+        self.non_finite = false;
+        saved
+    }
+
+    #[inline]
+    pub(super) fn restore_flags(&mut self, saved: (bool, bool)) -> (bool, bool) {
+        let local = (self.wire_error, self.non_finite);
+        self.wire_error = saved.0;
+        self.non_finite = saved.1;
+        local
     }
 
     #[inline]
@@ -222,6 +246,7 @@ impl CanonicalEncoder {
     fn write_float(&mut self, f: f64) {
         if !f.is_finite() {
             // serde_json::to_value encodes non-finite floats as Value::Null.
+            self.non_finite = true;
             self.write_bytes(b"z");
             return;
         }
@@ -282,6 +307,34 @@ impl CanonicalEncoder {
     }
 
     #[inline]
+    fn write_u64_checked(&mut self, v: u64) {
+        if v > SAFE_INT {
+            self.wire_error = true;
+        }
+        self.write_f64_bits(v as f64);
+    }
+
+    #[inline]
+    pub(super) fn write_u64_field(&mut self, key: &str, v: u64) {
+        self.write_key(key);
+        self.write_u64_checked(v);
+    }
+
+    #[inline]
+    pub(super) fn write_optional_u32(&mut self, v: Option<u32>) {
+        match v {
+            Some(n) => self.write_f64_bits(f64::from(n)),
+            None => self.write_bytes(b"z"),
+        }
+    }
+
+    #[inline]
+    pub(super) fn write_f32_field(&mut self, key: &str, v: f32) {
+        self.write_key(key);
+        self.write_float(f64::from(v));
+    }
+
+    #[inline]
     pub(super) fn write_f32_array_field<const N: usize>(&mut self, key: &str, values: &[f32; N]) {
         self.write_key(key);
         self.write_tag_len(b'a', N);
@@ -295,19 +348,26 @@ impl CanonicalEncoder {
         self.write_key(variant);
     }
 
-    fn finish(mut self) -> Result<String, String> {
+    pub(super) fn hex_encode(bytes: &[u8; 32]) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(64);
+        for &byte in bytes {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+        out
+    }
+
+    pub(super) fn finish_bytes(mut self) -> Result<[u8; 32], String> {
         if self.wire_error {
             return Err(WIRE_ERROR.into());
         }
         self.flush_out();
-        let bytes = self.digest.finalize_reset();
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut out = String::with_capacity(64);
-        for byte in bytes {
-            out.push(HEX[(byte >> 4) as usize] as char);
-            out.push(HEX[(byte & 0x0f) as usize] as char);
-        }
-        Ok(out)
+        Ok(self.digest.finalize_reset().into())
+    }
+
+    fn finish(self) -> Result<String, String> {
+        Ok(Self::hex_encode(&self.finish_bytes()?))
     }
 }
 
