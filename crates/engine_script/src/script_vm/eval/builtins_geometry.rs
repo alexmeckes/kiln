@@ -1,6 +1,6 @@
 //! Deterministic 2D/3D geometry, overlap, segment projection, and raycast builtins.
 
-use super::expr::{expect_2_nums, expect_n_nums, shortest_angle_delta};
+use super::args::{expect_2_nums, expect_n_nums, shortest_angle_delta};
 use super::{EvalError, Evaluator, ScriptHost, VmValue};
 use crate::script_vm::compiler::GeometryBuiltin;
 use crate::script_vm::parser::Span;

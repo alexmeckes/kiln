@@ -5,11 +5,15 @@
 //! with `"script_fuel_exhausted"`. All floating-point math routes through `libm` and
 //! rejects NaN/Inf/out-of-wire-range values to guarantee 100% native == `wasm32` parity.
 
+mod args;
 mod builtins_entity;
 mod builtins_geometry;
 mod builtins_math;
 mod builtins_world;
+mod dispatch;
+mod errors;
 mod expr;
+mod ops;
 
 use super::bytecode::BytecodeProgram;
 use super::parser::{Program, Span};
@@ -339,7 +343,7 @@ pub fn deterministic_rand_f32(seed: u64, tick: u64) -> f64 {
     f64::from(mantissa) * (1.0 / 16_777_216.0)
 }
 
-/// Host interface exposed to script builtins. Implemented by the engine runtime in `host.rs`
+/// Host interface exposed to script builtins. Implemented by the engine runtime in `host`
 /// and by lightweight mock hosts in unit tests.
 pub trait ScriptHost {
     fn entity_id(&self) -> &str;
