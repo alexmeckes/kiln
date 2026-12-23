@@ -153,7 +153,9 @@ def discover_android_environment(env=None, host_os=None, home_dir=None):
     if os_name == "darwin":
         sdk_candidates.append(home / "Library" / "Android" / "sdk")
     else:
-        sdk_candidates.extend([home / "Android" / "Sdk", Path("/usr/local/lib/android/sdk")])
+        sdk_candidates.append(home / "Android" / "Sdk")
+        if home_dir is None:
+            sdk_candidates.append(Path("/usr/local/lib/android/sdk"))
 
     sdk_dir = next((p for p in sdk_candidates if p.is_dir()), None)
     missing = []
@@ -227,7 +229,7 @@ def discover_android_environment(env=None, host_os=None, home_dir=None):
         if val and _is_valid_java_home(val):
             java_home = Path(val)
             break
-    if java_home is None and os_name == "linux":
+    if java_home is None and os_name == "linux" and home_dir is None:
         jvm_root = Path("/usr/lib/jvm")
         if jvm_root.is_dir():
             for entry in sorted(jvm_root.iterdir(), reverse=True):
