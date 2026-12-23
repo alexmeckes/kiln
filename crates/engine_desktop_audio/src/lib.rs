@@ -13,6 +13,7 @@ mod streaming;
 pub use mixer::PreparedAudio;
 use mixer::{Clip, Mixer, VoiceIntent};
 
+#[cfg(feature = "output")]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use engine_core::EngineWorld;
 use engine_features::{
@@ -22,9 +23,10 @@ use engine_features::{
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+#[cfg(any(feature = "output", test))]
+use std::fmt::{Display, Write};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::{Display, Write},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -35,6 +37,7 @@ pub const MAX_NATIVE_AUDIO_VOICES: usize = 64;
 pub const MAX_NATIVE_STREAM_VOICES: usize = 16;
 pub const MAX_NATIVE_AUDIO_STREAMS: usize = 128;
 pub use crate::capabilities::{MAX_NATIVE_AUDIO_ASSETS, MAX_NATIVE_AUDIO_BYTES};
+#[cfg(any(feature = "output", test))]
 const MAX_DEVICE_ERROR_BYTES: usize = 512;
 pub const AUDIO_CAPACITY_ERROR: &str = "Native audio resident budget exceeded";
 
@@ -205,6 +208,7 @@ struct Counters {
 }
 
 impl Counters {
+    #[cfg(any(feature = "output", test))]
     fn report_device_error(&self, error: impl Display) {
         self.device_errors.fetch_add(1, Ordering::Relaxed);
         // This is CPAL's error callback, separate from the PCM callback. Keep
@@ -231,7 +235,9 @@ impl Counters {
     }
 }
 
+#[cfg(any(feature = "output", test))]
 struct BoundedDeviceError(String);
+#[cfg(any(feature = "output", test))]
 impl std::fmt::Write for BoundedDeviceError {
     fn write_str(&mut self, text: &str) -> std::fmt::Result {
         let available = MAX_DEVICE_ERROR_BYTES.saturating_sub(self.0.len());
@@ -267,6 +273,7 @@ pub struct NativeAudioStats {
 
 pub struct NativeAudio {
     // Keep the stream alive for as long as its callback state. Drop stops output.
+    #[cfg(feature = "output")]
     _stream: cpal::Stream,
     mixer: Arc<Mutex<Mixer>>,
     counters: Arc<Counters>,
@@ -282,6 +289,7 @@ pub struct NativeAudio {
 impl NativeAudio {
     /// Open the actual default OS output device. Unavailable/unsupported output
     /// is an explicit error, never a silent null device presented as acceptance.
+    #[cfg(feature = "output")]
     pub fn open() -> Result<Self, String> {
         let device = cpal::default_host()
             .default_output_device()
@@ -325,6 +333,22 @@ impl NativeAudio {
             error_reported: false,
             mixer_has_voices: false,
         })
+    }
+
+    /// Open the actual default OS output device. Unavailable/unsupported output
+    /// is an explicit error, never a silent null device presented as acceptance.
+    #[cfg(not(feature = "output"))]
+    pub fn open() -> Result<Self, String> {
+        Err("Native audio output requires the `output` feature".into())
+    }
+
+    /// Render interleaved f32 audio frames directly from the mixer without an OS output stream.
+    pub fn render_chunk_f32(&self, data: &mut [f32], channels: usize, output_rate: u32) -> u64 {
+        let Ok(mut mixer) = self.mixer.try_lock() else {
+            data.fill(0.0);
+            return 0;
+        };
+        mixer.render_chunk(data, channels, output_rate)
     }
 
     /// Preload before world admission. SHA256 and the shared complete-file audio
@@ -492,12 +516,26 @@ impl NativeAudio {
     /// involved; `play` or `reopen` brings output back.
     pub fn silence(&mut self) -> Result<(), String> {
         self.reset()?;
-        self._stream.pause().map_err(|e| e.to_string())
+        #[cfg(feature = "output")]
+        {
+            self._stream.pause().map_err(|e| e.to_string())
+        }
+        #[cfg(not(feature = "output"))]
+        {
+            Ok(())
+        }
     }
 
     /// Resume a paused stream.
     pub fn play(&self) -> Result<(), String> {
-        self._stream.play().map_err(|e| e.to_string())
+        #[cfg(feature = "output")]
+        {
+            self._stream.play().map_err(|e| e.to_string())
+        }
+        #[cfg(not(feature = "output"))]
+        {
+            Ok(())
+        }
     }
 
     /// Restart output on the current default route (it may differ in rate or channels): a fresh
@@ -991,6 +1029,7 @@ fn listener_frame(world: &EngineWorld) -> Result<AudioListenerFrame, String> {
     })
 }
 
+#[cfg(feature = "output")]
 fn output_stream<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -998,7 +1037,7 @@ fn output_stream<T>(
     counters: &Arc<Counters>,
 ) -> Result<cpal::Stream, String>
 where
-    T: cpal::SizedSample + cpal::FromSample<f32>,
+    T: cpal::SizedSample + cpal::FromSample<f32> + mixer::OutputSample,
 {
     let mixer = Arc::clone(mixer);
     let errors = Arc::clone(counters);
