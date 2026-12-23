@@ -461,6 +461,13 @@ impl SceneRenderer {
         self.skin_draws = 0;
         self.toon_row_clamped.set(0);
         self.skin_vertices = 0;
+        self.skin_palettes_uploaded = 0;
+        self.skin_palettes_skipped_unchanged = 0;
+        self.skin_palettes_skipped_culled = 0;
+        self.skin_bytes_uploaded = 0;
+        if self.skin_pool.begin_view() {
+            self.skin_pool_generation = self.skin_pool_generation.wrapping_add(1);
+        }
         self.morph_vertices = 0;
         self.lod_culled = 0;
         self.dither_skipped = 0;
@@ -497,6 +504,9 @@ impl SceneRenderer {
             TransparentPending<'static>,
             TransparentPending<'_>,
         > = BorrowedVecLease::new(&mut staging.containers.transparent);
+        let mut pending_skins: BorrowedVecLease<'_, PendingSkinWork<'static>, PendingSkinWork<'_>> =
+            BorrowedVecLease::new(&mut staging.containers.pending_skins);
+        let camera_frustum = (!view_camera.flat_2d).then_some(view_frustum).flatten();
         #[cfg(feature = "allocation-tracing")]
         work.stage(2);
         let prepared_storage = if !has_entity_mesh_lod {
@@ -517,6 +527,9 @@ impl SceneRenderer {
                 group_keys: &mut staging.containers.group_keys,
                 group_lists: &mut staging.containers.group_lists,
                 transparent: &mut transparent,
+                pending_skins: &mut pending_skins,
+                skin_scratch: &mut staging.containers.skin_scratch,
+                camera_frustum: camera_frustum.as_ref(),
             },
         );
         if let Some(storage) = prepared_storage {
@@ -656,6 +669,28 @@ impl SceneRenderer {
         };
         self.scene_bvh
             .sync(batches, &staging.containers.instance_world_bounds);
+        if !pending_skins.is_empty() {
+            let shadow_frustums = &mut staging.containers.skin_shadow_frustums;
+            shadow_frustums.clear();
+            if self.shadows && shadow_plan.casters {
+                shadow_frustums.push(gpu_bounds::FrustumPlanes::new(shadow_plan.light_projection));
+                if shadow_plan.cascade_count == 2 {
+                    shadow_frustums.push(gpu_bounds::FrustumPlanes::new(
+                        shadow_plan.light_projection_far,
+                    ));
+                }
+                for index in 0..self.local_shadow_faces {
+                    let proj = Mat4::from_cols_array_2d(&shadow_plan.local_plan.projections[index]);
+                    shadow_frustums.push(gpu_bounds::FrustumPlanes::new(proj));
+                }
+            }
+            self.finalize_and_upload_visible_skins(
+                &pending_skins,
+                camera_frustum.as_ref(),
+                shadow_frustums,
+                &mut staging.containers.skin_scratch,
+            )?;
+        }
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -684,7 +719,6 @@ impl SceneRenderer {
             target.size,
             self.soft_depth_projection(target.size),
         );
-        let camera_frustum = (!view_camera.flat_2d).then_some(view_frustum).flatten();
         let visible_opaque = &mut staging.containers.visible_opaque;
         let (bvh_culled_draws, bvh_culled_instances) = if let Some(frustum) =
             camera_frustum.as_ref()
@@ -811,5 +845,121 @@ impl SceneRenderer {
         } else {
             Ok(Some(encoder))
         }
+    }
+
+    /// Compute, validate, and upload compact active-joint palettes ONLY for skinned characters
+    /// visible in the main camera or any active shadow frustum whose pose changed or is not yet
+    /// resident on the GPU.
+    fn finalize_and_upload_visible_skins(
+        &mut self,
+        pending_skins: &[PendingSkinWork<'_>],
+        camera_frustum: Option<&gpu_bounds::FrustumPlanes>,
+        shadow_frustums: &[gpu_bounds::FrustumPlanes],
+        skin_scratch: &mut Vec<Mat4>,
+    ) -> Result<(), RenderError> {
+        let mut uploaded = 0usize;
+        let mut skipped_unchanged = 0usize;
+        let mut skipped_culled = 0usize;
+
+        for work in pending_skins {
+            let visible = match (camera_frustum, work.world_bounds) {
+                (None, _) | (_, None) => true,
+                (Some(cam), Some((lo, hi))) => {
+                    cam.intersects_aabb(lo, hi)
+                        || (work.casts_shadow
+                            && shadow_frustums.iter().any(|f| f.intersects_aabb(lo, hi)))
+                }
+            };
+            if !visible {
+                skipped_culled += 1;
+                continue;
+            }
+            if work.already_computed_in_collect {
+                uploaded += 1;
+                continue;
+            }
+            if work.pose_unchanged
+                && self.skin_pool.is_gpu_synced(work.slot_id)
+                && self.skin_pool.is_validated(work.slot_id)
+            {
+                skipped_unchanged += 1;
+                continue;
+            }
+
+            let e = work.entity;
+            let render_skin = e.skin.as_deref().unwrap();
+            {
+                let asset = self.assets.by_id(work.mesh_id);
+                let inv_binds = &asset.skins[work.skin_index as usize].inverse_bind_matrices;
+                let raw_dst = self.skin_pool.slot_matrices_mut(work.slot_id);
+                skin::write_palette_matrices(
+                    work.world,
+                    &render_skin.joint_world_matrices,
+                    inv_binds,
+                    skin_scratch,
+                    Some(raw_dst),
+                )
+                .map_err(error)?;
+            }
+            if !self.skin_pool.is_validated(work.slot_id) || work.morphed {
+                let asset = self.assets.by_id(work.mesh_id);
+                for part in asset
+                    .parts
+                    .iter()
+                    .filter(|p| e.mesh_node.is_none_or(|node| p.node == Some(node as usize)))
+                {
+                    let sampled = if work.morphed {
+                        morph::vertices(
+                            &part.cpu_vertices,
+                            &part.morph_targets,
+                            &part.morph_weights,
+                            e.morph_weights.as_deref(),
+                        )
+                        .map_err(error)?
+                    } else {
+                        std::borrow::Cow::Borrowed(part.cpu_vertices.as_slice())
+                    };
+                    let model = self.part_model(e, part);
+                    skin::validate_skin(&sampled, skin_scratch.as_slice(), model).map_err(error)?;
+                }
+            }
+            self.skin_pool.commit_pose(
+                work.slot_id,
+                work.mesh_id,
+                e.mesh_node,
+                work.skin_index,
+                self.geometry_generation,
+                work.world,
+                &render_skin.joint_world_matrices,
+                work.world_bounds,
+                !work.morphed,
+            );
+            uploaded += 1;
+        }
+
+        let (bytes_uploaded, resized) =
+            self.skin_pool
+                .flush_dirty(&self.device, &self.queue, &self.skin_layout);
+        if resized {
+            self.skin_pool_generation = self.skin_pool_generation.wrapping_add(1);
+        }
+
+        self.skin_palettes_uploaded = uploaded;
+        self.skin_palettes_skipped_unchanged = skipped_unchanged;
+        self.skin_palettes_skipped_culled = skipped_culled;
+        self.skin_bytes_uploaded = bytes_uploaded;
+        self.total_skin_palettes_uploaded = self
+            .total_skin_palettes_uploaded
+            .saturating_add(uploaded as u64);
+        self.total_skin_palettes_skipped_unchanged = self
+            .total_skin_palettes_skipped_unchanged
+            .saturating_add(skipped_unchanged as u64);
+        self.total_skin_palettes_skipped_culled = self
+            .total_skin_palettes_skipped_culled
+            .saturating_add(skipped_culled as u64);
+        self.total_skin_bytes_uploaded = self
+            .total_skin_bytes_uploaded
+            .saturating_add(bytes_uploaded);
+        Ok(())
     }
 }

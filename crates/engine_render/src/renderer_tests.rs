@@ -855,7 +855,7 @@ fn two_real_characters_keep_palette_order_and_tight_deformed_bounds() {
             let palette = skin::palette(&entity, &asset.nodes, &asset.skins).unwrap();
             let points = skin::positions(
                 &part.vertices,
-                palette.as_ref(),
+                palette.as_deref(),
                 transform::entity_matrix(&entity),
             )
             .unwrap();
@@ -863,7 +863,7 @@ fn two_real_characters_keep_palette_order_and_tight_deformed_bounds() {
             let second_palette = skin::palette(&second, &asset.nodes, &asset.skins).unwrap();
             let second_points = skin::positions(
                 &part.vertices,
-                second_palette.as_ref(),
+                second_palette.as_deref(),
                 transform::entity_matrix(&second),
             )
             .unwrap();

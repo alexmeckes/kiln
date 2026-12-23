@@ -7,6 +7,9 @@ pub(super) struct MeshCollectBuffers<'a, 'b> {
     pub(super) group_keys: &'a mut Vec<GroupKey>,
     pub(super) group_lists: &'a mut GroupListPool,
     pub(super) transparent: &'a mut Vec<TransparentPending<'b>>,
+    pub(super) pending_skins: &'a mut Vec<PendingSkinWork<'b>>,
+    pub(super) skin_scratch: &'a mut Vec<Mat4>,
+    pub(super) camera_frustum: Option<&'a gpu_bounds::FrustumPlanes>,
 }
 
 pub(super) struct OpaqueBatchBuffers<'a> {
@@ -365,7 +368,7 @@ impl SceneRenderer {
                 );
             }
             if let Some(id) = &e.mesh_id {
-                let (mesh_id, palette, part_count) = {
+                let (mesh_id, part_count, skin_meta) = {
                     let (mesh_id, asset) = self.assets.get_with_id(id).ok_or_else(|| {
                         missing_asset_error(
                             "Mesh asset",
@@ -373,17 +376,123 @@ impl SceneRenderer {
                             "is not loaded. Import its GLB bytes before drawing.",
                         )
                     })?;
-                    let palette = skin::palette(e, &asset.nodes, &asset.skins).map_err(error)?;
-                    (mesh_id, palette, asset.parts.len())
+                    let skin_meta = if let Some((asset_skin, render_skin)) =
+                        skin::validate_binding(e, &asset.nodes, &asset.skins).map_err(error)?
+                    {
+                        let mut local_min = Vec3::splat(f32::INFINITY);
+                        let mut local_max = Vec3::splat(f32::NEG_INFINITY);
+                        let mut has_morph = false;
+                        let mut has_blended = false;
+                        let mut has_opaque = false;
+                        let override_blended = e.material_override.then(|| {
+                            e.material_features
+                                .as_deref()
+                                .map(material::Values::authored)
+                                .unwrap_or_default()
+                                .blended()
+                        });
+                        for part in asset.parts.iter().filter(|p| {
+                            e.mesh_node.is_none_or(|node| p.node == Some(node as usize))
+                        }) {
+                            local_min = local_min.min(part.local_bounds.0);
+                            local_max = local_max.max(part.local_bounds.1);
+                            if !part.morph_targets.is_empty() {
+                                has_morph = true;
+                            }
+                            let blended =
+                                override_blended.unwrap_or_else(|| part.features.blended());
+                            if blended {
+                                has_blended = true;
+                            } else {
+                                has_opaque = true;
+                            }
+                        }
+                        Some((
+                            render_skin.skin_index,
+                            asset_skin.joints.len(),
+                            local_min,
+                            local_max,
+                            has_morph,
+                            has_blended,
+                            has_opaque,
+                        ))
+                    } else {
+                        None
+                    };
+                    (mesh_id, asset.parts.len(), skin_meta)
                 };
-                let palette_index = if let Some(palette) = &palette {
+                let mut skin_world_bounds: Option<(Vec3, Vec3)> = None;
+                let mut pose_unchanged = false;
+                let mut computed_palette_in_collect = false;
+                let palette_index = if let Some((
+                    skin_index,
+                    joint_count,
+                    local_min,
+                    local_max,
+                    has_morph,
+                    has_blended,
+                    _has_opaque,
+                )) = skin_meta
+                {
                     if skin_count >= skin::MAX_SKIN_BINDINGS {
                         return Err(error("Skinned draw budget exceeds 512 mesh entities"));
                     }
-                    let index = skin_count;
-                    self.upload_skin(index, palette);
                     skin_count += 1;
-                    Some(index)
+                    let slot_id = self.skin_pool.acquire_slot(&e.id, joint_count);
+                    let render_skin = e.skin.as_deref().unwrap();
+                    pose_unchanged = !has_morph
+                        && self.skin_pool.matches_pose(
+                            slot_id,
+                            mesh_id,
+                            e.mesh_node,
+                            skin_index,
+                            self.geometry_generation,
+                            world,
+                            &render_skin.joint_world_matrices,
+                        );
+                    if pose_unchanged {
+                        skin_world_bounds = self.skin_pool.slot_world_bounds(slot_id);
+                    } else {
+                        if !world.inverse().is_finite() {
+                            return Err(error("Skinned mesh world matrix must be invertible"));
+                        }
+                        skin_world_bounds = if has_morph || !local_min.is_finite() {
+                            None
+                        } else {
+                            let inv_binds = &self.assets.by_id(mesh_id).skins[skin_index as usize]
+                                .inverse_bind_matrices;
+                            skin::conservative_world_bounds(
+                                local_min,
+                                local_max,
+                                &render_skin.joint_world_matrices,
+                                inv_binds,
+                            )
+                        };
+                        self.skin_pool.invalidate_pose(slot_id, skin_world_bounds);
+                    }
+                    // Visible blended skinned meshes need exact deformed center for depth sorting;
+                    // compute their compact palette now and reuse it when flushing uploads.
+                    if has_blended
+                        && !pose_unchanged
+                        && buffers.camera_frustum.is_none_or(|f| {
+                            skin_world_bounds.is_none_or(|(lo, hi)| f.intersects_aabb(lo, hi))
+                        })
+                    {
+                        let inv_binds = &self.assets.by_id(mesh_id).skins[skin_index as usize]
+                            .inverse_bind_matrices;
+                        let raw_dst = self.skin_pool.slot_matrices_mut(slot_id);
+                        skin::write_palette_matrices(
+                            world,
+                            &render_skin.joint_world_matrices,
+                            inv_binds,
+                            buffers.skin_scratch,
+                            Some(raw_dst),
+                        )
+                        .map_err(error)?;
+                        self.skin_pool.clear_blended_centers(slot_id);
+                        computed_palette_in_collect = true;
+                    }
+                    Some(slot_id)
                 } else {
                     None
                 };
@@ -427,7 +536,7 @@ impl SceneRenderer {
                             part.features.blended()
                         };
                         let mut draw_center = Vec3::ZERO;
-                        if palette.is_some() || morphed {
+                        if palette_index.is_some() || morphed {
                             self.skin_vertices += part.cpu_vertices.len();
                             if self.skin_vertices > skin::MAX_DEFORMED_VERTICES {
                                 return Err(error(
@@ -435,23 +544,78 @@ impl SceneRenderer {
                                 ));
                             }
                             if blended {
-                                draw_center = skin::positions_bounds(
-                                    &sampled_vertices,
-                                    palette.as_ref(),
-                                    model,
-                                )
-                                .map_err(error)?
-                                .map_or_else(
-                                    || {
-                                        model.transform_point3(
-                                            (part.local_bounds.0 + part.local_bounds.1) * 0.5,
+                                if let Some(slot_id) = palette_index {
+                                    if pose_unchanged {
+                                        draw_center = self
+                                            .skin_pool
+                                            .blended_center(slot_id, index)
+                                            .unwrap_or_else(|| {
+                                                skin_world_bounds.map_or_else(
+                                                    || {
+                                                        model.transform_point3(
+                                                            (part.local_bounds.0
+                                                                + part.local_bounds.1)
+                                                                * 0.5,
+                                                        )
+                                                    },
+                                                    |(lo, hi)| (lo + hi) * 0.5,
+                                                )
+                                            });
+                                    } else if computed_palette_in_collect {
+                                        draw_center = skin::positions_bounds(
+                                            &sampled_vertices,
+                                            Some(buffers.skin_scratch.as_slice()),
+                                            model,
                                         )
-                                    },
-                                    |(min, max)| (min + max) * 0.5,
-                                );
-                            } else if let Some(palette) = palette.as_ref() {
-                                skin::validate_skin(&sampled_vertices, palette, model)
+                                        .map_err(error)?
+                                        .map_or_else(
+                                            || {
+                                                model.transform_point3(
+                                                    (part.local_bounds.0 + part.local_bounds.1)
+                                                        * 0.5,
+                                                )
+                                            },
+                                            |(min, max)| (min + max) * 0.5,
+                                        );
+                                        self.skin_pool.set_blended_center(
+                                            slot_id,
+                                            index,
+                                            draw_center,
+                                        );
+                                    } else {
+                                        draw_center = skin_world_bounds.map_or_else(
+                                            || {
+                                                model.transform_point3(
+                                                    (part.local_bounds.0 + part.local_bounds.1)
+                                                        * 0.5,
+                                                )
+                                            },
+                                            |(lo, hi)| (lo + hi) * 0.5,
+                                        );
+                                    }
+                                } else {
+                                    draw_center =
+                                        skin::positions_bounds(&sampled_vertices, None, model)
+                                            .map_err(error)?
+                                            .map_or_else(
+                                                || {
+                                                    model.transform_point3(
+                                                        (part.local_bounds.0 + part.local_bounds.1)
+                                                            * 0.5,
+                                                    )
+                                                },
+                                                |(min, max)| (min + max) * 0.5,
+                                            );
+                                }
+                            } else if palette_index.is_some() {
+                                if computed_palette_in_collect {
+                                    skin::validate_skin(
+                                        &sampled_vertices,
+                                        buffers.skin_scratch.as_slice(),
+                                        model,
+                                    )
                                     .map_err(error)?;
+                                }
                             } else if !model.is_finite()
                                 || sampled_vertices
                                     .iter()
@@ -523,7 +687,7 @@ impl SceneRenderer {
                         let mut instance = Instance::with_model(model, color, roughness, metallic);
                         instance.normal[0][3] = fade;
                         instance.color[3] = features.opacity;
-                        instance.material[2] = if palette.is_some() { 1. } else { 0. };
+                        instance.material[2] = if palette_index.is_some() { 1. } else { 0. };
                         instance.material[3] += if features.double_sided { 1. } else { 0. };
                         let morphed_verts = match sampled_vertices {
                             std::borrow::Cow::Owned(verts) => Some(verts),
@@ -568,8 +732,43 @@ impl SceneRenderer {
                             last_group = Some((group_key, slot));
                             slot
                         };
-                        buffers.group_lists.push(slot, instance, None);
+                        let inst_bounds = if palette_index.is_some() {
+                            skin_world_bounds
+                        } else {
+                            None
+                        };
+                        buffers.group_lists.push(slot, instance, inst_bounds);
                     }
+                }
+                if let (Some(slot_id), Some((skin_index, _, _, _, has_morph, _, has_opaque))) =
+                    (palette_index, skin_meta)
+                {
+                    if computed_palette_in_collect {
+                        let render_skin = e.skin.as_deref().unwrap();
+                        self.skin_pool.commit_pose(
+                            slot_id,
+                            mesh_id,
+                            e.mesh_node,
+                            skin_index,
+                            self.geometry_generation,
+                            world,
+                            &render_skin.joint_world_matrices,
+                            skin_world_bounds,
+                            !has_morph,
+                        );
+                    }
+                    buffers.pending_skins.push(PendingSkinWork {
+                        slot_id,
+                        entity: e,
+                        mesh_id,
+                        skin_index,
+                        world,
+                        world_bounds: skin_world_bounds,
+                        casts_shadow: has_opaque,
+                        pose_unchanged,
+                        morphed: has_morph,
+                        already_computed_in_collect: computed_palette_in_collect,
+                    });
                 }
             } else {
                 let mut terrain_blend = None;
@@ -711,8 +910,7 @@ impl SceneRenderer {
                 .program
                 .is_some_and(|id| programs.programs.by_id(id).source.vertex.is_some());
             let batch_idx = buffers.batches.len();
-            let unbounded =
-                skin.is_some() || matches!(geometry, Geometry::Morphed(..)) || has_vertex_program;
+            let unbounded = matches!(geometry, Geometry::Morphed(..)) || has_vertex_program;
             let bounds_len_before = buffers.instance_world_bounds.len();
             if !unbounded && bounds_len_before < start as usize {
                 buffers
@@ -731,6 +929,9 @@ impl SceneRenderer {
                 None
             } else if let Some(wb) = precomputed_bounds {
                 Some(wb)
+            } else if skin.is_some() {
+                buffers.instance_world_bounds.truncate(bounds_len_before);
+                None
             } else {
                 buffers.instance_world_bounds.truncate(bounds_len_before);
                 let (local_min, local_max) = self.geometry(&geometry).local_bounds;
@@ -903,19 +1104,19 @@ impl SceneRenderer {
                     let has_vertex_program = material
                         .program
                         .is_some_and(|id| programs.programs.by_id(id).source.vertex.is_some());
-                    let inst_bounds = if skin.is_some()
-                        || matches!(geometry, Geometry::Morphed(..))
-                        || has_vertex_program
-                    {
-                        None
-                    } else {
-                        let (lmin, lmax) = self.geometry(&geometry).local_bounds;
-                        Some(gpu_bounds::transform_aabb(
-                            lmin,
-                            lmax,
-                            Mat4::from_cols_array_2d(&instance.model),
-                        ))
-                    };
+                    let inst_bounds =
+                        if matches!(geometry, Geometry::Morphed(..)) || has_vertex_program {
+                            None
+                        } else if let Some(slot_id) = skin {
+                            self.skin_pool.slot_world_bounds(slot_id)
+                        } else {
+                            let (lmin, lmax) = self.geometry(&geometry).local_bounds;
+                            Some(gpu_bounds::transform_aabb(
+                                lmin,
+                                lmax,
+                                Mat4::from_cols_array_2d(&instance.model),
+                            ))
+                        };
                     let pos = buffers.instances.len() as u32;
                     buffers.instances.push(instance);
                     if let Some(&TransparentDraw::Mesh(prev_idx)) = buffers.transparent_draws.last()

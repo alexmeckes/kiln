@@ -40,7 +40,7 @@ impl SceneRenderer {
 
         const CAPABILITIES_STATIC_JSON: &str = r#"{
             "debug_draw":{"component":"engine.debug_draw@1","max_segments":4096,"circle_segments":32,"lifetime":"explicit replacement/clear/destruction","picking":false,"depth_test":true},
-            "skinning":{"gpu":true,"influences":4,"joints_per_skin":256,"passes":["color","shadow"],"palette":"immutable per-draw uniform buffer","normal_transform":"inverse-transpose of blended skin linear transform, then mesh inverse-transpose","minimum_absolute_blend_determinant":1e-12,"max_palette_bindings":512,"max_deformed_vertices":2000000,"last_draws":0,"last_vertices":0,"picking":"CPU deformed triangles","bounds":"CPU deformed vertices"},
+            "skinning":{"gpu":true,"influences":4,"joints_per_skin":256,"passes":["color","shadow"],"palette":"compact dynamic-offset shared uniform buffer","normal_transform":"inverse-transpose of blended skin linear transform, then mesh inverse-transpose","minimum_absolute_blend_determinant":1e-12,"max_palette_bindings":512,"max_deformed_vertices":2000000,"last_draws":0,"last_vertices":0,"skin_palettes_uploaded":0,"skin_palettes_skipped_unchanged":0,"skin_palettes_skipped_culled":0,"skin_bytes_uploaded":0,"picking":"CPU deformed triangles","bounds":"CPU deformed vertices"},
             "morphs":{"max_targets":32,"last_vertices":0,"last_uploads":0,"last_upload_bytes":0,"max_deformed_vertices":2000000,"order":"mesh-local morph before skinning","passes":["color","directional_shadow","local_shadow","bounds","picking"],"upload":"immutable per-actor CPU-deformed vertices"},
             "local_shadows":{"supported":true,"max_faces":12,"active_faces":0,"point_faces":6,"spot_faces":1,"rect_faces":4,"rect_samples":4,"atlas_size":0,"face_size":0,"filter":"four-tap comparison PCF; clamped per-face","caster_alpha":"opaque and mask only"},
             "environment_lighting":{"draws":null,"max_probes":8,"diffuse":"nine image-derived SH coefficients","reflection":"16 GGX importance samples with mip filtering","probes":"static sphere selected at owner origin by priority/distance/UUID","lightmaps":"explicit sRGB irradiance replaces diffuse ambient"},
@@ -51,7 +51,7 @@ impl SceneRenderer {
             "mesh_lod":{"draws":null,"transition":"complementary 4x4 screen dithering","picking":"dominant resident representation","streaming":"immutable static GLBs; base mesh remains resident"},
             "mesh_batches":{"instances":0,"draw_batches":0,"lod_culled_entities":0,"sharing":"opaque/masked geometry + material + skin palette; transforms and colors instanced","transparent":"stable depth-sorted primitive draws","picking":"stable entity UUID, same selected LOD"},
             "materials":{"shading":["pbr","unlit","toon"],"unlit":"linear base-color factors and decoded color textures plus emission, followed by fog and shared post; ignores 3D lighting","maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb","occlusion_linear_r"],"uv_sets":[0,1],"uv_transforms":"per-map offset + rotation * (UV * scale)","alpha":["opaque","mask","blend"],"transparent_order":"sorted center depth by default; opt-in weighted OIT with additive effects after resolve","normal_basis":"authored tangent or world/UV derivatives","active_bindings":0,"max_bindings":2048,"active_punctual_lights":0,"max_punctual_lights":16},
-            "render_work":{"material_binding_creations":0,"material_buffer_creations":0,"material_binding_reuses":0,"material_uniform_upload_bytes":0,"copied_view_entities":0,"scope":"cumulative renderer-local work; excludes driver allocations and simulation"},
+            "render_work":{"material_binding_creations":0,"material_buffer_creations":0,"material_binding_reuses":0,"material_uniform_upload_bytes":0,"copied_view_entities":0,"skin_palettes_uploaded":0,"skin_palettes_skipped_unchanged":0,"skin_palettes_skipped_culled":0,"skin_bytes_uploaded":0,"scope":"cumulative renderer-local work; excludes driver allocations and simulation"},
             "particles":{"active_count":0,"culled_count":0,"hidden_count":0,"billboard_batch_count":0,"maximum_particles":8192,"billboard_instance_capacity":0,"billboard_instance_buffer_bytes":0,"shared_xy_instance_capacity":0,"shared_xy_instance_buffer_bytes":0,"clock":"fixed simulation tick; drawing, culling and asset loading never advance it","material":"unlit linear RGBA; optional emitter surface fragment program and sRGB atlas; fixed linear clamp, mip zero","blend":"straight alpha or source-alpha additive with destination alpha preserved","xy_order":"shared sprite layer, world Z, emitter UUID, particle serial","billboard_order":"shared blended-mesh camera depth far-to-near, entity UUID, primitive/particle serial","depth":"billboards test opaque depth and never write depth; XY shares 2D overlay composition","limits":"default center sorting or opt-in weighted OIT for intersecting transparency; no particle shadows or picking"},
             "trails":{"strip_count":0,"point_count":0,"visible_strips":0,"hidden_strips":0,"culled_segments":0,"degenerate_segments":0,"split_joins":0,"vertex_count":0,"draw_count":0,"vertex_capacity":0,"vertex_buffer_bytes":0,"maximum_emitters":32,"maximum_points_per_emitter":128,"maximum_points":4096,"maximum_vertices":24384,"soft_distance_max":100,"soft_depth":"billboard-only; shared opaque depth","maximum_particle_emitters":64,"maximum_histories_per_particle_emitter":256,"maximum_points_per_particle_history":64,"geometry":"shared-edge clamped miter, at most twice local half-width; short corners narrow; butt caps","clock":"immutable completed fixed-tick projection; extrusion never samples history","material":"unlit linear RGBA, whole sRGB texture, linear clamp mip zero; alpha or additive","xy_order":"shared sprite layer, world Z, emitter UUID, primitive kind, point serial","billboard_order":"shared mesh/particle depth far-to-near, UUID, primitive kind, point serial","limits":"view-degenerate segments split; intersecting transparency uses center sorting or opt-in weighted OIT; no lights, shadows or picking"},
             "lighting2d":{"maximum_lights":32,"maximum_occluders":32,"maximum_edges":128,"active_lights":0,"active_occluders":0,"active_edges":0,"shadow_algorithm":"hard XY segment visibility or fixed8-tap source-disc visibility","normal_maps":"linear tangent-space atlas; +Y points against increasing V; explicit height","soft_shadow_taps":8,"receiver_contract":"opted-in sprites and tilemaps; linear base color lit, emission unlit","uniform_bytes":0},
@@ -97,6 +97,12 @@ impl SceneRenderer {
 
         value["skinning"]["last_draws"] = self.skin_draws.into();
         value["skinning"]["last_vertices"] = self.skin_vertices.into();
+        value["skinning"]["skin_palettes_uploaded"] = self.skin_palettes_uploaded.into();
+        value["skinning"]["skin_palettes_skipped_unchanged"] =
+            self.skin_palettes_skipped_unchanged.into();
+        value["skinning"]["skin_palettes_skipped_culled"] =
+            self.skin_palettes_skipped_culled.into();
+        value["skinning"]["skin_bytes_uploaded"] = self.skin_bytes_uploaded.into();
         value["morphs"]["last_vertices"] = self.morph_vertices.into();
         value["morphs"]["last_uploads"] = self.morph_uploads.into();
         value["morphs"]["last_upload_bytes"] =
@@ -258,6 +264,12 @@ impl SceneRenderer {
         value["render_work"]["material_uniform_upload_bytes"] =
             self.material_uniform_upload_bytes.into();
         value["render_work"]["copied_view_entities"] = self.copied_view_entities.into();
+        value["render_work"]["skin_palettes_uploaded"] = self.total_skin_palettes_uploaded.into();
+        value["render_work"]["skin_palettes_skipped_unchanged"] =
+            self.total_skin_palettes_skipped_unchanged.into();
+        value["render_work"]["skin_palettes_skipped_culled"] =
+            self.total_skin_palettes_skipped_culled.into();
+        value["render_work"]["skin_bytes_uploaded"] = self.total_skin_bytes_uploaded.into();
         value["particles"]["active_count"] = self.particle_count.into();
         value["particles"]["culled_count"] = self.particle_culled.into();
         value["particles"]["hidden_count"] = self.particle_hidden.into();

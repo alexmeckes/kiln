@@ -251,11 +251,18 @@ pub(super) fn convert_pack_asset(
     let has_normals = mesh.normals.len() == mesh.positions.len();
     let has_tangents = mesh.tangents.len() == mesh.positions.len();
 
+    let bone_count = skins.first().map_or(0, |s| s.joints.len());
     let mut all_vertices = Vec::with_capacity(mesh.positions.len());
     for i in 0..mesh.positions.len() {
         let joints = skin_joints
             .and_then(|j| j.get(i).copied())
             .unwrap_or([0; 4]);
+        if bone_count > 0 && joints.iter().any(|&j| j as usize >= bone_count) {
+            return Err(format!(
+                "PackAsset '{}' vertex {i} joint index exceeds skin bone count {bone_count}",
+                asset.name
+            ));
+        }
         let weights = skin_weights
             .and_then(|w| w.get(i).copied())
             .unwrap_or([1.0, 0.0, 0.0, 0.0]);
@@ -745,7 +752,8 @@ mod tests {
     #[test]
     fn skin_palette_is_256_joints_16kib() {
         assert_eq!(engine_assets::MAX_JOINTS, 256);
-        assert_eq!(std::mem::size_of::<skin::Palette>(), 256 * 64);
+        assert_eq!(skin::MAX_PALETTE_BYTES, 256 * 64);
+        assert!(std::mem::size_of::<skin::Palette>() <= 64);
     }
 
     #[test]

@@ -154,6 +154,8 @@ mod transform;
 use transform::entity_matrix;
 #[path = "renderer_skin.rs"]
 mod skin;
+#[path = "renderer_skin_pool.rs"]
+mod skin_pool;
 #[path = "renderer_sky.rs"]
 mod sky;
 #[cfg(not(target_arch = "wasm32"))]
@@ -172,7 +174,7 @@ use pipelines::overlay_signature;
 use pipelines::{
     GeometryPass, diagnostics_error, geometry_pipeline, geometry_pipeline_kind,
     geometry_pipeline_mode, instance_buffer, line_pipeline, mesh, missing_asset_error,
-    missing_uv_error, sha256_matches_hex, skin_binding, texture_not_loaded_error, texture_view,
+    missing_uv_error, sha256_matches_hex, texture_not_loaded_error, texture_view,
     unsupported_srgb_accumulation_error,
 };
 #[path = "renderer_scene_init.rs"]
@@ -508,12 +510,19 @@ pub struct SceneRenderer {
     lod_culled: usize,
     mesh_lod_receipts: Vec<MeshLodReceipt>,
     skin_layout: wgpu::BindGroupLayout,
-    identity_skin: SkinBinding,
-    skin_pool: Vec<SkinBinding>,
+    skin_pool: skin_pool::SkinPool,
     skin_draws: usize,
     /// Toon materials this frame whose authored row + offset lay past the atlas.
     toon_row_clamped: std::cell::Cell<u32>,
     skin_vertices: usize,
+    skin_palettes_uploaded: usize,
+    skin_palettes_skipped_unchanged: usize,
+    skin_palettes_skipped_culled: usize,
+    skin_bytes_uploaded: u64,
+    total_skin_palettes_uploaded: u64,
+    total_skin_palettes_skipped_unchanged: u64,
+    total_skin_palettes_skipped_culled: u64,
+    total_skin_bytes_uploaded: u64,
     texture_layout: wgpu::BindGroupLayout,
     soft_layout: wgpu::BindGroupLayout,
     white_texture: GpuTexture,

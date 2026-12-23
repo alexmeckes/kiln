@@ -141,34 +141,6 @@ pub(super) fn mesh(
         has_uv: true,
     }
 }
-/// Each draw owns a distinct palette until all passes of the current view finish.
-/// Pooled buffers use `COPY_DST` so subsequent views update them via `queue.write_buffer`.
-pub(super) fn skin_binding(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    palette: &skin::Palette,
-) -> SkinBinding {
-    let matrices: [[[f32; 4]; 4]; engine_assets::MAX_JOINTS] =
-        std::array::from_fn(|i| palette[i].to_cols_array_2d());
-    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Reusable actor skin palette"),
-        contents: bytemuck::cast_slice(&matrices),
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    });
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Actor skin binding"),
-        layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: buffer.as_entire_binding(),
-        }],
-    });
-    SkinBinding {
-        buffer,
-        group,
-        last_palette: Box::new(matrices),
-    }
-}
 pub(super) fn geometry_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
