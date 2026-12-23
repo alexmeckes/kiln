@@ -108,7 +108,7 @@ fn _engine_lightmap_uv(uv0:vec2<f32>,uv1:vec2<f32>)->vec2<f32> {
     let uv = select(uv0,uv1,t.rotation_set.z>0.5)*t.offset_scale.zw;
     return t.offset_scale.xy+vec2<f32>(t.rotation_set.x*uv.x-t.rotation_set.y*uv.y,t.rotation_set.y*uv.x+t.rotation_set.x*uv.y);
 }
-struct _engine_SkinPalette { matrices: array<mat4x4<f32>, 64> };
+struct _engine_SkinPalette { matrices: array<mat4x4<f32>, 256> };
 @group(3) @binding(0) var<uniform> _engine_skin_palette: _engine_SkinPalette;
 struct _engine_VertexInput {
     @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>,

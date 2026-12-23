@@ -22,6 +22,74 @@ impl Image {
     }
 }
 
+pub(super) enum DecodedTexture {
+    Rgba(Image),
+    Compressed(engine_assets::moldpack::Ktx2Texture),
+}
+
+impl DecodedTexture {
+    pub fn is_compressed(&self) -> bool {
+        matches!(self, Self::Compressed(_))
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Rgba(img) => (img.levels[0].width, img.levels[0].height),
+            Self::Compressed(ktx) => (ktx.width, ktx.height),
+        }
+    }
+
+    pub fn mip_levels(&self) -> usize {
+        match self {
+            Self::Rgba(img) => img.levels.len(),
+            Self::Compressed(ktx) => ktx.levels.len(),
+        }
+    }
+
+    pub fn has_alpha(&self) -> bool {
+        match self {
+            Self::Rgba(img) => img.has_alpha,
+            Self::Compressed(ktx) => matches!(
+                ktx.format,
+                engine_assets::moldpack::CompressedTextureFormat::Bc1RgbaUnormSrgb
+                    | engine_assets::moldpack::CompressedTextureFormat::Bc1RgbaUnorm
+                    | engine_assets::moldpack::CompressedTextureFormat::Bc7RgbaUnormSrgb
+                    | engine_assets::moldpack::CompressedTextureFormat::Bc7RgbaUnorm
+            ),
+        }
+    }
+
+    pub fn decode_any(bytes: &[u8]) -> Result<Self, String> {
+        if engine_assets::moldpack::is_ktx2(bytes) {
+            let ktx = engine_assets::moldpack::parse_ktx2(bytes)?;
+            if ktx.gpu_bytes() > MAX_TEXTURE_CACHE_BYTES {
+                return Err("KTX2 texture exceeds remaining texture budget".into());
+            }
+            return Ok(Self::Compressed(ktx));
+        }
+        decode(bytes).map(Self::Rgba)
+    }
+}
+
+pub(super) fn ktx2_to_rgba_image(
+    ktx: &engine_assets::moldpack::Ktx2Texture,
+) -> Result<Image, String> {
+    let mut levels = Vec::with_capacity(ktx.levels.len());
+    let mut has_alpha = false;
+    for mip in &ktx.levels {
+        let rgba = engine_assets::moldpack::decode_ktx2_mip_to_rgba8(ktx.format, mip)?;
+        if !has_alpha && rgba.as_chunks::<4>().0.iter().any(|px| px[3] < 255) {
+            has_alpha = true;
+        }
+        levels.push(Mip {
+            width: mip.width,
+            height: mip.height,
+            rgba,
+        });
+    }
+    Ok(Image { levels, has_alpha })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Wrap {
     Repeat,

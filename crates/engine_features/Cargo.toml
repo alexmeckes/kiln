@@ -14,6 +14,7 @@ text-shaping = ["engine_ui/text-shaping"]
 engine_core.workspace = true
 bevy_ecs.workspace = true
 engine_model.workspace = true
+mold-runtime.workspace = true
 engine_ui = { path = "../engine_ui", default-features = false }
 engine_audio.workspace = true
 engine_animation.workspace = true

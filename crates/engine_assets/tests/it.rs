@@ -14,6 +14,8 @@ pub mod characters;
 pub mod material_program;
 #[path = "materials.rs"]
 pub mod materials;
+#[path = "moldpack.rs"]
+pub mod moldpack;
 #[path = "morph.rs"]
 pub mod morph;
 #[path = "resource_loading.rs"]

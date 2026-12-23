@@ -86,6 +86,32 @@ export async function loadRenderAssets(
   }
 }
 
+// Fetch bounded HTTP Range spans from a MOLDPAK1 archive and ingest them into a WasmMoldPackSession.
+export async function fetchMoldPackRanges(session, packUrl, ranges, options = {}) {
+  let total = 0;
+  const maxBytes = options.maxBytes ?? 64 * 1024 * 1024;
+  for (const { offset, len } of ranges) {
+    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(len) || offset < 0 || len < 0)
+      throw new Error('Invalid MOLDPAK1 byte range');
+    if (len === 0) continue;
+    const end = offset + len - 1;
+    const response = await fetch(packUrl, {
+      headers: { Range: `bytes=${offset}-${end}` },
+      signal: options.signal,
+    });
+    if (response.status !== 206 && response.status !== 200)
+      throw new Error(`MOLDPAK1 range ${offset}-${end} failed: HTTP ${response.status}`);
+    const bytes = await readBounded(response, len);
+    const slice = response.status === 200 ? bytes.subarray(offset, offset + len) : bytes;
+    if (slice.byteLength !== len)
+      throw new Error(`MOLDPAK1 range ${offset}-${end} returned ${slice.byteLength} bytes (expected ${len})`);
+    total += slice.byteLength;
+    if (total > maxBytes) throw new Error('MOLDPAK1 range fetch exceeded byte budget');
+    session.ingest_range(BigInt(offset), slice);
+  }
+  return total;
+}
+
 // Verified encoded bytes only: prefetch must never reserve GPU resources, run
 // destination startup, or advance/freeze the active simulation. Renderer admission
 // still owns decoded/GPU limits and retains active + candidate dependencies.

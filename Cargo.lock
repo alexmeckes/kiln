@@ -1210,6 +1210,7 @@ dependencies = [
  "gltf",
  "image",
  "libm",
+ "mold-runtime",
  "naga",
  "opus-rs",
  "serde",
@@ -1409,6 +1410,7 @@ dependencies = [
  "engine_ui",
  "glam 0.30.10",
  "libm",
+ "mold-runtime",
  "serde",
  "serde_json",
  "sha2",
@@ -1478,6 +1480,7 @@ dependencies = [
  "engine_features",
  "engine_model",
  "glam 0.30.10",
+ "mold-runtime",
  "postcard",
  "rapier3d",
  "serde",
@@ -2895,6 +2898,15 @@ checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
 dependencies = [
  "adler2",
  "simd-adler32",
+]
+
+[[package]]
+name = "mold-runtime"
+version = "0.1.0"
+source = "git+https://github.com/alexmeckes/mold?tag=v0.2.0#6d1d517e7f29f74d611395fe6315a0cc5940f298"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

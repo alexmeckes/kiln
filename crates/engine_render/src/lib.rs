@@ -23,8 +23,8 @@ mod renderer_tests;
 pub use platform::{Admission, RenderError};
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 pub use renderer::{
-    PreparedMesh, PreparedTexture, RenderAssetRefs, RenderFrameStats, RenderStatus, SceneRenderer,
-    UiUploadMode, UploadProgress,
+    MoldPackBatchCache, PreparedMesh, PreparedTexture, RenderAssetRefs, RenderFrameStats,
+    RenderStatus, SceneRenderer, UiUploadMode, UploadProgress,
 };
 
 #[cfg(target_arch = "wasm32")]

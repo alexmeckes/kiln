@@ -11,7 +11,7 @@ physics2d = ["engine_runtime?/physics2d"]
 default = ["physics3d", "physics2d", "bundled-arena"]
 bundled-arena = ["engine_runtime?/bundled-arena"]
 shell = ["dep:wry", "dep:tao"]
-capabilities = ["dep:engine_model", "dep:engine_features", "dep:engine_assets", "dep:ttf-parser"]
+capabilities = ["dep:engine_model", "dep:engine_features", "dep:engine_assets", "engine_assets?/native-fs", "dep:ttf-parser"]
 native = ["dep:tao", "dep:gilrs", "player"]
 mobile = ["player", "dep:winit", "dep:engine_platform", "dep:engine_platform_host"]
 # The device lab and the D1 development report. Mobile builds without it ignore lab requests and write no report.

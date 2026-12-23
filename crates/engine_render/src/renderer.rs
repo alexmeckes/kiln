@@ -69,6 +69,9 @@ mod material;
 mod material_cache;
 #[path = "renderer_material_gpu.rs"]
 mod material_gpu;
+#[path = "renderer_moldpack.rs"]
+mod moldpack;
+pub use moldpack::MoldPackBatchCache;
 #[path = "renderer_morph.rs"]
 mod morph;
 #[path = "renderer_oit.rs"]
@@ -203,35 +206,98 @@ impl PreparedMesh {
             return Err("Mesh source exceeds limit".into());
         }
         let parsed = glb::parse(bytes)?;
+        Self::from_imported(parsed, bytes.len())
+    }
+
+    pub fn from_moldpack_asset(
+        asset: &engine_assets::moldpack::PackAsset,
+        lod_index: usize,
+        compressed_textures: &[engine_assets::moldpack::PackCompressedTexture],
+        bc_textures_supported: bool,
+    ) -> Result<Self, String> {
+        let parsed = moldpack::convert_pack_asset(
+            asset,
+            lod_index,
+            compressed_textures,
+            bc_textures_supported,
+        )?;
+        let source_bytes = parsed
+            .primitives
+            .iter()
+            .map(|p| p.vertices.len() * std::mem::size_of::<Vertex>() + p.indices.len() * 4)
+            .sum::<usize>()
+            + parsed
+                .images
+                .values()
+                .map(texture::Image::bytes)
+                .sum::<usize>()
+            + parsed
+                .compressed_images
+                .values()
+                .map(engine_assets::moldpack::Ktx2Texture::gpu_bytes)
+                .sum::<usize>();
+        Self::from_imported(parsed, source_bytes)
+    }
+
+    fn from_imported(parsed: glb::ImportedAsset, source_bytes: usize) -> Result<Self, String> {
         let bounds = parsed
             .primitives
             .iter()
             .map(|p| skin::bounds(p.vertices.iter().map(|v| Vec3::from_array(v.position))).unwrap())
             .collect();
         Ok(Self {
-            source_bytes: bytes.len(),
+            source_bytes,
             parsed,
             bounds,
         })
     }
 }
 pub struct PreparedTexture {
-    image: texture::Image,
+    texture: texture::DecodedTexture,
+    base_rgba: Vec<u8>,
     environment: environment::ImageLighting,
 }
 impl PreparedTexture {
     /// Borrow the decoded sRGB base level for bounded host-side UI painting.
     /// Hosts retaining a copy must account for it in their resource reservation.
     pub fn rgba(&self) -> (u32, u32, &[u8]) {
-        let level = &self.image.levels[0];
-        (level.width, level.height, &level.rgba)
+        let (width, height) = self.texture.dimensions();
+        (width, height, &self.base_rgba)
+    }
+
+    /// Returns `true` when this prepared texture carries block-compressed KTX2 mip payloads.
+    pub fn is_compressed(&self) -> bool {
+        self.texture.is_compressed()
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let image = texture::decode(bytes)?;
+        let decoded = texture::DecodedTexture::decode_any(bytes)?;
+        let (base_rgba, environment) = match &decoded {
+            texture::DecodedTexture::Rgba(image) => {
+                (image.levels[0].rgba.clone(), environment::analyze(image))
+            }
+            texture::DecodedTexture::Compressed(ktx2) => {
+                let base_rgba = engine_assets::moldpack::decode_ktx2_mip_to_rgba8(
+                    ktx2.format,
+                    &ktx2.levels[0],
+                )?;
+                let mip0 = texture::Image {
+                    levels: vec![texture::Mip {
+                        width: ktx2.width,
+                        height: ktx2.height,
+                        rgba: base_rgba.clone(),
+                    }],
+                    has_alpha: decoded.has_alpha(),
+                };
+                let mut env = environment::analyze(&mip0);
+                env.max_mip = (ktx2.levels.len().saturating_sub(1)) as f32;
+                (base_rgba, env)
+            }
+        };
         Ok(Self {
-            environment: environment::analyze(&image),
-            image,
+            texture: decoded,
+            base_rgba,
+            environment,
         })
     }
 }
@@ -379,6 +445,7 @@ pub struct SceneRenderer {
     render_cache: Rc<RefCell<post::Cache>>,
     hdr_supported: bool,
     view_formats_supported: bool,
+    bc_textures_supported: bool,
     active_hdr: bool,
     active_accumulation: post::Accumulation,
     /// The LUT grade of the draw in progress, resolved once from its configuration.

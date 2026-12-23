@@ -950,7 +950,7 @@ fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
             tangent: [0., 0., 0., 1.],
         },
     ];
-    let mut palette = [glam::Mat4::IDENTITY; 64];
+    let mut palette = [glam::Mat4::IDENTITY; engine_assets::MAX_JOINTS];
     for (index, matrix) in palette[..4].iter_mut().enumerate() {
         *matrix = glam::Mat4::from_translation(Vec3::X * index as f32);
     }
@@ -1054,7 +1054,7 @@ fn nonexact_weight_sum_does_not_scale_large_mesh_translation() {
         weights: [0.33333334, 0.33333334, 0.33333325, 0.],
         tangent: [0., 0., 0., 1.],
     };
-    let palette = [glam::Mat4::IDENTITY; 64];
+    let palette = [glam::Mat4::IDENTITY; engine_assets::MAX_JOINTS];
     let model = glam::Mat4::from_translation(Vec3::new(100_000., 0., 0.));
     let blend = skin::blend(&vertex, &palette);
     assert_ne!(blend.w_axis.w, 1.);
@@ -1667,7 +1667,7 @@ fn morph_sampling_precedes_skinning_and_does_not_mutate_shared_geometry() {
         tangents: vec![[0.; 3]],
     };
     let sampled = morph::vertices(&source, &[target], &[0.5], None).unwrap();
-    let mut palette = [glam::Mat4::IDENTITY; 64];
+    let mut palette = [glam::Mat4::IDENTITY; engine_assets::MAX_JOINTS];
     palette[0] = glam::Mat4::from_scale(Vec3::splat(3.));
     let positions = skin::positions(
         &sampled,

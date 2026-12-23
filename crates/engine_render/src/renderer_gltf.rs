@@ -41,6 +41,7 @@ pub(super) struct ImportedAsset {
     pub warnings: Vec<String>,
     pub textures: BTreeMap<usize, ImportedTexture>,
     pub images: BTreeMap<usize, texture::Image>,
+    pub compressed_images: BTreeMap<usize, engine_assets::moldpack::Ktx2Texture>,
 }
 
 #[cfg(feature = "gltf-3d")]
@@ -186,6 +187,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
             })
             .collect(),
         images,
+        compressed_images: BTreeMap::new(),
         warnings: asset
             .warnings
             .into_iter()
@@ -211,5 +213,6 @@ fn from_legacy(asset: legacy::ImportedAsset) -> ImportedAsset {
         warnings:asset.warnings.into_iter().chain(["Legacy static node transforms are baked; node selection and character preparation require the shared character contract".into()]).collect(),
         textures:asset.textures.into_iter().map(|(i,t)| (i,ImportedTexture { image:t.image,sampler:t.sampler })).collect(),
         images:asset.images,
+        compressed_images:BTreeMap::new(),
     }
 }

@@ -13,6 +13,7 @@ mod controllers;
 mod frame_pacer;
 mod game_host;
 mod json_f64;
+mod moldpack;
 mod navigation;
 mod net_bridge;
 mod network;
@@ -25,6 +26,7 @@ mod progress;
 mod resource_loading;
 mod visual_preview;
 pub use frame_pacer::WasmFramePacer;
+pub use moldpack::WasmMoldPackSession;
 pub use net_bridge::{
     WasmFramedChannel, decode_net_frame_binary, decode_net_frame_json, encode_net_frame_binary,
     encode_net_frame_json,

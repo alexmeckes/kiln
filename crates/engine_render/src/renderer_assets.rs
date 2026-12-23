@@ -99,18 +99,38 @@ impl SceneRenderer {
             bounds,
         } = prepared;
         let vram_copies = if self.view_formats_supported { 1 } else { 2 };
-        let texture_bytes: usize = parsed
+        let rgba_texture_bytes: usize = parsed
             .images
             .values()
             .map(|image| image.bytes() * vram_copies)
             .sum();
+        let compressed_texture_bytes: usize = parsed
+            .compressed_images
+            .values()
+            .map(|ktx| {
+                if self.bc_textures_supported && ktx.is_block_aligned() {
+                    ktx.gpu_bytes()
+                } else {
+                    ktx.levels
+                        .iter()
+                        .map(|m| m.width as usize * m.height as usize * 4)
+                        .sum::<usize>()
+                        * vram_copies
+                }
+            })
+            .sum();
+        let texture_bytes = rgba_texture_bytes + compressed_texture_bytes;
         self.check_texture_budget(texture_bytes, parsed.textures.len())?;
         if parsed.images.values().any(|image| {
             image.levels[0].width > self.max_dimension
                 || image.levels[0].height > self.max_dimension
-        }) {
+        }) || parsed
+            .compressed_images
+            .values()
+            .any(|ktx| ktx.width > self.max_dimension || ktx.height > self.max_dimension)
+        {
             return Err(error(
-                "GLB texture exceeds this adapter's maximum dimension",
+                "Mesh texture exceeds this adapter's maximum dimension",
             ));
         }
         let vertices: usize = parsed.primitives.iter().map(|p| p.vertices.len()).sum();
@@ -177,19 +197,24 @@ impl SceneRenderer {
             "skins":parsed.skins.len(), "animated":parsed.animated, "character":!parsed.skins.is_empty(),
             "bounds_min":parsed.min.to_array(), "bounds_max":parsed.max.to_array(),
             "primitives":parsed.primitives.len(), "vertices":vertices, "triangles":indices/3,
-            "textures":parsed.textures.len(), "images":parsed.images.len(),
+            "textures":parsed.textures.len(), "images":parsed.images.len() + parsed.compressed_images.len(),
+            "compressed_images":parsed.compressed_images.len(),
             "texture_gpu_bytes":texture_bytes, "warnings":parsed.warnings
         }).to_string();
-        self.pending_upload = Some(upload::PendingUpload::mesh(
-            asset_id,
-            metadata,
-            parsed,
-            bounds,
-            source_bytes,
-            resident_bytes,
-            texture_bytes,
-            self.view_formats_supported,
-        ));
+        self.pending_upload = Some(
+            upload::PendingUpload::mesh(
+                asset_id,
+                metadata,
+                parsed,
+                bounds,
+                source_bytes,
+                resident_bytes,
+                texture_bytes,
+                self.view_formats_supported,
+                self.bc_textures_supported,
+            )
+            .map_err(error)?,
+        );
         Ok(())
     }
     /// Device-cache observation only. No simulation, decoding or allocation.
@@ -229,25 +254,61 @@ impl SceneRenderer {
                 "Texture asset ID must be a 64-character lowercase SHA-256 identifier",
             ));
         }
-        let image = &prepared.image;
-        let gpu_bytes = image.bytes() * if self.view_formats_supported { 1 } else { 2 };
-        let color_space = if self.view_formats_supported {
-            "sRGB + linear view aliasing (single texture)"
-        } else {
-            "sRGB color + linear data copies"
+        let (width, height) = prepared.texture.dimensions();
+        let mip_levels = prepared.texture.mip_levels();
+        let has_alpha = prepared.texture.has_alpha();
+        let (gpu_bytes, color_space) = match &prepared.texture {
+            texture::DecodedTexture::Compressed(ktx2)
+                if self.bc_textures_supported && ktx2.is_block_aligned() =>
+            {
+                (
+                    ktx2.gpu_bytes(),
+                    match ktx2.format {
+                        engine_assets::moldpack::CompressedTextureFormat::Bc7RgbaUnormSrgb => {
+                            "KTX2 BC7 sRGB compressed"
+                        }
+                        engine_assets::moldpack::CompressedTextureFormat::Bc1RgbaUnormSrgb => {
+                            "KTX2 BC1 sRGB compressed"
+                        }
+                        _ => "KTX2 BCn linear compressed",
+                    },
+                )
+            }
+            texture::DecodedTexture::Compressed(ktx2) => {
+                let fallback_bytes: usize = ktx2
+                    .levels
+                    .iter()
+                    .map(|m| m.width as usize * m.height as usize * 4)
+                    .sum();
+                (
+                    fallback_bytes * if self.view_formats_supported { 1 } else { 2 },
+                    "KTX2 CPU RGBA8 fallback",
+                )
+            }
+            texture::DecodedTexture::Rgba(image) => (
+                image.bytes() * if self.view_formats_supported { 1 } else { 2 },
+                if self.view_formats_supported {
+                    "sRGB + linear view aliasing (single texture)"
+                } else {
+                    "sRGB color + linear data copies"
+                },
+            ),
         };
         self.check_texture_budget(gpu_bytes, 3)?;
-        let first = &image.levels[0];
-        if first.width > self.max_dimension || first.height > self.max_dimension {
+        if width > self.max_dimension || height > self.max_dimension {
             return Err(error("Texture exceeds this adapter's maximum dimension"));
         }
-        let metadata = serde_json::json!({"asset_id":asset_id,"width":first.width,"height":first.height,"mip_levels":image.levels.len(),"gpu_bytes":gpu_bytes,"color_space":color_space,"has_alpha":image.has_alpha,"warnings":[]}).to_string();
-        self.pending_upload = Some(upload::PendingUpload::texture(
-            asset_id,
-            metadata,
-            prepared,
-            self.view_formats_supported,
-        ));
+        let metadata = serde_json::json!({"asset_id":asset_id,"width":width,"height":height,"mip_levels":mip_levels,"gpu_bytes":gpu_bytes,"color_space":color_space,"has_alpha":has_alpha,"compressed":prepared.is_compressed(),"warnings":[]}).to_string();
+        self.pending_upload = Some(
+            upload::PendingUpload::texture(
+                asset_id,
+                metadata,
+                prepared,
+                self.view_formats_supported,
+                self.bc_textures_supported,
+            )
+            .map_err(error)?,
+        );
         Ok(())
     }
     /// Typed reference sets for native hosts to avoid JSON serialize/parse
