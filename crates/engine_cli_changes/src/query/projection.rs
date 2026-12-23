@@ -126,17 +126,28 @@ pub(super) fn envelope(
     value
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn page<'a>(
-    graph: &'a AssetGraph,
-    observation: &ProjectObservation,
-    query_hash: &str,
-    offset: usize,
-    matches: &[Address<'a>],
-    fields: &[String],
-    limit: usize,
-    include_metadata: bool,
-) -> Result<Value, CliError> {
+pub(super) struct PageRequest<'a> {
+    pub(super) graph: &'a AssetGraph,
+    pub(super) observation: &'a ProjectObservation,
+    pub(super) query_hash: &'a str,
+    pub(super) offset: usize,
+    pub(super) matches: &'a [Address<'a>],
+    pub(super) fields: &'a [String],
+    pub(super) limit: usize,
+    pub(super) include_metadata: bool,
+}
+
+pub(super) fn page(request: PageRequest<'_>) -> Result<Value, CliError> {
+    let PageRequest {
+        graph,
+        observation,
+        query_hash,
+        offset,
+        matches,
+        fields,
+        limit,
+        include_metadata,
+    } = request;
     let mut result = envelope(observation, matches.len(), include_metadata);
     let envelope_bytes = size(&result, MAX_REPORT_BYTES)?.ok_or_else(|| {
         limit_error("Complete query response exceeds 64 KiB; the read set cannot be truncated")

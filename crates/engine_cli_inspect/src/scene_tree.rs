@@ -217,30 +217,27 @@ pub fn build_scene_tree(
     }
     root_ids.sort();
 
-    let mut nodes_emitted = 0usize;
-    let mut truncated = false;
+    let mut emitter = TreeEmitter {
+        max_depth,
+        max_nodes,
+        info: &info,
+        children_of: &children_of,
+        nodes_emitted: 0,
+        truncated: false,
+    };
     let mut roots_json = Vec::new();
 
     for root_id in &root_ids {
-        if nodes_emitted >= max_nodes {
-            truncated = true;
+        if emitter.nodes_emitted >= emitter.max_nodes {
+            emitter.truncated = true;
             break;
         }
         let mut path_guard: BTreeSet<String> = BTreeSet::new();
-        if let Some(node) = emit_node(
-            root_id,
-            1,
-            max_depth,
-            max_nodes,
-            &info,
-            &children_of,
-            &mut path_guard,
-            &mut nodes_emitted,
-            &mut truncated,
-        ) {
+        if let Some(node) = emitter.emit_node(root_id, 1, &mut path_guard) {
             roots_json.push(node);
         }
     }
+    let truncated = emitter.truncated;
 
     Ok(json!({
         "scene": scene_rel,
@@ -388,71 +385,66 @@ fn measure_subtree(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_node(
-    id: &str,
-    depth: usize,
+struct TreeEmitter<'a> {
     max_depth: usize,
     max_nodes: usize,
-    info: &BTreeMap<String, EntityInfo>,
-    children_of: &BTreeMap<String, Vec<String>>,
-    path_guard: &mut BTreeSet<String>,
-    nodes_emitted: &mut usize,
-    truncated: &mut bool,
-) -> Option<Value> {
-    if *nodes_emitted >= max_nodes {
-        *truncated = true;
-        return None;
-    }
-    if !path_guard.insert(id.to_owned()) {
-        return None;
-    }
-    *nodes_emitted += 1;
+    info: &'a BTreeMap<String, EntityInfo>,
+    children_of: &'a BTreeMap<String, Vec<String>>,
+    nodes_emitted: usize,
+    truncated: bool,
+}
 
-    let entity_info = info.get(id)?;
-    let mut children_json = Vec::new();
-    if let Some(children) = children_of.get(id)
-        && !children.is_empty()
-    {
-        if depth >= max_depth {
-            *truncated = true;
-        } else {
-            for child in children {
-                if *nodes_emitted >= max_nodes {
-                    *truncated = true;
-                    break;
-                }
-                if let Some(child_node) = emit_node(
-                    child,
-                    depth + 1,
-                    max_depth,
-                    max_nodes,
-                    info,
-                    children_of,
-                    path_guard,
-                    nodes_emitted,
-                    truncated,
-                ) {
-                    children_json.push(child_node);
+impl TreeEmitter<'_> {
+    fn emit_node(
+        &mut self,
+        id: &str,
+        depth: usize,
+        path_guard: &mut BTreeSet<String>,
+    ) -> Option<Value> {
+        if self.nodes_emitted >= self.max_nodes {
+            self.truncated = true;
+            return None;
+        }
+        if !path_guard.insert(id.to_owned()) {
+            return None;
+        }
+        self.nodes_emitted += 1;
+
+        let entity_info = self.info.get(id)?;
+        let mut children_json = Vec::new();
+        if let Some(children) = self.children_of.get(id)
+            && !children.is_empty()
+        {
+            if depth >= self.max_depth {
+                self.truncated = true;
+            } else {
+                for child in children {
+                    if self.nodes_emitted >= self.max_nodes {
+                        self.truncated = true;
+                        break;
+                    }
+                    if let Some(child_node) = self.emit_node(child, depth + 1, path_guard) {
+                        children_json.push(child_node);
+                    }
                 }
             }
         }
-    }
-    path_guard.remove(id);
+        path_guard.remove(id);
 
-    let mut obj = serde_json::Map::new();
-    obj.insert("id".into(), json!(id));
-    obj.insert("label".into(), json!(entity_info.label));
-    obj.insert("tags".into(), json!(entity_info.tags));
-    obj.insert("component_count".into(), json!(entity_info.component_count));
-    if let Some(dangling) = &entity_info.dangling_parent {
-        obj.insert("dangling_parent".into(), json!(dangling));
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(id));
+        obj.insert("label".into(), json!(entity_info.label));
+        obj.insert("tags".into(), json!(entity_info.tags));
+        obj.insert("component_count".into(), json!(entity_info.component_count));
+        if let Some(dangling) = &entity_info.dangling_parent {
+            obj.insert("dangling_parent".into(), json!(dangling));
+        }
+        if entity_info.cycle_broken {
+            obj.insert("cycle_broken".into(), json!(true));
+        }
+        obj.insert("children".into(), Value::Array(children_json));
+        Some(Value::Object(obj))
     }
-    if entity_info.cycle_broken {
-        obj.insert("cycle_broken".into(), json!(true));
-    }
-    obj.insert("children".into(), Value::Array(children_json));
-    Some(Value::Object(obj))
 }
 
 #[cfg(test)]

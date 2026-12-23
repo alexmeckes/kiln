@@ -372,6 +372,17 @@ pub fn run_script_check(options: ScriptCheckOptions) -> Result<Value, CliError> 
     unreachable!("validated single input mode")
 }
 
+/// Options for single-target or whole-project (`all_scenes`) script checks.
+pub struct ProjectScriptCheck<'a> {
+    pub file: Option<&'a str>,
+    pub source: Option<&'a str>,
+    pub scene: Option<&'a str>,
+    pub all_scenes: bool,
+    pub dry_run_ticks: u32,
+    pub fuel_limit: Option<u32>,
+    pub params: BTreeMap<String, ScriptValue>,
+}
+
 /// MCP/HTTP entrypoint: confines `file` and `scene` strictly inside `root`.
 pub fn check_project_script_at_root(
     root: &Path,
@@ -384,28 +395,32 @@ pub fn check_project_script_at_root(
 ) -> Result<Value, CliError> {
     check_project_script_with_all_scenes_at_root(
         root,
-        file,
-        source,
-        scene,
-        false,
-        dry_run_ticks,
-        fuel_limit,
-        params,
+        ProjectScriptCheck {
+            file,
+            source,
+            scene,
+            all_scenes: false,
+            dry_run_ticks,
+            fuel_limit,
+            params,
+        },
     )
 }
 
 /// MCP/HTTP entrypoint supporting single-target or whole-project (`all_scenes`) script checks.
-#[allow(clippy::too_many_arguments)]
 pub fn check_project_script_with_all_scenes_at_root(
     root: &Path,
-    file: Option<&str>,
-    source: Option<&str>,
-    scene: Option<&str>,
-    all_scenes: bool,
-    dry_run_ticks: u32,
-    fuel_limit: Option<u32>,
-    params: BTreeMap<String, ScriptValue>,
+    request: ProjectScriptCheck<'_>,
 ) -> Result<Value, CliError> {
+    let ProjectScriptCheck {
+        file,
+        source,
+        scene,
+        all_scenes,
+        dry_run_ticks,
+        fuel_limit,
+        params,
+    } = request;
     validate_common_options(dry_run_ticks, fuel_limit)?;
     let count = usize::from(file.is_some())
         + usize::from(source.is_some())
