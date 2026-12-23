@@ -164,7 +164,6 @@ pub type EndpointLookup<'a> = &'a mut dyn FnMut(&str) -> Option<EndpointInfo>;
 
 /// Validate joint endpoints using caller-provided [`EndpointInfo`].
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn validate_endpoints(
     id: &str,
     body_a: &str,
@@ -192,7 +191,6 @@ pub fn validate_endpoints(
 }
 
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn validate_scene_joints<J: DeserializeOwned>(
     scene: &Scene,
     joint_component: &str,

@@ -1,0 +1,910 @@
+//! Persistent Rapier3D backend state, transient shape proofs, and checkpoint validation.
+use crate::link_map::LinkMap;
+use crate::{
+    BACKEND, BodyMassProperties3d, BodyMotionSettings3d, CharacterController,
+    CharacterMotionReceipt, CharacterPlatform, Collider, CollisionGroups, CompoundCollider,
+    ConvexCollider, MAX_BODIES, PhysicsMaterial3d, RigidBody, ShapeKind, TriMeshCollider,
+    character, character_motion, collision_exceptions, convex, geometry, joints_backend,
+    mass_properties, material, motion_settings, physical_parent_for_view, physical_world_transform,
+    platform, pose_near, queries, same_transform_bits, validate_body, validate_collider, vehicle,
+};
+use engine_core::{EngineWorld, Terrain, Transform};
+use rapier3d::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+fn default_enabled() -> bool {
+    true
+}
+
+fn is_enabled(value: &bool) -> bool {
+    *value
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ShapeSourceFlags {
+    pub(crate) has_mesh: bool,
+    pub(crate) has_terrain: bool,
+    pub(crate) has_convex: bool,
+    pub(crate) has_compound: bool,
+}
+
+pub(crate) struct VerifiedShape {
+    shape: SharedShape,
+    expected_mass_properties: MassProperties,
+    collider_shape: ShapeKind,
+    scale_bits: [u32; 3],
+    sources: ShapeSourceFlags,
+    mass_bits: u32,
+    mass_properties: Option<Box<BodyMassProperties3d>>,
+}
+
+/// Transient proof that a live Rapier `SharedShape` (by `Arc::ptr_eq`) and its
+/// resolved `MassProperties` were built from and validated against this `BodyLink`'s
+/// cached geometry configuration, scale, mass, and mass-property overrides. Never
+/// serialized; resets to `None` on `Deserialize` and `Clone` so restored, cloned,
+/// or tampered resources always run complete validation.
+#[derive(Default)]
+pub(crate) struct ShapeProof(pub(crate) Option<VerifiedShape>);
+
+impl Clone for ShapeProof {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
+}
+
+impl ShapeProof {
+    pub(crate) fn new(
+        shape: SharedShape,
+        expected_mass_properties: MassProperties,
+        config: &RigidBody,
+        collider_config: &Collider,
+        last_transform: &Transform,
+        sources: ShapeSourceFlags,
+        mass_properties: Option<Box<BodyMassProperties3d>>,
+    ) -> Self {
+        let Some(collider_shape) = ShapeKind::from_str(&collider_config.shape) else {
+            return Self(None);
+        };
+        Self(Some(VerifiedShape {
+            shape,
+            expected_mass_properties,
+            collider_shape,
+            scale_bits: last_transform.scale.map(f32::to_bits),
+            sources,
+            mass_bits: config.mass.to_bits(),
+            mass_properties,
+        }))
+    }
+
+    pub(crate) fn update_mass(
+        &mut self,
+        mass_properties: Option<Box<BodyMassProperties3d>>,
+        expected_mass_properties: MassProperties,
+    ) {
+        if let Some(proof) = &mut self.0 {
+            proof.mass_properties = mass_properties;
+            proof.expected_mass_properties = expected_mass_properties;
+        }
+    }
+
+    pub(crate) fn set_mass_settings(&mut self, mass_properties: Option<Box<BodyMassProperties3d>>) {
+        if let Some(proof) = &mut self.0 {
+            proof.mass_properties = mass_properties;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn matches_shape(&self, shape: &SharedShape, link: &BodyLink) -> bool {
+        self.0.as_ref().is_some_and(|proof| {
+            std::sync::Arc::ptr_eq(&proof.shape.0, &shape.0)
+                && ShapeKind::from_str(&link.collider_config.shape) == Some(proof.collider_shape)
+                && proof.scale_bits == link.last_transform.scale.map(f32::to_bits)
+                && proof.sources.has_mesh == link.mesh_config.is_some()
+                && proof.sources.has_terrain == link.terrain_config.is_some()
+                && proof.sources.has_convex == link.convex_config.is_some()
+                && proof.sources.has_compound == link.compound_config.is_some()
+        })
+    }
+
+    #[inline]
+    pub(crate) fn verify(
+        &self,
+        collider: &rapier3d::prelude::Collider,
+        link: &BodyLink,
+    ) -> Option<MassProperties> {
+        let proof = self.0.as_ref()?;
+        if self.matches_shape(collider.shared_shape(), link)
+            && proof.mass_bits == link.config.mass.to_bits()
+            && proof.mass_properties.as_deref() == link.mass_properties.as_deref()
+        {
+            Some(proof.expected_mass_properties)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BodyLink {
+    #[serde(default = "default_enabled", skip_serializing_if = "is_enabled")]
+    pub(crate) enabled: bool,
+    pub(crate) generation: u64,
+    pub(crate) body: RigidBodyHandle,
+    pub(crate) collider: ColliderHandle,
+    pub(crate) config: RigidBody,
+    pub(crate) motion_settings: Option<Box<BodyMotionSettings3d>>,
+    pub(crate) mass_properties: Option<Box<BodyMassProperties3d>>,
+    pub(crate) physics_material: Option<Box<PhysicsMaterial3d>>,
+    pub(crate) collider_config: Collider,
+    pub(crate) mesh_config: Option<Box<TriMeshCollider>>,
+    pub(crate) terrain_config: Option<Box<engine_model::TerrainDefinition>>,
+    pub(crate) convex_config: Option<Box<ConvexCollider>>,
+    pub(crate) compound_config: Option<Box<CompoundCollider>>,
+    pub(crate) groups_config: Option<Box<CollisionGroups>>,
+    pub(crate) character: bool,
+    pub(crate) platform: bool,
+    pub(crate) platform_policy: Option<Box<CharacterPlatform>>,
+    pub(crate) last_transform: Transform,
+    pub(crate) last_local: Transform,
+    pub(crate) parent_matrix: Option<Box<[[f32; 4]; 4]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) motion_receipt: Option<Box<CharacterMotionReceipt>>,
+    // A zero-time reactivation may retain historical motion until the next step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) motion_suspended: bool,
+    #[serde(skip)]
+    pub(crate) validated_shape: ShapeProof,
+    #[serde(skip)]
+    pub(crate) last_body_pose_bits: Option<[u32; 7]>,
+    #[serde(skip)]
+    pub(crate) local_matches_world: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PhysicsState {
+    pub(crate) collision_exceptions: Vec<engine_core::collision_exceptions::CollisionException>,
+    pub(crate) backend: String,
+    #[serde(with = "world_bytes")]
+    pub(crate) world: PhysicsWorld,
+    pub(crate) links: LinkMap<BodyLink>,
+    pub(crate) joints: LinkMap<joints_backend::JointLink>,
+    pub(crate) contacts: BTreeSet<(String, String)>,
+    pub(crate) sensors: BTreeSet<(String, String)>,
+    #[serde(skip)]
+    pub(crate) clean_no_motion_settings: bool,
+    #[serde(skip)]
+    pub(crate) clean_no_mass_properties: bool,
+    #[serde(skip)]
+    pub(crate) clean_no_physics_material: bool,
+    #[serde(skip)]
+    pub(crate) collider_to_entity: Vec<Option<(u32, String)>>,
+    #[serde(skip)]
+    pub(crate) collider_index_valid: bool,
+    #[serde(skip)]
+    pub(crate) body_to_link: Vec<Option<(u32, u32)>>,
+    #[serde(skip)]
+    pub(crate) body_index_valid: bool,
+    #[serde(skip)]
+    pub(crate) dirty_writeback_bodies: Vec<RigidBodyHandle>,
+    #[serde(skip)]
+    pub(crate) writeback_synced: bool,
+    #[serde(skip)]
+    pub(crate) reconcile_presentation_epoch: u64,
+    #[serde(skip)]
+    pub(crate) reconcile_reset_epoch: u64,
+    #[serde(skip)]
+    pub(crate) reconcile_epoch_valid: bool,
+    #[serde(skip)]
+    pub(crate) full_validated_once: std::sync::atomic::AtomicBool,
+    #[serde(skip)]
+    pub(crate) live_validate_armed: std::sync::atomic::AtomicBool,
+    #[serde(skip)]
+    pub(crate) live_dirty_links: Vec<u32>,
+    #[serde(skip)]
+    pub(crate) contacts_synced_live: bool,
+    #[serde(skip)]
+    pub(crate) contacts_dirty: bool,
+    #[serde(skip)]
+    pub(crate) all_links_enabled: bool,
+    #[serde(skip)]
+    pub(crate) clean_no_motion_receipts: bool,
+    #[serde(skip)]
+    pub(crate) query_cache: std::sync::OnceLock<queries::QueryIndex>,
+    #[serde(skip)]
+    pub(crate) character_cache: Option<character::CharacterQueryCache>,
+}
+
+impl Default for PhysicsState {
+    fn default() -> Self {
+        Self {
+            collision_exceptions: Vec::new(),
+            backend: BACKEND.into(),
+            world: PhysicsWorld::default(),
+            links: LinkMap::new(),
+            joints: LinkMap::new(),
+            contacts: BTreeSet::new(),
+            sensors: BTreeSet::new(),
+            clean_no_motion_settings: true,
+            clean_no_mass_properties: true,
+            clean_no_physics_material: true,
+            collider_to_entity: Vec::new(),
+            collider_index_valid: true,
+            body_to_link: Vec::new(),
+            body_index_valid: true,
+            dirty_writeback_bodies: Vec::new(),
+            writeback_synced: false,
+            reconcile_presentation_epoch: 0,
+            reconcile_reset_epoch: 0,
+            reconcile_epoch_valid: false,
+            full_validated_once: std::sync::atomic::AtomicBool::new(false),
+            live_validate_armed: std::sync::atomic::AtomicBool::new(false),
+            live_dirty_links: Vec::new(),
+            contacts_synced_live: false,
+            contacts_dirty: false,
+            all_links_enabled: true,
+            clean_no_motion_receipts: true,
+            query_cache: std::sync::OnceLock::new(),
+            character_cache: None,
+        }
+    }
+}
+
+impl Clone for PhysicsState {
+    fn clone(&self) -> Self {
+        // The builder clones its validated initial resource when creating worlds.
+        let bytes = postcard::to_allocvec(&self.world).expect("serializable Rapier world");
+        let empty = self.links.is_empty();
+        Self {
+            collision_exceptions: self.collision_exceptions.clone(),
+            backend: self.backend.clone(),
+            world: postcard::from_bytes(&bytes).expect("valid internal Rapier bytes"),
+            links: self.links.clone(),
+            joints: self.joints.clone(),
+            contacts: self.contacts.clone(),
+            sensors: self.sensors.clone(),
+            clean_no_motion_settings: false,
+            clean_no_mass_properties: false,
+            clean_no_physics_material: false,
+            collider_to_entity: Vec::new(),
+            collider_index_valid: empty,
+            body_to_link: Vec::new(),
+            body_index_valid: empty,
+            dirty_writeback_bodies: Vec::new(),
+            writeback_synced: false,
+            reconcile_presentation_epoch: 0,
+            reconcile_reset_epoch: 0,
+            reconcile_epoch_valid: false,
+            full_validated_once: std::sync::atomic::AtomicBool::new(false),
+            live_validate_armed: std::sync::atomic::AtomicBool::new(false),
+            live_dirty_links: Vec::new(),
+            contacts_synced_live: false,
+            contacts_dirty: false,
+            all_links_enabled: empty,
+            clean_no_motion_receipts: empty,
+            query_cache: std::sync::OnceLock::new(),
+            character_cache: None,
+        }
+    }
+}
+
+impl PhysicsState {
+    pub(crate) fn query_index(&self) -> &queries::QueryIndex {
+        self.query_cache
+            .get_or_init(|| queries::QueryIndex::build(self))
+    }
+
+    pub(crate) fn invalidate_query_cache(&mut self) {
+        if self.query_cache.get().is_some() {
+            let _ = self.query_cache.take();
+        }
+    }
+
+    pub(crate) fn invalidate_character_cache(&mut self) {
+        self.character_cache = None;
+    }
+
+    #[inline]
+    pub(crate) fn mark_body_dirty(&mut self, handle: RigidBodyHandle) {
+        self.dirty_writeback_bodies.push(handle);
+        self.contacts_synced_live = false;
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_live_validation(&mut self) {
+        self.full_validated_once
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        self.live_validate_armed
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_body_index(&mut self) {
+        self.body_index_valid = false;
+        self.writeback_synced = false;
+        self.contacts_synced_live = false;
+        self.invalidate_live_validation();
+    }
+
+    pub(crate) fn ensure_body_index(&mut self) {
+        if self.body_index_valid {
+            return;
+        }
+        self.body_to_link.clear();
+        for (link_idx, entry) in self.links.entries().iter().enumerate() {
+            let (idx, generation) = entry.value.body.into_raw_parts();
+            let idx = idx as usize;
+            if self.body_to_link.len() <= idx {
+                self.body_to_link.resize(idx + 1, None);
+            }
+            self.body_to_link[idx] = Some((generation, link_idx as u32));
+        }
+        self.body_index_valid = true;
+    }
+
+    #[inline]
+    pub(crate) fn link_index_of_body(&self, handle: RigidBodyHandle) -> Option<u32> {
+        let (idx, generation) = handle.into_raw_parts();
+        self.body_to_link
+            .get(idx as usize)
+            .and_then(|slot| *slot)
+            .and_then(|(g, link_idx)| (g == generation).then_some(link_idx))
+    }
+
+    pub(crate) fn ensure_collider_index(&mut self) {
+        if self.collider_index_valid {
+            return;
+        }
+        self.collider_to_entity.clear();
+        for (id, link) in &self.links {
+            let (idx, generation) = link.collider.into_raw_parts();
+            let idx = idx as usize;
+            if self.collider_to_entity.len() <= idx {
+                self.collider_to_entity.resize(idx + 1, None);
+            }
+            self.collider_to_entity[idx] = Some((generation, id.clone()));
+        }
+        self.collider_index_valid = true;
+    }
+
+    pub(crate) fn index_collider(&mut self, handle: ColliderHandle, id: &str) {
+        if !self.collider_index_valid {
+            return;
+        }
+        let (idx, generation) = handle.into_raw_parts();
+        let idx = idx as usize;
+        if self.collider_to_entity.len() <= idx {
+            self.collider_to_entity.resize(idx + 1, None);
+        }
+        self.collider_to_entity[idx] = Some((generation, id.to_owned()));
+    }
+
+    pub(crate) fn unindex_collider(&mut self, handle: ColliderHandle) {
+        if !self.collider_index_valid {
+            return;
+        }
+        let (idx, generation) = handle.into_raw_parts();
+        if let Some(slot) = self.collider_to_entity.get_mut(idx as usize)
+            && slot.as_ref().is_some_and(|(g, _)| *g == generation)
+        {
+            *slot = None;
+        }
+    }
+
+    pub(crate) fn collider_entity(&self, handle: ColliderHandle) -> Option<&str> {
+        if self.collider_index_valid {
+            collider_entity_from_index(&self.collider_to_entity, handle)
+        } else {
+            self.links
+                .iter()
+                .find(|(_, link)| link.collider == handle)
+                .map(|(id, _)| id.as_str())
+        }
+    }
+}
+
+#[inline]
+fn collider_entity_from_index(
+    index: &[Option<(u32, String)>],
+    handle: ColliderHandle,
+) -> Option<&str> {
+    let (idx, generation) = handle.into_raw_parts();
+    index
+        .get(idx as usize)
+        .and_then(|slot| slot.as_ref())
+        .and_then(|(g, id)| (*g == generation).then_some(id.as_str()))
+}
+
+mod world_bytes {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    pub fn serialize<S: serde::Serializer>(
+        world: &PhysicsWorld,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let bytes = postcard::to_allocvec(world).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PhysicsWorld, D::Error> {
+        let encoded = String::deserialize(deserializer)?;
+        if encoded.len() > 64 * 1024 * 1024 {
+            return Err(serde::de::Error::custom("Physics checkpoint exceeds64MiB"));
+        }
+        let bytes = STANDARD.decode(encoded).map_err(serde::de::Error::custom)?;
+        postcard::from_bytes(&bytes).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Default)]
+struct ValidateHandleScratch {
+    epoch: u64,
+    seen_bodies: Vec<u64>,
+    seen_colliders: Vec<u64>,
+}
+
+impl ValidateHandleScratch {
+    fn begin(&mut self) -> u64 {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.seen_bodies.fill(0);
+            self.seen_colliders.fill(0);
+            self.epoch = 1;
+        }
+        self.epoch
+    }
+
+    #[inline]
+    fn mark(slots: &mut Vec<u64>, idx: usize, epoch: u64) -> bool {
+        if idx >= slots.len() {
+            slots.resize(idx + 1, 0);
+        }
+        if slots[idx] == epoch {
+            false
+        } else {
+            slots[idx] = epoch;
+            true
+        }
+    }
+}
+
+std::thread_local! {
+    static VALIDATE_HANDLE_SCRATCH: std::cell::RefCell<ValidateHandleScratch> =
+        std::cell::RefCell::new(ValidateHandleScratch::default());
+}
+
+/// Lazily synchronize transient `EntityHandle` indices on `PhysicsState::links` and `joints`.
+/// O(1) no-op on steady-state ticks when already valid.
+pub(crate) fn sync_physics_handles(world: &mut EngineWorld) {
+    let needs_sync = world
+        .resource::<PhysicsState>()
+        .is_some_and(|s| !s.links.is_handle_index_valid() || !s.joints.is_handle_index_valid());
+    if !needs_sync {
+        return;
+    }
+    let (link_handles, joint_handles) = {
+        let state = world.resource::<PhysicsState>().unwrap();
+        let lh = if !state.links.is_handle_index_valid() {
+            Some(
+                state
+                    .links
+                    .entries()
+                    .iter()
+                    .map(|e| world.entity_handle(&e.id))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        let jh = if !state.joints.is_handle_index_valid() {
+            Some(
+                state
+                    .joints
+                    .entries()
+                    .iter()
+                    .map(|e| world.entity_handle(&e.id))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        (lh, jh)
+    };
+    let state = world.resource_mut::<PhysicsState>().unwrap();
+    if let Some(handles) = link_handles {
+        state.links.apply_synced_handles(&handles);
+    }
+    if let Some(handles) = joint_handles {
+        state.joints.apply_synced_handles(&handles);
+    }
+}
+
+fn validate_single_link(
+    value: &PhysicsState,
+    id: &str,
+    link: &BodyLink,
+    has_collision_exceptions: bool,
+    default_groups: InteractionGroups,
+) -> Result<(), String> {
+    if link.motion_suspended && link.motion_receipt.is_none() {
+        return Err("Suspended character history requires a receipt".into());
+    }
+    if let Some(receipt) = link.motion_receipt.as_deref() {
+        character_motion::validate_receipt(receipt)?;
+        if !link.character
+            || receipt.end_translation != link.last_transform.translation
+            || receipt.end_rotation != link.last_transform.rotation
+        {
+            return Err("Character receipt endpoint differs from cached physical pose".into());
+        }
+    }
+    let body = value
+        .world
+        .bodies
+        .get(link.body)
+        .ok_or("Missing physics body handle")?;
+    let collider = value
+        .world
+        .colliders
+        .get(link.collider)
+        .ok_or("Missing physics collider handle")?;
+    let expected_hooks = if has_collision_exceptions {
+        collision_exceptions::active_hooks_for(value, id)
+    } else {
+        ActiveHooks::empty()
+    };
+    if collider.active_hooks() != expected_hooks
+        || body.is_enabled() != link.enabled
+        || collider.is_enabled() != link.enabled
+        || collider.parent() != Some(link.body)
+        // Every authored body owns one centered collider. Rapier serializes the
+        // collider's local and world poses independently: validating only the body
+        // would allow a re-signed checkpoint to move invisible collision geometry.
+        || collider.position_wrt_parent() != Some(&Pose::IDENTITY)
+        || collider.position() != body.position()
+        || !body.translation().is_finite()
+        || !body.rotation().is_finite()
+        || !body.linvel().is_finite()
+        || !body.angvel().is_finite()
+        || body.user_force() != Vector::ZERO
+        || body.user_torque() != Vector::ZERO
+        || !collider.translation().is_finite()
+        || !collider.rotation().is_finite()
+    {
+        return Err(
+            "Physics checkpoint contains invalid transforms or handle relationships".into(),
+        );
+    }
+    if body.translation().to_array() != link.last_transform.translation
+        || body.rotation().to_array() != link.last_transform.rotation
+        || body.linvel().to_array() != link.config.velocity
+    {
+        return Err(
+            "Physics checkpoint backend pose or velocity disagrees with its cached state".into(),
+        );
+    }
+    motion_settings::validate_backend(body, link.motion_settings.as_deref())?;
+    material::validate_backend(
+        collider,
+        link.config.friction,
+        link.config.restitution,
+        link.physics_material.as_deref(),
+    )?;
+    let proven_mass = link.validated_shape.verify(collider, link);
+    let expected_mass = match proven_mass {
+        Some(mass) => mass,
+        None => mass_properties::resolve(
+            collider.shared_shape(),
+            link.config.mass,
+            link.mass_properties.as_deref(),
+        )?,
+    };
+    if collider.mass_properties() != expected_mass
+        || body.mass_properties().additional_local_mprops.is_some()
+        || body.mass_properties().local_mprops
+            != if link.enabled {
+                expected_mass
+            } else {
+                MassProperties::default()
+            }
+    {
+        return Err("Body mass properties disagree with solver checkpoint".into());
+    }
+
+    validate_body(&link.config)?;
+    let shape_proven = proven_mass.is_some();
+    if !shape_proven {
+        validate_collider(&link.collider_config)?;
+    }
+    if link.platform {
+        if link.character {
+            return Err("Checkpoint body cannot be character and platform".into());
+        }
+        platform::validate(
+            link.platform_policy
+                .as_deref()
+                .ok_or("Missing cached platform policy")?,
+            &link.config,
+            &link.collider_config,
+            &link.last_transform,
+        )?;
+        if body.angvel().to_array() != [0., link.platform_policy.as_deref().unwrap().yaw_speed, 0.]
+        {
+            return Err("Platform backend angular intent differs from cached policy".into());
+        }
+    }
+    if !shape_proven {
+        geometry::validate_shape(
+            &link.config,
+            &link.collider_config,
+            &link.last_transform,
+            link.mesh_config.as_deref(),
+            link.convex_config.as_deref(),
+            link.compound_config.as_deref(),
+            link.terrain_config.as_deref(),
+        )?;
+    }
+    if link.platform != link.platform_policy.is_some() {
+        return Err("Platform policy membership mismatch".into());
+    }
+    let expected_kind = match link.config.kind.as_str() {
+        "fixed" => RigidBodyType::Fixed,
+        "kinematic" if link.platform => RigidBodyType::KinematicVelocityBased,
+        "kinematic" => RigidBodyType::KinematicPositionBased,
+        _ => RigidBodyType::Dynamic,
+    };
+    let expected_groups = link
+        .groups_config
+        .as_deref()
+        .map_or(default_groups, CollisionGroups::backend);
+    if body.body_type() != expected_kind
+        || collider.is_sensor() != link.collider_config.sensor
+        || collider.collision_groups() != expected_groups
+        || (!shape_proven && !geometry::shape_matches(link, collider.shared_shape()))
+    {
+        return Err(
+            "Physics checkpoint backend shape or authority disagrees with its cached state".into(),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_state(value: &PhysicsState) -> Result<(), String> {
+    collision_exceptions::validate_applied(value)?;
+    if value.backend != BACKEND
+        || value.links.len() > MAX_BODIES
+        || value.world.bodies.len() != value.links.len()
+        || value.world.colliders.len() != value.links.len()
+    {
+        return Err("Physics checkpoint backend or entity count mismatch".into());
+    }
+    let has_collision_exceptions = !value.collision_exceptions.is_empty();
+    let default_groups = CollisionGroups::default().backend();
+    // Steady-state live ticks arm a one-shot incremental check over the exact
+    // O(awake + dirty) subset tracked in `live_dirty_links`. Consuming the arm
+    // ensures any subsequent `validate_state` (checkpoint, edit, or tampered state)
+    // always runs complete O(N) verification. Deserialized/cloned resources start
+    // unarmed and unvalidated so they always execute complete verification.
+    if value
+        .live_validate_armed
+        .swap(false, std::sync::atomic::Ordering::Relaxed)
+        && value
+            .full_validated_once
+            .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        let entries = value.links.entries();
+        for &link_idx in &value.live_dirty_links {
+            let entry = entries
+                .get(link_idx as usize)
+                .ok_or("Missing physics body link index")?;
+            validate_single_link(
+                value,
+                &entry.id,
+                &entry.value,
+                has_collision_exceptions,
+                default_groups,
+            )?;
+        }
+        if value.contacts_dirty {
+            for (a, b) in value.contacts.iter().chain(&value.sensors) {
+                if a >= b || !value.links.contains_key(a) || !value.links.contains_key(b) {
+                    return Err("Physics checkpoint contains an invalid contact pair".into());
+                }
+            }
+        }
+        joints_backend::validate_backend(value)?;
+        return Ok(());
+    }
+    VALIDATE_HANDLE_SCRATCH.with(|cell| -> Result<(), String> {
+        let mut fallback = None;
+        let mut borrow = cell.try_borrow_mut().ok();
+        let scratch = match &mut borrow {
+            Some(guard) => &mut **guard,
+            None => fallback.insert(ValidateHandleScratch::default()),
+        };
+        let epoch = scratch.begin();
+        for (id, link) in &value.links {
+            if !ValidateHandleScratch::mark(
+                &mut scratch.seen_bodies,
+                link.body.into_raw_parts().0 as usize,
+                epoch,
+            ) || !ValidateHandleScratch::mark(
+                &mut scratch.seen_colliders,
+                link.collider.into_raw_parts().0 as usize,
+                epoch,
+            ) {
+                return Err(
+                    "Physics checkpoint contains duplicate body or collider handles".into(),
+                );
+            }
+            validate_single_link(value, id, link, has_collision_exceptions, default_groups)?;
+        }
+        Ok(())
+    })?;
+    for (a, b) in value.contacts.iter().chain(&value.sensors) {
+        if a >= b || !value.links.contains_key(a) || !value.links.contains_key(b) {
+            return Err("Physics checkpoint contains an invalid contact pair".into());
+        }
+    }
+    joints_backend::validate_backend(value)?;
+    value
+        .full_validated_once
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+pub(crate) fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
+    motion_settings::validate_world(world)?;
+    mass_properties::validate_world(world)?;
+    material::validate_world(world)?;
+    vehicle::validate_restored(world)?;
+    vehicle::validate_world(world)?;
+    geometry::validate_world_non_body_checks(world)?;
+    character::validate_world(world)?;
+    platform::validate_world(world)?;
+    character_motion::validate_restored(world)?;
+    joints_backend::validate_restored(world)?;
+    let physics = world
+        .resource::<PhysicsState>()
+        .ok_or("Missing physics state")?;
+    let has_motion = world.has_component_type::<BodyMotionSettings3d>();
+    let has_mass = world.has_component_type::<BodyMassProperties3d>();
+    let has_material = world.has_component_type::<PhysicsMaterial3d>();
+    let has_trimesh = world.has_component_type::<TriMeshCollider>();
+    let has_terrain = world.has_component_type::<Terrain>();
+    let has_convex = world.has_component_type::<ConvexCollider>();
+    let has_compound = world.has_component_type::<CompoundCollider>();
+    let has_groups = world.has_component_type::<CollisionGroups>();
+    let has_character = world.has_component_type::<CharacterController>();
+    let has_platform = world.has_component_type::<CharacterPlatform>();
+    let mut count = 0usize;
+    let (mut vertices, mut triangles, mut points) = (0usize, 0usize, 0usize);
+    let epoch_matches = physics.reconcile_epoch_valid
+        && world.presentation_epoch() == physics.reconcile_presentation_epoch
+        && world.presentation_reset_epoch() == physics.reconcile_reset_epoch
+        && physics.links.is_handle_index_valid();
+    for (view, body) in world.iter_views_with::<RigidBody>() {
+        count += 1;
+        if count > MAX_BODIES {
+            return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
+        }
+        let id = view.id();
+        let link = if epoch_matches {
+            physics
+                .links
+                .index_by_handle_trusted(view.handle())
+                .map(|i| &physics.links.entries()[i].value)
+                .or_else(|| physics.links.get_by_handle_checked(view.handle(), id))
+        } else {
+            physics.links.get_by_handle_checked(view.handle(), id)
+        }
+        .ok_or("Physics checkpoint has an unknown entity")?;
+        let transform = view.get::<Transform>().ok_or("Physics transform missing")?;
+        let collider = view
+            .get::<Collider>()
+            .ok_or("Physics collider component missing")?;
+        let parent = physical_parent_for_view(world, &view)?;
+        let world_transform: std::borrow::Cow<'_, Transform> = if parent.is_some() {
+            std::borrow::Cow::Owned(physical_world_transform(transform, parent)?)
+        } else {
+            std::borrow::Cow::Borrowed(transform)
+        };
+        let mesh = if has_trimesh {
+            view.get::<TriMeshCollider>()
+        } else {
+            None
+        };
+        let terrain = if has_terrain {
+            view.get::<Terrain>().map(|t| &t.0)
+        } else {
+            None
+        };
+        let convex = if has_convex {
+            view.get::<ConvexCollider>()
+        } else {
+            None
+        };
+        let compound = if has_compound {
+            view.get::<CompoundCollider>()
+        } else {
+            None
+        };
+        let pose_matches =
+            if parent.is_none() && same_transform_bits(transform, &link.last_transform) {
+                (glam::Quat::from_array(transform.rotation).length_squared() - 1.).abs() < 1e-4
+            } else {
+                pose_near(world_transform.as_ref(), &link.last_transform)
+            };
+        if view.is_active() != link.enabled
+            || view.generation() != link.generation
+            || transform != &link.last_local
+            || parent.as_ref() != link.parent_matrix.as_deref()
+            || !pose_matches
+            || (if has_motion {
+                view.get::<BodyMotionSettings3d>()
+            } else {
+                None
+            }) != link.motion_settings.as_deref()
+            || (if has_mass {
+                view.get::<BodyMassProperties3d>()
+            } else {
+                None
+            }) != link.mass_properties.as_deref()
+            || (if has_material {
+                view.get::<PhysicsMaterial3d>()
+            } else {
+                None
+            }) != link.physics_material.as_deref()
+            || body != &link.config
+            || collider != &link.collider_config
+            || mesh != link.mesh_config.as_deref()
+            || terrain != link.terrain_config.as_deref()
+            || convex != link.convex_config.as_deref()
+            || compound != link.compound_config.as_deref()
+            || (if has_groups {
+                view.get::<CollisionGroups>()
+            } else {
+                None
+            }) != link.groups_config.as_deref()
+            || (has_character && view.get::<CharacterController>().is_some()) != link.character
+            || (if has_platform {
+                view.get::<CharacterPlatform>()
+            } else {
+                None
+            }) != link.platform_policy.as_deref()
+        {
+            return Err("Physics checkpoint components disagree with backend state".into());
+        }
+        // On cold restore/clone `validated_shape.0` is `None`, guaranteeing complete
+        // geometry validation. Live proven simple primitives skip redundant checks.
+        if link.validated_shape.0.is_none()
+            || mesh.is_some()
+            || terrain.is_some()
+            || convex.is_some()
+            || compound.is_some()
+        {
+            geometry::validate_shape(
+                body,
+                collider,
+                world_transform.as_ref(),
+                mesh,
+                convex,
+                compound,
+                terrain,
+            )?;
+            points += convex::point_count(convex, compound);
+            if let Some(mesh) = mesh {
+                vertices += mesh.vertices.len();
+                triangles += mesh.triangles.len();
+            }
+        }
+    }
+    geometry::validate_total(vertices, triangles, points)?;
+    if count != physics.links.len() {
+        return Err("Physics checkpoint scene/body membership mismatch".into());
+    }
+    Ok(())
+}
