@@ -141,9 +141,10 @@ pub use profiling::{ProfileOptions, ProfileSample, TickProfile};
 pub use registry::ResourceScope;
 pub(crate) use registry::{
     ComponentBinding, EntityMeta, FastLiveKind, FastMap, FastSet, FastStrBuildHasher,
-    RegisteredSystem, Registry, ResourceBinding, RuntimeComponentBinding, RuntimeResourceHash,
-    is_valid_builtin_shape, is_valid_builtin_sprite, is_valid_builtin_surface,
-    is_valid_builtin_transform, is_valid_label,
+    RegisteredSystem, Registry, ResourceBinding, RuntimeComponentBinding,
+    RuntimeComponentEligibility, RuntimeResourceHash, is_valid_builtin_material,
+    is_valid_builtin_mesh, is_valid_builtin_shape, is_valid_builtin_sprite,
+    is_valid_builtin_surface, is_valid_builtin_transform, is_valid_label,
 };
 pub use render_extensions::{RenderPipeline, Surface, ViewTexture};
 pub use skin::{RenderSkin, Skin};
@@ -174,16 +175,25 @@ pub use validation_policy::{
     ForcedValidation, ValidationPolicy, ValidationReceipt, ValidationWatermark,
 };
 pub(crate) use wire_codecs::{
-    body_runtime_eligible, camera2d_runtime_eligible, encode_body_checked, encode_camera2d_checked,
-    encode_entity_lifecycle_checked, encode_mesh_checked, encode_presentation_checked,
-    encode_previous_actions_checked, encode_shape_checked, encode_sprite_batches_checked,
-    encode_sprite_checked, encode_tilemap_checked, encode_transform_checked, hash,
+    body_runtime_eligible, camera2d_runtime_eligible, dither_fade_runtime_eligible,
+    encode_body_checked, encode_camera2d_checked, encode_entity_lifecycle_checked,
+    encode_mesh_checked, encode_presentation_checked, encode_previous_actions_checked,
+    encode_shape_checked, encode_sprite_batches_checked, encode_sprite_checked,
+    encode_tilemap_checked, encode_transform_checked, hash, light_runtime_eligible,
+    light2d_env_runtime_eligible, light2d_occluder_runtime_eligible,
+    light2d_receiver_runtime_eligible, light2d_runtime_eligible, lod_runtime_eligible,
+    material_runtime_eligible, mesh_runtime_eligible, pixel_snap_runtime_eligible,
     previous_actions_hash_eligible, shape_runtime_eligible, sprite_batches_hash_eligible,
     sprite_runtime_eligible, surface_runtime_eligible, tilemap_runtime_eligible,
-    transform_runtime_eligible, validate_live_body, validate_live_camera2d, validate_live_shape,
-    validate_live_sprite, validate_live_sprite_assets, validate_live_surface,
-    validate_live_surface_assets, validate_live_tilemap, validate_live_tilemap_assets,
-    validate_live_transform, validate_wire_numbers,
+    transform_runtime_eligible, validate_live_body, validate_live_camera2d,
+    validate_live_dither_fade, validate_live_light, validate_live_light2d,
+    validate_live_light2d_env, validate_live_light2d_occluder, validate_live_light2d_receiver,
+    validate_live_light2d_receiver_assets, validate_live_lod, validate_live_material,
+    validate_live_material_assets, validate_live_mesh, validate_live_mesh_assets,
+    validate_live_pixel_snap, validate_live_shape, validate_live_sprite,
+    validate_live_sprite_assets, validate_live_surface, validate_live_surface_assets,
+    validate_live_tilemap, validate_live_tilemap_assets, validate_live_transform,
+    validate_wire_numbers,
 };
 pub use wire_codecs::{canonical_hash, f32_to_json_checked, u64_to_json_checked};
 pub use world::{EngineWorld, EntityView};

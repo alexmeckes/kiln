@@ -4,6 +4,7 @@ use crate::{
     SpriteBatches2d, activation, canonical_hash, causal_trace, change_tracking, entity_lifecycle,
     entity_table::{EntityTable, parse_canonical_uuid},
     fast_snapshot, hierarchy, is_valid_label, scene_projection, tick_dirty, typed_queries,
+    world_validation,
 };
 use bevy_ecs::{
     component::Mutable,
@@ -69,6 +70,7 @@ pub struct EngineWorld {
     pub(crate) hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
     pub(crate) scene_codecs_scratch: std::sync::Mutex<scene_projection::SceneCodecsScratch>,
     pub(crate) state_hash_cache: std::sync::Mutex<canonical_hash::state::StateHashCache>,
+    pub(crate) validation_cache: std::sync::Mutex<world_validation::WorldValidationCache>,
     pub(crate) typed_query_cache: typed_queries::QueryCache,
     pub(crate) restore_projection: entity_lifecycle::RestoreProjection,
     pub(crate) ecs: EcsWorld,
@@ -132,6 +134,9 @@ impl EngineWorld {
             ),
             state_hash_cache: std::sync::Mutex::new(
                 canonical_hash::state::StateHashCache::default(),
+            ),
+            validation_cache: std::sync::Mutex::new(
+                world_validation::WorldValidationCache::default(),
             ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
@@ -302,6 +307,9 @@ impl EngineWorld {
             state_hash_cache: std::sync::Mutex::new(
                 canonical_hash::state::StateHashCache::default(),
             ),
+            validation_cache: std::sync::Mutex::new(
+                world_validation::WorldValidationCache::default(),
+            ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),
             ecs,
@@ -367,6 +375,9 @@ impl EngineWorld {
             ),
             state_hash_cache: std::sync::Mutex::new(
                 canonical_hash::state::StateHashCache::default(),
+            ),
+            validation_cache: std::sync::Mutex::new(
+                world_validation::WorldValidationCache::default(),
             ),
             typed_query_cache: typed_queries::QueryCache::default(),
             restore_projection: Default::default(),

@@ -561,9 +561,11 @@ impl Engine {
                     .resource_slot_by_name(&name)
                     .expect("Replacement resource was registered and initialized");
                 let old = std::mem::replace(&mut self.world.resources[slot], value);
+                self.world.tick_dirty.bump_resource_version(slot);
                 (slot, name, old)
             })
             .collect();
+        self.world.invalidate_validation_cache();
         let validated = (|| {
             self.world.validate()?;
             for validate in &self.restore_validators {
@@ -595,7 +597,9 @@ impl Engine {
             Err(error) => {
                 for (slot, _, old) in previous {
                     self.world.resources[slot] = old;
+                    self.world.tick_dirty.bump_resource_version(slot);
                 }
+                self.world.invalidate_validation_cache();
                 Err(error)
             }
         }
@@ -1582,6 +1586,7 @@ impl Engine {
             return Err(format!("Session is faulted: {fault}"));
         }
         let validated = (|| -> Result<(), String> {
+            self.world.invalidate_validation_cache();
             self.world.validate()?;
             for validate in &self.restore_validators {
                 validate(&self.world)?;

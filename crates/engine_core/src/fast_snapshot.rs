@@ -356,6 +356,9 @@ impl EngineWorld {
         if let Ok(cache) = self.state_hash_cache.get_mut() {
             cache.invalidate();
         }
+        if let Ok(cache) = self.validation_cache.get_mut() {
+            cache.invalidate();
+        }
         Ok(())
     }
 }

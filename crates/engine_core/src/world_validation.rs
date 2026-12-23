@@ -18,6 +18,165 @@ const MAX_VAL_MISSING_REQS_CAP: usize = 1_024;
 const MAX_VAL_CODEC_REQ_RANGES_CAP: usize = 256;
 const MAX_VAL_CODEC_REQ_IDS_CAP: usize = 512;
 const MAX_VAL_HIERARCHY_CAP: usize = 4_096;
+const MAX_SAFE_VALIDATION_TICK_DELTA: u32 = 1_000_000;
+
+struct CachedDirectCodec {
+    comp_id: bevy_ecs::component::ComponentId,
+    read_ref:
+        for<'world> fn(bevy_ecs::world::EntityRef<'world>) -> Option<&'world (dyn Any + Sync)>,
+    eligible: RuntimeComponentEligibility,
+    fast_kind: FastLiveKind,
+    validator: engine_model::LiveComponentValidation,
+    has_live_assets: bool,
+}
+
+struct CachedShellCodec {
+    comp_id: bevy_ecs::component::ComponentId,
+    name: String,
+    read_ref:
+        for<'world> fn(bevy_ecs::world::EntityRef<'world>) -> Option<&'world (dyn Any + Sync)>,
+    encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
+    eligible: RuntimeComponentEligibility,
+    asset_refs: bool,
+}
+
+struct CachedSceneShell {
+    scene: Scene,
+    codecs: Vec<CachedShellCodec>,
+    /// Per-archetype `(live_start, live_end, encoded_start, encoded_end)` ranges.
+    arch_ranges: Vec<Option<(usize, usize, usize, usize)>>,
+    arch_live_codecs: Vec<usize>,
+    arch_encoded_codecs: Vec<usize>,
+    total_live_slots: usize,
+}
+
+enum ValidationCacheMode {
+    None,
+    DirectLive {
+        codecs: Vec<CachedDirectCodec>,
+        arch_ranges: Vec<Option<(usize, usize, bool)>>,
+        arch_codecs: Vec<usize>,
+    },
+    SceneShell(Box<CachedSceneShell>),
+}
+
+/// Per-world incremental validation cache (never serialized or part of checkpoints).
+///
+/// Tracks the exact topology, world swap epoch, resource versions, and mutation sequence
+/// from the latest successful complete-world validation so steady-state ticks validate:
+/// - **Mode 1 (`DirectLive`)**: O(dirty entities + dirty resources) with zero allocations.
+/// - **Mode 2 (`SceneShell`)**: Reuses the exact `Scene` shell when active scene validators
+///   exist and every present component is live-validated, avoiding per-tick `BTreeMap` and
+///   `String` allocations while still executing every active scene validator identically.
+pub(crate) struct WorldValidationCache {
+    valid: bool,
+    ecs_id: Option<bevy_ecs::world::WorldId>,
+    topology_token: Option<Arc<fast_snapshot::TopologyToken>>,
+    world_swap_epoch: u64,
+    archetype_count: usize,
+    component_count: usize,
+    entity_count: usize,
+    resource_count: usize,
+    last_closed_tick: bevy_ecs::change_detection::Tick,
+    last_step_seq: u64,
+    last_mutation_seq: u64,
+    resource_versions: Vec<u64>,
+    invariant_resource_slots: Vec<usize>,
+    mode: ValidationCacheMode,
+}
+
+impl Default for WorldValidationCache {
+    fn default() -> Self {
+        Self {
+            valid: false,
+            ecs_id: None,
+            topology_token: None,
+            world_swap_epoch: 0,
+            archetype_count: 0,
+            component_count: 0,
+            entity_count: 0,
+            resource_count: 0,
+            last_closed_tick: bevy_ecs::change_detection::Tick::new(0),
+            last_step_seq: 0,
+            last_mutation_seq: 0,
+            resource_versions: Vec::new(),
+            invariant_resource_slots: Vec::new(),
+            mode: ValidationCacheMode::None,
+        }
+    }
+}
+
+impl WorldValidationCache {
+    pub(crate) fn invalidate(&mut self) {
+        self.valid = false;
+        self.mode = ValidationCacheMode::None;
+    }
+
+    fn matches_world(
+        &self,
+        world: &EngineWorld,
+        this_run: bevy_ecs::change_detection::Tick,
+    ) -> bool {
+        self.valid
+            && self.ecs_id == Some(world.ecs.id())
+            && self
+                .topology_token
+                .as_ref()
+                .is_some_and(|tok| Arc::ptr_eq(tok, &world.topology_token))
+            && self.world_swap_epoch == world.tick_dirty.world_swap_epoch()
+            && self.archetype_count == world.ecs.archetypes().len()
+            && self.component_count == world.ecs.components().len()
+            && self.entity_count == world.entities.len()
+            && self.resource_count == world.resources.len()
+            && world.tick_dirty.structural_is_empty()
+            && this_run.get().wrapping_sub(self.last_closed_tick.get())
+                < MAX_SAFE_VALIDATION_TICK_DELTA
+    }
+
+    fn invariants_clean(&self, world: &EngineWorld) -> bool {
+        self.invariant_resource_slots
+            .iter()
+            .all(|&slot| self.resource_versions[slot] == world.tick_dirty.resource_version(slot))
+    }
+
+    fn record_world_metadata(
+        &mut self,
+        world: &EngineWorld,
+        this_run: bevy_ecs::change_detection::Tick,
+    ) {
+        self.valid = true;
+        self.ecs_id = Some(world.ecs.id());
+        self.topology_token = Some(Arc::clone(&world.topology_token));
+        self.world_swap_epoch = world.tick_dirty.world_swap_epoch();
+        self.archetype_count = world.ecs.archetypes().len();
+        self.component_count = world.ecs.components().len();
+        self.entity_count = world.entities.len();
+        self.resource_count = world.resources.len();
+        self.last_closed_tick =
+            bevy_ecs::change_detection::Tick::new(this_run.get().wrapping_sub(1));
+        self.last_step_seq = world.tick_dirty.hash_step_seq();
+        self.last_mutation_seq = world.tick_dirty.mutation_seq();
+        self.resource_versions.clear();
+        self.resource_versions.reserve(world.resources.len());
+        for slot in 0..world.resources.len() {
+            self.resource_versions
+                .push(world.tick_dirty.resource_version(slot));
+        }
+        self.invariant_resource_slots.clear();
+        for name in [
+            ENTITY_LIFECYCLE,
+            jobs::RUNTIME_JOBS,
+            spatial_overlaps::SPATIAL_OVERLAPS,
+            swept_triggers::SWEPT_TRIGGERS,
+            relationships::RELATIONSHIPS,
+            change_tracking::CHANGE_TRACKING,
+        ] {
+            if let Some(slot) = world.resource_slot_by_name(name) {
+                self.invariant_resource_slots.push(slot);
+            }
+        }
+    }
+}
 
 fn cap_val_vec<T>(vec: &mut Vec<T>, max_cap: usize) {
     vec.clear();
@@ -642,6 +801,7 @@ impl EngineWorld {
                             let mut path = String::new();
                             let mut last_valid_texture: Option<&str> = None;
                             let mut last_valid_program: Option<&str> = None;
+                            let mut last_valid_mesh: Option<&str> = None;
                             for &(id, meta) in &entries[range] {
                                 path.clear();
                                 if !meta.canonical_uuid {
@@ -889,6 +1049,91 @@ impl EngineWorld {
                                                 continue;
                                             }
                                         }
+                                        FastLiveKind::BuiltinMaterial => {
+                                            if let Some(m) = entity.get::<Material>()
+                                                && let Some((m_visits, m_refs)) =
+                                                    is_valid_builtin_material(
+                                                        m,
+                                                        &mut last_valid_texture,
+                                                    )
+                                                && (!has_live_assets
+                                                    || asset_error.is_some()
+                                                    || (visits + m_visits
+                                                        <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                                        && references + m_refs
+                                                            <= engine_model::MAX_RESOLVED_ASSET_REFERENCES))
+                                            {
+                                                if !missing.is_empty() {
+                                                    ensure_entity_path(
+                                                        &mut path,
+                                                        id,
+                                                        meta.canonical_uuid,
+                                                    );
+                                                    for &(c_idx, r_idx) in
+                                                        &missing_reqs_ref[missing.clone()]
+                                                    {
+                                                        let req_name = &model
+                                                            .component_requires(codecs[c_idx].1)
+                                                            [r_idx];
+                                                        chunk_diags.push(
+                                                            engine_model::Diagnostic::new(
+                                                                "missing_component",
+                                                                format!("{path}/components"),
+                                                                format!(
+                                                                    "This entity requires component {req_name}."
+                                                                ),
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                                if has_live_assets && asset_error.is_none() {
+                                                    visits += m_visits;
+                                                    references += m_refs;
+                                                }
+                                                continue;
+                                            }
+                                        }
+                                        FastLiveKind::BuiltinMesh => {
+                                            let asset_budget_ok = !has_live_assets
+                                                || asset_error.is_some()
+                                                || (visits + 2
+                                                    <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                                    && references
+                                                        < engine_model::MAX_RESOLVED_ASSET_REFERENCES);
+                                            if asset_budget_ok
+                                                && let Some(m) = entity.get::<Mesh>()
+                                                && is_valid_builtin_mesh(m, &mut last_valid_mesh)
+                                            {
+                                                if !missing.is_empty() {
+                                                    ensure_entity_path(
+                                                        &mut path,
+                                                        id,
+                                                        meta.canonical_uuid,
+                                                    );
+                                                    for &(c_idx, r_idx) in
+                                                        &missing_reqs_ref[missing.clone()]
+                                                    {
+                                                        let req_name = &model
+                                                            .component_requires(codecs[c_idx].1)
+                                                            [r_idx];
+                                                        chunk_diags.push(
+                                                            engine_model::Diagnostic::new(
+                                                                "missing_component",
+                                                                format!("{path}/components"),
+                                                                format!(
+                                                                    "This entity requires component {req_name}."
+                                                                ),
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                                if has_live_assets && asset_error.is_none() {
+                                                    visits += 2;
+                                                    references += 1;
+                                                }
+                                                continue;
+                                            }
+                                        }
                                         FastLiveKind::Generic => {}
                                     }
                                     let validator = get_validator_ref(codec_idx);
@@ -984,6 +1229,7 @@ impl EngineWorld {
             let mut path = String::new();
             let mut last_valid_texture: Option<&str> = None;
             let mut last_valid_program: Option<&str> = None;
+            let mut last_valid_mesh: Option<&str> = None;
             for (id, meta) in &self.entities {
                 if skip(id) {
                     continue;
@@ -1212,6 +1458,72 @@ impl EngineWorld {
                                 continue;
                             }
                         }
+                        FastLiveKind::BuiltinMaterial => {
+                            if let Some(m) = entity.get::<Material>()
+                                && let Some((m_visits, m_refs)) =
+                                    is_valid_builtin_material(m, &mut last_valid_texture)
+                                && (!has_live_assets
+                                    || asset_error.is_some()
+                                    || (visits + m_visits
+                                        <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                        && references + m_refs
+                                            <= engine_model::MAX_RESOLVED_ASSET_REFERENCES))
+                            {
+                                if !missing.is_empty() {
+                                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                    for &(c_idx, r_idx) in
+                                        &scratch.missing_req_indices[missing.clone()]
+                                    {
+                                        let req_name = &self
+                                            .registry
+                                            .model
+                                            .component_requires(codecs[c_idx].1)[r_idx];
+                                        diagnostics.push(engine_model::Diagnostic::new(
+                                            "missing_component",
+                                            format!("{path}/components"),
+                                            format!("This entity requires component {req_name}."),
+                                        ));
+                                    }
+                                }
+                                if has_live_assets && asset_error.is_none() {
+                                    visits += m_visits;
+                                    references += m_refs;
+                                }
+                                continue;
+                            }
+                        }
+                        FastLiveKind::BuiltinMesh => {
+                            let asset_budget_ok = !has_live_assets
+                                || asset_error.is_some()
+                                || (visits + 2 <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                    && references < engine_model::MAX_RESOLVED_ASSET_REFERENCES);
+                            if asset_budget_ok
+                                && let Some(m) = entity.get::<Mesh>()
+                                && is_valid_builtin_mesh(m, &mut last_valid_mesh)
+                            {
+                                if !missing.is_empty() {
+                                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                    for &(c_idx, r_idx) in
+                                        &scratch.missing_req_indices[missing.clone()]
+                                    {
+                                        let req_name = &self
+                                            .registry
+                                            .model
+                                            .component_requires(codecs[c_idx].1)[r_idx];
+                                        diagnostics.push(engine_model::Diagnostic::new(
+                                            "missing_component",
+                                            format!("{path}/components"),
+                                            format!("This entity requires component {req_name}."),
+                                        ));
+                                    }
+                                }
+                                if has_live_assets && asset_error.is_none() {
+                                    visits += 2;
+                                    references += 1;
+                                }
+                                continue;
+                            }
+                        }
                         FastLiveKind::Generic => {}
                     }
                     let validator = get_validator(codec_idx);
@@ -1354,6 +1666,45 @@ impl EngineWorld {
         }
         true
     }
+    /// Verify in O(archetypes) that every non-empty ECS archetype carrying `engine.sprite@1`
+    /// carries neither `engine.shape@1` nor `engine.mesh@1`, matching `engine.presentation2d@1`
+    /// when `camera2d`, `tilemap`, and `light2d_receiver` are absent.
+    fn all_sprite_archetypes_conflict_free(
+        &self,
+        present_codecs: &[(bevy_ecs::component::ComponentId, &String, &ComponentBinding)],
+    ) -> bool {
+        if self.entities.len() > engine_model::MAX_ENTITIES {
+            return false;
+        }
+        let Some(&(sprite_id, _, _)) = present_codecs
+            .iter()
+            .find(|(_, name, _)| name.as_str() == "engine.sprite@1")
+        else {
+            return true;
+        };
+        let shape_id = present_codecs
+            .iter()
+            .find(|(_, name, _)| name.as_str() == engine_model::SHAPE)
+            .map(|&(id, _, _)| id);
+        let mesh_id = present_codecs
+            .iter()
+            .find(|(_, name, _)| name.as_str() == "engine.mesh@1")
+            .map(|&(id, _, _)| id);
+        if shape_id.is_none() && mesh_id.is_none() {
+            return true;
+        }
+        for archetype in self.ecs.archetypes().iter() {
+            if archetype.is_empty() || !archetype.contains(sprite_id) {
+                continue;
+            }
+            if shape_id.is_some_and(|id| archetype.contains(id))
+                || mesh_id.is_some_and(|id| archetype.contains(id))
+            {
+                return false;
+            }
+        }
+        true
+    }
     pub(crate) fn direct_live_codecs<'a>(
         &'a self,
         present_codecs: &[(
@@ -1371,14 +1722,43 @@ impl EngineWorld {
             &'a RuntimeComponentBinding,
         )>,
     > {
-        if self.registry.model.has_active_scene_validators(present)
-            && (!self
+        if self.registry.model.has_active_scene_validators(present) {
+            let mut active_handled = false;
+            if self
                 .registry
                 .model
                 .active_scene_validators_only_builtin_surface_owners(present)
-                || !self.all_surface_archetypes_have_supported_geometry(present_codecs))
-        {
-            return None;
+                && self.all_surface_archetypes_have_supported_geometry(present_codecs)
+            {
+                active_handled = true;
+            } else if present.contains("engine.sprite@1")
+                && !present.contains("engine.camera2d@1")
+                && !present.contains("engine.tilemap@1")
+                && !present.contains(engine_model::LIGHT2D_RECEIVER)
+                && !self
+                    .registry
+                    .model
+                    .has_active_scene_validators(&BTreeSet::from(["engine.sprite@1"]))
+                && self.all_sprite_archetypes_conflict_free(present_codecs)
+            {
+                let mut without_sprite = present.clone();
+                without_sprite.remove("engine.sprite@1");
+                if !self
+                    .registry
+                    .model
+                    .has_active_scene_validators(&without_sprite)
+                    || (self
+                        .registry
+                        .model
+                        .active_scene_validators_only_builtin_surface_owners(&without_sprite)
+                        && self.all_surface_archetypes_have_supported_geometry(present_codecs))
+                {
+                    active_handled = true;
+                }
+            }
+            if !active_handled {
+                return None;
+            }
         }
         if live_names.len() < present_codecs.len() {
             return None;
@@ -1435,6 +1815,12 @@ impl EngineWorld {
             .map(|row| row.map(|(name, value)| (name.to_owned(), value)))
             .collect()
     }
+    pub(crate) fn invalidate_validation_cache(&self) {
+        if let Ok(mut cache) = self.validation_cache.try_lock() {
+            cache.invalidate();
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.validate_world_inner(None, ValidationOutput::Discard)
             .map(|_| ())
@@ -1445,13 +1831,690 @@ impl EngineWorld {
             .map(|scene| scene.expect("Materialized validated scene"))
     }
 
+    /// Visit every ECS entity that may have mutated since the cached validation point.
+    /// Returns `false` if the visitor short-circuits on a failure or ineligible value.
+    fn for_each_dirty_validation_entity(
+        &self,
+        last_closed_tick: bevy_ecs::change_detection::Tick,
+        last_step_seq: u64,
+        last_mutation_seq: u64,
+        this_run: bevy_ecs::change_detection::Tick,
+        mut check_entity_changed: impl FnMut(bevy_ecs::world::EntityRef<'_>) -> bool,
+        mut visit: impl FnMut(Entity, &str) -> bool,
+    ) -> bool {
+        let step_seq = self.tick_dirty.hash_step_seq();
+        let curr_needs_scan = self.tick_dirty.curr_hash_needs_ecs_scan();
+        let prev_needs_scan = self.tick_dirty.prev_hash_needs_ecs_scan();
+        if !curr_needs_scan && step_seq == last_step_seq {
+            if self.tick_dirty.mutation_seq() == last_mutation_seq {
+                return true;
+            }
+            for &raw in self.tick_dirty.curr_hash_dirty_handles() {
+                let handle = EntityHandle(raw);
+                if let Some((id, meta)) = self.entities.get_by_handle(handle)
+                    && !visit(meta.entity, id)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if !curr_needs_scan && !prev_needs_scan && step_seq == last_step_seq.wrapping_add(1) {
+            if last_mutation_seq != self.tick_dirty.prev_mutation_seq() {
+                for &raw in self.tick_dirty.prev_hash_dirty_handles() {
+                    let handle = EntityHandle(raw);
+                    if let Some((id, meta)) = self.entities.get_by_handle(handle)
+                        && !visit(meta.entity, id)
+                    {
+                        return false;
+                    }
+                }
+            }
+            for &raw in self.tick_dirty.curr_hash_dirty_handles() {
+                let handle = EntityHandle(raw);
+                if let Some((id, meta)) = self.entities.get_by_handle(handle)
+                    && !visit(meta.entity, id)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        // Fallback when `TypedQuery<Write>` ran or step sequence jumped: scan Bevy change ticks.
+        let _ = (last_closed_tick, this_run);
+        for (id, meta) in &self.entities {
+            let entity_ref = self.ecs.entity(meta.entity);
+            if check_entity_changed(entity_ref) && !visit(meta.entity, id) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// O(dirty) Mode 1 steady-state direct-live validation. Returns `true` iff every dirty
+    /// entity passed with zero diagnostics and zero ineligible values; returns `false` to
+    /// trigger an exact full O(N) fallback preserving bit-identical diagnostic ordering.
+    #[allow(clippy::too_many_arguments)]
+    fn validate_direct_live_dirty(
+        &self,
+        codecs: &[CachedDirectCodec],
+        arch_ranges: &[Option<(usize, usize, bool)>],
+        arch_codecs: &[usize],
+        last_closed_tick: bevy_ecs::change_detection::Tick,
+        last_step_seq: u64,
+        last_mutation_seq: u64,
+        this_run: bevy_ecs::change_detection::Tick,
+    ) -> bool {
+        let mut last_valid_texture: Option<&str> = None;
+        let mut last_valid_program: Option<&str> = None;
+        let mut last_valid_mesh: Option<&str> = None;
+        self.for_each_dirty_validation_entity(
+            last_closed_tick,
+            last_step_seq,
+            last_mutation_seq,
+            this_run,
+            |entity_ref| {
+                let Some((start, end, _)) = arch_ranges[entity_ref.archetype().id().index()] else {
+                    return true;
+                };
+                arch_codecs[start..end].iter().any(|&codec_idx| {
+                    entity_ref
+                        .get_change_ticks_by_id(codecs[codec_idx].comp_id)
+                        .is_some_and(|ticks| ticks.is_changed(last_closed_tick, this_run))
+                })
+            },
+            |ent, _id| {
+                let entity = self.ecs.entity(ent);
+                let Some((start, end, has_live_assets)) =
+                    arch_ranges[entity.archetype().id().index()]
+                else {
+                    return false;
+                };
+                let mut visits = 0usize;
+                let mut references = 0usize;
+                for &codec_idx in &arch_codecs[start..end] {
+                    let codec = &codecs[codec_idx];
+                    match codec.fast_kind {
+                        FastLiveKind::BuiltinTransform => {
+                            if let Some(t) = entity.get::<Transform>()
+                                && is_valid_builtin_transform(t)
+                            {
+                                continue;
+                            }
+                            return false;
+                        }
+                        FastLiveKind::BuiltinShape => {
+                            if let Some(s) = entity.get::<Shape>()
+                                && is_valid_builtin_shape(s)
+                            {
+                                continue;
+                            }
+                            return false;
+                        }
+                        FastLiveKind::BuiltinSprite => {
+                            let budget_ok = !has_live_assets
+                                || (visits + 2 <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                    && references < engine_model::MAX_RESOLVED_ASSET_REFERENCES);
+                            if budget_ok
+                                && let Some(s) = entity.get::<Sprite>()
+                                && is_valid_builtin_sprite(s, &mut last_valid_texture)
+                            {
+                                if has_live_assets {
+                                    visits += 2;
+                                    references += 1;
+                                }
+                                continue;
+                            }
+                            return false;
+                        }
+                        FastLiveKind::BuiltinSurface => {
+                            let budget_ok = !has_live_assets
+                                || (visits + 2 <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                    && references < engine_model::MAX_RESOLVED_ASSET_REFERENCES);
+                            if budget_ok
+                                && let Some(s) = entity.get::<Surface>()
+                                && is_valid_builtin_surface(s, &mut last_valid_program)
+                            {
+                                if has_live_assets {
+                                    visits += 2;
+                                    references += 1;
+                                }
+                                continue;
+                            }
+                            return false;
+                        }
+                        FastLiveKind::BuiltinPresentation => {
+                            if let Some(p) = entity.get::<Presentation>()
+                                && p.role.len() <= 96
+                            {
+                                continue;
+                            }
+                            return false;
+                        }
+                        FastLiveKind::BuiltinMaterial => {
+                            if let Some(m) = entity.get::<Material>()
+                                && let Some((m_visits, m_refs)) =
+                                    is_valid_builtin_material(m, &mut last_valid_texture)
+                                && (!has_live_assets
+                                    || (visits + m_visits
+                                        <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                        && references + m_refs
+                                            <= engine_model::MAX_RESOLVED_ASSET_REFERENCES))
+                            {
+                                if has_live_assets {
+                                    visits += m_visits;
+                                    references += m_refs;
+                                }
+                                continue;
+                            }
+                        }
+                        FastLiveKind::BuiltinMesh => {
+                            let budget_ok = !has_live_assets
+                                || (visits + 2 <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                    && references < engine_model::MAX_RESOLVED_ASSET_REFERENCES);
+                            if budget_ok
+                                && let Some(m) = entity.get::<Mesh>()
+                                && is_valid_builtin_mesh(m, &mut last_valid_mesh)
+                            {
+                                if has_live_assets {
+                                    visits += 2;
+                                    references += 1;
+                                }
+                                continue;
+                            }
+                            return false;
+                        }
+                        FastLiveKind::Generic => {}
+                    }
+                    let Some(value) = (codec.read_ref)(entity) else {
+                        return false;
+                    };
+                    if !(codec.eligible)(value) {
+                        return false;
+                    }
+                    let Some(live_diags) = codec.validator.validate_at(value, "") else {
+                        return false;
+                    };
+                    if !live_diags.is_empty() {
+                        return false;
+                    }
+                    if has_live_assets && codec.has_live_assets {
+                        let Some(Ok(())) = codec.validator.validate_asset_refs(
+                            value,
+                            &mut visits,
+                            &mut references,
+                        ) else {
+                            return false;
+                        };
+                    }
+                }
+                true
+            },
+        )
+    }
+
+    fn build_direct_live_cache(
+        &self,
+        direct_codecs: &[(
+            bevy_ecs::component::ComponentId,
+            &String,
+            &ComponentBinding,
+            &RuntimeComponentBinding,
+        )],
+    ) -> Option<ValidationCacheMode> {
+        let mut codecs = Vec::with_capacity(direct_codecs.len());
+        for &(comp_id, name, binding, adapter) in direct_codecs {
+            let validator = self.registry.model.live_component_validator(name)?.clone();
+            let has_live_assets = validator.has_live_asset_refs();
+            codecs.push(CachedDirectCodec {
+                comp_id,
+                read_ref: binding.read_ref,
+                eligible: Arc::clone(&adapter.eligible),
+                fast_kind: adapter.fast_kind,
+                validator,
+                has_live_assets,
+            });
+        }
+        let archetype_count = self.ecs.archetypes().len();
+        let mut arch_ranges = vec![None; archetype_count];
+        let mut arch_codecs = Vec::new();
+        for archetype in self.ecs.archetypes().iter() {
+            if archetype.is_empty() {
+                continue;
+            }
+            let start = arch_codecs.len();
+            let mut has_live_assets = false;
+            for (codec_idx, codec) in codecs.iter().enumerate() {
+                if archetype.contains(codec.comp_id) {
+                    has_live_assets |= codec.has_live_assets;
+                    arch_codecs.push(codec_idx);
+                }
+            }
+            arch_ranges[archetype.id().index()] = Some((start, arch_codecs.len(), has_live_assets));
+        }
+        Some(ValidationCacheMode::DirectLive {
+            codecs,
+            arch_ranges,
+            arch_codecs,
+        })
+    }
+
+    fn try_build_scene_shell(
+        &self,
+        present_codecs: &[(bevy_ecs::component::ComponentId, &String, &ComponentBinding)],
+        live_names: &BTreeSet<String>,
+        scene: Scene,
+        actual_live_slots: usize,
+    ) -> Option<ValidationCacheMode> {
+        if present_codecs.is_empty() || live_names.len() < present_codecs.len() {
+            return None;
+        }
+        let mut codecs = Vec::with_capacity(present_codecs.len());
+        for &(comp_id, name, binding) in present_codecs {
+            if !live_names.contains(name) {
+                return None;
+            }
+            let adapter = binding.runtime_eligible.as_ref()?;
+            if self.registry.model.runtime_validation_type(name) != Some(binding.ty)
+                || !self
+                    .registry
+                    .model
+                    .runtime_component_registration_matches(name, &adapter.registration)
+            {
+                return None;
+            }
+            codecs.push(CachedShellCodec {
+                comp_id,
+                name: name.clone(),
+                read_ref: binding.read_ref,
+                encode_checked: binding.encode_checked,
+                eligible: Arc::clone(&adapter.eligible),
+                asset_refs: self.registry.model.component_has_asset_references(name),
+            });
+        }
+        let archetype_count = self.ecs.archetypes().len();
+        let mut arch_ranges = vec![None; archetype_count];
+        let mut arch_live_codecs = Vec::new();
+        let mut arch_encoded_codecs = Vec::new();
+        for archetype in self.ecs.archetypes().iter() {
+            if archetype.is_empty() {
+                continue;
+            }
+            let mut asset_components = 0usize;
+            for codec in &codecs {
+                if archetype.contains(codec.comp_id) && codec.asset_refs {
+                    asset_components += 1;
+                }
+            }
+            let mixed_assets = asset_components >= 2;
+            let live_start = arch_live_codecs.len();
+            let enc_start = arch_encoded_codecs.len();
+            for (idx, codec) in codecs.iter().enumerate() {
+                if archetype.contains(codec.comp_id) {
+                    if !codec.asset_refs || !mixed_assets {
+                        arch_live_codecs.push(idx);
+                    } else {
+                        arch_encoded_codecs.push(idx);
+                    }
+                }
+            }
+            arch_ranges[archetype.id().index()] = Some((
+                live_start,
+                arch_live_codecs.len(),
+                enc_start,
+                arch_encoded_codecs.len(),
+            ));
+        }
+        let mut expected_live_slots = 0usize;
+        for meta in self.entities.values() {
+            let arch_idx = self.ecs.entity(meta.entity).archetype().id().index();
+            let (ls, le, _, _) = arch_ranges[arch_idx]?;
+            expected_live_slots += le - ls;
+        }
+        // Only cache the shell if every live slot was withheld on this full pass (all values eligible).
+        if expected_live_slots != actual_live_slots {
+            return None;
+        }
+        Some(ValidationCacheMode::SceneShell(Box::new(
+            CachedSceneShell {
+                scene,
+                codecs,
+                arch_ranges,
+                arch_live_codecs,
+                arch_encoded_codecs,
+                total_live_slots: expected_live_slots,
+            },
+        )))
+    }
+
+    /// Update any dirty encoded components in `shell.scene` and check eligibility of dirty
+    /// live components. Returns `Ok(true)` if the shell is up-to-date and ready to validate,
+    /// `Ok(false)` if any dirty live value became ineligible (requiring full fallback), or
+    /// `Err(e)` if a dirty encoded component failed wire-checked encoding.
+    fn sync_scene_shell_dirty(
+        &self,
+        shell: &mut CachedSceneShell,
+        last_closed_tick: bevy_ecs::change_detection::Tick,
+        last_step_seq: u64,
+        last_mutation_seq: u64,
+        this_run: bevy_ecs::change_detection::Tick,
+    ) -> Result<bool, String> {
+        let mut encode_error: Option<String> = None;
+        let ok = self.for_each_dirty_validation_entity(
+            last_closed_tick,
+            last_step_seq,
+            last_mutation_seq,
+            this_run,
+            |entity_ref| {
+                let Some((ls, le, es, ee)) = shell.arch_ranges[entity_ref.archetype().id().index()]
+                else {
+                    return true;
+                };
+                shell.arch_live_codecs[ls..le]
+                    .iter()
+                    .chain(&shell.arch_encoded_codecs[es..ee])
+                    .any(|&idx| {
+                        entity_ref
+                            .get_change_ticks_by_id(shell.codecs[idx].comp_id)
+                            .is_some_and(|ticks| ticks.is_changed(last_closed_tick, this_run))
+                    })
+            },
+            |ent, id| {
+                let entity = self.ecs.entity(ent);
+                let Some((ls, le, es, ee)) = shell.arch_ranges[entity.archetype().id().index()]
+                else {
+                    return false;
+                };
+                for &idx in &shell.arch_live_codecs[ls..le] {
+                    let codec = &shell.codecs[idx];
+                    let Some(value) = (codec.read_ref)(entity) else {
+                        return false;
+                    };
+                    if !(codec.eligible)(value) {
+                        return false;
+                    }
+                }
+                if es < ee {
+                    let Some(entity_def) = shell.scene.entities.get_mut(id) else {
+                        return false;
+                    };
+                    for &idx in &shell.arch_encoded_codecs[es..ee] {
+                        let codec = &shell.codecs[idx];
+                        if !entity
+                            .get_change_ticks_by_id(codec.comp_id)
+                            .is_some_and(|ticks| ticks.is_changed(last_closed_tick, this_run))
+                        {
+                            continue;
+                        }
+                        match (codec.encode_checked)(&self.ecs, ent, &codec.name) {
+                            Ok(Some(val)) => {
+                                if let Some(slot) = entity_def.components.get_mut(&codec.name) {
+                                    *slot = val;
+                                } else {
+                                    return false;
+                                }
+                            }
+                            Ok(None) => return false,
+                            Err(err) => {
+                                encode_error = Some(err);
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            },
+        );
+        if let Some(err) = encode_error {
+            return Err(err);
+        }
+        Ok(ok)
+    }
+
     pub(crate) fn validate_world_inner(
         &self,
         mut profiler: Option<&mut profiling::TickProfiler<'_>>,
         output: ValidationOutput<'_>,
     ) -> Result<Option<Scene>, String> {
         use profiling::observe_world_stage;
+        let discard_output = matches!(output, ValidationOutput::Discard);
         let need_scene = matches!(output, ValidationOutput::Complete);
+        let this_run = self.ecs.read_change_tick();
+        let closed_tick = bevy_ecs::change_detection::Tick::new(this_run.get().wrapping_sub(1));
+
+        // Fast steady-state path for `ValidationOutput::Discard`:
+        // - Mode 1 (`DirectLive`): O(dirty entities + dirty resources) with zero allocations.
+        // - Mode 2 (`SceneShell`): Reuses the exact `Scene` shell with zero per-entity Scene
+        //   allocations while still running every active scene validator identically.
+        if discard_output
+            && let Ok(mut cache) = self.validation_cache.try_lock()
+            && cache.matches_world(self, this_run)
+        {
+            enum CacheHitOutcome {
+                Done,
+                FallbackFromModel,
+                FallbackFromProjection,
+            }
+
+            let invariants_clean = cache.invariants_clean(self);
+            if let Err(err) = observe_world_stage(&mut profiler, "invariants", || {
+                if invariants_clean {
+                    Ok(())
+                } else {
+                    self.validate_world_invariants()
+                }
+            }) {
+                cache.invalidate();
+                return Err(err);
+            }
+
+            let last_closed_tick = cache.last_closed_tick;
+            let last_step_seq = cache.last_step_seq;
+            let last_mutation_seq = cache.last_mutation_seq;
+
+            let outcome = match &mut cache.mode {
+                ValidationCacheMode::DirectLive {
+                    codecs,
+                    arch_ranges,
+                    arch_codecs,
+                } => {
+                    observe_world_stage(&mut profiler, "projection", || Ok(()))?;
+                    let mut dirty_ok = false;
+                    observe_world_stage(&mut profiler, "model", || {
+                        dirty_ok = self.validate_direct_live_dirty(
+                            codecs,
+                            arch_ranges,
+                            arch_codecs,
+                            last_closed_tick,
+                            last_step_seq,
+                            last_mutation_seq,
+                            this_run,
+                        );
+                        if dirty_ok {
+                            return Ok(());
+                        }
+                        let (present_codecs, present) = self.present_codecs_and_names();
+                        let live_names =
+                            self.registry.model.runtime_validation_components(&present);
+                        let direct_codecs_opt =
+                            self.direct_live_codecs(&present_codecs, &present, &live_names);
+                        let live_components = (!live_names.is_empty()).then_some(&live_names);
+                        if let Some(direct_codecs) = direct_codecs_opt.as_deref()
+                            && self.validate_direct_live(direct_codecs)?.is_some()
+                        {
+                            return Ok(());
+                        }
+                        let (scene, live) = self.scene_projection::<true>(live_components)?;
+                        let scene = scene.expect("Materialized validation projection");
+                        #[cfg(all(test, not(target_arch = "wasm32")))]
+                        let _staging_phase = entity_lifecycle::staging_bench::enter(
+                            entity_lifecycle::staging_bench::Phase::ModelValidation,
+                        );
+                        let errors = if live.is_empty() {
+                            scene.validate_with_registry(&self.registry.model)
+                        } else {
+                            scene.validate_runtime_projection(&self.registry.model, &live)
+                        };
+                        if errors.is_empty() {
+                            Ok(())
+                        } else {
+                            Err(serde_json::to_string(&errors).unwrap())
+                        }
+                    })
+                    .inspect_err(|_| cache.invalidate())?;
+                    if dirty_ok {
+                        CacheHitOutcome::Done
+                    } else {
+                        CacheHitOutcome::FallbackFromModel
+                    }
+                }
+                ValidationCacheMode::SceneShell(shell) => {
+                    let shell_sync = observe_world_stage(&mut profiler, "projection", || {
+                        self.sync_scene_shell_dirty(
+                            shell,
+                            last_closed_tick,
+                            last_step_seq,
+                            last_mutation_seq,
+                            this_run,
+                        )
+                    });
+                    match shell_sync {
+                        Err(err) => {
+                            cache.invalidate();
+                            return Err(err);
+                        }
+                        Ok(false) => CacheHitOutcome::FallbackFromProjection,
+                        Ok(true) => {
+                            let model_res = observe_world_stage(&mut profiler, "model", || {
+                                #[cfg(all(test, not(target_arch = "wasm32")))]
+                                let _staging_phase = entity_lifecycle::staging_bench::enter(
+                                    entity_lifecycle::staging_bench::Phase::ModelValidation,
+                                );
+                                let mut live = engine_model::RuntimeValidationValues::with_capacity(
+                                    shell.total_live_slots,
+                                );
+                                for (id, meta) in &self.entities {
+                                    let entity = self.ecs.entity(meta.entity);
+                                    let (ls, le, _, _) = shell.arch_ranges
+                                        [entity.archetype().id().index()]
+                                    .expect("cached shell covers live entity archetype");
+                                    for &idx in &shell.arch_live_codecs[ls..le] {
+                                        let codec = &shell.codecs[idx];
+                                        let value = (codec.read_ref)(entity)
+                                            .expect("cached shell codec present on live entity");
+                                        live.insert_sync(id, &codec.name, value);
+                                    }
+                                }
+                                let errors = if live.is_empty() {
+                                    shell.scene.validate_with_registry(&self.registry.model)
+                                } else {
+                                    shell
+                                        .scene
+                                        .validate_runtime_projection(&self.registry.model, &live)
+                                };
+                                if errors.is_empty() {
+                                    Ok(())
+                                } else {
+                                    Err(serde_json::to_string(&errors).unwrap())
+                                }
+                            });
+                            if let Err(err) = model_res {
+                                cache.invalidate();
+                                return Err(err);
+                            }
+                            CacheHitOutcome::Done
+                        }
+                    }
+                }
+                ValidationCacheMode::None => CacheHitOutcome::FallbackFromProjection,
+            };
+
+            match outcome {
+                CacheHitOutcome::Done => {
+                    let res_result = observe_world_stage(&mut profiler, "resources", || {
+                        for (slot, ((name, binding), resource)) in self
+                            .registry
+                            .resources
+                            .iter()
+                            .zip(&self.resources)
+                            .enumerate()
+                        {
+                            let version = self.tick_dirty.resource_version(slot);
+                            if cache.resource_versions[slot] != version {
+                                (binding.validate)(resource.as_ref())
+                                    .map_err(|e| format!("Resource {name}: {e}"))?;
+                                cache.resource_versions[slot] = version;
+                            }
+                        }
+                        Ok(())
+                    });
+                    if let Err(err) = res_result {
+                        cache.invalidate();
+                        return Err(err);
+                    }
+                    cache.last_closed_tick = closed_tick;
+                    cache.last_step_seq = self.tick_dirty.hash_step_seq();
+                    cache.last_mutation_seq = self.tick_dirty.mutation_seq();
+                    return Ok(None);
+                }
+                CacheHitOutcome::FallbackFromModel => {
+                    // Fallback model validation already ran inside the `"model"` stage above
+                    // and succeeded; invalidate the cache and validate all resources.
+                    cache.invalidate();
+                    drop(cache);
+                    observe_world_stage(&mut profiler, "resources", || {
+                        for ((name, binding), resource) in
+                            self.registry.resources.iter().zip(&self.resources)
+                        {
+                            (binding.validate)(resource.as_ref())
+                                .map_err(|e| format!("Resource {name}: {e}"))?;
+                        }
+                        Ok(())
+                    })?;
+                    return Ok(None);
+                }
+                CacheHitOutcome::FallbackFromProjection => {
+                    // Dirty value became ineligible for the cached shell: invalidate and run
+                    // full projection + model + resources (invariants already ran above).
+                    cache.invalidate();
+                    drop(cache);
+                    let (_present_codecs, present) = self.present_codecs_and_names();
+                    let live_names = self.registry.model.runtime_validation_components(&present);
+                    let live_components = (!live_names.is_empty()).then_some(&live_names);
+                    let (scene, live) = self.scene_projection::<true>(live_components)?;
+                    let scene = scene.expect("Materialized validation projection");
+                    observe_world_stage(&mut profiler, "model", || {
+                        #[cfg(all(test, not(target_arch = "wasm32")))]
+                        let _staging_phase = entity_lifecycle::staging_bench::enter(
+                            entity_lifecycle::staging_bench::Phase::ModelValidation,
+                        );
+                        let errors = if live.is_empty() {
+                            scene.validate_with_registry(&self.registry.model)
+                        } else {
+                            scene.validate_runtime_projection(&self.registry.model, &live)
+                        };
+                        if errors.is_empty() {
+                            Ok(())
+                        } else {
+                            Err(serde_json::to_string(&errors).unwrap())
+                        }
+                    })?;
+                    observe_world_stage(&mut profiler, "resources", || {
+                        for ((name, binding), resource) in
+                            self.registry.resources.iter().zip(&self.resources)
+                        {
+                            (binding.validate)(resource.as_ref())
+                                .map_err(|e| format!("Resource {name}: {e}"))?;
+                        }
+                        Ok(())
+                    })?;
+                    return Ok(None);
+                }
+            }
+        }
+
+        // Full O(N) validation path (first tick, structural change, world swap, restore,
+        // `fast_restore`, `validate_full`, or `ValidationOutput::{Complete, Restore}`).
         observe_world_stage(&mut profiler, "invariants", || {
             self.validate_world_invariants()
         })?;
@@ -1470,10 +2533,13 @@ impl EngineWorld {
                 )))
             }
         })?;
+        let mut cache_shell_candidate: Option<(Scene, usize)> = None;
+        let mut used_direct_live = false;
         let validated_scene = observe_world_stage(&mut profiler, "model", || {
             if let Some(direct_codecs) = direct_codecs_opt.as_deref()
                 && self.validate_direct_live(direct_codecs)?.is_some()
             {
+                used_direct_live = true;
                 return Ok(None);
             }
             let (scene, live) = match projected {
@@ -1498,7 +2564,17 @@ impl EngineWorld {
                     *slot = Some(entity_lifecycle::ProjectedScene::new(scene, &live));
                     return Ok(None);
                 }
-                Ok(need_scene.then_some((scene, had_live)))
+                if need_scene {
+                    return Ok(Some((scene, had_live)));
+                }
+                if discard_output
+                    && !present_codecs.is_empty()
+                    && live_names.len() >= present_codecs.len()
+                {
+                    let live_slot_count = live.slots().count();
+                    cache_shell_candidate = Some((scene, live_slot_count));
+                }
+                Ok(None)
             } else {
                 Err(serde_json::to_string(&errors).unwrap())
             }
@@ -1510,6 +2586,23 @@ impl EngineWorld {
             }
             Ok(())
         })?;
+        if discard_output && let Ok(mut cache) = self.validation_cache.try_lock() {
+            if used_direct_live
+                && let Some(direct_codecs) = direct_codecs_opt.as_deref()
+                && let Some(mode) = self.build_direct_live_cache(direct_codecs)
+            {
+                cache.record_world_metadata(self, this_run);
+                cache.mode = mode;
+            } else if let Some((scene, live_slot_count)) = cache_shell_candidate
+                && let Some(mode) =
+                    self.try_build_scene_shell(&present_codecs, &live_names, scene, live_slot_count)
+            {
+                cache.record_world_metadata(self, this_run);
+                cache.mode = mode;
+            } else {
+                cache.invalidate();
+            }
+        }
         if !need_scene {
             return Ok(None);
         }
@@ -2422,5 +3515,497 @@ mod wave49_o1_lookup_and_inplace_presentation_tests {
             serde_json::to_vec(&gated_dirty.presentation()).unwrap(),
             serde_json::to_vec(&gated_ref.presentation()).unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod pr60_dirty_validation_and_material_tests {
+    use super::*;
+    use crate::typed_queries::{TypedQuery, Write};
+
+    fn uuid(n: u32) -> String {
+        format!("a6000000-0000-4000-8000-{n:012}")
+    }
+
+    fn legacy_validate(world: &EngineWorld) -> Result<(), String> {
+        let errors = world.scene()?.validate_with_registry(&world.registry.model);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(serde_json::to_string(&errors).unwrap())
+        }
+    }
+
+    #[test]
+    fn material_and_mesh_use_direct_live_validation_and_match_legacy_and_hash_exactly() {
+        let mesh_id = "a".repeat(64);
+        let tex_id = "b".repeat(64);
+        let scene = Scene {
+            schema_version: 1,
+            id: "a6000000-0000-4000-8000-000000000000".into(),
+            label: "Material Mesh Live".into(),
+            entities: BTreeMap::from([(
+                uuid(1),
+                EntityDef {
+                    label: "MeshMat".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        ("engine.transform3d@1".into(), json!(Transform::default())),
+                        ("engine.mesh@1".into(), json!({"asset": mesh_id})),
+                        (
+                            "engine.material@1".into(),
+                            json!({
+                                "color": [0.25, 0.5, 0.75],
+                                "roughness": 0.4,
+                                "metallic": 0.2,
+                                "emissive": [0.1, 0.2, 0.3],
+                                "color_texture": tex_id,
+                                "clearcoat": 0.5,
+                                "sheen": 0.25,
+                                "rim": 1.5,
+                                "uv_scroll": [0.5, -0.25]
+                            }),
+                        ),
+                    ]),
+                },
+            )]),
+        };
+        let mut engine = EngineBuilder::new().build(scene, 60).unwrap();
+        let (present_codecs, present) = engine.world.present_codecs_and_names();
+        let live_names = engine
+            .world
+            .registry
+            .model
+            .runtime_validation_components(&present);
+        assert!(
+            engine
+                .world
+                .direct_live_codecs(&present_codecs, &present, &live_names)
+                .is_some(),
+            "Transform + Mesh + Material must use zero-Scene direct-live validation"
+        );
+        assert_eq!(
+            engine.state_hash().unwrap(),
+            engine.snapshot().unwrap().state_hash
+        );
+
+        // Verify direct material streaming writer parity across toon, outline, and texture_transforms.
+        {
+            let m = engine.world.get_mut::<Material>(&uuid(1)).unwrap();
+            m.shading = engine_model::MaterialShading::Toon;
+            m.toon = Some(engine_model::ToonShading {
+                thresholds: vec![0.0, 0.5],
+                bands: Some(vec![[0.2, 0.2, 0.2], [0.8, 0.8, 0.8]]),
+                palette: None,
+                row: 0,
+                row_offset: 0,
+                light_scale: 1.0,
+                ambient_scale: 1.0,
+                texture_mode: engine_model::ToonTextureMode::None,
+                parts: BTreeMap::new(),
+                glint: None,
+                dither: 0.0,
+            });
+            m.outline = Some(engine_model::MaterialOutline {
+                color: [0.1, 0.2, 0.3],
+                width: 2,
+                strength: Some(0.5),
+                crease: 0.25,
+            });
+            m.texture_transforms.color.offset = [0.25, -0.5];
+        }
+        engine.world.validate().unwrap();
+        assert_eq!(
+            engine.state_hash().unwrap(),
+            engine.snapshot().unwrap().state_hash
+        );
+
+        // Verify exact diagnostic parity for invalid Material variants.
+        let baseline = engine.world.get::<Material>(&uuid(1)).unwrap().clone();
+        let invalid_cases: &[fn(&mut Material)] = &[
+            |m| m.color = [-0.1, 0.5, 1.5],
+            |m| m.emissive = [0.0, 101.0, 0.0],
+            |m| m.roughness = 1.5,
+            |m| m.metallic = -0.1,
+            |m| m.opacity = 1.2,
+            |m| m.alpha_cutoff = -0.01,
+            |m| m.normal_scale = 17.0,
+            |m| m.occlusion_strength = 2.0,
+            |m| m.clearcoat = 1.5,
+            |m| m.clearcoat_roughness = -0.5,
+            |m| m.sheen = 1.1,
+            |m| m.sheen_roughness = -0.1,
+            |m| m.rim = 5.0,
+            |m| m.uv_scroll = [101.0, 0.0],
+            |m| m.color_texture = Some("not-a-sha".into()),
+            |m| m.normal_texture = Some("BAD".into()),
+            |m| {
+                m.shading = engine_model::MaterialShading::Toon;
+                m.toon = None;
+            },
+            |m| {
+                m.toon = Some(engine_model::ToonShading {
+                    thresholds: vec![0.1, 0.5],
+                    bands: Some(vec![[0.2, 0.2, 0.2], [0.8, 0.8, 0.8]]),
+                    palette: None,
+                    row: 0,
+                    row_offset: 0,
+                    light_scale: 1.0,
+                    ambient_scale: 1.0,
+                    texture_mode: engine_model::ToonTextureMode::None,
+                    parts: BTreeMap::new(),
+                    glint: None,
+                    dither: 0.0,
+                });
+            },
+            |m| {
+                m.outline = Some(engine_model::MaterialOutline {
+                    color: [0.0; 3],
+                    width: 0,
+                    strength: None,
+                    crease: 0.0,
+                });
+            },
+            |m| {
+                m.texture_transforms.color.offset = [20_000.0, 0.0];
+            },
+            |m| m.color[0] = f32::NAN,
+            |m| m.roughness = f32::INFINITY,
+            |m| m.emissive[0] = f32::MAX,
+        ];
+        for (idx, mutate) in invalid_cases.iter().enumerate() {
+            *engine.world.get_mut::<Material>(&uuid(1)).unwrap() = baseline.clone();
+            mutate(engine.world.get_mut::<Material>(&uuid(1)).unwrap());
+            let live_res = engine.world.validate();
+            let legacy_res = legacy_validate(&engine.world);
+            assert!(live_res.is_err(), "case {idx} must fail validation");
+            assert_eq!(live_res, legacy_res, "case {idx} diagnostic mismatch");
+        }
+        *engine.world.get_mut::<Material>(&uuid(1)).unwrap() = baseline;
+        engine.world.validate().unwrap();
+
+        // Verify exact diagnostic parity for invalid Mesh variants.
+        engine.world.get_mut::<Mesh>(&uuid(1)).unwrap().asset = "bad-mesh".into();
+        assert_eq!(engine.world.validate(), legacy_validate(&engine.world));
+        engine.world.get_mut::<Mesh>(&uuid(1)).unwrap().asset = mesh_id;
+        engine.world.get_mut::<Mesh>(&uuid(1)).unwrap().node_index = Some(2048);
+        assert_eq!(engine.world.validate(), legacy_validate(&engine.world));
+    }
+
+    #[test]
+    fn dirty_validation_catches_invalid_mutations_immediately_under_full_policy() {
+        let mesh_id = "c".repeat(64);
+        let mut entities = BTreeMap::new();
+        for i in 0..32u32 {
+            entities.insert(
+                uuid(i),
+                EntityDef {
+                    label: format!("E_{i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        ("engine.transform3d@1".into(), json!(Transform::default())),
+                        ("engine.mesh@1".into(), json!({"asset": mesh_id})),
+                        (
+                            "engine.material@1".into(),
+                            json!({
+                                "color": [0.5, 0.5, 0.5],
+                                "roughness": 0.5,
+                                "metallic": 0.0
+                            }),
+                        ),
+                    ]),
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "a6000000-0000-4000-8000-ffffffffffff".into(),
+            label: "DirtyValidationImmediate".into(),
+            entities,
+        };
+
+        // 1. Invalid Material mutated on tick 5 is caught immediately on tick 5.
+        let mut b = EngineBuilder::new();
+        b.add_system(SystemDescriptor::new("bad_mat_t5"), |world, ctx| {
+            if let Some(t) = world.get_mut::<Transform>(&uuid(0)) {
+                t.translation[0] = ctx.tick as f32 * 0.25;
+            }
+            if ctx.tick == 5 {
+                world.get_mut::<Material>(&uuid(17)).unwrap().roughness = 2.5;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut engine = b.build(scene.clone(), 1).unwrap();
+        for _ in 0..5 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert_eq!(Err(err), legacy_validate(&engine.world));
+
+        // 2. NaN Transform written via TypedQuery<Write<Transform>> on tick 4 is caught immediately.
+        let mut b = EngineBuilder::new();
+        b.add_system(SystemDescriptor::new("bad_tf_query_t4"), |world, ctx| {
+            if ctx.tick == 4 {
+                let mut q = TypedQuery::<Write<Transform>>::new();
+                q.for_each(world, |id, t| {
+                    if id == uuid(23) {
+                        t.translation[2] = f32::NAN;
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut engine = b.build(scene.clone(), 2).unwrap();
+        for _ in 0..4 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert_eq!(Err(err), legacy_validate(&engine.world));
+
+        // 3. Removing required Transform component is caught immediately on tick 3.
+        let mut b = EngineBuilder::new();
+        b.add_system(SystemDescriptor::new("remove_req_t3"), |world, ctx| {
+            if ctx.tick == 3 {
+                world.remove_component::<Transform>(&uuid(10))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut engine = b.build(scene.clone(), 3).unwrap();
+        for _ in 0..3 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert_eq!(Err(err), legacy_validate(&engine.world));
+
+        // 4. Parent cycle is rejected immediately and leaves world valid.
+        let mut engine = EngineBuilder::new().build(scene.clone(), 4).unwrap();
+        engine.step(InputState::default()).unwrap();
+        engine.world.set_parent(&uuid(1), Some(&uuid(0))).unwrap();
+        assert!(engine.world.set_parent(&uuid(0), Some(&uuid(1))).is_err());
+        engine.step(InputState::default()).unwrap();
+
+        // 5. Custom scene validator runs on every tick and catches violations immediately.
+        let mut b = EngineBuilder::new();
+        b.model_registry_mut()
+            .register_scene_validator("test.max_x_pos@1", |s| {
+                let mut diags = Vec::new();
+                for (id, e) in &s.entities {
+                    if let Some(x) = e.components["engine.transform3d@1"]["translation"][0].as_f64()
+                        && x > 10.0
+                    {
+                        diags.push(engine_model::Diagnostic::new(
+                            "custom_x_bound",
+                            format!("/entities/{id}/components/engine.transform3d@1/translation"),
+                            "X exceeds 10",
+                        ));
+                    }
+                }
+                diags
+            })
+            .unwrap();
+        b.add_system(SystemDescriptor::new("cross_x_t3"), |world, ctx| {
+            if ctx.tick == 3 {
+                world.get_mut::<Transform>(&uuid(5)).unwrap().translation[0] = 15.0;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut engine = b.build(scene.clone(), 5).unwrap();
+        for _ in 0..3 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert!(err.contains("custom_x_bound"), "unexpected error: {err}");
+        assert_eq!(Err(err), legacy_validate(&engine.world));
+    }
+
+    #[test]
+    fn cached_scene_shell_catches_invalid_mixed_asset_material_and_sprite_immediately() {
+        // World containing both Mesh+Material AND Sprite triggers `engine.presentation2d@1`,
+        // exercising Mode 2 (`CachedSceneShell`) with mixed-asset entities.
+        let mesh_id = "d".repeat(64);
+        let tex_id = "e".repeat(64);
+        let scene = Scene {
+            schema_version: 1,
+            id: "a6000000-0000-4000-8000-eeeeeeeeeeee".into(),
+            label: "CachedSceneShellParity".into(),
+            entities: BTreeMap::from([
+                (
+                    uuid(1),
+                    EntityDef {
+                        label: "MeshOwner".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            ("engine.mesh@1".into(), json!({"asset": mesh_id})),
+                            (
+                                "engine.material@1".into(),
+                                json!({"color": [0.5, 0.5, 0.5], "roughness": 0.5, "metallic": 0.1}),
+                            ),
+                        ]),
+                    },
+                ),
+                (
+                    uuid(2),
+                    EntityDef {
+                        label: "SpriteOwner".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            (
+                                "engine.sprite@1".into(),
+                                json!({"texture": tex_id, "size": [1.0, 1.0]}),
+                            ),
+                        ]),
+                    },
+                ),
+            ]),
+        };
+
+        // 1. Mutating Material on tick 3 (encoded mixed-asset slot in CachedSceneShell) faults immediately.
+        let mut b = EngineBuilder::new();
+        b.add_system(SystemDescriptor::new("bad_mat"), |world, ctx| {
+            world.get_mut::<Transform>(&uuid(1)).unwrap().translation[0] = ctx.tick as f32 * 0.1;
+            if ctx.tick == 3 {
+                world.get_mut::<Material>(&uuid(1)).unwrap().metallic = 3.0;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut engine = b.build(scene.clone(), 10).unwrap();
+        for _ in 0..3 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert_eq!(Err(err), legacy_validate(&engine.world));
+
+        // 2. Mutating Sprite to NaN on tick 3 (ineligible live slot in CachedSceneShell) faults identically.
+        let mut b = EngineBuilder::new();
+        b.add_system(SystemDescriptor::new("bad_sprite"), |world, ctx| {
+            world.get_mut::<Transform>(&uuid(2)).unwrap().translation[1] = ctx.tick as f32 * 0.1;
+            if ctx.tick == 3 {
+                world.get_mut::<Sprite>(&uuid(2)).unwrap().size[0] = f32::NAN;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut engine = b.build(scene.clone(), 11).unwrap();
+        for _ in 0..3 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert_eq!(Err(err), legacy_validate(&engine.world));
+
+        // 3. Spawning or inserting a conflicting Sprite + Mesh entity is rejected with `conflicting_presentation`.
+        let mut engine = EngineBuilder::new().build(scene.clone(), 12).unwrap();
+        let bad_spawn = EntityDef {
+            label: "Conflict".into(),
+            parent: None,
+            components: BTreeMap::from([
+                ("engine.transform3d@1".into(), json!(Transform::default())),
+                ("engine.mesh@1".into(), json!({"asset": mesh_id})),
+                (
+                    "engine.sprite@1".into(),
+                    json!({"texture": tex_id, "size": [1.0, 1.0]}),
+                ),
+            ]),
+        };
+        let err = engine.world.spawn(&uuid(99), bad_spawn).unwrap_err();
+        assert!(
+            err.contains("conflicting_presentation"),
+            "unexpected spawn conflict error: {err}"
+        );
+        engine
+            .world
+            .insert(
+                &uuid(1),
+                Sprite {
+                    texture: tex_id,
+                    size: [1.0, 1.0],
+                    ..Sprite::default()
+                },
+            )
+            .unwrap();
+        let err = engine.world.validate().unwrap_err();
+        assert!(
+            err.contains("conflicting_presentation"),
+            "unexpected validate conflict error: {err}"
+        );
+        assert_eq!(Err(err), legacy_validate(&engine.world));
+
+        // 4. Explicit Mode 2 (`CachedSceneShell`) coverage via a context scene validator
+        //    with declared empty reads (mirrors physics scene validators): verify mixed-asset
+        //    dirty Material mutation AND live Transform limit violation are caught identically.
+        let shell_validator = |ctx: &engine_model::ValidationContext<'_>| {
+            let mut diags = Vec::new();
+            for id in ctx.scene().entities.keys() {
+                let x = ctx
+                    .runtime_component::<Transform>(id, "engine.transform3d@1")
+                    .map(|t| t.translation[0])
+                    .or_else(|| {
+                        ctx.decode::<Transform>(id, "engine.transform3d@1")
+                            .ok()
+                            .flatten()
+                            .map(|t| t.translation[0])
+                    });
+                if let Some(x) = x
+                    && x > 50.0
+                {
+                    diags.push(engine_model::Diagnostic::new(
+                        "shell_x_limit",
+                        format!("/entities/{id}/components/engine.transform3d@1/translation"),
+                        "X exceeds 50",
+                    ));
+                }
+            }
+            diags
+        };
+        let mut b = EngineBuilder::new();
+        b.model_registry_mut()
+            .register_context_scene_validator("test.live_shell_guard@1", shell_validator)
+            .unwrap();
+        b.model_registry_mut()
+            .declare_builtin_scene_validator_reads("test.live_shell_guard@1", &[], &[], None)
+            .unwrap();
+        b.add_system(SystemDescriptor::new("shell_mat_fault"), |world, ctx| {
+            world.get_mut::<Transform>(&uuid(1)).unwrap().translation[0] = ctx.tick as f32 * 0.1;
+            if ctx.tick == 3 {
+                world.get_mut::<Material>(&uuid(1)).unwrap().roughness = -1.0;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut engine = b.build(scene.clone(), 13).unwrap();
+        for _ in 0..3 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert_eq!(Err(err), legacy_validate(&engine.world));
+
+        let mut b = EngineBuilder::new();
+        b.model_registry_mut()
+            .register_context_scene_validator("test.live_shell_guard@1", shell_validator)
+            .unwrap();
+        b.model_registry_mut()
+            .declare_builtin_scene_validator_reads("test.live_shell_guard@1", &[], &[], None)
+            .unwrap();
+        b.add_system(SystemDescriptor::new("shell_x_fault"), |world, ctx| {
+            if ctx.tick == 2 {
+                world.get_mut::<Transform>(&uuid(1)).unwrap().translation[0] = 99.0;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut engine = b.build(scene, 14).unwrap();
+        for _ in 0..2 {
+            engine.step(InputState::default()).unwrap();
+        }
+        let err = engine.step(InputState::default()).unwrap_err();
+        assert!(err.contains("shell_x_limit"), "unexpected error: {err}");
+        assert_eq!(Err(err), legacy_validate(&engine.world));
     }
 }
