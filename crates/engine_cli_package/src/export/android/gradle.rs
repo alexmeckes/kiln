@@ -72,9 +72,13 @@ fn ensure_lab_keystore(keystore: &Path) -> Result<(), CliError> {
     }
     let parent = keystore.parent().expect("keystore path has a parent");
     fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
-    let java =
-        std::env::var_os("JAVA_HOME").ok_or_else(|| error("Set JAVA_HOME to JDK 17", json!({})))?;
-    let status = Command::new(Path::new(&java).join("bin/keytool"))
+    let java = super::env::java_home().ok_or_else(|| {
+        error(
+            "Set JAVA_HOME to JDK 17 (no standard JDK 17+ installation found)",
+            json!({}),
+        )
+    })?;
+    let status = Command::new(java.join("bin/keytool"))
         .args(["-genkeypair", "-keystore"])
         .arg(keystore)
         .args([
@@ -137,10 +141,16 @@ fn output_paths(built: &Path, channel: ReleaseChannel, variant: &str) -> Outputs
     }
 }
 
-/// The Android SDK that Gradle builds against (`ANDROID_HOME`).
+/// The Android SDK that Gradle builds against (`ANDROID_HOME` or standard OS install).
 pub fn android_home() -> Result<OsString, CliError> {
-    std::env::var_os("ANDROID_HOME")
-        .ok_or_else(|| error("Set ANDROID_HOME to the Android SDK", json!({})))
+    super::env::android_home()
+        .map(PathBuf::into_os_string)
+        .ok_or_else(|| {
+            error(
+                "Set ANDROID_HOME to the Android SDK (no standard Android SDK installation found)",
+                json!({}),
+            )
+        })
 }
 
 /// Creates the development key if the exporting project has none and keeps a copy inside the
@@ -180,6 +190,12 @@ pub fn run(
         .args(tasks)
         .current_dir(project)
         .env("ANDROID_HOME", android_home);
+    if let Some(java_home) = super::env::java_home() {
+        command.env("JAVA_HOME", java_home);
+    }
+    if let Some(ndk_home) = super::env::resolve_android_ndk_home(Some(Path::new(android_home))) {
+        command.env("ANDROID_NDK_HOME", ndk_home.path);
+    }
     if channel == ReleaseChannel::Lab {
         place_lab_keystore(project, lab_keystore)?;
         command.env(LAB_KEYSTORE_VARIABLE, lab_keystore);

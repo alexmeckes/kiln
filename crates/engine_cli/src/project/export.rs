@@ -104,18 +104,25 @@ impl Project {
         )
     }
 
-    /// Native content of the bundled application: the same admission and bounds as
-    /// its web payload, without reading a web directory.
+    /// Native content of the application: the same admission and bounds as its
+    /// web payload, without reading a web directory.
     pub(crate) fn export_bundled_native_content(
         &self,
         relative: &str,
         output: &Path,
     ) -> Result<Value, CliError> {
+        let is_scripted = crate::scripted_runtime::is_scripted_project(&self.root);
+        let application_build = if crate::toolchain::has_manifest(&self.root) && !is_scripted {
+            Some(crate::toolchain::production_build(&self.root)?)
+        } else {
+            None
+        };
+        let metadata = application_build.as_ref().map(export_build_metadata);
         self.stage_export(
             relative,
             Destination::Directory(output),
-            None,
-            None,
+            application_build.as_ref(),
+            metadata,
             ExportRuntime::Native,
         )
     }

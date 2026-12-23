@@ -568,7 +568,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         } => {
             let opened = project::Project::open(&project)?;
             let resolved_scene = export::resolve_export_scene(opened.root(), scene.as_deref())?;
-            opened.export_with_options(&resolved_scene, &web, &output, options)
+            let resolved_output =
+                export::resolve_export_output(opened.root(), output.as_deref(), &options);
+            let resolved_web = export::resolve_export_web(opened.root(), web.as_deref(), &options);
+            opened.export_with_options(&resolved_scene, &resolved_web, &resolved_output, options)
         }
         Command::Prefab {
             operation,

@@ -2229,3 +2229,215 @@ fn native_feedback_batch_transports_share_bounds_and_discovery() {
     assert_eq!(http["error"]["code"], "invalid_ticks");
     assert!(!fixture.root.join(".engine/target").exists());
 }
+
+#[test]
+fn export_one_command_mobile_cli_parses_without_output_web_or_app_id() {
+    use clap::Parser;
+    use engine_cli::export::{DesktopBackend, ExportTarget};
+
+    for (target_str, expected_target) in [
+        ("ios", ExportTarget::Ios),
+        ("android", ExportTarget::Android),
+    ] {
+        let cli = engine_cli::Cli::try_parse_from([
+            "kiln",
+            "export",
+            "--project",
+            ".",
+            "--target",
+            target_str,
+        ])
+        .unwrap();
+        let engine_cli::Command::Export {
+            scene,
+            web,
+            output,
+            options,
+            ..
+        } = cli.command
+        else {
+            panic!("expected export command");
+        };
+        assert!(scene.is_none());
+        assert!(web.is_none());
+        assert!(output.is_none());
+        assert!(!options.overwrite);
+        assert!(options.app_id.is_none());
+        assert!(options.app_name.is_none());
+        assert_eq!(options.target, expected_target);
+        assert_eq!(options.resolved_backend(), DesktopBackend::Native);
+    }
+
+    let overwrite_cli = engine_cli::Cli::try_parse_from([
+        "kiln",
+        "export",
+        "--project",
+        ".",
+        "--target",
+        "ios",
+        "--overwrite",
+    ])
+    .unwrap();
+    let engine_cli::Command::Export { options, .. } = overwrite_cli.command else {
+        panic!("expected export command");
+    };
+    assert!(options.overwrite);
+
+    let verify_cli = engine_cli::Cli::try_parse_from([
+        "kiln",
+        "verify-package",
+        "--package",
+        "exports/ios",
+        "--target",
+        "ios",
+    ])
+    .unwrap();
+    let engine_cli::Command::VerifyPackage(args) = verify_cli.command else {
+        panic!("expected verify-package command");
+    };
+    assert_eq!(args.target, Some(ExportTarget::Ios));
+}
+
+#[test]
+fn export_default_output_and_safe_overwrite_guard_work_end_to_end() {
+    use engine_cli::export::ExportOptions;
+
+    let fixture = Fixture::new();
+    let default_out = fixture.root.join(".engine/exports/web");
+    assert!(!default_out.exists());
+
+    // First export with omitted --output writes to `<project>/.engine/exports/web`.
+    let first = engine_cli::execute(engine_cli::Cli {
+        command: engine_cli::Command::Export {
+            project: fixture.root.clone(),
+            scene: Some("scenes/test.scene.json".into()),
+            web: Some(fixture.web.clone()),
+            output: None,
+            options: ExportOptions::default(),
+        },
+    })
+    .unwrap();
+    assert!(default_out.join("export-manifest.json").is_file());
+    assert_eq!(first["manifest"]["source_scene"], "scenes/test.scene.json");
+
+    // Re-exporting without --overwrite fails with output_exists.
+    let err = engine_cli::execute(engine_cli::Cli {
+        command: engine_cli::Command::Export {
+            project: fixture.root.clone(),
+            scene: Some("scenes/test.scene.json".into()),
+            web: Some(fixture.web.clone()),
+            output: None,
+            options: ExportOptions::default(),
+        },
+    })
+    .unwrap_err();
+    assert_eq!(err.code, "output_exists");
+
+    // Re-exporting with --overwrite succeeds because the existing dir holds export-manifest.json.
+    let second = engine_cli::execute(engine_cli::Cli {
+        command: engine_cli::Command::Export {
+            project: fixture.root.clone(),
+            scene: Some("scenes/test.scene.json".into()),
+            web: Some(fixture.web.clone()),
+            output: None,
+            options: ExportOptions {
+                overwrite: true,
+                ..ExportOptions::default()
+            },
+        },
+    })
+    .unwrap();
+    assert_eq!(second["manifest"]["source_scene"], "scenes/test.scene.json");
+    assert!(default_out.join("export-manifest.json").is_file());
+
+    // Refuses --overwrite on an arbitrary non-export directory and preserves its files.
+    let arbitrary = fixture.root.join("my-precious-dir");
+    fs::create_dir(&arbitrary).unwrap();
+    fs::write(arbitrary.join("notes.txt"), "do not delete").unwrap();
+    let refused = engine_cli::execute(engine_cli::Cli {
+        command: engine_cli::Command::Export {
+            project: fixture.root.clone(),
+            scene: Some("scenes/test.scene.json".into()),
+            web: Some(fixture.web.clone()),
+            output: Some(arbitrary.clone()),
+            options: ExportOptions {
+                overwrite: true,
+                ..ExportOptions::default()
+            },
+        },
+    })
+    .unwrap_err();
+    assert_eq!(refused.code, "unsafe_overwrite");
+    assert_eq!(
+        fs::read_to_string(arbitrary.join("notes.txt")).unwrap(),
+        "do not delete"
+    );
+}
+
+#[test]
+fn export_auto_derives_mobile_identity_and_stages_native_content_without_web() {
+    use engine_cli::export::{ExportOptions, ExportTarget, android, desktop_config};
+
+    let dir = TempDir::new().unwrap();
+    let project_root = dir.path().join("space-invaders_99");
+    fs::create_dir(&project_root).unwrap();
+    let project = Project::open(&project_root).unwrap();
+    project.create_scene("scene.json", "empty").unwrap();
+
+    // Auto-derives title-cased app_name and valid reverse-DNS app_id when omitted.
+    let ios_cfg = desktop_config(
+        &project,
+        &ExportOptions {
+            target: ExportTarget::Ios,
+            ..ExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ios_cfg.app_name, "Space Invaders 99");
+    assert_eq!(ios_cfg.app_id, "dev.kiln.spaceinvaders99");
+    android::validate_id(&ios_cfg.app_id).unwrap();
+
+    // Honors release/release.toml identity when present and flags are omitted.
+    fs::create_dir_all(project_root.join("release")).unwrap();
+    fs::write(
+        project_root.join("release/release.toml"),
+        "[app]\nid = \"com.studio.invaders\"\nname = \"Invaders Prime\"\n",
+    )
+    .unwrap();
+    let from_release = desktop_config(
+        &project,
+        &ExportOptions {
+            target: ExportTarget::Android,
+            ..ExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(from_release.app_name, "Invaders Prime");
+    assert_eq!(from_release.app_id, "com.studio.invaders");
+
+    // Explicit --app-id and --app-name always override derived & release.toml defaults.
+    let explicit = desktop_config(
+        &project,
+        &ExportOptions {
+            target: ExportTarget::Android,
+            app_name: Some("Override App".into()),
+            app_id: Some("org.custom.overrideapp".into()),
+            ..ExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(explicit.app_name, "Override App");
+    assert_eq!(explicit.app_id, "org.custom.overrideapp");
+
+    // Native mobile content staging needs no `--web` directory on disk.
+    let staged_out = dir.path().join("native-mobile-content");
+    let staged = engine_cli::export::ExportHost::export_bundled_native_content(
+        &project,
+        "scene.json",
+        &staged_out,
+    )
+    .unwrap();
+    assert_eq!(staged["manifest"]["package_kind"], "native_content");
+    assert!(staged_out.join("scene.json").is_file());
+    assert!(!staged_out.join("index.html").exists());
+}

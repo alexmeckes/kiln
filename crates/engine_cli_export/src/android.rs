@@ -8,7 +8,7 @@ use super::{
     release_manifest::{self, Release},
     *,
 };
-use engine_cli_package::export::android::{gradle, icon, resources, template};
+use engine_cli_package::export::android::{env as android_env, gradle, icon, resources, template};
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, process::Command};
 
 pub fn validate_id(id: &str) -> Result<(), CliError> {
@@ -35,13 +35,12 @@ pub struct Request<'a> {
     pub release: Option<&'a Release>,
 }
 
-/// What the content stage reads: the project, the scene, the web player and the bytes of
+/// What the content stage reads: the project, the scene, and the bytes of
 /// `player/platform.json` when the game has bindings.
 #[derive(Clone, Copy)]
 struct Source<'a> {
     project: &'a dyn ExportHost,
     relative: &'a str,
-    web: &'a Path,
     platform_json: Option<&'a [u8]>,
 }
 
@@ -51,7 +50,7 @@ struct Source<'a> {
 pub fn package(
     project: &dyn ExportHost,
     relative: &str,
-    web: &Path,
+    _web: &Path,
     output: &Path,
     config: engine_desktop::DesktopConfig,
     sdk: &Path,
@@ -62,7 +61,6 @@ pub fn package(
     let source = Source {
         project,
         relative,
-        web,
         platform_json: platform_json.as_deref(),
     };
     if matches!(
@@ -191,7 +189,6 @@ fn build_content(
     let Source {
         project,
         relative,
-        web,
         platform_json,
     } = *source;
     if relative.ends_with(".world.json") {
@@ -204,7 +201,7 @@ fn build_content(
     let resources = staging.join("resources");
     fs::create_dir(&resources).map_err(|e| CliError::io(&resources, e))?;
     let player = resources.join("player");
-    let exported = project.export_web_payload(relative, web, &player)?;
+    let exported = project.export_bundled_native_content(relative, &player)?;
     if exported["manifest"]["entry_kind"] != "scene" {
         return Err(CliError::new(
             "android_content",
@@ -224,7 +221,8 @@ fn build_content(
         &resources.join("desktop.json"),
         &serde_json::to_vec_pretty(&config).map_err(engine_cli_core::serialization_error)?,
     )?;
-    let build = engine_cli_toolchain::build_android_player(project.root(), sdk, features)?;
+    let build = engine_cli_toolchain::build_android_player(project.root(), sdk, features)
+        .map_err(enrich_android_env_error)?;
     if let Some(expected) = exported["manifest"]["application_build"]["source_hash"].as_str()
         && build["application_source_hash"].as_str() != Some(expected)
     {
@@ -284,17 +282,50 @@ fn package_dev(
             &built.library,
             options.orientation.map(Orientation::name),
             legacy.as_deref(),
-        )?;
+        )
+        .map_err(enrich_android_env_error)?;
         let (apk_sha256, _) = bounded_file_digest(&staging.join("game.apk"), 384 * 1024 * 1024)?;
         let manifest = json!({"format_version":1,"package_kind":"android_player","runtime":"native","target":"android","abi":"arm64-v8a","min_sdk":26,"target_sdk":35,"signing":"development","app_id":config.app_id,"app_name":config.app_name,"apk":"game.apk","sha256":apk_sha256,"build":built.build,"content":built.exported["manifest"],"acceptance":"not_run"});
         publish(staging, output, manifest)
     })
 }
 
+/// Adds auto-discovered Android SDK/NDK/JDK locations to toolchain errors when
+/// an external tool or subprocess requires the environment variable to be exported.
+fn enrich_android_env_error(mut err: CliError) -> CliError {
+    let discovered = android_env::discover();
+    let mut hints = Vec::new();
+    if let Some(sdk) = discovered.android_home {
+        err.details["discovered_android_home"] = json!(sdk.path);
+        if std::env::var_os("ANDROID_HOME").is_none() {
+            hints.push(format!("export ANDROID_HOME=\"{}\"", sdk.path.display()));
+        }
+    }
+    if let Some(ndk) = discovered.android_ndk_home {
+        err.details["discovered_android_ndk_home"] = json!(ndk.path);
+        if std::env::var_os("ANDROID_NDK_HOME").is_none() {
+            hints.push(format!(
+                "export ANDROID_NDK_HOME=\"{}\"",
+                ndk.path.display()
+            ));
+        }
+    }
+    if let Some(java) = discovered.java_home {
+        err.details["discovered_java_home"] = json!(java.path);
+        if std::env::var_os("JAVA_HOME").is_none() {
+            hints.push(format!("export JAVA_HOME=\"{}\"", java.path.display()));
+        }
+    }
+    if !hints.is_empty() && err.details.get("hint").is_none() {
+        err.details["hint"] = json!(hints.join(" && "));
+    }
+    err
+}
+
 /// SHA-256 of the first signer certificate, from `keytool -printcert -jarfile`.
 fn certificate_sha256(bundle: &Path) -> Option<String> {
-    let java = std::env::var_os("JAVA_HOME")?;
-    let printed = Command::new(Path::new(&java).join("bin/keytool"))
+    let java = android_env::java_home()?;
+    let printed = Command::new(java.join("bin/keytool"))
         .args(["-printcert", "-jarfile"])
         .arg(bundle)
         .output()

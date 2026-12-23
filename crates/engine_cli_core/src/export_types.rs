@@ -284,6 +284,11 @@ pub struct ExportOptions {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steam_appid: Option<u32>,
+    /// Replace an existing export output directory when it is empty or contains
+    /// `export-manifest.json` or `manifest.json`; refuses arbitrary non-export directories.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overwrite: bool,
 }
 
 #[cfg(feature = "clap")]
