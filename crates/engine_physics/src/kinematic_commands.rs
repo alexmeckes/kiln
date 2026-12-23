@@ -343,7 +343,9 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
     let state = world.resource_mut::<crate::PhysicsState>().unwrap();
     plan.batches.publish(state);
     for (id, body) in staged {
-        *state.world.bodies.get_mut(state.links[&id].body).unwrap() = body;
+        let handle = state.links[&id].body;
+        *state.world.bodies.get_mut(handle).unwrap() = body;
+        state.mark_body_dirty(handle);
     }
     Ok(Some(plan))
 }
@@ -353,7 +355,8 @@ pub(crate) fn finish(state: &mut crate::PhysicsState, plan: &mut Option<StepComm
     let Some(plan) = plan else { return };
     plan.batches.finish(state);
     for (id, applied) in &mut plan.bodies {
-        let body = &mut state.world.bodies[state.links[id].body];
+        let handle = state.links[id].body;
+        let body = &mut state.world.bodies[handle];
         let end = KinematicPose {
             translation: body.translation().to_array(),
             rotation: body.rotation().to_array(),
@@ -372,6 +375,7 @@ pub(crate) fn finish(state: &mut crate::PhysicsState, plan: &mut Option<StepComm
         body.set_body_type(applied.original_type, true);
         body.set_linvel(Vector::ZERO, true);
         body.set_angvel(Vector::ZERO, true);
+        state.mark_body_dirty(handle);
     }
 }
 

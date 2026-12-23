@@ -3,6 +3,35 @@
 use super::*;
 use engine_features::{NavigationCorridorPath, NavigationPathSmoothing, NavigationRouteStatus};
 
+/// Minimum batch size before multi-agent 3D navigation path smoothing fans out
+/// across the persistent worker pool with bit-identical sequential parity.
+pub const PARALLEL_SMOOTHING_THRESHOLD3D: usize = 8;
+
+/// Deterministically smooth a batch of canonical navigation routes against a prepared
+/// navigation mesh, fanning out across `engine_parallel` when `requests.len() >= 8`.
+pub fn smooth_routes_batch(
+    prepared: &PreparedNavigation,
+    requests: &[(&NavigationRoute, NavigationPathSmoothing)],
+) -> Result<Vec<NavigationCorridorPath>, String> {
+    if requests.len() < PARALLEL_SMOOTHING_THRESHOLD3D {
+        return requests
+            .iter()
+            .map(|(route, settings)| {
+                prepared
+                    .smooth_route(route, *settings)
+                    .map_err(|e| e.to_string())
+            })
+            .collect();
+    }
+    let min_chunk = (requests.len() / crate::parallel::worker_count()).max(2);
+    crate::parallel::try_map_indexed(requests.len(), min_chunk, |idx| {
+        let (route, settings) = requests[idx];
+        prepared
+            .smooth_route(route, settings)
+            .map_err(|e| e.to_string())
+    })
+}
+
 #[derive(Clone)]
 pub(super) struct Certificate {
     route: NavigationRoute,

@@ -71,6 +71,11 @@ impl TransientShapeProof {
         }))
     }
 
+    #[inline]
+    pub(crate) fn is_valid(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(crate) fn update_mass(
         &mut self,
         mass_properties: Option<crate::BodyMassProperties2d>,
@@ -144,9 +149,39 @@ pub(crate) struct PhysicsState {
     pub contacts: BTreeSet<Pair>,
     pub sensors: BTreeSet<Pair>,
     #[serde(skip)]
+    pub clean_no_motion_settings: bool,
+    #[serde(skip)]
+    pub clean_no_mass_properties: bool,
+    #[serde(skip)]
+    pub clean_no_physics_material: bool,
+    #[serde(skip)]
     collider_to_entity: Vec<Option<(u32, String)>>,
     #[serde(skip)]
     collider_index_valid: bool,
+    #[serde(skip)]
+    body_to_link: Vec<Option<(u32, u32)>>,
+    #[serde(skip)]
+    body_index_valid: bool,
+    #[serde(skip)]
+    pub dirty_writeback_bodies: Vec<RigidBodyHandle>,
+    #[serde(skip)]
+    pub writeback_synced: bool,
+    #[serde(skip)]
+    pub reconcile_presentation_epoch: u64,
+    #[serde(skip)]
+    pub reconcile_reset_epoch: u64,
+    #[serde(skip)]
+    pub reconcile_epoch_valid: bool,
+    #[serde(skip)]
+    pub full_validated_once: std::sync::atomic::AtomicBool,
+    #[serde(skip)]
+    pub live_validate_armed: std::sync::atomic::AtomicBool,
+    #[serde(skip)]
+    pub live_dirty_links: Vec<u32>,
+    #[serde(skip)]
+    pub contacts_synced_live: bool,
+    #[serde(skip)]
+    pub contacts_dirty: bool,
     #[serde(skip)]
     pub all_links_enabled: bool,
     #[serde(skip)]
@@ -164,8 +199,23 @@ impl Default for PhysicsState {
             joints: LinkMap::new(),
             contacts: BTreeSet::new(),
             sensors: BTreeSet::new(),
+            clean_no_motion_settings: true,
+            clean_no_mass_properties: true,
+            clean_no_physics_material: true,
             collider_to_entity: Vec::new(),
             collider_index_valid: true,
+            body_to_link: Vec::new(),
+            body_index_valid: true,
+            dirty_writeback_bodies: Vec::new(),
+            writeback_synced: false,
+            reconcile_presentation_epoch: 0,
+            reconcile_reset_epoch: 0,
+            reconcile_epoch_valid: false,
+            full_validated_once: std::sync::atomic::AtomicBool::new(false),
+            live_validate_armed: std::sync::atomic::AtomicBool::new(false),
+            live_dirty_links: Vec::new(),
+            contacts_synced_live: false,
+            contacts_dirty: false,
             all_links_enabled: true,
             no_motor_links: true,
             query_cache: std::sync::OnceLock::new(),
@@ -184,8 +234,23 @@ impl Clone for PhysicsState {
             joints: self.joints.clone(),
             contacts: self.contacts.clone(),
             sensors: self.sensors.clone(),
+            clean_no_motion_settings: false,
+            clean_no_mass_properties: false,
+            clean_no_physics_material: false,
             collider_to_entity: Vec::new(),
             collider_index_valid: empty,
+            body_to_link: Vec::new(),
+            body_index_valid: empty,
+            dirty_writeback_bodies: Vec::new(),
+            writeback_synced: false,
+            reconcile_presentation_epoch: 0,
+            reconcile_reset_epoch: 0,
+            reconcile_epoch_valid: false,
+            full_validated_once: std::sync::atomic::AtomicBool::new(false),
+            live_validate_armed: std::sync::atomic::AtomicBool::new(false),
+            live_dirty_links: Vec::new(),
+            contacts_synced_live: false,
+            contacts_dirty: false,
             all_links_enabled: empty,
             no_motor_links: empty,
             query_cache: std::sync::OnceLock::new(),
@@ -202,6 +267,53 @@ impl PhysicsState {
         if self.query_cache.get().is_some() {
             let _ = self.query_cache.take();
         }
+    }
+
+    #[inline]
+    pub(crate) fn mark_body_dirty(&mut self, handle: RigidBodyHandle) {
+        self.dirty_writeback_bodies.push(handle);
+        self.contacts_synced_live = false;
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_live_validation(&mut self) {
+        self.full_validated_once
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        self.live_validate_armed
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_body_index(&mut self) {
+        self.body_index_valid = false;
+        self.writeback_synced = false;
+        self.contacts_synced_live = false;
+        self.invalidate_live_validation();
+    }
+
+    pub(crate) fn ensure_body_index(&mut self) {
+        if self.body_index_valid {
+            return;
+        }
+        self.body_to_link.clear();
+        for (link_idx, entry) in self.links.entries().iter().enumerate() {
+            let (idx, generation) = entry.value.body.into_raw_parts();
+            let idx = idx as usize;
+            if self.body_to_link.len() <= idx {
+                self.body_to_link.resize(idx + 1, None);
+            }
+            self.body_to_link[idx] = Some((generation, link_idx as u32));
+        }
+        self.body_index_valid = true;
+    }
+
+    #[inline]
+    pub(crate) fn link_index_of_body(&self, handle: RigidBodyHandle) -> Option<u32> {
+        let (idx, generation) = handle.into_raw_parts();
+        self.body_to_link
+            .get(idx as usize)
+            .and_then(|slot| *slot)
+            .and_then(|(g, link_idx)| (g == generation).then_some(link_idx))
     }
 
     pub(crate) fn ensure_collider_index(&mut self) {
@@ -456,6 +568,267 @@ std::thread_local! {
         std::cell::RefCell::new(PairDiffScratch2d::default());
 }
 
+fn validate_single_link(
+    state: &PhysicsState,
+    id: &String,
+    link: &BodyLink,
+    has_collision_exceptions: bool,
+) -> Result<(), String> {
+    let body = &state.world.bodies[link.body];
+    let collider = &state.world.colliders[link.collider];
+    crate::motion_settings::validate_backend(body, link.motion_settings.as_ref(), &link.config)?;
+    validate_body(&link.config)?;
+    validate_collider(&link.collider_config)?;
+    let proof_mass = link.shape_proof.verify(collider, link);
+    if proof_mass.is_some() {
+        geometry::validate_shape_header(&link.collider_config, &link.world_template)?;
+    } else {
+        geometry::validate_shape(&link.collider_config, &link.world_template)?;
+    }
+    if let Some(matrix) = link.parent_matrix {
+        geometry::validate_parent(glam::Mat4::from_cols_array_2d(&matrix))?;
+    }
+    if let Some(tile) = &link.tiles {
+        crate::tiles::validate_geometry(
+            tile,
+            &link.config,
+            &link.collider_config,
+            &link.world_template,
+        )?;
+    }
+    if link.character.is_some() != link.motor.is_some() {
+        return Err("2D character state membership mismatch".into());
+    }
+    crate::top_down::validate_membership(
+        &link.top_down,
+        &link.top_down_motor,
+        link.character.is_some()
+            || link.motor.is_some()
+            || link.platform.is_some()
+            || link.tiles.is_some(),
+    )?;
+    if let Some(config) = &link.top_down {
+        crate::top_down::validate_geometry(
+            config,
+            &link.config,
+            &link.collider_config,
+            &link.world_template,
+        )?;
+        crate::top_down::validate_motor(link.top_down_motor.as_ref().unwrap())?;
+    }
+    if let Some(policy) = &link.platform {
+        if link.tiles.is_some() || link.character.is_some() || link.motor.is_some() {
+            return Err("2D character platform state cannot contain tiles or characters".into());
+        }
+        crate::platform::validate_motion(
+            policy,
+            &link.config,
+            &link.collider_config,
+            &link.world_template,
+        )?;
+        let up = *body.rotation() * Vector::Y;
+        if !policy.rotating && (up - Vector::Y).length_squared() > 1e-8 {
+            return Err("2D platform checkpoint backend rotation must remain world-upright".into());
+        }
+    }
+    if let Some(character) = &link.character {
+        crate::character::validate_geometry(
+            character,
+            &link.config,
+            &link.collider_config,
+            &link.world_template,
+        )?;
+        crate::character::validate_motor(link.motor.as_ref().unwrap())?;
+        let motor = link.motor.as_ref().unwrap();
+        if let Some(pusher) = &motor.pushed_by
+            && (pusher == id
+                || state
+                    .links
+                    .get(pusher)
+                    .is_none_or(|link| link.platform.is_none()))
+        {
+            return Err("Character push receipt requires a distinct live platform".into());
+        }
+        if let Some(support) = &motor.support
+            && (support == id
+                || !state.links.contains_key(support)
+                || motor.ignored_platform.as_ref() == Some(support)
+                || motor.blocked_platform.as_ref() == Some(support))
+        {
+            return Err(
+                "2D character support must name a distinct existing physics body that is neither ignored nor blocked".into(),
+            );
+        }
+        if let Some(cell) = motor.support_tile {
+            let support = motor
+                .support
+                .as_ref()
+                .ok_or("2D tile support requires a map UUID")?;
+            if !one_way_tile_exists(state, support, cell) {
+                return Err(
+                    "2D tile support must name the first cell of an existing one-way run".into(),
+                );
+            }
+        }
+        if let Some(ignored) = &motor.ignored_tile
+            && (ignored.entity == *id
+                || !one_way_tile_exists(state, &ignored.entity, ignored.cell)
+                // Ignoring one run must still allow support on a different
+                // run or a solid cell of the same map.
+                || (motor.support.as_ref() == Some(&ignored.entity)
+                    && motor.support_tile == Some(ignored.cell)))
+        {
+            return Err("2D ignored tile must name a distinct map and the first cell of an existing one-way run that is not also the current support".into());
+        }
+        if let Some(ignored) = &motor.ignored_platform
+            && (ignored == id
+                || !state.links.get(ignored).is_some_and(|link| {
+                    link.platform
+                        .as_ref()
+                        .is_some_and(|platform| platform.one_way)
+                }))
+        {
+            return Err(
+                "2D ignored platform must name a distinct existing one-way platform".into(),
+            );
+        }
+        if let Some(blocked) = &motor.blocked_platform
+            && (blocked == id
+                || !state
+                    .links
+                    .get(blocked)
+                    .is_some_and(|link| link.platform.is_some()))
+        {
+            return Err("2D blocked platform must name a distinct existing marked platform".into());
+        }
+    }
+    crate::material::validate_backend(
+        collider,
+        link.collider_config.friction,
+        link.collider_config.restitution,
+        link.physics_material.as_ref(),
+    )?;
+    let (same_shape, expected_mass) = if let Some(expected_mass) = proof_mass {
+        if let Some(settings) = &link.mass_properties {
+            settings.validate()?;
+        }
+        (true, expected_mass)
+    } else if link.tiles.is_none()
+        && let Some(matches) = primitive_shape_matches(
+            collider.shape(),
+            &link.collider_config,
+            &link.world_template,
+        )
+    {
+        if matches {
+            let expected_mass = crate::mass_properties::resolve(
+                collider.shared_shape(),
+                link.config.mass,
+                link.mass_properties.as_ref(),
+            )?;
+            (true, expected_mass)
+        } else {
+            if let Some(settings) = &link.mass_properties {
+                settings.validate()?;
+            }
+            (false, MassProperties::default())
+        }
+    } else {
+        let expected = geometry::collision_shape(
+            &link.collider_config,
+            &link.world_template,
+            link.tiles.as_ref(),
+        )?
+        .mass(link.config.mass)
+        .build();
+        let expected_mass = crate::mass_properties::resolve(
+            expected.shared_shape(),
+            link.config.mass,
+            link.mass_properties.as_ref(),
+        )?;
+        let same_shape = match shape_matches(expected.shared_shape().as_ref(), collider.shape()) {
+            Some(matched) => matched,
+            None => {
+                postcard::to_allocvec(expected.shared_shape()).map_err(|e| e.to_string())?
+                    == postcard::to_allocvec(collider.shared_shape()).map_err(|e| e.to_string())?
+            }
+        };
+        (same_shape, expected_mass)
+    };
+    let expected_hooks = if has_collision_exceptions {
+        crate::collision_exceptions::active_hooks_for(state, id)
+    } else {
+        ActiveHooks::empty()
+    };
+    if !body.translation().is_finite()
+        || body.translation().abs().max_element() > 100000.
+        || !body.rotation().re.is_finite()
+        || !body.rotation().im.is_finite()
+        || (body.rotation().length_squared() - 1.).abs() > 0.001
+        || body.linvel().to_array() != link.config.velocity
+        || body.angvel() != link.config.angular_velocity
+        || body.body_type()
+            != body_kind(
+                &link.config,
+                link.character.is_some() || link.top_down.is_some(),
+            )
+        || body.gravity_scale() != link.config.gravity_scale
+        || body.dominance_group() != 0
+        || body.additional_solver_iterations() != 0
+        || body.soft_ccd_prediction() != 0.
+        || body.user_force() != Vector::ZERO
+        || body.user_torque() != 0.
+        || body.mass_properties().additional_local_mprops.is_some()
+        || body.mass_properties().local_mprops
+            != if link.enabled {
+                expected_mass
+            } else {
+                MassProperties::default()
+            }
+        || body.is_enabled() != link.enabled
+        || body.colliders() != [link.collider]
+        || collider.parent() != Some(link.body)
+        || collider.position_wrt_parent() != Some(&Pose::IDENTITY)
+        || collider.position() != body.position()
+        || !same_shape
+        || collider.mass_properties() != expected_mass
+        || collider.contact_skin() != 0.
+        || collider.active_hooks() != expected_hooks
+        || collider.active_events() != ActiveEvents::empty()
+        || collider.contact_force_event_threshold() != 0.
+        || collider.is_sensor() != link.collider_config.sensor
+        || collider.is_enabled() != link.enabled
+        || collider.collision_groups() != geometry::groups(&link.collider_config)
+        || collider.solver_groups() != InteractionGroups::all()
+        || collider.active_collision_types() != ActiveCollisionTypes::all()
+        || link.last_local
+            != geometry::local_from_pose(body.position(), &link.world_template, link.parent_matrix)
+    {
+        return Err(format!(
+            "2D physics checkpoint backend disagrees with authored state: entity={id}, enabled={}, body_enabled={}, collider_enabled={}, mass_matches={}, pose_matches={}, local_pose_matches={}, collider_mass_matches={}, additional_mass={}",
+            link.enabled,
+            body.is_enabled(),
+            collider.is_enabled(),
+            body.mass_properties().local_mprops
+                == if link.enabled {
+                    expected_mass
+                } else {
+                    MassProperties::default()
+                },
+            collider.position() == body.position(),
+            link.last_local
+                == geometry::local_from_pose(
+                    body.position(),
+                    &link.world_template,
+                    link.parent_matrix
+                ),
+            collider.mass_properties() == expected_mass,
+            body.mass_properties().additional_local_mprops.is_some()
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
     crate::collision_exceptions::validate_applied(state)?;
     if state.backend != BACKEND
@@ -468,6 +841,33 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
         return Err("2D physics checkpoint backend/membership mismatch".into());
     }
     crate::joints_backend::validate_backend(state)?;
+    let has_collision_exceptions = !state.collision_exceptions.is_empty();
+    if state
+        .live_validate_armed
+        .swap(false, std::sync::atomic::Ordering::Relaxed)
+        && state
+            .full_validated_once
+            .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        let entries = state.links.entries();
+        for &link_idx in &state.live_dirty_links {
+            let entry = entries
+                .get(link_idx as usize)
+                .ok_or("2D physics missing body link index")?;
+            validate_single_link(state, &entry.id, &entry.value, has_collision_exceptions)?;
+        }
+        if state.contacts_dirty {
+            for (a, b) in state.contacts.iter().chain(&state.sensors) {
+                if a >= b || !state.links.contains_key(a) || !state.links.contains_key(b) {
+                    return Err("2D physics checkpoint has invalid contact IDs".into());
+                }
+            }
+            if !pairs_match(state) {
+                return Err("2D physics checkpoint contact cache disagrees with backend".into());
+            }
+        }
+        return Ok(());
+    }
     VALIDATE_SCRATCH_2D.with(|cell| -> Result<(), String> {
         let mut fallback = None;
         let mut borrow = cell.try_borrow_mut().ok();
@@ -497,277 +897,8 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
         }
         Ok(())
     })?;
-    let has_collision_exceptions = !state.collision_exceptions.is_empty();
     for (id, link) in &state.links {
-        let body = &state.world.bodies[link.body];
-        let collider = &state.world.colliders[link.collider];
-        crate::motion_settings::validate_backend(
-            body,
-            link.motion_settings.as_ref(),
-            &link.config,
-        )?;
-        validate_body(&link.config)?;
-        validate_collider(&link.collider_config)?;
-        let proof_mass = link.shape_proof.verify(collider, link);
-        if proof_mass.is_some() {
-            geometry::validate_shape_header(&link.collider_config, &link.world_template)?;
-        } else {
-            geometry::validate_shape(&link.collider_config, &link.world_template)?;
-        }
-        if let Some(matrix) = link.parent_matrix {
-            geometry::validate_parent(glam::Mat4::from_cols_array_2d(&matrix))?;
-        }
-        if let Some(tile) = &link.tiles {
-            crate::tiles::validate_geometry(
-                tile,
-                &link.config,
-                &link.collider_config,
-                &link.world_template,
-            )?;
-        }
-        if link.character.is_some() != link.motor.is_some() {
-            return Err("2D character state membership mismatch".into());
-        }
-        crate::top_down::validate_membership(
-            &link.top_down,
-            &link.top_down_motor,
-            link.character.is_some()
-                || link.motor.is_some()
-                || link.platform.is_some()
-                || link.tiles.is_some(),
-        )?;
-        if let Some(config) = &link.top_down {
-            crate::top_down::validate_geometry(
-                config,
-                &link.config,
-                &link.collider_config,
-                &link.world_template,
-            )?;
-            crate::top_down::validate_motor(link.top_down_motor.as_ref().unwrap())?;
-        }
-        if let Some(policy) = &link.platform {
-            if link.tiles.is_some() || link.character.is_some() || link.motor.is_some() {
-                return Err(
-                    "2D character platform state cannot contain tiles or characters".into(),
-                );
-            }
-            crate::platform::validate_motion(
-                policy,
-                &link.config,
-                &link.collider_config,
-                &link.world_template,
-            )?;
-            let up = *body.rotation() * Vector::Y;
-            if !policy.rotating && (up - Vector::Y).length_squared() > 1e-8 {
-                return Err(
-                    "2D platform checkpoint backend rotation must remain world-upright".into(),
-                );
-            }
-        }
-        if let Some(character) = &link.character {
-            crate::character::validate_geometry(
-                character,
-                &link.config,
-                &link.collider_config,
-                &link.world_template,
-            )?;
-            crate::character::validate_motor(link.motor.as_ref().unwrap())?;
-            let motor = link.motor.as_ref().unwrap();
-            if let Some(pusher) = &motor.pushed_by
-                && (pusher == id
-                    || state
-                        .links
-                        .get(pusher)
-                        .is_none_or(|link| link.platform.is_none()))
-            {
-                return Err("Character push receipt requires a distinct live platform".into());
-            }
-            if let Some(support) = &motor.support
-                && (support == id
-                    || !state.links.contains_key(support)
-                    || motor.ignored_platform.as_ref() == Some(support)
-                    || motor.blocked_platform.as_ref() == Some(support))
-            {
-                return Err(
-                    "2D character support must name a distinct existing physics body that is neither ignored nor blocked".into(),
-                );
-            }
-            if let Some(cell) = motor.support_tile {
-                let support = motor
-                    .support
-                    .as_ref()
-                    .ok_or("2D tile support requires a map UUID")?;
-                if !one_way_tile_exists(state, support, cell) {
-                    return Err(
-                        "2D tile support must name the first cell of an existing one-way run"
-                            .into(),
-                    );
-                }
-            }
-            if let Some(ignored) = &motor.ignored_tile
-                && (ignored.entity == *id
-                    || !one_way_tile_exists(state, &ignored.entity, ignored.cell)
-                    // Ignoring one run must still allow support on a different
-                    // run or a solid cell of the same map.
-                    || (motor.support.as_ref() == Some(&ignored.entity)
-                        && motor.support_tile == Some(ignored.cell)))
-            {
-                return Err("2D ignored tile must name a distinct map and the first cell of an existing one-way run that is not also the current support".into());
-            }
-            if let Some(ignored) = &motor.ignored_platform
-                && (ignored == id
-                    || !state.links.get(ignored).is_some_and(|link| {
-                        link.platform
-                            .as_ref()
-                            .is_some_and(|platform| platform.one_way)
-                    }))
-            {
-                return Err(
-                    "2D ignored platform must name a distinct existing one-way platform".into(),
-                );
-            }
-            if let Some(blocked) = &motor.blocked_platform
-                && (blocked == id
-                    || !state
-                        .links
-                        .get(blocked)
-                        .is_some_and(|link| link.platform.is_some()))
-            {
-                return Err(
-                    "2D blocked platform must name a distinct existing marked platform".into(),
-                );
-            }
-        }
-        crate::material::validate_backend(
-            collider,
-            link.collider_config.friction,
-            link.collider_config.restitution,
-            link.physics_material.as_ref(),
-        )?;
-        let (same_shape, expected_mass) = if let Some(expected_mass) = proof_mass {
-            if let Some(settings) = &link.mass_properties {
-                settings.validate()?;
-            }
-            (true, expected_mass)
-        } else if link.tiles.is_none()
-            && let Some(matches) = primitive_shape_matches(
-                collider.shape(),
-                &link.collider_config,
-                &link.world_template,
-            )
-        {
-            if matches {
-                let expected_mass = crate::mass_properties::resolve(
-                    collider.shared_shape(),
-                    link.config.mass,
-                    link.mass_properties.as_ref(),
-                )?;
-                (true, expected_mass)
-            } else {
-                if let Some(settings) = &link.mass_properties {
-                    settings.validate()?;
-                }
-                (false, MassProperties::default())
-            }
-        } else {
-            let expected = geometry::collision_shape(
-                &link.collider_config,
-                &link.world_template,
-                link.tiles.as_ref(),
-            )?
-            .mass(link.config.mass)
-            .build();
-            let expected_mass = crate::mass_properties::resolve(
-                expected.shared_shape(),
-                link.config.mass,
-                link.mass_properties.as_ref(),
-            )?;
-            let same_shape = match shape_matches(expected.shared_shape().as_ref(), collider.shape())
-            {
-                Some(matched) => matched,
-                None => {
-                    postcard::to_allocvec(expected.shared_shape()).map_err(|e| e.to_string())?
-                        == postcard::to_allocvec(collider.shared_shape())
-                            .map_err(|e| e.to_string())?
-                }
-            };
-            (same_shape, expected_mass)
-        };
-        let expected_hooks = if has_collision_exceptions {
-            crate::collision_exceptions::active_hooks_for(state, id)
-        } else {
-            ActiveHooks::empty()
-        };
-        if !body.translation().is_finite()
-            || body.translation().abs().max_element() > 100000.
-            || !body.rotation().re.is_finite()
-            || !body.rotation().im.is_finite()
-            || (body.rotation().length_squared() - 1.).abs() > 0.001
-            || body.linvel().to_array() != link.config.velocity
-            || body.angvel() != link.config.angular_velocity
-            || body.body_type()
-                != body_kind(
-                    &link.config,
-                    link.character.is_some() || link.top_down.is_some(),
-                )
-            || body.gravity_scale() != link.config.gravity_scale
-            || body.dominance_group() != 0
-            || body.additional_solver_iterations() != 0
-            || body.soft_ccd_prediction() != 0.
-            || body.user_force() != Vector::ZERO
-            || body.user_torque() != 0.
-            || body.mass_properties().additional_local_mprops.is_some()
-            || body.mass_properties().local_mprops
-                != if link.enabled {
-                    expected_mass
-                } else {
-                    MassProperties::default()
-                }
-            || body.is_enabled() != link.enabled
-            || body.colliders() != [link.collider]
-            || collider.parent() != Some(link.body)
-            || collider.position_wrt_parent() != Some(&Pose::IDENTITY)
-            || collider.position() != body.position()
-            || !same_shape
-            || collider.mass_properties() != expected_mass
-            || collider.contact_skin() != 0.
-            || collider.active_hooks() != expected_hooks
-            || collider.active_events() != ActiveEvents::empty()
-            || collider.contact_force_event_threshold() != 0.
-            || collider.is_sensor() != link.collider_config.sensor
-            || collider.is_enabled() != link.enabled
-            || collider.collision_groups() != geometry::groups(&link.collider_config)
-            || collider.solver_groups() != InteractionGroups::all()
-            || collider.active_collision_types() != ActiveCollisionTypes::all()
-            || link.last_local
-                != geometry::local_from_pose(
-                    body.position(),
-                    &link.world_template,
-                    link.parent_matrix,
-                )
-        {
-            return Err(format!(
-                "2D physics checkpoint backend disagrees with authored state: entity={id}, enabled={}, body_enabled={}, collider_enabled={}, mass_matches={}, pose_matches={}, local_pose_matches={}, collider_mass_matches={}, additional_mass={}",
-                link.enabled,
-                body.is_enabled(),
-                collider.is_enabled(),
-                body.mass_properties().local_mprops
-                    == if link.enabled {
-                        expected_mass
-                    } else {
-                        MassProperties::default()
-                    },
-                collider.position() == body.position(),
-                link.last_local
-                    == geometry::local_from_pose(
-                        body.position(),
-                        &link.world_template,
-                        link.parent_matrix
-                    ),
-                collider.mass_properties() == expected_mass,
-                body.mass_properties().additional_local_mprops.is_some()
-            ));
-        }
+        validate_single_link(state, id, link, has_collision_exceptions)?;
     }
     for (a, b) in state.contacts.iter().chain(&state.sensors) {
         if a >= b || !state.links.contains_key(a) || !state.links.contains_key(b) {
@@ -777,6 +908,9 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
     if !pairs_match(state) {
         return Err("2D physics checkpoint contact cache disagrees with backend".into());
     }
+    state
+        .full_validated_once
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 fn pairs_match(state: &PhysicsState) -> bool {
@@ -935,9 +1069,6 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     {
         return Err("2D physics checkpoint simulation settings mismatch".into());
     }
-    if world.iter::<RigidBody2d>().count() != state.links.len() {
-        return Err("2D physics checkpoint scene membership mismatch; schedule body edits before physics2d.step".into());
-    }
     let has_motion = world.has_component_type::<crate::BodyMotionSettings2d>();
     let has_mass = world.has_component_type::<crate::BodyMassProperties2d>();
     let has_material = world.has_component_type::<crate::PhysicsMaterial2d>();
@@ -947,12 +1078,24 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     let has_platform = world.has_component_type::<crate::CharacterPlatform2d>();
     let has_top_down = world.has_component_type::<crate::TopDownController2d>();
     let has_top_down_motor = world.has_component_type::<crate::TopDownMotor2d>();
+    let epoch_matches = state.reconcile_epoch_valid
+        && world.presentation_epoch() == state.reconcile_presentation_epoch
+        && world.presentation_reset_epoch() == state.reconcile_reset_epoch
+        && state.links.is_handle_index_valid();
+    let mut count = 0usize;
     for (view, body) in world.iter_views_with::<RigidBody2d>() {
+        count += 1;
         let id = view.id();
-        let link = state
-            .links
-            .get_by_handle_checked(view.handle(), id)
-            .ok_or("2D physics checkpoint entity mismatch")?;
+        let link = if epoch_matches {
+            state
+                .links
+                .index_by_handle_trusted(view.handle())
+                .map(|i| &state.links.entries()[i].value)
+                .or_else(|| state.links.get_by_handle_checked(view.handle(), id))
+        } else {
+            state.links.get_by_handle_checked(view.handle(), id)
+        }
+        .ok_or("2D physics checkpoint entity mismatch")?;
         if let Some(receipt) = link
             .top_down_motor
             .as_ref()
@@ -1020,6 +1163,9 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         {
             return Err("2D physics checkpoint components disagree; schedule pose/config edits before physics2d.step".into());
         }
+    }
+    if count != state.links.len() {
+        return Err("2D physics checkpoint scene membership mismatch; schedule body edits before physics2d.step".into());
     }
     Ok(())
 }
@@ -1104,6 +1250,21 @@ fn diff_pair_set(
         if let Ok(mut s) = cell.try_borrow_mut() {
             s.to_add = to_add;
             s.to_remove = to_remove;
+        }
+    });
+}
+pub(crate) fn cap_pair_scratch() {
+    PAIR_DIFF_SCRATCH_2D.with(|cell| {
+        if let Ok(mut s) = cell.try_borrow_mut() {
+            if s.current_indices.capacity() > MAX_PAIR_SCRATCH_CAP_2D {
+                cap_pair_vec_2d(&mut s.current_indices, MAX_PAIR_SCRATCH_CAP_2D);
+            }
+            if s.to_add.capacity() > MAX_PAIR_SCRATCH_CAP_2D {
+                cap_pair_vec_2d(&mut s.to_add, MAX_PAIR_SCRATCH_CAP_2D);
+            }
+            if s.to_remove.capacity() > MAX_PAIR_SCRATCH_CAP_2D {
+                cap_pair_vec_2d(&mut s.to_remove, MAX_PAIR_SCRATCH_CAP_2D);
+            }
         }
     });
 }
@@ -1789,5 +1950,532 @@ mod tests {
         for cap in crate::simulation::simulation_scratch_2d_capacities() {
             assert!(cap <= MAX_BODIES2D * 2);
         }
+    }
+
+    #[test]
+    fn awake_physics2d_wake_on_impulse_teleport_collision_and_restore_parity() {
+        use crate::{COLLIDER2D, Physics2dPlugin, RIGID_BODY2D};
+        use engine_core::{
+            EngineBuilder, InputState, Transform, body_controls::BodyCommand,
+            deferred_commands::EntityLifetime,
+        };
+        use engine_model::{EntityDef, Scene};
+        use serde_json::json;
+
+        const SLEEP_IMPULSE: &str = "55510000-0000-4000-8000-000000000001";
+        const SLEEP_TELEPORT: &str = "55510000-0000-4000-8000-000000000002";
+        const SLEEP_COLLIDE: &str = "55510000-0000-4000-8000-000000000003";
+        const PROJECTILE: &str = "55510000-0000-4000-8000-000000000004";
+
+        let mut entities = BTreeMap::new();
+        for i in 0..128usize {
+            let id = format!("55520000-0000-4000-8000-{i:012}");
+            entities.insert(
+                id,
+                EntityDef {
+                    label: format!("Fixed2d {i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [
+                                    (i % 16) as f32 * 4.0,
+                                    -10.0 - (i / 16) as f32 * 4.0,
+                                    0.0,
+                                ],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY2D.into(),
+                            json!(RigidBody2d {
+                                kind: BodyKind2d::Fixed,
+                                ..Default::default()
+                            }),
+                        ),
+                        (COLLIDER2D.into(), json!(Collider2d::default())),
+                    ]),
+                },
+            );
+        }
+        for i in 0..64usize {
+            let id = format!("55530000-0000-4000-8000-{i:012}");
+            entities.insert(
+                id,
+                EntityDef {
+                    label: format!("Sleeper2d {i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [
+                                    (i % 8) as f32 * 4.0 + 40.0,
+                                    (i / 8) as f32 * 4.0 + 40.0,
+                                    0.0,
+                                ],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY2D.into(),
+                            json!(RigidBody2d {
+                                kind: BodyKind2d::Dynamic,
+                                gravity_scale: 0.0,
+                                ..Default::default()
+                            }),
+                        ),
+                        (COLLIDER2D.into(), json!(Collider2d::default())),
+                    ]),
+                },
+            );
+        }
+        for (id, pos) in [
+            (SLEEP_IMPULSE, [0.0, 20.0, 0.0]),
+            (SLEEP_TELEPORT, [10.0, 20.0, 0.0]),
+            (SLEEP_COLLIDE, [20.0, 20.0, 0.0]),
+            (PROJECTILE, [20.0, 0.0, 0.0]),
+        ] {
+            entities.insert(
+                id.into(),
+                EntityDef {
+                    label: id.into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: pos,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY2D.into(),
+                            json!(RigidBody2d {
+                                kind: BodyKind2d::Dynamic,
+                                gravity_scale: 0.0,
+                                ..Default::default()
+                            }),
+                        ),
+                        (COLLIDER2D.into(), json!(Collider2d::default())),
+                    ]),
+                },
+            );
+        }
+        for i in 0..4usize {
+            let id = format!("55540000-0000-4000-8000-{i:012}");
+            entities.insert(
+                id,
+                EntityDef {
+                    label: format!("Awake2d {i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [-25.0 - i as f32 * 5.0, 25.0, 0.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY2D.into(),
+                            json!(RigidBody2d {
+                                kind: BodyKind2d::Dynamic,
+                                gravity_scale: 0.0,
+                                velocity: [0.0, 3.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (COLLIDER2D.into(), json!(Collider2d::default())),
+                    ]),
+                },
+            );
+        }
+
+        let scene = Scene {
+            schema_version: 1,
+            id: "55500000-0000-4000-8000-000000000000".into(),
+            label: "Awake 2D physics wake and restore parity".into(),
+            entities,
+        };
+        let make = || {
+            let mut b = EngineBuilder::new();
+            b.add_plugin(Physics2dPlugin).unwrap();
+            b.build(scene.clone(), 55).unwrap()
+        };
+
+        let mut engine = make();
+        engine.advance(160, InputState::default()).unwrap();
+        for id in [SLEEP_IMPULSE, SLEEP_TELEPORT, SLEEP_COLLIDE] {
+            assert!(
+                crate::body_motion(engine.world(), id).unwrap().sleeping,
+                "expected 2D {id} to be sleeping before wake stimulus"
+            );
+        }
+
+        // 1. Wake-on-impulse
+        let imp_gen = crate::body_motion(engine.world(), SLEEP_IMPULSE)
+            .unwrap()
+            .target
+            .generation;
+        engine = engine
+            .edited_candidate(|w| {
+                crate::queue_body_command(
+                    w,
+                    &EntityLifetime {
+                        entity_id: SLEEP_IMPULSE.into(),
+                        generation: imp_gen,
+                    },
+                    BodyCommand::Impulse {
+                        impulse: [6.0, 0.0, 0.0],
+                        point: None,
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert!(
+            !crate::body_motion(engine.world(), SLEEP_IMPULSE)
+                .unwrap()
+                .sleeping
+        );
+        assert!(
+            engine
+                .world()
+                .get::<Transform>(SLEEP_IMPULSE)
+                .unwrap()
+                .translation[0]
+                > 0.01
+        );
+        assert!(
+            engine
+                .world()
+                .get::<RigidBody2d>(SLEEP_IMPULSE)
+                .unwrap()
+                .velocity[0]
+                > 1.0
+        );
+
+        // 2. Wake-on-teleport
+        engine = engine
+            .edited_candidate(|w| {
+                let mut t = w.get::<Transform>(SLEEP_TELEPORT).unwrap().clone();
+                t.translation = [14.5, 22.0, 0.0];
+                w.insert(SLEEP_TELEPORT, t)
+            })
+            .unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(
+            engine
+                .world()
+                .get::<Transform>(SLEEP_TELEPORT)
+                .unwrap()
+                .translation,
+            [14.5, 22.0, 0.0]
+        );
+        let state = engine.world().resource::<PhysicsState>().unwrap();
+        let link = state.links.get(SLEEP_TELEPORT).unwrap();
+        let pos = state.world.bodies[link.body].translation();
+        assert!((pos.x - 14.5).abs() < 1e-4);
+        assert!((pos.y - 22.0).abs() < 1e-4);
+
+        // 3. Wake-on-collision
+        let proj_gen = crate::body_motion(engine.world(), PROJECTILE)
+            .unwrap()
+            .target
+            .generation;
+        engine = engine
+            .edited_candidate(|w| {
+                let mut t = w.get::<Transform>(PROJECTILE).unwrap().clone();
+                t.translation = [20.0, 17.0, 0.0];
+                w.insert(PROJECTILE, t)?;
+                crate::queue_body_command(
+                    w,
+                    &EntityLifetime {
+                        entity_id: PROJECTILE.into(),
+                        generation: proj_gen,
+                    },
+                    BodyCommand::SetVelocity {
+                        linear: [0.0, 15.0, 0.0],
+                        angular: [0.0; 3],
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        engine.advance(20, InputState::default()).unwrap();
+        assert!(
+            !crate::body_motion(engine.world(), SLEEP_COLLIDE)
+                .unwrap()
+                .sleeping
+        );
+        assert!(
+            engine
+                .world()
+                .get::<Transform>(SLEEP_COLLIDE)
+                .unwrap()
+                .translation[1]
+                > 20.1
+        );
+
+        // 4. fast_restore + JSON restore parity
+        let fast_snap = engine.fast_snapshot().unwrap();
+        let json_cp: engine_core::Checkpoint =
+            serde_json::from_str(&serde_json::to_string(&engine.checkpoint().unwrap()).unwrap())
+                .unwrap();
+        let mut json_engine = make();
+        json_engine.restore(json_cp).unwrap();
+        let mut live_hashes = Vec::with_capacity(30);
+        for _ in 0..30 {
+            engine.step(InputState::default()).unwrap();
+            json_engine.step(InputState::default()).unwrap();
+            let h_live = engine.state_hash().unwrap();
+            assert_eq!(h_live, json_engine.state_hash().unwrap());
+            live_hashes.push(h_live);
+        }
+        let cp_live = engine.checkpoint().unwrap();
+        assert_eq!(cp_live.checksum, json_engine.checkpoint().unwrap().checksum);
+
+        engine.fast_restore(&fast_snap).unwrap();
+        for expected_hash in &live_hashes {
+            engine.step(InputState::default()).unwrap();
+            assert_eq!(&engine.state_hash().unwrap(), expected_hash);
+        }
+        assert_eq!(cp_live.checksum, engine.checkpoint().unwrap().checksum);
+    }
+
+    #[test]
+    fn parallel_2d_character_and_top_down_exact_1t_mt_determinism() {
+        use crate::{COLLIDER2D, Physics2dPlugin, RIGID_BODY2D};
+        use engine_core::{EngineBuilder, InputState, Transform};
+        use engine_model::{EntityDef, Scene};
+        use serde_json::json;
+
+        // Part A: 16 2D platformer characters (>= PARALLEL_CHARACTER_THRESHOLD2D = 8)
+        let mut char_entities = BTreeMap::new();
+        char_entities.insert(
+            "55600000-0000-4000-8000-000000000000".into(),
+            EntityDef {
+                label: "Floor2d".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [0.0, -1.0, 0.0],
+                            scale: [200.0, 2.0, 1.0],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY2D.into(),
+                        json!(RigidBody2d {
+                            kind: BodyKind2d::Fixed,
+                            ..Default::default()
+                        }),
+                    ),
+                    (COLLIDER2D.into(), json!(Collider2d::default())),
+                ]),
+            },
+        );
+        for i in 0..16usize {
+            let id = format!("55610000-0000-4000-8000-{i:012}");
+            let (x, vx, jump) = if i < 8 {
+                let pair = i / 2;
+                let side = if i % 2 == 0 { -0.65 } else { 0.65 };
+                let v = if i % 2 == 0 { 4.0 } else { -4.0 };
+                (side + pair as f32 * 6.0 - 15.0, v, false)
+            } else {
+                let k = i - 8;
+                (
+                    15.0 + k as f32 * 4.0,
+                    if k % 2 == 0 { 3.0 } else { -2.5 },
+                    k % 3 == 0,
+                )
+            };
+            char_entities.insert(
+                id,
+                EntityDef {
+                    label: format!("Char2d {i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: [x, 1.0, 0.0],
+                                scale: [0.8, 1.8, 1.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY2D.into(),
+                            json!(RigidBody2d {
+                                kind: BodyKind2d::Kinematic,
+                                lock_rotation: true,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            COLLIDER2D.into(),
+                            json!(Collider2d {
+                                shape: ColliderShape2d::Capsule,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            crate::CHARACTER_CONTROLLER2D.into(),
+                            json!(crate::CharacterController2d::default()),
+                        ),
+                        (
+                            crate::CHARACTER_MOTOR2D.into(),
+                            json!(crate::CharacterMotor2d {
+                                desired_velocity: vx,
+                                jump,
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            );
+        }
+        let char_scene = Scene {
+            schema_version: 1,
+            id: "55600000-0000-4000-8000-0000000000ff".into(),
+            label: "Parallel 2D characters 1T vs MT".into(),
+            entities: char_entities,
+        };
+        let make_char = || {
+            let mut b = EngineBuilder::new();
+            b.add_plugin(Physics2dPlugin).unwrap();
+            b.build(char_scene.clone(), 201).unwrap()
+        };
+        let mut seq_char = make_char();
+        let mut par_char = make_char();
+        for _ in 0..25 {
+            crate::character::set_force_sequential_character_sweeps(true);
+            seq_char.step(InputState::default()).unwrap();
+            crate::character::set_force_sequential_character_sweeps(false);
+            par_char.step(InputState::default()).unwrap();
+            assert_eq!(
+                seq_char.state_hash().unwrap(),
+                par_char.state_hash().unwrap()
+            );
+        }
+        assert_eq!(
+            seq_char.checkpoint().unwrap().checksum,
+            par_char.checkpoint().unwrap().checksum
+        );
+
+        // Part B: 16 2D top-down actors (>= PARALLEL_TOP_DOWN_THRESHOLD2D = 8)
+        let mut td_entities = BTreeMap::new();
+        td_entities.insert(
+            "55700000-0000-4000-8000-000000000000".into(),
+            EntityDef {
+                label: "Wall2d".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [0.0, 4.0, 0.0],
+                            scale: [40.0, 1.0, 1.0],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY2D.into(),
+                        json!(RigidBody2d {
+                            kind: BodyKind2d::Fixed,
+                            ..Default::default()
+                        }),
+                    ),
+                    (COLLIDER2D.into(), json!(Collider2d::default())),
+                ]),
+            },
+        );
+        for i in 0..16usize {
+            let id = format!("55710000-0000-4000-8000-{i:012}");
+            let (pos, vel) = if i < 8 {
+                let pair = i / 2;
+                let side = if i % 2 == 0 { -0.7 } else { 0.7 };
+                let vx = if i % 2 == 0 { 4.0 } else { -4.0 };
+                ([side + pair as f32 * 5.0 - 7.5, 0.0, 0.0], [vx, 1.0])
+            } else {
+                let k = i - 8;
+                (
+                    [(k % 4) as f32 * 5.0 - 7.5, -5.0 - (k / 4) as f32 * 4.0, 0.0],
+                    [2.0, 3.0],
+                )
+            };
+            td_entities.insert(
+                id,
+                EntityDef {
+                    label: format!("TopDown {i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            "engine.transform3d@1".into(),
+                            json!(Transform {
+                                translation: pos,
+                                scale: [0.8, 0.8, 1.0],
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            RIGID_BODY2D.into(),
+                            json!(RigidBody2d {
+                                kind: BodyKind2d::Kinematic,
+                                lock_rotation: true,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            COLLIDER2D.into(),
+                            json!(Collider2d {
+                                shape: ColliderShape2d::Circle,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            crate::TOP_DOWN_CONTROLLER2D.into(),
+                            json!(crate::TopDownController2d::default()),
+                        ),
+                        (
+                            crate::TOP_DOWN_MOTOR2D.into(),
+                            json!(crate::TopDownMotor2d {
+                                desired_velocity: vel,
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            );
+        }
+        let td_scene = Scene {
+            schema_version: 1,
+            id: "55700000-0000-4000-8000-0000000000ff".into(),
+            label: "Parallel 2D top-down 1T vs MT".into(),
+            entities: td_entities,
+        };
+        let make_td = || {
+            let mut b = EngineBuilder::new();
+            b.add_plugin(Physics2dPlugin).unwrap();
+            b.build(td_scene.clone(), 202).unwrap()
+        };
+        let mut seq_td = make_td();
+        let mut par_td = make_td();
+        for _ in 0..25 {
+            crate::top_down::set_force_sequential_top_down_sweeps(true);
+            seq_td.step(InputState::default()).unwrap();
+            crate::top_down::set_force_sequential_top_down_sweeps(false);
+            par_td.step(InputState::default()).unwrap();
+            assert_eq!(seq_td.state_hash().unwrap(), par_td.state_hash().unwrap());
+        }
+        assert_eq!(
+            seq_td.checkpoint().unwrap().checksum,
+            par_td.checkpoint().unwrap().checksum
+        );
     }
 }

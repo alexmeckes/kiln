@@ -146,6 +146,7 @@ pub(super) fn solve(
             Vector::from_array(hit.point),
             true,
         );
+        physics.mark_body_dirty(handle);
     }
     Ok(state)
 }

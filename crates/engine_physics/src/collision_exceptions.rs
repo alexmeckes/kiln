@@ -63,6 +63,8 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
     }
     if mutated {
         state.invalidate_character_cache();
+        state.invalidate_live_validation();
+        state.contacts_synced_live = false;
     }
     state.collision_exceptions = next;
     Ok(())

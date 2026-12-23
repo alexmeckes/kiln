@@ -35,7 +35,9 @@ impl BatchStep {
     }
     pub fn publish(&mut self, state: &mut crate::PhysicsState) {
         for (id, body) in std::mem::take(&mut self.staged) {
-            *state.world.bodies.get_mut(state.links[&id].body).unwrap() = body;
+            let handle = state.links[&id].body;
+            *state.world.bodies.get_mut(handle).unwrap() = body;
+            state.mark_body_dirty(handle);
         }
     }
     pub fn target_slice(&self, state: &mut crate::PhysicsState, index: usize) {
@@ -52,7 +54,8 @@ impl BatchStep {
     }
     pub fn finish(&mut self, state: &mut crate::PhysicsState) {
         for (id, (record, member, original_type)) in &self.applied {
-            let body = &mut state.world.bodies[state.links[id].body];
+            let handle = state.links[id].body;
+            let body = &mut state.world.bodies[handle];
             let r = &mut self.controls.records[*record];
             let m = &mut r.result.as_mut().unwrap().members[*member];
             m.end = crate::rotation_move::observed(body.position());
@@ -62,6 +65,7 @@ impl BatchStep {
             body.set_body_type(*original_type, true);
             body.set_linvel(Vector::ZERO, true);
             body.set_angvel(Vector::ZERO, true);
+            state.mark_body_dirty(handle);
         }
     }
 }

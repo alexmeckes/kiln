@@ -148,6 +148,8 @@ pub(crate) fn reconcile(
     }
     if mutated {
         state.invalidate_character_cache();
+        state.invalidate_live_validation();
+        state.contacts_synced_live = false;
     }
     state.clean_no_physics_material = desired.is_empty();
     Ok(())

@@ -8,10 +8,15 @@ use serde_json::json;
 
 #[path = "top_down_motion.rs"]
 mod motion;
+#[cfg(test)]
+pub(crate) use motion::set_force_sequential_top_down_sweeps;
 pub(crate) use motion::{complete, step};
 
 pub const TOP_DOWN_CONTROLLER2D: &str = "engine.top_down_controller2d@1";
 pub const TOP_DOWN_MOTOR2D: &str = "engine.top_down_motor2d@1";
+/// Minimum active 2D top-down actor count before independent sweeps fan out
+/// across the persistent worker pool with deterministic conflict resolution.
+pub const PARALLEL_TOP_DOWN_THRESHOLD2D: usize = 8;
 pub const MAX_TOP_DOWN_MOTORS2D: usize = 64;
 pub const MAX_TOP_DOWN_SLIDES2D: usize = 8;
 

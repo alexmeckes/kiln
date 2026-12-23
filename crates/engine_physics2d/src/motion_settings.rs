@@ -71,21 +71,56 @@ pub(crate) fn validate_backend(
     Ok(())
 }
 pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
+    if !w.has_component_type::<BodyMotionSettings2d>()
+        && w.resource::<crate::state::PhysicsState>()
+            .unwrap()
+            .clean_no_motion_settings
+    {
+        return Ok(());
+    }
     // Only opted-in or formerly opted-in bodies need settings work. Do not
     // allocate a second full-body list for legacy scenes.
-    let mut desired: std::collections::BTreeMap<String, Option<BodyMotionSettings2d>> = w
-        .iter::<BodyMotionSettings2d>()
-        .map(|(id, settings)| (id.to_owned(), Some(settings.clone())))
-        .collect();
+    let mut desired: Vec<(
+        usize,
+        engine_core::EntityHandle,
+        Option<BodyMotionSettings2d>,
+    )> = {
+        let state = w.resource::<crate::state::PhysicsState>().unwrap();
+        w.iter_handles::<BodyMotionSettings2d>()
+            .map(|(handle, settings)| {
+                let id = w.entity_id(handle).unwrap();
+                let idx = state
+                    .links
+                    .index_by_handle_checked(handle, id)
+                    .expect("2D physics link for BodyMotionSettings2d");
+                (idx, handle, Some(settings.clone()))
+            })
+            .collect()
+    };
     let state = w.resource_mut::<crate::state::PhysicsState>().unwrap();
-    for (id, link) in &state.links {
-        if link.motion_settings.is_some() {
-            desired.entry(id.clone()).or_insert(None);
+    if !state.clean_no_motion_settings {
+        let before_len = desired.len();
+        for (idx, entry) in state.links.entries().iter().enumerate() {
+            if entry.value.motion_settings.is_some()
+                && let Some(handle) = entry.handle
+                && desired[..before_len]
+                    .binary_search_by_key(&idx, |&(i, _, _)| i)
+                    .is_err()
+            {
+                desired.push((idx, handle, None));
+            }
+        }
+        if desired.len() > before_len {
+            desired.sort_unstable_by_key(|&(idx, _, _)| idx);
         }
     }
+    if desired.is_empty() {
+        state.clean_no_motion_settings = true;
+        return Ok(());
+    }
     let mut updates = vec![];
-    for (id, settings) in desired {
-        let link = state.links.get_mut(&id).unwrap();
+    for (idx, handle, settings) in desired {
+        let link = &mut state.links.get_index_mut(idx).value;
         let s = settings.clone().unwrap_or_default();
         let changed = s != link.motion_settings.clone().unwrap_or_default();
         let body = &state.world.bodies[link.body];
@@ -105,7 +140,8 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
             }
         }
         if changed || before != (linear, angular) {
-            let body = &mut state.world.bodies[link.body];
+            let body_handle = link.body;
+            let body = &mut state.world.bodies[body_handle];
             if changed {
                 body.set_linear_damping(s.linear_damping);
                 body.set_angular_damping(s.angular_damping);
@@ -122,11 +158,20 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
             body.set_angvel(angular[2], changed);
             link.config.velocity = [linear[0], linear[1]];
             link.config.angular_velocity = angular[2];
-            updates.push((id, link.config.clone()));
+            updates.push((handle, link.config.clone()));
+            link.motion_settings = settings;
+            state.mark_body_dirty(body_handle);
+            state.invalidate_live_validation();
+            continue;
         }
-        link.motion_settings = settings;
+        if link.motion_settings != settings {
+            link.motion_settings = settings;
+            state.invalidate_live_validation();
+        }
     }
-    for (id, body) in updates {
+    state.clean_no_motion_settings = !state.links.values().any(|l| l.motion_settings.is_some());
+    for (handle, body) in updates {
+        let id = w.entity_id(handle).unwrap().to_owned();
         w.insert(&id, body)?;
     }
     Ok(())

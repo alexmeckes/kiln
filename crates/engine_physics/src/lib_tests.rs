@@ -968,3 +968,661 @@ fn wave50_character_query_cache_parity_invalidation_and_bounded_scratch() {
         );
     }
 }
+
+#[test]
+fn awake_physics3d_wake_on_impulse_teleport_collision_and_restore_parity() {
+    use engine_core::body_controls::BodyCommand;
+    use engine_core::deferred_commands::EntityLifetime;
+
+    const SLEEP_IMPULSE: &str = "55010000-0000-4000-8000-000000000001";
+    const SLEEP_TELEPORT: &str = "55010000-0000-4000-8000-000000000002";
+    const SLEEP_COLLIDE: &str = "55010000-0000-4000-8000-000000000003";
+    const PROJECTILE: &str = "55010000-0000-4000-8000-000000000004";
+
+    let mut entities = BTreeMap::new();
+    // 128 fixed static obstacles
+    for i in 0..128usize {
+        let id = format!("55020000-0000-4000-8000-{i:012}");
+        entities.insert(
+            id,
+            EntityDef {
+                label: format!("Fixed {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [(i % 16) as f32 * 4.0, -5.0, (i / 16) as f32 * 4.0],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: "fixed".into(),
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER.into(),
+                        json!(Collider {
+                            shape: "box".into(),
+                            sensor: false,
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+    // 64 sleeping-eligible zero-gravity dynamic bodies
+    for i in 0..64usize {
+        let id = format!("55030000-0000-4000-8000-{i:012}");
+        entities.insert(
+            id,
+            EntityDef {
+                label: format!("Sleeper {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [
+                                (i % 8) as f32 * 4.0 + 40.0,
+                                10.0,
+                                (i / 8) as f32 * 4.0 + 40.0,
+                            ],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: "dynamic".into(),
+                            gravity_scale: 0.0,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER.into(),
+                        json!(Collider {
+                            shape: "box".into(),
+                            sensor: false,
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+    // 3 designated sleeping test targets + 1 projectile placed clear of them initially
+    for (id, pos, vel) in [
+        (SLEEP_IMPULSE, [0.0, 20.0, 0.0], [0.0, 0.0, 0.0]),
+        (SLEEP_TELEPORT, [10.0, 20.0, 0.0], [0.0, 0.0, 0.0]),
+        (SLEEP_COLLIDE, [20.0, 20.0, 0.0], [0.0, 0.0, 0.0]),
+        (PROJECTILE, [20.0, 20.0, -25.0], [0.0, 0.0, 0.0]),
+    ] {
+        entities.insert(
+            id.into(),
+            EntityDef {
+                label: id.into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: pos,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: "dynamic".into(),
+                            gravity_scale: 0.0,
+                            velocity: vel,
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER.into(),
+                        json!(Collider {
+                            shape: "box".into(),
+                            sensor: false,
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+    // 4 continuously awake orbiting/moving bodies
+    for i in 0..4usize {
+        let id = format!("55040000-0000-4000-8000-{i:012}");
+        entities.insert(
+            id,
+            EntityDef {
+                label: format!("Awake {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [-20.0 - i as f32 * 5.0, 30.0, 0.0],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: "dynamic".into(),
+                            gravity_scale: 0.0,
+                            velocity: [0.0, 0.0, 3.0],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER.into(),
+                        json!(Collider {
+                            shape: "box".into(),
+                            sensor: false,
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "55000000-0000-4000-8000-000000000000".into(),
+        label: "Awake 3D physics wake and restore parity".into(),
+        entities,
+    };
+    let make = || {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder.build(scene.clone(), 55).unwrap()
+    };
+
+    let mut engine = make();
+    // Advance until zero-gravity stationary bodies fall asleep.
+    engine.advance(160, InputState::default()).unwrap();
+    for id in [SLEEP_IMPULSE, SLEEP_TELEPORT, SLEEP_COLLIDE] {
+        assert!(
+            body_motion(engine.world(), id).unwrap().sleeping,
+            "expected {id} to be sleeping before wake stimulus"
+        );
+    }
+
+    // 1. Wake-on-impulse via BodyCommand::Impulse
+    let imp_gen = body_motion(engine.world(), SLEEP_IMPULSE)
+        .unwrap()
+        .target
+        .generation;
+    engine = engine
+        .edited_candidate(|w| {
+            queue_body_command(
+                w,
+                &EntityLifetime {
+                    entity_id: SLEEP_IMPULSE.into(),
+                    generation: imp_gen,
+                },
+                BodyCommand::Impulse {
+                    impulse: [6.0, 0.0, 0.0],
+                    point: None,
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    engine.step(InputState::default()).unwrap();
+    assert!(!body_motion(engine.world(), SLEEP_IMPULSE).unwrap().sleeping);
+    assert!(
+        engine
+            .world()
+            .get::<Transform>(SLEEP_IMPULSE)
+            .unwrap()
+            .translation[0]
+            > 0.01
+    );
+    assert!(
+        engine
+            .world()
+            .get::<RigidBody>(SLEEP_IMPULSE)
+            .unwrap()
+            .velocity[0]
+            > 1.0
+    );
+
+    // 2. Wake-on-teleport via Transform edit
+    engine = engine
+        .edited_candidate(|w| {
+            let mut t = w.get::<Transform>(SLEEP_TELEPORT).unwrap().clone();
+            t.translation = [14.5, 22.0, -3.0];
+            w.insert(SLEEP_TELEPORT, t)
+        })
+        .unwrap();
+    engine.step(InputState::default()).unwrap();
+    let teleported_t = engine.world().get::<Transform>(SLEEP_TELEPORT).unwrap();
+    assert_eq!(teleported_t.translation, [14.5, 22.0, -3.0]);
+    let state = engine.world().resource::<PhysicsState>().unwrap();
+    let link = state.links.get(SLEEP_TELEPORT).unwrap();
+    let rapier_pos = state.world.bodies[link.body].translation().to_array();
+    assert!((rapier_pos[0] - 14.5).abs() < 1e-4);
+    assert!((rapier_pos[1] - 22.0).abs() < 1e-4);
+    assert!((rapier_pos[2] + 3.0).abs() < 1e-4);
+
+    // 3. Wake-on-collision via projectile moving into sleeping SLEEP_COLLIDE
+    let proj_gen = body_motion(engine.world(), PROJECTILE)
+        .unwrap()
+        .target
+        .generation;
+    engine = engine
+        .edited_candidate(|w| {
+            let mut t = w.get::<Transform>(PROJECTILE).unwrap().clone();
+            t.translation = [20.0, 20.0, -3.0];
+            w.insert(PROJECTILE, t)?;
+            queue_body_command(
+                w,
+                &EntityLifetime {
+                    entity_id: PROJECTILE.into(),
+                    generation: proj_gen,
+                },
+                BodyCommand::SetVelocity {
+                    linear: [0.0, 0.0, 15.0],
+                    angular: [0.0; 3],
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    engine.advance(20, InputState::default()).unwrap();
+    assert!(
+        !body_motion(engine.world(), SLEEP_COLLIDE).unwrap().sleeping,
+        "SLEEP_COLLIDE must wake on collision"
+    );
+    assert!(
+        engine
+            .world()
+            .get::<Transform>(SLEEP_COLLIDE)
+            .unwrap()
+            .translation[2]
+            > 0.1,
+        "SLEEP_COLLIDE ECS transform must advance after collision wake"
+    );
+
+    // 4. fast_restore + JSON restore parity across 30 continuation ticks
+    let fast_snap = engine.fast_snapshot().unwrap();
+    let json_cp: engine_core::Checkpoint =
+        serde_json::from_str(&serde_json::to_string(&engine.checkpoint().unwrap()).unwrap())
+            .unwrap();
+    let mut json_engine = make();
+    json_engine.restore(json_cp).unwrap();
+
+    let mut live_hashes = Vec::with_capacity(30);
+    for _ in 0..30 {
+        engine.step(InputState::default()).unwrap();
+        json_engine.step(InputState::default()).unwrap();
+        let h_live = engine.state_hash().unwrap();
+        assert_eq!(h_live, json_engine.state_hash().unwrap());
+        live_hashes.push(h_live);
+    }
+    let cp_live = engine.checkpoint().unwrap();
+    assert_eq!(cp_live.checksum, json_engine.checkpoint().unwrap().checksum);
+
+    engine.fast_restore(&fast_snap).unwrap();
+    for expected_hash in &live_hashes {
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(&engine.state_hash().unwrap(), expected_hash);
+    }
+    assert_eq!(cp_live.checksum, engine.checkpoint().unwrap().checksum);
+}
+
+#[test]
+fn parallel_character_vehicle_and_smoothing_exact_1t_mt_determinism() {
+    // Part A: 16 3D characters (>= PARALLEL_CHARACTER_THRESHOLD3D = 8),
+    // including head-on colliding pairs (triggering exact conflict fallback)
+    // and spaced characters (exercising the parallel path).
+    let mut char_entities = BTreeMap::new();
+    char_entities.insert(
+        "55100000-0000-4000-8000-000000000000".into(),
+        EntityDef {
+            label: "Floor".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [0.0, -1.0, 0.0],
+                        scale: [200.0, 2.0, 200.0],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "fixed".into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+            ]),
+        },
+    );
+    // 4 colliding pairs + 8 spaced characters = 16 active characters
+    for i in 0..16usize {
+        let id = format!("55110000-0000-4000-8000-{i:012}");
+        let (pos, vel, jump) = if i < 8 {
+            let pair = i / 2;
+            let side = if i % 2 == 0 { -0.65 } else { 0.65 };
+            let vx = if i % 2 == 0 { 4.0 } else { -4.0 };
+            ([side + pair as f32 * 6.0, 1.0, -10.0], [vx, 0.0], false)
+        } else {
+            let k = i - 8;
+            (
+                [(k % 4) as f32 * 5.0 - 7.5, 1.0, (k / 4) as f32 * 5.0 + 5.0],
+                [2.5, if k % 2 == 0 { 1.5 } else { -1.5 }],
+                k % 3 == 0,
+            )
+        };
+        char_entities.insert(
+            id,
+            EntityDef {
+                label: format!("Char {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: pos,
+                            scale: [0.8, 1.8, 0.8],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: "kinematic".into(),
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER.into(),
+                        json!(Collider {
+                            shape: "capsule".into(),
+                            sensor: false,
+                        }),
+                    ),
+                    (
+                        CHARACTER_CONTROLLER.into(),
+                        json!(CharacterController::default()),
+                    ),
+                    (
+                        CHARACTER_MOTOR.into(),
+                        json!(CharacterMotor {
+                            desired_velocity: vel,
+                            jump,
+                            ..Default::default()
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+    let char_scene = Scene {
+        schema_version: 1,
+        id: "55100000-0000-4000-8000-0000000000ff".into(),
+        label: "Parallel 3D characters 1T vs MT".into(),
+        entities: char_entities,
+    };
+    let make_char = || {
+        let mut b = EngineBuilder::new();
+        b.add_plugin(PhysicsPlugin).unwrap();
+        b.build(char_scene.clone(), 101).unwrap()
+    };
+    let mut seq_char = make_char();
+    let mut par_char = make_char();
+    for _ in 0..25 {
+        character::set_force_sequential_character_sweeps(true);
+        seq_char.step(InputState::default()).unwrap();
+        character::set_force_sequential_character_sweeps(false);
+        par_char.step(InputState::default()).unwrap();
+        assert_eq!(
+            seq_char.state_hash().unwrap(),
+            par_char.state_hash().unwrap()
+        );
+    }
+    assert_eq!(
+        seq_char.checkpoint().unwrap().checksum,
+        par_char.checkpoint().unwrap().checksum
+    );
+
+    // Part B: 6 vehicles x 4 wheels = 24 wheel queries (>= PARALLEL_QUERY_THRESHOLD3D)
+    // mixing Ray, Sphere, and Cylinder wheel contact shapes.
+    let mut veh_entities = BTreeMap::new();
+    veh_entities.insert(
+        "55200000-0000-4000-8000-000000000000".into(),
+        EntityDef {
+            label: "Road".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [0.0, -1.0, 0.0],
+                        scale: [200.0, 2.0, 200.0],
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "fixed".into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+            ]),
+        },
+    );
+    for i in 0..6usize {
+        let id = format!("55210000-0000-4000-8000-{i:012}");
+        let contact = match i % 3 {
+            0 => WheelContact::Ray,
+            1 => WheelContact::Sphere,
+            _ => WheelContact::Cylinder { width: 0.35 },
+        };
+        let wheels = [
+            [-0.7, 0.0, 0.9],
+            [0.7, 0.0, 0.9],
+            [-0.7, 0.0, -0.9],
+            [0.7, 0.0, -0.9],
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(w_idx, connection)| VehicleWheel {
+            contact: contact.clone(),
+            inertia: 1.0,
+            connection,
+            radius: 0.25,
+            suspension_length: 0.7,
+            spring: 1500.0,
+            damping: 100.0,
+            max_suspension_force: 2000.0,
+            friction: 1.5,
+            driven: true,
+            steering: w_idx < 2,
+        })
+        .collect();
+        let vehicle_comp = Vehicle {
+            drivetrain: None,
+            wheels,
+            engine_force: 120.0,
+            brake_force: 800.0,
+            max_steer: 0.6,
+            groups: CollisionGroups::default(),
+        };
+        veh_entities.insert(
+            id,
+            EntityDef {
+                label: format!("Car {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(Transform {
+                            translation: [i as f32 * 6.0 - 15.0, 0.9, 0.0],
+                            scale: [1.6, 0.6, 2.4],
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        RIGID_BODY.into(),
+                        json!(RigidBody {
+                            kind: "dynamic".into(),
+                            ..Default::default()
+                        }),
+                    ),
+                    (
+                        COLLIDER.into(),
+                        json!(Collider {
+                            shape: "box".into(),
+                            sensor: false,
+                        }),
+                    ),
+                    (VEHICLE.into(), json!(vehicle_comp)),
+                    (
+                        VEHICLE_CONTROL.into(),
+                        json!(VehicleControl {
+                            throttle: 0.6,
+                            steering: if i % 2 == 0 { 0.2 } else { -0.15 },
+                            ..Default::default()
+                        }),
+                    ),
+                ]),
+            },
+        );
+    }
+    let veh_scene = Scene {
+        schema_version: 1,
+        id: "55200000-0000-4000-8000-0000000000ff".into(),
+        label: "Parallel 3D vehicle wheel queries 1T vs MT".into(),
+        entities: veh_entities,
+    };
+    let make_veh = || {
+        let mut b = EngineBuilder::new();
+        b.add_plugin(PhysicsPlugin).unwrap();
+        b.build(veh_scene.clone(), 102).unwrap()
+    };
+    let mut seq_veh = make_veh();
+    let mut par_veh = make_veh();
+    for _ in 0..15 {
+        vehicle::set_force_sequential_vehicle_queries(true);
+        seq_veh.step(InputState::default()).unwrap();
+        vehicle::set_force_sequential_vehicle_queries(false);
+        par_veh.step(InputState::default()).unwrap();
+        assert_eq!(seq_veh.state_hash().unwrap(), par_veh.state_hash().unwrap());
+    }
+    assert_eq!(
+        seq_veh.checkpoint().unwrap().checksum,
+        par_veh.checkpoint().unwrap().checksum
+    );
+
+    // Part C: smooth_routes_batch with 16 routes (>= PARALLEL_SMOOTHING_THRESHOLD3D = 8)
+    let id_for = |n: usize| format!("55300000-0000-4000-8000-{n:012x}");
+    let mut mesh = engine_features::NavigationMesh {
+        regions: BTreeMap::new(),
+        portals: BTreeMap::new(),
+        links: BTreeMap::new(),
+    };
+    let clearance = engine_features::NavigationClearance {
+        radius: 0.5,
+        height: 2.0,
+    };
+    let grid_n = 6usize;
+    for z in 0..grid_n {
+        for x in 0..grid_n {
+            let region = 1 + z * grid_n + x;
+            let (left, right, bottom, top) = (x as f32, x as f32 + 1.0, z as f32, z as f32 + 1.0);
+            mesh.regions.insert(
+                id_for(region),
+                engine_features::NavigationRegion {
+                    vertices: vec![
+                        [left, 0.0, bottom],
+                        [left, 0.0, top],
+                        [right, 0.0, top],
+                        [right, 0.0, bottom],
+                    ],
+                    clearance,
+                },
+            );
+            for (exists, neighbor, endpoints) in [
+                (
+                    x + 1 < grid_n,
+                    region + 1,
+                    [[right, 0.0, bottom], [right, 0.0, top]],
+                ),
+                (
+                    z + 1 < grid_n,
+                    region + grid_n,
+                    [[left, 0.0, top], [right, 0.0, top]],
+                ),
+            ] {
+                if exists {
+                    mesh.portals.insert(
+                        id_for(10_000 + mesh.portals.len()),
+                        engine_features::NavigationPortal {
+                            from: id_for(region),
+                            to: id_for(neighbor),
+                            endpoints,
+                            bidirectional: true,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    let prepared = engine_features::PreparedNavigation::from_mesh(&mesh).unwrap();
+    let profile = engine_features::NavigationQueryProfile {
+        radius: 0.4,
+        height: 1.8,
+        max_slope_degrees: 45.0,
+    };
+    let settings = engine_features::NavigationPathSmoothing::default();
+    let routes: Vec<_> = (0..16usize)
+        .map(|i| {
+            let sx = 0.25 + (i % 4) as f32 * 0.4;
+            let sz = 0.25 + (i / 4) as f32 * 0.4;
+            let gx = 5.75 - (i % 4) as f32 * 0.4;
+            let gz = 5.75 - (i / 4) as f32 * 0.4;
+            let req = engine_features::NavigationRouteRequest {
+                traversal: None,
+                excluded_links: BTreeSet::new(),
+                start: [sx, 0.0, sz],
+                goal: [gx, 0.0, gz],
+                profile,
+                max_projection_distance: 1.0,
+                max_visited: 512,
+                excluded_regions: BTreeSet::new(),
+            };
+            prepared.route(&req).unwrap()
+        })
+        .collect();
+    let reqs: Vec<_> = routes.iter().map(|r| (r, settings)).collect();
+    let batch_paths = smooth_routes_batch(&prepared, &reqs).unwrap();
+    let seq_paths: Vec<_> = routes
+        .iter()
+        .map(|r| prepared.smooth_route(r, settings).unwrap())
+        .collect();
+    assert_eq!(batch_paths, seq_paths);
+}

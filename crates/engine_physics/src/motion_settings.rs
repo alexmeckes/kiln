@@ -174,8 +174,16 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
             body.set_angvel(Vector::from_array(angular), changed);
             link.config.velocity = linear;
             updates.push((handle, link.config.clone()));
+            let body_handle = link.body;
+            link.motion_settings = settings.map(Box::new);
+            state.mark_body_dirty(body_handle);
+            state.invalidate_live_validation();
+            continue;
         }
-        link.motion_settings = settings.map(Box::new);
+        if link.motion_settings.as_deref() != settings.as_ref() {
+            link.motion_settings = settings.map(Box::new);
+            state.invalidate_live_validation();
+        }
     }
     if !updates.is_empty() {
         state.invalidate_character_cache();

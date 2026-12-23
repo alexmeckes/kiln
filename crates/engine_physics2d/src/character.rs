@@ -9,11 +9,16 @@ use rapier2d::{
 mod motion;
 #[path = "character_queries.rs"]
 mod queries;
+#[cfg(test)]
+pub(crate) use motion::set_force_sequential_character_sweeps;
 pub(crate) use motion::step;
 use serde::{Deserialize, Serialize};
 
 pub const CHARACTER_CONTROLLER2D: &str = "engine.character_controller2d@1";
 pub const CHARACTER_MOTOR2D: &str = "engine.character_motor2d@1";
+/// Minimum active 2D character count before independent sweeps fan out across
+/// the persistent worker pool with deterministic conflict resolution.
+pub const PARALLEL_CHARACTER_THRESHOLD2D: usize = 8;
 pub const MAX_CHARACTERS2D: usize = 64;
 
 /// A contiguous horizontal one-way tile surface, identified by its first cell.

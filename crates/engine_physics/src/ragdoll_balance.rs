@@ -310,6 +310,7 @@ pub(super) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String
             p.world.bodies[root].apply_impulse(Vector::from_array(sample.impulse), true);
             p.world.bodies[root]
                 .apply_torque_impulse(Vector::from_array(sample.angular_impulse), true);
+            p.mark_body_dirty(root);
         }
         w.insert(&id, state)?;
     }

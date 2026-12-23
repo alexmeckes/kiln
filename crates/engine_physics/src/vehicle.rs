@@ -108,6 +108,26 @@ pub struct VehicleState {
     pub wheels: Vec<WheelReceipt>,
     pub velocity: [f32; 3],
 }
+#[cfg(test)]
+thread_local! {
+    static FORCE_SEQUENTIAL_VEHICLE_QUERIES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_force_sequential_vehicle_queries(force: bool) {
+    FORCE_SEQUENTIAL_VEHICLE_QUERIES.with(|cell| cell.set(force));
+}
+
+#[cfg(test)]
+fn force_sequential_vehicle_queries() -> bool {
+    FORCE_SEQUENTIAL_VEHICLE_QUERIES.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+fn force_sequential_vehicle_queries() -> bool {
+    false
+}
+
 fn validate(v: &Vehicle) -> Result<(), String> {
     drive::validate(v)?;
     if !(2..=8).contains(&v.wheels.len())
@@ -335,6 +355,34 @@ pub(crate) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String
             .bodies
             .propagate_modified_body_positions_to_colliders(&mut p.world.colliders);
     }
+    // Pre-collect all active vehicle poses and wheel queries (impulses never alter
+    // collider poses prior to `step_solver`), then evaluate the read-only spatial
+    // query batch deterministically across the persistent worker pool above threshold.
+    enum WheelQueryKind {
+        Ray {
+            query: RayQuery3d,
+            radius: f32,
+            suspension_length: f32,
+        },
+        Shape {
+            query: ShapeCastQuery3d,
+            geometry: Option<SharedShape>,
+            suspension_length: f32,
+        },
+    }
+    struct PreparedVehicle {
+        id: String,
+        v: Vehicle,
+        c: VehicleControl,
+        old: VehicleState,
+        pose: Pose,
+        q: Quat,
+        up: Vec3,
+        drivetrain: Option<VehicleDriveFrame>,
+        wheel_offset: usize,
+    }
+    let mut prepared = Vec::with_capacity(active_vehicles.len());
+    let mut wheel_queries = Vec::new();
     for id in active_vehicles {
         let v = w.get::<Vehicle>(&id).unwrap().clone();
         let c = w.get::<VehicleControl>(&id).cloned().unwrap_or_default();
@@ -361,7 +409,135 @@ pub(crate) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String
         } else {
             None
         };
-        let mut receipts = vec![];
+        let wheel_offset = wheel_queries.len();
+        for wheel in &v.wheels {
+            let origin = Vec3::from_array(pose.translation.to_array())
+                + q * Vec3::from_array(wheel.connection);
+            let steer = if wheel.steering {
+                c.steering * v.max_steer
+            } else {
+                0.
+            };
+            match wheel.contact {
+                WheelContact::Ray => {
+                    wheel_queries.push(WheelQueryKind::Ray {
+                        query: RayQuery3d {
+                            origin: origin.to_array(),
+                            direction: (-up).to_array(),
+                            max_distance: wheel.suspension_length + wheel.radius,
+                            memberships: v.groups.memberships,
+                            filter: v.groups.filter,
+                            excluded_entities: vec![id.clone()],
+                            ..Default::default()
+                        },
+                        radius: wheel.radius,
+                        suspension_length: wheel.suspension_length,
+                    });
+                }
+                _ => {
+                    let rotation = q
+                        * Quat::from_rotation_y(steer)
+                        * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+                    let geometry = match wheel.contact {
+                        WheelContact::Cylinder { width } => {
+                            Some(SharedShape::cylinder(width * 0.5, wheel.radius))
+                        }
+                        _ => None,
+                    };
+                    wheel_queries.push(WheelQueryKind::Shape {
+                        query: ShapeCastQuery3d {
+                            query: ShapeQuery3d {
+                                shape: ConvexShape3d::Sphere {
+                                    radius: wheel.radius,
+                                },
+                                position: origin.to_array(),
+                                rotation: rotation.to_array(),
+                                filter: QueryFilter3d {
+                                    memberships: v.groups.memberships,
+                                    filter: v.groups.filter,
+                                    excluded_entities: vec![id.clone()],
+                                    ..Default::default()
+                                },
+                            },
+                            direction: (-up).to_array(),
+                            max_distance: wheel.suspension_length,
+                        },
+                        geometry,
+                        suspension_length: wheel.suspension_length,
+                    });
+                }
+            }
+        }
+        prepared.push(PreparedVehicle {
+            id,
+            v,
+            c,
+            old,
+            pose,
+            q,
+            up,
+            drivetrain,
+            wheel_offset,
+        });
+    }
+    type WheelHit = Option<(String, [f32; 3], [f32; 3], f32)>;
+    let mut wheel_hits: Vec<WheelHit> = {
+        let scene = QueryScene::from_world(w)?;
+        let eval_wheel = |spec: &WheelQueryKind| -> Result<WheelHit, String> {
+            match spec {
+                WheelQueryKind::Ray {
+                    query,
+                    radius,
+                    suspension_length,
+                } => Ok(scene.filtered_ray_cast_unchecked(query)?.map(|hit| {
+                    (
+                        hit.entity_id,
+                        hit.point,
+                        hit.normal,
+                        (hit.distance - *radius).clamp(0., *suspension_length),
+                    )
+                })),
+                WheelQueryKind::Shape {
+                    query,
+                    geometry,
+                    suspension_length,
+                } => Ok(scene
+                    .shape_cast_with_geometry_unchecked(query, geometry.clone())?
+                    .map(|hit| {
+                        (
+                            hit.entity_id,
+                            hit.point,
+                            hit.normal,
+                            hit.distance.clamp(0., *suspension_length),
+                        )
+                    })),
+            }
+        };
+        if force_sequential_vehicle_queries() || wheel_queries.len() < PARALLEL_QUERY_THRESHOLD3D {
+            wheel_queries
+                .iter()
+                .map(eval_wheel)
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            let min_chunk = (wheel_queries.len() / crate::parallel::worker_count()).max(4);
+            crate::parallel::try_map_indexed(wheel_queries.len(), min_chunk, |idx| {
+                eval_wheel(&wheel_queries[idx])
+            })?
+        }
+    };
+    for PreparedVehicle {
+        id,
+        v,
+        c,
+        old,
+        pose,
+        q,
+        up,
+        drivetrain,
+        wheel_offset,
+    } in prepared
+    {
+        let mut receipts = Vec::with_capacity(v.wheels.len());
         for (index, wheel) in v.wheels.iter().enumerate() {
             let origin = Vec3::from_array(pose.translation.to_array())
                 + q * Vec3::from_array(wheel.connection);
@@ -386,68 +562,7 @@ pub(crate) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String
                 rotation: old.wheels[index].rotation,
                 steering: steer,
             };
-            let hit = match wheel.contact {
-                WheelContact::Ray => filtered_ray_cast(
-                    w,
-                    &RayQuery3d {
-                        origin: origin.to_array(),
-                        direction: (-up).to_array(),
-                        max_distance: wheel.suspension_length + wheel.radius,
-                        memberships: v.groups.memberships,
-                        filter: v.groups.filter,
-                        excluded_entities: vec![id.clone()],
-                        ..Default::default()
-                    },
-                )?
-                .map(|hit| {
-                    (
-                        hit.entity_id,
-                        hit.point,
-                        hit.normal,
-                        (hit.distance - wheel.radius).clamp(0., wheel.suspension_length),
-                    )
-                }),
-                _ => {
-                    let rotation = q
-                        * Quat::from_rotation_y(steer)
-                        * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
-                    let geometry = match wheel.contact {
-                        WheelContact::Cylinder { width } => {
-                            Some(SharedShape::cylinder(width * 0.5, wheel.radius))
-                        }
-                        _ => None,
-                    };
-                    queries::shape_cast_geometry(
-                        w,
-                        &ShapeCastQuery3d {
-                            query: ShapeQuery3d {
-                                shape: ConvexShape3d::Sphere {
-                                    radius: wheel.radius,
-                                },
-                                position: origin.to_array(),
-                                rotation: rotation.to_array(),
-                                filter: QueryFilter3d {
-                                    memberships: v.groups.memberships,
-                                    filter: v.groups.filter,
-                                    excluded_entities: vec![id.clone()],
-                                    ..Default::default()
-                                },
-                            },
-                            direction: (-up).to_array(),
-                            max_distance: wheel.suspension_length,
-                        },
-                        geometry,
-                    )?
-                    .map(|hit| {
-                        (
-                            hit.entity_id,
-                            hit.point,
-                            hit.normal,
-                            hit.distance.clamp(0., wheel.suspension_length),
-                        )
-                    })
-                }
-            };
+            let hit = wheel_hits[wheel_offset + index].take();
             if let Some((hit_entity, hit_point, hit_normal, hit_length)) = hit {
                 let n = Vec3::from_array(hit_normal);
                 let alignment = n.dot(up);
@@ -507,6 +622,8 @@ pub(crate) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String
                     );
                     p.world.bodies[chassis].apply_impulse_at_point(impulse, point, true);
                     p.world.bodies[ground].apply_impulse_at_point(-impulse, point, true);
+                    p.mark_body_dirty(chassis);
+                    p.mark_body_dirty(ground);
                 }
             }
             receipts.push(r);

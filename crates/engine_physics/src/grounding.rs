@@ -235,47 +235,76 @@ fn sample(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     if !w.has_component_type::<GroundProbe>() {
         return Ok(());
     }
-    // Compute all query results before publishing any animation controls.
-    let mut samples = Vec::new();
+    // Compute all query results in a single deterministic batch before publishing any animation controls.
+    struct PendingProbe {
+        id: String,
+        probe: GroundProbe,
+        body_frame: Transform,
+        previous: Option<GroundAnchor>,
+        ray_slot: Option<usize>,
+    }
+    let backend = w
+        .resource::<PhysicsState>()
+        .ok_or("Missing physics backend")?;
+    let mut pending = Vec::new();
+    let mut rays = Vec::new();
     for (view, p) in w.iter_views_with::<GroundProbe>() {
         let id = view.id();
-        let backend = w
-            .resource::<PhysicsState>()
-            .ok_or("Missing physics backend")?;
         let t = backend
             .links
             .get(&p.body)
             .ok_or("Ground body is not admitted to physics")?
             .last_transform
             .clone();
-        let hit = if p.enabled {
-            filtered_ray_cast(w, &query(p, &t))?
+        let ray_slot = if p.enabled {
+            let slot = rays.len();
+            rays.push(query(p, &t));
+            Some(slot)
         } else {
             None
         };
+        let previous = view
+            .get::<GroundProbeState>()
+            .filter(|s| &s.sampled == p)
+            .and_then(|s| s.anchor.clone());
+        pending.push(PendingProbe {
+            id: id.to_owned(),
+            probe: p.clone(),
+            body_frame: t,
+            previous,
+            ray_slot,
+        });
+    }
+    let mut ray_hits = if rays.is_empty() {
+        Vec::new()
+    } else {
+        filtered_ray_cast_batch(w, &rays)?
+    };
+    let backend = w
+        .resource::<PhysicsState>()
+        .ok_or("Missing physics backend")?;
+    let mut samples = Vec::with_capacity(pending.len());
+    for item in pending {
+        let hit = item.ray_slot.and_then(|slot| ray_hits[slot].take());
         let surface_frame = hit.as_ref().map(|h| {
             let mut t = backend.links[&h.entity_id].last_transform.clone();
             t.scale = [1.; 3];
             t
         });
-        let previous = view
-            .get::<GroundProbeState>()
-            .filter(|s| &s.sampled == p)
-            .and_then(|s| s.anchor.clone());
         let mut s = GroundProbeState {
-            sampled: p.clone(),
+            sampled: item.probe,
             tick: w.tick(),
-            body_frame: t,
+            body_frame: item.body_frame,
             hit,
             surface_frame,
-            previous,
+            previous: item.previous,
             anchor: None,
             contact: None,
             normal: [0., 1., 0.],
         };
         (s.anchor, s.contact, s.normal) = resolve(&s)?;
         validate_state(&s)?;
-        samples.push((id.to_owned(), s));
+        samples.push((item.id, s));
     }
     for (id, s) in samples {
         let plant = w.get_mut::<FootPlant>(&id).unwrap();

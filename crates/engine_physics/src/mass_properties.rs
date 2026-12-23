@@ -180,6 +180,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     }
     if mutated {
         state.invalidate_character_cache();
+        state.invalidate_live_validation();
     }
     state.clean_no_mass_properties = !state.links.values().any(|l| l.mass_properties.is_some());
     Ok(())

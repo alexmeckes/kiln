@@ -6,7 +6,31 @@ use rapier3d::parry::query::ShapeCastOptions;
 
 pub const CHARACTER_CONTROLLER: &str = "engine.character_controller@1";
 pub const CHARACTER_MOTOR: &str = "engine.character_motor@1";
+/// Minimum active character count before independent 3D character sweeps fan out
+/// across the persistent worker pool with deterministic conflict resolution.
+pub const PARALLEL_CHARACTER_THRESHOLD3D: usize = 8;
 const MAX_CHARACTERS: usize = 128;
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_SEQUENTIAL_CHARACTER_SWEEPS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_force_sequential_character_sweeps(force: bool) {
+    FORCE_SEQUENTIAL_CHARACTER_SWEEPS.with(|cell| cell.set(force));
+}
+
+#[cfg(test)]
+fn force_sequential_character_sweeps() -> bool {
+    FORCE_SEQUENTIAL_CHARACTER_SWEEPS.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+fn force_sequential_character_sweeps() -> bool {
+    false
+}
 
 /// Controller distances are world meters, angles radians, and speeds meters/second.
 /// The collider's transform defines capsule diameter (X=Z) and total height (Y).
@@ -440,6 +464,401 @@ pub(super) fn step(
     result
 }
 
+struct CharacterSweepOutcome {
+    motor: CharacterMotor,
+    destination: Pose,
+    jumped: bool,
+    landed: bool,
+    motion_receipt: Option<character_motion::PendingMotion>,
+    push_velocity: Vector,
+    push_collisions: Vec<rapier3d::control::CharacterCollision>,
+    start_aabb: Aabb,
+    end_aabb: Aabb,
+    query_envelope: Aabb,
+    moved: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_character_sweep(
+    physics: &PhysicsState,
+    query_bvh: &Bvh,
+    cache_bodies: &RigidBodySet,
+    cache_colliders: &ColliderSet,
+    end_geometry: Option<&(ColliderSet, Bvh)>,
+    platforms: &[String],
+    commanded_platforms: bool,
+    has_collision_exceptions: bool,
+    input: &CharacterStepInput,
+    dt: f32,
+) -> Result<CharacterSweepOutcome, String> {
+    let entity_handle = input.handle;
+    let id = input.id.as_str();
+    let config = &input.config;
+    let mut motor = input.motor.clone();
+    let motion = &input.motion;
+    let frame = &input.frame;
+    let push = &input.push;
+    let link = physics
+        .links
+        .get_by_handle_checked(entity_handle, id)
+        .expect("character physics link");
+    let handle = link.body;
+    let shape = physics.world.colliders[link.collider].shape();
+    let start = *physics.world.bodies[handle].position();
+    let start_aabb = shape.compute_aabb(&start);
+    let up = frame
+        .as_ref()
+        .map_or(Vector::Y, |frame| Vector::from_array(frame.up().to_array()));
+    let min_slope_cos = angle_cos(config.max_slope_angle);
+    let mut controller = controller(config, link.last_transform.scale[0], up);
+    let mut excluded = motor
+        .blocked_platform
+        .as_ref()
+        .and_then(|id| physics.links.get(id))
+        .map(|l| l.collider);
+    if let Some(handle) = excluded
+        && !cache_colliders[handle]
+            .compute_aabb()
+            .intersects(&start_aabb)
+    {
+        excluded = None;
+        motor.blocked_platform = None;
+    }
+    motor.pushed_by = None;
+    motor.requested_carry = [0.; 3];
+    motor.applied_carry = [0.; 3];
+    motor.carry_blocked = false;
+    let pair_exclusions = if has_collision_exceptions {
+        crate::collision_exceptions::excluded_colliders(physics, id)
+    } else {
+        BTreeSet::new()
+    };
+    let pair_exclusions = &pair_exclusions;
+    let has_pair_exclusions = !pair_exclusions.is_empty();
+    let mut push_collisions = Vec::new();
+    let mut push_velocity = Vector::ZERO;
+    let (translation, normal, ceiling, jumped, mid_position, sweep_pad) = {
+        let not_blocked = move |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
+            Some(h) != excluded
+                && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
+        };
+        let queries = QueryPipeline {
+            dispatcher: physics.world.narrow_phase.query_dispatcher(),
+            bvh: query_bvh,
+            bodies: cache_bodies,
+            colliders: cache_colliders,
+            filter: QueryFilter::default()
+                .groups(physics.world.colliders[link.collider].collision_groups())
+                .exclude_rigid_body(handle)
+                .exclude_sensors()
+                .predicate(&not_blocked),
+        };
+        let unpenetrated = controller.move_shape(dt, &queries, shape, &start, Vector::ZERO, |_| {});
+        let mut position = Pose::from_translation(unpenetrated.translation) * start;
+        let support = support_normal(&queries, shape, &position, config, up, min_slope_cos);
+        let supported = support.is_some();
+        let jumped = motor.jump && supported && motor.vertical_velocity <= 0.;
+        if jumped {
+            motor.vertical_velocity = config.jump_speed;
+        } else if supported && motor.vertical_velocity <= 0. {
+            // Fresh walkable support cancels gravity. Feeding a downward
+            // component into Rapier's slope decomposition every grounded
+            // tick can turn a nearly-unit floor normal into a negative
+            // roundoff residual and incorrectly discard planar movement.
+            // Ground snap follows descending terrain; losing support
+            // resumes gravity on the next tick. Solid sweeps stay active.
+            motor.vertical_velocity = 0.;
+        } else {
+            motor.vertical_velocity =
+                (motor.vertical_velocity - config.gravity * dt).max(-config.max_fall_speed);
+        }
+        let desired_translation = if let Some(request) = motion {
+            Vector::new(
+                request.displacement[0],
+                motor.vertical_velocity * dt,
+                request.displacement[2],
+            )
+        } else {
+            // Preserve the existing velocity branch and multiplication
+            // order exactly when explicit displacement mode is absent.
+            let planar =
+                glam::Vec2::from_array(motor.desired_velocity).clamp_length_max(config.max_speed);
+            let velocity = Vector::new(planar.x, motor.vertical_velocity, planar.y);
+            frame
+                .as_ref()
+                .map_or(velocity, |frame| frame.vector(velocity))
+                * dt
+        };
+        let mut carry = Vector::ZERO;
+        let mut carry_request_len = 0.0f32;
+        if !jumped
+            && !platforms.is_empty()
+            && motor.vertical_velocity <= 0.
+            && let Some((support_handle, _)) = support
+            && let Some(platform_id) = physics
+                .collider_entity(support_handle)
+                .filter(|pid| platforms.binary_search_by(|p| p.as_str().cmp(pid)).is_ok())
+            && let Some(platform_link) = physics.links.get(platform_id)
+        {
+            let platform_body = &physics.world.bodies[platform_link.body];
+            let policy = platform_link
+                .platform_policy
+                .as_ref()
+                .ok_or("Platform policy missing")?;
+            let requested = if platform_body.body_type() == RigidBodyType::KinematicPositionBased {
+                let local = platform_body
+                    .position()
+                    .inverse_transform_point(position.translation);
+                platform_body.next_position().transform_point(local) - position.translation
+            } else if policy.rotating && policy.yaw_speed != 0. {
+                let local = platform_body
+                    .position()
+                    .inverse_transform_point(position.translation);
+                platform_body
+                    .predict_position_using_velocity(dt)
+                    .transform_point(local)
+                    - position.translation
+            } else {
+                Vector::from_array(platform_link.config.velocity) * dt
+            };
+            carry_request_len += requested.length();
+            motor.requested_carry = requested.to_array();
+            let not_support = move |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
+                h != support_handle
+                    && Some(h) != excluded
+                    && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
+            };
+            let carry_queries = QueryPipeline {
+                filter: queries.filter.predicate(&not_support),
+                ..queries
+            };
+            let mut carry_controller = controller;
+            if policy.rotating {
+                carry_controller.snap_to_ground = None;
+                carry_controller.autostep = None;
+            }
+            carry = if requested == Vector::ZERO {
+                Vector::ZERO
+            } else if platform_body.body_type() == RigidBodyType::KinematicPositionBased
+                && platform_body.angvel() != Vector::ZERO
+            {
+                let angle = platform_body.angvel().length() * dt;
+                let radius = (position.translation - platform_body.translation()).length();
+                let max_angle = if radius > 0. {
+                    (2. * config.skin_width / radius).sqrt().min(0.01)
+                } else {
+                    0.01
+                };
+                let segments = (angle / max_angle).ceil().max(1.) as u32;
+                if segments > 32 {
+                    return Err("Commanded platform carry exceeds 32 arc segments".into());
+                }
+                let local = platform_body
+                    .position()
+                    .inverse_transform_point(position.translation);
+                let mut carried = Vector::ZERO;
+                for segment in 1..=segments {
+                    let desired = if segment == segments {
+                        requested
+                    } else {
+                        platform_body
+                            .predict_position_using_velocity(dt * segment as f32 / segments as f32)
+                            .transform_point(local)
+                            - position.translation
+                    };
+                    let at = Pose::from_translation(carried) * position;
+                    let remaining = desired - carried;
+                    let applied = carry_controller
+                        .move_shape(
+                            dt / segments as f32,
+                            &carry_queries,
+                            shape,
+                            &at,
+                            remaining,
+                            |_| {},
+                        )
+                        .translation;
+                    carried += applied;
+                    if (remaining - applied).length() > 0.001 {
+                        break;
+                    }
+                }
+                carried
+            } else {
+                carry_controller
+                    .move_shape(dt, &carry_queries, shape, &position, requested, |_| {})
+                    .translation
+            };
+            motor.applied_carry = carry.to_array();
+            motor.carry_blocked = (requested - carry).length() > 0.001;
+            if motor.carry_blocked {
+                motor.blocked_platform = Some(platform_id.to_owned());
+                excluded = Some(support_handle);
+            }
+            position = Pose::from_translation(carry) * position;
+        }
+        if commanded_platforms {
+            let mut push_excluded = pair_exclusions.clone();
+            if let Some(h) = excluded {
+                push_excluded.insert(h.into_raw_parts());
+            }
+            if !jumped && let Some((h, _)) = support {
+                push_excluded.insert(h.into_raw_parts());
+            }
+            if let Some((platform_id, requested)) = crate::platform_motion::swept_push(
+                physics,
+                id,
+                &position,
+                desired_translation / dt,
+                dt,
+                &push_excluded,
+                config.skin_width,
+            )? {
+                carry_request_len += requested.length();
+                let pushing = physics.links[&platform_id].collider;
+                let not_push = |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
+                    h != pushing
+                        && Some(h) != excluded
+                        && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
+                };
+                let push_queries = QueryPipeline {
+                    filter: queries.filter.predicate(&not_push),
+                    ..queries
+                };
+                let mut push_control = controller;
+                push_control.snap_to_ground = None;
+                push_control.autostep = None;
+                let applied = push_control
+                    .move_shape(dt, &push_queries, shape, &position, requested, |_| {})
+                    .translation;
+                motor.pushed_by = Some(platform_id.clone());
+                motor.requested_carry =
+                    (Vector::from_array(motor.requested_carry) + requested).to_array();
+                motor.applied_carry =
+                    (Vector::from_array(motor.applied_carry) + applied).to_array();
+                motor.carry_blocked = (Vector::from_array(motor.requested_carry)
+                    - Vector::from_array(motor.applied_carry))
+                .length()
+                    > 0.001;
+                if (requested - applied).length() > 0.001 {
+                    motor.blocked_platform = Some(platform_id);
+                    excluded = Some(pushing);
+                }
+                position = Pose::from_translation(applied) * position;
+                carry += applied;
+            }
+        }
+        let not_blocked_end = |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
+            Some(h) != excluded
+                && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
+        };
+        let queries = QueryPipeline {
+            bvh: end_geometry.map_or(query_bvh, |(_, bvh)| bvh),
+            colliders: end_geometry.map_or(cache_colliders, |(colliders, _)| colliders),
+            filter: QueryFilter::default()
+                .groups(physics.world.colliders[link.collider].collision_groups())
+                .exclude_rigid_body(handle)
+                .exclude_sensors()
+                .predicate(&not_blocked_end),
+            ..queries
+        };
+        if motor.vertical_velocity > 0. {
+            controller.snap_to_ground = None;
+        }
+        if push.is_some() {
+            push_velocity = desired_translation / dt;
+        }
+        let mut ceiling = false;
+        let moved = controller.move_shape(
+            dt,
+            &queries,
+            shape,
+            &position,
+            desired_translation,
+            |collision| {
+                if push.is_some() {
+                    push_collisions.push(collision);
+                }
+                if collision.hit.normal1.dot(up) < -0.1 {
+                    ceiling = true;
+                }
+            },
+        );
+        let end = Pose::from_translation(moved.translation) * position;
+        let normal = if motor.vertical_velocity <= 0. {
+            support_normal(&queries, shape, &end, config, up, min_slope_cos)
+        } else {
+            None
+        };
+        let sweep_pad = desired_translation.length()
+            + carry_request_len
+            + config.step_height
+            + config.ground_snap
+            + config.skin_width
+            + 0.1;
+        (
+            unpenetrated.translation + carry + moved.translation,
+            normal,
+            ceiling,
+            jumped,
+            position,
+            sweep_pad,
+        )
+    };
+    let landed = !motor.grounded && normal.is_some();
+    motor.jump = false;
+    motor.grounded = normal.is_some();
+    // Rotated Rapier collider frames can return a support normal a few
+    // ulps outside [-1,1]. Publish a normalized producer observation;
+    // retain strict authored/checkpoint validation instead of weakening it.
+    motor.ground_normal = match normal {
+        Some((_, normal)) => glam::Vec3::from_array(normal.to_array())
+            .try_normalize()
+            .ok_or("Invalid physical support normal")?
+            .to_array(),
+        None => [0.; 3],
+    };
+    motor.support =
+        normal.and_then(|(handle, _)| physics.collider_entity(handle).map(str::to_owned));
+    if motor.grounded || (ceiling && motor.vertical_velocity > 0.) {
+        motor.vertical_velocity = 0.;
+    }
+    motor.applied_velocity = (translation / dt).to_array();
+    let mut destination = Pose::from_translation(translation) * start;
+    let motion_receipt = motion.as_ref().map(|request| {
+        let rotation =
+            character_motion::turned_rotation(start.rotation.to_array(), request.delta_yaw);
+        destination.rotation =
+            Rotation::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]);
+        character_motion::PendingMotion {
+            handle: entity_handle,
+            id: id.to_owned(),
+            request: request.clone(),
+            start_translation: start.translation.to_array(),
+            start_rotation: start.rotation.to_array(),
+        }
+    });
+    let end_aabb = shape.compute_aabb(&destination);
+    let mid_aabb = shape.compute_aabb(&mid_position);
+    let query_envelope = start_aabb
+        .merged(&mid_aabb)
+        .merged(&end_aabb)
+        .loosened(sweep_pad);
+    Ok(CharacterSweepOutcome {
+        motor,
+        destination,
+        jumped,
+        landed,
+        motion_receipt,
+        push_velocity,
+        push_collisions,
+        start_aabb,
+        end_aabb,
+        query_envelope,
+        moved: destination != start,
+    })
+}
+
 fn step_with_scratch(
     world: &mut EngineWorld,
     context: &TickContext,
@@ -562,406 +981,142 @@ fn step_with_scratch(
                     == RigidBodyType::KinematicPositionBased
             });
         let has_collision_exceptions = !physics.collision_exceptions.is_empty();
-        for CharacterStepInput {
-            handle: entity_handle,
-            id,
-            config,
-            mut motor,
-            motion,
-            frame,
-            push,
-        } in scratch.inputs.drain(..)
-        {
-            let link = physics
-                .links
-                .get_by_handle_checked(entity_handle, &id)
-                .expect("character physics link");
-            let handle = link.body;
-            let shape = physics.world.colliders[link.collider].shape();
-            let start = *physics.world.bodies[handle].position();
-            let up = frame
-                .as_ref()
-                .map_or(Vector::Y, |frame| Vector::from_array(frame.up().to_array()));
-            let min_slope_cos = angle_cos(config.max_slope_angle);
-            let mut controller = controller(&config, link.last_transform.scale[0], up);
-            let mut excluded = motor
-                .blocked_platform
-                .as_ref()
-                .and_then(|id| physics.links.get(id))
-                .map(|l| l.collider);
-            if let Some(handle) = excluded
-                && !cache.colliders[handle]
-                    .compute_aabb()
-                    .intersects(&shape.compute_aabb(&start))
-            {
-                excluded = None;
-                motor.blocked_platform = None;
-            }
-            motor.pushed_by = None;
-            motor.requested_carry = [0.; 3];
-            motor.applied_carry = [0.; 3];
-            motor.carry_blocked = false;
-            let pair_exclusions = if has_collision_exceptions {
-                crate::collision_exceptions::excluded_colliders(physics, &id)
-            } else {
-                BTreeSet::new()
-            };
-            let pair_exclusions = &pair_exclusions;
-            let has_pair_exclusions = !pair_exclusions.is_empty();
-            scratch.push_collisions.clear();
-            let mut push_velocity = Vector::ZERO;
-            let (translation, normal, ceiling, jumped) = {
-                let not_blocked = move |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
-                    Some(h) != excluded
-                        && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
-                };
-                let queries = QueryPipeline {
-                    dispatcher: physics.world.narrow_phase.query_dispatcher(),
-                    bvh: &query_bvh,
-                    bodies: &cache.bodies,
-                    colliders: &cache.colliders,
-                    filter: QueryFilter::default()
-                        .groups(physics.world.colliders[link.collider].collision_groups())
-                        .exclude_rigid_body(handle)
-                        .exclude_sensors()
-                        .predicate(&not_blocked),
-                };
-                let unpenetrated = controller.move_shape(
-                    context.dt,
-                    &queries,
-                    shape,
-                    &start,
-                    Vector::ZERO,
-                    |_| {},
-                );
-                let mut position = Pose::from_translation(unpenetrated.translation) * start;
-                let support =
-                    support_normal(&queries, shape, &position, &config, up, min_slope_cos);
-                let supported = support.is_some();
-                let jumped = motor.jump && supported && motor.vertical_velocity <= 0.;
-                if jumped {
-                    motor.vertical_velocity = config.jump_speed;
-                } else if supported && motor.vertical_velocity <= 0. {
-                    // Fresh walkable support cancels gravity. Feeding a downward
-                    // component into Rapier's slope decomposition every grounded
-                    // tick can turn a nearly-unit floor normal into a negative
-                    // roundoff residual and incorrectly discard planar movement.
-                    // Ground snap follows descending terrain; losing support
-                    // resumes gravity on the next tick. Solid sweeps stay active.
-                    motor.vertical_velocity = 0.;
-                } else {
-                    motor.vertical_velocity = (motor.vertical_velocity
-                        - config.gravity * context.dt)
-                        .max(-config.max_fall_speed);
-                }
-                let desired_translation = if let Some(request) = &motion {
-                    Vector::new(
-                        request.displacement[0],
-                        motor.vertical_velocity * context.dt,
-                        request.displacement[2],
-                    )
-                } else {
-                    // Preserve the existing velocity branch and multiplication
-                    // order exactly when explicit displacement mode is absent.
-                    let planar = glam::Vec2::from_array(motor.desired_velocity)
-                        .clamp_length_max(config.max_speed);
-                    let velocity = Vector::new(planar.x, motor.vertical_velocity, planar.y);
-                    frame
-                        .as_ref()
-                        .map_or(velocity, |frame| frame.vector(velocity))
-                        * context.dt
-                };
-                let mut carry = Vector::ZERO;
-                if !jumped
-                    && !platforms.is_empty()
-                    && motor.vertical_velocity <= 0.
-                    && let Some((support_handle, _)) = support
-                    && let Some(platform_id) = physics
-                        .collider_entity(support_handle)
-                        .filter(|pid| platforms.binary_search_by(|p| p.as_str().cmp(pid)).is_ok())
-                    && let Some(platform_link) = physics.links.get(platform_id)
-                {
-                    let platform_body = &physics.world.bodies[platform_link.body];
-                    let policy = platform_link
-                        .platform_policy
-                        .as_ref()
-                        .ok_or("Platform policy missing")?;
-                    let requested = if platform_body.body_type()
-                        == RigidBodyType::KinematicPositionBased
-                    {
-                        let local = platform_body
-                            .position()
-                            .inverse_transform_point(position.translation);
-                        platform_body.next_position().transform_point(local) - position.translation
-                    } else if policy.rotating && policy.yaw_speed != 0. {
-                        // Carry the capsule's current anchor through the same Rapier
-                        // velocity integration as the platform. Yaw affects position,
-                        // not capsule orientation. Bound tip speed limits chord error.
-                        let local = platform_body
-                            .position()
-                            .inverse_transform_point(position.translation);
-                        platform_body
-                            .predict_position_using_velocity(context.dt)
-                            .transform_point(local)
-                            - position.translation
-                    } else {
-                        Vector::from_array(platform_link.config.velocity) * context.dt
-                    };
-                    motor.requested_carry = requested.to_array();
-                    let not_support = move |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
-                        h != support_handle
-                            && Some(h) != excluded
-                            && (!has_pair_exclusions
-                                || !pair_exclusions.contains(&h.into_raw_parts()))
-                    };
-                    let carry_queries = QueryPipeline {
-                        filter: queries.filter.predicate(&not_support),
-                        ..queries
-                    };
-                    let mut carry_controller = controller;
-                    if policy.rotating {
-                        // Carry is a swept support displacement, not another walking
-                        // step. Snapping/stepping here can manufacture a carry error.
-                        carry_controller.snap_to_ground = None;
-                        carry_controller.autostep = None;
-                    }
-                    carry = if requested == Vector::ZERO {
-                        Vector::ZERO
-                    } else if platform_body.body_type() == RigidBodyType::KinematicPositionBased
-                        && platform_body.angvel() != Vector::ZERO
-                    {
-                        let angle = platform_body.angvel().length() * context.dt;
-                        let radius = (position.translation - platform_body.translation()).length();
-                        let max_angle = if radius > 0. {
-                            (2. * config.skin_width / radius).sqrt().min(0.01)
-                        } else {
-                            0.01
-                        };
-                        let segments = (angle / max_angle).ceil().max(1.) as u32;
-                        if segments > 32 {
-                            return Err("Commanded platform carry exceeds 32 arc segments".into());
-                        }
-                        let local = platform_body
-                            .position()
-                            .inverse_transform_point(position.translation);
-                        let mut carried = Vector::ZERO;
-                        for segment in 1..=segments {
-                            let desired = if segment == segments {
-                                requested
-                            } else {
-                                platform_body
-                                    .predict_position_using_velocity(
-                                        context.dt * segment as f32 / segments as f32,
-                                    )
-                                    .transform_point(local)
-                                    - position.translation
-                            };
-                            let at = Pose::from_translation(carried) * position;
-                            let remaining = desired - carried;
-                            let applied = carry_controller
-                                .move_shape(
-                                    context.dt / segments as f32,
-                                    &carry_queries,
-                                    shape,
-                                    &at,
-                                    remaining,
-                                    |_| {},
-                                )
-                                .translation;
-                            carried += applied;
-                            if (remaining - applied).length() > 0.001 {
-                                break;
-                            }
-                        }
-                        carried
-                    } else {
-                        carry_controller
-                            .move_shape(
-                                context.dt,
-                                &carry_queries,
-                                shape,
-                                &position,
-                                requested,
-                                |_| {},
-                            )
-                            .translation
-                    };
-                    motor.applied_carry = carry.to_array();
-                    motor.carry_blocked = (requested - carry).length() > 0.001;
-                    if motor.carry_blocked {
-                        motor.blocked_platform = Some(platform_id.to_owned());
-                        excluded = Some(support_handle);
-                    }
-                    position = Pose::from_translation(carry) * position;
-                }
-                if commanded_platforms {
-                    let mut push_excluded = pair_exclusions.clone();
-                    if let Some(h) = excluded {
-                        push_excluded.insert(h.into_raw_parts());
-                    }
-                    if !jumped && let Some((h, _)) = support {
-                        push_excluded.insert(h.into_raw_parts());
-                    }
-                    if let Some((platform_id, requested)) = crate::platform_motion::swept_push(
-                        physics,
-                        &id,
-                        &position,
-                        desired_translation / context.dt,
+        // When enough active characters are present, evaluate their read-only sweeps in
+        // parallel against the tick-start query BVH, then commit in canonical EntityHandle /
+        // UUID order, transparently re-evaluating any character whose conservative query
+        // envelope overlaps an earlier moved character so character-character blocking
+        // remains 100% bit-identical to pure sequential order.
+        let use_parallel = !force_sequential_character_sweeps()
+            && scratch.inputs.len() >= PARALLEL_CHARACTER_THRESHOLD3D;
+        let mut speculative = if use_parallel {
+            let inputs_ref = scratch.inputs.as_slice();
+            let physics_ref = &*physics;
+            let bvh_ref = &query_bvh;
+            let bodies_ref = &cache.bodies;
+            let colliders_ref = &cache.colliders;
+            let end_ref = end_geometry.as_ref();
+            let min_chunk = (inputs_ref.len() / crate::parallel::worker_count()).max(2);
+            Some(crate::parallel::try_map_indexed(
+                inputs_ref.len(),
+                min_chunk,
+                |idx| {
+                    evaluate_character_sweep(
+                        physics_ref,
+                        bvh_ref,
+                        bodies_ref,
+                        colliders_ref,
+                        end_ref,
+                        platforms,
+                        commanded_platforms,
+                        has_collision_exceptions,
+                        &inputs_ref[idx],
                         context.dt,
-                        &push_excluded,
-                        config.skin_width,
-                    )? {
-                        let pushing = physics.links[&platform_id].collider;
-                        let not_push = |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
-                            h != pushing
-                                && Some(h) != excluded
-                                && (!has_pair_exclusions
-                                    || !pair_exclusions.contains(&h.into_raw_parts()))
-                        };
-                        let push_queries = QueryPipeline {
-                            filter: queries.filter.predicate(&not_push),
-                            ..queries
-                        };
-                        let mut push_control = controller;
-                        push_control.snap_to_ground = None;
-                        push_control.autostep = None;
-                        let applied = push_control
-                            .move_shape(
-                                context.dt,
-                                &push_queries,
-                                shape,
-                                &position,
-                                requested,
-                                |_| {},
-                            )
-                            .translation;
-                        motor.pushed_by = Some(platform_id.clone());
-                        motor.requested_carry =
-                            (Vector::from_array(motor.requested_carry) + requested).to_array();
-                        motor.applied_carry =
-                            (Vector::from_array(motor.applied_carry) + applied).to_array();
-                        motor.carry_blocked = (Vector::from_array(motor.requested_carry)
-                            - Vector::from_array(motor.applied_carry))
-                        .length()
-                            > 0.001;
-                        if (requested - applied).length() > 0.001 {
-                            motor.blocked_platform = Some(platform_id);
-                            excluded = Some(pushing);
-                        }
-                        position = Pose::from_translation(applied) * position;
-                        carry += applied;
-                    }
-                }
-                let not_blocked_end = |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
-                    Some(h) != excluded
-                        && (!has_pair_exclusions || !pair_exclusions.contains(&h.into_raw_parts()))
-                };
-                let queries = QueryPipeline {
-                    bvh: end_geometry.as_ref().map_or(&query_bvh, |(_, bvh)| bvh),
-                    colliders: end_geometry
-                        .as_ref()
-                        .map_or(&cache.colliders, |(colliders, _)| colliders),
-                    filter: QueryFilter::default()
-                        .groups(physics.world.colliders[link.collider].collision_groups())
-                        .exclude_rigid_body(handle)
-                        .exclude_sensors()
-                        .predicate(&not_blocked_end),
-                    ..queries
-                };
-                if motor.vertical_velocity > 0. {
-                    controller.snap_to_ground = None;
-                }
-                if push.is_some() {
-                    push_velocity = desired_translation / context.dt;
-                }
-                let mut ceiling = false;
-                let moved = controller.move_shape(
-                    context.dt,
-                    &queries,
-                    shape,
-                    &position,
-                    desired_translation,
-                    |collision| {
-                        if push.is_some() {
-                            scratch.push_collisions.push(collision);
-                        }
-                        if collision.hit.normal1.dot(up) < -0.1 {
-                            ceiling = true;
-                        }
+                    )
+                },
+            )?)
+        } else {
+            None
+        };
+        let mut moved_char_aabbs: Vec<(Aabb, Aabb)> = if use_parallel {
+            Vec::with_capacity(scratch.inputs.len())
+        } else {
+            Vec::new()
+        };
+        for (idx, input) in scratch.inputs.drain(..).enumerate() {
+            let outcome = if let Some(ref mut results) = speculative {
+                let candidate = std::mem::replace(
+                    &mut results[idx],
+                    CharacterSweepOutcome {
+                        motor: CharacterMotor::default(),
+                        destination: Pose::IDENTITY,
+                        jumped: false,
+                        landed: false,
+                        motion_receipt: None,
+                        push_velocity: Vector::ZERO,
+                        push_collisions: Vec::new(),
+                        start_aabb: Aabb::new_invalid(),
+                        end_aabb: Aabb::new_invalid(),
+                        query_envelope: Aabb::new_invalid(),
+                        moved: false,
                     },
                 );
-                let end = Pose::from_translation(moved.translation) * position;
-                let normal = if motor.vertical_velocity <= 0. {
-                    support_normal(&queries, shape, &end, &config, up, min_slope_cos)
-                } else {
-                    None
-                };
-                (
-                    unpenetrated.translation + carry + moved.translation,
-                    normal,
-                    ceiling,
-                    jumped,
-                )
-            };
-            let landed = !motor.grounded && normal.is_some();
-            motor.jump = false;
-            motor.grounded = normal.is_some();
-            // Rotated Rapier collider frames can return a support normal a few
-            // ulps outside [-1,1]. Publish a normalized producer observation;
-            // retain strict authored/checkpoint validation instead of weakening it.
-            motor.ground_normal = match normal {
-                Some((_, normal)) => glam::Vec3::from_array(normal.to_array())
-                    .try_normalize()
-                    .ok_or("Invalid physical support normal")?
-                    .to_array(),
-                None => [0.; 3],
-            };
-            motor.support =
-                normal.and_then(|(handle, _)| physics.collider_entity(handle).map(str::to_owned));
-            if motor.grounded || (ceiling && motor.vertical_velocity > 0.) {
-                motor.vertical_velocity = 0.;
-            }
-            motor.applied_velocity = (translation / context.dt).to_array();
-            let mut destination = Pose::from_translation(translation) * start;
-            if let Some(request) = motion {
-                let rotation =
-                    character_motion::turned_rotation(start.rotation.to_array(), request.delta_yaw);
-                destination.rotation =
-                    Rotation::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]);
-                motion_receipts.push(character_motion::PendingMotion {
-                    handle: entity_handle,
-                    id: id.clone(),
-                    request,
-                    start_translation: start.translation.to_array(),
-                    start_rotation: start.rotation.to_array(),
+                let has_conflict = moved_char_aabbs.iter().any(|(prev_start, prev_end)| {
+                    candidate.query_envelope.intersects(prev_start)
+                        || candidate.query_envelope.intersects(prev_end)
                 });
-            }
+                if has_conflict {
+                    evaluate_character_sweep(
+                        physics,
+                        &query_bvh,
+                        &cache.bodies,
+                        &cache.colliders,
+                        end_geometry.as_ref(),
+                        platforms,
+                        commanded_platforms,
+                        has_collision_exceptions,
+                        &input,
+                        context.dt,
+                    )?
+                } else {
+                    candidate
+                }
+            } else {
+                evaluate_character_sweep(
+                    physics,
+                    &query_bvh,
+                    &cache.bodies,
+                    &cache.colliders,
+                    end_geometry.as_ref(),
+                    platforms,
+                    commanded_platforms,
+                    has_collision_exceptions,
+                    &input,
+                    context.dt,
+                )?
+            };
+            let link = physics
+                .links
+                .get_by_handle_checked(input.handle, &input.id)
+                .expect("character physics link");
+            let handle = link.body;
             let collider_handle = link.collider;
-            physics.world.bodies[handle].set_next_kinematic_position(destination);
+            if let Some(receipt) = outcome.motion_receipt {
+                motion_receipts.push(receipt);
+            }
+            physics.world.bodies[handle].set_next_kinematic_position(outcome.destination);
+            physics.mark_body_dirty(handle);
             // Stable entity-ID order gives later characters the already-resolved poses
             // of earlier characters. Two simultaneous sweeps must not cross through
             // each other by both treating the other's old position as stationary.
-            let (next_aabb, slot) = cache.update_collider_pose(collider_handle, destination);
+            let (next_aabb, slot) =
+                cache.update_collider_pose(collider_handle, outcome.destination);
             query_bvh.insert(next_aabb, slot);
             if let Some((colliders, bvh)) = &mut end_geometry {
-                colliders[collider_handle].set_position(destination);
+                colliders[collider_handle].set_position(outcome.destination);
                 bvh.insert(colliders[collider_handle].compute_aabb(), slot);
             }
-            if let Some(source) = push {
+            if use_parallel && outcome.moved {
+                moved_char_aabbs.push((outcome.start_aabb, outcome.end_aabb));
+            }
+            if let Some(source) = input.push {
                 scratch.push_receipts.push((
-                    id.clone(),
+                    input.id.clone(),
                     character_push::solve(
                         physics,
                         source,
                         context.tick,
-                        push_velocity,
-                        &scratch.push_collisions,
+                        outcome.push_velocity,
+                        &outcome.push_collisions,
                     )?,
                 ));
             }
-            scratch
-                .updates
-                .push((entity_handle, id, motor, jumped, landed));
+            scratch.updates.push((
+                input.handle,
+                input.id,
+                outcome.motor,
+                outcome.jumped,
+                outcome.landed,
+            ));
         }
         physics.character_cache = Some(cache);
     }

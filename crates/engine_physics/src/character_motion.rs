@@ -305,6 +305,7 @@ pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> R
         }
     }
     physics.clean_no_motion_receipts = !any_receipt;
+    physics.invalidate_live_validation();
     for pending in pending {
         let link = physics
             .links
