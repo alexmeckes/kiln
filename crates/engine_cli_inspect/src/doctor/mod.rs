@@ -2,6 +2,7 @@
 //! zero-compile performance readiness checks.
 
 pub mod deadlines;
+pub mod mobile;
 pub mod native;
 pub mod performance;
 pub mod platform;
@@ -19,11 +20,14 @@ pub const MAX_SCENES: usize = 64;
 #[derive(Clone, Debug, Default, Args, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DoctorRequest {
+    /// Target platform to audit (`web`, `macos`, `windows`, `linux`, `android`, or `ios`).
+    /// Mobile targets (`ios` and `android`) auto-discover local SDKs, toolchains, and simulators/devices.
     #[arg(long, value_enum, default_value = "web")]
     pub target: ExportTarget,
     /// Defaults to the export default: native for desktop and mobile targets, webgl for web.
     #[arg(long, value_enum)]
     pub backend: Option<DesktopBackend>,
+    /// iOS destination (`simulator` or `device`) when `--target ios` is selected.
     #[arg(long, value_enum)]
     pub ios_platform: Option<IosPlatform>,
     /// Limit scene checks to specific project-relative scene paths (repeatable or comma-separated).
@@ -88,5 +92,23 @@ impl DoctorRequest {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::{Args, Command};
+
+    #[test]
+    fn doctor_request_help_documents_ios_and_android_targets() {
+        let mut cmd = DoctorRequest::augment_args(Command::new("doctor"));
+        let help = cmd.render_long_help().to_string();
+        assert!(help.contains("ios"), "help missing ios:\n{help}");
+        assert!(help.contains("android"), "help missing android:\n{help}");
+        assert!(
+            help.contains("--ios-platform"),
+            "help missing --ios-platform:\n{help}"
+        );
     }
 }
