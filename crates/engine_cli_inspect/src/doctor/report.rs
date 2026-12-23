@@ -20,6 +20,16 @@ pub struct Finding {
     #[serde(skip_serializing_if = "Value::is_null")]
     pub remediation: Value,
 }
+struct FindingInput<'a> {
+    stage: &'a str,
+    scene: Option<&'a str>,
+    severity: &'static str,
+    code: &'a str,
+    pointer: &'a str,
+    message: &'a str,
+    details: Value,
+}
+
 #[derive(Serialize)]
 pub struct Report {
     pub passed: bool,
@@ -160,7 +170,15 @@ impl Report {
         details: Value,
     ) {
         self.coverage.insert(stage.into(), "blocked");
-        self.push(stage, scene, "error", code, pointer, message, details);
+        self.push(FindingInput {
+            stage,
+            scene,
+            severity: "error",
+            code,
+            pointer,
+            message,
+            details,
+        });
     }
     /// A finding that neither blocks its stage nor fails the report.
     pub fn warning(
@@ -171,19 +189,26 @@ impl Report {
         message: &str,
         details: Value,
     ) {
-        self.push(stage, None, "warning", code, pointer, message, details);
+        self.push(FindingInput {
+            stage,
+            scene: None,
+            severity: "warning",
+            code,
+            pointer,
+            message,
+            details,
+        });
     }
-    #[allow(clippy::too_many_arguments)]
-    fn push(
-        &mut self,
-        stage: &str,
-        scene: Option<&str>,
-        severity: &'static str,
-        code: &str,
-        pointer: &str,
-        message: &str,
-        details: Value,
-    ) {
+    fn push(&mut self, input: FindingInput<'_>) {
+        let FindingInput {
+            stage,
+            scene,
+            severity,
+            code,
+            pointer,
+            message,
+            details,
+        } = input;
         if self.findings.len() >= MAX_FINDINGS {
             self.truncated = true;
             return;

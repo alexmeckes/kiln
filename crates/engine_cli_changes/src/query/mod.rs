@@ -193,16 +193,16 @@ pub fn query(project: &dyn crate::ChangesHost, request: QueryRequest) -> Result<
         QueryRequest::Entities { fields, .. } => fields.as_slice(),
         _ => &[],
     };
-    projection::page(
-        &graph,
-        &observation,
-        &query_hash,
+    projection::page(projection::PageRequest {
+        graph: &graph,
+        observation: &observation,
+        query_hash: &query_hash,
         offset,
-        &matches,
+        matches: &matches,
         fields,
         limit,
         include_metadata,
-    )
+    })
 }
 
 struct Address<'a> {
