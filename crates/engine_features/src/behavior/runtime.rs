@@ -238,7 +238,17 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     s.clone()
                 };
                 let state = step_one(
-                    world, &id, &source, state, &registry, &ordinary, context, None, false,
+                    world,
+                    state,
+                    &StepOneContext {
+                        id: &id,
+                        source: &source,
+                        registry: &registry,
+                        delivered: &ordinary,
+                        context,
+                        region: None,
+                        paused: false,
+                    },
                 )?;
                 validation::validate_behavior_state(&state)?;
                 if let Some(current) = world.get_mut_by_handle::<BehaviorState>(handle) {
@@ -252,18 +262,30 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     regions::update(world, context, &delivered)?;
     tree::update(world, context, &ordinary)
 }
-#[allow(clippy::too_many_arguments)]
+pub(super) struct StepOneContext<'a> {
+    pub(super) id: &'a str,
+    pub(super) source: &'a Behavior,
+    pub(super) registry: &'a BehaviorRegistry,
+    pub(super) delivered: &'a [BehaviorSignal],
+    pub(super) context: &'a TickContext,
+    pub(super) region: Option<&'a str>,
+    pub(super) paused: bool,
+}
+
 pub(super) fn step_one(
     world: &mut EngineWorld,
-    id: &str,
-    source: &Behavior,
     mut state: BehaviorState,
-    registry: &BehaviorRegistry,
-    delivered: &[BehaviorSignal],
-    context: &TickContext,
-    region: Option<&str>,
-    paused: bool,
+    ctx: &StepOneContext<'_>,
 ) -> Result<BehaviorState, String> {
+    let StepOneContext {
+        id,
+        source,
+        registry,
+        delivered,
+        context,
+        region,
+        paused,
+    } = *ctx;
     let has_inputs = input_action_refs(source).next().is_some();
     let previous_input = if has_inputs {
         let prev = state.previous_input.clone();
@@ -287,18 +309,16 @@ pub(super) fn step_one(
         .iter()
         .find(|node| node.name == state.state)
         .ok_or("Behavior state missing")?;
+    let exec_ctx = ExecuteCallsContext {
+        registry,
+        owner: id,
+        source,
+        context,
+        region,
+    };
     if state.entry_pending {
         for entry in hierarchy::path(source, &node.name)? {
-            execute_calls(
-                world,
-                registry,
-                id,
-                source,
-                &mut state,
-                &entry.enter,
-                context,
-                region,
-            )?;
+            execute_calls(world, &exec_ctx, &mut state, &entry.enter)?;
         }
         state.entry_pending = false;
         state.reason = "initial entry".into();
@@ -315,14 +335,16 @@ pub(super) fn step_one(
             .map_or(state.elapsed_ticks, |f| f.elapsed_ticks);
         let (mut eligible, mut reason) = trigger(
             world,
-            id,
-            source,
-            &state,
-            elapsed_ticks,
-            &previous_input,
+            &TriggerContext {
+                owner: id,
+                source,
+                state: &state,
+                elapsed_ticks,
+                previous_input: &previous_input,
+                signals: delivered,
+                context,
+            },
             &transition.trigger,
-            delivered,
-            context,
         )?;
         if eligible {
             for (condition_index, call) in transition.conditions.iter().enumerate() {
@@ -362,9 +384,7 @@ pub(super) fn step_one(
             .ok_or("Transition owner not active")?;
         let retained = common.min(source_depth);
         for exit in old_path[retained..].iter().rev() {
-            execute_calls(
-                world, registry, id, source, &mut state, &exit.exit, context, region,
-            )?;
+            execute_calls(world, &exec_ctx, &mut state, &exit.exit)?;
         }
         let old = state.state.clone();
         state.state = destination.name.clone();
@@ -395,16 +415,7 @@ pub(super) fn step_one(
             state.decisions.last().unwrap().reason
         );
         for entry in &new_path[retained..] {
-            execute_calls(
-                world,
-                registry,
-                id,
-                source,
-                &mut state,
-                &entry.enter,
-                context,
-                region,
-            )?;
+            execute_calls(world, &exec_ctx, &mut state, &entry.enter)?;
         }
         if let Some(region) = region {
             world.emit(
@@ -426,17 +437,27 @@ pub(super) fn step_one(
     }
     Ok(state)
 }
-#[allow(clippy::too_many_arguments)]
+struct ExecuteCallsContext<'a> {
+    registry: &'a BehaviorRegistry,
+    owner: &'a str,
+    source: &'a Behavior,
+    context: &'a TickContext,
+    region: Option<&'a str>,
+}
+
 fn execute_calls(
     world: &mut EngineWorld,
-    registry: &BehaviorRegistry,
-    owner: &str,
-    source: &Behavior,
+    ctx: &ExecuteCallsContext<'_>,
     state: &mut BehaviorState,
     calls: &[BehaviorCall],
-    context: &TickContext,
-    region: Option<&str>,
 ) -> Result<(), String> {
+    let ExecuteCallsContext {
+        registry,
+        owner,
+        source,
+        context,
+        region,
+    } = *ctx;
     for (index, call) in calls.iter().enumerate() {
         // Commands may use validated behavior controls, including changing this
         // owner's parameters. Publish the current transition before the callback
@@ -458,18 +479,30 @@ fn execute_calls(
     }
     Ok(())
 }
-#[allow(clippy::too_many_arguments)]
+pub(super) struct TriggerContext<'a> {
+    pub(super) owner: &'a str,
+    pub(super) source: &'a Behavior,
+    pub(super) state: &'a BehaviorState,
+    pub(super) elapsed_ticks: u64,
+    pub(super) previous_input: &'a BTreeMap<String, f32>,
+    pub(super) signals: &'a [BehaviorSignal],
+    pub(super) context: &'a TickContext,
+}
+
 pub(super) fn trigger(
     world: &EngineWorld,
-    owner: &str,
-    source: &Behavior,
-    state: &BehaviorState,
-    elapsed_ticks: u64,
-    previous_input: &BTreeMap<String, f32>,
+    ctx: &TriggerContext<'_>,
     trigger: &BehaviorTrigger,
-    signals: &[BehaviorSignal],
-    context: &TickContext,
 ) -> Result<(bool, String), String> {
+    let TriggerContext {
+        owner,
+        source,
+        state,
+        elapsed_ticks,
+        previous_input,
+        signals,
+        context,
+    } = *ctx;
     let (matched, reason) = match trigger {
         BehaviorTrigger::Always => (true, "always".into()),
         BehaviorTrigger::After { ticks } => {

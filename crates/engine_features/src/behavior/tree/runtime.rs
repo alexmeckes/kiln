@@ -320,14 +320,16 @@ impl Evaluation<'_> {
                 let c = self.control(s)?;
                 let (eligible, _) = super::super::runtime::trigger(
                     self.world,
-                    self.owner,
-                    &self.adapter,
-                    &c,
-                    old.elapsed_ticks,
-                    &self.previous,
+                    &super::super::runtime::TriggerContext {
+                        owner: self.owner,
+                        source: &self.adapter,
+                        state: &c,
+                        elapsed_ticks: old.elapsed_ticks,
+                        previous_input: &self.previous,
+                        signals: self.signals,
+                        context: self.context,
+                    },
                     trigger,
-                    self.signals,
-                    self.context,
                 )?;
                 if eligible {
                     Status::Success

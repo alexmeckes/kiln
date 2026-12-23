@@ -210,17 +210,27 @@ struct Movement {
     dropped: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+struct MoveCharacterContext<'a> {
+    physics: &'a PhysicsState,
+    before: &'a QueryScene,
+    after: &'a QueryScene,
+    dt: f32,
+    has_moving_platforms: bool,
+}
+
 fn move_character(
-    physics: &PhysicsState,
-    before: &QueryScene,
-    after: &QueryScene,
+    ctx: &MoveCharacterContext<'_>,
     id: &str,
     config: &CharacterController2d,
     motor: &mut CharacterMotor2d,
-    dt: f32,
-    has_moving_platforms: bool,
 ) -> Result<Movement, String> {
+    let MoveCharacterContext {
+        physics,
+        before,
+        after,
+        dt,
+        has_moving_platforms,
+    } = *ctx;
     let link = &physics.links[id];
     let shape = physics.world.colliders[link.collider].shape();
     let start = physics.world.bodies[link.body].position();
@@ -543,14 +553,16 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                         let start = *physics_ref.world.bodies[link.body].position();
                         let start_aabb = shape.compute_aabb(&start);
                         let movement = move_character(
-                            physics_ref,
-                            before_ref,
-                            after_ref,
+                            &MoveCharacterContext {
+                                physics: physics_ref,
+                                before: before_ref,
+                                after: after_ref,
+                                dt,
+                                has_moving_platforms,
+                            },
                             id,
                             config,
                             &mut motor,
-                            dt,
-                            has_moving_platforms,
                         )?;
                         let destination = Pose::from_translation(movement.translation) * start;
                         let end_aabb = shape.compute_aabb(&destination);
@@ -610,14 +622,16 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                             let start = *physics.world.bodies[link.body].position();
                             let start_aabb = shape.compute_aabb(&start);
                             let movement = move_character(
-                                physics,
-                                &before,
-                                after.as_ref().unwrap_or(&before),
+                                &MoveCharacterContext {
+                                    physics,
+                                    before: &before,
+                                    after: after.as_ref().unwrap_or(&before),
+                                    dt: context.dt,
+                                    has_moving_platforms,
+                                },
                                 &id,
                                 &config,
                                 &mut motor,
-                                context.dt,
-                                has_moving_platforms,
                             )?;
                             let dest = Pose::from_translation(movement.translation) * start;
                             (
@@ -637,14 +651,16 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                         }
                     } else {
                         let movement = move_character(
-                            physics,
-                            &before,
-                            after.as_ref().unwrap_or(&before),
+                            &MoveCharacterContext {
+                                physics,
+                                before: &before,
+                                after: after.as_ref().unwrap_or(&before),
+                                dt: context.dt,
+                                has_moving_platforms,
+                            },
                             &id,
                             &config,
                             &mut motor,
-                            context.dt,
-                            has_moving_platforms,
                         )?;
                         (movement, Aabb::new_invalid(), Aabb::new_invalid(), false)
                     };

@@ -928,11 +928,13 @@ impl Engine {
                     gameplay_admitted,
                     &domain_before,
                     &gameplay_context,
-                    &mut trace,
-                    &mut profiler,
-                    watch,
-                    &mut watch_budget,
-                    &mut causal,
+                    SerialTickObservability {
+                        trace: &mut trace,
+                        profiler: &mut profiler,
+                        watch,
+                        watch_budget: &mut watch_budget,
+                        causal: &mut causal,
+                    },
                 )?;
             }
         } else if trace.is_none() {
@@ -973,11 +975,13 @@ impl Engine {
                         gameplay_admitted,
                         &domain_before,
                         &gameplay_context,
-                        &mut None,
-                        &mut profiler,
-                        None,
-                        &mut watch_budget,
-                        &mut None,
+                        SerialTickObservability {
+                            trace: &mut None,
+                            profiler: &mut profiler,
+                            watch: None,
+                            watch_budget: &mut watch_budget,
+                            causal: &mut None,
+                        },
                     ) {
                         self.wave_scratch.clear_pending_and_slots();
                         return Err(err);
@@ -1018,11 +1022,13 @@ impl Engine {
                             gameplay_admitted,
                             &domain_before,
                             &gameplay_context,
-                            &mut trace,
-                            &mut profiler,
-                            None,
-                            &mut watch_budget,
-                            &mut None,
+                            SerialTickObservability {
+                                trace: &mut trace,
+                                profiler: &mut profiler,
+                                watch: None,
+                                watch_budget: &mut watch_budget,
+                                causal: &mut None,
+                            },
                         )?;
                     }
                 } else {
@@ -1031,11 +1037,13 @@ impl Engine {
                         gameplay_admitted,
                         &domain_before,
                         &gameplay_context,
-                        &mut trace,
-                        &mut profiler,
-                        None,
-                        &mut watch_budget,
-                        &mut None,
+                        SerialTickObservability {
+                            trace: &mut trace,
+                            profiler: &mut profiler,
+                            watch: None,
+                            watch_budget: &mut watch_budget,
+                            causal: &mut None,
+                        },
                     )?;
                     idx += 1;
                 }
@@ -1129,19 +1137,21 @@ impl Engine {
         Ok(gameplay_context.input)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn execute_tick_system_serial(
         &mut self,
         system_idx: usize,
         gameplay_admitted: bool,
         domain_before: &BTreeMap<String, u64>,
         gameplay_context: &TickContext,
-        trace: &mut Option<&mut Vec<SystemTrace>>,
-        profiler: &mut Option<&mut profiling::TickProfiler<'_>>,
-        watch: Option<&SystemWatchConfig>,
-        watch_budget: &mut Option<system_watch::TraceBudget>,
-        causal: &mut Option<&mut causal_trace::CausalStepCollector>,
+        obs: SerialTickObservability<'_, '_, '_, '_, '_>,
     ) -> Result<(), String> {
+        let SerialTickObservability {
+            trace,
+            profiler,
+            watch,
+            watch_budget,
+            causal,
+        } = obs;
         let system = &self.systems[system_idx];
         if system.descriptor.input_context.is_some()
             || system.descriptor.processing.is_some()
@@ -1811,4 +1821,12 @@ impl Engine {
             fault: self.fault.clone(),
         })
     }
+}
+
+struct SerialTickObservability<'a, 't, 'p, 'q, 'c> {
+    trace: &'a mut Option<&'t mut Vec<SystemTrace>>,
+    profiler: &'a mut Option<&'p mut profiling::TickProfiler<'q>>,
+    watch: Option<&'a SystemWatchConfig>,
+    watch_budget: &'a mut Option<system_watch::TraceBudget>,
+    causal: &'a mut Option<&'c mut causal_trace::CausalStepCollector>,
 }

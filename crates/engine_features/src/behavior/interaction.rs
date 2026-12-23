@@ -401,25 +401,46 @@ pub fn register_interaction_types<const D: u8>(
     Ok(())
 }
 
+/// Plugin registration specification for [`register_interaction_plugin`].
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
+pub struct InteractionPluginSpec {
+    pub physics_state_resource: &'static str,
+    pub frame_resource: &'static str,
+    pub namespace: &'static str,
+    pub missing_error: &'static str,
+    pub init_sys: &'static str,
+    pub after_init: &'static str,
+    pub reconcile_sys: &'static str,
+    pub after_reconcile: &'static str,
+    pub observe_sys: &'static str,
+    pub after_step: &'static str,
+    pub initialize: engine_core::SystemFn,
+    pub reconcile: engine_core::SystemFn,
+    pub sample: engine_core::SystemFn,
+    pub validate_restored: engine_core::WorldValidator,
+}
+
+#[doc(hidden)]
 pub fn register_interaction_plugin<const D: u8>(
     builder: &mut engine_core::EngineBuilder,
-    physics_state_resource: &'static str,
-    frame_resource: &'static str,
-    namespace: &'static str,
-    missing_error: &'static str,
-    init_sys: &'static str,
-    after_init: &'static str,
-    reconcile_sys: &'static str,
-    after_reconcile: &'static str,
-    observe_sys: &'static str,
-    after_step: &'static str,
-    initialize: engine_core::SystemFn,
-    reconcile: engine_core::SystemFn,
-    sample: engine_core::SystemFn,
-    validate_restored: engine_core::WorldValidator,
+    spec: InteractionPluginSpec,
 ) -> Result<(), String> {
+    let InteractionPluginSpec {
+        physics_state_resource,
+        frame_resource,
+        namespace,
+        missing_error,
+        init_sys,
+        after_init,
+        reconcile_sys,
+        after_reconcile,
+        observe_sys,
+        after_step,
+        initialize,
+        reconcile,
+        sample,
+        validate_restored,
+    } = spec;
     if builder.resource_scope(physics_state_resource).is_none()
         || !builder.model_registry().contains(BEHAVIOR)
     {

@@ -3,8 +3,8 @@
 use crate::{ConvexShape3d, PhysicsState, convex, finite_range as bounded};
 use engine_core::EngineWorld;
 use engine_core::physics_queries::{
-    MAX_OVERLAP_RESULTS, MAX_QUERY_EXCLUSIONS, PARALLEL_QUERY_THRESHOLD, build_bvh,
-    run_query_batch, traverse_bvh_any, traverse_bvh_ordered, traverse_bvh_overlap,
+    BvhOrderedVisitor, MAX_OVERLAP_RESULTS, MAX_QUERY_EXCLUSIONS, PARALLEL_QUERY_THRESHOLD,
+    build_bvh, run_query_batch, traverse_bvh_any, traverse_bvh_ordered, traverse_bvh_overlap,
 };
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::{ShapeCastOptions, ShapeCastStatus, cast_shapes, contact};
@@ -778,18 +778,24 @@ impl<'a> QueryScene<'a> {
             }
         } else {
             let mut state = (best_toi, nearest);
-            let _ = traverse_bvh_ordered::<_, _, ()>(
+            let _ = traverse_bvh_ordered::<_, _, (), _, _, _, _, _, _>(
                 &self.index.nodes,
                 &self.index.order,
                 &mut state,
-                |n| (n.first, n.count),
-                |n, toi| ray_aabb_tmin_padded(&prepared, n.padded_mins, n.padded_maxs, n.pad, toi),
-                |_, _| true,
-                |s| s.0,
-                |s| s.0 == 0.0 && s.1.as_ref().is_some_and(|(idx, _)| *idx == 0),
-                |entry_idx, s| {
-                    test_entry(entry_idx, &mut s.0, &mut s.1);
-                    Ok(())
+                BvhOrderedVisitor {
+                    node_meta: |n: &BvhNode3d| (n.first, n.count),
+                    node_tmin: |n: &BvhNode3d, toi| {
+                        ray_aabb_tmin_padded(&prepared, n.padded_mins, n.padded_maxs, n.pad, toi)
+                    },
+                    node_filter: |_: &BvhNode3d, _: &(f32, _)| true,
+                    best_toi: |s: &(f32, _)| s.0,
+                    stop_after_leaf: |s: &(f32, Option<(u32, _)>)| {
+                        s.0 == 0.0 && s.1.as_ref().is_some_and(|(idx, _)| *idx == 0)
+                    },
+                    visit_entry: |entry_idx, s: &mut (f32, _)| {
+                        test_entry(entry_idx, &mut s.0, &mut s.1);
+                        Ok(())
+                    },
                 },
             );
             nearest = state.1;
@@ -988,16 +994,26 @@ impl<'a> QueryScene<'a> {
             let expanded =
                 |aabb: Aabb| Aabb::new(aabb.mins - half_extents, aabb.maxs + half_extents);
             let mut state = (best_toi, swept_bounds, nearest);
-            traverse_bvh_ordered::<_, _, String>(
+            traverse_bvh_ordered::<_, _, String, _, _, _, _, _, _>(
                 &self.index.nodes,
                 &self.index.order,
                 &mut state,
-                |n| (n.first, n.count),
-                |n, toi| ray_aabb_tmin(&sweep_ray, expanded(n.aabb), toi),
-                |n, s| s.1.intersects(&n.aabb),
-                |s| s.0,
-                |s| s.0 == 0.0 && s.2.as_ref().is_some_and(|h| h.entry_idx == 0),
-                |entry_idx, s| test_entry(entry_idx, &mut s.0, &mut s.1, &mut s.2),
+                BvhOrderedVisitor {
+                    node_meta: |n: &BvhNode3d| (n.first, n.count),
+                    node_tmin: |n: &BvhNode3d, toi| {
+                        ray_aabb_tmin(&sweep_ray, expanded(n.aabb), toi)
+                    },
+                    node_filter: |n: &BvhNode3d, s: &(f32, Aabb, Option<BorrowedHit>)| {
+                        s.1.intersects(&n.aabb)
+                    },
+                    best_toi: |s: &(f32, Aabb, Option<BorrowedHit>)| s.0,
+                    stop_after_leaf: |s: &(f32, Aabb, Option<BorrowedHit>)| {
+                        s.0 == 0.0 && s.2.as_ref().is_some_and(|h| h.entry_idx == 0)
+                    },
+                    visit_entry: |entry_idx, s: &mut (f32, Aabb, Option<BorrowedHit>)| {
+                        test_entry(entry_idx, &mut s.0, &mut s.1, &mut s.2)
+                    },
+                },
             )?;
             nearest = state.2;
         }

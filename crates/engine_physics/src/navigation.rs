@@ -50,6 +50,13 @@ pub use shared::{
 mod runtime;
 #[path = "navigation_smoothing.rs"]
 mod smoothing;
+
+pub(super) struct PlanContext<'a> {
+    pub(super) id: &'a str,
+    pub(super) agent: &'a NavigationAgent,
+    pub(super) prepared: &'a PreparedNavigation,
+    pub(super) tick: u64,
+}
 pub use avoidance::{
     NavigationAvoidance, NavigationNeighbor, NavigationSteeringSample,
     PARALLEL_AVOIDANCE_THRESHOLD3D, steer_batch,

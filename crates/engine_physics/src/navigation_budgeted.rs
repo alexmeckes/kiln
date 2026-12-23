@@ -380,17 +380,19 @@ fn completion_turn(world: &EngineWorld, id: &str) -> bool {
         .or_else(|| ready.first());
     next.is_some_and(|owner| owner == id)
 }
-#[allow(clippy::too_many_arguments)]
 pub(super) fn plan(
     world: &mut EngineWorld,
-    id: &str,
     state: &mut NavigationAgentState,
-    agent: &NavigationAgent,
-    prepared: &PreparedNavigation,
+    ctx: &PlanContext<'_>,
     request: NavigationRouteRequest,
-    tick: u64,
     admissions: &mut usize,
 ) -> Result<(), String> {
+    let PlanContext {
+        id,
+        agent,
+        prepared,
+        tick,
+    } = *ctx;
     if let Some(c) = world
         .resource::<Planning>()
         .and_then(|p| p.requests.get(id))

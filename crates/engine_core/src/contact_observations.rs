@@ -455,22 +455,37 @@ pub fn dedup_solver_contact_ids<'a>(
     }
 }
 
+/// Raw contact point parameters passed to [`build_contact_point`].
+#[doc(hidden)]
+pub struct ContactPointInput {
+    pub ordinal: usize,
+    pub contact: u32,
+    pub clustered: bool,
+    pub subshape1: u32,
+    pub subshape2: u32,
+    pub first_point: [f32; 3],
+    pub second_point: [f32; 3],
+    pub normal: [f32; 3],
+    pub swapped: bool,
+    pub normal_impulse: Option<f32>,
+}
+
 /// Construct a canonically oriented `ContactPoint`, swapping endpoints and negating
 /// the normal when `swapped` is true.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
-pub fn build_contact_point(
-    ordinal: usize,
-    contact: u32,
-    clustered: bool,
-    subshape1: u32,
-    subshape2: u32,
-    mut first_point: [f32; 3],
-    mut second_point: [f32; 3],
-    mut normal: [f32; 3],
-    swapped: bool,
-    normal_impulse: Option<f32>,
-) -> Result<ContactPoint, String> {
+pub fn build_contact_point(input: ContactPointInput) -> Result<ContactPoint, String> {
+    let ContactPointInput {
+        ordinal,
+        contact,
+        clustered,
+        subshape1,
+        subshape2,
+        mut first_point,
+        mut second_point,
+        mut normal,
+        swapped,
+        normal_impulse,
+    } = input;
     let (mut first_subshape, mut second_subshape) = (
         (!clustered).then_some(subshape1),
         (!clustered).then_some(subshape2),

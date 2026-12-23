@@ -200,17 +200,28 @@ pub(super) fn resolve(
     }
     Ok([0.; 2])
 }
-#[allow(clippy::too_many_arguments)]
+pub(super) struct CrowdSampleInput<'a> {
+    pub(super) id: &'a str,
+    pub(super) start: [f32; 2],
+    pub(super) profile: NavigationProfile2d,
+    pub(super) desired: [f32; 2],
+    pub(super) grid: &'a PreparedNavigation2d,
+    pub(super) frame: &'a [CrowdFrameEntry],
+}
+
 pub(super) fn sample_into(
     w: &EngineWorld,
-    id: &str,
-    start: [f32; 2],
-    profile: NavigationProfile2d,
-    desired: [f32; 2],
-    grid: &PreparedNavigation2d,
-    frame: &[CrowdFrameEntry],
+    input: &CrowdSampleInput<'_>,
     reusable: Option<NavigationCrowdSample2d>,
 ) -> Result<Option<NavigationCrowdSample2d>, String> {
+    let CrowdSampleInput {
+        id,
+        start,
+        profile,
+        desired,
+        grid,
+        frame,
+    } = *input;
     if frame.is_empty() {
         return Ok(None);
     }

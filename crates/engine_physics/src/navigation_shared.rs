@@ -353,17 +353,19 @@ pub(super) fn begin(world: &mut EngineWorld) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn plan(
     world: &mut EngineWorld,
-    id: &str,
     state: &mut NavigationAgentState,
-    agent: &NavigationAgent,
-    prepared: &PreparedNavigation,
+    ctx: &PlanContext<'_>,
     request: NavigationRouteRequest,
-    tick: u64,
     admissions: &mut usize,
 ) -> Result<(), String> {
+    let PlanContext {
+        id,
+        agent,
+        prepared,
+        tick,
+    } = *ctx;
     let owner = world
         .entity_lifetime(id)
         .ok_or("Shared follower owner missing")?;

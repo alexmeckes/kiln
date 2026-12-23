@@ -3,7 +3,7 @@ use engine_core::{EngineBuilder, EngineWorld, Plugin, TickContext};
 use engine_features::behavior::BehaviorRegistry;
 use engine_features::behavior::interaction::{
     DimensionInteractionFrame, InteractionFrame, InteractionKind, InteractionPair,
-    initialize_dimension_interactions, inspect_dimension_interactions,
+    InteractionPluginSpec, initialize_dimension_interactions, inspect_dimension_interactions,
     reconcile_dimension_interactions, register_interaction_conditions, register_interaction_plugin,
     register_interaction_types, sample_dimension_interactions, validate_dimension_interactions,
 };
@@ -29,20 +29,22 @@ impl Plugin for Physics2dBehaviorPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         register_interaction_plugin::<2>(
             builder,
-            crate::PHYSICS2D_STATE,
-            PHYSICS2D_INTERACTION_FRAME,
-            "physics2d",
-            "Physics2dBehaviorPlugin requires feature types and Physics2dPlugin first",
-            "physics2d.behavior.initialize",
-            "physics2d.initialize",
-            "physics2d.behavior.reconcile",
-            "physics2d.reconcile",
-            "physics2d.behavior.observe",
-            "physics2d.step",
-            initialize,
-            reconcile,
-            sample,
-            validate_restored,
+            InteractionPluginSpec {
+                physics_state_resource: crate::PHYSICS2D_STATE,
+                frame_resource: PHYSICS2D_INTERACTION_FRAME,
+                namespace: "physics2d",
+                missing_error: "Physics2dBehaviorPlugin requires feature types and Physics2dPlugin first",
+                init_sys: "physics2d.behavior.initialize",
+                after_init: "physics2d.initialize",
+                reconcile_sys: "physics2d.behavior.reconcile",
+                after_reconcile: "physics2d.reconcile",
+                observe_sys: "physics2d.behavior.observe",
+                after_step: "physics2d.step",
+                initialize,
+                reconcile,
+                sample,
+                validate_restored,
+            },
         )
     }
 }
