@@ -1249,28 +1249,31 @@ pub fn validate_transform_fields(
 }
 
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
-pub fn validate_sprite_fields(
-    texture: &str,
-    tint: &[f32; 4],
-    layer: i32,
-    filter: &str,
-    pixel_scale: bool,
-    size: &[f32; 2],
-    anchor: &[f32; 2],
-    uv_rect: &[f32; 4],
-) -> Result<(), String> {
-    if !is_lowercase_sha256(texture) {
+#[derive(Clone, Copy)]
+pub struct SpriteFieldValues<'a> {
+    pub texture: &'a str,
+    pub tint: &'a [f32; 4],
+    pub layer: i32,
+    pub filter: &'a str,
+    pub pixel_scale: bool,
+    pub size: &'a [f32; 2],
+    pub anchor: &'a [f32; 2],
+    pub uv_rect: &'a [f32; 4],
+}
+
+#[doc(hidden)]
+pub fn validate_sprite_fields(fields: SpriteFieldValues<'_>) -> Result<(), String> {
+    if !is_lowercase_sha256(fields.texture) {
         return Err("Texture must be a lowercase SHA256 content ID".into());
     }
-    presentation2d::validate_sprite_tint(tint)?;
-    if !(-32768..=32767).contains(&layer) || !matches!(filter, "nearest" | "linear") {
+    presentation2d::validate_sprite_tint(fields.tint)?;
+    if !(-32768..=32767).contains(&fields.layer) || !matches!(fields.filter, "nearest" | "linear") {
         return Err("Layer must fit signed16-bit; filter must be nearest or linear".into());
     }
-    if pixel_scale && filter == "linear" {
+    if fields.pixel_scale && fields.filter == "linear" {
         return Err("pixel sprites need nearest filtering".into());
     }
-    validate_sprite_geometry(size, anchor, uv_rect)
+    validate_sprite_geometry(fields.size, fields.anchor, fields.uv_rect)
 }
 
 #[doc(hidden)]
