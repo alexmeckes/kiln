@@ -85,6 +85,13 @@ impl EngineBuilder {
             |v| v.validate().is_ok(),
         )
         .expect("builtin lifecycle digest");
+        if let Some(binding) = out.registry.resources.get_mut(ENTITY_LIFECYCLE) {
+            let direct = canonical_hash::state::ResourceWriter::for_entity_lifecycle();
+            binding.stream_hash = direct;
+            if let (Some(fast), Some(writer)) = (&mut binding.hash, direct) {
+                fast.writer = writer;
+            }
+        }
         out.bind_component::<Transform>("engine.transform3d@1")
             .unwrap();
         out.bind_component::<Shape>("engine.shape@1").unwrap();
@@ -141,35 +148,35 @@ impl EngineBuilder {
         // by the corresponding live adapter. Other values keep the wire checks.
         out.enable_runtime_component_hash::<Transform>(engine_model::TRANSFORM)
             .expect("builtin transform digest");
-        if let Some(adapter) = out
-            .registry
-            .components
-            .get_mut(engine_model::TRANSFORM)
-            .and_then(|b| b.runtime_eligible.as_mut())
-        {
-            adapter.hash = canonical_hash::state::ComponentWriter::for_transform();
-            adapter.fast_kind = FastLiveKind::BuiltinTransform;
+        if let Some(binding) = out.registry.components.get_mut(engine_model::TRANSFORM) {
+            let direct = canonical_hash::state::ComponentWriter::for_transform();
+            binding.stream_hash = direct;
+            if let Some(adapter) = binding.runtime_eligible.as_mut() {
+                adapter.hash = direct;
+                adapter.fast_kind = FastLiveKind::BuiltinTransform;
+            }
         }
         out.enable_runtime_component_hash::<Shape>(engine_model::SHAPE)
             .expect("builtin shape digest");
-        if let Some(adapter) = out
-            .registry
-            .components
-            .get_mut(engine_model::SHAPE)
-            .and_then(|b| b.runtime_eligible.as_mut())
-        {
-            adapter.hash = canonical_hash::state::ComponentWriter::for_shape();
-            adapter.fast_kind = FastLiveKind::BuiltinShape;
+        if let Some(binding) = out.registry.components.get_mut(engine_model::SHAPE) {
+            let direct = canonical_hash::state::ComponentWriter::for_shape();
+            binding.stream_hash = direct;
+            if let Some(adapter) = binding.runtime_eligible.as_mut() {
+                adapter.hash = direct;
+                adapter.fast_kind = FastLiveKind::BuiltinShape;
+            }
         }
         out.enable_runtime_component_hash::<Body>(engine_model::BODY)
             .expect("builtin body digest");
-        if let Some(adapter) = out
-            .registry
-            .components
-            .get_mut(engine_model::BODY)
-            .and_then(|b| b.runtime_eligible.as_mut())
-        {
-            adapter.hash = canonical_hash::state::ComponentWriter::for_body();
+        if let Some(binding) = out.registry.components.get_mut(engine_model::BODY) {
+            let direct = canonical_hash::state::ComponentWriter::for_body();
+            binding.stream_hash = direct;
+            if let Some(adapter) = binding.runtime_eligible.as_mut() {
+                adapter.hash = direct;
+            }
+        }
+        if let Some(binding) = out.registry.components.get_mut("engine.mesh@1") {
+            binding.stream_hash = canonical_hash::state::ComponentWriter::for_mesh();
         }
         out.bind_component::<Decal>(engine_model::DECAL)
             .expect("builtin decal codec");
@@ -213,13 +220,13 @@ impl EngineBuilder {
         .expect("builtin runtime surface");
         out.enable_runtime_component_hash::<Surface>("engine.surface@1")
             .expect("builtin surface digest");
-        if let Some(adapter) = out
-            .registry
-            .components
-            .get_mut("engine.surface@1")
-            .and_then(|b| b.runtime_eligible.as_mut())
-        {
-            adapter.fast_kind = FastLiveKind::BuiltinSurface;
+        if let Some(binding) = out.registry.components.get_mut("engine.surface@1") {
+            let direct = canonical_hash::state::ComponentWriter::for_surface();
+            binding.stream_hash = direct;
+            if let Some(adapter) = binding.runtime_eligible.as_mut() {
+                adapter.hash = direct;
+                adapter.fast_kind = FastLiveKind::BuiltinSurface;
+            }
         }
         out.bind_component::<ViewTexture>(engine_model::VIEW_TEXTURE)
             .unwrap();
@@ -256,14 +263,13 @@ impl EngineBuilder {
         .expect("builtin runtime sprite");
         out.enable_runtime_component_hash::<Sprite>("engine.sprite@1")
             .expect("builtin sprite digest");
-        if let Some(adapter) = out
-            .registry
-            .components
-            .get_mut("engine.sprite@1")
-            .and_then(|b| b.runtime_eligible.as_mut())
-        {
-            adapter.hash = canonical_hash::state::ComponentWriter::for_sprite();
-            adapter.fast_kind = FastLiveKind::BuiltinSprite;
+        if let Some(binding) = out.registry.components.get_mut("engine.sprite@1") {
+            let direct = canonical_hash::state::ComponentWriter::for_sprite();
+            binding.stream_hash = direct;
+            if let Some(adapter) = binding.runtime_eligible.as_mut() {
+                adapter.hash = direct;
+                adapter.fast_kind = FastLiveKind::BuiltinSprite;
+            }
         }
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.registry
@@ -286,6 +292,13 @@ impl EngineBuilder {
         .expect("builtin runtime tilemap");
         out.enable_runtime_component_hash::<Tilemap>("engine.tilemap@1")
             .expect("builtin tilemap digest");
+        if let Some(binding) = out.registry.components.get_mut("engine.tilemap@1") {
+            let direct = canonical_hash::state::ComponentWriter::for_tilemap();
+            binding.stream_hash = direct;
+            if let Some(adapter) = binding.runtime_eligible.as_mut() {
+                adapter.hash = direct;
+            }
+        }
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
         out.registry
             .components
@@ -307,6 +320,13 @@ impl EngineBuilder {
         .expect("builtin runtime camera2d");
         out.enable_runtime_component_hash::<Camera2d>("engine.camera2d@1")
             .expect("builtin camera2d digest");
+        if let Some(binding) = out.registry.components.get_mut("engine.camera2d@1") {
+            let direct = canonical_hash::state::ComponentWriter::for_camera2d();
+            binding.stream_hash = direct;
+            if let Some(adapter) = binding.runtime_eligible.as_mut() {
+                adapter.hash = direct;
+            }
+        }
         out.register_component::<Presentation>("engine.presentation@1",json!({"fields":{"active":{"type":"boolean"},"role":{"type":"string","max_length":96}}}),|v|if v.role.len()<=96{Ok(())}else{Err("Presentation role too long".into())}).unwrap();
         out.registry
             .components
@@ -317,14 +337,13 @@ impl EngineBuilder {
             .expect("builtin runtime presentation");
         out.enable_runtime_component_hash::<Presentation>("engine.presentation@1")
             .expect("builtin presentation digest");
-        if let Some(adapter) = out
-            .registry
-            .components
-            .get_mut("engine.presentation@1")
-            .and_then(|b| b.runtime_eligible.as_mut())
-        {
-            adapter.hash = canonical_hash::state::ComponentWriter::for_presentation();
-            adapter.fast_kind = FastLiveKind::BuiltinPresentation;
+        if let Some(binding) = out.registry.components.get_mut("engine.presentation@1") {
+            let direct = canonical_hash::state::ComponentWriter::for_presentation();
+            binding.stream_hash = direct;
+            if let Some(adapter) = binding.runtime_eligible.as_mut() {
+                adapter.hash = direct;
+                adapter.fast_kind = FastLiveKind::BuiltinPresentation;
+            }
         }
         out.registry
             .model
@@ -402,6 +421,7 @@ impl EngineBuilder {
                 },
                 read_ref: |entity| entity.get::<T>().map(|value| value as &(dyn Any + Sync)),
                 runtime_eligible: None,
+                stream_hash: canonical_hash::state::ComponentWriter::for_type::<T>(),
                 copy: |source, from, destination, to| {
                     destination
                         .entity_mut(to)
@@ -572,6 +592,7 @@ impl EngineBuilder {
         }
         if !T::matches_serde_hash() {
             binding.trusted_decode = false;
+            binding.stream_hash = None;
             if let Some(adapter) = &mut binding.runtime_eligible {
                 adapter.hash = None;
             }
@@ -702,6 +723,7 @@ impl EngineBuilder {
                     validator(v.downcast_ref::<T>().ok_or("Resource type mismatch")?)
                 }),
                 hash: None,
+                stream_hash: canonical_hash::state::ResourceWriter::for_type::<T>(),
             },
         );
         self.registry
@@ -770,7 +792,15 @@ impl EngineBuilder {
         self.enable_runtime_resource_hash::<PreviousActions>(
             PREVIOUS_ACTIONS,
             previous_actions_hash_eligible,
-        )
+        )?;
+        if let Some(binding) = self.registry.resources.get_mut(PREVIOUS_ACTIONS) {
+            let direct = canonical_hash::state::ResourceWriter::for_previous_actions();
+            binding.stream_hash = direct;
+            if let (Some(fast), Some(writer)) = (&mut binding.hash, direct) {
+                fast.writer = writer;
+            }
+        }
+        Ok(self)
     }
     /// Opt into the game-owned 2D sprite batch resource (`engine.sprite_batches@1`),
     /// allowing up to `MAX_2D_QUADS` (65,536) batched 2D sprites outside the 4,096-entity cap.
@@ -788,7 +818,15 @@ impl EngineBuilder {
         self.enable_runtime_resource_hash::<SpriteBatches2d>(
             SPRITE_BATCHES2D,
             sprite_batches_hash_eligible,
-        )
+        )?;
+        if let Some(binding) = self.registry.resources.get_mut(SPRITE_BATCHES2D) {
+            let direct = canonical_hash::state::ResourceWriter::for_sprite_batches2d();
+            binding.stream_hash = direct;
+            if let (Some(fast), Some(writer)) = (&mut binding.hash, direct) {
+                fast.writer = writer;
+            }
+        }
+        Ok(self)
     }
     pub fn add_plugin(&mut self, plugin: impl Plugin) -> Result<&mut Self, String> {
         let before = self.clone();

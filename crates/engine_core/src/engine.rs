@@ -1746,6 +1746,28 @@ impl Engine {
         canonical_hash::state::hash_uncached(self)
     }
 
+    /// Deterministic, platform-independent O(dirty) Merkle-chunk state digest.
+    ///
+    /// Covers the exact same canonical simulation state as [`Self::state_hash`] (source
+    /// revision, tick, seed, scene metadata, all entities and components in canonical order,
+    /// all resources, and all events), but caches an independent SHA-256 digest per 64-entity
+    /// chunk and per resource so unchanged chunks are never re-hashed across ticks.
+    pub fn fast_state_hash(&self) -> Result<[u8; 32], String> {
+        canonical_hash::state::fast_hash(self)
+    }
+
+    /// Lowercase hexadecimal representation of [`Self::fast_state_hash`].
+    pub fn fast_state_hash_hex(&self) -> Result<String, String> {
+        canonical_hash::state::fast_hash_hex(self)
+    }
+
+    /// Full uncached Merkle-chunk reference digest for parity verification and benchmarks.
+    /// Always 100% bit-identical to [`Self::fast_state_hash`].
+    #[doc(hidden)]
+    pub fn fast_state_hash_uncached(&self) -> Result<[u8; 32], String> {
+        canonical_hash::state::fast_hash_uncached(self)
+    }
+
     fn hash_snapshot_state(
         &self,
         scene: &Scene,
