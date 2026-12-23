@@ -240,7 +240,18 @@ impl Report {
                 json!({"summary":"Free disk space (at least 12 GiB required for build headroom; clean stale exports or Cargo target directories), then rerun doctor.","guide":"README.md"})
             }
             "prerequisites" => {
-                json!({"summary":"Install/configure the reported prerequisite for this target, then rerun doctor.","guide":match self.target { crate::export::ExportTarget::Ios=>"docs/guides/ios-exports.md",crate::export::ExportTarget::Android=>"docs/guides/mobile-exports.md", _=>"README.md"}})
+                let mut rem = json!({
+                    "summary": "Install/configure the reported prerequisite for this target, then rerun doctor.",
+                    "guide": match self.target {
+                        crate::export::ExportTarget::Ios => "docs/guides/ios-exports.md",
+                        crate::export::ExportTarget::Android => "docs/guides/mobile-exports.md",
+                        _ => "README.md",
+                    }
+                });
+                if let Some(fix) = details.get("fix").and_then(Value::as_str) {
+                    rem["fix"] = json!(fix);
+                }
+                rem
             }
             "target" => {
                 json!({"summary":"Use supported content or choose a compatible export host; rerun the original validators after a guarded edit.","command":["engine","inspect","--source-only","--project","PROJECT",scene.unwrap_or("SCENE")],"guide":"docs/guides/project-doctor.md"})

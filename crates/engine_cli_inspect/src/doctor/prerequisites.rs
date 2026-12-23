@@ -1,14 +1,37 @@
-use super::{DoctorRequest, report::Report};
+use super::{DoctorRequest, mobile, report::Report};
 use crate::export::ExportTarget;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-/// Presence probes only. Do not execute arbitrary PATH tools or start a package
-/// manager during a read-only check; version and device usability need acceptance.
+/// Read-only prerequisite checks. Probes local toolchains, standard OS SDK
+/// locations, and bounded device/simulator listings without installing or mutating state.
 pub fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
-    if let Err(error) = request.target.validate_host() {
+    let host_supported = if request.target == ExportTarget::Ios && !cfg!(target_os = "macos") {
+        report.finding(
+            "prerequisites",
+            None,
+            "export_target_unavailable",
+            "",
+            &format!(
+                "iOS exports require a macOS host with Xcode installed (current host: {})",
+                std::env::consts::OS
+            ),
+            json!({
+                "target": "ios",
+                "host_os": std::env::consts::OS,
+                "required_host_os": "macos",
+                "cross_compilation": false,
+                "fix": "Run `kiln doctor --target ios` and `kiln export --target ios` on a macOS host with Xcode installed",
+            }),
+        );
+        false
+    } else if let Err(error) = request.target.validate_host() {
         report.error("prerequisites", None, error);
-    }
+        false
+    } else {
+        true
+    };
+
     let cargo_ok = require_tool("cargo", report);
     let rustup_ok = require_tool("rustup", report);
     report
@@ -36,76 +59,32 @@ pub fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
             Err(error) => report.error("prerequisites", None, error),
         }
     }
-    if matches!(request.target, ExportTarget::Android | ExportTarget::Ios) {
-        require_tool("python3", report);
-    }
-    if matches!(request.target, ExportTarget::Macos | ExportTarget::Ios) {
-        require_tool("xcrun", report);
-    }
+
+    let python3_ok = if matches!(request.target, ExportTarget::Android | ExportTarget::Ios) {
+        require_tool("python3", report)
+    } else {
+        true
+    };
+    let xcrun_path = if matches!(request.target, ExportTarget::Macos | ExportTarget::Ios) {
+        if request.target == ExportTarget::Ios && !cfg!(target_os = "macos") {
+            None
+        } else {
+            require_tool_path("xcrun", report)
+        }
+    } else {
+        None
+    };
     if request.target == ExportTarget::Linux {
         report
             .observations
             .insert("linux_vulkan".into(), linux_vulkan_info());
     }
-    if request.target == ExportTarget::Ios {
-        require_tool("codesign", report);
-    }
-    if request.target == ExportTarget::Android {
-        let (build_tools, platform) = android_sdk_choice(
-            std::env::var_os("ANDROID_HOME")
-                .map(PathBuf::from)
-                .as_deref(),
-            std::env::var("ENGINE_ANDROID_BUILD_TOOLS").ok().as_deref(),
-            std::env::var("ENGINE_ANDROID_PLATFORM").ok().as_deref(),
-        );
-        // A missing choice is reported against the minimum the packager accepts.
-        let build_tools = build_tools.unwrap_or_else(|| ANDROID_MIN_BUILD_TOOLS.into());
-        let platform = platform.unwrap_or_else(|| format!("android-{ANDROID_MIN_PLATFORM}"));
-        report
-            .observations
-            .insert("android_build_tools".into(), json!(build_tools));
-        report
-            .observations
-            .insert("android_platform".into(), json!(platform));
-        let (jar, aapt) = (
-            format!("platforms/{platform}/android.jar"),
-            format!("build-tools/{build_tools}/aapt"),
-        );
-        let (zipalign, apksigner) = (
-            format!("build-tools/{build_tools}/zipalign"),
-            format!("build-tools/{build_tools}/apksigner"),
-        );
-        for (variable, suffix) in [
-            ("ANDROID_HOME", jar.as_str()),
-            ("ANDROID_HOME", aapt.as_str()),
-            ("ANDROID_HOME", zipalign.as_str()),
-            ("ANDROID_HOME", apksigner.as_str()),
-            (
-                "ANDROID_NDK_HOME",
-                if cfg!(target_os = "macos") {
-                    "toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang"
-                } else {
-                    "toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
-                },
-            ),
-            ("JAVA_HOME", "bin/java"),
-            ("JAVA_HOME", "bin/keytool"),
-        ] {
-            let path = std::env::var_os(variable)
-                .map(PathBuf::from)
-                .map(|p| p.join(suffix));
-            if !path.as_ref().is_some_and(|p| p.is_file()) {
-                report.finding(
-                    "prerequisites",
-                    None,
-                    "missing_sdk_path",
-                    "",
-                    "Required mobile SDK path is absent",
-                    json!({"variable":variable,"expected":suffix,"actual":path}),
-                );
-            }
-        }
-    }
+    let codesign_path = if request.target == ExportTarget::Ios && cfg!(target_os = "macos") {
+        require_tool_path("codesign", report)
+    } else {
+        None
+    };
+
     let disk_ok = match fs2::available_space(root) {
         Ok(bytes) if bytes < 12 * 1024 * 1024 * 1024 => {
             report.finding(
@@ -146,8 +125,10 @@ pub fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
             "note": "Native-only iteration (`engine build --profile dev --native-only`, `engine feedback`, `engine test --rust-only`) does not require wasm-bindgen or wasm32-unknown-unknown."
         }),
     );
+
     // Read installed pinned toolchain files rather than invoking rustup (which
     // could download a toolchain). A custom RUSTUP_HOME is respected.
+    let rust_channel = crate::toolchain::prerequisites::rust_channel();
     let rustup = std::env::var_os("RUSTUP_HOME")
         .map(PathBuf::from)
         .or_else(|| {
@@ -155,12 +136,16 @@ pub fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(|p| PathBuf::from(p).join(".rustup"))
         });
+    let mobile_target = match request.target {
+        ExportTarget::Android => Some("aarch64-linux-android"),
+        ExportTarget::Ios => Some(request.ios_platform.unwrap_or_default().triple()),
+        _ => None,
+    };
     let mut targets = vec!["wasm32-unknown-unknown"];
-    match request.target {
-        ExportTarget::Android => targets.push("aarch64-linux-android"),
-        ExportTarget::Ios => targets.push(request.ios_platform.unwrap_or_default().triple()),
-        _ => {}
+    if let Some(target) = mobile_target {
+        targets.push(target);
     }
+    let mut mobile_rust_target_installed = false;
     if let Some(home) = rustup {
         let roots: Vec<_> = std::fs::read_dir(home.join("toolchains"))
             .into_iter()
@@ -168,19 +153,35 @@ pub fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
             .filter_map(Result::ok)
             .take(64)
             .filter(|e| {
-                e.file_name().to_string_lossy().starts_with(&format!(
-                    "{}-",
-                    crate::toolchain::prerequisites::rust_channel()
-                ))
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{rust_channel}-"))
             })
             .map(|e| e.path())
             .collect();
         for target in targets {
-            if !roots
+            let installed = roots
                 .iter()
-                .any(|p| p.join("lib/rustlib").join(target).join("lib").is_dir())
-            {
-                report.finding("prerequisites",None,"rust_target_missing","","Pinned Rust target standard library is not installed",json!({"expected":target,"toolchain":crate::toolchain::prerequisites::rust_channel(),"actual":"absent","command":["rustup","target","add",target,"--toolchain",crate::toolchain::prerequisites::rust_channel()]}));
+                .any(|p| p.join("lib/rustlib").join(target).join("lib").is_dir());
+            if Some(target) == mobile_target {
+                mobile_rust_target_installed = installed;
+            }
+            if !installed {
+                let fix = mobile::rust_target_fix_command(target, rust_channel);
+                report.finding(
+                    "prerequisites",
+                    None,
+                    "rust_target_missing",
+                    "",
+                    "Pinned Rust target standard library is not installed",
+                    json!({
+                        "expected": target,
+                        "toolchain": rust_channel,
+                        "actual": "absent",
+                        "command": ["rustup", "target", "add", target, "--toolchain", rust_channel],
+                        "fix": fix,
+                    }),
+                );
             }
         }
     } else {
@@ -193,77 +194,39 @@ pub fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
             json!({"expected":"RUSTUP_HOME or HOME"}),
         );
     }
+
+    match request.target {
+        ExportTarget::Android => {
+            mobile::check_android(
+                report,
+                host_supported,
+                python3_ok,
+                mobile_rust_target_installed,
+                rust_channel,
+                find_on_path,
+            );
+        }
+        ExportTarget::Ios => {
+            mobile::check_ios(
+                report,
+                &mobile::IosCheckContext {
+                    ios_platform: request.ios_platform.unwrap_or_default(),
+                    python3_ok,
+                    xcrun_path: xcrun_path.as_deref(),
+                    codesign_path: codesign_path.as_deref(),
+                    rust_target_installed: mobile_rust_target_installed,
+                    rust_channel,
+                },
+                find_on_path,
+            );
+        }
+        _ => {}
+    }
+
     super::deadlines::check(root, request, report);
     report.passed_stage("prerequisites");
 }
-/// Lowest Android build-tools and platform the packager accepts (`targetSdkVersion` 35).
-const ANDROID_MIN_BUILD_TOOLS: &str = "35.0.0";
-const ANDROID_MIN_PLATFORM: u64 = 35;
 
-/// `36.1.0` becomes `[36, 1, 0]`; anything with a non-numeric part (`36.0.0-rc1`) is not a release.
-fn version_key(name: &str) -> Option<Vec<u64>> {
-    name.split('.')
-        .map(|part| {
-            (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| part.parse().ok())
-                .flatten()
-        })
-        .collect()
-}
-
-/// Highest numerically named child of `dir` (after `prefix`) at or above `minimum` that satisfies `usable`.
-fn highest_installed(
-    dir: &Path,
-    prefix: &str,
-    minimum: &[u64],
-    usable: impl Fn(&Path) -> bool,
-) -> Option<String> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .take(256)
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let key = version_key(name.strip_prefix(prefix)?)?;
-            (key.as_slice() >= minimum && usable(&entry.path())).then_some((key, name))
-        })
-        .max()
-        .map(|(_, name)| name)
-}
-
-/// The build-tools and platform directory names to use, by the rule `scripts/mobile/android_sdk.py`
-/// follows: the `ENGINE_ANDROID_BUILD_TOOLS` / `ENGINE_ANDROID_PLATFORM` override when set, else
-/// the highest installed `build-tools/<v>` (v >= 35.0.0 with aapt, zipalign and apksigner) and
-/// `platforms/android-<n>` (n >= 35 with android.jar). `None` means nothing qualifies.
-fn android_sdk_choice(
-    sdk: Option<&Path>,
-    build_tools: Option<&str>,
-    platform: Option<&str>,
-) -> (Option<String>, Option<String>) {
-    let pick = |over: Option<&str>, found: &dyn Fn(&Path) -> Option<String>| match over {
-        Some(name) if !name.is_empty() => Some(name.to_string()),
-        _ => sdk.and_then(found),
-    };
-    (
-        pick(build_tools, &|sdk| {
-            let minimum = version_key(ANDROID_MIN_BUILD_TOOLS).unwrap_or_default();
-            highest_installed(&sdk.join("build-tools"), "", &minimum, |dir| {
-                ["aapt", "zipalign", "apksigner"]
-                    .iter()
-                    .all(|tool| dir.join(tool).is_file())
-            })
-        }),
-        pick(platform, &|sdk| {
-            highest_installed(
-                &sdk.join("platforms"),
-                "android-",
-                &[ANDROID_MIN_PLATFORM],
-                |dir| dir.join("android.jar").is_file(),
-            )
-        }),
-    )
-}
 fn host_native_info() -> serde_json::Value {
     let desktop_backend = if cfg!(target_os = "windows") {
         "Dx12"
@@ -333,7 +296,13 @@ fn linux_vulkan_info() -> serde_json::Value {
 }
 
 fn require_tool(name: &str, report: &mut Report) -> bool {
-    if !on_path(name) {
+    require_tool_path(name, report).is_some()
+}
+
+fn require_tool_path(name: &str, report: &mut Report) -> Option<PathBuf> {
+    if let Some(path) = find_on_path(name) {
+        Some(path)
+    } else {
         report.finding(
             "prerequisites",
             None,
@@ -342,19 +311,23 @@ fn require_tool(name: &str, report: &mut Report) -> bool {
             "Required tool is absent from PATH",
             json!({"expected":name,"actual":"absent"}),
         );
-        false
-    } else {
-        true
+        None
     }
 }
+
 fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|path| {
-            let path = path.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-            executable(&path)
+    find_on_path(name).is_some()
+}
+
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths).find_map(|path| {
+            let candidate = path.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            executable(&candidate).then_some(candidate)
         })
     })
 }
+
 fn executable(path: &Path) -> bool {
     if !path.is_file() {
         return false;
@@ -405,20 +378,94 @@ mod tests {
             &["android-34", "android-VanillaIceCream"],
         );
         std::fs::create_dir_all(sdk.path().join("build-tools/38.0.0")).unwrap();
+        let os = mobile::HostOs::current();
         assert_eq!(
-            android_sdk_choice(Some(sdk.path()), None, None),
+            mobile::android_sdk_choice_for_os(Some(sdk.path()), None, None, os),
             (Some("36.1.0".into()), Some("android-36".into()))
         );
         // An explicit override wins even when it is not the highest.
         assert_eq!(
-            android_sdk_choice(Some(sdk.path()), Some("35.0.0"), Some("android-35")),
+            mobile::android_sdk_choice_for_os(
+                Some(sdk.path()),
+                Some("35.0.0"),
+                Some("android-35"),
+                os,
+            ),
             (Some("35.0.0".into()), Some("android-35".into()))
         );
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(
-            android_sdk_choice(Some(empty.path()), None, None),
+            mobile::android_sdk_choice_for_os(Some(empty.path()), None, None, os),
             (None, None)
         );
-        assert_eq!(android_sdk_choice(None, None, None), (None, None));
+        assert_eq!(
+            mobile::android_sdk_choice_for_os(None, None, None, os),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn doctor_android_and_ios_populate_mobile_readiness_and_observations() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let android_req = DoctorRequest {
+            target: ExportTarget::Android,
+            ..Default::default()
+        };
+        let mut android_report = Report::new(&android_req);
+        check(dir.path(), &android_req, &mut android_report);
+        assert!(android_report.observations.contains_key("android_sdk"));
+        assert!(android_report.observations.contains_key("android_ndk"));
+        assert!(android_report.observations.contains_key("java_home"));
+        assert!(android_report.observations.contains_key("android_adb"));
+        assert!(android_report.observations.contains_key("android_emulator"));
+        let android_mr = android_report
+            .observations
+            .get("mobile_readiness")
+            .expect("mobile_readiness for android");
+        assert_eq!(android_mr["target"], "android");
+        assert!(android_mr["export_ready"].is_boolean());
+        assert!(android_mr["run_ready"].is_boolean());
+        assert!(android_mr["discovered_paths"].is_object());
+        assert!(android_mr["fix_commands"].is_array());
+
+        let ios_req = DoctorRequest {
+            target: ExportTarget::Ios,
+            ..Default::default()
+        };
+        let mut ios_report = Report::new(&ios_req);
+        check(dir.path(), &ios_req, &mut ios_report);
+        assert!(ios_report.observations.contains_key("ios_xcode"));
+        assert!(ios_report.observations.contains_key("ios_sdks"));
+        assert!(
+            ios_report
+                .observations
+                .contains_key("ios_simulators_available")
+        );
+        assert!(
+            ios_report
+                .observations
+                .contains_key("ios_simulators_booted")
+        );
+        assert!(
+            ios_report
+                .observations
+                .contains_key("recommended_ios_simulator")
+        );
+        let ios_mr = ios_report
+            .observations
+            .get("mobile_readiness")
+            .expect("mobile_readiness for ios");
+        assert_eq!(ios_mr["target"], "ios");
+        assert!(ios_mr["export_ready"].is_boolean());
+        assert!(ios_mr["run_ready"].is_boolean());
+        assert!(ios_mr["discovered_paths"].is_object());
+        assert!(ios_mr["fix_commands"].is_array());
+
+        // Non-mobile targets do not emit mobile_readiness.
+        let web_req = DoctorRequest::default();
+        let mut web_report = Report::new(&web_req);
+        check(dir.path(), &web_req, &mut web_report);
+        assert!(!web_report.observations.contains_key("mobile_readiness"));
     }
 }
