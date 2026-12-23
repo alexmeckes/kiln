@@ -501,7 +501,6 @@ impl WasmSimulation {
     pub fn host_state_json(&self) -> Result<String, JsValue> {
         let engine = self.simulation().engine();
         let scene = engine.world().scene().map_err(error)?;
-        let entities = engine.presentation();
         #[derive(serde::Serialize)]
         struct HostState<'a, E: serde::Serialize> {
             entities: &'a [engine_core::RenderEntity],
@@ -510,7 +509,7 @@ impl WasmSimulation {
             tick: u64,
         }
         json_f64::to_string(&HostState {
-            entities: &entities,
+            entities: engine.presentation_ref(),
             events: engine.world().events(),
             scene: &scene,
             tick: engine.tick(),

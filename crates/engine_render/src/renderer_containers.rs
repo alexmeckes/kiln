@@ -794,6 +794,20 @@ pub(super) struct BoundsSpan {
     pub(super) local_max: Vec3,
 }
 
+/// Pre-queried shadow frustum work item reused across frames in `ViewContainers` so
+/// directional cascades and local shadow faces share one unified GPU cull compute pass
+/// with zero per-frame heap allocations.
+#[derive(Clone, Copy)]
+pub(super) struct ShadowFrustumWork {
+    pub(super) slot: render_bundle::ShadowBundleSlot,
+    pub(super) projection: Mat4,
+    pub(super) frustum: gpu_bounds::FrustumPlanes,
+    pub(super) visible_start: usize,
+    pub(super) visible_end: usize,
+    pub(super) bvh_culled_draws: u32,
+    pub(super) bvh_culled_instances: u32,
+}
+
 #[derive(Default)]
 pub(super) struct ViewContainers {
     pub(super) group_map: FastMap<GroupKey, usize>,
@@ -802,6 +816,9 @@ pub(super) struct ViewContainers {
     pub(super) group_order: Vec<usize>,
     pub(super) visible_opaque: Vec<(usize, bool)>,
     pub(super) visible_shadow_batches: Vec<(usize, bool)>,
+    pub(super) shadow_frustum_visible: Vec<(usize, bool)>,
+    pub(super) shadow_frustums: Vec<ShadowFrustumWork>,
+    pub(super) shadow_cull_frustums: Vec<gpu_cull::ShadowCullFrustum>,
     pub(super) visible_instances: Vec<u32>,
     pub(super) bundle_ops: Vec<render_bundle::BundleDrawOp>,
     pub(super) bundle_op_batches: Vec<usize>,
@@ -856,6 +873,14 @@ impl ViewContainers {
         {
             self.visible_shadow_batches = Vec::new();
         }
+        self.shadow_frustum_visible.clear();
+        if self.shadow_frustum_visible.capacity() * std::mem::size_of::<(usize, bool)>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.shadow_frustum_visible = Vec::new();
+        }
+        self.shadow_frustums.clear();
+        self.shadow_cull_frustums.clear();
         self.visible_instances.clear();
         if self.visible_instances.capacity() * std::mem::size_of::<u32>()
             > staging::PER_BUFFER_LIMIT

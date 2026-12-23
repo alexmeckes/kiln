@@ -666,7 +666,12 @@ impl SceneRenderer {
             instances,
             &staging.containers.instance_world_bounds,
             &mut staging.containers.visible_shadow_batches,
+            &mut staging.containers.shadow_frustum_visible,
+            &mut staging.containers.shadow_frustums,
+            &mut staging.containers.shadow_cull_frustums,
             &mut staging.containers.visible_instances,
+            &mut staging.containers.bundle_ops,
+            &mut staging.containers.bundle_op_batches,
         );
         target.soft.update(
             &self.queue,

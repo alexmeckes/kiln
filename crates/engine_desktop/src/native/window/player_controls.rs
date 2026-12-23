@@ -511,15 +511,26 @@ impl Player {
             .world()
             .has_component_type::<engine_features::UiWorldAnchor>();
         let coop_presentation = self.runtime.coop_presentation();
-        let (coop_sample, camera) = if let Some(coop) = coop_presentation {
-            let sample = coop.sample(engine, self.presentation_alpha, has_anchors)?;
+        let (coop_entities, coop_matrices, camera) = if let Some(coop) = coop_presentation {
             let camera = coop.camera(engine, self.presentation_alpha)?;
-            (Some(sample), camera)
+            if has_anchors {
+                let sample = coop.sample(engine, self.presentation_alpha, true)?;
+                (
+                    Some(std::borrow::Cow::Owned(sample.entities)),
+                    sample.matrices,
+                    camera,
+                )
+            } else {
+                // Borrow `engine.presentation_ref()` directly with zero allocation whenever
+                // no co-op interpolation bracket or remote smoothing history is active.
+                let entities = coop.entities_cow(engine, self.presentation_alpha)?;
+                (Some(entities), None, camera)
+            }
         } else {
             let camera = self
                 .interpolator
                 .sample_camera(engine, self.presentation_alpha)?;
-            (None, camera)
+            (None, None, camera)
         };
         let local_matrices = if coop_presentation.is_none() && has_anchors {
             Some(
@@ -529,18 +540,16 @@ impl Player {
         } else {
             None
         };
-        let entities: &[engine_core::RenderEntity] = if let Some(sample) = coop_sample.as_ref() {
-            &sample.entities
+        let entities: &[engine_core::RenderEntity] = if let Some(sampled) = coop_entities.as_deref()
+        {
+            sampled
         } else {
             self.interpolator
                 .sample_entities(engine, self.presentation_alpha)?
         };
         self.renderer.set_scene_camera(entities, camera);
         let projections = if has_anchors {
-            let matrices_ref = coop_sample
-                .as_ref()
-                .and_then(|s| s.matrices.as_ref())
-                .or(local_matrices.as_ref());
+            let matrices_ref = coop_matrices.as_ref().or(local_matrices.as_ref());
             world_ui_projections(&self.renderer, engine, matrices_ref)?
         } else {
             Default::default()

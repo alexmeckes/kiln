@@ -253,7 +253,12 @@ impl SceneRenderer {
         instances: &[Instance],
         instance_world_bounds: &[(Vec3, Vec3)],
         visible_shadow: &mut Vec<(usize, bool)>,
+        shadow_frustum_visible: &mut Vec<(usize, bool)>,
+        shadow_frustums: &mut Vec<ShadowFrustumWork>,
+        shadow_cull_frustums: &mut Vec<gpu_cull::ShadowCullFrustum>,
         visible_instances: &mut Vec<u32>,
+        bundle_ops: &mut Vec<render_bundle::BundleDrawOp>,
+        bundle_op_batches: &mut Vec<usize>,
     ) {
         if self.shadows && plan.casters && plan.cascade_count == 2 {
             let (far_buffer, _) = self.far_shadow_uniforms.get_or_insert_with(|| {
@@ -299,6 +304,172 @@ impl SceneRenderer {
                 }
             }
         }
+
+        let local_pass_requested = self.shadows
+            && self.local_shadow_faces > 0
+            && (plan.casters || self.local_shadow_depth_dirty);
+        let local_proj_bits: [[[u32; 4]; 4]; local_shadows::MAX_FACES] = if local_pass_requested {
+            plan.local_plan
+                .projections
+                .map(|m| m.map(|c| c.map(f32::to_bits)))
+        } else {
+            [[[0; 4]; 4]; local_shadows::MAX_FACES]
+        };
+        let reused_local_shadow = if local_pass_requested
+            && plan.casters
+            && !presence.mesh_lod
+            && let Some(prev) = &self.frame_local_shadow
+            && prev.entities_ptr == entities.as_ptr() as usize
+            && prev.entities_len == entities.len()
+            && prev.exclude_view_textures == exclude_view_textures
+            && prev.faces == self.local_shadow_faces
+            && prev.projections == local_proj_bits
+            && prev.presentation_time_bits == self.presentation_time.to_bits()
+        {
+            Some((prev.culled_draws, prev.culled_instances))
+        } else {
+            None
+        };
+        let local_casters_active =
+            local_pass_requested && plan.casters && reused_local_shadow.is_none();
+
+        if local_casters_active {
+            // Each face owns a persistent uniform buffer so queue writes never
+            // alias across faces within one command buffer.
+            while self.local_shadow_uniforms.len() < self.local_shadow_faces {
+                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Local shadow face camera"),
+                    size: std::mem::size_of::<Uniforms>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Local shadow face binding"),
+                    layout: &self.camera_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: self.lighting2d_buffer.as_entire_binding(),
+                        },
+                    ],
+                });
+                self.local_shadow_uniforms.push((buffer, group));
+                self.local_shadow_uniforms_uploaded.push(None);
+            }
+            for (index, projection) in plan
+                .local_plan
+                .projections
+                .iter()
+                .take(self.local_shadow_faces)
+                .enumerate()
+            {
+                let mut face_uniforms = Uniforms::zeroed();
+                face_uniforms.light_projection = *projection;
+                face_uniforms.lights_info[2] = plan.uniforms.lights_info[2];
+                let face_unchanged = self.local_shadow_uniforms_uploaded[index]
+                    .as_deref()
+                    .is_some_and(|prev| {
+                        bytemuck::bytes_of(prev) == bytemuck::bytes_of(&face_uniforms)
+                    });
+                if !face_unchanged {
+                    self.queue.write_buffer(
+                        &self.local_shadow_uniforms[index].0,
+                        0,
+                        bytemuck::bytes_of(&face_uniforms),
+                    );
+                    if let Some(cached) = self.local_shadow_uniforms_uploaded[index].as_deref_mut()
+                    {
+                        *cached = face_uniforms;
+                    } else {
+                        self.local_shadow_uniforms_uploaded[index] = Some(Box::new(face_uniforms));
+                    }
+                }
+            }
+        }
+
+        // Pre-query BVH visibility for all active directional cascades and local shadow faces,
+        // then run ONE unified GPU compute frustum-culling pass across all shadow frustums before
+        // opening any shadow render pass.
+        shadow_frustum_visible.clear();
+        shadow_frustums.clear();
+        shadow_cull_frustums.clear();
+
+        let mut push_frustum =
+            |scene_bvh: &bvh::SceneBvh, slot: render_bundle::ShadowBundleSlot, projection: Mat4| {
+                let frustum = gpu_bounds::FrustumPlanes::new(projection);
+                let (bvh_culled_draws, bvh_culled_instances) =
+                    scene_bvh.query_shadow_batches(&frustum, batches, visible_shadow);
+                // Preserve canonical batch order for deterministic depth writes and minimal state switches.
+                if visible_shadow.len() > 1 {
+                    visible_shadow.sort_unstable_by_key(|&(idx, _)| idx);
+                }
+                let visible_start = shadow_frustum_visible.len();
+                shadow_frustum_visible.extend_from_slice(visible_shadow);
+                let visible_end = shadow_frustum_visible.len();
+                let idx = shadow_frustums.len();
+                shadow_frustums.push(ShadowFrustumWork {
+                    slot,
+                    projection,
+                    frustum,
+                    visible_start,
+                    visible_end,
+                    bvh_culled_draws,
+                    bvh_culled_instances,
+                });
+                shadow_cull_frustums.push(gpu_cull::ShadowCullFrustum {
+                    frustum,
+                    visible_start,
+                    visible_end,
+                });
+                idx
+            };
+
+        let dir_c0_idx = if self.shadows && plan.casters {
+            Some(push_frustum(
+                &self.scene_bvh,
+                render_bundle::ShadowBundleSlot::DirectionalCascade0,
+                plan.light_projection,
+            ))
+        } else {
+            None
+        };
+        let dir_c1_idx = if self.shadows
+            && plan.casters
+            && plan.cascade_count == 2
+            && self.far_shadow_uniforms.is_some()
+        {
+            Some(push_frustum(
+                &self.scene_bvh,
+                render_bundle::ShadowBundleSlot::DirectionalCascade1,
+                plan.light_projection_far,
+            ))
+        } else {
+            None
+        };
+        let local_first_idx = usize::from(dir_c0_idx.is_some()) + usize::from(dir_c1_idx.is_some());
+        if local_casters_active {
+            for index in 0..self.local_shadow_faces {
+                let face_projection = Mat4::from_cols_array_2d(&plan.local_plan.projections[index]);
+                push_frustum(
+                    &self.scene_bvh,
+                    render_bundle::ShadowBundleSlot::LocalFace(index as u8),
+                    face_projection,
+                );
+            }
+        }
+
+        self.prepare_shadow_gpu_cull(
+            encoder,
+            batches,
+            shadow_cull_frustums,
+            shadow_frustum_visible,
+            instance_world_bounds,
+        );
+
         self.shadow_culled_draws = 0;
         self.shadow_culled_instances = 0;
         if self.shadows && (plan.casters || self.shadow_depth_dirty) {
@@ -316,29 +487,31 @@ impl SceneRenderer {
                 ..Default::default()
             });
             if plan.casters {
-                let mut state = BatchPassState::default();
                 let mut culled_draws = 0u32;
                 let mut culled_instances = 0u32;
                 if plan.cascade_count == 2 {
                     let tile = plan.directional_size as f32;
                     // Cascade 0 (near high-density) in left atlas half.
-                    pass.set_viewport(0., 0., tile, tile, 0., 1.);
-                    pass.set_scissor_rect(0, 0, plan.directional_size, plan.directional_size);
-                    pass.set_bind_group(0, &self.camera_group, &[]);
-                    let (cd0, ci0) = self.draw_shadow_frustum_batches(
-                        &mut pass,
-                        batches,
-                        instances,
-                        instance_world_bounds,
-                        plan.light_projection,
-                        &mut state,
-                        visible_shadow,
-                        visible_instances,
-                    );
-                    culled_draws = culled_draws.saturating_add(cd0);
-                    culled_instances = culled_instances.saturating_add(ci0);
+                    if let Some(idx) = dir_c0_idx {
+                        pass.set_viewport(0., 0., tile, tile, 0., 1.);
+                        pass.set_scissor_rect(0, 0, plan.directional_size, plan.directional_size);
+                        let (cd0, ci0) = self.draw_shadow_frustum_with_bundle(
+                            &mut pass,
+                            idx,
+                            &shadow_frustums[idx],
+                            shadow_frustum_visible,
+                            batches,
+                            instances,
+                            instance_world_bounds,
+                            visible_instances,
+                            bundle_ops,
+                            bundle_op_batches,
+                        );
+                        culled_draws = culled_draws.saturating_add(cd0);
+                        culled_instances = culled_instances.saturating_add(ci0);
+                    }
                     // Cascade 1 (far full-range) in right atlas half.
-                    if let Some((_, far_group)) = &self.far_shadow_uniforms {
+                    if let Some(idx) = dir_c1_idx {
                         pass.set_viewport(tile, 0., tile, tile, 0., 1.);
                         pass.set_scissor_rect(
                             plan.directional_size,
@@ -346,31 +519,33 @@ impl SceneRenderer {
                             plan.directional_size,
                             plan.directional_size,
                         );
-                        pass.set_bind_group(0, far_group, &[]);
-                        let (cd1, ci1) = self.draw_shadow_frustum_batches(
+                        let (cd1, ci1) = self.draw_shadow_frustum_with_bundle(
                             &mut pass,
+                            idx,
+                            &shadow_frustums[idx],
+                            shadow_frustum_visible,
                             batches,
                             instances,
                             instance_world_bounds,
-                            plan.light_projection_far,
-                            &mut state,
-                            visible_shadow,
                             visible_instances,
+                            bundle_ops,
+                            bundle_op_batches,
                         );
                         culled_draws = culled_draws.saturating_add(cd1);
                         culled_instances = culled_instances.saturating_add(ci1);
                     }
-                } else {
-                    pass.set_bind_group(0, &self.camera_group, &[]);
-                    let (cd, ci) = self.draw_shadow_frustum_batches(
+                } else if let Some(idx) = dir_c0_idx {
+                    let (cd, ci) = self.draw_shadow_frustum_with_bundle(
                         &mut pass,
+                        idx,
+                        &shadow_frustums[idx],
+                        shadow_frustum_visible,
                         batches,
                         instances,
                         instance_world_bounds,
-                        plan.light_projection,
-                        &mut state,
-                        visible_shadow,
                         visible_instances,
+                        bundle_ops,
+                        bundle_op_batches,
                     );
                     culled_draws = cd;
                     culled_instances = ci;
@@ -384,86 +559,11 @@ impl SceneRenderer {
         }
         self.local_shadow_culled_draws = 0;
         self.local_shadow_culled_instances = 0;
-        if self.shadows
-            && self.local_shadow_faces > 0
-            && (plan.casters || self.local_shadow_depth_dirty)
-        {
-            let local_proj_bits: [[[u32; 4]; 4]; local_shadows::MAX_FACES] = plan
-                .local_plan
-                .projections
-                .map(|m| m.map(|c| c.map(f32::to_bits)));
-            if plan.casters
-                && !presence.mesh_lod
-                && let Some(prev) = &self.frame_local_shadow
-                && prev.entities_ptr == entities.as_ptr() as usize
-                && prev.entities_len == entities.len()
-                && prev.exclude_view_textures == exclude_view_textures
-                && prev.faces == self.local_shadow_faces
-                && prev.projections == local_proj_bits
-                && prev.presentation_time_bits == self.presentation_time.to_bits()
-            {
-                self.local_shadow_culled_draws = prev.culled_draws;
-                self.local_shadow_culled_instances = prev.culled_instances;
+        if local_pass_requested {
+            if let Some((culled_draws, culled_instances)) = reused_local_shadow {
+                self.local_shadow_culled_draws = culled_draws;
+                self.local_shadow_culled_instances = culled_instances;
                 return;
-            }
-            if plan.casters {
-                // Each face owns a persistent uniform buffer so queue writes never
-                // alias across faces within one command buffer.
-                while self.local_shadow_uniforms.len() < self.local_shadow_faces {
-                    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("Local shadow face camera"),
-                        size: std::mem::size_of::<Uniforms>() as u64,
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Local shadow face binding"),
-                        layout: &self.camera_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: buffer.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: self.lighting2d_buffer.as_entire_binding(),
-                            },
-                        ],
-                    });
-                    self.local_shadow_uniforms.push((buffer, group));
-                    self.local_shadow_uniforms_uploaded.push(None);
-                }
-                for (index, projection) in plan
-                    .local_plan
-                    .projections
-                    .iter()
-                    .take(self.local_shadow_faces)
-                    .enumerate()
-                {
-                    let mut face_uniforms = Uniforms::zeroed();
-                    face_uniforms.light_projection = *projection;
-                    face_uniforms.lights_info[2] = plan.uniforms.lights_info[2];
-                    let face_unchanged = self.local_shadow_uniforms_uploaded[index]
-                        .as_deref()
-                        .is_some_and(|prev| {
-                            bytemuck::bytes_of(prev) == bytemuck::bytes_of(&face_uniforms)
-                        });
-                    if !face_unchanged {
-                        self.queue.write_buffer(
-                            &self.local_shadow_uniforms[index].0,
-                            0,
-                            bytemuck::bytes_of(&face_uniforms),
-                        );
-                        if let Some(cached) =
-                            self.local_shadow_uniforms_uploaded[index].as_deref_mut()
-                        {
-                            *cached = face_uniforms;
-                        } else {
-                            self.local_shadow_uniforms_uploaded[index] =
-                                Some(Box::new(face_uniforms));
-                        }
-                    }
-                }
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Point, spot and rectangular shadow atlas"),
@@ -479,33 +579,27 @@ impl SceneRenderer {
                 ..Default::default()
             });
             if plan.casters {
-                let mut state = BatchPassState::default();
                 let mut local_culled_draws = 0u32;
                 let mut local_culled_instances = 0u32;
                 let tile_u = self.shadow_size / local_shadows::ATLAS_COLUMNS;
                 let size = tile_u as f32;
-                for (index, (_, group)) in self
-                    .local_shadow_uniforms
-                    .iter()
-                    .take(self.local_shadow_faces)
-                    .enumerate()
-                {
+                for index in 0..self.local_shadow_faces {
                     let tile_x = (index as u32 % local_shadows::ATLAS_COLUMNS) * tile_u;
                     let tile_y = (index as u32 / local_shadows::ATLAS_COLUMNS) * tile_u;
                     pass.set_viewport(tile_x as f32, tile_y as f32, size, size, 0., 1.);
                     pass.set_scissor_rect(tile_x, tile_y, tile_u, tile_u);
-                    pass.set_bind_group(0, group, &[]);
-                    let face_projection =
-                        Mat4::from_cols_array_2d(&plan.local_plan.projections[index]);
-                    let (cd, ci) = self.draw_shadow_frustum_batches(
+                    let frustum_idx = local_first_idx + index;
+                    let (cd, ci) = self.draw_shadow_frustum_with_bundle(
                         &mut pass,
+                        frustum_idx,
+                        &shadow_frustums[frustum_idx],
+                        shadow_frustum_visible,
                         batches,
                         instances,
                         instance_world_bounds,
-                        face_projection,
-                        &mut state,
-                        visible_shadow,
                         visible_instances,
+                        bundle_ops,
+                        bundle_op_batches,
                     );
                     local_culled_draws = local_culled_draws.saturating_add(cd);
                     local_culled_instances = local_culled_instances.saturating_add(ci);

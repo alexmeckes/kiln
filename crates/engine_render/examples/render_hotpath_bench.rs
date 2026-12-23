@@ -321,6 +321,157 @@ fn large_instanced_8192_scene(mesh_hash: &str, table_hash: &str) -> engine_model
     .unwrap()
 }
 
+fn shadowed_instanced_8192_scene(mesh_hash: &str, table_hash: &str) -> engine_model::Scene {
+    let mut entities = BTreeMap::new();
+    entities.insert(
+        id(1),
+        json!({
+            "label": "ShadowedInstancedField8192",
+            "parent": null,
+            "components": {
+                "engine.transform3d@1": {
+                    "translation": [0.0, 0.0, 0.0],
+                    "rotation": [0.0, 0.0, 0.0, 1.0],
+                    "scale": [1.0, 1.0, 1.0]
+                },
+                "engine.presentation@1": { "role": "decoration", "active": true },
+                "engine.material@1": {
+                    "color": [0.32, 0.62, 0.84],
+                    "roughness": 0.55,
+                    "metallic": 0.1
+                },
+                "engine.instance_set@1": {
+                    "table": table_hash,
+                    "mesh": mesh_hash,
+                    "mesh_node": 0,
+                    "visible": [0, 8192],
+                    "shadows": "cast"
+                },
+                "engine.render_pipeline@1": {
+                    "hdr": "off",
+                    "environment": {
+                        "light_direction": [0.55, 0.8, 0.25],
+                        "light_color": [3.5, 3.4, 3.2],
+                        "ambient": [0.18, 0.2, 0.24],
+                        "fog_density": 0.0,
+                        "shadows": true,
+                        "shadow": {
+                            "bounds": { "center": [0.0, 0.0, 0.0], "radius": 40.0 },
+                            "map_size": 512,
+                            "snap": true,
+                            "cascades": 2,
+                            "cascade_split": 0.25,
+                            "cascade_blend": 0.1
+                        }
+                    },
+                    "views": []
+                }
+            }
+        }),
+    );
+    // Ground plane receiving directional cascade + local point/spot shadows.
+    entities.insert(
+        id(2),
+        json!({
+            "label": "ShadowGround",
+            "parent": null,
+            "components": {
+                "engine.transform3d@1": {
+                    "translation": [0.0, -0.75, 0.0],
+                    "rotation": [0.0, 0.0, 0.0, 1.0],
+                    "scale": [80.0, 0.5, 80.0]
+                },
+                "engine.presentation@1": { "role": "decoration", "active": true },
+                "engine.shape@1": { "kind": "box", "color": [0.52, 0.54, 0.58] },
+                "engine.material@1": {
+                    "color": [0.52, 0.54, 0.58],
+                    "roughness": 0.85,
+                    "metallic": 0.0
+                }
+            }
+        }),
+    );
+    // 32 static landmark casters across 8 materials alongside the 8,192-instance shadow set.
+    for i in 0..32usize {
+        let gx = i % 8;
+        let gz = i / 8;
+        let x = (gx as f32 - 3.5) * 4.5;
+        let z = (gz as f32 - 1.5) * 4.5;
+        let color = [0.75 - gx as f32 * 0.06, 0.35 + gz as f32 * 0.12, 0.4];
+        entities.insert(
+            id(i + 3),
+            json!({
+                "label": format!("ShadowLandmark {i}"),
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {
+                        "translation": [x, 1.5, z],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.1, 1.6, 1.1]
+                    },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": color },
+                    "engine.material@1": {
+                        "color": color,
+                        "roughness": 0.6,
+                        "metallic": 0.05
+                    }
+                }
+            }),
+        );
+    }
+    // 6-face point light + 1-face spot light (7 local shadow faces + 2 directional cascades = 9 shadow frustums).
+    entities.insert(
+        id(35),
+        json!({
+            "label": "ShadowPointLight",
+            "parent": null,
+            "components": {
+                "engine.transform3d@1": { "translation": [0.0, 5.0, 0.0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1] },
+                "engine.presentation@1": { "role": "object", "active": true },
+                "engine.light@1": {
+                    "kind": "point",
+                    "color": [1.0, 0.94, 0.86],
+                    "intensity": 110.0,
+                    "range": 24.0,
+                    "cast_shadows": true
+                }
+            }
+        }),
+    );
+    entities.insert(
+        id(36),
+        json!({
+            "label": "ShadowSpotLight",
+            "parent": null,
+            "components": {
+                "engine.transform3d@1": {
+                    "translation": [6.0, 8.0, 6.0],
+                    "rotation": [-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2],
+                    "scale": [1, 1, 1]
+                },
+                "engine.presentation@1": { "role": "object", "active": true },
+                "engine.light@1": {
+                    "kind": "spot",
+                    "color": [0.9, 0.96, 1.0],
+                    "intensity": 140.0,
+                    "range": 28.0,
+                    "inner_cone": 0.35,
+                    "outer_cone": 0.78,
+                    "cast_shadows": true
+                }
+            }
+        }),
+    );
+    serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": id(0),
+        "label": "Shadowed instanced 8192 fixture",
+        "entities": entities
+    }))
+    .unwrap()
+}
+
 fn main() -> Result<(), String> {
     let output = PathBuf::from(std::env::args().nth(1).ok_or("Pass a fresh report path")?);
     if output.exists() {
@@ -353,6 +504,7 @@ fn main() -> Result<(), String> {
         Standard { owners: usize },
         LargeWorld2048,
         LargeInstanced8192,
+        ShadowedInstanced8192,
     }
     for (name, kind, views, animated) in [
         (
@@ -386,11 +538,19 @@ fn main() -> Result<(), String> {
             0,
             false,
         ),
+        (
+            "shadowed_instanced_8192",
+            FixtureKind::ShadowedInstanced8192,
+            0,
+            false,
+        ),
     ] {
         match kind {
             FixtureKind::Standard { .. } => renderer.set_camera(&ortho_camera)?,
             FixtureKind::LargeWorld2048 => renderer.set_camera(&large_camera)?,
-            FixtureKind::LargeInstanced8192 => renderer.set_camera(&instanced_camera(0.4))?,
+            FixtureKind::LargeInstanced8192 | FixtureKind::ShadowedInstanced8192 => {
+                renderer.set_camera(&instanced_camera(0.4))?;
+            }
         }
         let mut builder = EngineBuilder::new();
         builder.add_plugin(engine_features::FeaturesPlugin)?;
@@ -398,22 +558,33 @@ fn main() -> Result<(), String> {
             FixtureKind::Standard { owners } => scene(&program, owners, views),
             FixtureKind::LargeWorld2048 => large_world_scene(),
             FixtureKind::LargeInstanced8192 => large_instanced_8192_scene(&cube_hash, &table_hash),
+            FixtureKind::ShadowedInstanced8192 => {
+                shadowed_instanced_8192_scene(&cube_hash, &table_hash)
+            }
         };
         let mut engine = builder.build(built_scene, 17)?;
         engine.advance(1, InputState::default())?;
         let checkpoint = serde_json::to_vec(&engine.checkpoint()?).unwrap();
-        let mut entities = engine.presentation();
+        // Borrow `engine.presentation_ref()` directly with zero copying on non-mutating fixtures;
+        // clone only for synthetic per-frame mutation cases (animated surface params / moving sun).
+        let needs_entity_mutation = animated || matches!(kind, FixtureKind::ShadowedInstanced8192);
+        let mut owned_entities = needs_entity_mutation.then(|| engine.presentation_ref().to_vec());
         let particles = engine_features::extract_particles(engine.world())?;
-        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
-        for _ in 0..3 {
-            renderer.draw_entities(&entities, &particles)?;
-            renderer.capture_rgba()?;
+        {
+            let slice = owned_entities
+                .as_deref()
+                .unwrap_or_else(|| engine.presentation_ref());
+            pollster::block_on(renderer.prepare_scene_render_pipeline(slice)?)?;
+            for _ in 0..3 {
+                renderer.draw_entities(slice, &particles)?;
+                renderer.capture_rgba()?;
+            }
         }
         let before: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
         let mut samples = Vec::new();
         let mut pixels = Vec::new();
         for frame in 0..24 {
-            if animated {
+            if animated && let Some(entities) = owned_entities.as_mut() {
                 for (index, entity) in entities.iter_mut().enumerate() {
                     if let Some(surface) = entity.surface.as_mut() {
                         surface.parameters.insert(
@@ -431,12 +602,37 @@ fn main() -> Result<(), String> {
                     0.4 + 11.0 * 0.09
                 };
                 renderer.set_camera(&instanced_camera(yaw))?;
+            } else if matches!(kind, FixtureKind::ShadowedInstanced8192) {
+                // Frames 0..8: sweep camera with static lights (shadow bundles hit + shadow cull skipped).
+                // Frames 8..16: rotate directional sun with static camera (live shadow GPU cull + cascade rebuild).
+                // Frames 16..24: static camera + static lights (100% camera & shadow bundle hits).
+                if frame < 8 {
+                    let yaw = 0.4 + frame as f32 * 0.11;
+                    renderer.set_camera(&instanced_camera(yaw))?;
+                } else if frame < 16 {
+                    let angle = (frame - 8) as f64 * 0.12;
+                    if let Some(entities) = owned_entities.as_mut()
+                        && let Some(env) = entities
+                            .iter_mut()
+                            .find_map(|e| e.render_pipeline.as_deref_mut())
+                            .and_then(|p| p.environment.as_mut())
+                    {
+                        env.light_direction = [
+                            0.55 * angle.cos() - 0.25 * angle.sin(),
+                            0.8,
+                            0.55 * angle.sin() + 0.25 * angle.cos(),
+                        ];
+                    }
+                }
             }
+            let entities = owned_entities
+                .as_deref()
+                .unwrap_or_else(|| engine.presentation_ref());
             #[cfg(feature = "allocation-tracing")]
             engine_render::allocation_probe::reset();
             let start = Instant::now();
             let (result, calls, bytes) =
-                allocations::measure(|| renderer.draw_entities(&entities, &particles));
+                allocations::measure(|| renderer.draw_entities(entities, &particles));
             let ms = start.elapsed().as_secs_f64() * 1000.;
             result?;
             let mut sample =
@@ -476,6 +672,12 @@ fn main() -> Result<(), String> {
                 - before["render_bundles"]["misses"].as_u64().unwrap_or(0),
             "invalidations": after["render_bundles"]["invalidations"].as_u64().unwrap_or(0)
                 - before["render_bundles"]["invalidations"].as_u64().unwrap_or(0),
+            "shadow_hits": after["render_bundles"]["shadow_hits"].as_u64().unwrap_or(0)
+                - before["render_bundles"]["shadow_hits"].as_u64().unwrap_or(0),
+            "shadow_misses": after["render_bundles"]["shadow_misses"].as_u64().unwrap_or(0)
+                - before["render_bundles"]["shadow_misses"].as_u64().unwrap_or(0),
+            "shadow_invalidations": after["render_bundles"]["shadow_invalidations"].as_u64().unwrap_or(0)
+                - before["render_bundles"]["shadow_invalidations"].as_u64().unwrap_or(0),
         });
         let gpu_cull_delta = json!({
             "supported": after["culling"]["gpu_culling_supported"],
@@ -487,8 +689,19 @@ fn main() -> Result<(), String> {
             "indirect_draws": after["culling"]["gpu_indirect_draws"].as_u64().unwrap_or(0)
                 - before["culling"]["gpu_indirect_draws"].as_u64().unwrap_or(0),
             "culled_input_instances": after["culling"]["gpu_culled_input_instances"],
+            "shadow_dispatches": after["culling"]["shadow_gpu_cull_dispatches"].as_u64().unwrap_or(0)
+                - before["culling"]["shadow_gpu_cull_dispatches"].as_u64().unwrap_or(0),
+            "shadow_skipped_dispatches": after["culling"]["shadow_gpu_cull_skipped_dispatches"].as_u64().unwrap_or(0)
+                - before["culling"]["shadow_gpu_cull_skipped_dispatches"].as_u64().unwrap_or(0),
+            "shadow_indirect_draws": after["culling"]["shadow_gpu_indirect_draws"].as_u64().unwrap_or(0)
+                - before["culling"]["shadow_gpu_indirect_draws"].as_u64().unwrap_or(0),
+            "shadow_culled_input_instances": after["culling"]["shadow_gpu_culled_input_instances"],
         });
-        cases.push(json!({"name":name,"entities":entities.len(),"particles":particles.len(),"views":views+1,"animated":animated,"samples":samples,"pixels":pixels,"checkpoint_sha256":format!("{:x}",Sha256::digest(&checkpoint)),"work":work,"culling":after["culling"],"render_bundles":bundle_delta,"gpu_cull":gpu_cull_delta,"render_targets_unchanged":before["render_targets"]==after["render_targets"]}));
+        let entity_count = owned_entities
+            .as_deref()
+            .unwrap_or_else(|| engine.presentation_ref())
+            .len();
+        cases.push(json!({"name":name,"entities":entity_count,"particles":particles.len(),"views":views+1,"animated":animated,"samples":samples,"pixels":pixels,"checkpoint_sha256":format!("{:x}",Sha256::digest(&checkpoint)),"work":work,"culling":after["culling"],"render_bundles":bundle_delta,"gpu_cull":gpu_cull_delta,"render_targets_unchanged":before["render_targets"]==after["render_targets"]}));
     }
     let report = json!({"format":"engine.render-hotpaths@1","profile":if cfg!(debug_assertions){"debug"}else{"release"},"method":"96x96 warmed Metal draw CPU submission; blocking readback outside timing. Rust allocation traffic is benchmark-thread-only, not RSS or driver memory. External load is uncontrolled; compare alternating executable runs and deterministic work counts, not FPS.","cases":cases});
     std::fs::write(output, serde_json::to_vec_pretty(&report).unwrap())

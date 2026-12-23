@@ -554,3 +554,568 @@ fn gpu_compute_frustum_culling_matches_cpu_bvh_fallback_bit_for_bit() {
     }
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn shadow_render_bundle_cache_hits_and_invalidates_across_cascades_and_local_faces() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    let cam = |yaw: f32| {
+        serde_json::json!({
+            "projection": "perspective",
+            "target": [0.0, 0.0, 0.0],
+            "yaw": yaw,
+            "pitch": 0.48,
+            "distance": 16.0,
+            "ortho_height": 10.0,
+            "fov_y": 0.8,
+            "near": 0.1,
+            "far": 80.0
+        })
+        .to_string()
+    };
+    renderer.set_camera(&cam(0.5)).unwrap();
+
+    let make_entity = |idx: usize, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| RenderEntity {
+        id: format!("e6300000-0000-4000-8000-{idx:012}"),
+        label: format!("ShadowEnt {idx}"),
+        kind: "box".into(),
+        role: "decoration".into(),
+        active: true,
+        color,
+        roughness: 0.65,
+        metallic: 0.05,
+        material_override: false,
+        translation: pos,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale,
+        world_matrix: Some(
+            Mat4::from_scale_rotation_translation(
+                Vec3::from_array(scale),
+                glam::Quat::IDENTITY,
+                Vec3::from_array(pos),
+            )
+            .to_cols_array_2d(),
+        ),
+        color_texture: None,
+        material_features: Some(Box::new(engine_model::MaterialFeatures::default())),
+        surface: None,
+        light: None,
+        light2d: None,
+        light2d_environment: None,
+        light2d_occluder: None,
+        light2d_receiver: None,
+        environment_lighting: None,
+        reflection_probe: None,
+        lightmap: None,
+        decal: None,
+        debug_draw: None,
+        gpu_particle_emitter: None,
+        gpu_particle_state: None,
+        instance_set: None,
+        instance_burst: None,
+        procedural_mesh: None,
+        terrain: None,
+        mesh_id: None,
+        mesh_node: None,
+        mesh_lod: None,
+        lod: None,
+        camera2d: None,
+        skin: None,
+        morph_weights: None,
+        sprite: None,
+        tilemap: None,
+        sprite_skin: None,
+        render_pipeline: None,
+        view_texture: None,
+        pixel_snap: None,
+        dither_fade: None,
+    };
+
+    let pipeline_with = |dir: [f64; 3], map_size: u32| -> Box<engine_model::RenderPipeline> {
+        Box::new(
+            engine_model::RenderPipeline::parse_value(serde_json::json!({
+                "hdr": "off",
+                "environment": {
+                    "light_direction": dir,
+                    "light_color": [3.4, 3.3, 3.1],
+                    "ambient": [0.16, 0.18, 0.22],
+                    "fog_density": 0.0,
+                    "shadows": true,
+                    "shadow": {
+                        "bounds": { "center": [0.0, 0.0, 0.0], "radius": 24.0 },
+                        "map_size": map_size,
+                        "snap": true,
+                        "cascades": 2,
+                        "cascade_split": 0.3,
+                        "cascade_blend": 0.1
+                    }
+                },
+                "views": []
+            }))
+            .unwrap(),
+        )
+    };
+
+    let mut ground = make_entity(1, [0.0, -0.75, 0.0], [32.0, 0.5, 32.0], [0.55, 0.55, 0.58]);
+    ground.render_pipeline = Some(pipeline_with([0.55, 0.8, 0.25], 512));
+
+    let caster_a = make_entity(2, [-2.0, 1.0, -1.0], [1.2, 2.0, 1.2], [0.8, 0.35, 0.3]);
+    let caster_b = make_entity(3, [2.2, 0.9, 1.4], [1.1, 1.8, 1.1], [0.3, 0.65, 0.85]);
+    // Overhead caster so the +Y point-light shadow face is also populated (all 9 shadow frustums active).
+    let caster_top = make_entity(7, [0.0, 8.5, 0.0], [3.0, 0.5, 3.0], [0.6, 0.6, 0.65]);
+
+    let mut point_light = make_entity(4, [0.0, 4.5, 0.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]);
+    point_light.kind = "empty".into();
+    point_light.light = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "kind": "point",
+            "color": [1.0, 0.94, 0.85],
+            "intensity": 90.0,
+            "range": 20.0,
+            "cast_shadows": true
+        }))
+        .unwrap(),
+    ));
+
+    let mut spot_light = make_entity(5, [4.0, 6.0, 4.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]);
+    spot_light.kind = "empty".into();
+    spot_light.rotation = [
+        -std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    spot_light.world_matrix = Some(
+        Mat4::from_scale_rotation_translation(
+            Vec3::ONE,
+            glam::Quat::from_array(spot_light.rotation),
+            Vec3::from_array(spot_light.translation),
+        )
+        .to_cols_array_2d(),
+    );
+    spot_light.light = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "kind": "spot",
+            "color": [0.85, 0.92, 1.0],
+            "intensity": 120.0,
+            "range": 24.0,
+            "inner_cone": 0.35,
+            "outer_cone": 0.78,
+            "cast_shadows": true
+        }))
+        .unwrap(),
+    ));
+
+    let mut entities = vec![
+        ground,
+        caster_a,
+        caster_b,
+        caster_top,
+        point_light,
+        spot_light,
+    ];
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+    // Direct baseline (bundles disabled).
+    renderer.set_render_bundles_enabled(false);
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let direct_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(renderer.shadow_render_bundle_misses(), 0);
+    assert_eq!(renderer.shadow_render_bundle_hits(), 0);
+
+    // Enable bundles: 2 directional cascades + 6 point faces + 1 spot face = 9 shadow bundles.
+    renderer.set_render_bundles_enabled(true);
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let bundle_sha_1 = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(
+        bundle_sha_1, direct_sha,
+        "shadow RenderBundles must match direct shadow passes bit-for-bit"
+    );
+    assert_eq!(renderer.shadow_render_bundle_misses(), 9);
+    assert_eq!(renderer.shadow_render_bundle_hits(), 0);
+
+    // Static frame hits all 9 shadow bundles with zero rebuilds.
+    renderer.draw_entities(&entities, &[]).unwrap();
+    assert_eq!(renderer.capture_rgba().unwrap().pixel_sha256(), direct_sha);
+    assert_eq!(renderer.shadow_render_bundle_misses(), 9);
+    assert_eq!(renderer.shadow_render_bundle_hits(), 9);
+
+    // Orbiting camera around fixed target keeps all 9 shadow projections identical -> 9 more hits.
+    renderer.set_camera(&cam(1.25)).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    assert_eq!(renderer.shadow_render_bundle_misses(), 9);
+    assert_eq!(renderer.shadow_render_bundle_hits(), 18);
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["render_bundles"]["shadow_hits"], 18);
+    assert_eq!(caps["render_bundles"]["shadow_misses"], 9);
+    assert_eq!(caps["render_bundles"]["shadow_cached"], 9);
+
+    // 1. Light-projection change invalidates directional cascades (2 misses) while local faces hit (7 hits).
+    entities[0].render_pipeline = Some(pipeline_with([-0.4, 0.85, 0.35], 512));
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let rotated_bundle_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(renderer.shadow_render_bundle_misses(), 11);
+    assert_eq!(renderer.shadow_render_bundle_hits(), 25);
+
+    // Verify rotated light matches non-bundle direct baseline bit-for-bit.
+    renderer.set_render_bundles_enabled(false);
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let rotated_direct_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(rotated_bundle_sha, rotated_direct_sha);
+
+    // Re-enable bundles for material, mesh, caster, and shadow-target invalidation checks.
+    renderer.set_render_bundles_enabled(true);
+    renderer.draw_entities(&entities, &[]).unwrap();
+
+    // 2. Material change rebuilds shadow bundles.
+    let misses_before_mat = renderer.shadow_render_bundle_misses();
+    entities[1].material_features.as_mut().unwrap().emissive = [0.5, 0.1, 0.0];
+    renderer.draw_entities(&entities, &[]).unwrap();
+    assert!(renderer.shadow_render_bundle_misses() > misses_before_mat);
+
+    // 3. Mesh change rebuilds shadow bundles.
+    let misses_before_mesh = renderer.shadow_render_bundle_misses();
+    entities[2].kind = "sphere".into();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    assert!(renderer.shadow_render_bundle_misses() > misses_before_mesh);
+
+    // 4. Adding a new caster rebuilds shadow bundles.
+    let misses_before_caster = renderer.shadow_render_bundle_misses();
+    entities.push(make_entity(
+        6,
+        [0.0, 1.2, -2.5],
+        [0.9, 1.5, 0.9],
+        [0.7, 0.7, 0.25],
+    ));
+    renderer.draw_entities(&entities, &[]).unwrap();
+    assert!(renderer.shadow_render_bundle_misses() > misses_before_caster);
+
+    // 5. Shadow-target size change cleanly invalidates & rebuilds shadow bundles.
+    let inv_before_target = renderer.shadow_render_bundle_invalidations();
+    let misses_before_target = renderer.shadow_render_bundle_misses();
+    entities[0].render_pipeline = Some(pipeline_with([-0.4, 0.85, 0.35], 1024));
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let resized_bundle_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert!(renderer.shadow_render_bundle_invalidations() > inv_before_target);
+    assert!(renderer.shadow_render_bundle_misses() > misses_before_target);
+
+    renderer.set_render_bundles_enabled(false);
+    renderer.draw_entities(&entities, &[]).unwrap();
+    assert_eq!(
+        resized_bundle_sha,
+        renderer.capture_rgba().unwrap().pixel_sha256(),
+        "shadow RenderBundle after shadow-target resize must match direct pass bit-for-bit"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn shadow_gpu_compute_frustum_culling_matches_cpu_fallback_bit_for_bit() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    let cam = |yaw: f32| {
+        serde_json::json!({
+            "projection": "perspective",
+            "target": [0.0, 0.0, 0.0],
+            "yaw": yaw,
+            "pitch": 0.45,
+            "distance": 22.0,
+            "ortho_height": 12.0,
+            "fov_y": 0.8,
+            "near": 0.1,
+            "far": 90.0
+        })
+        .to_string()
+    };
+    renderer.set_camera(&cam(0.4)).unwrap();
+
+    let pipeline_with = |dir: [f64; 3]| -> Box<engine_model::RenderPipeline> {
+        Box::new(
+            engine_model::RenderPipeline::parse_value(serde_json::json!({
+                "hdr": "off",
+                "environment": {
+                    "light_direction": dir,
+                    "light_color": [3.5, 3.4, 3.2],
+                    "ambient": [0.16, 0.18, 0.22],
+                    "fog_density": 0.0,
+                    "shadows": true,
+                    "shadow": {
+                        "bounds": { "center": [0.0, 0.0, 0.0], "radius": 28.0 },
+                        "map_size": 512,
+                        "snap": true,
+                        "cascades": 2,
+                        "cascade_split": 0.3,
+                        "cascade_blend": 0.1
+                    }
+                },
+                "views": []
+            }))
+            .unwrap(),
+        )
+    };
+
+    // 1,024 shadow-casting boxes sharing one material across [-54, +54] (>= 512 threshold)
+    // so the batch intersects both directional cascades AND the local spot light frustum.
+    let mut entities = Vec::with_capacity(1026);
+    for i in 0..1024usize {
+        let gx = i % 32;
+        let gz = i / 32;
+        let x = (gx as f32 - 15.5) * 3.5;
+        let z = (gz as f32 - 15.5) * 3.5;
+        let y = 0.6 + ((gx + gz) % 4) as f32 * 0.25;
+        entities.push(RenderEntity {
+            id: format!("e6310000-0000-4000-8000-{i:012}"),
+            label: format!("ShadowInst {i}"),
+            kind: "box".into(),
+            role: "decoration".into(),
+            active: true,
+            color: [0.32, 0.58, 0.82],
+            roughness: 0.55,
+            metallic: 0.05,
+            material_override: false,
+            translation: [x, y, z],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [0.85, 1.2, 0.85],
+            world_matrix: Some(
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.85, 1.2, 0.85),
+                    glam::Quat::IDENTITY,
+                    Vec3::new(x, y, z),
+                )
+                .to_cols_array_2d(),
+            ),
+            color_texture: None,
+            material_features: None,
+            surface: None,
+            light: None,
+            light2d: None,
+            light2d_environment: None,
+            light2d_occluder: None,
+            light2d_receiver: None,
+            environment_lighting: None,
+            reflection_probe: None,
+            lightmap: None,
+            decal: None,
+            debug_draw: None,
+            gpu_particle_emitter: None,
+            gpu_particle_state: None,
+            instance_set: None,
+            instance_burst: None,
+            procedural_mesh: None,
+            terrain: None,
+            mesh_id: None,
+            mesh_node: None,
+            mesh_lod: None,
+            lod: None,
+            camera2d: None,
+            skin: None,
+            morph_weights: None,
+            sprite: None,
+            tilemap: None,
+            sprite_skin: None,
+            render_pipeline: None,
+            view_texture: None,
+            pixel_snap: None,
+            dither_fade: None,
+        });
+    }
+    // Ground plane + render pipeline entity.
+    let mut ground = entities[0].clone();
+    ground.id = "e6310000-0000-4000-8000-000000002000".into();
+    ground.label = "ShadowGround".into();
+    ground.color = [0.55, 0.57, 0.6];
+    ground.translation = [0.0, -0.5, 0.0];
+    ground.scale = [60.0, 0.5, 60.0];
+    ground.world_matrix = Some(
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(60.0, 0.5, 60.0),
+            glam::Quat::IDENTITY,
+            Vec3::new(0.0, -0.5, 0.0),
+        )
+        .to_cols_array_2d(),
+    );
+    ground.roughness = 0.9;
+    ground.material_features = Some(Box::new(engine_model::MaterialFeatures::default()));
+    ground.render_pipeline = Some(pipeline_with([0.55, 0.8, 0.25]));
+    entities.push(ground);
+
+    // Local shadow-casting spot light.
+    let mut spot = entities[0].clone();
+    spot.id = "e6310000-0000-4000-8000-000000002001".into();
+    spot.label = "ShadowSpot".into();
+    spot.kind = "empty".into();
+    spot.translation = [4.0, 9.0, 4.0];
+    spot.rotation = [
+        -std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    spot.scale = [1.0, 1.0, 1.0];
+    spot.world_matrix = Some(
+        Mat4::from_scale_rotation_translation(
+            Vec3::ONE,
+            glam::Quat::from_array(spot.rotation),
+            Vec3::from_array(spot.translation),
+        )
+        .to_cols_array_2d(),
+    );
+    spot.light = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "kind": "spot",
+            "color": [0.95, 0.92, 1.0],
+            "intensity": 140.0,
+            "range": 24.0,
+            "inner_cone": 0.35,
+            "outer_cone": 0.78,
+            "cast_shadows": true
+        }))
+        .unwrap(),
+    ));
+    entities.push(spot);
+
+    let ground_idx = entities.len() - 2;
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+
+    for dir in [[0.55_f64, 0.8, 0.25], [-0.45, 0.85, 0.35], [0.2, 0.9, -0.5]] {
+        entities[ground_idx].render_pipeline = Some(pipeline_with(dir));
+
+        renderer.set_gpu_culling_enabled(false);
+        renderer.set_render_bundles_enabled(false);
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let cpu_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+        assert!(
+            renderer.shadow_culled_instances() > 400,
+            "CPU shadow fallback must cull off-cascade instances"
+        );
+
+        renderer.set_gpu_culling_enabled(true);
+        renderer.set_render_bundles_enabled(true);
+        let shadow_disp_before = renderer.shadow_gpu_cull_dispatches();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        let gpu_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+        assert_eq!(
+            gpu_sha, cpu_sha,
+            "shadow GPU compute frustum culling + RenderBundles must match CPU fallback bit-for-bit for dir={dir:?}"
+        );
+
+        if renderer.gpu_culling_supported() {
+            assert_eq!(
+                renderer.shadow_gpu_cull_dispatches(),
+                shadow_disp_before + 1,
+                "shadow GPU cull must dispatch once on light change"
+            );
+            let caps: serde_json::Value =
+                serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            assert!(
+                caps["culling"]["shadow_gpu_culled_batches"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    >= 3,
+                "expected >= 3 shadow GPU-culled batches (2 cascades + 1 spot face)"
+            );
+            assert!(
+                caps["culling"]["shadow_gpu_culled_input_instances"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    >= 3072
+            );
+
+            // Repeating the static frame must skip shadow GPU compute dispatch and hit shadow RenderBundles.
+            let skipped_before = renderer.shadow_gpu_cull_skipped_dispatches();
+            let shadow_hits_before = renderer.shadow_render_bundle_hits();
+            renderer.draw_entities(&entities, &[]).unwrap();
+            assert_eq!(renderer.capture_rgba().unwrap().pixel_sha256(), cpu_sha);
+            assert_eq!(
+                renderer.shadow_gpu_cull_dispatches(),
+                shadow_disp_before + 1
+            );
+            assert_eq!(
+                renderer.shadow_gpu_cull_skipped_dispatches(),
+                skipped_before + 1
+            );
+            assert_eq!(renderer.shadow_render_bundle_hits(), shadow_hits_before + 3);
+
+            // Orbiting the camera with static lights must STILL skip shadow compute dispatch and hit shadow bundles.
+            renderer.set_camera(&cam(0.9)).unwrap();
+            renderer.draw_entities(&entities, &[]).unwrap();
+            assert_eq!(
+                renderer.shadow_gpu_cull_dispatches(),
+                shadow_disp_before + 1
+            );
+            assert_eq!(
+                renderer.shadow_gpu_cull_skipped_dispatches(),
+                skipped_before + 2
+            );
+            assert_eq!(renderer.shadow_render_bundle_hits(), shadow_hits_before + 6);
+            renderer.set_camera(&cam(0.4)).unwrap();
+        }
+    }
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn zero_copy_presentation_ref_renders_identical_to_cloned_presentation() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e6320000-0000-4000-8000-000000000000",
+        "label": "Zero-copy presentation fixture",
+        "entities": {
+            "e6320000-0000-4000-8000-000000000001": {
+                "label": "Box",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {
+                        "translation": [0.0, 0.5, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [0.35, 0.65, 0.85] }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let mut engine = engine_core::EngineBuilder::new().build(scene, 7).unwrap();
+    engine
+        .advance(1, engine_core::InputState::default())
+        .unwrap();
+
+    let ref_a = engine.presentation_ref();
+    let ref_b = engine.presentation_ref();
+    assert_eq!(
+        ref_a.as_ptr(),
+        ref_b.as_ptr(),
+        "presentation_ref() must borrow the published slice in place without cloning"
+    );
+    assert_eq!(ref_a.len(), ref_b.len());
+
+    pollster::block_on(renderer.prepare_scene_render_pipeline(ref_a).unwrap()).unwrap();
+    renderer.draw_entities(ref_a, &[]).unwrap();
+    let zero_copy_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+
+    let cloned = engine.presentation();
+    assert_ne!(cloned.as_ptr(), ref_a.as_ptr());
+    renderer.draw_entities(&cloned, &[]).unwrap();
+    let cloned_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+    assert_eq!(zero_copy_sha, cloned_sha);
+}

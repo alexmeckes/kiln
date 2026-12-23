@@ -139,11 +139,16 @@ impl SceneRenderer {
             "gpu_culling_active": self.gpu_cull.as_ref().is_some_and(|c| c.enabled),
             "indirect_first_instance": self.gpu_cull_caps.indirect_first_instance,
             "multi_draw_indirect": self.gpu_cull_caps.multi_draw_indirect,
-            "gpu_cull_dispatches": self.gpu_cull.as_ref().map_or(0, |c| c.dispatches),
-            "gpu_cull_skipped_dispatches": self.gpu_cull.as_ref().map_or(0, |c| c.skipped_dispatches),
-            "gpu_indirect_draws": self.gpu_cull.as_ref().map_or(0, |c| c.indirect_draws_prepared),
-            "gpu_culled_batches": self.gpu_cull.as_ref().map_or(0, |c| c.last_view_gpu_culled_batches),
-            "gpu_culled_input_instances": self.gpu_cull.as_ref().map_or(0, |c| c.last_view_gpu_culled_input_instances),
+            "gpu_cull_dispatches": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::dispatches),
+            "gpu_cull_skipped_dispatches": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::skipped_dispatches),
+            "gpu_indirect_draws": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::indirect_draws_prepared),
+            "gpu_culled_batches": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::last_view_gpu_culled_batches),
+            "gpu_culled_input_instances": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::last_view_gpu_culled_input_instances),
+            "shadow_gpu_cull_dispatches": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::shadow_dispatches),
+            "shadow_gpu_cull_skipped_dispatches": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::shadow_skipped_dispatches),
+            "shadow_gpu_indirect_draws": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::shadow_indirect_draws_prepared),
+            "shadow_gpu_culled_batches": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::last_view_shadow_gpu_culled_batches),
+            "shadow_gpu_culled_input_instances": self.gpu_cull.as_ref().map_or(0, gpu_cull::GpuCuller::last_view_shadow_gpu_culled_input_instances),
         });
         value["render_bundles"] = serde_json::json!({
             "supported": true,
@@ -152,6 +157,10 @@ impl SceneRenderer {
             "hits": self.opaque_bundles.hits,
             "misses": self.opaque_bundles.misses,
             "invalidations": self.opaque_bundles.invalidations,
+            "shadow_cached": self.opaque_bundles.shadow_cached_count(),
+            "shadow_hits": self.opaque_bundles.shadow_hits,
+            "shadow_misses": self.opaque_bundles.shadow_misses,
+            "shadow_invalidations": self.opaque_bundles.shadow_invalidations,
         });
         value["shadow_enabled"] = self.shadows.into();
         value["shadow_culled_draws"] = self.shadow_culled_draws.into();
