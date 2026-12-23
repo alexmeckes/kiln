@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine_parallel", "crates/engine_assets", "crates/engine_model", "crates/engine_numeric", "crates/engine_platform", "crates/engine_platform_host", "crates/engine_core", "crates/engine_ui", "crates/engine_audio", "crates/engine_animation", "crates/engine_script", "crates/engine_features", "crates/engine_physics", "crates/engine_physics2d", "crates/game_arena", "crates/engine_legacy", "crates/engine_runtime", "crates/engine_dylib", "crates/engine_cli_core", "crates/engine_cli_package", "crates/engine_cli_toolchain", "crates/engine_cli_sim", "crates/engine_cli_playtest", "crates/engine_cli_network", "crates/engine_cli_inspect", "crates/engine_cli", "crates/engine_web", "crates/engine_render", "crates/engine_desktop_ui", "crates/engine_desktop", "crates/engine_android", "crates/engine_ios", "crates/engine_ios_scene"]
+members = ["crates/engine_parallel", "crates/engine_assets", "crates/engine_model", "crates/engine_numeric", "crates/engine_platform", "crates/engine_platform_host", "crates/engine_core", "crates/engine_ui", "crates/engine_audio", "crates/engine_animation", "crates/engine_script", "crates/engine_features", "crates/engine_physics", "crates/engine_physics2d", "crates/game_arena", "crates/engine_legacy", "crates/engine_runtime", "crates/engine_dylib", "crates/engine_cli_core", "crates/engine_cli_package", "crates/engine_cli_toolchain", "crates/engine_cli_sim", "crates/engine_cli_playtest", "crates/engine_cli_network", "crates/engine_cli_inspect", "crates/engine_cli_export", "crates/engine_cli_authoring", "crates/engine_cli_changes", "crates/engine_cli", "crates/engine_web", "crates/engine_render", "crates/engine_desktop_ui", "crates/engine_desktop", "crates/engine_android", "crates/engine_ios", "crates/engine_ios_scene"]
 # Nested dependencies inside an explicit member are auto-enrolled by Cargo.
 # Keep patched upstream sources as excluded siblings of engine-owned crates.
 exclude = ["crates/vendor"]
@@ -42,6 +42,9 @@ engine_cli_toolchain = { path = "crates/engine_cli_toolchain", default-features 
 engine_cli_sim = { path = "crates/engine_cli_sim", default-features = false }
 engine_cli_playtest = { path = "crates/engine_cli_playtest" }
 engine_cli_network = { path = "crates/engine_cli_network" }
+engine_cli_export = { path = "crates/engine_cli_export" }
+engine_cli_authoring = { path = "crates/engine_cli_authoring", default-features = false }
+engine_cli_changes = { path = "crates/engine_cli_changes" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10.9"
