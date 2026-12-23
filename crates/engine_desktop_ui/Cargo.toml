@@ -1,0 +1,17 @@
+[package]
+name = "engine_desktop_ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine_core.workspace = true
+engine_features.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ttf-parser = "=0.25.1"
+unicode-segmentation = "=1.12.0"
+
+[dev-dependencies]
+engine_model.workspace = true

@@ -1008,16 +1008,7 @@ fn verify_sources(project: &Project, prepared: &[PreparedScenario]) -> Result<()
     })
 }
 
-pub(crate) fn batch_worker_count(case_count: usize) -> usize {
-    if case_count <= 1
-        || std::env::var_os("ENGINE_CLI_SERIAL_BATCH").is_some_and(|v| !v.is_empty() && v != "0")
-    {
-        return 1;
-    }
-    std::thread::available_parallelism()
-        .map_or(1, |n| n.get().min(8))
-        .min(case_count)
-}
+pub(crate) use engine_cli_core::batch_worker_count;
 
 fn execute_single_batch_case(
     scenario: &PreparedScenario,

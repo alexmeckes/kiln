@@ -6,10 +6,15 @@ use regression_suite::bound_diagnostic;
 use serde_json::json;
 use std::path::Path;
 
-impl SuitePin {
+pub(super) trait SuitePinExt {
+    fn cases(&self, timeout_ms: u64) -> Result<Vec<EvaluationCase>, CliError>;
+    fn verify_current(&self, root: &Path) -> Result<(), CliError>;
+}
+
+impl SuitePinExt for SuitePin {
     /// Deadline selection can change cost, never which declared assertions or
     /// input frames execute. The enclosing candidate pins the selected deadline.
-    pub fn cases(&self, timeout_ms: u64) -> Result<Vec<EvaluationCase>, CliError> {
+    fn cases(&self, timeout_ms: u64) -> Result<Vec<EvaluationCase>, CliError> {
         if !(100..=evaluation::MAX_TIMEOUT_MS).contains(&timeout_ms) {
             return Err(CliError::new(
                 "invalid_timeout",
@@ -37,7 +42,7 @@ impl SuitePin {
 
     /// Never replace a pin after a conflict. Invalid or missing current files
     /// are a changed decision basis just as much as well-formed new test data.
-    pub fn verify_current(&self, root: &Path) -> Result<(), CliError> {
+    fn verify_current(&self, root: &Path) -> Result<(), CliError> {
         match observe(root) {
             Ok(current) if current.suite_id == self.suite_id => Ok(()),
             Ok(current) => Err(CliError::new(

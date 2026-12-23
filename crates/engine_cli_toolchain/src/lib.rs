@@ -68,6 +68,12 @@ pub mod publication;
 #[cfg(feature = "full")]
 pub mod scaffold;
 #[cfg(feature = "full")]
+pub mod scripted_scaffold;
+#[cfg(feature = "full")]
+pub mod service_process;
+#[cfg(feature = "full")]
+pub mod verification;
+#[cfg(feature = "full")]
 pub mod wasm_opt;
 
 #[cfg(not(feature = "full"))]

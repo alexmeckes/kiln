@@ -1,8 +1,5 @@
 //! Read-only aggregation of existing validators. Missing/stale custom builds
 //! stop registry-dependent checks; startup, simulation and automatic repair are absent.
-mod native;
-mod platform;
-mod prerequisites;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -11,7 +8,7 @@ use crate::{
     store::{SceneStore, bounded_file_digest},
 };
 pub use engine_cli_inspect::doctor::{DoctorRequest, performance};
-use engine_cli_inspect::doctor::{MAX_SCENES, deadlines, report};
+use engine_cli_inspect::doctor::{MAX_SCENES, native, platform, prerequisites, report};
 use report::Report;
 use serde_json::{Value, json};
 use std::{

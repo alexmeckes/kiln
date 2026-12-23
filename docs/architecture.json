@@ -193,7 +193,52 @@
     "engine_cli_inspect": {
       "role": "authoring",
       "normal": [
+        "engine_assets",
         "engine_cli_core",
+        "engine_cli_package",
+        "engine_cli_sim",
+        "engine_cli_toolchain",
+        "engine_core",
+        "engine_desktop",
+        "engine_features",
+        "engine_model",
+        "engine_platform",
+        "engine_platform_host",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_cli_toolchain": {
+      "role": "authoring",
+      "normal": [
+        "engine_cli_core"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_cli_sim": {
+      "role": "authoring",
+      "normal": [
+        "engine_cli_core",
+        "engine_cli_toolchain",
+        "engine_core",
+        "engine_features",
+        "engine_model",
+        "engine_platform",
+        "engine_platform_host",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": [
+        "engine_legacy"
+      ]
+    },
+    "engine_cli_playtest": {
+      "role": "authoring",
+      "normal": [
+        "engine_cli_core",
+        "engine_cli_sim",
         "engine_core",
         "engine_features",
         "engine_model",
@@ -201,13 +246,18 @@
       ],
       "build": [],
       "dev": [
-        "engine_assets"
+        "engine_legacy"
       ]
     },
-    "engine_cli_toolchain": {
+    "engine_cli_network": {
       "role": "authoring",
       "normal": [
-        "engine_cli_core"
+        "engine_cli_core",
+        "engine_cli_sim",
+        "engine_core",
+        "engine_features",
+        "engine_model",
+        "engine_runtime"
       ],
       "build": [],
       "dev": []
@@ -218,7 +268,10 @@
         "engine_assets",
         "engine_cli_core",
         "engine_cli_inspect",
+        "engine_cli_network",
         "engine_cli_package",
+        "engine_cli_playtest",
+        "engine_cli_sim",
         "engine_cli_toolchain",
         "engine_core",
         "engine_desktop",
@@ -236,11 +289,23 @@
         "engine_legacy"
       ]
     },
+    "engine_desktop_ui": {
+      "role": "host",
+      "normal": [
+        "engine_core",
+        "engine_features"
+      ],
+      "build": [],
+      "dev": [
+        "engine_model"
+      ]
+    },
     "engine_desktop": {
       "role": "host",
       "normal": [
         "engine_assets",
         "engine_core",
+        "engine_desktop_ui",
         "engine_features",
         "engine_model",
         "engine_platform",

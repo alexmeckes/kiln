@@ -1,6 +1,5 @@
 //! Prepare, test and publish immutable scene changes through public operations.
 //! Source locks pin admission only; isolated workers execute after they are gone.
-mod diff;
 mod evaluation;
 mod jobs;
 mod prefab;
@@ -21,6 +20,7 @@ use record::Records;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
+use suite::SuitePinExt;
 pub use types::{ChangeRequest, SuiteSelection, request_schema};
 
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;

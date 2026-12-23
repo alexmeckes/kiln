@@ -3,11 +3,50 @@
 //! Sessions advance only by explicit bounded steps. A controller token plus
 //! generation/tick guards prevents accidental competing writers. Each request's
 //! receipt and its resulting state are published in one atomic replacement.
-pub(crate) mod process;
-mod query;
-pub mod schema;
-pub mod types;
-pub mod worker;
+pub use engine_cli_sim::debug::{error, process, query, schema, types, valid_uuid};
+
+pub mod worker {
+    use crate::{
+        CliError,
+        debug::types::{PinnedWorld, WorkerRequest, WorkerResult, WorldSource},
+        wire_value,
+    };
+    pub use engine_cli_sim::debug::worker::{
+        read_parent_watched_frame, read_parent_watched_input, run_with_pin_world,
+    };
+    use serde_json::Value;
+
+    fn pin_world(source: &WorldSource) -> Result<PinnedWorld, CliError> {
+        let project = crate::project::Project::open(&source.project)?;
+        let mut resolved = project.observe_world(&source.path)?;
+        project.hydrate_world_rigs(&mut resolved.bundle)?;
+        Ok(PinnedWorld {
+            world: resolved.bundle,
+            document_revision: resolved.root.document_revision,
+            scene_revisions: wire_value(&resolved.observations)?,
+        })
+    }
+
+    pub fn run(request: WorkerRequest) -> Result<WorkerResult, CliError> {
+        engine_cli_sim::debug::worker::run_with_pin_world(request, &pin_world)
+    }
+
+    pub fn run_stdio() -> Result<Value, CliError> {
+        engine_cli_sim::debug::worker::run_stdio_with_pin_world(&pin_world)
+    }
+
+    pub fn run_stdio_with_parent_watch() -> Result<Value, CliError> {
+        run_stdio_with_parent_watch_and_application(None)
+    }
+
+    pub(crate) fn run_stdio_with_parent_watch_and_application(
+        factory: Option<engine_runtime::ApplicationFactory>,
+    ) -> Result<Value, CliError> {
+        engine_cli_sim::debug::worker::run_stdio_with_parent_watch_and_pin_world(
+            factory, &pin_world,
+        )
+    }
+}
 
 use crate::{
     CliError,
@@ -22,19 +61,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use types::*;
-
-pub fn error(code: &str, message: impl Into<String>) -> CliError {
-    CliError::new(code, message, json!({}))
-}
-pub fn valid_uuid(id: &str) -> Result<(), CliError> {
-    if uuid::Uuid::parse_str(id).is_err() || id.len() != 36 {
-        return Err(error(
-            "invalid_debug_id",
-            "Debug IDs must be canonical UUID strings",
-        ));
-    }
-    Ok(())
-}
 fn lock(directory: &Path) -> Result<File, CliError> {
     fs::create_dir_all(directory).map_err(|e| CliError::io(directory, e))?;
     let path = directory.join("coordinator.lock");

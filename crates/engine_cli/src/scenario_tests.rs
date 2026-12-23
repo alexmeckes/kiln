@@ -1,4 +1,8 @@
 use super::*;
+use crate::wire_value;
+use engine_core::{InputState, ValidationPolicy};
+use engine_runtime::Simulation;
+use serde::{Deserialize, Serialize};
 #[test]
 fn compact_holds_expand_actions_but_not_ordered_messages() {
     let authored = json!({
@@ -134,8 +138,9 @@ fn tail_run(policy: ValidationPolicy, write_at: u64) -> (ScenarioRun, tempfile::
         .set_validation_policy(policy)
         .unwrap();
     let directory = tempfile::tempdir().unwrap();
+    let project = Project::open(directory.path()).unwrap();
     let run = ScenarioRun {
-        project: Project::open(directory.path()).unwrap(),
+        assets: std::sync::Arc::new(move |id| project.asset_bytes(id)),
         runtime: ScenarioRuntime::Scene(Box::new(simulation)),
         metadata: json!({}),
         fault: None,

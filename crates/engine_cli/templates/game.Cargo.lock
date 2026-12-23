@@ -731,6 +731,7 @@ dependencies = [
  "gltf",
  "image",
  "libm",
+ "mold-runtime",
  "naga",
  "opus-rs",
  "serde",
@@ -762,7 +763,10 @@ dependencies = [
  "engine_assets",
  "engine_cli_core",
  "engine_cli_inspect",
+ "engine_cli_network",
  "engine_cli_package",
+ "engine_cli_playtest",
+ "engine_cli_sim",
  "engine_cli_toolchain",
  "engine_core",
  "engine_desktop",
@@ -803,14 +807,41 @@ name = "engine_cli_inspect"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "engine_assets",
  "engine_cli_core",
+ "engine_cli_package",
+ "engine_cli_sim",
+ "engine_cli_toolchain",
+ "engine_core",
+ "engine_desktop",
+ "engine_features",
+ "engine_model",
+ "engine_platform",
+ "engine_platform_host",
+ "engine_runtime",
+ "fs2",
+ "glam 0.30.10",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "engine_cli_network"
+version = "0.1.0"
+dependencies = [
+ "engine_cli_core",
+ "engine_cli_sim",
  "engine_core",
  "engine_features",
  "engine_model",
  "engine_runtime",
+ "fs2",
  "serde",
  "serde_json",
- "toml",
+ "sha2",
+ "tiny_http",
+ "uuid",
 ]
 
 [[package]]
@@ -829,12 +860,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_cli_playtest"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "engine_cli_core",
+ "engine_cli_sim",
+ "engine_core",
+ "engine_features",
+ "engine_model",
+ "engine_runtime",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "engine_cli_sim"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "engine_cli_core",
+ "engine_cli_toolchain",
+ "engine_core",
+ "engine_features",
+ "engine_model",
+ "engine_platform",
+ "engine_platform_host",
+ "engine_runtime",
+ "fs2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+ "uuid",
+]
+
+[[package]]
 name = "engine_cli_toolchain"
 version = "0.1.0"
 dependencies = [
  "clap",
  "engine_cli_core",
  "fs2",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -895,6 +964,7 @@ dependencies = [
  "engine_ui",
  "glam 0.30.10",
  "libm",
+ "mold-runtime",
  "serde",
  "serde_json",
  "sha2",
@@ -1712,6 +1782,15 @@ checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
 dependencies = [
  "adler2",
  "simd-adler32",
+]
+
+[[package]]
+name = "mold-runtime"
+version = "0.1.0"
+source = "git+https://github.com/alexmeckes/mold?tag=v0.2.0#6d1d517e7f29f74d611395fe6315a0cc5940f298"
+dependencies = [
+ "serde",
+ "thiserror",
 ]
 
 [[package]]
