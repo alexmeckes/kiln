@@ -80,6 +80,11 @@ fn command_defaults_and_explicit_project_entry_selection() {
         hot_reload: false,
         present_mode: None,
         fps_overlay: false,
+        device: None,
+        list_devices: false,
+        smoke_test: false,
+        screenshot: None,
+        timeout_secs: mobile::DEFAULT_TIMEOUT_SECS,
     };
     let (root, scene, web) = selection(&options).unwrap();
     assert_eq!(root, fs::canonicalize(&options.project).unwrap());
@@ -115,6 +120,11 @@ fn scene_only_selection_requires_explicit_confined_scene() {
         hot_reload: false,
         present_mode: None,
         fps_overlay: false,
+        device: None,
+        list_devices: false,
+        smoke_test: false,
+        screenshot: None,
+        timeout_secs: mobile::DEFAULT_TIMEOUT_SECS,
     };
     assert_eq!(selection(&options).unwrap_err().code, "play_scene_required");
     options.scene = Some("main.scene.json".into());
@@ -553,6 +563,98 @@ fn udp_join_and_relay_play_flags_validate_and_reject_invalid_combinations() {
             crate::execute(cli).unwrap_err().code,
             expected_code,
             "unexpected error code for args"
+        );
+    }
+}
+
+#[test]
+fn mobile_play_flags_parse_and_reject_incompatible_combinations() {
+    let cli = Cli::try_parse_from([
+        "engine",
+        "play",
+        "--target",
+        "ios",
+        "--device",
+        "iPhone 17e",
+        "--smoke-test",
+        "--screenshot",
+        "out.png",
+        "--timeout-secs",
+        "45",
+    ])
+    .unwrap();
+    let crate::Command::Play(options) = cli.command else {
+        panic!("Play command")
+    };
+    assert_eq!(options.target, PlayTarget::Ios);
+    assert_eq!(options.device.as_deref(), Some("iPhone 17e"));
+    assert!(options.smoke_test);
+    assert_eq!(options.screenshot.as_deref(), Some(Path::new("out.png")));
+    assert_eq!(options.timeout_secs, 45);
+    assert!(!options.list_devices);
+
+    let cli =
+        Cli::try_parse_from(["engine", "play", "--target", "android", "--list-devices"]).unwrap();
+    let crate::Command::Play(options) = cli.command else {
+        panic!("Play command")
+    };
+    assert_eq!(options.target, PlayTarget::Android);
+    assert!(options.list_devices);
+
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = tempfile::tempdir().unwrap();
+    let ticket_file = dir.path().join("alice.ticket");
+    fs::write(
+        &ticket_file,
+        "mobile-reject-test-ticket-0123456789abcdef0123456789\n",
+    )
+    .unwrap();
+    let ticket_str = ticket_file.to_str().unwrap();
+
+    for flags in [
+        vec!["--target", "ios", "--hot-reload"],
+        vec!["--target", "android", "--hot-reload"],
+        vec![
+            "--target",
+            "ios",
+            "--coop-join",
+            "127.0.0.1:7777",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket_str,
+        ],
+        vec![
+            "--target",
+            "android",
+            "--udp-join",
+            "127.0.0.1:7779",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket_str,
+        ],
+        vec!["--target", "ios", "--port", "9000"],
+        vec!["--target", "android", "--profile", "dev"],
+        vec!["--target", "native", "--smoke-test"],
+        vec!["--target", "web", "--device", "iPhone 17e"],
+        vec!["--target", "web", "--list-devices"],
+        vec!["--target", "ios", "--list-devices", "--smoke-test"],
+        vec!["--target", "ios", "--timeout-secs", "0"],
+    ] {
+        let mut args = vec![
+            "engine",
+            "play",
+            "--project",
+            sdk.to_str().unwrap(),
+            "--scene",
+            "examples/physics.scene.json",
+        ];
+        args.extend(flags);
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(
+            crate::execute(cli).unwrap_err().code,
+            "invalid_play_options"
         );
     }
 }

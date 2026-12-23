@@ -2,6 +2,9 @@
 //! this adapter owns launch, package leases, immutable HTTP bytes and staging.
 use crate::{CliError, project::Project, service, store::read_bounded, toolchain};
 use clap::{Args, ValueEnum};
+mod mobile;
+mod mobile_devices;
+mod mobile_test;
 mod native;
 pub(crate) mod package;
 use serde_json::{Value, json};
@@ -26,6 +29,8 @@ pub enum PlayTarget {
     #[default]
     Native,
     Web,
+    Ios,
+    Android,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -56,7 +61,7 @@ impl PlayPresentMode {
 pub struct PlayOptions {
     #[arg(long, default_value = ".")]
     pub project: PathBuf,
-    /// Native desktop (currently macOS) by default; web opens the browser player.
+    /// Native desktop (currently macOS) by default; web opens the browser player; ios/android build and launch on Simulator or Android device/emulator.
     #[arg(long, value_enum, default_value = "native")]
     pub target: PlayTarget,
     /// Build profile for a manifest game. Release (default) plays what ships;
@@ -123,6 +128,21 @@ pub struct PlayOptions {
     /// Show the native desktop F3 FPS / frame-time diagnostics HUD overlay on launch.
     #[arg(long)]
     pub fps_overlay: bool,
+    /// Optional iOS Simulator UDID/name or Android adb serial/AVD name (`--target ios|android`).
+    #[arg(long)]
+    pub device: Option<String>,
+    /// List available/booted iOS Simulators and connected Android devices/AVDs as JSON and exit without building.
+    #[arg(long)]
+    pub list_devices: bool,
+    /// Automated end-to-end mobile verification: export, install, launch, check live frames, capture PNG screenshot, and verify clean relaunch (`--target ios|android`).
+    #[arg(long)]
+    pub smoke_test: bool,
+    /// Capture a PNG screenshot after launching on a mobile device or simulator (`--target ios|android`).
+    #[arg(long)]
+    pub screenshot: Option<PathBuf>,
+    /// Timeout in seconds for mobile device boot and smoke-test readiness (default 30).
+    #[arg(long, default_value_t = mobile::DEFAULT_TIMEOUT_SECS)]
+    pub timeout_secs: u64,
 }
 
 fn selection(options: &PlayOptions) -> Result<(PathBuf, String, PathBuf), CliError> {
@@ -360,7 +380,79 @@ fn open_browser(url: &str) -> std::io::Result<()> {
     }
 }
 
+fn has_mobile_only_flags(options: &PlayOptions) -> bool {
+    options.device.is_some()
+        || options.smoke_test
+        || options.screenshot.is_some()
+        || options.timeout_secs != mobile::DEFAULT_TIMEOUT_SECS
+}
+
+fn has_desktop_only_flags(options: &PlayOptions) -> bool {
+    options.data_dir.is_some()
+        || options.script.is_some()
+        || options.report.is_some()
+        || options.coop_join.is_some()
+        || options.udp_join.is_some()
+        || options.udp_relay.is_some()
+        || options.room.is_some()
+        || options.rollback_window.is_some()
+        || options.coop_peer.is_some()
+        || options.coop_ticket_file.is_some()
+        || options.coop_lead.is_some()
+        || options.hot_reload
+        || options.present_mode.is_some()
+        || options.fps_overlay
+}
+
 pub fn run(options: PlayOptions) -> Result<Value, CliError> {
+    if options.list_devices {
+        if has_mobile_only_flags(&options)
+            || has_desktop_only_flags(&options)
+            || options.no_open
+            || options.port != 4181
+        {
+            return Err(CliError::new(
+                "invalid_play_options",
+                "--list-devices cannot be combined with launch, smoke-test, web, or co-op options",
+                json!({}),
+            ));
+        }
+        return mobile::list_devices(options.target);
+    }
+    if matches!(options.target, PlayTarget::Ios | PlayTarget::Android) {
+        if has_desktop_only_flags(&options) || options.port != 4181 {
+            return Err(CliError::new(
+                "invalid_play_options",
+                "Desktop, web port, hot-reload, script, and co-op options cannot be combined with --target ios or --target android",
+                json!({"target": match options.target {
+                    PlayTarget::Ios => "ios",
+                    PlayTarget::Android => "android",
+                    _ => unreachable!(),
+                }}),
+            ));
+        }
+        if options.profile == Some(toolchain::BuildProfile::Dev) {
+            return Err(CliError::new(
+                "invalid_play_options",
+                "Mobile targets (--target ios, --target android) use release cross-builds; omit --profile or pass --profile release",
+                json!({}),
+            ));
+        }
+        let (root, scene, web) = selection(&options)?;
+        let platform = match options.target {
+            PlayTarget::Ios => mobile::MobilePlatform::Ios,
+            PlayTarget::Android => mobile::MobilePlatform::Android,
+            _ => unreachable!(),
+        };
+        return mobile::run(&root, &scene, &web, &options, platform);
+    }
+    if has_mobile_only_flags(&options) {
+        return Err(CliError::new(
+            "invalid_play_options",
+            "--device, --smoke-test, --screenshot, and --timeout-secs require --target ios or --target android",
+            json!({}),
+        ));
+    }
     let (root, scene, web) = selection(&options)?;
     if options.target == PlayTarget::Native {
         if options.no_open || options.port != 4181 {
