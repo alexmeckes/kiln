@@ -7,6 +7,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 pub mod channel;
 mod client;
+pub mod compact;
 mod pages;
 mod world;
 pub use channel::{
@@ -18,6 +19,12 @@ pub use channel::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use channel::{TcpTransportAdapter, UdpTransportAdapter};
+pub use compact::{
+    COMPACT_LAYOUT_MAGIC, COMPACT_STATE_MAGIC, COMPACT_STATE_VERSION, CompactActionValue,
+    CompactEntityState, CompactLayoutTable, CompactPlatformState, CompactRiderState,
+    CompactWorldState, MAX_COMPACT_UDP_BYTES, MAX_COMPACT_UDP_PAYLOAD_BYTES,
+    format_hash_prefix_hex, is_compact_state_bytes,
+};
 pub use pages::NetworkPagePlan;
 pub use world::NetworkWorldObservation;
 mod lag;
@@ -257,6 +264,7 @@ pub struct NetworkServer {
     view_policy_hash: Option<String>,
     interests: BTreeMap<String, PeerInterest>,
     lag_history: Option<lag::LagHistory>,
+    compact_layout_cache: std::sync::Mutex<Option<CompactLayoutTable>>,
 }
 impl NetworkServer {
     pub fn new(
@@ -340,6 +348,7 @@ impl NetworkServer {
             view_policy_hash: None,
             interests: BTreeMap::new(),
             lag_history: None,
+            compact_layout_cache: std::sync::Mutex::new(None),
         })
     }
     pub fn simulation(&self) -> &Simulation {
@@ -632,6 +641,9 @@ impl NetworkServer {
             p.queued.clear();
             p.last_actions.clear();
         }
+        if let Ok(mut cache) = self.compact_layout_cache.lock() {
+            *cache = None;
+        }
         Ok(())
     }
     /// Host-only synchronized scene hot-reload for single-scene full-checkpoint
@@ -716,6 +728,9 @@ impl NetworkServer {
             p.seen.clear();
             p.last_actions.clear();
             p.replication_base = None;
+        }
+        if let Ok(mut cache) = self.compact_layout_cache.lock() {
+            *cache = None;
         }
         Ok(new_scene_revision)
     }

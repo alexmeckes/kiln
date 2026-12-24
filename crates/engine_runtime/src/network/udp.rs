@@ -11,8 +11,8 @@
 //!   `Debug`, errors, and metrics.
 
 use super::{
-    Actions, MAX_PEERS, constant_equal, relay::valid_room_code, valid_peer, valid_session,
-    valid_ticket,
+    Actions, CompactWorldState, MAX_PEERS, constant_equal, format_hash_prefix_hex,
+    is_compact_state_bytes, relay::valid_room_code, valid_peer, valid_session, valid_ticket,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -460,6 +460,63 @@ pub struct UdpSnapshotDatagram {
     pub payload: Vec<u8>,
 }
 
+impl UdpSnapshotDatagram {
+    /// Wraps an already-encoded [`CompactWorldState`] binary packet into a
+    /// `UdpSnapshotDatagram` so UDP transport transmits the raw compact binary bytes
+    /// with zero JSON inflation (`<= MAX_UDP_PACKET_BYTES = 1,200` bytes on the wire).
+    pub fn from_compact_bytes(bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.len() > MAX_UDP_PAYLOAD_BYTES {
+            return Err(format!(
+                "Compact UDP snapshot payload {} bytes exceeds MTU-safe limit {MAX_UDP_PAYLOAD_BYTES}",
+                bytes.len()
+            ));
+        }
+        let (tick, prefix) = CompactWorldState::decode_header(&bytes)?;
+        Ok(Self {
+            tick,
+            state_hash: format_hash_prefix_hex(&prefix),
+            payload: bytes,
+        })
+    }
+
+    /// Returns `true` when this datagram carries a binary [`CompactWorldState`] payload.
+    #[inline]
+    pub fn is_compact_state(&self) -> bool {
+        is_compact_state_bytes(&self.payload)
+    }
+
+    /// Returns the raw binary [`CompactWorldState`] bytes if present.
+    #[inline]
+    pub fn compact_bytes(&self) -> Option<&[u8]> {
+        self.is_compact_state().then_some(self.payload.as_slice())
+    }
+
+    /// Encodes this snapshot datagram for `UdpChannel::UnreliableSnapshot`:
+    /// raw compact binary bytes when carrying [`CompactWorldState`], or JSON otherwise.
+    pub fn encode_wire(&self) -> Result<Vec<u8>, String> {
+        if self.is_compact_state() {
+            if self.payload.len() > MAX_UDP_PAYLOAD_BYTES {
+                return Err(format!(
+                    "Compact UDP snapshot payload {} bytes exceeds MTU-safe limit {MAX_UDP_PAYLOAD_BYTES}",
+                    self.payload.len()
+                ));
+            }
+            return Ok(self.payload.clone());
+        }
+        serde_json::to_vec(self).map_err(|e| e.to_string())
+    }
+
+    /// Decodes a `UdpChannel::UnreliableSnapshot` wire payload (either compact binary
+    /// [`CompactWorldState`] or legacy JSON `UdpSnapshotDatagram`).
+    pub fn decode_wire(bytes: &[u8]) -> Result<Self, String> {
+        if is_compact_state_bytes(bytes) {
+            Self::from_compact_bytes(bytes.to_vec())
+        } else {
+            serde_json::from_slice(bytes).map_err(|e| e.to_string())
+        }
+    }
+}
+
 /// Configuration for `UdpNetworkHost`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UdpTransportConfig {
@@ -557,7 +614,9 @@ impl UdpNetworkHost {
             return Err("Invalid UDP session identifier".into());
         }
         if tickets.is_empty() || tickets.len() > MAX_PEERS {
-            return Err("UDP host requires between 1 and 8 peer ticket slots".into());
+            return Err(format!(
+                "UDP host requires between 1 and {MAX_PEERS} peer ticket slots"
+            ));
         }
         let mut distinct = BTreeSet::new();
         for (peer, ticket) in &tickets {
@@ -624,7 +683,7 @@ impl UdpNetworkHost {
         peer: &str,
         snapshot: &UdpSnapshotDatagram,
     ) -> Result<u16, String> {
-        let payload = serde_json::to_vec(snapshot).map_err(|e| e.to_string())?;
+        let payload = snapshot.encode_wire()?;
         let state = self
             .peers
             .get_mut(peer)
@@ -644,6 +703,13 @@ impl UdpNetworkHost {
         send_nonblocking(&self.socket, &packet, state.addr)?;
         self.metrics.packets_sent += 1;
         Ok(seq)
+    }
+
+    /// Sends an encoded [`CompactWorldState`] binary packet directly inside one
+    /// MTU-safe `UdpChannel::UnreliableSnapshot` datagram (`<= 1,200` bytes).
+    pub fn send_compact_state(&mut self, peer: &str, compact_bytes: &[u8]) -> Result<u16, String> {
+        let datagram = UdpSnapshotDatagram::from_compact_bytes(compact_bytes.to_vec())?;
+        self.send_snapshot(peer, &datagram)
     }
 
     /// Broadcasts an unreliable snapshot datagram to all connected peers.
@@ -1162,7 +1228,7 @@ impl UdpNetworkClient {
                         continue;
                     }
                     self.latest_snapshot_seq = Some(header.seq);
-                    match serde_json::from_slice::<UdpSnapshotDatagram>(payload) {
+                    match UdpSnapshotDatagram::decode_wire(payload) {
                         Ok(snapshot) => self.inbound_snapshots.push_back(snapshot),
                         Err(_) => self.metrics.dropped_malformed += 1,
                     }
@@ -1355,7 +1421,7 @@ struct RelayRoom {
 /// NAT-friendly pure-`std::net` UDP room-code relay broker.
 ///
 /// Hosts register a room code (`4..=16` `[A-Z0-9-]`), peers join by room code
-/// and receive a `1..=8` slot ID, and the broker forwards opaque MTU-safe
+/// and receive a `1..=16` slot ID, and the broker forwards opaque MTU-safe
 /// datagrams between host and peers (or broadcasts peer-to-peer across the room)
 /// without inspecting invitation tickets or game payloads.
 #[derive(Debug)]

@@ -880,6 +880,82 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     joints_backend::publish_status(world)
 }
 
+/// Reads the live Rapier angular velocity `[wx, wy, wz]` (rad/s) of a linked 3D rigid body.
+pub fn body_angular_velocity(world: &EngineWorld, entity_id: &str) -> Option<[f32; 3]> {
+    let physics = world.resource::<PhysicsState>()?;
+    let link = physics.links.get(entity_id)?;
+    let body = physics.world.bodies.get(link.body)?;
+    Some(body.angvel().to_array())
+}
+
+/// Synchronizes Rapier `PhysicsState` in place after compact network reconciliation patches
+/// ECS components (`Transform`, `RigidBody`, `CharacterPlatform`, `CharacterMotor`,
+/// `CharacterRide`) onto a restored [`engine_core::FastSnapshot`].
+///
+/// Existing Rapier body/collider handles, solver warmstarts, contacts, and ride attachments
+/// are preserved while body poses, collider poses, linear/angular velocities, and transient
+/// caches are brought strictly into agreement with the patched ECS state.
+pub fn sync_patched_physics(
+    world: &mut EngineWorld,
+    dynamic_angular_velocities: &[(&str, [f32; 3])],
+) -> Result<(), String> {
+    if world.resource::<PhysicsState>().is_none() {
+        return Ok(());
+    }
+    for &(_, angvel) in dynamic_angular_velocities {
+        if angvel
+            .iter()
+            .any(|v| !crate::finite_range(*v, -1000., 1000.))
+        {
+            return Err(
+                "Patched dynamic angular velocity must be finite within +/-1000 rad/s".into(),
+            );
+        }
+    }
+    reconcile(world, ReconcileIntent::ImmediatePose)?;
+    {
+        let physics = world
+            .resource_mut::<PhysicsState>()
+            .ok_or("Missing physics state")?;
+        for &(id, angvel) in dynamic_angular_velocities {
+            if let Some(link) = physics.links.get(id)
+                && link.config.kind == "dynamic"
+            {
+                let body_handle = link.body;
+                let body = &mut physics.world.bodies[body_handle];
+                let next = Vector::from_array(angvel);
+                if body.angvel() != next {
+                    body.set_angvel(next, true);
+                    physics.mark_body_dirty(body_handle);
+                }
+            }
+        }
+        // Keep any existing CharacterMotion receipt endpoint aligned with a patched pose.
+        for entry in physics.links.entries_mut() {
+            let link = &mut entry.value;
+            if let Some(receipt) = link.motion_receipt.as_deref_mut()
+                && (receipt.end_translation != link.last_transform.translation
+                    || receipt.end_rotation != link.last_transform.rotation)
+            {
+                receipt.end_translation = link.last_transform.translation;
+                receipt.end_rotation = link.last_transform.rotation;
+            }
+        }
+        physics
+            .world
+            .bodies
+            .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
+        physics.invalidate_query_cache();
+        physics.invalidate_character_cache();
+        physics.invalidate_live_validation();
+        physics.contacts_synced_live = false;
+        physics.writeback_synced = false;
+        crate::state::validate_state(physics)?;
+    }
+    crate::state::validate_restored_world(world)?;
+    Ok(())
+}
+
 pub(crate) fn apply_activation(world: &mut EngineWorld) {
     let has_activation = world.has_activation_overrides();
     if !has_activation && world.resource::<PhysicsState>().unwrap().all_links_enabled {

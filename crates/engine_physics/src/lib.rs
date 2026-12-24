@@ -73,7 +73,7 @@ pub use character_push::{
     CHARACTER_PUSH, CHARACTER_PUSH_STATE, CharacterPush, CharacterPushHit, CharacterPushSample,
     CharacterPushState,
 };
-pub use character_ride::{CHARACTER_RIDE, CharacterRide, RideAttachment};
+pub use character_ride::{CHARACTER_RIDE, CharacterRide, RideAttachment, character_foot_offset};
 mod character_motion;
 mod contact_separation;
 mod platform;
@@ -190,6 +190,7 @@ pub use types::{
     RigidBody,
 };
 
+pub use reconcile::{body_angular_velocity, sync_patched_physics};
 pub(crate) use reconcile::{
     observed_physical_transform, physical_local_transform, physical_parent,
     physical_parent_for_view, physical_world_transform, pose, pose_near, validate_parent_matrix,

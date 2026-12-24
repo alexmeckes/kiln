@@ -46,3 +46,7 @@ path = "tests/coop_relay.rs"
 [[test]]
 name = "bad_network"
 path = "tests/bad_network.rs"
+
+[[test]]
+name = "compact_state"
+path = "tests/compact_state.rs"

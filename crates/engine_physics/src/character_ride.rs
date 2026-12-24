@@ -76,6 +76,11 @@ pub(crate) fn turn_between(from: Rotation, to: Rotation) -> f32 {
 pub(crate) fn foot_offset(scale: [f32; 3]) -> Vector {
     Vector::new(0., -(scale[1] - scale[0]).max(0.) * 0.5, 0.)
 }
+
+/// Public array form of [`foot_offset`] for platform-relative compact state sync.
+pub fn character_foot_offset(scale: [f32; 3]) -> [f32; 3] {
+    foot_offset(scale).to_array()
+}
 /// Remove the part of retained X/Z velocity that runs into a surface moving at
 /// `surface`, along its full unit normal: co-moving bodies cost nothing and a shallow
 /// ceiling only a proportional share.
