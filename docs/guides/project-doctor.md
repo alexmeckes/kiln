@@ -57,7 +57,7 @@ Cooperating writers are excluded by the guard; arbitrary external writers are no
 transactional. Observation may create lock/journal directories, but does not repair
 journals or modify authored files/build publications.
 
-Bounds: 64 scenes, 64 MiB total scene bytes, 64 MiB cached encoded asset bytes,
+Bounds: 64 scenes, 64 MiB total scene bytes, 128 MiB cached encoded asset bytes,
 256 findings and a 1 MiB compact JSON report (before transport formatting). Existing per-document, asset and
 project-discovery bounds still apply. Exceeding a bound or truncating evidence
 cannot produce a pass. Asset admission may report only its first failure per scene;

@@ -17,6 +17,8 @@ use std::{
 };
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Follows the renderer's texture budget: compressed images are as large encoded.
+const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
 pub fn request_schema() -> Value {
     json!({"type":"object","additionalProperties":false,
     "description":"Read-only target-aware authored scene checks; never builds, runs startup, exports or repairs. Inspect passed and coverage, not transport ok.",
@@ -108,11 +110,11 @@ impl Project {
                 return Ok(bytes.clone());
             }
             let bytes = self.asset_bytes(id)?;
-            if cached_bytes.get() + bytes.len() > MAX_BYTES {
+            if cached_bytes.get() + bytes.len() > MAX_ASSET_BYTES {
                 return Err(CliError::new(
                     "doctor_asset_budget",
-                    "Referenced encoded assets exceed doctor's 64 MiB budget",
-                    json!({"maximum":MAX_BYTES}),
+                    "Referenced encoded assets exceed doctor's 128 MiB budget",
+                    json!({"maximum":MAX_ASSET_BYTES}),
                 ));
             }
             cached_bytes.set(cached_bytes.get() + bytes.len());

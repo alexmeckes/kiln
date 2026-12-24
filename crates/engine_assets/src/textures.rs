@@ -16,6 +16,87 @@ fn image_decode_err(index: usize, error: image::ImageError) -> Diagnostic {
     )
 }
 
+fn check_reserved(bytes: usize) -> ParseResult<()> {
+    if bytes > MAX_TEXTURE_BYTES {
+        return Err(Diagnostic::new(
+            "decoded_texture_budget",
+            "/images",
+            "Decoded image mip pyramids exceed 128 MiB",
+        ));
+    }
+    Ok(())
+}
+
+/// Images that some material reads as color, and those one reads as linear data.
+fn image_uses(document: &gltf::Document, asset: &CharacterAsset) -> [BTreeSet<usize>; 2] {
+    let images: Vec<_> = document.textures().map(|t| t.source().index()).collect();
+    let of = |slots: fn(&Material) -> Vec<Option<usize>>| {
+        asset
+            .primitives
+            .iter()
+            .flat_map(|p| slots(&p.material))
+            .flatten()
+            .map(|texture| images[texture])
+            .collect()
+    };
+    [
+        of(|m| vec![m.color_texture, m.emissive_texture]),
+        of(|m| {
+            vec![
+                m.normal_texture,
+                m.metallic_roughness_texture,
+                m.occlusion_texture,
+            ]
+        }),
+    ]
+}
+
+/// Admit a block-compressed image exactly as authored: BC7 or BC1, whole 4x4
+/// blocks, and every mip, since compressed levels are never generated here.
+/// The container's color space must be the one its materials read, because the
+/// GPU decodes by format and no second copy is kept.
+fn compressed(
+    index: usize,
+    bytes: &[u8],
+    [color, data]: &[BTreeSet<usize>; 2],
+) -> ParseResult<moldpack::Ktx2Texture> {
+    use moldpack::CompressedTextureFormat::{
+        Bc1RgbaUnorm, Bc1RgbaUnormSrgb, Bc7RgbaUnorm, Bc7RgbaUnormSrgb,
+    };
+    let refuse = |code: &str, why: String| Diagnostic::indexed(code, "images", index, &why);
+    let ktx = moldpack::parse_ktx2(bytes).map_err(|e| refuse("image_encoding", e))?;
+    if !matches!(
+        ktx.format,
+        Bc1RgbaUnormSrgb | Bc1RgbaUnorm | Bc7RgbaUnormSrgb | Bc7RgbaUnorm
+    ) {
+        return Err(refuse(
+            "image_channels",
+            "Embedded KTX2 images must be BC7 or BC1".into(),
+        ));
+    }
+    let srgb = ktx.format.is_srgb();
+    if (color.contains(&index) && !srgb) || (data.contains(&index) && srgb) {
+        return Err(refuse(
+            "image_color_space",
+            "KTX2 base color and emissive images must be sRGB; normal, metallic-roughness and occlusion images must be UNORM".into(),
+        ));
+    }
+    if ktx.width > MAX_DIMENSION || ktx.height > MAX_DIMENSION || !ktx.is_block_aligned() {
+        return Err(refuse(
+            "image_dimensions",
+            "KTX2 dimensions must be multiples of 4, at most 4096".into(),
+        ));
+    }
+    let full = 32 - ktx.width.max(ktx.height).leading_zeros();
+    if ktx.levels.len() != full as usize {
+        return Err(refuse(
+            "image_mips",
+            format!("KTX2 image needs its complete {full}-level mip pyramid"),
+        ));
+    }
+    Ok(ktx)
+}
+
 pub(crate) fn read(
     document: &gltf::Document,
     blob: &[u8],
@@ -27,7 +108,7 @@ pub(crate) fn read(
                 "external_image",
                 "images",
                 image.index(),
-                "Images must be embedded PNG/JPEG buffer views; URIs are unsupported",
+                "Images must be embedded PNG/JPEG/KTX2 buffer views; URIs are unsupported",
             ));
         }
     }
@@ -52,6 +133,7 @@ pub(crate) fn read(
         bytes: &'a [u8],
     }
 
+    let uses = image_uses(document, asset);
     let mut reserved = 0usize;
     let mut queued_images = BTreeSet::new();
     let mut pending = Vec::new();
@@ -73,6 +155,22 @@ pub(crate) fn read(
                 gltf::image::Source::View { view, mime_type } => (view, mime_type),
                 _ => unreachable!("Validated embedded images"),
             };
+            if mime == "image/ktx2" {
+                let bytes = &blob[view.offset()..view.offset() + view.length()];
+                let ktx = compressed(index, bytes, &uses)?;
+                // The renderer charges the decoded size on adapters without BC support.
+                reserved += ktx.gpu_bytes();
+                check_reserved(reserved)?;
+                asset.compressed_images.insert(index, ktx);
+                asset.textures.insert(
+                    texture.index(),
+                    Texture {
+                        image: index,
+                        sampler: sampler(texture.sampler()),
+                    },
+                );
+                continue;
+            }
             let expected = match mime {
                 "image/png" => ImageFormat::Png,
                 "image/jpeg" => ImageFormat::Jpeg,
@@ -81,7 +179,7 @@ pub(crate) fn read(
                         "image_mime",
                         "images",
                         index,
-                        "Only image/png and image/jpeg are supported",
+                        "Only image/png, image/jpeg and image/ktx2 are supported",
                     ));
                 }
             };
@@ -129,13 +227,7 @@ pub(crate) fn read(
                 w = (w / 2).max(1);
                 h = (h / 2).max(1);
             }
-            if reserved > MAX_TEXTURE_BYTES {
-                return Err(Diagnostic::new(
-                    "decoded_texture_budget",
-                    "/images",
-                    "Decoded image mip pyramids exceed 128 MiB",
-                ));
-            }
+            check_reserved(reserved)?;
             if !matches!(
                 decoder.color_type(),
                 image::ColorType::L8

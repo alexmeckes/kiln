@@ -486,8 +486,10 @@ fn admit_assets(
             encoded = encoded
                 .checked_add(asset.bytes)
                 .ok_or("Offscreen source byte overflow")?;
-            if encoded > 64 * 1024 * 1024 {
-                return Err("Offscreen active encoded resources exceed 64 MiB".into());
+            // Block-compressed images are as large encoded as on the GPU, so this follows
+            // the renderer's texture budget. Sources are read and released one at a time.
+            if encoded > 128 * 1024 * 1024 {
+                return Err("Offscreen active encoded resources exceed 128 MiB".into());
             }
             if kind != "texture" && renderer.has_render_asset(kind, &asset.asset_id)? {
                 continue;

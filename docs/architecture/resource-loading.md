@@ -226,3 +226,10 @@ Native textures now retain an immutable CPU base-level copy for UI image paintin
 That copy is charged with resident GPU bytes at settlement and released when the
 last resource owner disappears. It shares the existing texture reservation; no
 second decoder or unowned image cache is introduced.
+
+Static and skinned GLB files may embed `image/ktx2` images beside PNG and JPEG.
+They must be BC7 or BC1, with sides that are multiples of four and a complete mip
+pyramid, since compressed levels are uploaded as authored. Base color and emissive
+images must be sRGB, and normal, metallic-roughness and occlusion images UNORM, so
+one image cannot serve both. Adapters without BC support decode them to RGBA8 when
+the upload begins, on the host thread, and are charged the decoded size.

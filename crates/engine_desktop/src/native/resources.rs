@@ -671,7 +671,8 @@ impl Resources {
             let transfer_start = std::time::Instant::now();
             let mut bytes = 0;
             for _ in 0..32 {
-                let remaining = 2 * 1024 * 1024 - bytes;
+                // One compressed mip can be larger than the whole budget.
+                let remaining = (2 * 1024 * 1024usize).saturating_sub(bytes);
                 if remaining < 16 * 1024 || start.elapsed().as_secs_f64() >= 0.002 {
                     break;
                 }

@@ -188,7 +188,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
             })
             .collect(),
         images,
-        compressed_images: BTreeMap::new(),
+        compressed_images: asset.compressed_images,
         warnings: asset
             .warnings
             .into_iter()
