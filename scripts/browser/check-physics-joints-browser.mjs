@@ -156,7 +156,7 @@ try {
         120000,
         'Joint preview startup',
       );
-      const tickTimeoutMs = options.has('software') ? 240000 : 120000;
+      const tickTimeoutMs = options.has('software') ? 360000 : 120000;
       for (const tick of ticks) {
         const actual = await withTimeout(
           page.evaluate((tick) => window.advanceTo(tick), tick),
@@ -194,6 +194,7 @@ try {
       run.passed = true;
     } catch (error) {
       run.failure = String(error.stack || error);
+      console.error(`[physics-joints-browser:${selected}] ${run.failure}`);
     } finally {
       await context.close();
       await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
@@ -202,6 +203,7 @@ try {
   report.passed = report.runs.length === backends.length && report.runs.every((run) => run.passed);
 } catch (error) {
   report.failure = String(error.stack || error);
+  console.error(`[physics-joints-browser] ${report.failure}`);
 } finally {
   await browser?.close();
   await server.close();
