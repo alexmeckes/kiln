@@ -221,6 +221,35 @@ impl PlayerRuntime {
     pub fn step(&mut self, input: InputState) -> Result<()> {
         self.step_with(input, None).0
     }
+    /// Step while recording compact tick phase timings and O(1) dirty-write counters
+    /// into `Engine::tick_timing_ring()` with zero heap allocations on steady-state scenes.
+    pub fn step_timed(
+        &mut self,
+        input: &mut InputState,
+        clock: &mut dyn FnMut() -> f64,
+    ) -> Result<()> {
+        match engine_features::needs_chunk_pages(self.engine().world()) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err("Native runtime requires page admission before stepping".into());
+            }
+            Err(error) => return Err(error),
+        }
+        match self {
+            Self::Scene(s) => s.engine_mut().step_timed_reusing_input(input, clock),
+            Self::World(w) => w.step(std::mem::take(input)).map_err(|e| e.to_string()),
+            Self::Coop(session) => session
+                .step_actions(std::mem::take(&mut input.actions))
+                .map(|_| ()),
+            Self::UdpCoop(session) => session
+                .step_actions(std::mem::take(&mut input.actions))
+                .map(|_| ()),
+        }
+    }
+    /// Zero-allocation summary of recent per-tick timings and dirty-write counts.
+    pub fn tick_timing_summary(&self) -> engine_core::TickTimingSummary {
+        self.engine().tick_timing_ring().summary()
+    }
     /// `step` with a host-supplied monotonic clock (milliseconds): the same body, plus the tick's
     /// phase profile. Reads the clock and nothing else, so checkpoints are identical.
     pub fn step_profiled(

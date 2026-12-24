@@ -284,6 +284,105 @@ struct Measurements {
     slow_ticks: Vec<SlowTick>,
     clock_valid: bool,
     transition_events: TransitionEvents,
+    dirty_writes: DirtyWriteStats,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct CountStatistics {
+    count: usize,
+    min: f64,
+    mean: f64,
+    median: f64,
+    p95: f64,
+    p99: f64,
+    max: f64,
+}
+
+fn count_statistics(values: &mut [f64]) -> Option<CountStatistics> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let count = values.len();
+    let median = if count.is_multiple_of(2) {
+        (values[count / 2 - 1] + values[count / 2]) / 2.
+    } else {
+        values[count / 2]
+    };
+    let mean = values.iter().sum::<f64>() / count as f64;
+    Some(CountStatistics {
+        count,
+        min: values[0],
+        mean,
+        median,
+        p95: engine_runtime::profile_stats::nearest_rank(values, 95),
+        p99: engine_runtime::profile_stats::nearest_rank(values, 99),
+        max: values[count - 1],
+    })
+}
+
+const HIGH_DIRTY_RATIO_ENTITY_THRESHOLD: u32 = 16;
+const HIGH_DIRTY_RATIO_P95_THRESHOLD: f64 = 0.5;
+
+/// Per-tick dirty-write observations across measured runs (additive `dirty_writes` report).
+#[derive(Default)]
+struct DirtyWriteStats {
+    max_entity_count: u32,
+    dirty_entities: Vec<f64>,
+    dirty_components: Vec<f64>,
+    dirty_resources: Vec<f64>,
+    structural_changes: Vec<f64>,
+    dirty_entity_ratios: Vec<f64>,
+}
+
+impl DirtyWriteStats {
+    fn observe(&mut self, tick: &TickProfile) {
+        if tick.fault.is_some() {
+            return;
+        }
+        self.max_entity_count = self.max_entity_count.max(tick.entity_count);
+        self.dirty_entities.push(f64::from(tick.dirty_entities));
+        self.dirty_components.push(f64::from(tick.dirty_components));
+        self.dirty_resources.push(f64::from(tick.dirty_resources));
+        self.structural_changes
+            .push(f64::from(tick.structural_changes));
+        let ratio = if tick.entity_count > 0 {
+            (f64::from(tick.dirty_entities) / f64::from(tick.entity_count)).min(1.0)
+        } else {
+            0.0
+        };
+        self.dirty_entity_ratios.push(ratio);
+    }
+
+    fn report(&mut self) -> Value {
+        let dirty_entity_ratio_p95 = if self.dirty_entity_ratios.is_empty() {
+            0.0
+        } else {
+            self.dirty_entity_ratios.sort_by(f64::total_cmp);
+            engine_runtime::profile_stats::nearest_rank(&self.dirty_entity_ratios, 95)
+        };
+        let high_dirty_ratio_warning = if self.max_entity_count >= HIGH_DIRTY_RATIO_ENTITY_THRESHOLD
+            && dirty_entity_ratio_p95 > HIGH_DIRTY_RATIO_P95_THRESHOLD
+        {
+            Some(format!(
+                "High per-tick dirty ratio ({:.1}% of {} entities at p95): systems are mutating more than half of live entities every tick, reducing dirty-row presentation and component-local validation savings. Prefer deadline ticks or TimeDomains instead of per-tick counter decrements.",
+                dirty_entity_ratio_p95 * 100.0,
+                self.max_entity_count,
+            ))
+        } else {
+            None
+        };
+        json!({
+            "scope": "measured_runs",
+            "entity_count": self.max_entity_count,
+            "dirty_entities_per_tick": count_statistics(&mut self.dirty_entities),
+            "dirty_components_per_tick": count_statistics(&mut self.dirty_components),
+            "dirty_resources_per_tick": count_statistics(&mut self.dirty_resources),
+            "structural_changes_per_tick": count_statistics(&mut self.structural_changes),
+            "dirty_entity_ratio_p95": dirty_entity_ratio_p95,
+            "high_dirty_ratio_warning": high_dirty_ratio_warning,
+        })
+    }
 }
 
 /// Counts cover measured executions only. Event timings exclude idle steps;
@@ -593,6 +692,7 @@ impl Measurements {
         max_samples: usize,
     ) -> Result<(), CliError> {
         self.clock_valid &= tick.clock_valid;
+        self.dirty_writes.observe(tick);
         self.add("tick.total", tick.total_ms)?;
         for phase in &tick.phases {
             self.add_prefixed("phase.", &phase.name, phase.duration_ms)?;
@@ -1114,6 +1214,7 @@ pub fn run_pinned(
         "transition_events": measurements.transition_events,
         "validation_policy": validation.report(request.validation),
         "presentation": presentation.report(request.presentation),
+        "dirty_writes": measurements.dirty_writes.report(),
         "slow_ticks": measurements.slow_ticks,
         "outside_measurements": {
             "source_and_identity_setup_ms": setup_ms,
@@ -1312,5 +1413,69 @@ mod tests {
         measured.add("system.example", f64::NAN).unwrap();
         assert!(!measured.clock_valid);
         assert_eq!(measured.series["system.example"].len(), 4);
+    }
+
+    #[test]
+    fn dirty_writes_report_surfaces_percentiles_and_hotspot_warning() {
+        // High dirty ratio (>= 16 entities and p95 > 0.5) emits hotspot warning.
+        let mut high = DirtyWriteStats::default();
+        for i in 1..=20u32 {
+            high.observe(&TickProfile {
+                clock_valid: true,
+                dirty_entities: if i <= 18 { 14 } else { 18 },
+                dirty_components: if i <= 18 { 28 } else { 36 },
+                dirty_resources: 2,
+                structural_changes: 0,
+                entity_count: 20,
+                ..Default::default()
+            });
+        }
+        let report = high.report();
+        assert_eq!(report["entity_count"], 20);
+        assert_eq!(report["dirty_entities_per_tick"]["min"], 14.0);
+        assert_eq!(report["dirty_entities_per_tick"]["median"], 14.0);
+        assert_eq!(report["dirty_entities_per_tick"]["p95"], 18.0);
+        assert_eq!(report["dirty_entities_per_tick"]["p99"], 18.0);
+        assert_eq!(report["dirty_entities_per_tick"]["max"], 18.0);
+        assert_eq!(report["dirty_components_per_tick"]["min"], 28.0);
+        assert_eq!(report["dirty_components_per_tick"]["p95"], 36.0);
+        assert_eq!(report["dirty_components_per_tick"]["p99"], 36.0);
+        assert_eq!(report["dirty_components_per_tick"]["max"], 36.0);
+        assert!((report["dirty_entity_ratio_p95"].as_f64().unwrap() - 0.9).abs() < 1e-9);
+        let warning = report["high_dirty_ratio_warning"]
+            .as_str()
+            .expect("expected high_dirty_ratio_warning");
+        assert!(warning.contains("deadline ticks"));
+        assert!(warning.contains("TimeDomains"));
+
+        // Small scenes (< 16 entities) do not trigger warning even at 100% dirty ratio.
+        let mut small = DirtyWriteStats::default();
+        for _ in 0..10 {
+            small.observe(&TickProfile {
+                clock_valid: true,
+                dirty_entities: 8,
+                dirty_components: 12,
+                entity_count: 8,
+                ..Default::default()
+            });
+        }
+        let small_report = small.report();
+        assert_eq!(small_report["dirty_entity_ratio_p95"], 1.0);
+        assert!(small_report["high_dirty_ratio_warning"].is_null());
+
+        // Large scenes with sparse writes (<= 50% dirty) do not trigger warning.
+        let mut sparse = DirtyWriteStats::default();
+        for _ in 0..20 {
+            sparse.observe(&TickProfile {
+                clock_valid: true,
+                dirty_entities: 8,
+                dirty_components: 10,
+                entity_count: 32,
+                ..Default::default()
+            });
+        }
+        let sparse_report = sparse.report();
+        assert_eq!(sparse_report["dirty_entity_ratio_p95"], 0.25);
+        assert!(sparse_report["high_dirty_ratio_warning"].is_null());
     }
 }

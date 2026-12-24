@@ -238,6 +238,31 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
     }
 }
 
+/// Write compact simulation tick-timing and dirty-write telemetry for the host F3
+/// diagnostics HUD into `out` without allocating once `out` has sufficient capacity.
+pub(super) fn write_tick_timing_hud_line(
+    out: &mut String,
+    summary: &engine_core::TickTimingSummary,
+) {
+    use std::fmt::Write as _;
+    out.clear();
+    let p50_ms = f64::from(summary.p50_total_us) / 1000.0;
+    let p95_ms = f64::from(summary.p95_total_us) / 1000.0;
+    let dirty_e = summary.mean_dirty_entities.round().max(0.0) as u32;
+    let dirty_c = summary.mean_dirty_components.round().max(0.0) as u32;
+    let _ = write!(
+        out,
+        "SIM p50:{p50_ms:.1}ms p95:{p95_ms:.1}ms DIRTY:{dirty_e}e/{dirty_c}c"
+    );
+}
+
+#[cfg(test)]
+pub(super) fn format_tick_timing_hud_line(summary: &engine_core::TickTimingSummary) -> String {
+    let mut out = String::with_capacity(48);
+    write_tick_timing_hud_line(&mut out, summary);
+    out
+}
+
 /// Write compact live co-op telemetry for the host F3 diagnostics HUD into `out`
 /// without allocating once `out` has sufficient capacity.
 /// Uses `CoopStats` only, so private invitation tickets can never appear.
@@ -361,6 +386,7 @@ pub(super) struct PreparedPerfHud {
 #[derive(Clone, Copy, Default)]
 pub(super) struct PerfHudStats<'a> {
     pub(super) frame: Option<engine_render::RenderFrameStats>,
+    pub(super) tick_timing: Option<engine_core::TickTimingSummary>,
     pub(super) coop: Option<&'a crate::native::CoopStats>,
     pub(super) udp_coop: Option<&'a crate::native::UdpCoopStats>,
     pub(super) coop_camera: Option<&'static str>,
@@ -413,6 +439,7 @@ impl PreparedPerfHud {
 
         let PerfHudStats {
             frame: frame_stats,
+            tick_timing,
             coop: coop_stats,
             udp_coop: udp_coop_stats,
             coop_camera: coop_camera_tag,
@@ -425,8 +452,8 @@ impl PreparedPerfHud {
             self.clipped_rect = None;
             return false;
         }
-        if self.lines.capacity() < 8 {
-            self.lines.reserve(8 - self.lines.len());
+        if self.lines.capacity() < 9 {
+            self.lines.reserve(9 - self.lines.len());
         }
         let _ = write!(
             self.next_line_slot(),
@@ -459,6 +486,11 @@ impl PreparedPerfHud {
             perf.tick_ms,
             entities
         );
+        if let Some(summary) = tick_timing
+            && summary.sample_count > 0
+        {
+            write_tick_timing_hud_line(self.next_line_slot(), &summary);
+        }
         if let Some(stats) = frame_stats {
             let mode = match stats.ui_upload_mode {
                 engine_render::UiUploadMode::None => "NONE",

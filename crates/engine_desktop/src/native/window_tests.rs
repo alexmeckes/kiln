@@ -1043,10 +1043,24 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
         last_error: None,
     };
 
-    // Warm all 8 line slots once.
+    // Warm all 9 line slots once.
     let mut hud = PreparedPerfHud::default();
+    let tick_summary = engine_core::TickTimingSummary {
+        sample_count: 64,
+        p50_total_us: 400,
+        p95_total_us: 900,
+        p99_total_us: 1200,
+        max_total_us: 1500,
+        mean_dirty_entities: 3.2,
+        p95_dirty_entities: 4,
+        max_dirty_entities: 5,
+        mean_dirty_components: 5.1,
+        max_dirty_components: 8,
+        dirty_ratio_p95: 0.25,
+    };
     let full_stats = PerfHudStats {
         frame: Some(render_stats),
+        tick_timing: Some(tick_summary),
         coop: Some(&coop),
         udp_coop: Some(&udp),
         coop_camera: Some("3P"),
@@ -1056,7 +1070,7 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
     let reference = PreparedPerfHud::prepare([1280, 720], &perf, 64, full_stats).unwrap();
     assert_eq!(hud.active_lines(), reference.active_lines());
     assert_eq!(hud.rect(), reference.rect());
-    assert_eq!(hud.active_lines().len(), 8);
+    assert_eq!(hud.active_lines().len(), 9);
 
     let vec_ptr = hud.slot_buffers().as_ptr();
     let slot_ptrs_and_caps: Vec<(*const u8, usize)> = hud
@@ -1138,8 +1152,22 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
             _ => "SCENE",
         });
 
+        let cur_tick = engine_core::TickTimingSummary {
+            sample_count: (16 + frame) as usize,
+            p50_total_us: 350 + (frame as u32) * 10,
+            p95_total_us: 800 + (frame as u32) * 15,
+            p99_total_us: 1100 + (frame as u32) * 20,
+            max_total_us: 1400 + (frame as u32) * 25,
+            mean_dirty_entities: 3.0 + (frame % 5) as f64,
+            p95_dirty_entities: 4 + (frame % 5) as u32,
+            max_dirty_entities: 6 + (frame % 5) as u32,
+            mean_dirty_components: 5.0 + (frame % 7) as f64,
+            max_dirty_components: 9 + (frame % 7) as u32,
+            dirty_ratio_p95: 0.25,
+        };
         let hud_stats = PerfHudStats {
             frame: f_stats,
+            tick_timing: use_optional.then_some(cur_tick),
             coop: c_stats,
             udp_coop: u_stats,
             coop_camera: cam_tag,
@@ -1548,4 +1576,130 @@ fn wave49_perf_hud_span_stamping_matches_scalar_reference_bit_exact() {
             }
         }
     }
+}
+
+#[test]
+fn tick_timing_hud_line_formats_compact_summary_omits_empty_and_wires_player_runtime() {
+    let summary = engine_core::TickTimingSummary {
+        sample_count: 32,
+        p50_total_us: 400,
+        p95_total_us: 900,
+        p99_total_us: 1100,
+        max_total_us: 1400,
+        mean_dirty_entities: 3.0,
+        p95_dirty_entities: 4,
+        max_dirty_entities: 4,
+        mean_dirty_components: 5.0,
+        max_dirty_components: 6,
+        dirty_ratio_p95: 0.2,
+    };
+    assert_eq!(
+        format_tick_timing_hud_line(&summary),
+        "SIM p50:0.4ms p95:0.9ms DIRTY:3e/5c"
+    );
+
+    let perf = PerfOverlay {
+        enabled: true,
+        frame_ms: 16.6,
+        tick_ms: 0.4,
+        ..Default::default()
+    };
+    let size = [420, 160];
+
+    // Empty TickTimingSummary (0 samples) omits the SIM HUD line cleanly.
+    let mut empty_hud = PreparedPerfHud::default();
+    assert!(empty_hud.prepare_into(
+        size,
+        &perf,
+        20,
+        PerfHudStats {
+            tick_timing: Some(engine_core::TickTimingSummary::default()),
+            ..Default::default()
+        },
+    ));
+    assert!(
+        !empty_hud
+            .active_lines()
+            .iter()
+            .any(|l| l.starts_with("SIM ")),
+        "zero-sample TickTimingSummary must omit SIM line, got {:?}",
+        empty_hud.active_lines()
+    );
+
+    // Populated summary emits the compact SIM line and stamps extra glyph pixels safely.
+    let mut populated_hud = PreparedPerfHud::default();
+    assert!(populated_hud.prepare_into(
+        size,
+        &perf,
+        20,
+        PerfHudStats {
+            tick_timing: Some(summary),
+            ..Default::default()
+        },
+    ));
+    assert!(
+        populated_hud
+            .active_lines()
+            .iter()
+            .any(|l| l == "SIM p50:0.4ms p95:0.9ms DIRTY:3e/5c"),
+        "expected compact SIM line in HUD, got {:?}",
+        populated_hud.active_lines()
+    );
+
+    let mut without_sim = vec![0u8; (size[0] * size[1] * 4) as usize];
+    let mut with_sim = vec![0u8; (size[0] * size[1] * 4) as usize];
+    stamp_perf_overlay(&mut without_sim, size, &perf, 20, PerfHudStats::default());
+    stamp_perf_overlay(
+        &mut with_sim,
+        size,
+        &perf,
+        20,
+        PerfHudStats {
+            tick_timing: Some(summary),
+            ..Default::default()
+        },
+    );
+    let count_glyphs = |buf: &[u8]| {
+        let (pixels, _) = buf.as_chunks::<4>();
+        pixels
+            .iter()
+            .filter(|px| **px == [235, 248, 255, 255])
+            .count()
+    };
+    assert!(count_glyphs(&with_sim) > count_glyphs(&without_sim));
+
+    // Tiny surface must not panic with tick timing enabled.
+    let mut tiny = vec![0u8; 4];
+    stamp_perf_overlay(
+        &mut tiny,
+        [1, 1],
+        &perf,
+        20,
+        PerfHudStats {
+            tick_timing: Some(summary),
+            ..Default::default()
+        },
+    );
+
+    // Live PlayerRuntime::Scene step_timed populates Engine::tick_timing_ring and F3 summary.
+    let scene = json!({
+        "schema_version": 1,
+        "id": "00000000-0000-4000-8000-000000000099",
+        "label": "HUD TickTiming Test",
+        "entities": {}
+    });
+    let sim = engine_runtime::Simulation::from_json(&scene.to_string(), 1, false).unwrap();
+    let mut runtime = PlayerRuntime::Scene(Box::new(sim));
+    let mut input = engine_core::InputState::default();
+    let mut now = 0.0_f64;
+    let mut clock = || {
+        now += 0.1;
+        now
+    };
+    for _ in 0..5 {
+        runtime.step_timed(&mut input, &mut clock).unwrap();
+    }
+    let live_summary = runtime.tick_timing_summary();
+    assert_eq!(live_summary.sample_count, 5);
+    assert!(live_summary.p50_total_us > 0);
 }

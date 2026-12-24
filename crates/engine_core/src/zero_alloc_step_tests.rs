@@ -256,6 +256,92 @@ fn steady_state_periodic_step_disabled_presentation_is_zero_alloc() {
 }
 
 #[test]
+fn steady_state_timed_step_reusing_input_and_ring_summary_are_zero_alloc_and_observation_only() {
+    let mut plain = build_test_engine(false);
+    plain.set_presentation_mode(PresentationMode::Disabled);
+    let mut timed = build_test_engine(false);
+    timed.set_presentation_mode(PresentationMode::Disabled);
+
+    let mut plain_input = InputState {
+        actions: BTreeMap::from([("move".to_owned(), 1.0)]),
+        messages: Vec::new(),
+    };
+    let mut timed_input = plain_input.clone();
+    let mut now_ms = 10.0_f64;
+    let mut clock = || {
+        now_ms += 0.125;
+        now_ms
+    };
+
+    // Warm up tick 0 + steady-state scratch buffers on both engines.
+    // Tick 0 starts with `world_swapped = true` so all 5 entities are counted dirty once.
+    for _ in 0..4 {
+        plain.step_reusing_input(&mut plain_input).unwrap();
+        timed
+            .step_timed_reusing_input(&mut timed_input, &mut clock)
+            .unwrap();
+    }
+    assert_eq!(timed.tick_timing_ring().len(), 4);
+    assert_eq!(timed.tick_timing_ring().summary().max_dirty_entities, 5);
+    timed.tick_timing_ring_mut().clear();
+
+    // Prove step_timed_reusing_input + TickTimingRing::summary perform 0 heap allocations.
+    let (summary_res, allocs, bytes) = count_thread_allocs(|| {
+        for _ in 0..16 {
+            timed.step_timed_reusing_input(&mut timed_input, &mut clock)?;
+        }
+        Ok::<TickTimingSummary, String>(timed.tick_timing_ring().summary())
+    });
+    let summary = summary_res.unwrap();
+    assert_eq!(
+        allocs, 0,
+        "steady-state step_timed_reusing_input + TickTimingRing::summary must perform 0 heap allocations (saw {allocs} allocs, {bytes} bytes)"
+    );
+    assert_eq!(bytes, 0);
+
+    // Advance plain engine the same 16 ticks and verify strict observation-only parity.
+    for _ in 0..16 {
+        plain.step_reusing_input(&mut plain_input).unwrap();
+    }
+    assert_eq!(timed.tick(), plain.tick());
+    assert_eq!(timed.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(
+        timed.fast_state_hash().unwrap(),
+        plain.fast_state_hash().unwrap()
+    );
+    assert_eq!(timed.snapshot().unwrap(), plain.snapshot().unwrap());
+    assert_eq!(timed.checkpoint().unwrap(), plain.checkpoint().unwrap());
+
+    // Verify O(1) dirty stats & rolling summary accuracy across steady-state ticks.
+    let dirty = timed.last_tick_dirty_stats();
+    assert_eq!(dirty.dirty_entities, 4);
+    assert_eq!(dirty.dirty_components, 5);
+    assert_eq!(dirty.dirty_resources, 2);
+    assert_eq!(dirty.structural_changes, 0);
+    assert_eq!(dirty.entity_count, 5);
+
+    assert_eq!(timed.tick_timing_ring().len(), 16);
+    assert_eq!(summary.sample_count, 16);
+    assert!(summary.p50_total_us > 0);
+    assert!(summary.p95_total_us >= summary.p50_total_us);
+    assert!(summary.p99_total_us >= summary.p95_total_us);
+    assert!(summary.max_total_us >= summary.p99_total_us);
+    assert!((summary.mean_dirty_entities - 4.0).abs() < 1e-9);
+    assert_eq!(summary.p95_dirty_entities, 4);
+    assert_eq!(summary.max_dirty_entities, 4);
+    assert!((summary.mean_dirty_components - 5.0).abs() < 1e-9);
+    assert_eq!(summary.max_dirty_components, 5);
+    assert!((summary.dirty_ratio_p95 - 0.8).abs() < 1e-6);
+
+    let latest = timed.tick_timing_ring().latest().unwrap();
+    assert_eq!(latest.tick, timed.tick());
+    assert!(latest.systems_us > 0);
+    assert!(latest.validation_us > 0);
+    assert!(latest.presentation_us > 0);
+    assert!(latest.total_us >= latest.systems_us);
+}
+
+#[test]
 fn presentation_in_place_updates_and_clones_are_zero_alloc() {
     let mut engine = build_test_engine(true);
     let mut input = InputState {

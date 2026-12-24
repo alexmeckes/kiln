@@ -69,6 +69,8 @@ pub(crate) struct TickDirty {
     dirty_codecs: Vec<bool>,
     resource_name_pool: Vec<String>,
     present_count: usize,
+    dirty_entity_count: usize,
+    component_write_count: u32,
     computed: bool,
     // Incremental canonical state_hash and validation tracking (never serialized or part of checkpoints).
     world_swap_epoch: u64,
@@ -98,6 +100,8 @@ impl TickDirty {
             dirty_codecs: Vec::new(),
             resource_name_pool: Vec::new(),
             present_count: 0,
+            dirty_entity_count: 0,
+            component_write_count: 0,
             computed: false,
             world_swap_epoch: 1,
             hash_step_seq: 0,
@@ -148,6 +152,7 @@ impl TickDirty {
     #[inline]
     pub(crate) fn mark_hash_dirty_handle(&mut self, handle: EntityHandle) {
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
+        self.component_write_count = self.component_write_count.saturating_add(1);
         let idx = handle.index();
         let word = idx >> 6;
         let bit = 1u64 << (idx & 63);
@@ -238,6 +243,8 @@ impl EngineWorld {
         }
         dirty.dirty_codecs.fill(false);
         dirty.present_count = 0;
+        dirty.dirty_entity_count = 0;
+        dirty.component_write_count = 0;
         dirty.computed = false;
         for &raw in &dirty.curr_hash_dirty_handles {
             let word = (raw as usize) >> 6;
@@ -362,6 +369,7 @@ impl EngineWorld {
             if pos_buf.len() > 1 {
                 pos_buf.sort_unstable_by_key(|&(pos, _)| pos);
             }
+            let mut dirty_entities = 0usize;
             for &(entity_pos, ent) in pos_buf.iter() {
                 let entity = self.ecs.entity(ent);
                 let archetype = entity.archetype();
@@ -377,6 +385,7 @@ impl EngineWorld {
                     cache.populated[arch_idx] = true;
                 }
                 let members = &cache.by_archetype[arch_idx];
+                let before = dirty.len();
                 for &codec_idx in members {
                     let component = cache.codecs[codec_idx].component_id;
                     if entity
@@ -391,12 +400,17 @@ impl EngineWorld {
                         });
                     }
                 }
+                if dirty.len() > before {
+                    dirty_entities += 1;
+                }
             }
             self.tick_dirty.present_count = cache.total_present_count;
+            self.tick_dirty.dirty_entity_count = dirty_entities;
             self.tick_dirty.computed = true;
             return;
         }
         let mut present = 0usize;
+        let mut dirty_entities = 0usize;
         if all {
             for (entity_pos, &ent) in ordered_entities.iter().enumerate() {
                 let entity = self.ecs.entity(ent);
@@ -414,6 +428,9 @@ impl EngineWorld {
                 }
                 let members = &cache.by_archetype[arch_idx];
                 present += members.len();
+                if !members.is_empty() {
+                    dirty_entities += 1;
+                }
                 for &codec_idx in members {
                     dirty_codecs[codec_idx] = true;
                     dirty.push(DirtyEntry {
@@ -440,6 +457,7 @@ impl EngineWorld {
                 }
                 let members = &cache.by_archetype[arch_idx];
                 present += members.len();
+                let before = dirty.len();
                 for &codec_idx in members {
                     let component = cache.codecs[codec_idx].component_id;
                     if entity
@@ -454,11 +472,62 @@ impl EngineWorld {
                         });
                     }
                 }
+                if dirty.len() > before {
+                    dirty_entities += 1;
+                }
             }
         }
         cache.total_present_count = present;
         self.tick_dirty.present_count = present;
+        self.tick_dirty.dirty_entity_count = dirty_entities;
         self.tick_dirty.computed = true;
+    }
+
+    /// O(1) snapshot of the current step's dirty-write counters captured before
+    /// `finish_tick_dirty()` clears the tick buffers. Performs zero heap allocations.
+    #[inline]
+    pub(crate) fn tick_dirty_stats(&self) -> profiling::TickDirtyStats {
+        let entity_count = self.entities.len().min(u32::MAX as usize) as u32;
+        let structural_changes = self.tick_dirty.structural.len().min(u16::MAX as usize) as u16;
+        let dirty_resources = if self.tick_dirty.world_swapped {
+            self.registry.resources.len()
+        } else {
+            self.tick_dirty.touched.len()
+        }
+        .min(u16::MAX as usize) as u16;
+        let (dirty_entities, dirty_components) = if self.tick_dirty.computed {
+            let entities = if self.tick_dirty.world_swapped {
+                entity_count
+            } else {
+                self.tick_dirty.dirty_entity_count.min(u32::MAX as usize) as u32
+            };
+            let components = self.tick_dirty.dirty_scratch.len().min(u32::MAX as usize) as u32;
+            (entities, components)
+        } else if self.tick_dirty.world_swapped {
+            let components = self
+                .tick_dirty
+                .cache
+                .total_present_count
+                .min(u32::MAX as usize) as u32;
+            (entity_count, components)
+        } else {
+            let entities = self
+                .tick_dirty
+                .curr_hash_dirty_handles
+                .len()
+                .max(self.tick_dirty.structural.len())
+                .min(self.entities.len())
+                .min(u32::MAX as usize) as u32;
+            let components = self.tick_dirty.component_write_count.max(entities);
+            (entities, components)
+        };
+        profiling::TickDirtyStats {
+            dirty_entities,
+            dirty_components,
+            dirty_resources,
+            structural_changes,
+            entity_count,
+        }
     }
 
     /// O(codecs) zero-allocation check for whether a registered component name was dirtied this step.

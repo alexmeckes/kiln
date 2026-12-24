@@ -173,14 +173,15 @@ impl Player {
             let tick_before = self.runtime.engine().tick();
             let coop_reloads_before = self.runtime.coop_scene_reloads();
             let pre_tick_events = count_events_at_tick(&self.runtime, tick_before);
-            let tick_start = self.perf_overlay.enabled.then(Instant::now);
-            let step_input = if record {
+            let tick_start = Instant::now();
+            let mut step_input = if record {
                 mapped.as_ref().expect("input sampled").clone()
             } else {
                 mapped.take().expect("input sampled")
             };
-            self.runtime.step(step_input)?;
-            if let Some(tick_start) = tick_start {
+            let mut clock = || tick_start.elapsed().as_secs_f64() * 1000.0;
+            self.runtime.step_timed(&mut step_input, &mut clock)?;
+            if self.perf_overlay.enabled {
                 self.perf_overlay
                     .observe_tick(tick_start.elapsed().as_secs_f64() * 1000.0);
             }

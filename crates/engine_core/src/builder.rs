@@ -1487,6 +1487,8 @@ impl EngineBuilder {
             validation: validation_policy::ValidationSchedule::new(self.validation_watermarks),
             component_check: ComponentCheck::default(),
             last_step: LastStepRecord::default(),
+            last_tick_dirty: profiling::TickDirtyStats::default(),
+            tick_timing_ring: profiling::TickTimingRing::new(),
             parallel_systems: self.parallel_systems,
             last_wave_stats: system_access::ParallelWaveStats::default(),
             wave_scratch: engine::ParallelWaveScratch::default(),
