@@ -134,6 +134,12 @@ window loop (`crates/engine_desktop/src/native/window.rs`) connects
 `NativeCoopSession::connect_tcp(cfg, sim)` into `PlayerRuntime::Coop` on
 startup:
 
+- **Non-blocking background TCP I/O**: after the one-time startup `Join`
+  handshake, `NonBlockingTcpTransport` moves `NativeNetworkClient` onto a
+  dedicated background I/O thread communicating with the window thread over
+  `mpsc` channels. Each `step_actions` / `poll_authoritative` call enqueues
+  inputs and coalesced polls without waiting for TCP replies, so network jitter
+  or stalled servers never freeze the render/window loop.
 - **Scene-mode requirement**: full-checkpoint desktop co-op requires a
   single-scene package and returns an explicit startup error if launched against
   a composed `World` package (matching the browser full-checkpoint rule).
@@ -189,43 +195,70 @@ length-prefixed `2 MiB` JSON framing and `WireRequest`/`WireResponse` protocol:
   matchmaking; run it behind TLS termination or a VPN/private tunnel on
   untrusted networks.
 
-### Pure-`std::net` UDP transport, NAT room relay & deterministic rollback
+### Pure-`std::net` authoritative UDP host, compact snapshots, NAT room relay & rollback
 
 For latency-sensitive action games, `engine_runtime::network::udp` (non-`wasm32`,
-zero external crates) and `engine_runtime::network::rollback` (native + `wasm32`)
-add an MTU-safe UDP datagram transport and deterministic checkpoint rollback:
+zero external crates), `engine_runtime::network::compact`, and
+`engine_runtime::network::rollback` (native + `wasm32`) provide an authoritative
+MTU-safe UDP server, compact binary world-state snapshots, reliable chunked
+join/resync transfers, and P2P room-relay rollback:
 
-- **MTU-safe binary framing (`udp.rs`)**: 24-byte header (`ENGU` v1, channel
+- **MTU-safe binary framing (`udp/`)**: 24-byte header (`ENGU` v1, channel
   `UnreliableInput` | `UnreliableSnapshot` | `ReliableControl` | `Heartbeat`,
   RFC-1982 wraparound `u16` sequence/ack, 32-bit rolling `AckTracker`, session
-  token, payload `<= 1200 B` MTU cap). Unreliable input/snapshot channels use
-  latest-wins semantics with zero head-of-line blocking (and optional redundant
-  input history); reliable control messages use a bounded resend queue (`<= 64`
-  unacked entries) for join/leave/control frames with secret-redacted `Debug`.
-- **Host, client & NAT room relay**: `UdpNetworkHost`, `UdpNetworkClient`, and
-  `UdpRoomRelay` (`ENGR` framing with `4..=16`-char `[A-Z0-9-]` room codes
-  matching `relay.rs`). `engine network-serve --udp-bind <IP:PORT>` enables UDP
-  hosting alongside existing TCP (`--native-bind`) and HTTP transports.
-- **Deterministic rollback window (`rollback.rs`)**: `RollbackSession` maintains
-  a bounded ring buffer (`max_rollback_ticks` clamped `1..=30`) of exact
-  `engine_core::Checkpoint` snapshots and per-peer predicted vs confirmed input
-  frames. `advance_predicted` predicts missing remote inputs by repeating the
-  last confirmed input; `receive_remote_input` / `receive_remote_batch` restores
-  the earliest mispredicted `Checkpoint` via `restored_candidate` and resimulates
-  deterministically to `current_tick`, returning `RollbackReport { rolled_back,
-  from_tick, resimulated_ticks, mispredictions }`.
-- **Playable native desktop UDP rollback co-op (`engine_desktop/src/native/udp_coop.rs`)**:
-  launch directly from the CLI via `engine play --udp-join <IP:PORT> --ticket-file <PATH>`
-  (direct peer) or `engine play --udp-relay <IP:PORT> --room <CODE> --ticket-file <PATH>`
-  (NAT room relay), with optional `--rollback-window <1..=30>` (default `8`).
-  `PlayerRuntime::UdpCoop(Box<NativeUdpCoopSession>)` sends redundant 4-tick
-  `UdpInputDatagram` frames, polls non-blockingly each render step, runs atomic
-  rollback/resimulation with `PresentationHistory` reconciliation, enforces
-  uniform offline F5/F9 save & pause guards alongside TCP co-op, and renders
-  redacted 2-line F3 HUD telemetry (`UDP` / `UDP-RELAY`, peer, current & confirmed
-  tick, rollback count, resimulated ticks, packets sent/received, status). Invalid
-  combinations (`--target web`, `--coop-join`, `--hot-reload`, `--offscreen`,
-  partial relay flags, or out-of-range rollback window) are rejected before launch.
+  token, payload `<= 1,176 B`, total datagram `<= 1,200 B` MTU cap). Unreliable
+  input/snapshot channels use latest-wins semantics with zero head-of-line
+  blocking (with 4-tick redundant input history); reliable control messages use
+  a bounded resend queue (`<= 64` unacked entries) with secret-redacted `Debug`.
+- **Authoritative UDP host (`AuthoritativeUdpHost`, `kiln network-serve --udp-bind <IP:PORT>`)**:
+  binds a non-blocking `UdpNetworkHost` directly onto `NetworkServer` for
+  single-scene full-world sessions:
+  - **Join & slot lifecycle**: authenticated `JoinRequest`s connect the peer to
+    `NetworkServer` (incrementing connection generation) and immediately start a
+    paced, chunked reliable `UdpFullStateBundle` (`ServerFrame` +
+    `CompactLayoutTable`) transfer over `UdpControlMessage::FullStateChunk`
+    (`750 B` raw chunks paced in a 16-packet reliable window so multi-kilobyte
+    checkpoints never overflow the 64-entry resend queue). Explicit `Leave`
+    messages or `peer_timeout` evictions cleanly disconnect the peer from both
+    `UdpNetworkHost` and `NetworkServer` while the server and remaining peers
+    keep running. Rejoining on a fresh socket resets per-peer sequence/ACK
+    state, bumps `NetworkServer` generation, and delivers a fresh reliable
+    `UdpFullStateBundle` at the live server tick.
+  - **Input admission & compact `<= 1,200 B` snapshots**: every 60 Hz tick,
+    `AuthoritativeUdpHost` drains `UdpNetworkHost::poll_inputs()`, deduplicates
+    redundant `recent_inputs` per tick, submits valid `InputPacket`s to
+    `NetworkServer`, steps the simulation, encodes per-peer binary
+    `CompactWorldState` (`<= 1,176 B` payload, `<= 1,200 B` wire datagram via
+    nearest-first dynamic trimming), and broadcasts it over
+    `UdpChannel::UnreliableSnapshot`.
+  - **On-demand & epoch-change resync**: if a client falls out of its local
+    `FastSnapshotRing`, sees a changed `ownership_epoch` / `scene_revision`, or
+    sends `UdpControlMessage::ResyncRequest`, the host automatically pushes a
+    fresh chunked reliable `UdpFullStateBundle` (`transfer_id` monotonic so
+    newer transfers supersede stale incomplete ones).
+- **Non-blocking native desktop direct UDP client (`engine_desktop/src/native/udp_coop.rs`)**:
+  launch via `engine play --udp-join <IP:PORT> --coop-peer <PEER> --coop-ticket-file <PATH>`
+  (optional `--rollback-window <1..=30>`, clamped to the server's prediction
+  lead window). `PlayerRuntime::UdpCoop(Box<NativeUdpCoopSession>)` waits for
+  `JoinAccepted` + the initial reliable `UdpFullStateBundle` on startup, then
+  runs `PredictedClient` completely non-blockingly on every 60 Hz frame:
+  sending redundant 4-tick `UdpInputDatagram`s, reconciling incoming compact
+  binary `CompactWorldState` snapshots against `FastSnapshotRing`, automatically
+  requesting reliable full-state resyncs if needed, keeping `PresentationHistory`
+  smooth, and holding prediction cleanly without stalling if the server goes
+  silent.
+- **NAT room relay & deterministic P2P rollback (`UdpRoomRelay`, `rollback.rs`)**:
+  for peer-to-peer rollback behind NAT without a dedicated authoritative host,
+  `engine play --udp-relay <IP:PORT> --room <CODE> --coop-peer <PEER> --coop-ticket-file <PATH>`
+  connects through `UdpRoomRelay` (`ENGR` framing with `4..=16`-char `[A-Z0-9-]`
+  room codes) and drives `RollbackSession` (bounded `1..=30` tick `Checkpoint`
+  ring buffer with deterministic `restored_candidate` resimulation). Both UDP
+  modes enforce uniform offline F5/F9 save & pause guards alongside TCP co-op
+  and render redacted 2-line F3 HUD telemetry (`UDP` / `UDP-RELAY`, peer,
+  current & confirmed tick, corrections/rollbacks, replayed ticks, packets
+  sent/received, status). Invalid flag combinations (`--target web`,
+  `--coop-join`, `--hot-reload`, `--offscreen`, partial relay flags, or
+  out-of-range rollback window) are rejected before launch.
 
 ### Cross-platform `NetTransport` & browser `ENGF` v1 WebSocket/WebRTC bridge
 

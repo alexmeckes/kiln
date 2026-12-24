@@ -1,26 +1,34 @@
-//! Native desktop UDP + deterministic rollback co-op client session.
+//! Native desktop UDP co-op client session.
 //!
-//! Wraps `engine_runtime::network::udp::UdpNetworkClient` (direct `--udp-join`)
-//! or `UdpRoomRelay` peer-to-peer datagrams (`--udp-relay <ADDR> --room <CODE>`)
-//! together with `engine_runtime::network::rollback::RollbackSession`.
+//! Supports two non-blocking UDP multiplayer modes:
+//! - **Authoritative direct UDP (`--udp-join <IP:PORT>`)**: connects to an
+//!   [`engine_runtime::network::udp::AuthoritativeUdpHost`], receives an initial
+//!   chunked reliable [`UdpFullStateBundle`] (`ServerFrame` + [`CompactLayoutTable`]),
+//!   transmits local predicted [`UdpInputDatagram`]s with redundant recent history,
+//!   reconciles MTU-safe (`<= 1,200` B) binary [`CompactWorldState`] snapshots via
+//!   [`PredictedClient`], and automatically requests reliable full-state resyncs on
+//!   epoch changes or stalls.
+//! - **Peer-to-peer NAT room relay (`--udp-relay <IP:PORT> --room <CODE>`)**:
+//!   drives [`RollbackSession`] over [`UdpRoomRelay`] broadcast datagrams.
 //!
 //! Security & determinism invariants:
 //! - Invitation tickets stay strictly host-side, are redacted from `Debug` and
 //!   all errors/telemetry, and never enter simulation checkpoints.
-//! - Local ticks advance deterministically via `RollbackSession::advance_predicted`
-//!   and reconcile atomically via `RollbackSession::receive_remote_batch`.
+//! - All steady-state `step_actions` and `poll_network` calls are strictly
+//!   non-blocking with respect to the desktop render/window loop.
 
 use crate::Result;
 use engine_runtime::{
     Simulation,
     network::{
-        Actions, NetworkOwner,
+        Actions, CompactLayoutTable, NetworkOwner, PredictedClient,
         relay::valid_room_code,
         rollback::{MAX_ROLLBACK_TICKS, RollbackReport, RollbackSession},
         udp::{
             DEFAULT_RESEND_INTERVAL, MAX_UDP_PACKET_BYTES, UdpChannel, UdpControlMessage,
-            UdpHeader, UdpInputDatagram, UdpInputHistoryEntry, UdpNetworkClient, UdpRelayKind,
-            decode_packet, decode_relay_datagram, encode_packet, encode_relay_datagram,
+            UdpFullStateBundle, UdpFullStateReassembler, UdpHeader, UdpInputDatagram,
+            UdpInputHistoryEntry, UdpNetworkClient, UdpRelayKind, decode_packet,
+            decode_relay_datagram, encode_packet, encode_relay_datagram,
         },
         valid_peer,
     },
@@ -45,7 +53,8 @@ pub const DEFAULT_ROLLBACK_WINDOW: usize = 8;
 const UDP_INPUT_REDUNDANCY: usize = 4;
 const UDP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const UDP_HANDSHAKE_POLL_STEP: Duration = Duration::from_millis(2);
-const UDP_CONTROL_PEER_INPUT_TOPIC: &str = "peer_input";
+const UDP_RESYNC_COOLDOWN: Duration = Duration::from_millis(150);
+const UDP_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Target endpoint for a native desktop UDP rollback session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -246,24 +255,40 @@ struct PeerInputEnvelope {
     datagram: UdpInputDatagram,
 }
 
-enum ActiveUdpLink {
-    Direct(Box<UdpNetworkClient>),
-    Relay {
-        socket: UdpSocket,
-        relay_addr: SocketAddr,
-        room_code: String,
-        slot: u8,
-        next_seq: u16,
-        peer_token: u64,
-        packets_sent: u64,
-        packets_received: u64,
-    },
+struct DirectAuthoritativeState {
+    client: UdpNetworkClient,
+    simulation: Simulation,
+    predicted: PredictedClient,
+    layout: CompactLayoutTable,
+    reassembler: UdpFullStateReassembler,
+    confirmed_tick: u64,
+    corrections: u64,
+    resync_requests: u64,
+    full_state_resyncs: u64,
+    last_resync_request: Option<Instant>,
+    last_heartbeat: Instant,
 }
 
-/// Live native desktop UDP + deterministic rollback co-op session.
-pub struct NativeUdpCoopSession {
-    link: ActiveUdpLink,
+struct RelayRollbackState {
+    socket: UdpSocket,
+    relay_addr: SocketAddr,
+    room_code: String,
+    slot: u8,
+    next_seq: u16,
+    peer_token: u64,
+    packets_sent: u64,
+    packets_received: u64,
     rollback: RollbackSession,
+}
+
+enum UdpSessionMode {
+    DirectAuthoritative(Box<DirectAuthoritativeState>),
+    RelayRollback(Box<RelayRollbackState>),
+}
+
+/// Live native desktop UDP co-op session (authoritative direct UDP or P2P room relay).
+pub struct NativeUdpCoopSession {
+    mode: UdpSessionMode,
     presentation: PresentationHistory,
     local_history: VecDeque<UdpInputHistoryEntry>,
     stats: UdpCoopStats,
@@ -280,111 +305,176 @@ impl fmt::Debug for NativeUdpCoopSession {
 }
 
 impl NativeUdpCoopSession {
-    /// Connects over direct UDP (`--udp-join`) or NAT room relay (`--udp-relay --room`)
-    /// and binds a deterministic `RollbackSession` with remote peers inferred from
-    /// `engine.network_owner@1` entities in `simulation`.
+    /// Connects over direct authoritative UDP (`--udp-join`) or NAT room relay
+    /// (`--udp-relay --room`) and binds a non-blocking native desktop UDP session.
     pub fn connect(config: UdpCoopJoinConfig, simulation: Simulation) -> Result<Self> {
         let remote_peers = discover_remote_peers(&simulation, &config.peer);
         Self::connect_with_remote_peers(config, simulation, remote_peers)
     }
 
-    /// Connects with an explicit list of remote peers for deterministic rollback tracking.
+    /// Connects with an explicit list of remote peers (used by relay rollback mode).
     pub fn connect_with_remote_peers(
         config: UdpCoopJoinConfig,
-        simulation: Simulation,
+        mut simulation: Simulation,
         remote_peers: Vec<String>,
     ) -> Result<Self> {
         config.validate()?;
-        let rollback = RollbackSession::new(
-            simulation,
-            config.peer.clone(),
-            remote_peers,
-            config.rollback_window,
-        )?;
 
-        let (link, session_id) = match &config.endpoint {
-            UdpCoopEndpoint::Direct { addr } => {
-                let mut client =
-                    UdpNetworkClient::connect(*addr, config.peer.clone(), DEFAULT_RESEND_INTERVAL)?;
-                let start = Instant::now();
-                client.join(&config.ticket, start)?;
-                let deadline = start + UDP_HANDSHAKE_TIMEOUT;
-                let mut rejected: Option<String> = None;
-                while Instant::now() < deadline && !client.is_connected() {
-                    client.pump_once(Instant::now())?;
-                    for control in client.take_controls() {
-                        if let UdpControlMessage::JoinRejected { reason } = control {
-                            rejected = Some(reason);
+        let (mode, session_id, presentation_epoch, initial_confirmed, initial_snapshots) =
+            match &config.endpoint {
+                UdpCoopEndpoint::Direct { addr } => {
+                    let mut client = UdpNetworkClient::connect(
+                        *addr,
+                        config.peer.clone(),
+                        DEFAULT_RESEND_INTERVAL,
+                    )?;
+                    let start = Instant::now();
+                    client.join(&config.ticket, start)?;
+                    let deadline = start + UDP_HANDSHAKE_TIMEOUT;
+                    let mut rejected: Option<String> = None;
+                    let mut reassembler = UdpFullStateReassembler::new();
+                    let mut welcome_bundle: Option<UdpFullStateBundle> = None;
+                    while Instant::now() < deadline
+                        && !(client.is_connected() && welcome_bundle.is_some())
+                    {
+                        client.pump_once(Instant::now())?;
+                        for control in client.take_controls() {
+                            match control {
+                                UdpControlMessage::JoinRejected { reason } => {
+                                    rejected = Some(reason);
+                                }
+                                UdpControlMessage::FullStateChunk {
+                                    transfer_id,
+                                    chunk_index,
+                                    total_chunks,
+                                    data_b64,
+                                } => {
+                                    if let Some(bundle) = reassembler.ingest(
+                                        transfer_id,
+                                        chunk_index,
+                                        total_chunks,
+                                        &data_b64,
+                                    )? {
+                                        welcome_bundle = Some(bundle);
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
+                        if rejected.is_some() || (client.is_connected() && welcome_bundle.is_some())
+                        {
+                            break;
+                        }
+                        std::thread::sleep(UDP_HANDSHAKE_POLL_STEP);
                     }
-                    if rejected.is_some() || client.is_connected() {
-                        break;
+                    if let Some(reason) = rejected {
+                        return Err(format!("UDP host rejected join request: {reason}"));
                     }
-                    std::thread::sleep(UDP_HANDSHAKE_POLL_STEP);
+                    if !client.is_connected() {
+                        return Err(format!(
+                            "Timed out waiting for UDP host handshake at {addr}"
+                        ));
+                    }
+                    let Some(bundle) = welcome_bundle else {
+                        let _ = client.leave(Instant::now());
+                        return Err(format!(
+                            "Timed out waiting for authoritative full state from UDP host at {addr}"
+                        ));
+                    };
+                    let max_lead = bundle.frame.max_future_ticks.saturating_sub(1).max(1);
+                    let lead = (config.rollback_window as u64).clamp(1, max_lead).min(3);
+                    let confirmed_tick = bundle.frame.checkpoint.tick;
+                    let presentation_epoch = bundle.frame.presentation_epoch;
+                    let predicted =
+                        match PredictedClient::connect(&mut simulation, bundle.frame, lead) {
+                            Ok(predicted) => predicted,
+                            Err(error) => {
+                                let _ = client.leave(Instant::now());
+                                return Err(error);
+                            }
+                        };
+                    let sid = client.session_id().map(str::to_owned);
+                    (
+                        UdpSessionMode::DirectAuthoritative(Box::new(DirectAuthoritativeState {
+                            client,
+                            simulation,
+                            predicted,
+                            layout: bundle.layout,
+                            reassembler,
+                            confirmed_tick,
+                            corrections: 0,
+                            resync_requests: 0,
+                            full_state_resyncs: 1,
+                            last_resync_request: None,
+                            last_heartbeat: Instant::now(),
+                        })),
+                        sid,
+                        presentation_epoch,
+                        Some(confirmed_tick),
+                        1u64,
+                    )
                 }
-                if let Some(reason) = rejected {
-                    return Err(format!("UDP host rejected join request: {reason}"));
+                UdpCoopEndpoint::Relay { addr, room_code } => {
+                    let rollback = RollbackSession::new(
+                        simulation,
+                        config.peer.clone(),
+                        remote_peers,
+                        config.rollback_window,
+                    )?;
+                    let (socket, slot, packets_sent, packets_received) =
+                        join_udp_relay(*addr, room_code)?;
+                    let token = derive_relay_token(room_code, &config.peer, slot);
+                    let presentation_epoch =
+                        rollback.simulation().engine().world().presentation_epoch();
+                    let confirmed = rollback.confirmed_tick();
+                    (
+                        UdpSessionMode::RelayRollback(Box::new(RelayRollbackState {
+                            socket,
+                            relay_addr: *addr,
+                            room_code: room_code.clone(),
+                            slot,
+                            next_seq: 0,
+                            peer_token: token,
+                            packets_sent,
+                            packets_received,
+                            rollback,
+                        })),
+                        Some(format!("relay:{room_code}")),
+                        presentation_epoch,
+                        confirmed,
+                        0u64,
+                    )
                 }
-                if !client.is_connected() {
-                    return Err(format!(
-                        "Timed out waiting for UDP host handshake at {addr}"
-                    ));
-                }
-                let sid = client.session_id().map(str::to_owned);
-                (ActiveUdpLink::Direct(Box::new(client)), sid)
-            }
-            UdpCoopEndpoint::Relay { addr, room_code } => {
-                let (socket, slot, packets_sent, packets_received) =
-                    join_udp_relay(*addr, room_code)?;
-                let token = derive_relay_token(room_code, &config.peer, slot);
-                (
-                    ActiveUdpLink::Relay {
-                        socket,
-                        relay_addr: *addr,
-                        room_code: room_code.clone(),
-                        slot,
-                        next_seq: 0,
-                        peer_token: token,
-                        packets_sent,
-                        packets_received,
-                    },
-                    Some(format!("relay:{room_code}")),
-                )
-            }
-        };
+            };
 
         let mut presentation = PresentationHistory::default();
-        presentation.set_enabled(true, rollback.simulation().engine());
-        presentation.network_connect(
-            rollback.simulation().engine(),
-            config.peer.clone(),
-            rollback.simulation().engine().world().presentation_epoch(),
-        );
-        presentation.snap(rollback.simulation().engine());
+        let initial_engine = mode_simulation(&mode).engine();
+        presentation.set_enabled(true, initial_engine);
+        presentation.network_connect(initial_engine, config.peer.clone(), presentation_epoch);
+        presentation.snap(initial_engine);
 
-        let (packets_sent, packets_received) = link_packet_counts(&link);
+        let (packets_sent, packets_received) = mode_packet_counts(&mode);
         let stats = UdpCoopStats {
             connected: true,
             transport: config.endpoint.transport_label().to_owned(),
             room_code: config.endpoint.room_code().map(str::to_owned),
             peer: config.peer.clone(),
             session_id,
-            current_tick: rollback.current_tick(),
-            confirmed_tick: rollback.confirmed_tick(),
+            current_tick: mode_simulation(&mode).engine().tick(),
+            confirmed_tick: initial_confirmed,
             rollback_window: config.rollback_window,
             rollbacks: 0,
             resimulated_ticks: 0,
             mispredictions: 0,
             packets_sent,
             packets_received,
-            snapshots_received: 0,
-            last_snapshot_tick: None,
+            snapshots_received: initial_snapshots,
+            last_snapshot_tick: initial_confirmed,
             last_error: None,
         };
 
         Ok(Self {
-            link,
-            rollback,
+            mode,
             presentation,
             local_history: VecDeque::with_capacity(UDP_INPUT_REDUNDANCY),
             stats,
@@ -393,45 +483,86 @@ impl NativeUdpCoopSession {
     }
 
     pub fn simulation(&self) -> &Simulation {
-        self.rollback.simulation()
+        mode_simulation(&self.mode)
     }
 
-    pub fn rollback(&self) -> &RollbackSession {
-        &self.rollback
+    /// Returns the active [`RollbackSession`] when running in P2P UDP room relay mode.
+    pub fn rollback(&self) -> Option<&RollbackSession> {
+        match &self.mode {
+            UdpSessionMode::RelayRollback(st) => Some(&st.rollback),
+            UdpSessionMode::DirectAuthoritative(_) => None,
+        }
     }
 
-    /// Bounded in-memory [`engine_core::FastSnapshotRing`] backing deterministic UDP rollback.
+    /// Returns the active [`PredictedClient`] when running in authoritative direct UDP mode.
+    pub fn predicted(&self) -> Option<&PredictedClient> {
+        match &self.mode {
+            UdpSessionMode::DirectAuthoritative(st) => Some(&st.predicted),
+            UdpSessionMode::RelayRollback(_) => None,
+        }
+    }
+
+    /// Number of reliable full-state bundles received (join + resyncs) in direct UDP mode.
+    pub fn full_state_resyncs(&self) -> u64 {
+        match &self.mode {
+            UdpSessionMode::DirectAuthoritative(st) => st.full_state_resyncs,
+            UdpSessionMode::RelayRollback(_) => 0,
+        }
+    }
+
+    /// Number of `ResyncRequest` control frames sent in direct UDP mode.
+    pub fn resync_requests(&self) -> u64 {
+        match &self.mode {
+            UdpSessionMode::DirectAuthoritative(st) => st.resync_requests,
+            UdpSessionMode::RelayRollback(_) => 0,
+        }
+    }
+
+    /// Bounded in-memory [`engine_core::FastSnapshotRing`] backing deterministic reconciliation.
     pub fn snapshot_ring(&self) -> &engine_core::FastSnapshotRing {
-        self.rollback.snapshot_ring()
+        match &self.mode {
+            UdpSessionMode::DirectAuthoritative(st) => st.predicted.snapshot_ring(),
+            UdpSessionMode::RelayRollback(st) => st.rollback.snapshot_ring(),
+        }
     }
 
-    /// Deterministic O(dirty) 32-byte Merkle-chunk state fingerprint of the current
-    /// rollback simulation state.
+    /// Deterministic O(dirty) 32-byte Merkle-chunk state fingerprint of the current simulation state.
     pub fn fast_state_hash(&self) -> Result<[u8; 32]> {
-        self.rollback.fast_state_hash()
+        match &self.mode {
+            UdpSessionMode::DirectAuthoritative(st) => st.simulation.engine().fast_state_hash(),
+            UdpSessionMode::RelayRollback(st) => st.rollback.fast_state_hash(),
+        }
     }
 
-    /// Compares the current rollback simulation state against `expected` using O(dirty)
+    /// Compares the current simulation state against `expected` using O(dirty)
     /// 32-byte Merkle-chunk hashing.
     pub fn verify_fast_state_hash(&self, expected: &[u8; 32]) -> Result<bool> {
-        self.rollback.verify_fast_state_hash(expected)
+        Ok(self.fast_state_hash()? == *expected)
     }
 
     /// Enables or disables bounded per-tick O(dirty) `fast_state_hash()` tracking across
     /// the rollback window for asynchronous confirmed-tick desync verification.
     pub fn set_desync_tracking(&mut self, enabled: bool) {
-        self.rollback.set_desync_tracking(enabled);
+        if let UdpSessionMode::RelayRollback(st) = &mut self.mode {
+            st.rollback.set_desync_tracking(enabled);
+        }
     }
 
     /// Returns the recorded 32-byte Merkle-chunk state fingerprint at `tick` if tracked.
     pub fn fast_state_hash_at(&self, tick: u64) -> Option<[u8; 32]> {
-        self.rollback.fast_state_hash_at(tick)
+        match &self.mode {
+            UdpSessionMode::RelayRollback(st) => st.rollback.fast_state_hash_at(tick),
+            UdpSessionMode::DirectAuthoritative(_) => None,
+        }
     }
 
     /// Checks a remote peer's 32-byte Merkle-chunk state fingerprint at `tick`.
     /// Returns `Some(true)` on desync, `Some(false)` on match, or `None` if untracked.
     pub fn verify_desync_at(&self, tick: u64, peer_fast_hash: &[u8; 32]) -> Option<bool> {
-        self.rollback.verify_desync_at(tick, peer_fast_hash)
+        match &self.mode {
+            UdpSessionMode::RelayRollback(st) => st.rollback.verify_desync_at(tick, peer_fast_hash),
+            UdpSessionMode::DirectAuthoritative(_) => None,
+        }
     }
 
     pub fn stats(&self) -> &UdpCoopStats {
@@ -448,46 +579,110 @@ impl NativeUdpCoopSession {
 
     /// Advances one predicted deterministic tick with `actions`, transmits the
     /// unreliable UDP input datagram (carrying redundant recent inputs), and
-    /// polls inbound UDP packets non-blocking.
+    /// drains inbound UDP packets strictly non-blockingly.
     pub fn step_actions(&mut self, actions: Actions) -> Result<RollbackReport> {
         if self.disconnected || !self.stats.connected {
             return Err("UDP co-op session is disconnected".into());
         }
 
-        let tick = self.rollback.current_tick();
-        if let Err(error) = self.rollback.advance_predicted(actions.clone()) {
-            self.stats.last_error = Some(error.clone());
-            return Err(error);
-        }
-        self.presentation
-            .observe(self.rollback.simulation().engine());
+        let now = Instant::now();
+        let mut combined = self.poll_network(now)?;
 
-        let recent_inputs: Vec<UdpInputHistoryEntry> =
-            self.local_history.iter().rev().cloned().collect();
-        if self.local_history.len() >= UDP_INPUT_REDUNDANCY {
-            self.local_history.pop_front();
-        }
-        self.local_history.push_back(UdpInputHistoryEntry {
-            tick,
-            actions: actions.clone(),
-        });
+        match &mut self.mode {
+            UdpSessionMode::DirectAuthoritative(st) => {
+                let DirectAuthoritativeState {
+                    client,
+                    simulation,
+                    predicted,
+                    last_resync_request,
+                    resync_requests,
+                    ..
+                } = st.as_mut();
+                match predicted.predict(simulation, actions) {
+                    Ok(packet) => {
+                        self.presentation.observe(simulation.engine());
+                        let recent_inputs: Vec<UdpInputHistoryEntry> =
+                            self.local_history.iter().rev().cloned().collect();
+                        if self.local_history.len() >= UDP_INPUT_REDUNDANCY {
+                            self.local_history.pop_front();
+                        }
+                        self.local_history.push_back(UdpInputHistoryEntry {
+                            tick: packet.tick,
+                            actions: packet.actions.clone(),
+                        });
+                        let datagram = UdpInputDatagram {
+                            tick: packet.tick,
+                            actions: packet.actions,
+                            recent_inputs,
+                        };
+                        if let Err(error) = client.send_input(&datagram) {
+                            self.stats.last_error = Some(error.clone());
+                            return Err(error);
+                        }
+                    }
+                    Err(error) if error.starts_with("Prediction window full") => {
+                        // Server snapshots have not arrived yet; stay non-blocking, resend
+                        // latest local input / heartbeat, and trigger resync if overdue.
+                        if let Some(latest) = self.local_history.back().cloned() {
+                            let recent_inputs: Vec<UdpInputHistoryEntry> =
+                                self.local_history.iter().rev().skip(1).cloned().collect();
+                            let _ = client.send_input(&UdpInputDatagram {
+                                tick: latest.tick,
+                                actions: latest.actions,
+                                recent_inputs,
+                            });
+                        } else {
+                            let _ = client.send_heartbeat();
+                        }
+                        let can_resync = last_resync_request.is_none_or(|prev| {
+                            now.saturating_duration_since(prev) >= UDP_RESYNC_COOLDOWN
+                        });
+                        if can_resync
+                            && client.request_resync("prediction_window_full", now).is_ok()
+                        {
+                            *last_resync_request = Some(now);
+                            *resync_requests = resync_requests.saturating_add(1);
+                        }
+                        self.stats.last_error = Some(error);
+                    }
+                    Err(error) => {
+                        self.stats.last_error = Some(error.clone());
+                        return Err(error);
+                    }
+                }
+            }
+            UdpSessionMode::RelayRollback(st) => {
+                let RelayRollbackState {
+                    socket,
+                    relay_addr,
+                    next_seq,
+                    peer_token,
+                    packets_sent,
+                    rollback,
+                    ..
+                } = st.as_mut();
+                let tick = rollback.current_tick();
+                if let Err(error) = rollback.advance_predicted(actions.clone()) {
+                    self.stats.last_error = Some(error.clone());
+                    return Err(error);
+                }
+                self.presentation.observe(rollback.simulation().engine());
 
-        let datagram = UdpInputDatagram {
-            tick,
-            actions,
-            recent_inputs,
-        };
+                let recent_inputs: Vec<UdpInputHistoryEntry> =
+                    self.local_history.iter().rev().cloned().collect();
+                if self.local_history.len() >= UDP_INPUT_REDUNDANCY {
+                    self.local_history.pop_front();
+                }
+                self.local_history.push_back(UdpInputHistoryEntry {
+                    tick,
+                    actions: actions.clone(),
+                });
 
-        let send_result = match &mut self.link {
-            ActiveUdpLink::Direct(client) => client.send_input(&datagram).map(|_| ()),
-            ActiveUdpLink::Relay {
-                socket,
-                relay_addr,
-                next_seq,
-                peer_token,
-                packets_sent,
-                ..
-            } => {
+                let datagram = UdpInputDatagram {
+                    tick,
+                    actions,
+                    recent_inputs,
+                };
                 let envelope = PeerInputEnvelope {
                     peer: self.stats.peer.clone(),
                     datagram,
@@ -505,63 +700,234 @@ impl NativeUdpCoopSession {
                 );
                 let inner = encode_packet(header, &payload)?;
                 let relay_pkt = encode_relay_datagram(UdpRelayKind::BroadcastRoom, 0, &inner)?;
-                send_nonblocking_udp(socket, &relay_pkt, *relay_addr)?;
+                if let Err(error) = send_nonblocking_udp(socket, &relay_pkt, *relay_addr) {
+                    self.stats.last_error = Some(error.clone());
+                    return Err(error);
+                }
                 *packets_sent = packets_sent.saturating_add(1);
-                Ok(())
             }
-        };
-        if let Err(error) = send_result {
-            self.stats.last_error = Some(error.clone());
-            return Err(error);
         }
 
-        self.poll_network(Instant::now())
+        let post = self.poll_network(Instant::now())?;
+        merge_report(&mut combined, post);
+        Ok(combined)
     }
 
-    /// Drains inbound non-blocking UDP packets, applies remote inputs through
-    /// `RollbackSession`, records snapshot telemetry, and updates `UdpCoopStats`.
+    /// Drains inbound non-blocking UDP packets, reconciles authoritative compact
+    /// snapshots / chunked reliable full-state bundles (Direct mode) or remote
+    /// inputs (Relay mode), and updates `UdpCoopStats`.
     pub fn poll_network(&mut self, now: Instant) -> Result<RollbackReport> {
         if self.disconnected || !self.stats.connected {
             return Err("UDP co-op session is disconnected".into());
         }
 
-        let mut remote_batches: Vec<(String, Vec<(u64, Actions)>)> = Vec::new();
-        let mut received_snapshots: Vec<u64> = Vec::new();
+        let mut combined = RollbackReport::default();
         let mut peer_rejected: Option<String> = None;
 
-        match &mut self.link {
-            ActiveUdpLink::Direct(client) => {
+        match &mut self.mode {
+            UdpSessionMode::DirectAuthoritative(st) => {
+                let DirectAuthoritativeState {
+                    client,
+                    simulation,
+                    predicted,
+                    layout,
+                    reassembler,
+                    confirmed_tick,
+                    corrections,
+                    resync_requests,
+                    full_state_resyncs,
+                    last_resync_request,
+                    last_heartbeat,
+                } = st.as_mut();
                 if let Err(error) = client.pump_once(now) {
                     self.stats.last_error = Some(error.clone());
                     return Err(error);
                 }
-                for snapshot in client.take_snapshots() {
-                    received_snapshots.push(snapshot.tick);
+                if now.saturating_duration_since(*last_heartbeat) >= UDP_HEARTBEAT_INTERVAL {
+                    let _ = client.send_heartbeat();
+                    *last_heartbeat = now;
                 }
+
                 for control in client.take_controls() {
                     match control {
                         UdpControlMessage::JoinRejected { reason } => {
                             peer_rejected = Some(reason);
                         }
-                        UdpControlMessage::Custom { topic, body }
-                            if topic == UDP_CONTROL_PEER_INPUT_TOPIC =>
-                        {
-                            if let Ok(envelope) = serde_json::from_str::<PeerInputEnvelope>(&body) {
-                                remote_batches
-                                    .push((envelope.peer, flatten_datagram(envelope.datagram)));
+                        UdpControlMessage::FullStateChunk {
+                            transfer_id,
+                            chunk_index,
+                            total_chunks,
+                            data_b64,
+                        } => match reassembler.ingest(
+                            transfer_id,
+                            chunk_index,
+                            total_chunks,
+                            &data_b64,
+                        ) {
+                            Ok(Some(bundle)) => {
+                                let tick = bundle.frame.checkpoint.tick;
+                                let presentation_epoch = bundle.frame.presentation_epoch;
+                                let apply_res = if bundle.frame.generation == predicted.generation()
+                                {
+                                    let presentation = &mut self.presentation;
+                                    predicted.receive_with_authoritative(
+                                        simulation,
+                                        bundle.frame,
+                                        |auth| {
+                                            presentation.network_observe(auth, presentation_epoch);
+                                        },
+                                    )
+                                } else {
+                                    let lead = predicted.lead().clamp(
+                                        1,
+                                        bundle.frame.max_future_ticks.saturating_sub(1).max(1),
+                                    );
+                                    PredictedClient::connect(simulation, bundle.frame, lead).map(
+                                        |new_predicted| {
+                                            *predicted = new_predicted;
+                                            self.local_history.clear();
+                                            self.presentation.network_connect(
+                                                simulation.engine(),
+                                                predicted.peer().to_owned(),
+                                                presentation_epoch,
+                                            );
+                                            self.presentation.snap(simulation.engine());
+                                            engine_runtime::network::PredictionReport {
+                                                ignored: false,
+                                                authoritative_tick: tick,
+                                                predicted_tick: simulation.engine().tick(),
+                                                replayed_ticks: 0,
+                                                corrected: true,
+                                                corrections: 0,
+                                                pending: 0,
+                                                reloaded_scene: false,
+                                                world_correction_distance_m: 0.0,
+                                                platform_correction_distance_m: 0.0,
+                                            }
+                                        },
+                                    )
+                                };
+                                match apply_res {
+                                    Ok(rep) => {
+                                        *layout = bundle.layout;
+                                        *confirmed_tick =
+                                            (*confirmed_tick).max(rep.authoritative_tick);
+                                        *corrections = rep.corrections;
+                                        *full_state_resyncs = full_state_resyncs.saturating_add(1);
+                                        self.stats.snapshots_received =
+                                            self.stats.snapshots_received.saturating_add(1);
+                                        self.stats.last_snapshot_tick = Some(
+                                            self.stats
+                                                .last_snapshot_tick
+                                                .map_or(tick, |prev| prev.max(tick)),
+                                        );
+                                        self.stats.last_error = None;
+                                        if rep.reloaded_scene {
+                                            self.presentation.network_connect(
+                                                simulation.engine(),
+                                                predicted.peer().to_owned(),
+                                                presentation_epoch,
+                                            );
+                                            self.presentation.snap(simulation.engine());
+                                        } else if !rep.ignored {
+                                            self.presentation
+                                                .network_reconciled(simulation.engine());
+                                        }
+                                        if rep.corrected {
+                                            merge_report(
+                                                &mut combined,
+                                                RollbackReport {
+                                                    rolled_back: true,
+                                                    from_tick: Some(rep.authoritative_tick),
+                                                    resimulated_ticks: rep.replayed_ticks,
+                                                    mispredictions: 1,
+                                                },
+                                            );
+                                            self.stats.resimulated_ticks = self
+                                                .stats
+                                                .resimulated_ticks
+                                                .saturating_add(rep.replayed_ticks);
+                                        }
+                                    }
+                                    Err(error) => {
+                                        self.stats.last_error = Some(error);
+                                    }
+                                }
                             }
-                        }
+                            Ok(None) => {}
+                            Err(error) => {
+                                self.stats.last_error = Some(error);
+                            }
+                        },
                         _ => {}
                     }
                 }
+
+                for snapshot in client.take_snapshots() {
+                    if let Some(compact_bytes) = snapshot.compact_bytes() {
+                        match predicted.receive_compact_state(simulation, compact_bytes, layout) {
+                            Ok(rep) => {
+                                self.stats.snapshots_received =
+                                    self.stats.snapshots_received.saturating_add(1);
+                                self.stats.last_snapshot_tick = Some(
+                                    self.stats
+                                        .last_snapshot_tick
+                                        .map_or(snapshot.tick, |prev| prev.max(snapshot.tick)),
+                                );
+                                *confirmed_tick = (*confirmed_tick).max(rep.authoritative_tick);
+                                *corrections = rep.corrections;
+                                self.stats.last_error = None;
+                                if !rep.ignored {
+                                    self.presentation.network_reconciled(simulation.engine());
+                                }
+                                if rep.corrected {
+                                    merge_report(
+                                        &mut combined,
+                                        RollbackReport {
+                                            rolled_back: true,
+                                            from_tick: Some(rep.authoritative_tick),
+                                            resimulated_ticks: rep.replayed_ticks,
+                                            mispredictions: 1,
+                                        },
+                                    );
+                                    self.stats.resimulated_ticks = self
+                                        .stats
+                                        .resimulated_ticks
+                                        .saturating_add(rep.replayed_ticks);
+                                }
+                            }
+                            Err(error) => {
+                                self.stats.last_error = Some(error.clone());
+                                let can_resync = last_resync_request.is_none_or(|prev| {
+                                    now.saturating_duration_since(prev) >= UDP_RESYNC_COOLDOWN
+                                });
+                                if can_resync && client.request_resync(error, now).is_ok() {
+                                    *last_resync_request = Some(now);
+                                    *resync_requests = resync_requests.saturating_add(1);
+                                }
+                            }
+                        }
+                    } else {
+                        self.stats.snapshots_received =
+                            self.stats.snapshots_received.saturating_add(1);
+                        self.stats.last_snapshot_tick = Some(
+                            self.stats
+                                .last_snapshot_tick
+                                .map_or(snapshot.tick, |prev| prev.max(snapshot.tick)),
+                        );
+                    }
+                }
             }
-            ActiveUdpLink::Relay {
-                socket,
-                relay_addr,
-                slot,
-                packets_received,
-                ..
-            } => {
+            UdpSessionMode::RelayRollback(st) => {
+                let RelayRollbackState {
+                    socket,
+                    relay_addr,
+                    slot,
+                    packets_received,
+                    rollback,
+                    ..
+                } = st.as_mut();
+                let mut remote_batches: Vec<(String, Vec<(u64, Actions)>)> = Vec::new();
                 let mut buf = [0u8; MAX_UDP_PACKET_BYTES + 1];
                 for _ in 0..256 {
                     let (len, from) = match socket.recv_from(&mut buf) {
@@ -597,6 +963,26 @@ impl NativeUdpCoopSession {
                         remote_batches.push((envelope.peer, flatten_datagram(envelope.datagram)));
                     }
                 }
+
+                for (peer, batch) in remote_batches {
+                    if !rollback.remote_peers().contains(&peer) {
+                        continue;
+                    }
+                    match rollback.receive_remote_batch(&peer, &batch) {
+                        Ok(report) => merge_report(&mut combined, report),
+                        Err(error) => {
+                            self.stats.last_error = Some(error);
+                        }
+                    }
+                }
+                if combined.rolled_back {
+                    self.presentation
+                        .network_reconciled(rollback.simulation().engine());
+                    self.stats.resimulated_ticks = self
+                        .stats
+                        .resimulated_ticks
+                        .saturating_add(combined.resimulated_ticks);
+                }
             }
         }
 
@@ -607,53 +993,25 @@ impl NativeUdpCoopSession {
             return Err(message);
         }
 
-        for tick in received_snapshots {
-            self.stats.snapshots_received = self.stats.snapshots_received.saturating_add(1);
-            self.stats.last_snapshot_tick = Some(
-                self.stats
-                    .last_snapshot_tick
-                    .map_or(tick, |prev| prev.max(tick)),
-            );
-        }
-
-        let mut combined = RollbackReport::default();
-        for (peer, batch) in remote_batches {
-            if !self.rollback.remote_peers().contains(&peer) {
-                continue;
-            }
-            match self.rollback.receive_remote_batch(&peer, &batch) {
-                Ok(report) => merge_report(&mut combined, report),
-                Err(error) => {
-                    self.stats.last_error = Some(error);
-                }
-            }
-        }
-
-        if combined.rolled_back {
-            self.presentation
-                .network_reconciled(self.rollback.simulation().engine());
-            self.stats.resimulated_ticks = self
-                .stats
-                .resimulated_ticks
-                .saturating_add(combined.resimulated_ticks);
-        }
-
         self.refresh_stats();
         Ok(combined)
     }
 
     /// Applies one confirmed remote peer input directly into `RollbackSession`
-    /// and updates presentation + telemetry.
+    /// (relay P2P rollback mode only) and updates presentation + telemetry.
     pub fn receive_remote_input(
         &mut self,
         peer: &str,
         tick: u64,
         actions: Actions,
     ) -> Result<RollbackReport> {
-        let report = self.rollback.receive_remote_input(peer, tick, actions)?;
+        let UdpSessionMode::RelayRollback(st) = &mut self.mode else {
+            return Err("receive_remote_input is only supported in UDP relay rollback mode".into());
+        };
+        let report = st.rollback.receive_remote_input(peer, tick, actions)?;
         if report.rolled_back {
             self.presentation
-                .network_reconciled(self.rollback.simulation().engine());
+                .network_reconciled(st.rollback.simulation().engine());
             self.stats.resimulated_ticks = self
                 .stats
                 .resimulated_ticks
@@ -670,20 +1028,17 @@ impl NativeUdpCoopSession {
         }
         self.disconnected = true;
         self.stats.connected = false;
-        let result = match &mut self.link {
-            ActiveUdpLink::Direct(client) => client.leave(Instant::now()).map(|_| ()),
-            ActiveUdpLink::Relay {
-                socket,
-                relay_addr,
-                room_code,
-                slot,
-                ..
-            } => {
-                if *slot == 0
-                    && let Ok(pkt) =
-                        encode_relay_datagram(UdpRelayKind::UnregisterHost, 0, room_code.as_bytes())
+        let result = match &mut self.mode {
+            UdpSessionMode::DirectAuthoritative(st) => st.client.leave(Instant::now()).map(|_| ()),
+            UdpSessionMode::RelayRollback(st) => {
+                if st.slot == 0
+                    && let Ok(pkt) = encode_relay_datagram(
+                        UdpRelayKind::UnregisterHost,
+                        0,
+                        st.room_code.as_bytes(),
+                    )
                 {
-                    let _ = send_nonblocking_udp(socket, &pkt, *relay_addr);
+                    let _ = send_nonblocking_udp(&st.socket, &pkt, st.relay_addr);
                 }
                 Ok(())
             }
@@ -696,13 +1051,40 @@ impl NativeUdpCoopSession {
     }
 
     fn refresh_stats(&mut self) {
-        let (sent, received) = link_packet_counts(&self.link);
-        self.stats.current_tick = self.rollback.current_tick();
-        self.stats.confirmed_tick = self.rollback.confirmed_tick();
-        self.stats.rollbacks = self.rollback.total_rollbacks();
-        self.stats.mispredictions = self.rollback.total_mispredictions();
+        let (sent, received) = mode_packet_counts(&self.mode);
         self.stats.packets_sent = sent;
         self.stats.packets_received = received;
+        match &self.mode {
+            UdpSessionMode::DirectAuthoritative(st) => {
+                self.stats.current_tick = st.simulation.engine().tick();
+                self.stats.confirmed_tick = Some(st.confirmed_tick);
+                self.stats.rollbacks = st.corrections;
+                self.stats.mispredictions = st.corrections;
+            }
+            UdpSessionMode::RelayRollback(st) => {
+                self.stats.current_tick = st.rollback.current_tick();
+                self.stats.confirmed_tick = st.rollback.confirmed_tick();
+                self.stats.rollbacks = st.rollback.total_rollbacks();
+                self.stats.mispredictions = st.rollback.total_mispredictions();
+            }
+        }
+    }
+}
+
+fn mode_simulation(mode: &UdpSessionMode) -> &Simulation {
+    match mode {
+        UdpSessionMode::DirectAuthoritative(st) => &st.simulation,
+        UdpSessionMode::RelayRollback(st) => st.rollback.simulation(),
+    }
+}
+
+fn mode_packet_counts(mode: &UdpSessionMode) -> (u64, u64) {
+    match mode {
+        UdpSessionMode::DirectAuthoritative(st) => {
+            let m = st.client.metrics();
+            (m.packets_sent, m.packets_received)
+        }
+        UdpSessionMode::RelayRollback(st) => (st.packets_sent, st.packets_received),
     }
 }
 
@@ -740,20 +1122,6 @@ fn merge_report(total: &mut RollbackReport, next: RollbackReport) {
             .resimulated_ticks
             .saturating_add(next.resimulated_ticks);
         total.mispredictions = total.mispredictions.saturating_add(next.mispredictions);
-    }
-}
-
-fn link_packet_counts(link: &ActiveUdpLink) -> (u64, u64) {
-    match link {
-        ActiveUdpLink::Direct(client) => {
-            let m = client.metrics();
-            (m.packets_sent, m.packets_received)
-        }
-        ActiveUdpLink::Relay {
-            packets_sent,
-            packets_received,
-            ..
-        } => (*packets_sent, *packets_received),
     }
 }
 
@@ -889,11 +1257,8 @@ mod tests {
     use crate::native::PlayerRuntime;
     use engine_core::{EngineBuilder, SystemDescriptor, Transform};
     use engine_runtime::network::{
-        NETWORK_INPUTS, NETWORK_OWNER, NetworkPlugin, owned_action,
-        udp::{
-            UdpNetworkHost, UdpRoomRelay, UdpRoomRelayConfig, UdpSnapshotDatagram,
-            UdpTransportConfig,
-        },
+        NETWORK_INPUTS, NETWORK_OWNER, NetworkPlugin, NetworkServer, owned_action,
+        udp::{AuthoritativeUdpHost, UdpRoomRelay, UdpRoomRelayConfig, UdpTransportConfig},
     };
     use serde_json::json;
     use std::sync::{
@@ -1008,106 +1373,235 @@ mod tests {
     }
 
     #[test]
-    fn live_loopback_direct_udp_session_connects_steps_rolls_back_and_guards_offline_saves() {
+    fn live_loopback_direct_udp_two_clients_converge_drop_out_rejoin_and_guard_offline_saves() {
         let alice_ticket = sample_ticket("alice");
         let bob_ticket = sample_ticket("bob");
-        let mut host = UdpNetworkHost::bind(
+        let server = NetworkServer::new(
+            fixture_simulation(),
             "desktop-direct-udp".into(),
             BTreeMap::from([
                 ("alice".into(), alice_ticket.clone()),
-                ("bob".into(), bob_ticket),
+                ("bob".into(), bob_ticket.clone()),
             ]),
+        )
+        .unwrap();
+        let mut host = AuthoritativeUdpHost::bind(
+            server,
             UdpTransportConfig::new(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)),
         )
         .unwrap();
         let host_addr = host.local_addr();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
-        let received_ticks = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
-        let received_bg = Arc::clone(&received_ticks);
 
         let server_thread = std::thread::spawn(move || {
-            let mut snapshot_sent = false;
-            while !stop_bg.load(Ordering::Relaxed) {
-                let now = Instant::now();
-                let _ = host.pump_once(now);
-                for (peer, datagram) in host.poll_inputs() {
-                    if peer == "alice" {
-                        received_bg.lock().unwrap().push(datagram.tick);
-                        if !snapshot_sent {
-                            let _ = host.send_snapshot(
-                                "alice",
-                                &UdpSnapshotDatagram {
-                                    tick: datagram.tick,
-                                    state_hash: "snap-hash-0".into(),
-                                    payload: Vec::new(),
-                                },
-                            );
-                            snapshot_sent = true;
-                        }
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            host.serve_until(stop_bg).unwrap();
+            host
         });
 
-        let config = UdpCoopJoinConfig::new(
+        let alice_cfg = UdpCoopJoinConfig::new(
             UdpCoopEndpoint::Direct { addr: host_addr },
             "alice".into(),
             alice_ticket,
-            12,
+            8,
         )
         .unwrap();
-        let mut runtime = PlayerRuntime::Scene(Box::new(fixture_simulation()))
-            .into_udp_coop(config)
-            .unwrap();
-        assert!(runtime.is_coop());
-        assert!(runtime.save().is_err());
-        assert!(runtime.pause(true).is_err());
+        let bob_cfg = UdpCoopJoinConfig::new(
+            UdpCoopEndpoint::Direct { addr: host_addr },
+            "bob".into(),
+            bob_ticket.clone(),
+            8,
+        )
+        .unwrap();
 
-        for _ in 0..5 {
-            runtime
+        let mut alice_rt = PlayerRuntime::Scene(Box::new(fixture_simulation()))
+            .into_udp_coop(alice_cfg)
+            .unwrap();
+        let mut bob = NativeUdpCoopSession::connect(bob_cfg, fixture_simulation()).unwrap();
+
+        assert!(alice_rt.is_coop());
+        assert!(alice_rt.save().is_err());
+        assert!(alice_rt.pause(true).is_err());
+
+        // Phase 1: Both clients send distinct inputs and converge via compact <= 1,200 B snapshots.
+        for _ in 0..16 {
+            alice_rt
                 .step(engine_core::InputState {
                     actions: move_x(1.0),
                     ..Default::default()
                 })
                 .unwrap();
-            std::thread::sleep(Duration::from_millis(3));
+            bob.step_actions(move_x(-0.5)).unwrap();
+            std::thread::sleep(Duration::from_millis(16));
         }
-
-        // Trigger a late remote misprediction on tick 1 and verify deterministic rollback!
-        if let PlayerRuntime::UdpCoop(ref mut session) = runtime {
-            let report = session
-                .receive_remote_input("bob", 1, move_x(-1.0))
-                .unwrap();
-            assert!(report.rolled_back);
-            assert_eq!(report.from_tick, Some(1));
-            assert_eq!(report.resimulated_ticks, 4);
-            // Poll once more for host snapshot.
-            for _ in 0..10 {
-                let _ = session.poll_network(Instant::now());
-                if session.stats().snapshots_received > 0 {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(3));
+        // Let server advance neutral ticks and deliver compact snapshots to both peers.
+        for _ in 0..12 {
+            if let PlayerRuntime::UdpCoop(ref mut alice) = alice_rt {
+                alice.poll_network(Instant::now()).unwrap();
             }
-            let stats = session.stats();
-            assert!(stats.connected);
-            assert_eq!(stats.transport, "UDP");
-            assert_eq!(stats.peer, "alice");
-            assert_eq!(stats.current_tick, 5);
-            assert_eq!(stats.rollbacks, 1);
-            assert_eq!(stats.resimulated_ticks, 4);
-            assert!(stats.packets_sent >= 5);
-            assert!(stats.snapshots_received >= 1);
-        } else {
-            panic!("expected PlayerRuntime::UdpCoop");
+            bob.poll_network(Instant::now()).unwrap();
+            std::thread::sleep(Duration::from_millis(16));
         }
 
-        runtime.disconnect_coop().unwrap();
+        let PlayerRuntime::UdpCoop(ref mut alice) = alice_rt else {
+            panic!("expected PlayerRuntime::UdpCoop");
+        };
+        assert!(alice.stats().connected);
+        assert_eq!(alice.stats().transport, "UDP");
+        assert!(alice.stats().snapshots_received >= 2);
+        assert!(bob.stats().snapshots_received >= 2);
+
+        let alice_sees_bob_x = alice
+            .simulation()
+            .engine()
+            .world()
+            .get::<Transform>(BOB_ID)
+            .unwrap()
+            .translation[0];
+        let bob_sees_alice_x = bob
+            .simulation()
+            .engine()
+            .world()
+            .get::<Transform>(ALICE_ID)
+            .unwrap()
+            .translation[0];
+        assert!(
+            alice_sees_bob_x < -0.1,
+            "Alice must see Bob move left via authoritative compact snapshots, got {alice_sees_bob_x}"
+        );
+        assert!(
+            bob_sees_alice_x > 0.2,
+            "Bob must see Alice move right via authoritative compact snapshots, got {bob_sees_alice_x}"
+        );
+
+        // Phase 2: Bob drops out cleanly; server and Alice continue running cleanly.
+        bob.disconnect().unwrap();
+        drop(bob);
+        for _ in 0..12 {
+            alice.step_actions(move_x(1.0)).unwrap();
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let alice_x_after_solo = alice
+            .simulation()
+            .engine()
+            .world()
+            .get::<Transform>(ALICE_ID)
+            .unwrap()
+            .translation[0];
+        assert!(
+            alice_x_after_solo > bob_sees_alice_x + 0.1,
+            "Alice should continue moving while Bob is disconnected"
+        );
+
+        // Phase 3: Bob rejoins on a brand-new client, receives reliable full-state resync + compact snapshots, and converges!
+        let bob_rejoin_cfg = UdpCoopJoinConfig::new(
+            UdpCoopEndpoint::Direct { addr: host_addr },
+            "bob".into(),
+            bob_ticket,
+            8,
+        )
+        .unwrap();
+        let mut bob_rejoined =
+            NativeUdpCoopSession::connect(bob_rejoin_cfg, fixture_simulation()).unwrap();
+        assert_eq!(bob_rejoined.full_state_resyncs(), 1);
+        assert!(
+            bob_rejoined.stats().confirmed_tick.unwrap_or(0) > 10,
+            "Rejoined Bob must receive authoritative state at the running server tick"
+        );
+        let rejoined_sees_alice_x = bob_rejoined
+            .simulation()
+            .engine()
+            .world()
+            .get::<Transform>(ALICE_ID)
+            .unwrap()
+            .translation[0];
+        assert!(
+            (rejoined_sees_alice_x - alice_x_after_solo).abs() < 1.0,
+            "Rejoined Bob should match Alice's advanced position: bob={rejoined_sees_alice_x}, alice={alice_x_after_solo}"
+        );
+
+        for _ in 0..12 {
+            alice.step_actions(move_x(0.0)).unwrap();
+            bob_rejoined.step_actions(move_x(1.0)).unwrap();
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        for _ in 0..12 {
+            alice.poll_network(Instant::now()).unwrap();
+            bob_rejoined.poll_network(Instant::now()).unwrap();
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let bob_x_final_on_alice = alice
+            .simulation()
+            .engine()
+            .world()
+            .get::<Transform>(BOB_ID)
+            .unwrap()
+            .translation[0];
+        assert!(
+            bob_x_final_on_alice > alice_sees_bob_x + 0.1,
+            "Alice must observe rejoined Bob moving right again: before={alice_sees_bob_x}, after={bob_x_final_on_alice}"
+        );
+
+        alice_rt.disconnect_coop().unwrap();
+        bob_rejoined.disconnect().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        let finished_host = server_thread.join().unwrap();
+        assert!(finished_host.metrics().inputs_admitted > 0);
+        assert!(finished_host.metrics().compact_snapshots_sent > 0);
+        assert!(finished_host.metrics().full_state_transfers_started >= 3);
+    }
+
+    #[test]
+    fn direct_udp_step_actions_and_poll_never_block_when_server_is_silent() {
+        let alice_ticket = sample_ticket("nonblocking_alice");
+        let bob_ticket = sample_ticket("nonblocking_bob");
+        let server = NetworkServer::new(
+            fixture_simulation(),
+            "desktop-udp-nonblocking".into(),
+            BTreeMap::from([
+                ("alice".into(), alice_ticket.clone()),
+                ("bob".into(), bob_ticket),
+            ]),
+        )
+        .unwrap();
+        let mut host = AuthoritativeUdpHost::bind(
+            server,
+            UdpTransportConfig::new(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)),
+        )
+        .unwrap();
+        let host_addr = host.local_addr();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let server_thread = std::thread::spawn(move || {
+            host.serve_until(stop_bg).unwrap();
+        });
+
+        let cfg = UdpCoopJoinConfig::new(
+            UdpCoopEndpoint::Direct { addr: host_addr },
+            "alice".into(),
+            alice_ticket,
+            8,
+        )
+        .unwrap();
+        let mut session = NativeUdpCoopSession::connect(cfg, fixture_simulation()).unwrap();
+
+        // Stop the server completely so zero UDP packets arrive from now on!
         stop.store(true, Ordering::Relaxed);
         server_thread.join().unwrap();
-        assert!(!received_ticks.lock().unwrap().is_empty());
+
+        // Even past the prediction window with zero inbound packets, stepping and polling
+        // must remain strictly non-blocking and return immediately without stalling the frame loop.
+        let started = Instant::now();
+        for _ in 0..16 {
+            session.step_actions(move_x(1.0)).unwrap();
+            session.poll_network(Instant::now()).unwrap();
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "UDP step_actions/poll_network blocked on silent server: {:?}",
+            started.elapsed()
+        );
+        session.disconnect().unwrap();
     }
 
     #[test]
@@ -1200,8 +1694,8 @@ mod tests {
             );
         }
         assert_eq!(
-            alice.rollback().state_hash().unwrap(),
-            bob.rollback().state_hash().unwrap()
+            alice.rollback().unwrap().state_hash().unwrap(),
+            bob.rollback().unwrap().state_hash().unwrap()
         );
         assert_eq!(
             alice.simulation().try_checkpoint().unwrap(),

@@ -437,6 +437,17 @@ impl PreparedUdpHost {
         engine_runtime::network::udp::UdpNetworkHost::bind(session_id, self.tickets.clone(), config)
             .map_err(|message| CliError::new("network_error", message, json!({})))
     }
+
+    /// Binds an authoritative UDP host coupling `server` with a live non-blocking UDP socket.
+    pub fn bind_authoritative(
+        &self,
+        server: engine_runtime::network::NetworkServer,
+    ) -> Result<engine_runtime::network::udp::AuthoritativeUdpHost, CliError> {
+        let mut config = engine_runtime::network::udp::UdpTransportConfig::new(self.spec.bind);
+        config.max_peers = self.spec.max_peers;
+        engine_runtime::network::udp::AuthoritativeUdpHost::bind(server, config)
+            .map_err(|message| CliError::new("network_error", message, json!({})))
+    }
 }
 
 /// Validates and loads the host spec and ticket map for `engine network-serve --udp-bind`.

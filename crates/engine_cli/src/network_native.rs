@@ -254,4 +254,145 @@ mod cli_flag_tests {
         .unwrap();
         assert_eq!(crate::execute(ws_and_udp).unwrap_err().code, "network");
     }
+
+    #[test]
+    fn prepared_udp_host_binds_authoritative_server_and_applies_inputs_with_compact_snapshots() {
+        use engine_core::{EngineBuilder, SystemDescriptor, Transform};
+        use engine_runtime::{
+            Simulation,
+            network::{
+                NETWORK_INPUTS, NETWORK_OWNER, NetworkOwner, NetworkPlugin, NetworkServer,
+                owned_action,
+                udp::{
+                    MAX_UDP_PACKET_BYTES, UDP_HEADER_BYTES, UdpControlMessage,
+                    UdpFullStateReassembler, UdpInputDatagram, UdpNetworkClient,
+                },
+            },
+        };
+        use std::collections::BTreeMap;
+        use std::time::{Duration, Instant};
+
+        const ALICE_ID: &str = "c1100000-0000-4000-8000-000000000001";
+        let dir = tempfile::tempdir().unwrap();
+        let web_dir = dir.path().join("web");
+        fs::create_dir_all(&web_dir).unwrap();
+        let ticket_path = dir.path().join("tickets.json");
+        let alice_ticket = sample_ticket("cli_auth_udp");
+        fs::write(
+            &ticket_path,
+            serde_json::to_string(&json!({ "alice": alice_ticket })).unwrap(),
+        )
+        .unwrap();
+
+        let prepared =
+            crate::network_native::prepare_udp_host("127.0.0.1:0", &ticket_path, &web_dir, None)
+                .unwrap();
+
+        let scene: engine_model::Scene = serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "c1100000-0000-4000-8000-000000000000",
+            "label": "CLI UDP host fixture",
+            "entities": {
+                ALICE_ID: {
+                    "label": "Alice",
+                    "components": {
+                        "engine.transform3d@1": Transform::default(),
+                        NETWORK_OWNER: { "peer": "alice" }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let mut b = EngineBuilder::new();
+        b.add_plugin(NetworkPlugin).unwrap();
+        b.register_action("move_x", "Move X", -1.0, 1.0).unwrap();
+        b.add_system(
+            SystemDescriptor::new("cli.udp_motion")
+                .reads(NETWORK_INPUTS)
+                .reads(NETWORK_OWNER)
+                .writes("engine.transform3d@1"),
+            |w, c| {
+                for id in w.query::<NetworkOwner>() {
+                    let dx = owned_action(w, &id, "move_x");
+                    w.get_mut::<Transform>(&id)
+                        .ok_or("Missing transform")?
+                        .translation[0] += dx * c.dt * 6.0;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        let sim = Simulation::from_builder(b, scene, 1).unwrap();
+        let server =
+            NetworkServer::new(sim, "cli-udp-auth".into(), prepared.tickets().clone()).unwrap();
+        let mut host = prepared.bind_authoritative(server).unwrap();
+
+        let mut client =
+            UdpNetworkClient::connect(host.local_addr(), "alice".into(), Duration::from_millis(20))
+                .unwrap();
+        let mut now = Instant::now();
+        client.join(&alice_ticket, now).unwrap();
+        let mut reassembler = UdpFullStateReassembler::new();
+        let mut got_full_state = false;
+        for _ in 0..40 {
+            now += Duration::from_millis(5);
+            host.pump_network(now).unwrap();
+            client.pump_once(now).unwrap();
+            for ctrl in client.take_controls() {
+                if let UdpControlMessage::FullStateChunk {
+                    transfer_id,
+                    chunk_index,
+                    total_chunks,
+                    data_b64,
+                } = ctrl
+                    && reassembler
+                        .ingest(transfer_id, chunk_index, total_chunks, &data_b64)
+                        .unwrap()
+                        .is_some()
+                {
+                    got_full_state = true;
+                }
+            }
+            if client.is_connected() && got_full_state {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(client.is_connected());
+        assert!(got_full_state);
+
+        let mut got_compact = false;
+        for tick in 0..6u64 {
+            client
+                .send_input(&UdpInputDatagram {
+                    tick,
+                    actions: BTreeMap::from([("move_x".into(), 1.0)]),
+                    recent_inputs: Vec::new(),
+                })
+                .unwrap();
+            now += Duration::from_millis(16);
+            std::thread::sleep(Duration::from_millis(1));
+            host.step_and_broadcast(now).unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+            client.pump_once(now).unwrap();
+            for snap in client.take_snapshots() {
+                assert!(snap.is_compact_state());
+                assert!(UDP_HEADER_BYTES + snap.payload.len() <= MAX_UDP_PACKET_BYTES);
+                got_compact = true;
+            }
+        }
+        assert!(got_compact);
+        let alice_x = host
+            .server()
+            .simulation()
+            .engine()
+            .world()
+            .get::<Transform>(ALICE_ID)
+            .unwrap()
+            .translation[0];
+        assert!(
+            alice_x > 0.3,
+            "authoritative UDP host must apply client inputs, got alice_x={alice_x}"
+        );
+    }
 }

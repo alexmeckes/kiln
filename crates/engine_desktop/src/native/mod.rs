@@ -10,7 +10,10 @@ mod pages;
 mod presentation_faults;
 mod resources;
 pub mod udp_coop;
-pub use coop::{CoopJoinConfig, CoopStats, CoopTransport, NativeCoopSession};
+pub use coop::{
+    CoopAsyncEvent, CoopJoinConfig, CoopStats, CoopTransport, NativeCoopSession,
+    NonBlockingTcpTransport,
+};
 pub use coop_camera::{
     CoopCameraConfig, CoopCameraController, CoopCameraMode, CoopCameraState, resolve_coop_camera,
 };

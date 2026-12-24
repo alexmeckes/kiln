@@ -1,13 +1,12 @@
 //! The host owns devices; all game state and save validation stay in engine_runtime.
 use super::{
-    coop::{CoopJoinConfig, CoopStats, NativeCoopSession},
+    coop::{CoopJoinConfig, CoopStats, NativeCoopSession, NonBlockingTcpTransport},
     udp_coop::{NativeUdpCoopSession, UdpCoopJoinConfig, UdpCoopStats},
 };
 use crate::{Result, SaveStore, SlotRevisionGuard, StorageRequest, VerifiedPackage};
 use engine_core::{Engine, InputState, TickProfile, ValidationPolicy, ValidationReceipt};
 use engine_runtime::{
     Simulation,
-    network::transport::NativeNetworkClient,
     presentation::PresentationHistory,
     session::{WorldBundle, WorldSession},
 };
@@ -16,7 +15,7 @@ use serde_json::{Value, json};
 pub enum PlayerRuntime {
     Scene(Box<Simulation>),
     World(Box<WorldSession>),
-    Coop(Box<NativeCoopSession<NativeNetworkClient>>),
+    Coop(Box<NativeCoopSession<NonBlockingTcpTransport>>),
     UdpCoop(Box<NativeUdpCoopSession>),
 }
 impl PlayerRuntime {

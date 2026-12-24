@@ -15,7 +15,15 @@ use engine_runtime::{
     presentation::PresentationHistory,
 };
 use serde::Serialize;
-use std::{collections::BTreeMap, fmt, fs, io::Read, net::SocketAddr, path::Path};
+use std::{
+    collections::BTreeMap,
+    fmt, fs,
+    io::Read,
+    net::SocketAddr,
+    path::Path,
+    sync::mpsc,
+    thread::{self, JoinHandle},
+};
 
 pub const MAX_TICKET_FILE_BYTES: usize = 64 * 1024;
 pub const MIN_TICKET_BYTES: usize = 32;
@@ -186,11 +194,20 @@ fn validate_lead(lead: u8) -> Result<()> {
     Ok(())
 }
 
+/// Inbound asynchronous event delivered from a non-blocking [`CoopTransport`] worker.
+pub enum CoopAsyncEvent {
+    InputReceipt(InputAdmission),
+    Update(Box<FrameUpdate>),
+    Frame(Box<ServerFrame>),
+    Error(String),
+}
+
 /// Transport boundary for native co-op client RPCs.
 ///
 /// Matches the exact authoritative contract in `engine_runtime::network` so
-/// concrete transports (such as `NativeNetworkClient` over persistent TCP or
-/// deterministic in-memory loopback servers) plug in without protocol glue.
+/// concrete transports (such as [`NonBlockingTcpTransport`], synchronous
+/// [`NativeNetworkClient`], or deterministic in-memory loopback servers) plug in
+/// without protocol glue.
 pub trait CoopTransport {
     fn join(&mut self, peer: &str, ticket: &str, identity: NetworkIdentity) -> Result<ServerFrame>;
 
@@ -207,6 +224,38 @@ pub trait CoopTransport {
     fn poll(&mut self, peer: &str, ticket: &str, generation: u64) -> Result<ServerFrame>;
 
     fn disconnect(&mut self, peer: &str, ticket: &str, generation: u64) -> Result<()>;
+
+    /// Returns `true` when this transport performs socket I/O off the render/window
+    /// thread so `step_actions` and `poll_authoritative` never block waiting on replies.
+    fn is_nonblocking(&self) -> bool {
+        false
+    }
+
+    /// Enqueues an input packet on a non-blocking transport without waiting for the reply.
+    fn enqueue_input(&mut self, ticket: &str, packet: InputPacket) -> Result<()> {
+        self.send_input(ticket, packet).map(|_| ())
+    }
+
+    /// Requests an asynchronous delta `PollUpdate` on a non-blocking transport.
+    fn request_poll(
+        &mut self,
+        _peer: &str,
+        _ticket: &str,
+        _generation: u64,
+        _acknowledged: Option<String>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Requests an asynchronous full `ServerFrame` fallback poll on a non-blocking transport.
+    fn request_full_poll(&mut self, _peer: &str, _ticket: &str, _generation: u64) -> Result<()> {
+        Ok(())
+    }
+
+    /// Drains all already-completed asynchronous events without blocking.
+    fn drain_events(&mut self) -> Vec<CoopAsyncEvent> {
+        Vec::new()
+    }
 }
 
 impl CoopTransport for NativeNetworkClient {
@@ -237,13 +286,347 @@ impl CoopTransport for NativeNetworkClient {
     }
 }
 
-impl NativeCoopSession<NativeNetworkClient> {
+enum TcpIoCommand {
+    SendInput(InputPacket),
+    RequestPoll {
+        generation: u64,
+        acknowledged: Option<String>,
+    },
+    RequestFullPoll {
+        generation: u64,
+    },
+    Disconnect {
+        generation: u64,
+    },
+}
+
+enum TcpTransportState {
+    PreJoin(Option<NativeNetworkClient>),
+    Running {
+        cmd_tx: Option<mpsc::Sender<TcpIoCommand>>,
+        event_rx: mpsc::Receiver<CoopAsyncEvent>,
+        worker: Option<JoinHandle<()>>,
+        poll_in_flight: bool,
+    },
+}
+
+/// Non-blocking TCP co-op transport wrapping [`NativeNetworkClient`] on a dedicated
+/// background I/O thread communicating over `mpsc` channels so the window/render loop
+/// never blocks waiting on network replies.
+pub struct NonBlockingTcpTransport {
+    state: TcpTransportState,
+}
+
+impl fmt::Debug for NonBlockingTcpTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let phase = match &self.state {
+            TcpTransportState::PreJoin(_) => "pre_join",
+            TcpTransportState::Running { poll_in_flight, .. } => {
+                if *poll_in_flight {
+                    "running(poll_in_flight)"
+                } else {
+                    "running(idle)"
+                }
+            }
+        };
+        f.debug_struct("NonBlockingTcpTransport")
+            .field("phase", &phase)
+            .finish()
+    }
+}
+
+impl NonBlockingTcpTransport {
+    pub fn connect(addr: SocketAddr) -> Result<Self> {
+        Self::connect_with_config(addr, NativeClientConfig::default())
+    }
+
+    pub fn connect_with_config(addr: SocketAddr, config: NativeClientConfig) -> Result<Self> {
+        let client = NativeNetworkClient::connect(addr, config)?;
+        Ok(Self {
+            state: TcpTransportState::PreJoin(Some(client)),
+        })
+    }
+}
+
+fn run_tcp_coop_worker(
+    mut client: NativeNetworkClient,
+    peer: String,
+    ticket: String,
+    cmd_rx: mpsc::Receiver<TcpIoCommand>,
+    event_tx: mpsc::Sender<CoopAsyncEvent>,
+) {
+    while let Ok(first) = cmd_rx.recv() {
+        let mut inputs: Vec<InputPacket> = Vec::new();
+        let mut latest_poll: Option<(u64, Option<String>)> = None;
+        let mut full_poll_gen: Option<u64> = None;
+        let mut disconnect_gen: Option<u64> = None;
+
+        let mut push_cmd = |cmd: TcpIoCommand| match cmd {
+            TcpIoCommand::SendInput(packet) => inputs.push(packet),
+            TcpIoCommand::RequestPoll {
+                generation,
+                acknowledged,
+            } => {
+                latest_poll = Some((generation, acknowledged));
+            }
+            TcpIoCommand::RequestFullPoll { generation } => {
+                full_poll_gen = Some(generation);
+            }
+            TcpIoCommand::Disconnect { generation } => {
+                disconnect_gen = Some(generation);
+            }
+        };
+        push_cmd(first);
+        while let Ok(next) = cmd_rx.try_recv() {
+            push_cmd(next);
+        }
+
+        if let Some(generation) = disconnect_gen {
+            let _ = client.disconnect(&peer, &ticket, generation);
+            break;
+        }
+
+        for packet in inputs {
+            let generation = packet.generation;
+            match client.send_input(&ticket, packet) {
+                Ok(receipt) => {
+                    if event_tx
+                        .send(CoopAsyncEvent::InputReceipt(receipt.admission))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(error) if error == "Stale session or ownership epoch" => {
+                    match client.poll(&peer, &ticket, generation) {
+                        Ok(frame) => {
+                            if event_tx
+                                .send(CoopAsyncEvent::Frame(Box::new(frame)))
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        Err(poll_err) => {
+                            let _ = event_tx.send(CoopAsyncEvent::Error(poll_err));
+                        }
+                    }
+                }
+                Err(error) => {
+                    if event_tx.send(CoopAsyncEvent::Error(error)).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+
+        if let Some(generation) = full_poll_gen {
+            match client.poll(&peer, &ticket, generation) {
+                Ok(frame) => {
+                    if event_tx
+                        .send(CoopAsyncEvent::Frame(Box::new(frame)))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    if event_tx.send(CoopAsyncEvent::Error(error)).is_err() {
+                        return;
+                    }
+                }
+            }
+        } else if let Some((generation, acknowledged)) = latest_poll {
+            match client.poll_update(&peer, &ticket, generation, acknowledged) {
+                Ok(update) => {
+                    if event_tx
+                        .send(CoopAsyncEvent::Update(Box::new(update)))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(_) => match client.poll(&peer, &ticket, generation) {
+                    Ok(frame) => {
+                        if event_tx
+                            .send(CoopAsyncEvent::Frame(Box::new(frame)))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        if event_tx.send(CoopAsyncEvent::Error(error)).is_err() {
+                            return;
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+impl CoopTransport for NonBlockingTcpTransport {
+    fn join(&mut self, peer: &str, ticket: &str, identity: NetworkIdentity) -> Result<ServerFrame> {
+        let mut client = match &mut self.state {
+            TcpTransportState::PreJoin(slot) => slot
+                .take()
+                .ok_or_else(|| "Non-blocking TCP transport already joined".to_owned())?,
+            TcpTransportState::Running { .. } => {
+                return Err("Non-blocking TCP transport already joined".into());
+            }
+        };
+        let frame = client.join(peer, ticket, identity)?;
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::channel();
+        let worker_peer = peer.to_owned();
+        let worker_ticket = ticket.to_owned();
+        let worker = thread::Builder::new()
+            .name("kiln-coop-tcp-io".into())
+            .spawn(move || {
+                run_tcp_coop_worker(client, worker_peer, worker_ticket, cmd_rx, event_tx);
+            })
+            .map_err(|error| format!("Failed to spawn co-op I/O thread: {error}"))?;
+        self.state = TcpTransportState::Running {
+            cmd_tx: Some(cmd_tx),
+            event_rx,
+            worker: Some(worker),
+            poll_in_flight: false,
+        };
+        Ok(frame)
+    }
+
+    fn send_input(&mut self, ticket: &str, packet: InputPacket) -> Result<InputAdmission> {
+        self.enqueue_input(ticket, packet)?;
+        Ok(InputAdmission::Queued)
+    }
+
+    fn poll_update(
+        &mut self,
+        _peer: &str,
+        _ticket: &str,
+        _generation: u64,
+        _acknowledged: Option<String>,
+    ) -> Result<FrameUpdate> {
+        Err("Use non-blocking request_poll/drain_events on NonBlockingTcpTransport".into())
+    }
+
+    fn poll(&mut self, _peer: &str, _ticket: &str, _generation: u64) -> Result<ServerFrame> {
+        Err("Use non-blocking request_full_poll/drain_events on NonBlockingTcpTransport".into())
+    }
+
+    fn disconnect(&mut self, _peer: &str, _ticket: &str, generation: u64) -> Result<()> {
+        if let TcpTransportState::Running { cmd_tx, worker, .. } = &mut self.state {
+            if let Some(tx) = cmd_tx.take() {
+                let _ = tx.send(TcpIoCommand::Disconnect { generation });
+            }
+            if let Some(handle) = worker.take() {
+                let _ = handle.join();
+            }
+        }
+        Ok(())
+    }
+
+    fn is_nonblocking(&self) -> bool {
+        matches!(self.state, TcpTransportState::Running { .. })
+    }
+
+    fn enqueue_input(&mut self, _ticket: &str, packet: InputPacket) -> Result<()> {
+        let TcpTransportState::Running {
+            cmd_tx: Some(tx), ..
+        } = &self.state
+        else {
+            return Err("Non-blocking TCP co-op transport is not connected".into());
+        };
+        tx.send(TcpIoCommand::SendInput(packet))
+            .map_err(|_| "Co-op background I/O thread terminated".to_owned())
+    }
+
+    fn request_poll(
+        &mut self,
+        _peer: &str,
+        _ticket: &str,
+        generation: u64,
+        acknowledged: Option<String>,
+    ) -> Result<()> {
+        let TcpTransportState::Running {
+            cmd_tx: Some(tx),
+            poll_in_flight,
+            ..
+        } = &mut self.state
+        else {
+            return Err("Non-blocking TCP co-op transport is not connected".into());
+        };
+        if *poll_in_flight {
+            return Ok(());
+        }
+        tx.send(TcpIoCommand::RequestPoll {
+            generation,
+            acknowledged,
+        })
+        .map_err(|_| "Co-op background I/O thread terminated".to_owned())?;
+        *poll_in_flight = true;
+        Ok(())
+    }
+
+    fn request_full_poll(&mut self, _peer: &str, _ticket: &str, generation: u64) -> Result<()> {
+        let TcpTransportState::Running {
+            cmd_tx: Some(tx),
+            poll_in_flight,
+            ..
+        } = &mut self.state
+        else {
+            return Err("Non-blocking TCP co-op transport is not connected".into());
+        };
+        tx.send(TcpIoCommand::RequestFullPoll { generation })
+            .map_err(|_| "Co-op background I/O thread terminated".to_owned())?;
+        *poll_in_flight = true;
+        Ok(())
+    }
+
+    fn drain_events(&mut self) -> Vec<CoopAsyncEvent> {
+        let TcpTransportState::Running {
+            event_rx,
+            poll_in_flight,
+            ..
+        } = &mut self.state
+        else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        while let Ok(event) = event_rx.try_recv() {
+            if matches!(
+                event,
+                CoopAsyncEvent::Update(_) | CoopAsyncEvent::Frame(_) | CoopAsyncEvent::Error(_)
+            ) {
+                *poll_in_flight = false;
+            }
+            events.push(event);
+        }
+        events
+    }
+}
+
+impl NativeCoopSession<NonBlockingTcpTransport> {
     /// Connect over persistent `TCP_NODELAY` framing to a live `NativeNetworkHost`
-    /// and bind a predictive native desktop co-op session.
+    /// backed by a non-blocking background I/O thread so the desktop window loop
+    /// never blocks waiting on synchronous network replies.
     pub fn connect_tcp(config: CoopJoinConfig, simulation: Simulation) -> Result<Self> {
         config.validate()?;
-        let client = NativeNetworkClient::connect(config.addr, NativeClientConfig::default())?;
-        Self::connect(client, config, simulation)
+        let transport = NonBlockingTcpTransport::connect(config.addr)?;
+        Self::connect(transport, config, simulation)
+    }
+
+    /// Connects over persistent `TCP_NODELAY` with explicit [`NativeClientConfig`]
+    /// timeouts on a non-blocking background I/O thread.
+    pub fn connect_tcp_with_config(
+        config: CoopJoinConfig,
+        simulation: Simulation,
+        client_config: NativeClientConfig,
+    ) -> Result<Self> {
+        config.validate()?;
+        let transport = NonBlockingTcpTransport::connect_with_config(config.addr, client_config)?;
+        Self::connect(transport, config, simulation)
     }
 }
 
@@ -352,12 +735,19 @@ impl<T: CoopTransport> NativeCoopSession<T> {
         })
     }
 
-    /// Predict one local input tick, send the resulting `InputPacket`, poll for a
+    /// Predict one local input tick, transmit the resulting `InputPacket`, poll for a
     /// delta `FrameUpdate` (falling back to full `ServerFrame` if needed),
     /// reconcile `PredictedClient`, and advance `PresentationHistory`.
+    ///
+    /// When backed by a non-blocking transport (such as [`NonBlockingTcpTransport`]),
+    /// this returns immediately without blocking the window/render loop on network I/O.
     pub fn step_actions(&mut self, actions: Actions) -> Result<PredictionReport> {
         if self.disconnected || !self.stats.connected {
             return Err("Co-op session is disconnected".into());
+        }
+
+        if self.transport.is_nonblocking() {
+            return self.step_actions_nonblocking(actions);
         }
 
         let packet = match self.client.predict(&mut self.simulation, actions) {
@@ -399,15 +789,120 @@ impl<T: CoopTransport> NativeCoopSession<T> {
         self.poll_authoritative()
     }
 
+    fn step_actions_nonblocking(&mut self, actions: Actions) -> Result<PredictionReport> {
+        let mut latest_report = self.drain_nonblocking_events()?;
+
+        match self.client.predict(&mut self.simulation, actions) {
+            Ok(packet) => {
+                self.sequence = packet.sequence;
+                self.stats.predicted_tick = self.simulation.engine().tick();
+                let _ = self.snapshots.capture(self.simulation.engine());
+                self.presentation.observe(self.simulation.engine());
+                if let Err(error) = self.transport.enqueue_input(&self.config.ticket, packet) {
+                    self.stats.last_error = Some(error.clone());
+                    return Err(error);
+                }
+            }
+            Err(error) if error.starts_with("Prediction window full") => {
+                // Server replies have not caught up yet: hold local prediction tick without
+                // blocking or killing the render loop, and request a poll immediately.
+                self.stats.last_error = Some(error);
+            }
+            Err(error) => {
+                self.stats.last_error = Some(error.clone());
+                return Err(error);
+            }
+        }
+
+        let _ = self.transport.request_poll(
+            &self.config.peer,
+            &self.config.ticket,
+            self.client.generation(),
+            self.acknowledged.clone(),
+        );
+
+        let post = self.drain_nonblocking_events()?;
+        if !post.ignored {
+            latest_report = post;
+        }
+        Ok(latest_report)
+    }
+
     /// Poll the server for the latest authoritative delta (with automatic fallback
     /// to a full `ServerFrame` on delta failure or base mismatch), reconcile
     /// `PredictedClient`, and update `PresentationHistory`.
+    ///
+    /// On a non-blocking transport this triggers a background poll (if idle) and
+    /// drains any already-received frames without waiting on socket I/O.
     pub fn poll_authoritative(&mut self) -> Result<PredictionReport> {
         if self.disconnected || !self.stats.connected {
             return Err("Co-op session is disconnected".into());
         }
 
+        if self.transport.is_nonblocking() {
+            if let Err(error) = self.transport.request_poll(
+                &self.config.peer,
+                &self.config.ticket,
+                self.client.generation(),
+                self.acknowledged.clone(),
+            ) {
+                self.stats.last_error = Some(error.clone());
+                return Err(error);
+            }
+            return self.drain_nonblocking_events();
+        }
+
         let frame = self.fetch_authoritative_frame()?;
+        self.apply_authoritative_frame(frame)
+    }
+
+    fn drain_nonblocking_events(&mut self) -> Result<PredictionReport> {
+        let events = self.transport.drain_events();
+        let mut latest_report: Option<PredictionReport> = None;
+        for event in events {
+            match event {
+                CoopAsyncEvent::InputReceipt(InputAdmission::Late) => {
+                    self.stats.late_inputs = self.stats.late_inputs.saturating_add(1);
+                }
+                CoopAsyncEvent::InputReceipt(_) => {}
+                CoopAsyncEvent::Update(update) => {
+                    match update.reconstruct(Some(self.client.authoritative_frame())) {
+                        Ok(frame) => {
+                            latest_report = Some(self.apply_authoritative_frame(frame)?);
+                        }
+                        Err(_) => {
+                            self.acknowledged = None;
+                            let _ = self.transport.request_full_poll(
+                                &self.config.peer,
+                                &self.config.ticket,
+                                self.client.generation(),
+                            );
+                        }
+                    }
+                }
+                CoopAsyncEvent::Frame(frame) => {
+                    latest_report = Some(self.apply_authoritative_frame(*frame)?);
+                }
+                CoopAsyncEvent::Error(error) => {
+                    self.stats.last_error = Some(error);
+                }
+            }
+        }
+        Ok(latest_report.unwrap_or(PredictionReport {
+            ignored: true,
+            authoritative_tick: self.stats.server_tick,
+            predicted_tick: self.simulation.engine().tick(),
+            replayed_ticks: 0,
+            corrected: false,
+            corrections: self.stats.reconciliations,
+            pending: 0,
+            reloaded_scene: false,
+            world_correction_distance_m: 0.0,
+            platform_correction_distance_m: 0.0,
+        }))
+    }
+
+    fn apply_authoritative_frame(&mut self, frame: ServerFrame) -> Result<PredictionReport> {
         let presentation_epoch = frame.presentation_epoch;
         let frame_late_inputs = frame.late_inputs;
 
