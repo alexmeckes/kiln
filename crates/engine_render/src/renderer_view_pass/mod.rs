@@ -11,7 +11,8 @@ mod tests;
 #[cfg(test)]
 pub(super) use batches::order_opaque_batches_front_to_back;
 pub(super) use batches::{
-    batch_cull_back, compute_batch_world_bounds, order_visible_opaque_batches_front_to_back,
+    batch_cull_back, compute_batch_world_bounds,
+    order_visible_opaque_batches_front_to_back_with_scratch,
 };
 use passes::{LitSceneContext, OverlayLineCounts, PrepassContext, TransparentPassContext};
 use prep::{
@@ -329,7 +330,9 @@ impl SceneRenderer {
                 .static_particle_cache
                 .matches(particle_instances, &static_xy_particle_lookup);
 
-        let billboard_only_particle_eligible = !particle_instances.is_empty()
+        let billboard_only_particle_eligible = !same_view_xy_hit
+            && !static_xy_particle_hit
+            && !particle_instances.is_empty()
             && trail_strips.is_empty()
             && !presence.decal
             && mesh_particles.is_empty()
@@ -1034,7 +1037,12 @@ impl SceneRenderer {
             } else {
                 environment::Frame::default()
             };
-            let prepared_storage = if !has_entity_mesh_lod {
+            // When `can_share_mesh_prep` will reuse view 0's opaque batches on subsequent
+            // views, skip serial `prepare_entity_transforms` below the parallel threshold so
+            // view 0 doesn't write and re-read a 490 KiB intermediate array for a single consumer.
+            let need_transform_prep = !has_entity_mesh_lod
+                && (!(can_share_mesh_prep && preserve_for_next_view) || entities.len() >= 4_096);
+            let prepared_storage = if need_transform_prep {
                 self.prepare_entity_transforms(entities, multi_view);
                 (self.prepared_transforms_key == Some((entities.as_ptr() as usize, entities.len())))
                     .then(|| std::mem::take(&mut self.prepared_transforms))
@@ -1057,6 +1065,7 @@ impl SceneRenderer {
                 &mut MeshCollectBuffers {
                     group_map: &mut staging.containers.group_map,
                     group_keys: &mut staging.containers.group_keys,
+                    group_material_ids: &mut staging.containers.group_material_ids,
                     group_lists: &mut staging.containers.group_lists,
                     transparent: &mut transparent,
                     shared_transparent: shared_transparent.as_mut(),
@@ -1080,12 +1089,14 @@ impl SceneRenderer {
                 &environment,
                 &mut OpaqueBatchBuffers {
                     group_keys: &staging.containers.group_keys,
+                    group_material_ids: &staging.containers.group_material_ids,
                     group_lists: &mut staging.containers.group_lists,
                     group_order: &mut staging.containers.group_order,
                     instances: &mut staging.uploads.meshes,
                     batches: &mut staging.containers.batches,
                     instance_world_bounds: &mut staging.containers.instance_world_bounds,
                     bounds_spans: &mut staging.containers.bounds_spans,
+                    lod_bucket_indices: &mut staging.containers.lod_bucket_indices,
                 },
             )?;
             env_probes.active = environment.into_probes();
@@ -1471,9 +1482,9 @@ impl SceneRenderer {
             self.scene_bvh
                 .sync(batches, &staging.containers.instance_world_bounds);
         }
+        staging.containers.skin_shadow_frustums.clear();
         if !pending_skins.is_empty() {
             let shadow_frustums = &mut staging.containers.skin_shadow_frustums;
-            shadow_frustums.clear();
             if self.shadows && shadow_plan.casters {
                 shadow_frustums.push(gpu_bounds::FrustumPlanes::new(shadow_plan.light_projection));
                 if shadow_plan.cascade_count == 2 {
@@ -1503,6 +1514,7 @@ impl SceneRenderer {
                 batches,
                 instances,
                 instance_world_bounds: &staging.containers.instance_world_bounds,
+                precomputed_frustums: &staging.containers.skin_shadow_frustums,
             },
             shadows::ShadowPassScratch {
                 visible_shadow: &mut staging.containers.visible_shadow_batches,
@@ -1521,24 +1533,28 @@ impl SceneRenderer {
             self.soft_depth_projection(target.size),
         );
         let visible_opaque = &mut staging.containers.visible_opaque;
-        let (bvh_culled_draws, bvh_culled_instances) = if let Some(frustum) =
-            camera_frustum.as_ref()
-        {
-            let culled = self
-                .scene_bvh
-                .query_camera_batches(frustum, batches, visible_opaque);
-            order_visible_opaque_batches_front_to_back(batches, view_camera.eye(), visible_opaque);
-            culled
-        } else {
-            visible_opaque.clear();
-            visible_opaque.extend(
-                batches
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, batch)| (!batch.blended).then_some((index, false))),
-            );
-            (0, 0)
-        };
+        let (bvh_culled_draws, bvh_culled_instances) =
+            if let Some(frustum) = camera_frustum.as_ref() {
+                let culled = self
+                    .scene_bvh
+                    .query_camera_batches(frustum, batches, visible_opaque);
+                order_visible_opaque_batches_front_to_back_with_scratch(
+                    batches,
+                    view_camera.eye(),
+                    visible_opaque,
+                    &mut staging.containers.opaque_sort_keys,
+                );
+                culled
+            } else {
+                visible_opaque.clear();
+                visible_opaque.extend(
+                    batches
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, batch)| (!batch.blended).then_some((index, false))),
+                );
+                (0, 0)
+            };
         self.prepare_gpu_cull(
             open_encoder,
             &mut prior_view_in_encoder,

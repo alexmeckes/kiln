@@ -2833,3 +2833,338 @@ fn static_particle_cache_xy_billboard_and_animated_surface_invalidate() {
     }
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave16_packed_opaque_front_to_back_sort_matches_reference_and_reuses_scratch() {
+    let make_batch = |bounds: Option<(Vec3, Vec3)>, skin: Option<usize>| Batch {
+        static_instances: None,
+        static_buffer_id: 0,
+        static_bounds: None,
+        lod_chain: None,
+        casts_shadow: true,
+        world_bounds: bounds,
+        skin,
+        material: MaterialKey::DEFAULT,
+        material_slot: 0,
+        blended: false,
+        cull_back: true,
+        geometry: Geometry::Cube,
+        start: 0,
+        end: 1,
+    };
+
+    let batches = vec![
+        make_batch(
+            Some((Vec3::new(10.0, 0.0, 0.0), Vec3::new(11.0, 1.0, 1.0))),
+            None,
+        ),
+        make_batch(None, None),
+        make_batch(
+            Some((Vec3::new(2.0, 0.0, 0.0), Vec3::new(3.0, 1.0, 1.0))),
+            Some(0),
+        ),
+        make_batch(
+            Some((Vec3::new(2.5, 0.0, 0.0), Vec3::new(3.5, 1.0, 1.0))),
+            Some(1),
+        ),
+        make_batch(
+            Some((Vec3::new(2.0, 0.0, 0.0), Vec3::new(3.0, 1.0, 1.0))),
+            None,
+        ),
+        make_batch(
+            Some((Vec3::new(2.0, 0.0, 0.0), Vec3::new(3.0, 1.0, 1.0))),
+            None,
+        ),
+        make_batch(
+            Some((Vec3::splat(f32::NAN), Vec3::new(1.0, 1.0, 1.0))),
+            None,
+        ),
+        make_batch(
+            Some((Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0))),
+            Some(2),
+        ),
+    ];
+    let eye = Vec3::ZERO;
+    let initial: Vec<(usize, bool)> = (0..batches.len())
+        .rev()
+        .map(|i| (i, i.is_multiple_of(2)))
+        .collect();
+
+    let mut reference = initial.clone();
+    let ref_key = |batch: &Batch| {
+        let Some((bmin, bmax)) = batch.world_bounds else {
+            return f32::INFINITY;
+        };
+        if !bmin.is_finite() || !bmax.is_finite() || !eye.is_finite() {
+            return f32::INFINITY;
+        }
+        let d = (eye - eye.clamp(bmin, bmax)).length_squared();
+        let d = if d.is_finite() { d } else { f32::INFINITY };
+        if batch.skin.is_some() && d.is_finite() {
+            let band = (d.sqrt() * 0.25).floor();
+            band * band * 16.0
+        } else {
+            d
+        }
+    };
+    reference.sort_unstable_by(|&(a, _), &(b, _)| {
+        ref_key(&batches[a])
+            .total_cmp(&ref_key(&batches[b]))
+            .then_with(|| a.cmp(&b))
+    });
+
+    let mut fast = initial.clone();
+    let mut sort_keys = Vec::new();
+    super::order_visible_opaque_batches_front_to_back_with_scratch(
+        &batches,
+        eye,
+        &mut fast,
+        &mut sort_keys,
+    );
+    assert_eq!(fast, reference);
+
+    // Steady-state second sort reuses `sort_keys` allocation with zero growth.
+    let ptr = sort_keys.as_ptr();
+    let cap = sort_keys.capacity();
+    let mut fast2 = initial;
+    super::order_visible_opaque_batches_front_to_back_with_scratch(
+        &batches,
+        eye,
+        &mut fast2,
+        &mut sort_keys,
+    );
+    assert_eq!(fast2, reference);
+    assert_eq!(sort_keys.as_ptr(), ptr);
+    assert_eq!(sort_keys.capacity(), cap);
+}
+
+#[test]
+fn wave16_material_default_parameters_and_fast_transforms_bit_exact() {
+    assert_eq!(
+        material::DEFAULT_PARAMETERS,
+        material::Values::default().parameters(false),
+        "compile-time DEFAULT_PARAMETERS must match Values::default().parameters(false) bit-for-bit"
+    );
+    assert!(
+        MaterialKey::DEFAULT
+            == MaterialKey::new(
+                [TextureKey::White; 5],
+                material::Values::default().parameters(false),
+            )
+    );
+
+    // Verify fast-path identity transforms with clearcoat/sheen/rim match full formula.
+    let mut vals = material::Values {
+        emissive: [0.25, 0.5, 0.75],
+        clearcoat: 0.4,
+        clearcoat_roughness: 0.2,
+        sheen: 0.6,
+        sheen_roughness: 0.3,
+        rim: 0.8,
+        ..material::Values::default()
+    };
+    let fast_bits = vals.parameters(true);
+    vals.transforms[0].rotation = 0.75;
+    let rot_bits = vals.parameters(true);
+    assert_eq!(rot_bits[16], 0.75f32.cos().to_bits());
+    assert_eq!(rot_bits[17], 0.75f32.sin().to_bits());
+    assert_eq!(fast_bits[19], 0.4f32.to_bits());
+    assert_eq!(fast_bits[27], 0.2f32.to_bits());
+    assert_eq!(fast_bits[35], 0.6f32.to_bits());
+    assert_eq!(fast_bits[43], 0.3f32.to_bits());
+    assert_eq!(fast_bits[51], 0.8f32.to_bits());
+}
+
+#[test]
+fn wave16_extract_with_local_plan_matches_separate_passes_bit_exact() {
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e1600000-0000-4000-8000-000000000000",
+        "label": "Single-pass light extraction parity",
+        "entities": {
+            "e1600000-0000-4000-8000-000000000001": {
+                "label": "Box",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [0,0,0], "rotation": [0,0,0,1], "scale": [1,1,1] },
+                    "engine.presentation@1": { "role": "decoration", "active": true },
+                    "engine.shape@1": { "kind": "box", "color": [0.5,0.5,0.5] }
+                }
+            },
+            "e1600000-0000-4000-8000-000000000002": {
+                "label": "Point",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [2.0, 4.0, -1.0], "rotation": [0,0,0,1], "scale": [1,1,1] },
+                    "engine.presentation@1": { "role": "object", "active": true },
+                    "engine.light@1": { "kind": "point", "color": [1.0, 0.9, 0.8], "intensity": 50.0, "range": 15.0, "cast_shadows": true }
+                }
+            },
+            "e1600000-0000-4000-8000-000000000003": {
+                "label": "Spot",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": { "translation": [-3.0, 6.0, 2.0], "rotation": [-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2], "scale": [1,1,1] },
+                    "engine.presentation@1": { "role": "object", "active": true },
+                    "engine.light@1": { "kind": "spot", "color": [0.8, 0.9, 1.0], "intensity": 80.0, "range": 20.0, "inner_cone": 0.3, "outer_cone": 0.7, "cast_shadows": true }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 1).unwrap();
+    let entities = engine.presentation_ref();
+    let presence = EntityPresence::scan(entities);
+    assert!(presence.light);
+    assert!(presence.first_light < entities.len());
+
+    let (mut ref_lights, ref_count) = lighting::extract(entities).unwrap();
+    let ref_plan = local_shadows::plan(entities, &mut ref_lights).unwrap();
+
+    let (fast_lights, fast_count, fast_plan) =
+        lighting::extract_with_local_plan(&entities[presence.first_light..]).unwrap();
+
+    assert_eq!(fast_count, ref_count);
+    assert_eq!(fast_plan.faces, ref_plan.faces);
+    assert_eq!(
+        bytemuck::bytes_of(&fast_lights),
+        bytemuck::bytes_of(&ref_lights)
+    );
+    for face in 0..local_shadows::MAX_FACES {
+        assert_eq!(
+            fast_plan.projections[face].map(|c| c.map(f32::to_bits)),
+            ref_plan.projections[face].map(|c| c.map(f32::to_bits))
+        );
+    }
+}
+
+#[test]
+fn wave16_transform_aabb_center_half_matches_transform_aabb_bit_exact() {
+    let lmin = Vec3::new(-0.75, -1.25, -0.5);
+    let lmax = Vec3::new(1.5, 0.5, 2.0);
+    let center = (lmin + lmax) * 0.5;
+    let half = (lmax - lmin).abs() * 0.5;
+    let models = [
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(1.5, 0.75, 2.25),
+            glam::Quat::from_euler(glam::EulerRot::XYZ, 0.4, -0.9, 1.1),
+            Vec3::new(-12.0, 3.5, 42.0),
+        ),
+        Mat4::from_cols_array(&[
+            -2.0, 0.5, 0.25, 0.0, 0.3, 1.7, -0.4, 0.0, -0.1, 0.6, 0.8, 0.0, 5.0, -7.0, 9.0, 1.0,
+        ]),
+    ];
+    for model in models {
+        let (rmin, rmax) = gpu_bounds::transform_aabb(lmin, lmax, model);
+        let (fmin, fmax) =
+            gpu_bounds::transform_aabb_center_half(center, half, &model.to_cols_array_2d());
+        assert_eq!(
+            fmin.to_array().map(f32::to_bits),
+            rmin.to_array().map(f32::to_bits)
+        );
+        assert_eq!(
+            fmax.to_array().map(f32::to_bits),
+            rmax.to_array().map(f32::to_bits)
+        );
+    }
+}
+
+#[test]
+fn wave16_skin_blend_cache_accepts_rings_and_rejects_singular() {
+    let palette = [
+        Mat4::from_translation(Vec3::new(0.0, 0.5, 0.0)) * Mat4::from_rotation_y(0.3),
+        Mat4::from_translation(Vec3::new(0.2, 1.0, -0.1)) * Mat4::from_rotation_z(-0.2),
+    ];
+    let make_vert = |x: f32, y: f32, joints: [u16; 4], weights: [f32; 4]| Vertex {
+        position: [x, y, 0.0],
+        normal: [0.0, 1.0, 0.0],
+        uv: [0.0, 0.0],
+        uv1: [0.0, 0.0],
+        joints,
+        color: DEFAULT_VERTEX_COLOR,
+        weights,
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    };
+    let ring: Vec<Vertex> = (0..16)
+        .map(|i| make_vert(i as f32 * 0.1, 1.0, [0, 1, 0, 0], [0.6, 0.4, 0.0, 0.0]))
+        .collect();
+    skin::validate_skin(&ring, &palette, Mat4::IDENTITY).unwrap();
+
+    // A singular 2-bone blend must still be rejected even after valid cached vertices.
+    let mut bad_ring = ring.clone();
+    bad_ring.push(make_vert(0.0, 0.0, [0, 1, 0, 0], [0.0, 0.0, 0.0, 0.0]));
+    assert!(skin::validate_skin(&bad_ring, &palette, Mat4::IDENTITY).is_err());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn wave16_steady_state_prep_zero_alloc_and_prepared_cache_fast_path() {
+    let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+    else {
+        return;
+    };
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    let mut entities_json = serde_json::Map::new();
+    for i in 0..64usize {
+        let x = (i % 8) as f32 * 1.6 - 5.6;
+        let z = (i / 8) as f32 * 1.6 - 5.6;
+        let mut components = serde_json::json!({
+            "engine.transform3d@1": { "translation": [x, 0.0, z], "rotation": [0, 0, 0, 1], "scale": [0.8, 0.8, 0.8] },
+            "engine.presentation@1": { "role": "decoration", "active": true },
+            "engine.shape@1": { "kind": if i.is_multiple_of(2) { "box" } else { "sphere" }, "color": [0.3, 0.6, 0.8] },
+            "engine.material@1": { "color": [0.3 + (i % 4) as f32 * 0.1, 0.5, 0.7], "roughness": 0.5, "metallic": 0.1 }
+        });
+        if i == 0 {
+            components["engine.render_pipeline@1"] = serde_json::json!({
+                "hdr": "off",
+                "environment": { "shadows": false },
+                "views": []
+            });
+        }
+        entities_json.insert(
+            format!("e1610000-0000-4000-8000-{i:012}"),
+            serde_json::json!({ "label": format!("Obj {i}"), "parent": null, "components": components }),
+        );
+    }
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "e1610000-0000-4000-8000-ffffffffffff",
+        "label": "Wave 16 steady state",
+        "entities": entities_json
+    }))
+    .unwrap();
+    let engine = engine_core::EngineBuilder::new().build(scene, 1).unwrap();
+    let entities = engine.presentation_ref();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+
+    // Warm up caches across 2 frames.
+    for _ in 0..2 {
+        renderer.draw_entities(entities, &[]).unwrap();
+    }
+    let sha_ref = renderer.capture_rgba().unwrap().pixel_sha256();
+    let cached_idx = renderer.render_cache.borrow().last_prepared_index;
+    let sort_keys_cap = renderer.view_containers.opaque_sort_keys.capacity();
+    let group_keys_cap = renderer.view_containers.group_keys.capacity();
+
+    // Steady-state frames reuse prepared cache index and all ViewContainers scratch buffers
+    // with zero growth and bit-identical pixels.
+    for _ in 0..4 {
+        renderer.draw_entities(entities, &[]).unwrap();
+        assert_eq!(
+            renderer.render_cache.borrow().last_prepared_index,
+            cached_idx
+        );
+        assert_eq!(
+            renderer.view_containers.opaque_sort_keys.capacity(),
+            sort_keys_cap
+        );
+        assert_eq!(
+            renderer.view_containers.group_keys.capacity(),
+            group_keys_cap
+        );
+    }
+    assert_eq!(renderer.capture_rgba().unwrap().pixel_sha256(), sha_ref);
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

@@ -258,7 +258,7 @@ impl SceneRenderer {
                 part.occlusion_texture,
             ]
             .map(|t| {
-                t.map(|i| TextureKey::Embedded(mesh_id, i))
+                t.map(|i| TextureKey::Embedded(mesh_id, i as u32))
                     .unwrap_or(TextureKey::White)
             });
             let parameters = part.features.parameters(textures[1] != TextureKey::White);
@@ -395,6 +395,7 @@ impl SceneRenderer {
         instances: &mut Vec<Instance>,
         instance_world_bounds: &mut Vec<(Vec3, Vec3)>,
         batches: &mut Vec<Batch>,
+        lod_bucket_indices: &mut [Vec<usize>; MAX_BATCH_LODS],
     ) -> Result<usize, RenderError> {
         if !self.instance_sets.is_empty() {
             let prev_len = self.instance_sets.len();
@@ -411,9 +412,8 @@ impl SceneRenderer {
         let mut sets = 0;
         let cam = self.effective_camera();
         let cam_eye = cam.eye();
-        let clip = cam.matrix(self.aspect());
+        let mut clip_frustum: Option<gpu_bounds::FrustumPlanes> = None;
         let mut receipt_count = 0usize;
-        let mut lod_bucket_indices: [Vec<usize>; MAX_BATCH_LODS] = Default::default();
         for e in entities {
             let Some(set) = &e.instance_set else {
                 continue;
@@ -626,17 +626,10 @@ impl SceneRenderer {
                 );
             }
             let cached = &self.instance_sets[&e.id];
-            let points = corners(cached.bounds.0, cached.bounds.1).map(|p| clip * p.extend(1.));
-            let culled = (0..6).any(|plane| {
-                points.iter().all(|p| match plane {
-                    0 => p.x < -p.w,
-                    1 => p.x > p.w,
-                    2 => p.y < -p.w,
-                    3 => p.y > p.w,
-                    4 => p.z < 0.,
-                    _ => p.z > p.w,
-                })
-            });
+            let frustum = clip_frustum
+                .get_or_insert_with(|| gpu_bounds::FrustumPlanes::new(cam.matrix(self.aspect())));
+            let culled = frustum.classify_aabb(cached.bounds.0, cached.bounds.1)
+                == gpu_bounds::FrustumContainment::Outside;
             // Retain off-camera shadow casters; the shadow camera may still see them.
             if e.active
                 && self.geometry_visible(e)
@@ -1167,6 +1160,7 @@ mod tests {
         let mut instances = Vec::new();
         let mut instance_world_bounds = Vec::new();
         let mut batches = Vec::new();
+        let mut lod_buckets: [Vec<usize>; MAX_BATCH_LODS] = Default::default();
         renderer
             .append_instance_sets(
                 entities,
@@ -1174,6 +1168,7 @@ mod tests {
                 &mut instances,
                 &mut instance_world_bounds,
                 &mut batches,
+                &mut lod_buckets,
             )
             .unwrap();
         assert_eq!(renderer.instance_set_receipts.len(), 1);

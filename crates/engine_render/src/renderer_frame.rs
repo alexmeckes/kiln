@@ -22,20 +22,28 @@ impl SceneRenderer {
         let presence = EntityPresence::scan(entities);
         let mut surface_cache = std::mem::take(&mut self.surface_cache);
         surface_cache.clear();
-        if let Err(err) =
-            self.validate_environment_cached(entities, presence, Some(&mut surface_cache))
-        {
-            surface_cache.clear();
-            self.surface_cache = surface_cache;
-            return Err(err);
-        }
+        let has_vertex_program =
+            match self.validate_environment_cached(entities, presence, Some(&mut surface_cache)) {
+                Ok(has_vertex) => has_vertex,
+                Err(err) => {
+                    surface_cache.clear();
+                    self.surface_cache = surface_cache;
+                    return Err(err);
+                }
+            };
         self.surface_cache = surface_cache;
         self.prepared_transforms_key = None;
         self.frame_lights = None;
         self.frame_prep.clear();
         self.cpu_staging.clear_preserved_meshes();
         self.view_containers.recycle();
-        let result = self.draw_entities_with_trails_inner(entities, particles, trails, presence);
+        let result = self.draw_entities_with_trails_inner(
+            entities,
+            particles,
+            trails,
+            presence,
+            has_vertex_program,
+        );
         self.prepared_transforms_key = None;
         self.frame_lights = None;
         self.frame_prep.clear();
@@ -55,50 +63,47 @@ impl SceneRenderer {
         particles: &[engine_features::ParticleRenderInstance],
         trails: &[engine_features::TrailRenderStrip],
         presence: EntityPresence,
+        has_vertex_program: bool,
     ) -> Result<(), RenderError> {
         if (!particles.is_empty() || !trails.is_empty()) && presence.surface {
             let has_mesh_particles = particles.iter().any(|p| p.mesh.is_some());
-            let has_vertex_program = {
-                let programs = self.programs.borrow();
-                entities.iter().any(|e| {
-                    e.surface.as_ref().is_some_and(|surface| {
-                        programs
-                            .programs
-                            .get(&surface.program)
-                            .is_some_and(|p| p.source.vertex.is_some())
-                    })
-                })
-            };
             if has_mesh_particles || has_vertex_program {
-                let effect_owners: FastSet<&str> = particles
-                    .iter()
-                    .map(|p| p.emitter.as_str())
-                    .chain(trails.iter().map(|t| t.emitter.as_str()))
-                    .collect();
-                let mesh_owners: FastSet<&str> = if has_mesh_particles {
+                let mut effect_owners: BorrowedVecLease<'_, &'static str, &str> =
+                    BorrowedVecLease::new(&mut self.view_containers.hidden_emitters);
+                effect_owners.extend(
                     particles
                         .iter()
-                        .filter(|p| p.mesh.is_some())
                         .map(|p| p.emitter.as_str())
-                        .collect()
-                } else {
-                    FastSet::default()
-                };
-                let programs = self.programs.borrow();
+                        .chain(trails.iter().map(|t| t.emitter.as_str())),
+                );
+                effect_owners.sort_unstable();
+                effect_owners.dedup();
+                let mut mesh_owners: BorrowedVecLease<'_, &'static str, &str> =
+                    BorrowedVecLease::new(&mut self.view_containers.gpu_visible);
+                if has_mesh_particles {
+                    mesh_owners.extend(
+                        particles
+                            .iter()
+                            .filter(|p| p.mesh.is_some())
+                            .map(|p| p.emitter.as_str()),
+                    );
+                    mesh_owners.sort_unstable();
+                    mesh_owners.dedup();
+                }
                 for entity in entities
                     .iter()
-                    .filter(|e| effect_owners.contains(e.id.as_str()))
+                    .filter(|e| effect_owners.binary_search(&e.id.as_str()).is_ok())
                 {
-                    if let Some(surface) = &entity.surface
-                        && (programs
-                            .programs
-                            .get(&surface.program)
-                            .is_some_and(|p| p.source.vertex.is_some())
-                            || mesh_owners.contains(entity.id.as_str()))
-                    {
-                        return Err(error(
-                            "Effect surface programs require CPU quads/trails and fragment-only programs",
-                        ));
+                    if let Some(surface) = entity.surface.as_deref() {
+                        let is_vertex = self
+                            .surface_cache
+                            .get(&(surface as *const engine_model::SurfaceDefinition as usize))
+                            .is_some_and(|r| r.has_vertex);
+                        if is_vertex || mesh_owners.binary_search(&entity.id.as_str()).is_ok() {
+                            return Err(error(
+                                "Effect surface programs require CPU quads/trails and fragment-only programs",
+                            ));
+                        }
                     }
                 }
             }
@@ -170,22 +175,18 @@ impl SceneRenderer {
                 scanned.requirements(pixel_outlines)
             });
         let surface_size = [self.config.width, self.config.height];
+        let prepared_query = post::PreparedQuery::new(
+            &config,
+            surface_size,
+            hdr,
+            accumulation,
+            shadow_map_size,
+            outlines,
+        );
         let prepared = self
             .render_cache
-            .borrow()
-            .prepared
-            .iter()
-            .find(|value| {
-                value.key.matches(
-                    &config,
-                    surface_size,
-                    hdr,
-                    shadow_map_size,
-                    outlines.targets,
-                    outlines.normals,
-                )
-            })
-            .cloned()
+            .borrow_mut()
+            .find_prepared(&prepared_query)
             .ok_or_else(|| {
                 error("Render configuration is not prepared; await prepare_scene_render_pipeline before candidate admission")
             })?;
@@ -204,11 +205,12 @@ impl SceneRenderer {
                 let strips = lut::strips(&self.textures, lut).map_err(error)?;
                 Some(self.post_passes.tone.lut.grade(&self.device, lut, strips))
             }
-            None => self.post_passes.tone.lut.preset_grade(
-                &self.device,
-                &self.queue,
-                config.post.lut_preset,
-            ),
+            None if config.post.lut_preset != engine_model::LutPreset::None => self
+                .post_passes
+                .tone
+                .lut
+                .preset_grade(&self.device, &self.queue, config.post.lut_preset),
+            None => None,
         };
         // All consumers are absent from producer views. No target is ever read
         // while attached for writing, and no previous-frame state enters saves.

@@ -65,20 +65,25 @@ impl MaterialTable {
     }
     pub fn insert(&mut self, key: MaterialKey, binding: material_gpu::Binding) -> usize {
         self.generation = self.generation.wrapping_add(1);
-        if let Some(&slot) = self.index.get(&key) {
-            self.slots[slot] = Some(binding);
-            return slot;
+        match self.index.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let slot = *entry.get();
+                self.slots[slot] = Some(binding);
+                slot
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let slot = if let Some(slot) = self.free.pop() {
+                    self.slots[slot] = Some(binding);
+                    slot
+                } else {
+                    let slot = self.slots.len();
+                    self.slots.push(Some(binding));
+                    slot
+                };
+                entry.insert(slot);
+                slot
+            }
         }
-        let slot = if let Some(slot) = self.free.pop() {
-            self.slots[slot] = Some(binding);
-            slot
-        } else {
-            let slot = self.slots.len();
-            self.slots.push(Some(binding));
-            slot
-        };
-        self.index.insert(key, slot);
-        slot
     }
     pub fn clear(&mut self) {
         if !self.index.is_empty() || !self.slots.is_empty() {

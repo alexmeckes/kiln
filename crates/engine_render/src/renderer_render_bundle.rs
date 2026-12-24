@@ -139,7 +139,7 @@ struct CachedBundle {
 }
 
 fn hash_ops(ops: &[BundleDrawOp]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = super::interner::FastHasher::default();
     ops.hash(&mut hasher);
     hasher.finish()
 }
@@ -204,13 +204,13 @@ impl OpaqueBundleCache {
             .count()
     }
 
-    /// Look up a cached `wgpu::RenderBundle` matching `(header, ops)`. Returns the slot index on
-    /// hit so the caller can borrow `self.bundle(slot)` cleanly without lifetime conflicts.
-    pub(super) fn find_hit(
+    /// Look up a cached `wgpu::RenderBundle` matching `(header, ops)`. Returns `Ok(slot)` on hit
+    /// or `Err(ops_hash)` on miss so the subsequent `insert_with_hash` avoids hashing `ops` twice.
+    pub(super) fn find_hit_or_hash(
         &mut self,
         header: &BundleHeader,
         ops: &[BundleDrawOp],
-    ) -> Option<usize> {
+    ) -> Result<usize, u64> {
         let ops_hash = hash_ops(ops);
         if let Some(slot) = self.entries.iter().position(|entry| {
             entry.header == *header && entry.ops_hash == ops_hash && entry.ops == ops
@@ -222,20 +222,20 @@ impl OpaqueBundleCache {
             } else {
                 self.hits = self.hits.saturating_add(1);
             }
-            return Some(slot);
+            return Ok(slot);
         }
-        None
+        Err(ops_hash)
     }
 
-    /// Insert a newly recorded `wgpu::RenderBundle`, reusing an evicted slot's `Vec` allocation
-    /// once at capacity. Returns the slot index.
-    pub(super) fn insert(
+    /// Insert a newly recorded `wgpu::RenderBundle` using the precomputed `ops_hash`,
+    /// reusing an evicted slot's `Vec` allocation once at capacity. Returns the slot index.
+    pub(super) fn insert_with_hash(
         &mut self,
         header: BundleHeader,
         ops: &[BundleDrawOp],
+        ops_hash: u64,
         bundle: wgpu::RenderBundle,
     ) -> usize {
-        let ops_hash = hash_ops(ops);
         self.tick = self.tick.wrapping_add(1);
         if header.mode.is_shadow() {
             self.shadow_misses = self.shadow_misses.saturating_add(1);

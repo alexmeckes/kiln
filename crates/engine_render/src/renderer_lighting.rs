@@ -19,6 +19,76 @@ pub(super) struct LightUniform {
     pub area_y: [f32; 4],
 }
 
+/// Extract enabled local lights and their local shadow atlas projections in a single pass.
+pub(super) fn extract_with_local_plan(
+    entities: &[RenderEntity],
+) -> Result<
+    (
+        [LightUniform; MAX_LIGHTS],
+        usize,
+        super::local_shadows::Plan,
+    ),
+    String,
+> {
+    let mut lights = [LightUniform::default(); MAX_LIGHTS];
+    let mut plan = super::local_shadows::Plan {
+        projections: [glam::Mat4::IDENTITY.to_cols_array_2d(); super::local_shadows::MAX_FACES],
+        faces: 0,
+    };
+    let mut count = 0;
+    for entity in entities.iter().filter(|entity| entity.active) {
+        let Some(light) = entity.light.as_ref().filter(|light| light.enabled) else {
+            continue;
+        };
+        if count == MAX_LIGHTS {
+            return Err("Renderer exceeds 16 enabled local lights".into());
+        }
+        light.validate()?;
+        let matrix = super::transform::entity_matrix(entity);
+        let position = matrix.transform_point3(Vec3::ZERO);
+        // Point lights have no orientation: a collapsed unused basis must not
+        // reject an otherwise finite world-space emitter position.
+        let direction = if light.kind != LightKind::Point {
+            matrix.transform_vector3(Vec3::NEG_Z).normalize_or_zero()
+        } else {
+            Vec3::NEG_Z
+        };
+        if !position.is_finite() || !direction.is_finite() || direction.length_squared() < 0.5 {
+            return Err(format!(
+                "Light {} has an invalid composed transform",
+                entity.id
+            ));
+        }
+        let (area_x, area_y) = area_axes(matrix, light.area_size, light.kind)?;
+        lights[count] = LightUniform {
+            position_range: position.extend(light.range).to_array(),
+            color_intensity: [
+                light.color[0],
+                light.color[1],
+                light.color[2],
+                light.intensity,
+            ],
+            direction_outer: direction.extend(light.outer_cone.cos()).to_array(),
+            area_x: area_x.extend(light.shadow_bias).to_array(),
+            area_y: area_y.extend(light.shadow_normal_bias).to_array(),
+            inner_kind: [
+                light.inner_cone.cos(),
+                match light.kind {
+                    LightKind::Point => 0.,
+                    LightKind::Spot => 1.,
+                    LightKind::Rect => 2.,
+                },
+                0.,
+                0.,
+            ],
+        };
+        super::local_shadows::append_light_faces(entity, light, count, &mut lights, &mut plan)?;
+        count += 1;
+    }
+    Ok((lights, count, plan))
+}
+
+#[cfg(test)]
 pub(super) fn extract(
     entities: &[RenderEntity],
 ) -> Result<([LightUniform; MAX_LIGHTS], usize), String> {

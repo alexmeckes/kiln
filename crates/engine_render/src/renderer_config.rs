@@ -186,15 +186,22 @@ impl SceneRenderer {
             return Ok(post::SelectedConfig::Shared(config));
         }
         let selected = if presence.render_pipeline {
-            let mut authored = entities
-                .iter()
-                .filter(|entity| entity.active)
-                .filter_map(|entity| entity.render_pipeline.as_deref());
-            let selected = authored.next();
-            if authored.next().is_some() {
-                return Err(error("At most one active render pipeline is allowed"));
+            let mut found = None;
+            for entity in entities {
+                if !entity.active {
+                    continue;
+                }
+                if let Some(pipeline) = entity.render_pipeline.as_deref() {
+                    if found.is_some() {
+                        return Err(error("At most one active render pipeline is allowed"));
+                    }
+                    found = Some(pipeline);
+                    if presence.render_pipeline_count == 1 {
+                        break;
+                    }
+                }
             }
-            selected
+            found
         } else {
             None
         };
@@ -209,37 +216,42 @@ impl SceneRenderer {
             config.validate().map_err(error)?;
         }
         self.validate_post_materials(&config.post)?;
-        for entity in entities {
-            // Dormant pipelines can become active without an asset-load boundary.
-            if let Some(pipeline) = entity.render_pipeline.as_deref()
-                && !selected.is_some_and(|s| std::ptr::eq(s, pipeline))
-            {
-                pipeline.validate().map_err(error)?;
-                self.validate_post_materials(&pipeline.post)?;
-            }
-            if let Some(binding) = &entity.view_texture {
-                binding.validate().map_err(error)?;
-                if !config.views.iter().any(|view| view.id == binding.view) {
-                    return Err(error(format!(
-                        "Unknown view texture source {}",
-                        binding.view
-                    )));
-                }
-                if entity.terrain.is_some()
-                    || entity.sprite.is_some()
-                    || entity.tilemap.is_some()
-                    || entity.sprite_skin.is_some()
-                    || (entity.mesh_id.is_none()
-                        && entity.procedural_mesh.is_none()
-                        && !["box", "sphere", "capsule", "cylinder", "ring"]
-                            .contains(&entity.kind.as_str()))
+        let need_dormant_or_view_texture_scan = presence.view_texture
+            || usize::try_from(presence.render_pipeline_count).unwrap_or(usize::MAX)
+                > usize::from(selected.is_some());
+        if need_dormant_or_view_texture_scan {
+            for entity in entities {
+                // Dormant pipelines can become active without an asset-load boundary.
+                if let Some(pipeline) = entity.render_pipeline.as_deref()
+                    && !selected.is_some_and(|s| std::ptr::eq(s, pipeline))
                 {
-                    return Err(error(
-                        "View textures require mesh, procedural mesh or primitive geometry",
-                    ));
+                    pipeline.validate().map_err(error)?;
+                    self.validate_post_materials(&pipeline.post)?;
                 }
-                if entity.color_texture.is_some() {
-                    return Err(error("View texture conflicts with authored color texture"));
+                if let Some(binding) = &entity.view_texture {
+                    binding.validate().map_err(error)?;
+                    if !config.views.iter().any(|view| view.id == binding.view) {
+                        return Err(error(format!(
+                            "Unknown view texture source {}",
+                            binding.view
+                        )));
+                    }
+                    if entity.terrain.is_some()
+                        || entity.sprite.is_some()
+                        || entity.tilemap.is_some()
+                        || entity.sprite_skin.is_some()
+                        || (entity.mesh_id.is_none()
+                            && entity.procedural_mesh.is_none()
+                            && !["box", "sphere", "capsule", "cylinder", "ring"]
+                                .contains(&entity.kind.as_str()))
+                    {
+                        return Err(error(
+                            "View textures require mesh, procedural mesh or primitive geometry",
+                        ));
+                    }
+                    if entity.color_texture.is_some() {
+                        return Err(error("View texture conflicts with authored color texture"));
+                    }
                 }
             }
         }

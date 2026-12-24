@@ -44,6 +44,40 @@ impl Default for Values {
         }
     }
 }
+const ZERO_BITS: u32 = 0.0f32.to_bits();
+const ONE_BITS: u32 = 1.0f32.to_bits();
+const HALF_BITS: u32 = 0.5f32.to_bits();
+
+/// Precomputed bit representation of 5 identity `TextureTransform` slots (offset=0, scale=1,
+/// cos(0)=1, sin(0)=0, tex_coord=0, extra=0), avoiding 10 trig calls per material on the hot path.
+const DEFAULT_TRANSFORM_BITS: [u32; 40] = [
+    ZERO_BITS, ZERO_BITS, ONE_BITS, ONE_BITS, ONE_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS,
+    ZERO_BITS, ONE_BITS, ONE_BITS, ONE_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS,
+    ONE_BITS, ONE_BITS, ONE_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ONE_BITS,
+    ONE_BITS, ONE_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ONE_BITS, ONE_BITS,
+    ONE_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS,
+];
+
+/// Compile-time exact `Values::default().parameters(false)` bits.
+pub(super) const DEFAULT_PARAMETERS: [u32; 52] = [
+    ZERO_BITS, ZERO_BITS, ZERO_BITS, ONE_BITS, ZERO_BITS, HALF_BITS, ZERO_BITS, ONE_BITS, ONE_BITS,
+    ZERO_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ONE_BITS, ONE_BITS, ONE_BITS, ZERO_BITS,
+    ZERO_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ONE_BITS, ONE_BITS, ONE_BITS, ZERO_BITS, ZERO_BITS,
+    ZERO_BITS, ZERO_BITS, ZERO_BITS, ONE_BITS, ONE_BITS, ONE_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS,
+    ZERO_BITS, ZERO_BITS, ONE_BITS, ONE_BITS, ONE_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS,
+    ZERO_BITS, ONE_BITS, ONE_BITS, ONE_BITS, ZERO_BITS, ZERO_BITS, ZERO_BITS,
+];
+
+#[inline]
+fn is_identity_transform(map: &engine_model::TextureTransform) -> bool {
+    map.offset[0].to_bits() == ZERO_BITS
+        && map.offset[1].to_bits() == ZERO_BITS
+        && map.scale[0].to_bits() == ONE_BITS
+        && map.scale[1].to_bits() == ONE_BITS
+        && map.rotation.to_bits() == ZERO_BITS
+        && map.tex_coord == 0
+}
+
 impl Values {
     pub fn authored(value: &RenderMaterialFeatures) -> Self {
         Self::authored_at(value, 0.0)
@@ -140,56 +174,64 @@ impl Values {
             + (if self.terrain_splatmap { 16. } else { 0. })
     }
     pub fn parameters(self, normal_map: bool) -> [u32; 52] {
-        let mut values = [0.; 52];
-        values[..12].copy_from_slice(&[
-            self.emissive[0],
-            self.emissive[1],
-            self.emissive[2],
-            self.normal_scale,
-            self.alpha_mode,
-            self.alpha_cutoff,
-            if normal_map { 1. } else { 0. },
-            // Existing tangents belong to UV0. A transformed/UV1 normal map
-            // derives its tangent frame from the selected transformed UV instead.
-            if self.transforms[1] == engine_model::TextureTransform::default() {
-                1.
-            } else {
-                0.
-            },
-            self.occlusion_strength,
-            match self.shading {
-                engine_model::MaterialShading::Pbr => 0.,
-                engine_model::MaterialShading::Unlit => 1.,
-                engine_model::MaterialShading::Toon => 2.,
-            },
-            0.,
-            0.,
-        ]);
-        for (index, map) in self.transforms.iter().enumerate() {
-            let start = 12 + index * 8;
-            // Pack clearcoat (slots 0..2 -> values[19], values[27]), fabric sheen
-            // (slots 2..4 -> values[35], values[43]), and Fresnel rim (slot 4 -> values[51])
-            // into spare `rotation_set.w` padding lanes, avoiding outline/sprite occlusion.zw.
-            let extra = match index {
-                0 => self.clearcoat,
-                1 => self.clearcoat_roughness,
-                2 => self.sheen,
-                3 => self.sheen_roughness,
-                4 => self.rim,
-                _ => 0.,
-            };
-            values[start..start + 8].copy_from_slice(&[
-                map.offset[0],
-                map.offset[1],
-                map.scale[0],
-                map.scale[1],
-                map.rotation.cos(),
-                map.rotation.sin(),
-                map.tex_coord as f32,
-                extra,
-            ]);
+        let mut bits = [0u32; 52];
+        let all_default_transforms = self.transforms.iter().all(is_identity_transform);
+        bits[0] = self.emissive[0].to_bits();
+        bits[1] = self.emissive[1].to_bits();
+        bits[2] = self.emissive[2].to_bits();
+        bits[3] = self.normal_scale.to_bits();
+        bits[4] = self.alpha_mode.to_bits();
+        bits[5] = self.alpha_cutoff.to_bits();
+        bits[6] = if normal_map { ONE_BITS } else { ZERO_BITS };
+        // Existing tangents belong to UV0. A transformed/UV1 normal map
+        // derives its tangent frame from the selected transformed UV instead.
+        bits[7] = if all_default_transforms
+            || self.transforms[1] == engine_model::TextureTransform::default()
+        {
+            ONE_BITS
+        } else {
+            ZERO_BITS
+        };
+        bits[8] = self.occlusion_strength.to_bits();
+        bits[9] = match self.shading {
+            engine_model::MaterialShading::Pbr => ZERO_BITS,
+            engine_model::MaterialShading::Unlit => ONE_BITS,
+            engine_model::MaterialShading::Toon => 2.0f32.to_bits(),
+        };
+        if all_default_transforms {
+            bits[12..52].copy_from_slice(&DEFAULT_TRANSFORM_BITS);
+            bits[19] = self.clearcoat.to_bits();
+            bits[27] = self.clearcoat_roughness.to_bits();
+            bits[35] = self.sheen.to_bits();
+            bits[43] = self.sheen_roughness.to_bits();
+            bits[51] = self.rim.to_bits();
+            return bits;
         }
-        values.map(f32::to_bits)
+        let extras = [
+            self.clearcoat,
+            self.clearcoat_roughness,
+            self.sheen,
+            self.sheen_roughness,
+            self.rim,
+        ];
+        for (index, (map, extra)) in self.transforms.iter().zip(extras).enumerate() {
+            let start = 12 + index * 8;
+            let (cos_r, sin_r) = if map.rotation.to_bits() == ZERO_BITS {
+                (1.0f32, 0.0f32)
+            } else {
+                let (sin_r, cos_r) = map.rotation.sin_cos();
+                (cos_r, sin_r)
+            };
+            bits[start] = map.offset[0].to_bits();
+            bits[start + 1] = map.offset[1].to_bits();
+            bits[start + 2] = map.scale[0].to_bits();
+            bits[start + 3] = map.scale[1].to_bits();
+            bits[start + 4] = cos_r.to_bits();
+            bits[start + 5] = sin_r.to_bits();
+            bits[start + 6] = (map.tex_coord as f32).to_bits();
+            bits[start + 7] = extra.to_bits();
+        }
+        bits
     }
     pub fn blended(self) -> bool {
         self.alpha_mode == 2.

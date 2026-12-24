@@ -1,9 +1,9 @@
 //! Palette construction and CPU geometry use the same four-weight affine blend as WGSL.
 //! CPU work supports exact deformed picking/bounds; vertex deformation remains on the GPU.
-use super::{Vertex, gpu_bounds, transform::entity_matrix};
+use super::{Vertex, transform::entity_matrix};
 use engine_assets::{AssetNode, AssetSkin};
 use engine_core::{RenderEntity, RenderSkin};
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat4, Vec3};
 use std::ops::{Deref, DerefMut};
 
 pub(super) const MAX_SKIN_BINDINGS: usize = 512;
@@ -90,6 +90,42 @@ pub(super) fn validate_binding<'a>(
     Ok(Some((skin, binding)))
 }
 
+/// Fast invertibility check for a 4x4 bone palette matrix: uses the affine 3x3 cofactor
+/// path when the bottom row is `[0, 0, 0, 1]` (4x fewer FLOPs than a general 4x4 inverse)
+/// and falls back to `matrix.inverse().is_finite()` for projective matrices.
+#[inline]
+fn matrix_inverse_is_finite(matrix: Mat4) -> bool {
+    if !matrix.is_finite() {
+        return false;
+    }
+    if matrix.x_axis.w == 0.0
+        && matrix.y_axis.w == 0.0
+        && matrix.z_axis.w == 0.0
+        && matrix.w_axis.w == 1.0
+    {
+        let x = matrix.x_axis.truncate();
+        let y = matrix.y_axis.truncate();
+        let z = matrix.z_axis.truncate();
+        let w = matrix.w_axis.truncate();
+        let c0 = y.cross(z);
+        let det = x.dot(c0);
+        if !det.is_finite() || det == 0.0 {
+            return false;
+        }
+        let inv_det = 1.0 / det;
+        if !inv_det.is_finite() {
+            return false;
+        }
+        let r0 = c0 * inv_det;
+        let r1 = z.cross(x) * inv_det;
+        let r2 = x.cross(y) * inv_det;
+        let inv_w = Vec3::new(-r0.dot(w), -r1.dot(w), -r2.dot(w));
+        r0.is_finite() && r1.is_finite() && r2.is_finite() && inv_w.is_finite()
+    } else {
+        matrix.inverse().is_finite()
+    }
+}
+
 /// Compute only the active `joint_worlds.len()` skin matrices directly into reusable `out_mat4`
 /// and (optionally) packed raw GPU staging `out_raw`, avoiding any 16 KiB stack allocations.
 pub(super) fn write_palette_matrices(
@@ -108,7 +144,7 @@ pub(super) fn write_palette_matrices(
     for (index, (joint_world, bind)) in joint_worlds.iter().zip(inv_binds).enumerate() {
         let matrix =
             inverse_mesh * Mat4::from_cols_array_2d(joint_world) * Mat4::from_cols_array_2d(bind);
-        if !matrix.is_finite() || !matrix.inverse().is_finite() {
+        if !matrix_inverse_is_finite(matrix) {
             return Err(format!(
                 "Skin palette joint {index} is nonfinite or singular"
             ));
@@ -133,6 +169,8 @@ pub(super) fn conservative_world_bounds(
     if !local_min.is_finite() || !local_max.is_finite() || joint_worlds.is_empty() {
         return None;
     }
+    let local_center = (local_min + local_max) * 0.5;
+    let local_half = (local_max - local_min).abs() * 0.5;
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     for (joint_world, bind) in joint_worlds.iter().zip(inv_binds) {
@@ -140,7 +178,12 @@ pub(super) fn conservative_world_bounds(
         if !world_skin.is_finite() {
             return None;
         }
-        let (jmin, jmax) = gpu_bounds::transform_aabb(local_min, local_max, world_skin);
+        let world_center = world_skin.transform_point3(local_center);
+        let world_half = world_skin.x_axis.truncate().abs() * local_half.x
+            + world_skin.y_axis.truncate().abs() * local_half.y
+            + world_skin.z_axis.truncate().abs() * local_half.z;
+        let jmin = world_center - world_half;
+        let jmax = world_center + world_half;
         if !jmin.is_finite() || !jmax.is_finite() {
             return None;
         }
@@ -202,16 +245,31 @@ pub(super) fn blend(vertex: &Vertex, palette: &[Mat4]) -> Mat4 {
         + joint_matrix(palette, vertex.joints[3]) * vertex.weights[3]
 }
 
+#[inline]
 fn validate_linear(skin: Mat4) -> Result<(), String> {
     // Inverse-transpose of the blended linear transform is used in the shader.
     // A collapsed blend has no well-defined surface normal: reject the pose instead
     // of emitting NaNs or silently displaying undeformed/rest geometry.
-    let linear = Mat3::from_mat4(skin);
-    let determinant = linear.determinant();
-    if !skin.is_finite()
-        || !determinant.is_finite()
-        || determinant.abs() < 1e-12
-        || !linear.inverse().is_finite()
+    if !skin.is_finite() {
+        return Err(
+            "Skin blend is singular or ill-conditioned (absolute determinant below 1e-12)".into(),
+        );
+    }
+    let x = skin.x_axis.truncate();
+    let y = skin.y_axis.truncate();
+    let z = skin.z_axis.truncate();
+    let c0 = y.cross(z);
+    let determinant = x.dot(c0);
+    if !determinant.is_finite() || determinant.abs() < 1e-12 {
+        return Err(
+            "Skin blend is singular or ill-conditioned (absolute determinant below 1e-12)".into(),
+        );
+    }
+    let inv_det = 1.0 / determinant;
+    if !inv_det.is_finite()
+        || !(c0 * inv_det).is_finite()
+        || !(z.cross(x) * inv_det).is_finite()
+        || !(x.cross(y) * inv_det).is_finite()
     {
         return Err(
             "Skin blend is singular or ill-conditioned (absolute determinant below 1e-12)".into(),
@@ -220,11 +278,31 @@ fn validate_linear(skin: Mat4) -> Result<(), String> {
     Ok(())
 }
 
+struct BlendCache {
+    valid: bool,
+    joints: [u16; 4],
+    weight_bits: [u32; 4],
+    skin: Mat4,
+}
+
+impl BlendCache {
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            valid: false,
+            joints: [0; 4],
+            weight_bits: [0; 4],
+            skin: Mat4::IDENTITY,
+        }
+    }
+}
+
 #[inline]
 fn deform_local(
     vertex: &Vertex,
     palette: &[Mat4],
     joint_valid: &mut [u8; engine_assets::MAX_JOINTS],
+    blend_cache: &mut BlendCache,
 ) -> Result<Vec3, String> {
     // Single-bone vertices avoid the 4-matrix blend and validate each joint's
     // linear inverse at most once across the primitive.
@@ -243,8 +321,19 @@ fn deform_local(
         }
         return Ok(matrix.transform_point3(vertex.position.into()));
     }
+    let weight_bits = vertex.weights.map(f32::to_bits);
+    if blend_cache.valid
+        && blend_cache.joints == vertex.joints
+        && blend_cache.weight_bits == weight_bits
+    {
+        return Ok(blend_cache.skin.transform_point3(vertex.position.into()));
+    }
     let skin = blend(vertex, palette);
     validate_linear(skin)?;
+    blend_cache.valid = true;
+    blend_cache.joints = vertex.joints;
+    blend_cache.weight_bits = weight_bits;
+    blend_cache.skin = skin;
     Ok(skin.transform_point3(vertex.position.into()))
 }
 
@@ -275,10 +364,11 @@ fn positions_impl(
             PARALLEL_SKIN_MIN_CHUNK,
             |start, out_chunk| -> Result<(), String> {
                 let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+                let mut blend_cache = BlendCache::new();
                 for (offset, out) in out_chunk.iter_mut().enumerate() {
                     let vertex = &vertices[start + offset];
                     let local = if let Some(palette) = palette {
-                        deform_local(vertex, palette, &mut joint_valid)?
+                        deform_local(vertex, palette, &mut joint_valid, &mut blend_cache)?
                     } else {
                         vertex.position.into()
                     };
@@ -295,9 +385,10 @@ fn positions_impl(
     }
     let mut result = Vec::with_capacity(vertices.len());
     let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+    let mut blend_cache = BlendCache::new();
     for vertex in vertices {
         let local = if let Some(palette) = palette {
-            deform_local(vertex, palette, &mut joint_valid)?
+            deform_local(vertex, palette, &mut joint_valid, &mut blend_cache)?
         } else {
             vertex.position.into()
         };
@@ -335,9 +426,10 @@ fn positions_bounds_impl(
                 let mut min = Vec3::splat(f32::INFINITY);
                 let mut max = Vec3::splat(f32::NEG_INFINITY);
                 let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+                let mut blend_cache = BlendCache::new();
                 for vertex in &vertices[start..end] {
                     let local = if let Some(palette) = palette {
-                        deform_local(vertex, palette, &mut joint_valid)?
+                        deform_local(vertex, palette, &mut joint_valid, &mut blend_cache)?
                     } else {
                         vertex.position.into()
                     };
@@ -362,9 +454,10 @@ fn positions_bounds_impl(
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+    let mut blend_cache = BlendCache::new();
     for vertex in vertices {
         let local = if let Some(palette) = palette {
-            deform_local(vertex, palette, &mut joint_valid)?
+            deform_local(vertex, palette, &mut joint_valid, &mut blend_cache)?
         } else {
             vertex.position.into()
         };
@@ -404,8 +497,9 @@ fn validate_skin_impl(
             PARALLEL_SKIN_MIN_CHUNK,
             |start, end| -> Result<(), String> {
                 let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+                let mut blend_cache = BlendCache::new();
                 for vertex in &vertices[start..end] {
-                    let local = deform_local(vertex, palette, &mut joint_valid)?;
+                    let local = deform_local(vertex, palette, &mut joint_valid, &mut blend_cache)?;
                     if !model.transform_point3(local).is_finite() {
                         return Err("Deformed mesh position is nonfinite".into());
                     }
@@ -415,8 +509,9 @@ fn validate_skin_impl(
         );
     }
     let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+    let mut blend_cache = BlendCache::new();
     for vertex in vertices {
-        let local = deform_local(vertex, palette, &mut joint_valid)?;
+        let local = deform_local(vertex, palette, &mut joint_valid, &mut blend_cache)?;
         if !model.transform_point3(local).is_finite() {
             return Err("Deformed mesh position is nonfinite".into());
         }

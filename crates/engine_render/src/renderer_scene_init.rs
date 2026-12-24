@@ -799,6 +799,7 @@ impl SceneRenderer {
             allocations: 1,
             allocation_bytes: prepared.bytes,
             prepared: vec![Rc::new(prepared)],
+            last_prepared_index: 0,
             generation: 0,
             pending_bytes: 0,
         }));

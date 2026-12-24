@@ -29,6 +29,9 @@ pub(super) struct ShadowSceneData<'a> {
     pub(super) batches: &'a [Batch],
     pub(super) instances: &'a [Instance],
     pub(super) instance_world_bounds: &'a [(Vec3, Vec3)],
+    /// Pre-extracted directional + local shadow frustum planes when already computed
+    /// for skin visibility culling (layout: `[dir_0, (dir_1 if cascade_count==2), local_0..]`).
+    pub(super) precomputed_frustums: &'a [gpu_bounds::FrustumPlanes],
 }
 
 pub(super) struct ShadowPassScratch<'a> {
@@ -66,15 +69,9 @@ impl SceneRenderer {
             {
                 (cached.lights, cached.light_count, cached.local_plan.clone())
             } else {
-                let (mut lights, light_count) = lighting::extract(entities).map_err(error)?;
-                let local_plan = if light_count > 0 {
-                    local_shadows::plan(entities, &mut lights).map_err(error)?
-                } else {
-                    local_shadows::Plan {
-                        projections: [Mat4::IDENTITY.to_cols_array_2d(); local_shadows::MAX_FACES],
-                        faces: 0,
-                    }
-                };
+                let slice = &entities[presence.first_light.min(entities.len())..];
+                let (lights, light_count, local_plan) =
+                    lighting::extract_with_local_plan(slice).map_err(error)?;
                 self.frame_lights = Some(FrameLightsCache {
                     entities_ptr,
                     entities_len,
@@ -459,6 +456,7 @@ impl SceneRenderer {
             batches,
             instances,
             instance_world_bounds,
+            precomputed_frustums,
         } = scene;
         let ShadowPassScratch {
             visible_shadow,
@@ -573,7 +571,10 @@ impl SceneRenderer {
                     dir_hit[c] = Some((cached.culled_draws, cached.culled_instances));
                     continue;
                 }
-                let frustum = gpu_bounds::FrustumPlanes::new(projection);
+                let frustum = precomputed_frustums
+                    .get(c)
+                    .copied()
+                    .unwrap_or_else(|| gpu_bounds::FrustumPlanes::new(projection));
                 let (bvh_culled_draws, bvh_culled_instances) =
                     self.scene_bvh
                         .query_shadow_batches(&frustum, batches, visible_shadow);
@@ -614,7 +615,10 @@ impl SceneRenderer {
                     continue;
                 }
                 let projection = Mat4::from_cols_array_2d(&raw_proj);
-                let frustum = gpu_bounds::FrustumPlanes::new(projection);
+                let frustum = precomputed_frustums
+                    .get(plan.cascade_count as usize + index)
+                    .copied()
+                    .unwrap_or_else(|| gpu_bounds::FrustumPlanes::new(projection));
                 let (bvh_culled_draws, bvh_culled_instances) =
                     self.scene_bvh
                         .query_shadow_batches(&frustum, batches, visible_shadow);

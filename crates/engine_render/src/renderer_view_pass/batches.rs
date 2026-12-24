@@ -443,9 +443,11 @@ pub(in crate::renderer) fn compute_batch_world_bounds(
     instance_world_bounds: &mut Vec<(Vec3, Vec3)>,
 ) -> (Vec3, Vec3) {
     let (lmin, lmax) = local_bounds;
+    let center = (lmin + lmax) * 0.5;
+    let half = (lmax - lmin).abs() * 0.5;
     let slice = &instances[start..end];
     if slice.len() == 1 {
-        return gpu_bounds::transform_aabb(lmin, lmax, Mat4::from_cols_array_2d(&slice[0].model));
+        return gpu_bounds::transform_aabb_center_half(center, half, &slice[0].model);
     }
     if instance_world_bounds.len() < end {
         instance_world_bounds.resize(end, (Vec3::ZERO, Vec3::ZERO));
@@ -454,16 +456,13 @@ pub(in crate::renderer) fn compute_batch_world_bounds(
     if slice.len() >= 4_096 && crate::parallel::worker_count() > 1 {
         crate::parallel::for_each_chunk_mut(out, 1_024, |offset, chunk| {
             for (i, dst) in chunk.iter_mut().enumerate() {
-                *dst = gpu_bounds::transform_aabb(
-                    lmin,
-                    lmax,
-                    Mat4::from_cols_array_2d(&slice[offset + i].model),
-                );
+                *dst =
+                    gpu_bounds::transform_aabb_center_half(center, half, &slice[offset + i].model);
             }
         });
     } else {
         for (dst, inst) in out.iter_mut().zip(slice) {
-            *dst = gpu_bounds::transform_aabb(lmin, lmax, Mat4::from_cols_array_2d(&inst.model));
+            *dst = gpu_bounds::transform_aabb_center_half(center, half, &inst.model);
         }
     }
     let mut bmin = Vec3::splat(f32::INFINITY);
@@ -475,6 +474,14 @@ pub(in crate::renderer) fn compute_batch_world_bounds(
     (bmin, bmax)
 }
 
+#[inline(always)]
+fn f32_total_key(v: f32) -> u32 {
+    let bits = v.to_bits();
+    let mask = (((bits as i32) >> 31) as u32) | 0x8000_0000;
+    bits ^ mask
+}
+
+#[inline]
 fn batch_nearest_dist_sq(bounds: Option<(Vec3, Vec3)>, eye: Vec3) -> f32 {
     let Some((bmin, bmax)) = bounds else {
         return f32::INFINITY;
@@ -493,28 +500,35 @@ fn batch_nearest_dist_sq(bounds: Option<(Vec3, Vec3)>, eye: Vec3) -> f32 {
 
 /// Sort a pre-culled visible opaque batch list front-to-back by squared distance from `eye`
 /// to each batch's nearest AABB point, preserving original batch index order on ties.
-/// Skinned batches quantize distance into coarse front-to-back bands so minor bone sway
-/// does not permute equal-depth characters and thrash `OpaqueBundleCache`.
-pub(in crate::renderer) fn order_visible_opaque_batches_front_to_back(
+/// Precomputes compact 64-bit sort keys `(f32_total_key(dist) << 32) | (batch_idx << 1) | inside`
+/// into reusable `sort_keys` so the O(N log N) sort runs entirely in L1 cache with zero indirect
+/// `Batch` lookups, zero `sqrt()` calls inside the comparator, and zero heap allocations.
+pub(in crate::renderer) fn order_visible_opaque_batches_front_to_back_with_scratch(
     batches: &[Batch],
     eye: Vec3,
     visible: &mut [(usize, bool)],
+    sort_keys: &mut Vec<u64>,
 ) {
-    if visible.len() > 1 {
-        let sort_key = |batch: &Batch| {
-            let d = batch_nearest_dist_sq(batch.world_bounds, eye);
-            if batch.skin.is_some() && d.is_finite() {
-                let band = (d.sqrt() * 0.25).floor();
-                band * band * 16.0
-            } else {
-                d
-            }
-        };
-        visible.sort_unstable_by(|&(a, _), &(b, _)| {
-            let da = sort_key(&batches[a]);
-            let db = sort_key(&batches[b]);
-            da.total_cmp(&db).then_with(|| a.cmp(&b))
-        });
+    if visible.len() <= 1 {
+        return;
+    }
+    debug_assert!(batches.len() <= (1usize << 31));
+    sort_keys.clear();
+    sort_keys.reserve(visible.len());
+    for &(batch_idx, is_inside) in visible.iter() {
+        let batch = &batches[batch_idx];
+        let mut d = batch_nearest_dist_sq(batch.world_bounds, eye);
+        if batch.skin.is_some() && d.is_finite() {
+            let band = (d.sqrt() * 0.25).floor();
+            d = band * band * 16.0;
+        }
+        let packed =
+            (u64::from(f32_total_key(d)) << 32) | ((batch_idx as u64) << 1) | u64::from(is_inside);
+        sort_keys.push(packed);
+    }
+    sort_keys.sort_unstable();
+    for (dst, &packed) in visible.iter_mut().zip(sort_keys.iter()) {
+        *dst = (((packed as u32) >> 1) as usize, (packed & 1) != 0);
     }
 }
 
@@ -939,35 +953,37 @@ impl SceneRenderer {
                 light_projection_hash: 0,
                 debug_overlay_flags,
             };
-            let slot = if let Some(hit) = self.opaque_bundles.find_hit(&header, bundle_ops) {
-                hit
-            } else {
-                let bundle = {
-                    let programs = self.programs.borrow();
-                    let mut bundle_encoder = self.device.create_render_bundle_encoder(
-                        &wgpu::RenderBundleEncoderDescriptor {
+            let slot = match self.opaque_bundles.find_hit_or_hash(&header, bundle_ops) {
+                Ok(hit) => hit,
+                Err(ops_hash) => {
+                    let bundle = {
+                        let programs = self.programs.borrow();
+                        let mut bundle_encoder = self.device.create_render_bundle_encoder(
+                            &wgpu::RenderBundleEncoderDescriptor {
+                                label: Some("Cached static opaque scene bundle"),
+                                color_formats: pass_mode.color_formats(),
+                                depth_stencil: pass_mode.depth_stencil(),
+                                sample_count: header.sample_count,
+                                multiview: None,
+                            },
+                        );
+                        record_opaque_ops_impl!(
+                            bundle,
+                            bundle_encoder,
+                            self,
+                            programs,
+                            ctx.batches,
+                            ctx.mode,
+                            bundle_ops,
+                            bundle_op_batches
+                        );
+                        bundle_encoder.finish(&wgpu::RenderBundleDescriptor {
                             label: Some("Cached static opaque scene bundle"),
-                            color_formats: pass_mode.color_formats(),
-                            depth_stencil: pass_mode.depth_stencil(),
-                            sample_count: header.sample_count,
-                            multiview: None,
-                        },
-                    );
-                    record_opaque_ops_impl!(
-                        bundle,
-                        bundle_encoder,
-                        self,
-                        programs,
-                        ctx.batches,
-                        ctx.mode,
-                        bundle_ops,
-                        bundle_op_batches
-                    );
-                    bundle_encoder.finish(&wgpu::RenderBundleDescriptor {
-                        label: Some("Cached static opaque scene bundle"),
-                    })
-                };
-                self.opaque_bundles.insert(header, bundle_ops, bundle)
+                        })
+                    };
+                    self.opaque_bundles
+                        .insert_with_hash(header, bundle_ops, ops_hash, bundle)
+                }
             };
             pass.execute_bundles(std::iter::once(self.opaque_bundles.bundle(slot)));
         } else {
@@ -1362,35 +1378,37 @@ impl SceneRenderer {
                 light_projection_hash: render_bundle::hash_mat4(work.projection),
                 debug_overlay_flags: 0,
             };
-            let slot = if let Some(hit) = self.opaque_bundles.find_hit(&header, bundle_ops) {
-                hit
-            } else {
-                let bundle = {
-                    let programs = self.programs.borrow();
-                    let mut bundle_encoder = self.device.create_render_bundle_encoder(
-                        &wgpu::RenderBundleEncoderDescriptor {
+            let slot = match self.opaque_bundles.find_hit_or_hash(&header, bundle_ops) {
+                Ok(hit) => hit,
+                Err(ops_hash) => {
+                    let bundle = {
+                        let programs = self.programs.borrow();
+                        let mut bundle_encoder = self.device.create_render_bundle_encoder(
+                            &wgpu::RenderBundleEncoderDescriptor {
+                                label: Some("Cached shadow caster bundle"),
+                                color_formats: pass_mode.color_formats(),
+                                depth_stencil: pass_mode.depth_stencil(),
+                                sample_count: header.sample_count,
+                                multiview: None,
+                            },
+                        );
+                        record_shadow_ops_impl!(
+                            bundle,
+                            bundle_encoder,
+                            self,
+                            programs,
+                            batches,
+                            work.slot,
+                            bundle_ops,
+                            bundle_op_batches
+                        );
+                        bundle_encoder.finish(&wgpu::RenderBundleDescriptor {
                             label: Some("Cached shadow caster bundle"),
-                            color_formats: pass_mode.color_formats(),
-                            depth_stencil: pass_mode.depth_stencil(),
-                            sample_count: header.sample_count,
-                            multiview: None,
-                        },
-                    );
-                    record_shadow_ops_impl!(
-                        bundle,
-                        bundle_encoder,
-                        self,
-                        programs,
-                        batches,
-                        work.slot,
-                        bundle_ops,
-                        bundle_op_batches
-                    );
-                    bundle_encoder.finish(&wgpu::RenderBundleDescriptor {
-                        label: Some("Cached shadow caster bundle"),
-                    })
-                };
-                self.opaque_bundles.insert(header, bundle_ops, bundle)
+                        })
+                    };
+                    self.opaque_bundles
+                        .insert_with_hash(header, bundle_ops, ops_hash, bundle)
+                }
             };
             pass.execute_bundles(std::iter::once(self.opaque_bundles.bundle(slot)));
         } else {
@@ -1508,9 +1526,8 @@ impl SceneRenderer {
             _ => a.cmp(&b),
         }
     }
-    pub(super) fn cmp_material_key(
+    pub(super) fn cmp_material_key_after_program(
         &self,
-        programs: &program_gpu::Cache,
         a: &MaterialKey,
         b: &MaterialKey,
     ) -> std::cmp::Ordering {
@@ -1525,21 +1542,11 @@ impl SceneRenderer {
         if ord != Ordering::Equal {
             return ord;
         }
-        if a.program != b.program {
-            let ord = match (a.program, b.program) {
-                (Some(pa), Some(pb)) => programs
-                    .programs
-                    .key_of(pa)
-                    .cmp(programs.programs.key_of(pb)),
-                _ => a.program.cmp(&b.program),
-            };
+        if a.program.is_some() || a.program_parameters[32] != 0 || b.program_parameters[32] != 0 {
+            let ord = a.program_parameters.cmp(&b.program_parameters);
             if ord != Ordering::Equal {
                 return ord;
             }
-        }
-        let ord = a.program_parameters.cmp(&b.program_parameters);
-        if ord != Ordering::Equal {
-            return ord;
         }
         for (ta, tb) in a.program_textures.iter().zip(&b.program_textures) {
             let ord = self.cmp_texture_key(*ta, *tb);
@@ -1559,9 +1566,11 @@ impl SceneRenderer {
         if ord != Ordering::Equal {
             return ord;
         }
-        let ord = a.environment_parameters.cmp(&b.environment_parameters);
-        if ord != Ordering::Equal {
-            return ord;
+        if a.environment_texture != TextureKey::White || a.lightmap_texture != TextureKey::White {
+            let ord = a.environment_parameters.cmp(&b.environment_parameters);
+            if ord != Ordering::Equal {
+                return ord;
+            }
         }
         let ord = a.toon_parameters.cmp(&b.toon_parameters);
         if ord != Ordering::Equal {

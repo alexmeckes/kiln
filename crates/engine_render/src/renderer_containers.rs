@@ -162,7 +162,7 @@ pub(super) enum Geometry {
 pub(super) enum TextureKey {
     White,
     External(TextureId),
-    Embedded(MeshId, usize),
+    Embedded(MeshId, u32),
     View(ViewTextureId),
 }
 pub(super) struct GpuTexture {
@@ -250,9 +250,13 @@ pub(super) struct ResolvedProgram {
     pub(super) parameters: [u32; 64],
     pub(super) textures: [TextureKey; 4],
     pub(super) data: [bool; 4],
+    pub(super) has_vertex: bool,
 }
 impl MaterialKey {
-    pub(super) fn new(textures: [TextureKey; 5], parameters: [u32; 52]) -> Self {
+    pub(super) const DEFAULT: Self =
+        Self::new([TextureKey::White; 5], material::DEFAULT_PARAMETERS);
+
+    pub(super) const fn new(textures: [TextureKey; 5], parameters: [u32; 52]) -> Self {
         Self {
             textures,
             parameters,
@@ -661,11 +665,13 @@ pub(super) struct EntityPresence {
     pub(super) procedural_mesh: bool,
     pub(super) terrain: bool,
     pub(super) render_pipeline: bool,
+    pub(super) render_pipeline_count: u32,
     pub(super) view_texture: bool,
     pub(super) decal: bool,
     pub(super) instance_set: bool,
     pub(super) instance_burst: bool,
     pub(super) light: bool,
+    pub(super) first_light: usize,
     pub(super) light2d: bool,
     pub(super) sprite_or_tilemap: bool,
     pub(super) environment: bool,
@@ -677,8 +683,11 @@ pub(super) struct EntityPresence {
 }
 impl EntityPresence {
     pub(super) fn scan(entities: &[RenderEntity]) -> Self {
-        let mut p = Self::default();
-        for e in entities {
+        let mut p = Self {
+            first_light: entities.len(),
+            ..Self::default()
+        };
+        for (idx, e) in entities.iter().enumerate() {
             p.lod |= e.lod.is_some();
             p.mesh_lod |= e.mesh_lod.is_some();
             p.skin |= e.skin.is_some();
@@ -688,12 +697,20 @@ impl EntityPresence {
             p.gpu_particle_state |= e.gpu_particle_state.is_some();
             p.procedural_mesh |= e.procedural_mesh.is_some();
             p.terrain |= e.terrain.is_some();
-            p.render_pipeline |= e.render_pipeline.is_some();
+            if e.render_pipeline.is_some() {
+                p.render_pipeline = true;
+                p.render_pipeline_count = p.render_pipeline_count.saturating_add(1);
+            }
             p.view_texture |= e.view_texture.is_some();
             p.decal |= e.decal.is_some();
             p.instance_set |= e.instance_set.is_some();
             p.instance_burst |= e.instance_burst.is_some();
-            p.light |= e.light.is_some();
+            if e.light.is_some() {
+                if !p.light {
+                    p.first_light = idx;
+                }
+                p.light = true;
+            }
             p.light2d |= e.light2d.is_some()
                 || e.light2d_environment.is_some()
                 || e.light2d_occluder.is_some()
@@ -1108,9 +1125,12 @@ pub(super) struct ShadowFrustumWork {
 pub(super) struct ViewContainers {
     pub(super) group_map: FastMap<GroupKey, usize>,
     pub(super) group_keys: Vec<GroupKey>,
+    pub(super) group_material_ids: Vec<u32>,
     pub(super) group_lists: GroupListPool,
     pub(super) group_order: Vec<usize>,
     pub(super) visible_opaque: Vec<(usize, bool)>,
+    pub(super) opaque_sort_keys: Vec<u64>,
+    pub(super) lod_bucket_indices: [Vec<usize>; MAX_BATCH_LODS],
     pub(super) visible_shadow_batches: Vec<(usize, bool)>,
     pub(super) shadow_frustum_visible: Vec<(usize, bool)>,
     pub(super) shadow_frustums: Vec<ShadowFrustumWork>,
@@ -1164,6 +1184,7 @@ impl ViewContainers {
     pub(super) fn recycle_with_preserved(&mut self, preserve: Option<(usize, usize)>) {
         self.group_map.clear();
         self.group_keys.clear();
+        self.group_material_ids.clear();
         self.group_lists.recycle(staging::PER_BUFFER_LIMIT);
         self.group_order.clear();
         self.visible_opaque.clear();
@@ -1171,6 +1192,17 @@ impl ViewContainers {
             > staging::PER_BUFFER_LIMIT
         {
             self.visible_opaque = Vec::new();
+        }
+        self.opaque_sort_keys.clear();
+        if self.opaque_sort_keys.capacity() * std::mem::size_of::<u64>() > staging::PER_BUFFER_LIMIT
+        {
+            self.opaque_sort_keys = Vec::new();
+        }
+        for bucket in &mut self.lod_bucket_indices {
+            bucket.clear();
+            if bucket.capacity() * std::mem::size_of::<usize>() > staging::PER_BUFFER_LIMIT {
+                *bucket = Vec::new();
+            }
         }
         self.visible_shadow_batches.clear();
         if self.visible_shadow_batches.capacity() * std::mem::size_of::<(usize, bool)>()
