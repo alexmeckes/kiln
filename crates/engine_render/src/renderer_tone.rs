@@ -427,26 +427,8 @@ impl Tone {
     }
 
     /// Record SSAO/contact shadows, bloom, DoF, tone mapping, game-feel post FX, the optional LUT
-    /// grade and FXAA for one target; returns the pass count.
-    pub fn process(
-        &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        bindings: &Bindings,
-        params: &ToneParams<'_>,
-    ) -> usize {
-        self.process_with_lighting(
-            queue,
-            encoder,
-            bindings,
-            params,
-            DEFAULT_CONTACT_SUN_DIR,
-            None,
-        )
-    }
-
-    /// Record post-processing with an explicit world-space sun direction (pointing toward the sun)
-    /// and optional view-projection matrix for depth-raymarched screen-space contact shadows.
+    /// grade and FXAA for one target with an explicit world-space sun direction (pointing toward
+    /// the sun) and optional view-projection matrix; returns the pass count.
     pub(super) fn process_with_lighting(
         &self,
         queue: &wgpu::Queue,

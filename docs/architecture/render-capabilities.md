@@ -480,3 +480,15 @@ clearcoat crystal materials (`clearcoat: 0.85`, `clearcoat_roughness: 0.08`),
 Fresnel rim sentinel accent (`rim: 0.65`), soft-knee HDR bloom (`knee: 0.35`),
 CAS-lite `sharpen: 0.2`, IGN `dither: true`, and live `engine.script@1` entities
 together.
+
+## Hardware 4× MSAA, HDR GGX Split-Sum IBL, Translucency/Transmission, Bokeh DoF & Contact Shadows
+
+Wave 17 extends the portable WebGPU + WebGL2 GLSL ES 300 pipeline with five opt-in visual capabilities (all omitted on serialization at their defaults so existing scenes remain 100% bit-exact):
+
+- **4× Hardware MSAA (`engine.render_pipeline@1.msaa`)**: set `msaa: 4` (default `1`) to render opaque, cutout, sky, sprite, trail, decal, particle, and blended passes into 4× multisampled `color_msaa`/`depth_msaa` attachments resolved into the target color buffer (lazily allocating 4× pipelines on demand so `msaa: 1` incurs zero overhead; incompatible with pixel mode and weighted OIT; gracefully falls back to `1` on adapters lacking 4× format support and reports actual `msaa_samples` in `capabilities_json()`).
+- **Radiance `.hdr` Loader & Pre-Filtered GGX Split-Sum IBL (`engine_assets::hdr`, `SceneRenderer::admit_hdr_environment`)**: pure-Rust zero-dependency Radiance RGBE `.hdr` decoder (uncompressed, legacy RLE, and adaptive new-style RLE; bounded to 32 MiB and 4096×2048) paired with a deterministic 2D GGX BRDF integration LUT (`@group(2) @binding(27..=28)`), linear HDR spherical-harmonics irradiance (`analyze_hdr`), and importance-sampled GGX roughness-prefiltered equirectangular mip chains (`Rgba16Float` when filterable, RGBM `Rgba8Unorm` fallback otherwise).
+- **Backlit Subsurface Translucency & Physical Glass/Water Transmission (`engine.material@1`)**:
+  - `translucency` (`0.0..=1.0`, default `0.0`): view-dependent backlit subsurface scattering across directional and local lights for foliage, skin, wax, and crystal.
+  - `transmission` (`0.0..=1.0`, default `0.0`) & `ior` (`1.0..=2.5`, default `1.5`): physical dielectric Fresnel `F0 = ((ior - 1)/(ior + 1))^2`, refracted environment/sky sampling (`refract(-V, N, 1/ior)`) with Beer-Lambert color absorption, and grazing Fresnel alpha modulation.
+- **Linear-HDR Bokeh Depth of Field (`post.dof`)**: `DofSettings { enabled, focus_distance, focus_range, max_blur }` performs a 12-tap IGN-rotated Vogel-disc bokeh gather in linear HDR space before tone mapping with depth-aware foreground-bleed protection.
+- **Depth-Raymarched Screen-Space Contact Shadows (`post.contact_shadows`)**: `ContactShadowSettings { enabled, length, thickness, intensity }` marches 8 IGN-jittered depth-buffer steps from each visible surface toward the active directional sun (`-light_direction`), grounding characters and props across elevated decks, stairs, and terrain without shadow-map peter-panning.
