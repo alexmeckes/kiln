@@ -121,11 +121,31 @@ pub(super) enum FrustumContainment {
 pub(super) type RawGpuPlane = ([f32; 4], [f32; 3], [f32; 4]);
 
 #[derive(Clone, Copy)]
+struct PackedPlane {
+    xyz: DVec3,
+    w: f64,
+    abs_xyz: DVec3,
+    abs_sum_xyz: DVec3,
+    abs_sum_w: f64,
+}
+
+impl PackedPlane {
+    const ZERO: Self = Self {
+        xyz: DVec3::ZERO,
+        w: 0.0,
+        abs_xyz: DVec3::ZERO,
+        abs_sum_xyz: DVec3::ZERO,
+        abs_sum_w: 0.0,
+    };
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct FrustumPlanes {
     finite: bool,
     /// Precomputed `(plane = a + b, plane.xyz.abs(), a.abs() + b.abs())` per frustum face
-    /// so every `classify_aabb` avoids recomputing 18 `DVec4` additions and `abs()` ops.
-    planes: [(DVec4, DVec3, DVec4); 6],
+    /// stored as flat `(xyz, w)` components so every `classify_aabb` avoids recomputing
+    /// `DVec4` additions, `abs()`, and homogeneous `.extend(1.0)` padding.
+    planes: [PackedPlane; 6],
 }
 
 impl FrustumPlanes {
@@ -133,14 +153,21 @@ impl FrustumPlanes {
         if !projection.is_finite() {
             return Self {
                 finite: false,
-                planes: [(DVec4::ZERO, DVec3::ZERO, DVec4::ZERO); 6],
+                planes: [PackedPlane::ZERO; 6],
             };
         }
         let m = DMat4::from_cols_array(&projection.to_cols_array().map(f64::from)).transpose();
         let rows = [m.x_axis, m.y_axis, m.z_axis, m.w_axis];
         let pack = |a: DVec4, b: DVec4| {
             let plane = a + b;
-            (plane, plane.truncate().abs(), a.abs() + b.abs())
+            let abs_sum = a.abs() + b.abs();
+            PackedPlane {
+                xyz: plane.truncate(),
+                w: plane.w,
+                abs_xyz: plane.truncate().abs(),
+                abs_sum_xyz: abs_sum.truncate(),
+                abs_sum_w: abs_sum.w,
+            }
         };
         // WebGPU homogeneous clipping: -w<=x,y<=w and 0<=z<=w.
         Self {
@@ -159,66 +186,24 @@ impl FrustumPlanes {
     /// Conservative AABB-vs-frustum classification. Non-finite bounds or frusta
     /// fail open to `Intersecting` so uncertain math never drops a caster or skips
     /// per-instance culling erroneously.
+    #[inline]
     pub(super) fn classify_aabb(&self, min: glam::Vec3, max: glam::Vec3) -> FrustumContainment {
         if !self.finite || !min.is_finite() || !max.is_finite() {
             return FrustumContainment::Intersecting;
         }
         let min_d = min.as_dvec3();
         let max_d = max.as_dvec3();
-        Bounds {
-            center: (min_d + max_d) * 0.5,
-            half: (max_d - min_d).abs() * 0.5,
-        }
-        .classify_in(self)
+        self.classify_finite_bounds((min_d + max_d) * 0.5, (max_d - min_d).abs() * 0.5)
     }
 
-    /// Conservative AABB-vs-frustum intersection test. Non-finite bounds or
-    /// frusta always return `true` so uncertain math can never drop a caster.
-    pub(super) fn intersects_aabb(&self, min: glam::Vec3, max: glam::Vec3) -> bool {
-        self.classify_aabb(min, max) != FrustumContainment::Outside
-    }
-
-    /// Export the 6 frustum planes in `f32` for GPU compute frustum culling.
-    pub(super) fn gpu_planes(&self) -> (bool, [RawGpuPlane; 6]) {
-        let planes = std::array::from_fn(|i| {
-            let (plane, abs_plane, abs_sum) = self.planes[i];
-            (
-                plane.as_vec4().to_array(),
-                abs_plane.as_vec3().to_array(),
-                abs_sum.as_vec4().to_array(),
-            )
-        });
-        (self.finite, planes)
-    }
-}
-
-/// Exact Arvo transform of a local-space AABB by an arbitrary affine 4x4 matrix.
-pub(super) fn transform_aabb(
-    local_min: glam::Vec3,
-    local_max: glam::Vec3,
-    model: Mat4,
-) -> (glam::Vec3, glam::Vec3) {
-    let center = (local_min + local_max) * 0.5;
-    let half = (local_max - local_min).abs() * 0.5;
-    let world_center = model.transform_point3(center);
-    let world_half = model.x_axis.truncate().abs() * half.x
-        + model.y_axis.truncate().abs() * half.y
-        + model.z_axis.truncate().abs() * half.z;
-    (world_center - world_half, world_center + world_half)
-}
-
-impl Bounds {
-    fn classify_in(self, frustum: &FrustumPlanes) -> FrustumContainment {
-        if !self.center.is_finite() || !self.half.is_finite() || !frustum.finite {
-            return FrustumContainment::Intersecting; // Uncertain math must never hide an effect.
-        }
-        let center4 = self.center.extend(1.);
-        let abs_extent4 = (self.center.abs() + self.half).extend(1.);
+    #[inline]
+    fn classify_finite_bounds(&self, center: DVec3, half: DVec3) -> FrustumContainment {
+        let abs_extent = center.abs() + half;
         let mut all_inside = true;
-        for &(plane, abs_plane_xyz, abs_sum) in &frustum.planes {
-            let center_dot = plane.dot(center4);
-            let extent = abs_plane_xyz.dot(self.half);
-            let magnitude = abs_sum.dot(abs_extent4);
+        for plane in &self.planes {
+            let center_dot = plane.xyz.dot(center) + plane.w;
+            let extent = plane.abs_xyz.dot(half);
+            let magnitude = plane.abs_sum_xyz.dot(abs_extent) + plane.abs_sum_w;
             let margin = 64. * f64::from(f32::EPSILON) * magnitude.max(1.);
             if center_dot + extent < -margin {
                 return FrustumContainment::Outside;
@@ -234,6 +219,70 @@ impl Bounds {
         }
     }
 
+    /// Conservative AABB-vs-frustum intersection test. Non-finite bounds or
+    /// frusta always return `true` so uncertain math can never drop a caster.
+    #[inline]
+    pub(super) fn intersects_aabb(&self, min: glam::Vec3, max: glam::Vec3) -> bool {
+        self.classify_aabb(min, max) != FrustumContainment::Outside
+    }
+
+    /// Export the 6 frustum planes in `f32` for GPU compute frustum culling.
+    pub(super) fn gpu_planes(&self) -> (bool, [RawGpuPlane; 6]) {
+        let planes = std::array::from_fn(|i| {
+            let p = &self.planes[i];
+            (
+                p.xyz.extend(p.w).as_vec4().to_array(),
+                p.abs_xyz.as_vec3().to_array(),
+                p.abs_sum_xyz.extend(p.abs_sum_w).as_vec4().to_array(),
+            )
+        });
+        (self.finite, planes)
+    }
+}
+
+/// Exact Arvo transform of a local-space AABB with precomputed `(center, half)`
+/// by an arbitrary affine 4x4 matrix stored in column-major order.
+#[inline]
+pub(super) fn transform_aabb_center_half(
+    center: glam::Vec3,
+    half: glam::Vec3,
+    model: &[[f32; 4]; 4],
+) -> (glam::Vec3, glam::Vec3) {
+    let x = glam::Vec3::new(model[0][0], model[0][1], model[0][2]);
+    let y = glam::Vec3::new(model[1][0], model[1][1], model[1][2]);
+    let z = glam::Vec3::new(model[2][0], model[2][1], model[2][2]);
+    let w = glam::Vec3::new(model[3][0], model[3][1], model[3][2]);
+    let world_center = x * center.x + y * center.y + z * center.z + w;
+    let world_half = x.abs() * half.x + y.abs() * half.y + z.abs() * half.z;
+    (world_center - world_half, world_center + world_half)
+}
+
+/// Exact Arvo transform of a local-space AABB by an arbitrary affine 4x4 matrix.
+#[inline]
+pub(super) fn transform_aabb(
+    local_min: glam::Vec3,
+    local_max: glam::Vec3,
+    model: Mat4,
+) -> (glam::Vec3, glam::Vec3) {
+    let center = (local_min + local_max) * 0.5;
+    let half = (local_max - local_min).abs() * 0.5;
+    let world_center = model.transform_point3(center);
+    let world_half = model.x_axis.truncate().abs() * half.x
+        + model.y_axis.truncate().abs() * half.y
+        + model.z_axis.truncate().abs() * half.z;
+    (world_center - world_half, world_center + world_half)
+}
+
+impl Bounds {
+    #[inline]
+    fn classify_in(self, frustum: &FrustumPlanes) -> FrustumContainment {
+        if !self.center.is_finite() || !self.half.is_finite() || !frustum.finite {
+            return FrustumContainment::Intersecting; // Uncertain math must never hide an effect.
+        }
+        frustum.classify_finite_bounds(self.center, self.half)
+    }
+
+    #[inline]
     fn visible_in(self, frustum: &FrustumPlanes) -> bool {
         self.classify_in(frustum) != FrustumContainment::Outside
     }

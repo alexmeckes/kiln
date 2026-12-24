@@ -926,7 +926,7 @@ impl SceneRenderer {
         match key {
             TextureKey::White => &self.white_texture,
             TextureKey::External(id) => &self.textures.by_id(id).maps,
-            TextureKey::Embedded(id, index) => &self.assets.by_id(id).textures[&index],
+            TextureKey::Embedded(id, index) => &self.assets.by_id(id).textures[&(index as usize)],
             TextureKey::View(id) => &self.view_textures[id.0 as usize].1,
         }
     }
@@ -1042,13 +1042,14 @@ impl SceneRenderer {
     ) -> Result<(), RenderError> {
         let presence = EntityPresence::scan(entities);
         self.validate_environment_cached(entities, presence, None)
+            .map(drop)
     }
     pub(super) fn validate_environment_cached(
         &self,
         entities: &[RenderEntity],
         presence: EntityPresence,
         mut surface_cache: Option<&mut FastMap<usize, ResolvedProgram>>,
-    ) -> Result<(), RenderError> {
+    ) -> Result<bool, RenderError> {
         if presence.environment {
             environment::frame(entities).map_err(error)?;
         }
@@ -1056,25 +1057,31 @@ impl SceneRenderer {
             outline::requirements(entities, false).map_err(error)?;
         }
         if !presence.surface && !presence.toon && !presence.environment {
-            return Ok(());
+            return Ok(false);
         }
+        let mut any_vertex_program = false;
         for e in entities {
             if e.surface.is_some() && e.gpu_particle_emitter.is_some() {
                 return Err(error("Compute particle surface programs are unsupported"));
             }
-            if let Some(surface) = e.surface.as_deref() {
+            let vertex_program = if let Some(surface) = e.surface.as_deref() {
                 let resolved = if entity_allows_sprite_domain(e) {
                     self.resolve_sprite_program(surface)?
                 } else {
                     self.resolve_program(surface, engine_assets::ProgramDomain::Surface)?
                 };
+                let has_vertex = resolved.has_vertex;
+                any_vertex_program |= has_vertex;
                 if let Some(cache) = surface_cache.as_deref_mut() {
                     cache.insert(
                         surface as *const engine_model::SurfaceDefinition as usize,
                         resolved,
                     );
                 }
-            }
+                has_vertex
+            } else {
+                false
+            };
             if e.material_features.as_ref().is_some_and(|f| {
                 f.shading == engine_model::MaterialShading::Toon && f.toon.is_none()
             }) {
@@ -1100,13 +1107,6 @@ impl SceneRenderer {
                     ));
                 }
             }
-            let vertex_program = e.surface.as_ref().is_some_and(|surface| {
-                self.programs
-                    .borrow()
-                    .programs
-                    .get(&surface.program)
-                    .is_some_and(|p| p.source.vertex.is_some())
-            });
             if vertex_program
                 && (e.terrain.is_some()
                     || e.sprite.is_some()
@@ -1152,16 +1152,16 @@ impl SceneRenderer {
                 self.external_texture(Some(&v.texture))?;
             }
         }
-        Ok(())
+        Ok(any_vertex_program)
     }
-    pub(super) fn attach_environment(
+    pub(super) fn attach_environment_in_place(
         &self,
-        mut key: MaterialKey,
+        key: &mut MaterialKey,
         entity: &RenderEntity,
         selected: Option<environment::Selection<'_>>,
-    ) -> Result<MaterialKey, RenderError> {
+    ) -> Result<(), RenderError> {
         if entity.view_texture.is_none() && selected.is_none() && entity.lightmap.is_none() {
-            return Ok(key);
+            return Ok(());
         }
         if let Some(binding) = &entity.view_texture {
             let slot = self
@@ -1191,18 +1191,33 @@ impl SceneRenderer {
             values[40] = 1.;
             values[41] = map.intensity;
             let t = &map.transform;
+            let (cos_r, sin_r) = if t.rotation.to_bits() == 0 {
+                (1.0f32, 0.0f32)
+            } else {
+                let (s, c) = t.rotation.sin_cos();
+                (c, s)
+            };
             values[44..52].copy_from_slice(&[
                 t.offset[0],
                 t.offset[1],
                 t.scale[0],
                 t.scale[1],
-                t.rotation.cos(),
-                t.rotation.sin(),
+                cos_r,
+                sin_r,
                 t.tex_coord as f32,
                 0.,
             ]);
         }
         key.environment_parameters = values.map(f32::to_bits);
+        Ok(())
+    }
+    pub(super) fn attach_environment(
+        &self,
+        mut key: MaterialKey,
+        entity: &RenderEntity,
+        selected: Option<environment::Selection<'_>>,
+    ) -> Result<MaterialKey, RenderError> {
+        self.attach_environment_in_place(&mut key, entity, selected)?;
         Ok(key)
     }
     pub(super) fn attach_surface(
@@ -1264,6 +1279,7 @@ impl SceneRenderer {
             parameters,
             textures,
             data,
+            has_vertex: program.source.vertex.is_some(),
         })
     }
     pub(super) fn validate_program(
@@ -1273,14 +1289,14 @@ impl SceneRenderer {
     ) -> Result<(), RenderError> {
         self.resolve_program(surface, domain).map(drop)
     }
-    pub(super) fn attach_program(
+    pub(super) fn attach_program_in_place(
         &self,
-        mut key: MaterialKey,
+        key: &mut MaterialKey,
         surface: Option<&engine_model::SurfaceDefinition>,
         domain: engine_assets::ProgramDomain,
-    ) -> Result<MaterialKey, RenderError> {
+    ) -> Result<(), RenderError> {
         let Some(surface) = surface else {
-            return Ok(key);
+            return Ok(());
         };
         let resolved = if domain == engine_assets::ProgramDomain::Surface {
             if let Some(&cached) = self
@@ -1300,6 +1316,15 @@ impl SceneRenderer {
         key.program_parameters = resolved.parameters;
         key.program_textures = resolved.textures;
         key.program_data = resolved.data;
+        Ok(())
+    }
+    pub(super) fn attach_program(
+        &self,
+        mut key: MaterialKey,
+        surface: Option<&engine_model::SurfaceDefinition>,
+        domain: engine_assets::ProgramDomain,
+    ) -> Result<MaterialKey, RenderError> {
+        self.attach_program_in_place(&mut key, surface, domain)?;
         Ok(key)
     }
     pub(super) fn sprite_material(
@@ -1520,12 +1545,6 @@ impl SceneRenderer {
             .collect();
         serde_json::json!(missing).to_string()
     }
-    pub(super) fn authored_material(
-        &self,
-        e: &RenderEntity,
-    ) -> Result<(material::Values, MaterialKey), RenderError> {
-        self.authored_part_material(e, None)
-    }
     /// Count one emitted toon-shaded draw (entity, GLB part, instance-set or burst part)
     /// whose authored row plus `row_offset` lies past its atlas. Dormant toon settings on
     /// PBR or unlit materials draw no ramp and are not counted.
@@ -1543,6 +1562,101 @@ impl SceneRenderer {
             self.toon_row_clamped.set(self.toon_row_clamped.get() + 1);
         }
     }
+    /// `authored_material` writing into a caller-owned reusable `MaterialKey` without
+    /// zeroing unused optional parameter blocks (`program_parameters`, `environment_parameters`,
+    /// `toon_parameters`) on every entity when they are already clean.
+    pub(super) fn authored_part_material_into(
+        &self,
+        e: &RenderEntity,
+        material_name: Option<&str>,
+        out: &mut MaterialKey,
+        dirty_blocks: &mut u8,
+    ) -> Result<material::Values, RenderError> {
+        const DIRTY_PROGRAM: u8 = 1;
+        const DIRTY_ENV: u8 = 2;
+        const DIRTY_TOON: u8 = 4;
+        if (*dirty_blocks & DIRTY_PROGRAM) != 0 {
+            out.program = None;
+            out.program_parameters = [0; 64];
+            out.program_textures = [TextureKey::White; 4];
+            out.program_data = [false; 4];
+        }
+        if (*dirty_blocks & DIRTY_ENV) != 0 {
+            out.environment_texture = TextureKey::White;
+            out.lightmap_texture = TextureKey::White;
+            out.environment_parameters = [0; 52];
+        }
+        if (*dirty_blocks & DIRTY_TOON) != 0 {
+            out.toon_parameters = [0; toon::PARAMETER_COUNT];
+            out.toon_palette = TextureKey::White;
+        }
+        *dirty_blocks = 0;
+
+        if e.material_features.is_none()
+            && e.color_texture.is_none()
+            && e.surface.is_none()
+            && e.terrain.is_none()
+        {
+            out.textures = [TextureKey::White; 5];
+            out.parameters = material::DEFAULT_PARAMETERS;
+            return Ok(material::Values::default());
+        }
+        let features = e.material_features.as_deref();
+        let values = features
+            .map(|f| material::Values::authored_at(f, self.presentation_time))
+            .unwrap_or_default();
+        out.textures = [
+            self.external_texture(e.color_texture.as_deref())?,
+            self.external_texture(features.and_then(|f| f.normal_texture.as_deref()))?,
+            self.external_texture(features.and_then(|f| f.metallic_roughness_texture.as_deref()))?,
+            self.external_texture(features.and_then(|f| f.emissive_texture.as_deref()))?,
+            self.external_texture(features.and_then(|f| f.occlusion_texture.as_deref()))?,
+        ];
+        out.parameters = values.parameters(out.textures[1] != TextureKey::White);
+        if e.surface.is_some() {
+            self.attach_program_in_place(
+                out,
+                e.surface.as_deref(),
+                engine_assets::ProgramDomain::Surface,
+            )?;
+            *dirty_blocks |= DIRTY_PROGRAM;
+        }
+        self.outline_frame.apply(e, &mut out.parameters);
+        if let Some(toon) = features.and_then(|f| f.toon.as_ref()) {
+            out.toon_parameters = toon::part_parameters(Some(toon), material_name);
+            out.toon_palette = self.external_texture(toon.palette.as_deref())?;
+            *dirty_blocks |= DIRTY_TOON;
+        }
+        if let Some(t) = &e.terrain
+            && t.layers.iter().any(|l| l.texture.is_some())
+        {
+            if e.surface.is_some() {
+                return Err(error(
+                    "Textured terrain owns its fragment texture slots; attach custom surface programs to separate geometry",
+                ));
+            }
+            for (i, layer) in t.layers.iter().enumerate() {
+                let texture = layer.texture.as_ref();
+                out.program_textures[i] =
+                    self.external_texture(texture.map(|t| t.asset.as_str()))?;
+                let scale = texture.map_or(1., |t| t.meters_per_repeat.recip());
+                let triplanar = texture
+                    .is_some_and(|t| t.projection == engine_model::TerrainProjection::Triplanar);
+                for (j, v) in [scale, if triplanar { 1. } else { 0. }, 0., 0.]
+                    .into_iter()
+                    .enumerate()
+                {
+                    out.program_parameters[i * 4 + j] = v.to_bits();
+                }
+                for (j, v) in layer.color.into_iter().enumerate() {
+                    out.program_parameters[(i + 4) * 4 + j] = v.to_bits();
+                }
+            }
+            out.program_parameters[32] = 1f32.to_bits();
+            *dirty_blocks |= DIRTY_PROGRAM;
+        }
+        Ok(values)
+    }
     /// `authored_material` for a GLB primitive whose material is named `material_name`:
     /// a toon material's `parts` row replaces its `row` for that primitive.
     pub(super) fn authored_part_material(
@@ -1555,56 +1669,11 @@ impl SceneRenderer {
             && e.surface.is_none()
             && e.terrain.is_none()
         {
-            let values = material::Values::default();
-            let parameters = values.parameters(false);
-            return Ok((values, MaterialKey::new([TextureKey::White; 5], parameters)));
+            return Ok((material::Values::default(), MaterialKey::DEFAULT));
         }
-        let features = e.material_features.as_deref();
-        let values = features
-            .map(|f| material::Values::authored_at(f, self.presentation_time))
-            .unwrap_or_default();
-        let textures = [
-            self.external_texture(e.color_texture.as_deref())?,
-            self.external_texture(features.and_then(|f| f.normal_texture.as_deref()))?,
-            self.external_texture(features.and_then(|f| f.metallic_roughness_texture.as_deref()))?,
-            self.external_texture(features.and_then(|f| f.emissive_texture.as_deref()))?,
-            self.external_texture(features.and_then(|f| f.occlusion_texture.as_deref()))?,
-        ];
-        let parameters = values.parameters(textures[1] != TextureKey::White);
-        let mut key =
-            self.attach_surface(MaterialKey::new(textures, parameters), e.surface.as_deref())?;
-        self.outline_frame.apply(e, &mut key.parameters);
-        if let Some(toon) = features.and_then(|f| f.toon.as_ref()) {
-            key.toon_parameters = toon::part_parameters(Some(toon), material_name);
-            key.toon_palette = self.external_texture(toon.palette.as_deref())?;
-        }
-        if let Some(t) = &e.terrain
-            && t.layers.iter().any(|l| l.texture.is_some())
-        {
-            if e.surface.is_some() {
-                return Err(error(
-                    "Textured terrain owns its fragment texture slots; attach custom surface programs to separate geometry",
-                ));
-            }
-            for (i, layer) in t.layers.iter().enumerate() {
-                let texture = layer.texture.as_ref();
-                key.program_textures[i] =
-                    self.external_texture(texture.map(|t| t.asset.as_str()))?;
-                let scale = texture.map_or(1., |t| t.meters_per_repeat.recip());
-                let triplanar = texture
-                    .is_some_and(|t| t.projection == engine_model::TerrainProjection::Triplanar);
-                for (j, v) in [scale, if triplanar { 1. } else { 0. }, 0., 0.]
-                    .into_iter()
-                    .enumerate()
-                {
-                    key.program_parameters[i * 4 + j] = v.to_bits();
-                }
-                for (j, v) in layer.color.into_iter().enumerate() {
-                    key.program_parameters[(i + 4) * 4 + j] = v.to_bits();
-                }
-            }
-            key.program_parameters[32] = 1f32.to_bits();
-        }
+        let mut key = MaterialKey::DEFAULT;
+        let mut dirty = 0u8;
+        let values = self.authored_part_material_into(e, material_name, &mut key, &mut dirty)?;
         Ok((values, key))
     }
     pub(super) fn prepare_terrain(

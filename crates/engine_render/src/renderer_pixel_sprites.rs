@@ -192,24 +192,35 @@ impl SceneRenderer {
         pass.set_bind_group(0, self.active_camera_group(), &[]);
         pass.set_bind_group(3, soft_group, &[]);
         pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
+        let mut last_program: Option<Option<interner::ProgramId>> = None;
+        let mut last_texture: Option<(Option<&str>, bool)> = None;
+        let mut last_material_slot: Option<usize> = None;
         for (batch, &material_index) in batches.iter().zip(materials) {
             let material = &material_table[material_index];
-            pass.set_pipeline(&self.scene_pipelines().sprites_cutout);
-            if let Some(id) = material.program {
-                let programs = self.programs.borrow();
-                pass.set_pipeline(
-                    programs
-                        .programs
-                        .by_id(id)
-                        .sprite_cutout_pipeline(self.active_hdr),
-                );
+            if last_program != Some(material.program) {
+                if let Some(id) = material.program {
+                    let programs = self.programs.borrow();
+                    pass.set_pipeline(
+                        programs
+                            .programs
+                            .by_id(id)
+                            .sprite_cutout_pipeline(self.active_hdr),
+                    );
+                } else {
+                    pass.set_pipeline(&self.scene_pipelines().sprites_cutout);
+                }
+                last_program = Some(material.program);
             }
-            pass.set_bind_group(1, self.quad_texture(batch), &[]);
-            pass.set_bind_group(
-                2,
-                &self.materials.binding(material_slots[material_index]).group,
-                &[],
-            );
+            let tex_key = (batch.texture, batch.linear);
+            if last_texture != Some(tex_key) {
+                pass.set_bind_group(1, self.quad_texture(batch), &[]);
+                last_texture = Some(tex_key);
+            }
+            let slot = material_slots[material_index];
+            if last_material_slot != Some(slot) {
+                pass.set_bind_group(2, &self.materials.binding(slot).group, &[]);
+                last_material_slot = Some(slot);
+            }
             pass.draw(0..6, batch.start..batch.end);
         }
     }
@@ -234,8 +245,13 @@ impl SceneRenderer {
         });
         pass.set_bind_group(0, self.active_camera_group(), &[]);
         pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
+        let mut last_texture: Option<(Option<&str>, bool)> = None;
         for batch in batches {
-            pass.set_bind_group(1, self.quad_texture(batch), &[]);
+            let tex_key = (batch.texture, batch.linear);
+            if last_texture != Some(tex_key) {
+                pass.set_bind_group(1, self.quad_texture(batch), &[]);
+                last_texture = Some(tex_key);
+            }
             pass.draw(0..6, batch.start..batch.end);
         }
     }

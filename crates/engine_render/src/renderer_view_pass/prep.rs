@@ -5,6 +5,7 @@ use super::batches::{batch_cull_back, compute_batch_world_bounds};
 pub(super) struct MeshCollectBuffers<'a, 'b> {
     pub(super) group_map: &'a mut FastMap<GroupKey, usize>,
     pub(super) group_keys: &'a mut Vec<GroupKey>,
+    pub(super) group_material_ids: &'a mut Vec<u32>,
     pub(super) group_lists: &'a mut GroupListPool,
     pub(super) transparent: &'a mut Vec<TransparentPending<'b>>,
     pub(super) shared_transparent: Option<&'a mut Vec<SharedTransparentMesh>>,
@@ -15,12 +16,14 @@ pub(super) struct MeshCollectBuffers<'a, 'b> {
 
 pub(super) struct OpaqueBatchBuffers<'a> {
     pub(super) group_keys: &'a [GroupKey],
+    pub(super) group_material_ids: &'a [u32],
     pub(super) group_lists: &'a mut GroupListPool,
     pub(super) group_order: &'a mut Vec<usize>,
     pub(super) instances: &'a mut Vec<Instance>,
     pub(super) batches: &'a mut Vec<Batch>,
     pub(super) instance_world_bounds: &'a mut Vec<(Vec3, Vec3)>,
     pub(super) bounds_spans: &'a mut Vec<BoundsSpan>,
+    pub(super) lod_bucket_indices: &'a mut [Vec<usize>; MAX_BATCH_LODS],
 }
 
 pub(super) struct TransparentBuildBuffers<'a, 'b> {
@@ -356,7 +359,10 @@ impl SceneRenderer {
         environment: &environment::Frame<'_>,
         buffers: &mut MeshCollectBuffers<'_, 'b>,
     ) -> Result<(), RenderError> {
-        let mut last_group: Option<(GroupKey, usize)> = None;
+        let mut last_group_slot: Option<usize> = None;
+        let mut scratch_material = MaterialKey::DEFAULT;
+        let mut scratch_material_dirty: u8 = 0;
+        let mut next_material_id: u32 = 1;
         let mut admitted_instances = 0;
         let cam = self.effective_camera();
         let cam_eye = cam.eye();
@@ -695,7 +701,24 @@ impl SceneRenderer {
                         };
                         let (features, material) = if e.material_override {
                             self.count_toon_row_clamp(e, part.material_name.as_deref());
-                            self.authored_part_material(e, part.material_name.as_deref())?
+                            let features = self.authored_part_material_into(
+                                e,
+                                part.material_name.as_deref(),
+                                &mut scratch_material,
+                                &mut scratch_material_dirty,
+                            )?;
+                            if e.view_texture.is_some()
+                                || selected_environment.is_some()
+                                || e.lightmap.is_some()
+                            {
+                                self.attach_environment_in_place(
+                                    &mut scratch_material,
+                                    e,
+                                    selected_environment,
+                                )?;
+                                scratch_material_dirty |= 2;
+                            }
+                            (features, scratch_material)
                         } else {
                             let textures = [
                                 part.color_texture,
@@ -706,21 +729,49 @@ impl SceneRenderer {
                             ]
                             .map(|texture| {
                                 texture
-                                    .map(|i| TextureKey::Embedded(mesh_id, i))
+                                    .map(|i| TextureKey::Embedded(mesh_id, i as u32))
                                     .unwrap_or(TextureKey::White)
                             });
-                            let parameters =
+                            if (scratch_material_dirty & 1) != 0 {
+                                scratch_material.program = None;
+                                scratch_material.program_parameters = [0; 64];
+                                scratch_material.program_textures = [TextureKey::White; 4];
+                                scratch_material.program_data = [false; 4];
+                            }
+                            if (scratch_material_dirty & 2) != 0 {
+                                scratch_material.environment_texture = TextureKey::White;
+                                scratch_material.lightmap_texture = TextureKey::White;
+                                scratch_material.environment_parameters = [0; 52];
+                            }
+                            if (scratch_material_dirty & 4) != 0 {
+                                scratch_material.toon_parameters = [0; toon::PARAMETER_COUNT];
+                                scratch_material.toon_palette = TextureKey::White;
+                            }
+                            scratch_material_dirty = 0;
+                            scratch_material.textures = textures;
+                            scratch_material.parameters =
                                 part.features.parameters(textures[1] != TextureKey::White);
-                            (
-                                part.features,
-                                self.attach_surface(
-                                    MaterialKey::new(textures, parameters),
+                            if e.surface.is_some() {
+                                self.attach_program_in_place(
+                                    &mut scratch_material,
                                     e.surface.as_deref(),
-                                )?,
-                            )
+                                    engine_assets::ProgramDomain::Surface,
+                                )?;
+                                scratch_material_dirty |= 1;
+                            }
+                            if e.view_texture.is_some()
+                                || selected_environment.is_some()
+                                || e.lightmap.is_some()
+                            {
+                                self.attach_environment_in_place(
+                                    &mut scratch_material,
+                                    e,
+                                    selected_environment,
+                                )?;
+                                scratch_material_dirty |= 2;
+                            }
+                            (part.features, scratch_material)
                         };
-                        let material =
-                            self.attach_environment(material, e, selected_environment)?;
                         if let Some(map) = &e.lightmap
                             && !(if map.transform.tex_coord == 0 {
                                 part.has_uv
@@ -788,20 +839,30 @@ impl SceneRenderer {
                         }
                     } else {
                         let group_key = (geometry, material, palette_index);
-                        let slot = if let Some((prev, slot)) = last_group
-                            && prev == group_key
+                        let slot = if let Some(prev_slot) = last_group_slot
+                            && buffers.group_keys[prev_slot] == group_key
                         {
-                            slot
+                            prev_slot
                         } else {
                             let slot = if let Some(&slot) = buffers.group_map.get(&group_key) {
                                 slot
                             } else {
+                                let mat_id = if let Some(prev_slot) = last_group_slot
+                                    && buffers.group_keys[prev_slot].1 == group_key.1
+                                {
+                                    buffers.group_material_ids[prev_slot]
+                                } else {
+                                    let id = next_material_id;
+                                    next_material_id = next_material_id.wrapping_add(1);
+                                    id
+                                };
                                 let slot = buffers.group_keys.len();
                                 buffers.group_keys.push(group_key);
+                                buffers.group_material_ids.push(mat_id);
                                 buffers.group_map.insert(group_key, slot);
                                 slot
                             };
-                            last_group = Some((group_key, slot));
+                            last_group_slot = Some(slot);
                             slot
                         };
                         let inst_bounds = if palette_index.is_some() {
@@ -897,10 +958,25 @@ impl SceneRenderer {
                 };
                 admitted_instances =
                     material::admit_instances(admitted_instances, 1).map_err(error)?;
-                let (features, material) = self.authored_material(e)?;
+                let features = self.authored_part_material_into(
+                    e,
+                    None,
+                    &mut scratch_material,
+                    &mut scratch_material_dirty,
+                )?;
                 self.count_toon_row_clamp(e, None);
-                let material = self.attach_environment(material, e, selected_environment)?;
-                if material
+                if e.view_texture.is_some()
+                    || selected_environment.is_some()
+                    || e.lightmap.is_some()
+                {
+                    self.attach_environment_in_place(
+                        &mut scratch_material,
+                        e,
+                        selected_environment,
+                    )?;
+                    scratch_material_dirty |= 2;
+                }
+                if scratch_material
                     .textures
                     .iter()
                     .zip(features.transforms)
@@ -921,6 +997,7 @@ impl SceneRenderer {
                 instance.color[3] = features.opacity;
                 instance.material[3] += features.instance_flags();
                 if features.blended() {
+                    let material = scratch_material;
                     buffers.transparent.push((
                         (world_origin - cam_eye).dot(view_direction),
                         (key, material, None, instance, e.id.as_str(), 0),
@@ -939,21 +1016,33 @@ impl SceneRenderer {
                         });
                     }
                 } else {
-                    let group_key = (key, material, None);
-                    let slot = if let Some((prev, slot)) = last_group
-                        && prev == group_key
+                    let slot = if let Some(prev_slot) = last_group_slot
+                        && buffers.group_keys[prev_slot].0 == key
+                        && buffers.group_keys[prev_slot].2.is_none()
+                        && buffers.group_keys[prev_slot].1 == scratch_material
                     {
-                        slot
+                        prev_slot
                     } else {
+                        let group_key = (key, scratch_material, None);
                         let slot = if let Some(&slot) = buffers.group_map.get(&group_key) {
                             slot
                         } else {
+                            let mat_id = if let Some(prev_slot) = last_group_slot
+                                && buffers.group_keys[prev_slot].1 == scratch_material
+                            {
+                                buffers.group_material_ids[prev_slot]
+                            } else {
+                                let id = next_material_id;
+                                next_material_id = next_material_id.wrapping_add(1);
+                                id
+                            };
                             let slot = buffers.group_keys.len();
                             buffers.group_keys.push(group_key);
+                            buffers.group_material_ids.push(mat_id);
                             buffers.group_map.insert(group_key, slot);
                             slot
                         };
-                        last_group = Some((group_key, slot));
+                        last_group_slot = Some(slot);
                         slot
                     };
                     buffers
@@ -990,6 +1079,7 @@ impl SceneRenderer {
         buffers.group_order.extend(0..buffers.group_keys.len());
         let programs = self.programs.borrow();
         if buffers.group_order.len() > 1 {
+            let material_ids = buffers.group_material_ids;
             buffers.group_order.sort_unstable_by(|&a, &b| {
                 let (ga, ma, sa) = &buffers.group_keys[a];
                 let (gb, mb, sb) = &buffers.group_keys[b];
@@ -1002,7 +1092,13 @@ impl SceneRenderer {
                 };
                 prog_ord
                     .then_with(|| self.cmp_geometry(*ga, *gb))
-                    .then_with(|| self.cmp_material_key(&programs, ma, mb))
+                    .then_with(|| {
+                        if material_ids[a] == material_ids[b] {
+                            std::cmp::Ordering::Equal
+                        } else {
+                            self.cmp_material_key_after_program(ma, mb)
+                        }
+                    })
                     .then_with(|| sa.cmp(sb))
             });
         }
@@ -1125,15 +1221,20 @@ impl SceneRenderer {
                 ));
             }
         }
-        let static_count = if presence.instance_set || !self.instance_sets.is_empty() {
+        let static_count = if presence.instance_set {
             self.append_instance_sets(
                 entities,
                 environment,
                 buffers.instances,
                 buffers.instance_world_bounds,
                 buffers.batches,
+                buffers.lod_bucket_indices,
             )?
         } else {
+            if !self.instance_sets.is_empty() {
+                self.instance_sets.clear();
+                self.instance_set_generation = self.instance_set_generation.wrapping_add(1);
+            }
             self.instance_set_receipts.clear();
             0
         };
@@ -1508,9 +1609,11 @@ impl SceneRenderer {
             };
             buffers.transparent_materials.push(idx);
         }
-        buffers
-            .material_keys
-            .extend(buffers.batches.iter().map(|batch| batch.material));
+        for idx in 0..buffers.batches.len() {
+            if idx == 0 || buffers.batches[idx].material != buffers.batches[idx - 1].material {
+                buffers.material_keys.insert(buffers.batches[idx].material);
+            }
+        }
         buffers.material_keys.extend(
             buffers
                 .sprite_materials
@@ -1528,8 +1631,17 @@ impl SceneRenderer {
             *prior_view_in_encoder = false;
         }
         self.admit_materials(buffers.material_keys)?;
-        for batch in buffers.batches.iter_mut() {
-            batch.material_slot = self.materials.slot(&batch.material);
+        let mut last_batch_slot = 0usize;
+        for idx in 0..buffers.batches.len() {
+            let slot =
+                if idx > 0 && buffers.batches[idx].material == buffers.batches[idx - 1].material {
+                    last_batch_slot
+                } else {
+                    let s = self.materials.slot(&buffers.batches[idx].material);
+                    last_batch_slot = s;
+                    s
+                };
+            buffers.batches[idx].material_slot = slot;
         }
         for (key, &used) in buffers
             .sprite_materials

@@ -1138,15 +1138,21 @@ fn main() -> Result<(), String> {
                 allocations::measure(|| renderer.draw_entities(entities, &particles));
             let ms = start.elapsed().as_secs_f64() * 1000.;
             result?;
-            let mut sample =
-                json!({"submit_ms":ms,"rust_allocation_calls":calls,"rust_requested_bytes":bytes});
             #[cfg(feature = "allocation-tracing")]
-            {
-                sample["stages"] = json!(engine_render::allocation_probe::counts());
-                sample["preparation"] =
-                    json!(engine_render::allocation_probe::preparation_counts());
-                sample["sorting"] = json!(engine_render::allocation_probe::sorting_counts());
-            }
+            let sample = json!({
+                "submit_ms": ms,
+                "rust_allocation_calls": calls,
+                "rust_requested_bytes": bytes,
+                "stages": engine_render::allocation_probe::counts(),
+                "preparation": engine_render::allocation_probe::preparation_counts(),
+                "sorting": engine_render::allocation_probe::sorting_counts(),
+            });
+            #[cfg(not(feature = "allocation-tracing"))]
+            let sample = json!({
+                "submit_ms": ms,
+                "rust_allocation_calls": calls,
+                "rust_requested_bytes": bytes,
+            });
             samples.push(sample);
             // Synchronize outside the timed region, both to bound queued GPU work
             // and to check every measured frame against the other executable.

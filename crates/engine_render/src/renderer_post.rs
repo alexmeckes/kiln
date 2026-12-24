@@ -116,52 +116,28 @@ impl AllocationKey {
                 .collect(),
         }
     }
-    /// Zero-allocation equivalence check against a live configuration and outline requirements.
-    pub fn matches(
-        &self,
-        config: &RenderPipeline,
-        surface: [u32; 2],
-        hdr: bool,
-        shadow_map_size: u32,
-        outline_targets: bool,
-        outline_normals: bool,
-    ) -> bool {
-        let pixel = config.pixel.as_ref().map(FitInputs::from);
-        let res = resolved(config, surface);
-        let internal = pixel.map_or(res.internal, |p| p.target_size(surface));
-        let target = pixel.map_or(res.target, |p| p.target_size(surface));
-        let accumulation = if hdr {
-            Accumulation::Rgba16Float
-        } else if config.pixel.is_some() && config.post.tone_mapping == ToneMapping::None {
-            Accumulation::Rgba8UnormSrgb
-        } else {
-            Accumulation::Rgba8Unorm
-        };
-        let resolution_size = config.resolution.as_ref().and_then(|r| r.size);
-        let resolution_scale_bits = config
-            .resolution
-            .as_ref()
-            .map_or(1f64, |r| r.scale)
-            .to_bits();
-        self.surface == surface
-            && self.internal == internal
-            && self.target == target
-            && self.overscan == res.overscan
-            && self.resolution_size == resolution_size
-            && self.resolution_scale_bits == resolution_scale_bits
-            && self.pixel == pixel
-            && self.hdr == hdr
-            && self.accumulation == accumulation
-            && self.transparency == config.transparency
-            && self.outline_targets == outline_targets
-            && self.outline_normals == outline_normals
-            && self.custom_effects == !config.post.effects.is_empty()
-            && self.shadow_map_size == shadow_map_size
-            && self.views.len() == config.views.len()
+    /// Precomputed zero-allocation equivalence check against a [`PreparedQuery`].
+    #[inline]
+    pub fn matches_query(&self, query: &PreparedQuery<'_>) -> bool {
+        self.surface == query.surface
+            && self.internal == query.internal
+            && self.target == query.target
+            && self.overscan == query.overscan
+            && self.resolution_size == query.resolution_size
+            && self.resolution_scale_bits == query.resolution_scale_bits
+            && self.pixel == query.pixel
+            && self.hdr == query.hdr
+            && self.accumulation == query.accumulation
+            && self.transparency == query.config.transparency
+            && self.outline_targets == query.outline_targets
+            && self.outline_normals == query.outline_normals
+            && self.custom_effects == query.custom_effects
+            && self.shadow_map_size == query.shadow_map_size
+            && self.views.len() == query.config.views.len()
             && self
                 .views
                 .iter()
-                .zip(&config.views)
+                .zip(&query.config.views)
                 .all(|((id, size), view)| id == &view.id && *size == view.size)
     }
     /// The same allocation after the surface changed size.
@@ -302,12 +278,71 @@ impl AsRef<RenderPipeline> for SelectedConfig<'_> {
     }
 }
 
+/// Stack-only precomputed lookup key for matching a prepared pipeline without
+/// recomputing resolution/fit geometry per candidate entry or allocating.
+pub(super) struct PreparedQuery<'a> {
+    config: &'a RenderPipeline,
+    surface: [u32; 2],
+    internal: [u32; 2],
+    target: [u32; 2],
+    overscan: u32,
+    resolution_size: Option<[u32; 2]>,
+    resolution_scale_bits: u64,
+    pixel: Option<FitInputs>,
+    hdr: bool,
+    accumulation: Accumulation,
+    outline_targets: bool,
+    outline_normals: bool,
+    custom_effects: bool,
+    shadow_map_size: u32,
+}
+
+impl<'a> PreparedQuery<'a> {
+    pub fn new(
+        config: &'a RenderPipeline,
+        surface: [u32; 2],
+        hdr: bool,
+        accumulation: Accumulation,
+        shadow_map_size: u32,
+        outlines: outline::Requirements,
+    ) -> Self {
+        let pixel = config.pixel.as_ref().map(FitInputs::from);
+        let res = resolved(config, surface);
+        let internal = pixel.map_or(res.internal, |p| p.target_size(surface));
+        let target = pixel.map_or(res.target, |p| p.target_size(surface));
+        let resolution_size = config.resolution.as_ref().and_then(|r| r.size);
+        let resolution_scale_bits = config
+            .resolution
+            .as_ref()
+            .map_or(1f64, |r| r.scale)
+            .to_bits();
+        Self {
+            config,
+            surface,
+            internal,
+            target,
+            overscan: res.overscan,
+            resolution_size,
+            resolution_scale_bits,
+            pixel,
+            hdr,
+            accumulation,
+            outline_targets: outlines.targets,
+            outline_normals: outlines.normals,
+            custom_effects: !config.post.effects.is_empty(),
+            shadow_map_size,
+        }
+    }
+}
+
 pub(super) struct Cache {
     /// The host-selected configuration, shared via `Rc` so frames without an authored
     /// `engine.render_pipeline@1` component never clone `RenderPipeline` per frame.
     pub manual: Rc<RenderPipeline>,
     pub manual_key: AllocationKey,
     pub prepared: Vec<Rc<Prepared>>,
+    /// Last matched index in `prepared` for O(1) steady-state frame lookup.
+    pub last_prepared_index: usize,
     pub active_key: AllocationKey,
     /// The configuration of the last completed draw, read by capabilities.
     pub active_config: Rc<RenderPipeline>,
@@ -320,6 +355,22 @@ pub(super) struct Cache {
     pub allocation_bytes: u64,
 }
 impl Cache {
+    /// Fast-path O(1) lookup checking `last_prepared_index` before scanning `prepared`.
+    #[inline]
+    pub fn find_prepared(&mut self, query: &PreparedQuery<'_>) -> Option<Rc<Prepared>> {
+        if let Some(cached) = self.prepared.get(self.last_prepared_index)
+            && cached.key.matches_query(query)
+        {
+            return Some(Rc::clone(cached));
+        }
+        let index = self
+            .prepared
+            .iter()
+            .position(|value| value.key.matches_query(query))?;
+        self.last_prepared_index = index;
+        Some(Rc::clone(&self.prepared[index]))
+    }
+
     pub fn commit(&mut self, candidate: Prepared) {
         // Manual preview selection can be accepted before its first draw. A
         // later authored candidate must not evict that fallback if the host
@@ -329,6 +380,7 @@ impl Cache {
             (value.key == self.active_key || value.key == self.manual_key)
                 && value.key != candidate.key
         });
+        self.last_prepared_index = self.prepared.len();
         self.prepared.push(Rc::new(candidate));
     }
     pub fn note_allocation(&mut self, bytes: u64) {

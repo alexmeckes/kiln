@@ -637,6 +637,7 @@ impl SceneRenderer {
             }
         }
         let mut xy_quad_pipeline: Option<(Option<interner::ProgramId>, bool)> = None;
+        let mut xy_quad_texture: Option<(Option<&str>, bool)> = None;
         let mut xy_quad_material_slot: Option<usize> = None;
         let mut xy_quad_shared_bound = false;
         let mut xy_trail_state = TransparentPassState::default();
@@ -657,6 +658,7 @@ impl SceneRenderer {
                         &mut xy_trail_state,
                     );
                     xy_quad_pipeline = None;
+                    xy_quad_texture = None;
                     xy_quad_material_slot = None;
                     xy_quad_shared_bound = false;
                 }
@@ -688,7 +690,11 @@ impl SceneRenderer {
                 pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
                 xy_quad_shared_bound = true;
             }
-            pass.set_bind_group(1, self.quad_texture(&batch), &[]);
+            let tex_key = (batch.texture, batch.linear);
+            if xy_quad_texture != Some(tex_key) {
+                pass.set_bind_group(1, self.quad_texture(&batch), &[]);
+                xy_quad_texture = Some(tex_key);
+            }
             if xy_quad_material_slot != Some(material_slot) {
                 pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
                 xy_quad_material_slot = Some(material_slot);
