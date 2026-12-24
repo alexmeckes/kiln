@@ -253,6 +253,31 @@ impl Player {
         Ok(())
     }
 
+    pub(super) fn admit_coop_hot_reload(&mut self) -> Result<()> {
+        NativeUi::validate(self.runtime.engine().world())?;
+        NativeInput::validate(self.runtime.engine().world())?;
+        self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
+        self.pixel_fit_stale = true;
+        self.particle_trail_cache.clear_retaining_capacity();
+        self.last_validated_input_key = None;
+        self.last_ui_views_key = None;
+        self.ui_upload.invalidate();
+        self.audio.reset()?;
+        self.resources.release("warm");
+        self.resources
+            .own_engine("active", self.runtime.engine(), &self.renderer)?;
+        self.resources
+            .own_initial_audio("active", self.runtime.engine())?;
+        self.resources.start(&mut self.renderer, &mut self.audio)?;
+        if !self.resources.ready("active")? {
+            self.pending = Some(PendingAdmission::Active);
+        } else {
+            self.resources
+                .reconcile(&mut self.renderer, &mut self.audio, false)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn trigger_hot_reload(&mut self) -> Result<()> {
         if self.pending.is_some() {
             return Ok(());

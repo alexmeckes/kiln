@@ -195,6 +195,8 @@ pub struct ServerFrame {
     pub late_inputs: u64,
     pub connected: Vec<String>,
     pub checkpoint: Checkpoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload_source: Option<engine_model::Scene>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -227,6 +229,8 @@ pub struct NetworkServer {
     session: String,
     identity: NetworkIdentity,
     ownership_epoch: u64,
+    presentation_epoch_offset: u64,
+    reload_source: Option<engine_model::Scene>,
     peers: BTreeMap<String, Peer>,
     fault: Option<String>,
     view_policy: Option<ReplicationViewPolicy>,
@@ -306,6 +310,8 @@ impl NetworkServer {
             session,
             identity,
             ownership_epoch: 0,
+            presentation_epoch_offset: 0,
+            reload_source: None,
             peers,
             fault: None,
             view_policy: None,
@@ -580,18 +586,118 @@ impl NetworkServer {
         }
         Ok(())
     }
+    /// Host-only synchronized scene hot-reload for single-scene full-checkpoint
+    /// sessions. Builds and validates the candidate scene before atomically
+    /// swapping live state so broken edits never disturb connected peers.
+    pub fn hot_reload_scene(&mut self, scene: engine_model::Scene) -> Result<String, String> {
+        self.healthy()?;
+        if self.view_policy.is_some() || !matches!(self.simulation, world::Authority::Scene(_)) {
+            return Err(
+                "Live scene hot-reload requires a single-scene full-checkpoint session (not World or private-view)"
+                    .into(),
+            );
+        }
+        let next_ownership_epoch = self
+            .ownership_epoch
+            .checked_add(1)
+            .filter(|v| *v <= engine_core::MAX_TICK)
+            .ok_or("Ownership epoch limit")?;
+        let next_presentation_floor = self
+            .current_presentation_epoch()
+            .checked_add(1)
+            .filter(|v| *v <= engine_core::MAX_TICK)
+            .ok_or("Presentation epoch limit")?;
+        let seed = self.simulation.engine().seed();
+        let policy = self.simulation.engine().validation_policy();
+        let source_scene = scene.clone();
+        let mut candidate = Simulation::new(scene, seed)?;
+        candidate.engine_mut().set_validation_policy(policy)?;
+
+        let candidate_identity = NetworkIdentity::of(&candidate);
+        if candidate_identity.catalog != self.identity.catalog {
+            return Err(
+                "Hot-reload scene catalog hash disagrees with active network session".into(),
+            );
+        }
+        if candidate_identity.application != self.identity.application {
+            return Err(
+                "Hot-reload scene application identity disagrees with active network session"
+                    .into(),
+            );
+        }
+        if candidate
+            .engine()
+            .world()
+            .resource::<NetworkInputs>()
+            .is_none()
+        {
+            return Err(
+                "Hot-reload scene requires NetworkPlugin (missing NetworkInputs resource)".into(),
+            );
+        }
+        for (_, owner) in candidate.engine().world().iter::<NetworkOwner>() {
+            if !self.peers.contains_key(&owner.peer) {
+                return Err(format!(
+                    "Hot-reload scene authored owner '{}' has no admitted peer slot",
+                    owner.peer
+                ));
+            }
+        }
+        let checkpoint = candidate.try_checkpoint()?;
+        if crate::encoded_json_len(&checkpoint)? > MAX_STATE_BYTES {
+            return Err("Hot-reload scene checkpoint exceeds 8MiB frame bound".into());
+        }
+        let next_lag = self
+            .lag_history
+            .as_ref()
+            .map(|h| h.rebased(candidate.engine().world(), next_ownership_epoch))
+            .transpose()?;
+        let candidate_raw_presentation = candidate.engine().world().presentation_epoch();
+        let next_presentation_offset =
+            next_presentation_floor.saturating_sub(candidate_raw_presentation);
+        let new_scene_revision = candidate_identity.source;
+
+        self.simulation = world::Authority::Scene(Box::new(candidate));
+        self.identity.source = new_scene_revision.clone();
+        self.ownership_epoch = next_ownership_epoch;
+        self.presentation_epoch_offset = next_presentation_offset;
+        self.reload_source = Some(source_scene);
+        self.lag_history = next_lag;
+        for p in self.peers.values_mut() {
+            p.queued.clear();
+            p.seen.clear();
+            p.replication_base = None;
+        }
+        Ok(new_scene_revision)
+    }
+    fn current_presentation_epoch(&self) -> u64 {
+        self.presentation_epoch_offset
+            .saturating_add(self.simulation.engine().world().presentation_epoch())
+            .min(engine_core::MAX_TICK)
+    }
     fn frame(&self, peer: &str) -> Result<ServerFrame, String> {
         if self.view_policy.is_some() || self.world_observation().is_some() {
             return Err("Private/world sessions never publish checkpoints".into());
         }
         let p = self.peers.get(peer).ok_or("Unknown peer")?;
+        let checkpoint = self.simulation.try_checkpoint()?;
+        let reload_source = self
+            .reload_source
+            .as_ref()
+            .filter(|src| {
+                src.revision() != checkpoint.scene.revision()
+                    && p.replication_base
+                        .as_ref()
+                        .is_none_or(|base| base.identity.source != self.identity.source)
+            })
+            .cloned();
         let frame = ServerFrame {
             session: self.session.clone(),
             identity: self.identity.clone(),
             peer: peer.into(),
             generation: p.generation,
             ownership_epoch: self.ownership_epoch,
-            presentation_epoch: self.simulation.engine().world().presentation_epoch(),
+            presentation_epoch: self.current_presentation_epoch(),
             received_sequence: p.received,
             applied_sequence: p.applied,
             late_inputs: p.late,
@@ -601,7 +707,8 @@ impl NetworkServer {
                 .filter(|(_, p)| p.connected)
                 .map(|(id, _)| id.clone())
                 .collect(),
-            checkpoint: self.simulation.try_checkpoint()?,
+            checkpoint,
+            reload_source,
         };
         if crate::encoded_json_len(&frame)? > MAX_STATE_BYTES {
             return Err("Network checkpoint exceeds8MiB frame bound".into());

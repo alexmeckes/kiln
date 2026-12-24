@@ -409,10 +409,20 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
         predicted_tick: 122,
         reconciliations: 3,
         late_inputs: 1,
+        scene_reloads: 0,
         last_error: None,
     };
     let line = format_coop_hud_line(&stats);
     assert_eq!(line, "COOP ALICE_01 S:120 P:122 R:3 L:1");
+
+    let reloaded_stats = super::super::CoopStats {
+        scene_reloads: 2,
+        ..stats.clone()
+    };
+    assert_eq!(
+        format_coop_hud_line(&reloaded_stats),
+        "COOP ALICE_01 S:120 P:122 R:3 L:1 reloads=2"
+    );
 
     // Long peer names are bounded so the HUD box stays compact
     let long_stats = super::super::CoopStats {
@@ -962,6 +972,7 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
         predicted_tick: 122,
         reconciliations: 3,
         late_inputs: 1,
+        scene_reloads: 0,
         last_error: None,
     };
     let udp = crate::native::UdpCoopStats {
@@ -1039,6 +1050,7 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
             predicted_tick: 122 + frame,
             reconciliations: frame,
             late_inputs: frame % 3,
+            scene_reloads: 0,
             last_error: None,
         };
         let cur_udp = crate::native::UdpCoopStats {

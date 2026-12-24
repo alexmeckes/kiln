@@ -98,6 +98,7 @@ pub struct Options {
     pub coop: Option<CoopJoinConfig>,
     pub udp_coop: Option<UdpCoopJoinConfig>,
     pub hot_reload: Option<HotReloadConfig>,
+    pub hot_reload_assets: Option<PathBuf>,
 }
 #[cfg(feature = "native")]
 pub fn main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
@@ -378,8 +379,12 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
             poll_ms,
             hot_reload_assets,
         )?);
-    } else if hot_reload_assets.is_some() {
-        return Err("--hot-reload-assets requires --hot-reload <scene>".into());
+    } else if let Some(assets_dir) = hot_reload_assets {
+        if options.coop.is_none() {
+            return Err("--hot-reload-assets requires --hot-reload <scene> or --coop-join".into());
+        }
+        crate::package::validate_hot_reload_assets_dir(&assets_dir)?;
+        options.hot_reload_assets = Some(assets_dir);
     } else if hot_reload_poll_ms.is_some() {
         return Err("--hot-reload-poll-ms requires --hot-reload <scene>".into());
     }
@@ -973,6 +978,54 @@ mod tests {
                 "alice",
                 "--coop-ticket-file",
                 ticket_path.to_str().unwrap(),
+            ])
+            .is_err()
+        );
+
+        // --hot-reload-assets IS accepted alongside --coop-join for live co-op asset sync
+        let coop_with_assets = parse(&[
+            "--coop-join",
+            "127.0.0.1:45100",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket_path.to_str().unwrap(),
+            "--hot-reload-assets",
+            assets_arg,
+        ])
+        .unwrap();
+        assert!(coop_with_assets.coop.is_some());
+        assert!(coop_with_assets.hot_reload.is_none());
+        assert_eq!(
+            coop_with_assets.hot_reload_assets.as_deref(),
+            Some(assets_dir.as_path())
+        );
+
+        // Invalid --hot-reload-assets directory alongside --coop-join is still rejected
+        assert!(
+            parse(&[
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_path.to_str().unwrap(),
+                "--hot-reload-assets",
+                temp.path().join("missing-coop-assets").to_str().unwrap(),
+            ])
+            .is_err()
+        );
+        // --hot-reload-assets without --hot-reload is rejected with --udp-join
+        assert!(
+            parse(&[
+                "--udp-join",
+                "127.0.0.1:45101",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_path.to_str().unwrap(),
+                "--hot-reload-assets",
+                assets_arg,
             ])
             .is_err()
         );
