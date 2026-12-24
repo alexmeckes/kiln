@@ -821,3 +821,71 @@ fn coop_session_increments_scene_reloads_and_snaps_presentation_on_host_hot_relo
     .join()
     .unwrap();
 }
+
+#[test]
+fn nonblocking_tcp_coop_session_never_stalls_render_loop_on_silent_server() {
+    use engine_runtime::network::transport::{
+        NativeClientConfig, NativeNetworkHost, NativeTransportConfig,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    let source = test_scene();
+    let tickets = BTreeMap::from([
+        ("alice".into(), test_ticket("alice")),
+        ("bob".into(), test_ticket("bob")),
+    ]);
+    let network =
+        NetworkServer::new(test_simulation(), "desktop-tcp-nonblocking".into(), tickets).unwrap();
+    let config = NativeTransportConfig::new("127.0.0.1:0".parse().unwrap());
+    let mut host = NativeNetworkHost::bind(network, source, 42, config).unwrap();
+    let addr = host.local_addr();
+    let joined = Arc::new(AtomicBool::new(false));
+    let joined_bg = Arc::clone(&joined);
+    let release = Arc::new(AtomicBool::new(false));
+    let release_bg = Arc::clone(&release);
+
+    // Server pumps until Join completes, then deliberately freezes (accepting no replies
+    // while keeping the TCP stream open!) to simulate a stalled network / 500ms+ spike.
+    let server_thread = thread::spawn(move || {
+        while !joined_bg.load(Ordering::Relaxed) {
+            let _ = host.pump_once();
+            thread::sleep(Duration::from_millis(1));
+        }
+        while !release_bg.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    let cfg = CoopJoinConfig::new(addr, "alice".into(), test_ticket("alice"), 2).unwrap();
+    let client_cfg = NativeClientConfig {
+        read_timeout: Duration::from_millis(250),
+        write_timeout: Duration::from_millis(250),
+        ..Default::default()
+    };
+    let mut alice =
+        NativeCoopSession::connect_tcp_with_config(cfg, test_simulation(), client_cfg).unwrap();
+    joined.store(true, Ordering::Relaxed);
+
+    // Step 12 frames while the TCP server sends ZERO replies: every frame must return
+    // immediately without waiting on the 250ms socket timeout!
+    let started = Instant::now();
+    for _ in 0..12 {
+        alice.step_actions(move_x(1.0)).unwrap();
+        alice.poll_authoritative().unwrap();
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "TCP co-op step_actions/poll_authoritative blocked the frame loop: {:?}",
+        started.elapsed()
+    );
+    assert!(alice.stats().predicted_tick > 0);
+
+    release.store(true, Ordering::Relaxed);
+    server_thread.join().unwrap();
+    let _ = alice.disconnect();
+}

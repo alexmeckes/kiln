@@ -10,6 +10,7 @@
 //! - Private invitation tickets are verified in constant time and redacted from
 //!   `Debug`, errors, and metrics.
 
+mod authoritative;
 mod client;
 mod host;
 mod relay;
@@ -17,8 +18,12 @@ mod relay;
 #[cfg(test)]
 mod tests;
 
+pub use authoritative::{
+    AuthoritativeUdpHost, AuthoritativeUdpMetrics, FULL_STATE_CHUNK_BYTES, MAX_FULL_STATE_CHUNKS,
+    UdpFullStateBundle, UdpFullStateReassembler,
+};
 pub use client::UdpNetworkClient;
-pub use host::{UdpNetworkHost, UdpTransportConfig};
+pub use host::{UdpHostEvent, UdpNetworkHost, UdpTransportConfig};
 pub use relay::{
     MAX_UDP_RELAY_PAYLOAD_BYTES, MAX_UDP_RELAY_PEERS_PER_ROOM, MAX_UDP_RELAY_ROOMS,
     UDP_RELAY_HEADER_BYTES, UDP_RELAY_MAGIC, UdpRelayKind, UdpRoomRelay, UdpRoomRelayConfig,
@@ -396,6 +401,18 @@ pub enum UdpControlMessage {
     Leave {
         peer: String,
     },
+    /// Client requests a reliable full-state (`UdpFullStateBundle`) resync from the host.
+    ResyncRequest {
+        #[serde(default)]
+        reason: String,
+    },
+    /// One MTU-safe chunk of a reliable [`UdpFullStateBundle`] transfer.
+    FullStateChunk {
+        transfer_id: u32,
+        chunk_index: u16,
+        total_chunks: u16,
+        data_b64: String,
+    },
     Custom {
         topic: String,
         body: String,
@@ -425,6 +442,22 @@ impl fmt::Debug for UdpControlMessage {
                 .field("reason", reason)
                 .finish(),
             Self::Leave { peer } => f.debug_struct("Leave").field("peer", peer).finish(),
+            Self::ResyncRequest { reason } => f
+                .debug_struct("ResyncRequest")
+                .field("reason", reason)
+                .finish(),
+            Self::FullStateChunk {
+                transfer_id,
+                chunk_index,
+                total_chunks,
+                data_b64,
+            } => f
+                .debug_struct("FullStateChunk")
+                .field("transfer_id", transfer_id)
+                .field("chunk_index", chunk_index)
+                .field("total_chunks", total_chunks)
+                .field("data_b64_len", &data_b64.len())
+                .finish(),
             Self::Custom { topic, body } => f
                 .debug_struct("Custom")
                 .field("topic", topic)

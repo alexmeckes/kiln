@@ -365,3 +365,430 @@ fn live_udp_room_relay_pairs_room_code_and_forwards_datagrams() {
     }
     assert_eq!(relay.active_rooms(), 0);
 }
+
+fn authoritative_udp_fixture_sim() -> crate::Simulation {
+    use crate::network::{
+        NETWORK_INPUTS, NETWORK_OWNER, NetworkOwner, NetworkPlugin, owned_action,
+    };
+    use engine_core::{EngineBuilder, SystemDescriptor, Transform};
+
+    const ALICE_ID: &str = "a9800000-0000-4000-8000-000000000001";
+    const BOB_ID: &str = "a9800000-0000-4000-8000-000000000002";
+
+    let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "id": "a9800000-0000-4000-8000-000000000000",
+        "label": "Authoritative UDP E2E fixture",
+        "entities": {
+            ALICE_ID: {
+                "label": "Alice",
+                "components": {
+                    "engine.transform3d@1": Transform::default(),
+                    NETWORK_OWNER: { "peer": "alice" }
+                }
+            },
+            BOB_ID: {
+                "label": "Bob",
+                "components": {
+                    "engine.transform3d@1": Transform {
+                        translation: [0.0, 2.0, 0.0],
+                        ..Default::default()
+                    },
+                    NETWORK_OWNER: { "peer": "bob" }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let mut b = EngineBuilder::new();
+    b.set_application_identity(&engine_core::canonical_hash(&"authoritative-udp-e2e-v1").unwrap())
+        .unwrap();
+    b.add_plugin(NetworkPlugin).unwrap();
+    b.register_action("move_x", "Horizontal motion", -1.0, 1.0)
+        .unwrap();
+    b.add_system(
+        SystemDescriptor::new("test.authoritative_udp_motion")
+            .reads(NETWORK_INPUTS)
+            .reads(NETWORK_OWNER)
+            .writes("engine.transform3d@1"),
+        |w, c| {
+            for id in w.query::<NetworkOwner>() {
+                let dx = owned_action(w, &id, "move_x");
+                let t = w
+                    .get_mut::<Transform>(&id)
+                    .ok_or("Missing fixture transform")?;
+                t.translation[0] += dx * c.dt * 6.0;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    crate::Simulation::from_builder(b, scene, 77).unwrap()
+}
+
+struct TestUdpClientNode {
+    client: UdpNetworkClient,
+    sim: crate::Simulation,
+    predicted: crate::network::PredictedClient,
+    layout: crate::network::CompactLayoutTable,
+    reassembler: UdpFullStateReassembler,
+    recent: VecDeque<UdpInputHistoryEntry>,
+    compact_snapshots_applied: u64,
+    max_compact_wire_bytes: usize,
+    full_state_bundles_received: u64,
+}
+
+impl TestUdpClientNode {
+    fn join_live(
+        host: &mut AuthoritativeUdpHost,
+        peer: &str,
+        peer_ticket: &str,
+        lead: u64,
+        now: &mut Instant,
+    ) -> Self {
+        let mut client = UdpNetworkClient::connect(
+            host.local_addr(),
+            peer.to_owned(),
+            Duration::from_millis(20),
+        )
+        .unwrap();
+        client.join(peer_ticket, *now).unwrap();
+        let mut reassembler = UdpFullStateReassembler::new();
+        let mut bundle = None;
+        for _ in 0..80 {
+            *now += Duration::from_millis(5);
+            host.pump_network(*now).unwrap();
+            client.pump_once(*now).unwrap();
+            for ctrl in client.take_controls() {
+                if let UdpControlMessage::FullStateChunk {
+                    transfer_id,
+                    chunk_index,
+                    total_chunks,
+                    data_b64,
+                } = ctrl
+                    && let Some(done) = reassembler
+                        .ingest(transfer_id, chunk_index, total_chunks, &data_b64)
+                        .unwrap()
+                {
+                    bundle = Some(done);
+                }
+            }
+            if client.is_connected() && bundle.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(client.is_connected(), "{peer} failed to complete UDP join");
+        let bundle = bundle.expect("expected reliable UdpFullStateBundle on join");
+        let mut sim = authoritative_udp_fixture_sim();
+        let predicted =
+            crate::network::PredictedClient::connect(&mut sim, bundle.frame, lead).unwrap();
+        Self {
+            client,
+            sim,
+            predicted,
+            layout: bundle.layout,
+            reassembler,
+            recent: VecDeque::new(),
+            compact_snapshots_applied: 0,
+            max_compact_wire_bytes: 0,
+            full_state_bundles_received: 1,
+        }
+    }
+
+    fn predict_and_send(&mut self, actions: Actions) {
+        let packet = self.predicted.predict(&mut self.sim, actions).unwrap();
+        let recent_inputs: Vec<UdpInputHistoryEntry> = self.recent.iter().rev().cloned().collect();
+        if self.recent.len() >= 4 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(UdpInputHistoryEntry {
+            tick: packet.tick,
+            actions: packet.actions.clone(),
+        });
+        self.client
+            .send_input(&UdpInputDatagram {
+                tick: packet.tick,
+                actions: packet.actions,
+                recent_inputs,
+            })
+            .unwrap();
+    }
+
+    fn drain_and_apply(&mut self, now: Instant) {
+        self.client.pump_once(now).unwrap();
+        for ctrl in self.client.take_controls() {
+            if let UdpControlMessage::FullStateChunk {
+                transfer_id,
+                chunk_index,
+                total_chunks,
+                data_b64,
+            } = ctrl
+                && let Some(bundle) = self
+                    .reassembler
+                    .ingest(transfer_id, chunk_index, total_chunks, &data_b64)
+                    .unwrap()
+            {
+                self.predicted.receive(&mut self.sim, bundle.frame).unwrap();
+                self.layout = bundle.layout;
+                self.full_state_bundles_received += 1;
+            }
+        }
+        for snap in self.client.take_snapshots() {
+            assert!(
+                snap.is_compact_state(),
+                "authoritative UDP snapshot must carry real CompactWorldState payload"
+            );
+            let wire_len = UDP_HEADER_BYTES + snap.payload.len();
+            assert!(
+                wire_len <= MAX_UDP_PACKET_BYTES,
+                "compact UDP datagram {wire_len} B exceeded {MAX_UDP_PACKET_BYTES} B MTU cap"
+            );
+            self.max_compact_wire_bytes = self.max_compact_wire_bytes.max(wire_len);
+            match self
+                .predicted
+                .receive_compact_state(&mut self.sim, &snap.payload, &self.layout)
+            {
+                Ok(_) => {
+                    self.compact_snapshots_applied += 1;
+                }
+                Err(reason) => {
+                    let _ = self.client.request_resync(reason, now);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn authoritative_udp_two_clients_converge_dropout_timeout_and_rejoin_over_real_sockets() {
+    use crate::network::NetworkServer;
+    use engine_core::Transform;
+
+    const ALICE_ID: &str = "a9800000-0000-4000-8000-000000000001";
+    const BOB_ID: &str = "a9800000-0000-4000-8000-000000000002";
+
+    let alice_ticket = ticket("auth_alice");
+    let bob_ticket = ticket("auth_bob");
+    let server = NetworkServer::new(
+        authoritative_udp_fixture_sim(),
+        "auth-udp-e2e".into(),
+        BTreeMap::from([
+            ("alice".into(), alice_ticket.clone()),
+            ("bob".into(), bob_ticket.clone()),
+        ]),
+    )
+    .unwrap();
+    let mut cfg = UdpTransportConfig::new(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
+    cfg.resend_interval = Duration::from_millis(20);
+    cfg.peer_timeout = Duration::from_millis(200);
+    let mut host = AuthoritativeUdpHost::bind(server, cfg).unwrap();
+
+    let mut now = Instant::now();
+    let mut alice = TestUdpClientNode::join_live(&mut host, "alice", &alice_ticket, 2, &mut now);
+    let mut bob = TestUdpClientNode::join_live(&mut host, "bob", &bob_ticket, 2, &mut now);
+    assert_eq!(host.connected_peers(), vec!["alice", "bob"]);
+    assert_eq!(host.server().connected_peers(), vec!["alice", "bob"]);
+
+    let move_x = |v: f32| BTreeMap::from([("move_x".to_owned(), v)]);
+
+    // (a) Both clients send distinct inputs and converge via compact <= 1,200 B snapshots.
+    for _ in 0..20 {
+        alice.predict_and_send(move_x(1.0));
+        bob.predict_and_send(move_x(-0.5));
+        now += Duration::from_millis(16);
+        std::thread::sleep(Duration::from_millis(1));
+        host.step_and_broadcast(now).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        alice.drain_and_apply(now);
+        bob.drain_and_apply(now);
+    }
+    // Flush lead window so both clients sit on exact same authoritative tick as the server.
+    for _ in 0..4 {
+        now += Duration::from_millis(16);
+        host.step_and_broadcast(now).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        alice.drain_and_apply(now);
+        bob.drain_and_apply(now);
+    }
+
+    assert!(alice.compact_snapshots_applied >= 10);
+    assert!(bob.compact_snapshots_applied >= 10);
+    assert!(alice.max_compact_wire_bytes > UDP_HEADER_BYTES);
+    assert!(alice.max_compact_wire_bytes <= MAX_UDP_PACKET_BYTES);
+    assert!(bob.max_compact_wire_bytes <= MAX_UDP_PACKET_BYTES);
+
+    let srv_alice_x = host
+        .server()
+        .simulation()
+        .engine()
+        .world()
+        .get::<Transform>(ALICE_ID)
+        .unwrap()
+        .translation[0];
+    let srv_bob_x = host
+        .server()
+        .simulation()
+        .engine()
+        .world()
+        .get::<Transform>(BOB_ID)
+        .unwrap()
+        .translation[0];
+    assert!(
+        srv_alice_x > 1.5,
+        "expected server alice_x > 1.5, got {srv_alice_x}"
+    );
+    assert!(
+        srv_bob_x < -0.7,
+        "expected server bob_x < -0.7, got {srv_bob_x}"
+    );
+
+    for (name, node) in [("alice", &alice), ("bob", &bob)] {
+        let ax = node
+            .sim
+            .engine()
+            .world()
+            .get::<Transform>(ALICE_ID)
+            .unwrap()
+            .translation[0];
+        let bx = node
+            .sim
+            .engine()
+            .world()
+            .get::<Transform>(BOB_ID)
+            .unwrap()
+            .translation[0];
+        assert!(
+            (ax - srv_alice_x).abs() < 1e-3,
+            "{name} alice_x diverged: {ax} vs {srv_alice_x}"
+        );
+        assert!(
+            (bx - srv_bob_x).abs() < 1e-3,
+            "{name} bob_x diverged: {bx} vs {srv_bob_x}"
+        );
+    }
+
+    // (b) Bob drops out silently (no Leave packet!) and times out -> slot freed cleanly!
+    drop(bob);
+    for _ in 0..16 {
+        alice.predict_and_send(move_x(1.0));
+        now += Duration::from_millis(20);
+        std::thread::sleep(Duration::from_millis(1));
+        host.step_and_broadcast(now).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        alice.drain_and_apply(now);
+    }
+    assert_eq!(host.connected_peers(), vec!["alice"]);
+    assert_eq!(host.server().connected_peers(), vec!["alice"]);
+    assert_eq!(host.metrics().timeouts, 1);
+
+    let srv_alice_x_after_solo = host
+        .server()
+        .simulation()
+        .engine()
+        .world()
+        .get::<Transform>(ALICE_ID)
+        .unwrap()
+        .translation[0];
+    assert!(srv_alice_x_after_solo > srv_alice_x + 1.0);
+
+    // (c) Bob rejoins cleanly on a brand-new socket, receives reliable full-state resync
+    //     + subsequent compact snapshots, and converges with Alice and the server!
+    let mut bob_rejoined = TestUdpClientNode::join_live(&mut host, "bob", &bob_ticket, 2, &mut now);
+    assert_eq!(bob_rejoined.predicted.generation(), 2);
+    assert_eq!(host.connected_peers(), vec!["alice", "bob"]);
+    assert_eq!(host.server().connected_peers(), vec!["alice", "bob"]);
+
+    for _ in 0..12 {
+        alice.predict_and_send(move_x(-0.25));
+        bob_rejoined.predict_and_send(move_x(1.0));
+        now += Duration::from_millis(16);
+        std::thread::sleep(Duration::from_millis(1));
+        host.step_and_broadcast(now).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        alice.drain_and_apply(now);
+        bob_rejoined.drain_and_apply(now);
+    }
+    for _ in 0..4 {
+        now += Duration::from_millis(16);
+        host.step_and_broadcast(now).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        alice.drain_and_apply(now);
+        bob_rejoined.drain_and_apply(now);
+    }
+
+    assert!(bob_rejoined.compact_snapshots_applied >= 8);
+    let final_srv_alice_x = host
+        .server()
+        .simulation()
+        .engine()
+        .world()
+        .get::<Transform>(ALICE_ID)
+        .unwrap()
+        .translation[0];
+    let final_srv_bob_x = host
+        .server()
+        .simulation()
+        .engine()
+        .world()
+        .get::<Transform>(BOB_ID)
+        .unwrap()
+        .translation[0];
+    assert!(final_srv_bob_x > srv_bob_x + 0.5);
+
+    for (name, node) in [("alice", &alice), ("bob_rejoined", &bob_rejoined)] {
+        let ax = node
+            .sim
+            .engine()
+            .world()
+            .get::<Transform>(ALICE_ID)
+            .unwrap()
+            .translation[0];
+        let bx = node
+            .sim
+            .engine()
+            .world()
+            .get::<Transform>(BOB_ID)
+            .unwrap()
+            .translation[0];
+        assert!(
+            (ax - final_srv_alice_x).abs() < 1e-3,
+            "{name} final alice_x diverged: {ax} vs {final_srv_alice_x}"
+        );
+        assert!(
+            (bx - final_srv_bob_x).abs() < 1e-3,
+            "{name} final bob_x diverged: {bx} vs {final_srv_bob_x}"
+        );
+    }
+
+    // (d) Mid-session ownership transfer advances ownership_epoch -> server automatically
+    //     pushes a reliable full-state resync so both peers stay in sync without dropping!
+    host.server_mut().transfer(BOB_ID, "alice").unwrap();
+    for _ in 0..20 {
+        now += Duration::from_millis(16);
+        host.step_and_broadcast(now).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        alice.drain_and_apply(now);
+        bob_rejoined.drain_and_apply(now);
+        if alice.full_state_bundles_received >= 2 && bob_rejoined.full_state_bundles_received >= 2 {
+            break;
+        }
+    }
+    assert!(alice.full_state_bundles_received >= 2);
+    assert!(bob_rejoined.full_state_bundles_received >= 2);
+    assert_eq!(alice.layout.ownership_epoch, 1);
+    assert_eq!(bob_rejoined.layout.ownership_epoch, 1);
+
+    // (e) Clean explicit Leave frees slot immediately on host + NetworkServer.
+    alice.client.leave(now).unwrap();
+    for _ in 0..10 {
+        now += Duration::from_millis(5);
+        std::thread::sleep(Duration::from_millis(1));
+        host.pump_network(now).unwrap();
+        if host.connected_peers() == vec!["bob"] {
+            break;
+        }
+    }
+    assert_eq!(host.connected_peers(), vec!["bob"]);
+    assert_eq!(host.server().connected_peers(), vec!["bob"]);
+}

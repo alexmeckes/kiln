@@ -45,9 +45,18 @@ impl UdpTransportConfig {
     }
 }
 
+/// Lifecycle event emitted by [`UdpNetworkHost`] when peers join, leave, or time out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UdpHostEvent {
+    PeerJoined { peer: String, rejoined: bool },
+    PeerLeft { peer: String },
+    PeerTimedOut { peer: String },
+}
+
 struct HostPeerState {
     addr: SocketAddr,
     peer_token: u64,
+    join_seq: u16,
     next_seq: u16,
     ack_tracker: AckTracker,
     reliable: ReliableQueue,
@@ -67,6 +76,7 @@ pub struct UdpNetworkHost {
     token_nonce: u64,
     inbound_inputs: VecDeque<(String, UdpInputDatagram)>,
     inbound_controls: VecDeque<(String, UdpControlMessage)>,
+    inbound_events: VecDeque<UdpHostEvent>,
     metrics: UdpTransportMetrics,
 }
 
@@ -132,6 +142,7 @@ impl UdpNetworkHost {
             token_nonce: 1,
             inbound_inputs: VecDeque::new(),
             inbound_controls: VecDeque::new(),
+            inbound_events: VecDeque::new(),
             metrics: UdpTransportMetrics::default(),
         })
     }
@@ -158,6 +169,30 @@ impl UdpNetworkHost {
 
     pub fn poll_controls(&mut self) -> Vec<(String, UdpControlMessage)> {
         self.inbound_controls.drain(..).collect()
+    }
+
+    pub fn poll_events(&mut self) -> Vec<UdpHostEvent> {
+        self.inbound_events.drain(..).collect()
+    }
+
+    pub fn pending_reliable_len(&self, peer: &str) -> Option<usize> {
+        self.peers
+            .get(peer)
+            .map(|state| state.reliable.pending_len())
+    }
+
+    pub fn peer_addr(&self, peer: &str) -> Option<SocketAddr> {
+        self.peers.get(peer).map(|state| state.addr)
+    }
+
+    /// Removes `peer` from active UDP transport tracking, freeing its slot cleanly.
+    pub fn disconnect_peer(&mut self, peer: &str) -> bool {
+        if let Some(removed) = self.peers.remove(peer) {
+            self.addr_to_peer.remove(&removed.addr);
+            true
+        } else {
+            false
+        }
     }
 
     /// Sends an unreliable latest-wins snapshot datagram to one connected peer.
@@ -289,6 +324,8 @@ impl UdpNetworkHost {
         for name in timed_out {
             if let Some(removed) = self.peers.remove(&name) {
                 self.addr_to_peer.remove(&removed.addr);
+                self.inbound_events
+                    .push_back(UdpHostEvent::PeerTimedOut { peer: name });
             }
         }
         Ok(processed)
@@ -356,6 +393,9 @@ impl UdpNetworkHost {
                         if let Some(removed) = self.peers.remove(&peer_name) {
                             self.addr_to_peer.remove(&removed.addr);
                         }
+                        self.inbound_events.push_back(UdpHostEvent::PeerLeft {
+                            peer: peer_name.clone(),
+                        });
                         self.inbound_controls
                             .push_back((peer_name, UdpControlMessage::Leave { peer }));
                     }
@@ -395,43 +435,71 @@ impl UdpNetworkHost {
             return Ok(());
         }
 
-        // Reuse existing connection if this is a resent JoinRequest from the same peer.
-        let peer_token = if let Some(existing) = self.peers.get_mut(&peer) {
-            if existing.addr != from {
-                self.addr_to_peer.remove(&existing.addr);
-                existing.addr = from;
-                self.addr_to_peer.insert(from, peer.clone());
+        // Distinguish a genuine resend of the initial JoinRequest (same socket address,
+        // same initial sequence, no inputs yet) from a fresh connection or rejoin.
+        let is_join_resend = self.peers.get(&peer).is_some_and(|existing| {
+            existing.addr == from
+                && existing.join_seq == header.seq
+                && existing.latest_input_seq.is_none()
+                && header.peer_token == 0
+        });
+        if is_join_resend {
+            let (peer_token, needs_send) = {
+                let existing = self.peers.get_mut(&peer).expect("checked above");
+                existing.last_seen = now;
+                existing.ack_tracker.observe_inbound(header.seq);
+                (existing.peer_token, existing.reliable.pending_len() == 0)
+            };
+            if needs_send {
+                let accepted = UdpControlMessage::JoinAccepted {
+                    peer: peer.clone(),
+                    peer_token,
+                    session_id: self.session_id.clone(),
+                };
+                let _ = self.send_control(&peer, &accepted, now)?;
             }
-            existing.last_seen = now;
-            existing.ack_tracker.observe_inbound(header.seq);
-            existing.peer_token
+            return Ok(());
+        }
+
+        let rejoined = if let Some(previous) = self.peers.remove(&peer) {
+            self.addr_to_peer.remove(&previous.addr);
+            true
         } else {
-            let token = derive_peer_token(&self.session_id, &peer, self.token_nonce);
-            self.token_nonce = self.token_nonce.wrapping_add(1).max(1);
-            let mut tracker = AckTracker::new();
-            tracker.observe_inbound(header.seq);
-            self.peers.insert(
-                peer.clone(),
-                HostPeerState {
-                    addr: from,
-                    peer_token: token,
-                    next_seq: 0,
-                    ack_tracker: tracker,
-                    reliable: ReliableQueue::new(self.config.resend_interval),
-                    latest_input_seq: None,
-                    last_seen: now,
-                },
-            );
-            self.addr_to_peer.insert(from, peer.clone());
-            token
+            false
         };
+        if let Some(other_peer) = self.addr_to_peer.remove(&from)
+            && other_peer != peer
+        {
+            self.peers.remove(&other_peer);
+        }
+
+        let token = derive_peer_token(&self.session_id, &peer, self.token_nonce);
+        self.token_nonce = self.token_nonce.wrapping_add(1).max(1);
+        let mut tracker = AckTracker::new();
+        tracker.observe_inbound(header.seq);
+        self.peers.insert(
+            peer.clone(),
+            HostPeerState {
+                addr: from,
+                peer_token: token,
+                join_seq: header.seq,
+                next_seq: 0,
+                ack_tracker: tracker,
+                reliable: ReliableQueue::new(self.config.resend_interval),
+                latest_input_seq: None,
+                last_seen: now,
+            },
+        );
+        self.addr_to_peer.insert(from, peer.clone());
 
         let accepted = UdpControlMessage::JoinAccepted {
             peer: peer.clone(),
-            peer_token,
+            peer_token: token,
             session_id: self.session_id.clone(),
         };
         let _ = self.send_control(&peer, &accepted, now)?;
+        self.inbound_events
+            .push_back(UdpHostEvent::PeerJoined { peer, rejoined });
         Ok(())
     }
 

@@ -363,6 +363,35 @@ impl NetworkServer {
     pub fn peer_slots(&self) -> Vec<String> {
         self.peers.keys().cloned().collect()
     }
+    pub fn connected_peers(&self) -> Vec<String> {
+        self.peers
+            .iter()
+            .filter(|(_, p)| p.connected)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+    pub fn ownership_epoch(&self) -> u64 {
+        self.ownership_epoch
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn peer_tickets(&self) -> BTreeMap<String, String> {
+        self.peers
+            .iter()
+            .map(|(peer, state)| (peer.clone(), state.ticket.clone()))
+            .collect()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn peer_ticket(&self, peer: &str) -> Option<String> {
+        self.peers.get(peer).map(|state| state.ticket.clone())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn touch_peer(&mut self, peer: &str) {
+        if let Some(p) = self.peers.get_mut(peer)
+            && p.connected
+        {
+            p.last_seen = self.transport_tick;
+        }
+    }
     pub fn max_future_ticks(&self) -> u64 {
         self.max_future_ticks
     }

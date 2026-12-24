@@ -12,11 +12,8 @@ use std::{
     collections::BTreeMap,
     fs,
     path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 
 pub struct NetworkHttpService(engine_cli_network::network::NetworkHttpService);
@@ -262,33 +259,15 @@ pub fn serve_project_with_all_transports(
                 "--proxy applies only to the HTTP transport and cannot be combined with --udp-bind",
             ));
         }
-        let mut udp_server = host.bind(server.session().to_owned())?;
+        let mut udp_server = host.bind_authoritative(server)?;
         let local_addr = udp_server.local_addr();
         eprintln!(
-            "Multiplayer native UDP server: {} (max_peers={})",
+            "Multiplayer authoritative UDP server: {} (max_peers={})",
             local_addr, host.spec.max_peers
         );
-        let dt = Duration::from_nanos(1_000_000_000 / 60);
-        let mut next = Instant::now() + dt;
-        let stop = Arc::new(AtomicBool::new(false));
-        while !stop.load(Ordering::Relaxed) {
-            let now = Instant::now();
-            udp_server.pump_once(now).map_err(failure)?;
-            let _ = udp_server.poll_inputs();
-            let _ = udp_server.poll_controls();
-            if now >= next {
-                server.tick().map_err(failure)?;
-                let cp = server.simulation().try_checkpoint().map_err(failure)?;
-                let snapshot = engine_runtime::network::udp::UdpSnapshotDatagram {
-                    tick: cp.tick,
-                    state_hash: cp.checksum,
-                    payload: Vec::new(),
-                };
-                let _ = udp_server.broadcast_snapshot(&snapshot);
-                next += dt;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        udp_server
+            .serve_until(Arc::new(AtomicBool::new(false)))
+            .map_err(failure)?;
         return Ok(json!({
             "transport": "native_udp",
             "addr": local_addr.to_string(),

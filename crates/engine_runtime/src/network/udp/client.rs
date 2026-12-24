@@ -181,6 +181,21 @@ impl UdpNetworkClient {
         Ok(seq)
     }
 
+    /// Requests a reliable full-state resync from the authoritative UDP host.
+    pub fn request_resync(
+        &mut self,
+        reason: impl Into<String>,
+        now: Instant,
+    ) -> Result<u16, String> {
+        if !self.connected {
+            return Err("UDP client must be connected before requesting resync".into());
+        }
+        let msg = UdpControlMessage::ResyncRequest {
+            reason: reason.into(),
+        };
+        self.send_control(&msg, now)
+    }
+
     /// Sends a reliable leave notification to the host.
     pub fn leave(&mut self, now: Instant) -> Result<u16, String> {
         let msg = UdpControlMessage::Leave {
@@ -216,9 +231,11 @@ impl UdpNetworkClient {
             let status = self.ack_tracker.observe_inbound(header.seq);
             match header.channel {
                 UdpChannel::UnreliableSnapshot => {
-                    if let Some(expected_token) = self.peer_token
-                        && header.peer_token != expected_token
-                    {
+                    let Some(expected_token) = self.peer_token else {
+                        self.metrics.dropped_unauthorized += 1;
+                        continue;
+                    };
+                    if header.peer_token != expected_token {
                         self.metrics.dropped_unauthorized += 1;
                         continue;
                     }
