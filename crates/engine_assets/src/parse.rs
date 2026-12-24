@@ -100,6 +100,7 @@ pub(crate) fn parse(bytes: &[u8]) -> ParseResult<CharacterAsset> {
         clips: Vec::new(),
         textures: BTreeMap::new(),
         images: BTreeMap::new(),
+        compressed_images: BTreeMap::new(),
         warnings: Vec::new(),
     };
     crate::geometry::read(&document, blob, &mut asset)?;

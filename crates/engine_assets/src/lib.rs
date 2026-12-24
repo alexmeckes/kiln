@@ -422,6 +422,9 @@ pub struct CharacterAsset {
     pub clips: Vec<AnimationClip>,
     pub textures: BTreeMap<usize, Texture>,
     pub images: BTreeMap<usize, Image>,
+    /// Embedded `image/ktx2` sources, kept block-compressed with their authored mips.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compressed_images: BTreeMap<usize, moldpack::Ktx2Texture>,
     pub warnings: Vec<Diagnostic>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

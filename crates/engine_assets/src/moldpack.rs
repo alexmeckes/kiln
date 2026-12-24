@@ -538,7 +538,7 @@ impl CompressedTextureFormat {
 }
 
 /// One parsed block-compressed mip level inside a [`Ktx2Texture`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ktx2MipLevel {
     pub width: u32,
     pub height: u32,
@@ -549,7 +549,7 @@ pub struct Ktx2MipLevel {
 }
 
 /// Parsed, validated KTX2 container carrying BC1/BC4/BC5/BC7 mip levels (largest to smallest).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ktx2Texture {
     pub format: CompressedTextureFormat,
     pub width: u32,
