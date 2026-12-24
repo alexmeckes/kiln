@@ -78,6 +78,8 @@ impl ViewClient {
             corrections: 0,
             pending: 0,
             reloaded_scene: false,
+            world_correction_distance_m: 0.0,
+            platform_correction_distance_m: 0.0,
         })
     }
     pub fn input(&mut self, actions: Actions) -> Result<InputPacket, String> {

@@ -13,7 +13,7 @@
 
 use super::MAX_STATE_BYTES;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 /// 4-byte magic prefix for compact `BrowserFramed` binary envelopes.
@@ -247,6 +247,348 @@ impl NetTransport for MemoryNetTransport {
             .map_err(|_| "MemoryNetTransport lock poisoned".to_string())?;
         guard.closed = true;
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ImpairedNetTransport: deterministic seeded bad-network wrapper (native + wasm32)
+// ---------------------------------------------------------------------------
+
+/// Basis-point denominator (100.00% = 10_000 bps).
+pub const IMPAIRMENT_BPS_SCALE: u16 = 10_000;
+/// Maximum number of packets queued in flight inside an [`ImpairedNetTransport`].
+pub const MAX_IMPAIRED_IN_FLIGHT: usize = 65_536;
+
+/// Seeded bad-network impairment parameters for one transport direction.
+///
+/// Use two [`ImpairedNetTransport`] endpoints (e.g. via [`ImpairedNetTransport::memory_pair`])
+/// for full-duplex links: `one_way_delay_ms = 75` and `jitter_ms = 15` per direction
+/// yields a 150 ms RTT with 30 ms RTT jitter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NetworkImpairmentConfig {
+    pub seed: u64,
+    pub one_way_delay_ms: u32,
+    pub jitter_ms: u32,
+    pub loss_bps: u16,
+    pub duplicate_bps: u16,
+    pub reorder_bps: u16,
+}
+
+impl NetworkImpairmentConfig {
+    /// Series target internet profile: 150 ms RTT (75 ms one-way), 30 ms RTT jitter
+    /// (15 ms one-way), 2% packet loss (`200` bps), plus mild duplicate/reorder rates.
+    pub fn target_internet(seed: u64) -> Self {
+        Self {
+            seed,
+            one_way_delay_ms: 75,
+            jitter_ms: 15,
+            loss_bps: 200,
+            duplicate_bps: 25,
+            reorder_bps: 100,
+        }
+    }
+
+    pub fn with_seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self
+    }
+
+    pub fn with_loss_bps(mut self, loss_bps: u16) -> Self {
+        self.loss_bps = loss_bps;
+        self
+    }
+
+    pub fn with_duplicate_bps(mut self, duplicate_bps: u16) -> Self {
+        self.duplicate_bps = duplicate_bps;
+        self
+    }
+
+    pub fn with_reorder_bps(mut self, reorder_bps: u16) -> Self {
+        self.reorder_bps = reorder_bps;
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.loss_bps > IMPAIRMENT_BPS_SCALE {
+            return Err(format!(
+                "NetworkImpairmentConfig loss_bps {} exceeds {IMPAIRMENT_BPS_SCALE}",
+                self.loss_bps
+            ));
+        }
+        if self.duplicate_bps > IMPAIRMENT_BPS_SCALE {
+            return Err(format!(
+                "NetworkImpairmentConfig duplicate_bps {} exceeds {IMPAIRMENT_BPS_SCALE}",
+                self.duplicate_bps
+            ));
+        }
+        if self.reorder_bps > IMPAIRMENT_BPS_SCALE {
+            return Err(format!(
+                "NetworkImpairmentConfig reorder_bps {} exceeds {IMPAIRMENT_BPS_SCALE}",
+                self.reorder_bps
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Deterministic delivery counters recorded by [`ImpairedNetTransport`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpairmentStats {
+    pub sent: u64,
+    pub delivered: u64,
+    pub dropped: u64,
+    pub duplicated: u64,
+    pub reordered: u64,
+}
+
+struct ScheduledPacket {
+    packet: NetPacket,
+    send_order: u64,
+    is_duplicate: bool,
+}
+
+/// Deterministic, virtual-clock bad-network wrapper over any [`NetTransport`].
+///
+/// Injects seeded one-way delay, jitter, loss, duplication, and reordering on
+/// outbound sends using pure integer SplitMix64 PRNG math and an explicit virtual
+/// millisecond clock (`advance_ms` / `set_time_ms`) so tests never sleep.
+pub struct ImpairedNetTransport<T: NetTransport> {
+    inner: T,
+    config: NetworkImpairmentConfig,
+    rng_state: u64,
+    now_ms: u64,
+    next_send_order: u64,
+    next_tie_breaker: u64,
+    highest_delivered_order: u64,
+    scheduled: BTreeMap<(u64, u64), ScheduledPacket>,
+    stats: ImpairmentStats,
+}
+
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+impl<T: NetTransport> ImpairedNetTransport<T> {
+    pub fn new(inner: T, config: NetworkImpairmentConfig) -> Result<Self, String> {
+        config.validate()?;
+        Ok(Self {
+            inner,
+            config,
+            rng_state: config.seed ^ 0xA076_1D64_78BD_642F,
+            now_ms: 0,
+            next_send_order: 0,
+            next_tie_breaker: 0,
+            highest_delivered_order: 0,
+            scheduled: BTreeMap::new(),
+            stats: ImpairmentStats::default(),
+        })
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.now_ms
+    }
+
+    pub fn config(&self) -> NetworkImpairmentConfig {
+        self.config
+    }
+
+    pub fn stats(&self) -> ImpairmentStats {
+        self.stats
+    }
+
+    pub fn in_flight(&self) -> usize {
+        self.scheduled.len()
+    }
+
+    pub fn inner(&self) -> &T {
+        &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+
+    pub fn into_inner(self) -> T {
+        self.inner
+    }
+
+    /// Advances the virtual clock by `delta_ms` and flushes all packets due at or
+    /// before the new timestamp into the inner transport.
+    pub fn advance_ms(&mut self, delta_ms: u64) -> Result<usize, String> {
+        self.now_ms = self.now_ms.saturating_add(delta_ms);
+        self.flush_due()
+    }
+
+    /// Sets the virtual clock to `now_ms` (monotonic; rejects backwards jumps) and
+    /// flushes all packets due at or before `now_ms`.
+    pub fn set_time_ms(&mut self, now_ms: u64) -> Result<usize, String> {
+        if now_ms < self.now_ms {
+            return Err(format!(
+                "ImpairedNetTransport virtual clock cannot move backwards ({now_ms} < {})",
+                self.now_ms
+            ));
+        }
+        self.now_ms = now_ms;
+        self.flush_due()
+    }
+
+    /// Delivers every scheduled packet whose delivery time is `<= now_ms` into the
+    /// inner transport in deterministic `(deliver_at_ms, tie_breaker)` order.
+    pub fn flush_due(&mut self) -> Result<usize, String> {
+        let mut flushed = 0usize;
+        while let Some((&(deliver_at_ms, _), _)) = self.scheduled.first_key_value() {
+            if deliver_at_ms > self.now_ms {
+                break;
+            }
+            let Some((_, entry)) = self.scheduled.pop_first() else {
+                break;
+            };
+            self.inner.send(entry.packet)?;
+            self.stats.delivered = self.stats.delivered.saturating_add(1);
+            if !entry.is_duplicate {
+                if entry.send_order < self.highest_delivered_order {
+                    self.stats.reordered = self.stats.reordered.saturating_add(1);
+                } else {
+                    self.highest_delivered_order = entry.send_order;
+                }
+            }
+            flushed += 1;
+        }
+        Ok(flushed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        splitmix64_next(&mut self.rng_state)
+    }
+
+    fn draw_bps(&mut self, bps: u16) -> bool {
+        if bps == 0 {
+            return false;
+        }
+        if bps >= IMPAIRMENT_BPS_SCALE {
+            return true;
+        }
+        (self.next_u64() % u64::from(IMPAIRMENT_BPS_SCALE)) < u64::from(bps)
+    }
+
+    fn sample_one_way_delay_ms(&mut self) -> u64 {
+        let base = u64::from(self.config.one_way_delay_ms);
+        let jitter = u64::from(self.config.jitter_ms);
+        if jitter == 0 {
+            return base;
+        }
+        let span = jitter + 1;
+        let offset = self.next_u64() % span;
+        let half = jitter / 2;
+        if base >= half {
+            base - half + offset
+        } else {
+            offset
+        }
+    }
+
+    fn schedule_packet(
+        &mut self,
+        deliver_at_ms: u64,
+        packet: NetPacket,
+        send_order: u64,
+        is_duplicate: bool,
+    ) -> Result<(), String> {
+        if self.scheduled.len() >= MAX_IMPAIRED_IN_FLIGHT {
+            return Err(format!(
+                "ImpairedNetTransport in-flight queue full (limit {MAX_IMPAIRED_IN_FLIGHT})"
+            ));
+        }
+        self.next_tie_breaker = self.next_tie_breaker.saturating_add(1);
+        let key = (deliver_at_ms, self.next_tie_breaker);
+        self.scheduled.insert(
+            key,
+            ScheduledPacket {
+                packet,
+                send_order,
+                is_duplicate,
+            },
+        );
+        Ok(())
+    }
+}
+
+impl ImpairedNetTransport<MemoryNetTransport> {
+    /// Creates a full-duplex impaired in-memory link with independent directional
+    /// impairment configurations `(a_to_b, b_to_a)`.
+    pub fn memory_pair(
+        a_to_b: NetworkImpairmentConfig,
+        b_to_a: NetworkImpairmentConfig,
+    ) -> Result<(Self, Self), String> {
+        a_to_b.validate()?;
+        b_to_a.validate()?;
+        let (a, b) = MemoryNetTransport::default_pair();
+        Ok((Self::new(a, a_to_b)?, Self::new(b, b_to_a)?))
+    }
+}
+
+impl<T: NetTransport> NetTransport for ImpairedNetTransport<T> {
+    fn kind(&self) -> TransportKind {
+        self.inner.kind()
+    }
+
+    fn is_connected(&self) -> bool {
+        self.inner.is_connected()
+    }
+
+    fn send(&mut self, packet: NetPacket) -> Result<(), String> {
+        if !self.inner.is_connected() {
+            return self.inner.send(packet);
+        }
+        self.stats.sent = self.stats.sent.saturating_add(1);
+        if self.draw_bps(self.config.loss_bps) {
+            self.stats.dropped = self.stats.dropped.saturating_add(1);
+            return Ok(());
+        }
+        self.next_send_order = self.next_send_order.saturating_add(1);
+        let send_order = self.next_send_order;
+        let mut delay_ms = self.sample_one_way_delay_ms();
+        if self.draw_bps(self.config.reorder_bps) {
+            let reorder_window = u64::from(self.config.jitter_ms)
+                .max(u64::from(self.config.one_way_delay_ms))
+                .max(20);
+            let extra = 1 + (self.next_u64() % reorder_window);
+            delay_ms = delay_ms.saturating_add(extra);
+        }
+        let deliver_at_ms = self.now_ms.saturating_add(delay_ms);
+        if self.draw_bps(self.config.duplicate_bps) {
+            self.stats.duplicated = self.stats.duplicated.saturating_add(1);
+            let dup_window = u64::from(self.config.jitter_ms).max(5) + 1;
+            let dup_extra = self.next_u64() % dup_window;
+            self.schedule_packet(
+                deliver_at_ms.saturating_add(dup_extra),
+                packet.clone(),
+                send_order,
+                true,
+            )?;
+        }
+        self.schedule_packet(deliver_at_ms, packet, send_order, false)?;
+        self.flush_due()?;
+        Ok(())
+    }
+
+    fn recv(&mut self) -> Result<Option<NetPacket>, String> {
+        self.flush_due()?;
+        self.inner.recv()
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        self.flush_due()?;
+        self.inner.flush()
+    }
+
+    fn close(&mut self) -> Result<(), String> {
+        self.inner.close()
     }
 }
 
@@ -868,6 +1210,113 @@ mod tests {
         );
         assert_eq!(a.recv().unwrap(), Some(reply));
         assert_eq!(a.recv().unwrap(), None);
+    }
+
+    #[test]
+    fn impaired_net_transport_is_seed_deterministic_and_tracks_impairment_stats() {
+        let cfg = NetworkImpairmentConfig::target_internet(0x00C0_FFEE_1234);
+        assert_eq!(cfg.one_way_delay_ms, 75);
+        assert_eq!(cfg.jitter_ms, 15);
+        assert_eq!(cfg.loss_bps, 200);
+        assert!(cfg.validate().is_ok());
+
+        let run_once = |seed: u64| {
+            let c = NetworkImpairmentConfig::target_internet(seed)
+                .with_loss_bps(800)
+                .with_duplicate_bps(400)
+                .with_reorder_bps(1200);
+            let (mut tx, mut rx) =
+                ImpairedNetTransport::memory_pair(c, NetworkImpairmentConfig::default()).unwrap();
+            let mut arrivals = Vec::new();
+            for seq in 1..=200u64 {
+                tx.send(NetPacket::new(
+                    NetChannel::UnreliableInput,
+                    seq,
+                    seq.to_le_bytes().to_vec(),
+                ))
+                .unwrap();
+                tx.advance_ms(16).unwrap();
+                while let Some(pkt) = rx.recv().unwrap() {
+                    arrivals.push((tx.now_ms(), pkt.seq));
+                }
+            }
+            // Drain all remaining in-flight packets.
+            tx.advance_ms(1000).unwrap();
+            while let Some(pkt) = rx.recv().unwrap() {
+                arrivals.push((tx.now_ms(), pkt.seq));
+            }
+            assert_eq!(tx.in_flight(), 0);
+            (arrivals, tx.stats())
+        };
+
+        let (arr_a, stats_a) = run_once(42);
+        let (arr_b, stats_b) = run_once(42);
+        let (arr_c, stats_c) = run_once(43);
+
+        assert_eq!(arr_a, arr_b, "identical seeds must produce exact arrivals");
+        assert_eq!(stats_a, stats_b, "identical seeds must produce exact stats");
+        assert_ne!(arr_a, arr_c, "distinct seeds should diverge");
+        assert_eq!(stats_a.sent, 200);
+        assert!(stats_a.dropped > 0, "expected packet drops");
+        assert!(stats_a.duplicated > 0, "expected packet duplicates");
+        assert!(stats_a.reordered > 0, "expected packet reorders");
+        assert_eq!(
+            stats_a.delivered,
+            stats_a.sent - stats_a.dropped + stats_a.duplicated
+        );
+        assert_eq!(arr_a.len() as u64, stats_a.delivered);
+        assert!(stats_c.sent == 200);
+    }
+
+    #[test]
+    fn impaired_net_transport_respects_delay_bounds_and_rejects_invalid_config() {
+        assert!(
+            NetworkImpairmentConfig {
+                loss_bps: 10_001,
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            NetworkImpairmentConfig {
+                duplicate_bps: 10_001,
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            NetworkImpairmentConfig {
+                reorder_bps: 10_001,
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
+
+        let cfg = NetworkImpairmentConfig {
+            seed: 7,
+            one_way_delay_ms: 75,
+            jitter_ms: 15,
+            loss_bps: 0,
+            duplicate_bps: 0,
+            reorder_bps: 0,
+        };
+        let (mut tx, mut rx) =
+            ImpairedNetTransport::memory_pair(cfg, NetworkImpairmentConfig::default()).unwrap();
+        let pkt = NetPacket::new(NetChannel::UnreliableInput, 1, b"hello".to_vec());
+        tx.send(pkt.clone()).unwrap();
+        // Minimum possible delay is 75 - 7 = 68 ms.
+        tx.advance_ms(67).unwrap();
+        assert_eq!(rx.recv().unwrap(), None);
+        assert_eq!(tx.in_flight(), 1);
+        // Maximum possible delay is 75 + 8 = 83 ms.
+        tx.advance_ms(16).unwrap();
+        assert_eq!(tx.now_ms(), 83);
+        assert_eq!(rx.recv().unwrap(), Some(pkt));
+        assert_eq!(tx.in_flight(), 0);
+        assert!(tx.set_time_ms(80).is_err());
     }
 
     #[test]

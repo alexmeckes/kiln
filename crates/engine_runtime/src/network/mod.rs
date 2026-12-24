@@ -11,8 +11,10 @@ mod pages;
 mod world;
 pub use channel::{
     BROWSER_FRAME_HEADER_BYTES, BROWSER_FRAME_MAGIC, BROWSER_FRAME_VERSION, BrowserFramedTransport,
-    BrowserJsonFrame, MemoryNetTransport, NetChannel, NetPacket, NetTransport, TransportKind,
-    decode_browser_binary, decode_browser_json, encode_browser_binary, encode_browser_json,
+    BrowserJsonFrame, IMPAIRMENT_BPS_SCALE, ImpairedNetTransport, ImpairmentStats,
+    MemoryNetTransport, NetChannel, NetPacket, NetTransport, NetworkImpairmentConfig,
+    TransportKind, decode_browser_binary, decode_browser_json, encode_browser_binary,
+    encode_browser_json,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use channel::{TcpTransportAdapter, UdpTransportAdapter};
@@ -34,15 +36,18 @@ pub mod ws;
 pub use ws::{WsNetworkServer, WsServerConfig, WsServerEvent, WsWireMode};
 mod view;
 mod view_client;
-pub use client::{PredictedClient, PredictionReport};
+pub use client::{
+    CorrectionMetrics, LARGE_CORRECTION_THRESHOLD_M, PredictedClient, PredictionReport,
+};
 pub use replication::{FrameEdit, FrameUpdate, frame_revision};
 pub use view::*;
 pub use view_client::ViewClient;
 pub const NETWORK_OWNER: &str = "engine.network_owner@1";
 pub const NETWORK_INPUTS: &str = "engine.network_inputs@1";
 pub const PROTOCOL: u32 = 2;
-pub const MAX_PEERS: usize = 8;
+pub const MAX_PEERS: usize = 16;
 pub const MAX_FUTURE_TICKS: u64 = 8;
+pub const MAX_CONFIGURABLE_FUTURE_TICKS: u64 = 32;
 pub const MAX_PACKET_BYTES: usize = 16384;
 pub const MAX_STATE_BYTES: usize = 8 * 1024 * 1024;
 pub const LEASE_TICKS: u64 = 600;
@@ -94,7 +99,7 @@ fn validate_inputs(input: &NetworkInputs) -> Result<(), String> {
 pub struct NetworkPlugin;
 impl Plugin for NetworkPlugin {
     fn build(&self, b: &mut EngineBuilder) -> Result<(), String> {
-        b.register_component::<NetworkOwner>(NETWORK_OWNER,json!({"requires":[],"description":"Authoritative peer slot owning this entity's logical actions. No client component writes.1..32 ASCII alphanumeric/underscore/hyphen; maximum8 peer identities per scene.","fields":{"peer":"peer slot name"}}),|o|if valid_peer(&o.peer){Ok(())}else{Err("Invalid network peer name".into())})?;
+        b.register_component::<NetworkOwner>(NETWORK_OWNER,json!({"requires":[],"description":format!("Authoritative peer slot owning this entity's logical actions. No client component writes. 1..32 ASCII alphanumeric/underscore/hyphen; maximum {MAX_PEERS} peer identities per scene."),"fields":{"peer":"peer slot name"}}),|o|if valid_peer(&o.peer){Ok(())}else{Err("Invalid network peer name".into())})?;
         b.register_component::<NetworkVisibility>(NETWORK_VISIBILITY,json!({"requires":[],"description":"Explicit audience and relevance for private server-selected replication. Missing declarations remain server-only.","fields":{"audience":{"enum":["public","owner","server"],"default":"server"},"presentation":"boolean; publish complete render data with labels removed","streamed_children":"boolean; opt-in generated terrain/tile child presentation only","always_relevant":"boolean","groups":"nonzero u32 mask"}}), |v| if v.groups>0 {Ok(())} else {Err("Visibility requires a nonzero group mask".into())})?;
         b.register_component::<NetworkHitbox>(NETWORK_HITBOX,json!({"requires":["engine.transform3d@1"],"description":"Explicit bounded historical box/sphere hit proxy; not a live physics collider.","fields":{"shape":{"enum":["box","sphere"]},"half_extents":"positive vec3 box half-size","radius":"positive sphere radius","groups":"nonzero u32 mask"}}),NetworkHitbox::validate)?;
         b.register_resource(NETWORK_INPUTS, NetworkInputs::default(), validate_inputs)?;
@@ -117,7 +122,7 @@ impl Plugin for NetworkPlugin {
                 vec![engine_model::Diagnostic::new(
                     "network_capacity",
                     "/entities",
-                    "At most8 peer owners",
+                    format!("At most {MAX_PEERS} peer owners"),
                 )]
             } else {
                 vec![]
@@ -181,6 +186,12 @@ pub struct InputPacket {
     pub tick: u64,
     pub actions: Actions,
 }
+fn default_max_future_ticks() -> u64 {
+    MAX_FUTURE_TICKS
+}
+fn is_default_max_future_ticks(v: &u64) -> bool {
+    *v == MAX_FUTURE_TICKS
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ServerFrame {
@@ -197,6 +208,13 @@ pub struct ServerFrame {
     pub checkpoint: Checkpoint,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reload_source: Option<engine_model::Scene>,
+    #[serde(
+        default = "default_max_future_ticks",
+        skip_serializing_if = "is_default_max_future_ticks"
+    )]
+    pub max_future_ticks: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub peer_last_actions: BTreeMap<String, Actions>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -217,6 +235,7 @@ struct Peer {
     late: u64,
     queued: BTreeMap<u64, InputPacket>,
     seen: BTreeMap<u64, String>,
+    last_actions: Actions,
     replication_base: Option<ServerFrame>,
     view_revision: u64,
     world_ready: Option<u32>,
@@ -226,6 +245,7 @@ struct Peer {
 pub struct NetworkServer {
     simulation: world::Authority,
     transport_tick: u64,
+    max_future_ticks: u64,
     session: String,
     identity: NetworkIdentity,
     ownership_epoch: u64,
@@ -263,9 +283,9 @@ impl NetworkServer {
                 .iter()
                 .any(|(p, t)| !valid_peer(p) || !valid_ticket(t))
         {
-            return Err(
-                "Session requires 1..8 peer slots and 32..256 byte ASCII invitation tickets".into(),
-            );
+            return Err(format!(
+                "Session requires 1..={MAX_PEERS} peer slots and 32..256 byte ASCII invitation tickets"
+            ));
         }
         if simulation
             .engine()
@@ -297,6 +317,7 @@ impl NetworkServer {
                         late: 0,
                         queued: BTreeMap::new(),
                         seen: BTreeMap::new(),
+                        last_actions: BTreeMap::new(),
                         replication_base: None,
                         view_revision: 0,
                         world_ready: None,
@@ -307,6 +328,7 @@ impl NetworkServer {
         Ok(Self {
             simulation,
             transport_tick: 0,
+            max_future_ticks: MAX_FUTURE_TICKS,
             session,
             identity,
             ownership_epoch: 0,
@@ -331,6 +353,26 @@ impl NetworkServer {
     }
     pub fn peer_slots(&self) -> Vec<String> {
         self.peers.keys().cloned().collect()
+    }
+    pub fn max_future_ticks(&self) -> u64 {
+        self.max_future_ticks
+    }
+    /// Configures how many ticks ahead of the authoritative tick the server
+    /// accepts client inputs (`1..=MAX_CONFIGURABLE_FUTURE_TICKS`, default `8`).
+    pub fn set_max_future_ticks(&mut self, max_future_ticks: u64) -> Result<(), String> {
+        self.healthy()?;
+        if !(1..=MAX_CONFIGURABLE_FUTURE_TICKS).contains(&max_future_ticks) {
+            return Err(format!(
+                "Session max_future_ticks {max_future_ticks} must be within 1..={MAX_CONFIGURABLE_FUTURE_TICKS}"
+            ));
+        }
+        self.max_future_ticks = max_future_ticks;
+        Ok(())
+    }
+    /// Builder-style variant of [`Self::set_max_future_ticks`].
+    pub fn with_max_future_ticks(mut self, max_future_ticks: u64) -> Result<Self, String> {
+        self.set_max_future_ticks(max_future_ticks)?;
+        Ok(self)
     }
     fn healthy(&self) -> Result<(), String> {
         if let Some(f) = &self.fault {
@@ -400,6 +442,7 @@ impl NetworkServer {
         p.late = 0;
         p.queued.clear();
         p.seen.clear();
+        p.last_actions.clear();
         p.replication_base = None;
         p.view_revision = 0;
         Ok(())
@@ -422,6 +465,7 @@ impl NetworkServer {
         p.ticket = ticket;
         p.connected = false;
         p.queued.clear();
+        p.last_actions.clear();
         p.replication_base = None;
         Ok(())
     }
@@ -430,6 +474,7 @@ impl NetworkServer {
         let p = self.peers.get_mut(peer).unwrap();
         p.connected = false;
         p.queued.clear();
+        p.last_actions.clear();
         p.replication_base = None;
         Ok(())
     }
@@ -497,7 +542,7 @@ impl NetworkServer {
         {
             return Err("Input sequence outside reorder window".into());
         }
-        if packet.tick > tick.saturating_add(MAX_FUTURE_TICKS) {
+        if packet.tick > tick.saturating_add(self.max_future_ticks) {
             return Err("Input exceeds future tick window".into());
         }
         if p.queued.contains_key(&packet.tick) {
@@ -532,12 +577,14 @@ impl NetworkServer {
             if p.connected && self.transport_tick.saturating_sub(p.last_seen) > LEASE_TICKS {
                 p.connected = false;
                 p.queued.clear();
+                p.last_actions.clear();
                 p.replication_base = None;
             }
             if active
                 && p.connected
                 && let Some(packet) = p.queued.remove(&tick)
             {
+                p.last_actions = packet.actions.clone();
                 inputs.peers.insert(id.clone(), packet.actions);
                 p.applied = p.applied.max(packet.sequence);
             }
@@ -583,6 +630,7 @@ impl NetworkServer {
         }
         for p in self.peers.values_mut() {
             p.queued.clear();
+            p.last_actions.clear();
         }
         Ok(())
     }
@@ -666,6 +714,7 @@ impl NetworkServer {
         for p in self.peers.values_mut() {
             p.queued.clear();
             p.seen.clear();
+            p.last_actions.clear();
             p.replication_base = None;
         }
         Ok(new_scene_revision)
@@ -709,6 +758,13 @@ impl NetworkServer {
                 .collect(),
             checkpoint,
             reload_source,
+            max_future_ticks: self.max_future_ticks,
+            peer_last_actions: self
+                .peers
+                .iter()
+                .filter(|(_, p)| p.connected && !p.last_actions.is_empty())
+                .map(|(id, p)| (id.clone(), p.last_actions.clone()))
+                .collect(),
         };
         if crate::encoded_json_len(&frame)? > MAX_STATE_BYTES {
             return Err("Network checkpoint exceeds8MiB frame bound".into());

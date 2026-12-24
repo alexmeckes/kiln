@@ -1,4 +1,9 @@
 use super::*;
+use std::collections::VecDeque;
+
+/// Series target threshold (25 cm) for classifying large position corrections.
+pub const LARGE_CORRECTION_THRESHOLD_M: f32 = 0.25;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PredictionReport {
     pub ignored: bool,
@@ -10,7 +15,221 @@ pub struct PredictionReport {
     pub pending: usize,
     #[serde(default)]
     pub reloaded_scene: bool,
+    #[serde(default)]
+    pub world_correction_distance_m: f32,
+    #[serde(default)]
+    pub platform_correction_distance_m: f32,
 }
+
+/// Multi-tick accumulator over [`PredictionReport`]s for measuring position
+/// correction magnitudes in world and platform-local space.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct CorrectionMetrics {
+    pub samples: u64,
+    pub corrected_samples: u64,
+    pub max_world_correction_m: f32,
+    pub max_platform_correction_m: f32,
+    pub total_world_correction_m: f32,
+    pub total_platform_correction_m: f32,
+    pub corrections_over_25cm: u64,
+    pub platform_corrections_over_25cm: u64,
+}
+
+impl CorrectionMetrics {
+    pub fn record(&mut self, report: &PredictionReport) {
+        self.samples = self.samples.saturating_add(1);
+        if report.corrected {
+            self.corrected_samples = self.corrected_samples.saturating_add(1);
+        }
+        let world_d = if report.world_correction_distance_m.is_finite() {
+            report.world_correction_distance_m.max(0.0)
+        } else {
+            0.0
+        };
+        let plat_d = if report.platform_correction_distance_m.is_finite() {
+            report.platform_correction_distance_m.max(0.0)
+        } else {
+            0.0
+        };
+        if world_d > self.max_world_correction_m {
+            self.max_world_correction_m = world_d;
+        }
+        if plat_d > self.max_platform_correction_m {
+            self.max_platform_correction_m = plat_d;
+        }
+        self.total_world_correction_m += world_d;
+        self.total_platform_correction_m += plat_d;
+        if world_d > LARGE_CORRECTION_THRESHOLD_M {
+            self.corrections_over_25cm = self.corrections_over_25cm.saturating_add(1);
+        }
+        if plat_d > LARGE_CORRECTION_THRESHOLD_M {
+            self.platform_corrections_over_25cm =
+                self.platform_corrections_over_25cm.saturating_add(1);
+        }
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        self.samples = self.samples.saturating_add(other.samples);
+        self.corrected_samples = self
+            .corrected_samples
+            .saturating_add(other.corrected_samples);
+        if other.max_world_correction_m > self.max_world_correction_m {
+            self.max_world_correction_m = other.max_world_correction_m;
+        }
+        if other.max_platform_correction_m > self.max_platform_correction_m {
+            self.max_platform_correction_m = other.max_platform_correction_m;
+        }
+        self.total_world_correction_m += other.total_world_correction_m;
+        self.total_platform_correction_m += other.total_platform_correction_m;
+        self.corrections_over_25cm = self
+            .corrections_over_25cm
+            .saturating_add(other.corrections_over_25cm);
+        self.platform_corrections_over_25cm = self
+            .platform_corrections_over_25cm
+            .saturating_add(other.platform_corrections_over_25cm);
+    }
+
+    pub fn mean_world_correction_m(&self) -> f32 {
+        if self.samples == 0 {
+            0.0
+        } else {
+            self.total_world_correction_m / (self.samples as f32)
+        }
+    }
+
+    pub fn mean_platform_correction_m(&self) -> f32 {
+        if self.samples == 0 {
+            0.0
+        } else {
+            self.total_platform_correction_m / (self.samples as f32)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CorrectionDistance {
+    world_m: f32,
+    platform_m: f32,
+}
+
+impl CorrectionDistance {
+    const ZERO: Self = Self {
+        world_m: 0.0,
+        platform_m: 0.0,
+    };
+}
+
+fn vec3_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    let dist = libm::sqrtf(dx * dx + dy * dy + dz * dz);
+    if dist.is_finite() { dist } else { 0.0 }
+}
+
+fn world_position(world: &EngineWorld, entity: &str) -> Option<[f32; 3]> {
+    world
+        .world_transform(entity)
+        .ok()
+        .or_else(|| world.get::<engine_core::Transform>(entity).cloned())
+        .map(|t| t.translation)
+}
+
+fn inverse_rigid_point(platform: &engine_core::Transform, world_point: [f32; 3]) -> [f32; 3] {
+    let delta = glam::Vec3::from_array(world_point) - glam::Vec3::from_array(platform.translation);
+    let q = glam::Quat::from_array(platform.rotation);
+    let inv_q = if q.length_squared() > 1e-6 {
+        q.normalize().conjugate()
+    } else {
+        glam::Quat::IDENTITY
+    };
+    (inv_q * delta).to_array()
+}
+
+fn entity_platform_correction_distance(
+    before: &EngineWorld,
+    after: &EngineWorld,
+    entity: &str,
+    world_dist: f32,
+) -> f32 {
+    #[cfg(feature = "physics3d")]
+    if let Some(after_ride) = after.get::<engine_physics::CharacterRide>(entity)
+        && let Some(after_att) = &after_ride.attachment
+    {
+        if let Some(before_ride) = before.get::<engine_physics::CharacterRide>(entity)
+            && let Some(before_att) = &before_ride.attachment
+            && before_att.platform.entity_id == after_att.platform.entity_id
+        {
+            return vec3_distance(before_att.foot, after_att.foot);
+        }
+        let pid = &after_att.platform.entity_id;
+        if let (Ok(before_plat), Ok(after_plat), Some(before_pos), Some(after_pos)) = (
+            before.world_transform(pid),
+            after.world_transform(pid),
+            world_position(before, entity),
+            world_position(after, entity),
+        ) {
+            return vec3_distance(
+                inverse_rigid_point(&before_plat, before_pos),
+                inverse_rigid_point(&after_plat, after_pos),
+            );
+        }
+    }
+    if let (Some(before_parent), Some(after_parent)) = (before.parent(entity), after.parent(entity))
+        && before_parent == after_parent
+        && let (Ok(before_plat), Ok(after_plat), Some(before_pos), Some(after_pos)) = (
+            before.world_transform(before_parent),
+            after.world_transform(after_parent),
+            world_position(before, entity),
+            world_position(after, entity),
+        )
+    {
+        return vec3_distance(
+            inverse_rigid_point(&before_plat, before_pos),
+            inverse_rigid_point(&after_plat, after_pos),
+        );
+    }
+    world_dist
+}
+
+fn measure_peer_correction_distance(
+    before: &EngineWorld,
+    after: &EngineWorld,
+    peer: &str,
+) -> CorrectionDistance {
+    let mut best = CorrectionDistance::ZERO;
+    for (id, owner) in after.iter::<NetworkOwner>() {
+        if owner.peer != peer {
+            continue;
+        }
+        let (Some(before_pos), Some(after_pos)) =
+            (world_position(before, id), world_position(after, id))
+        else {
+            continue;
+        };
+        let world_d = vec3_distance(before_pos, after_pos);
+        let plat_d = entity_platform_correction_distance(before, after, id, world_d);
+        if world_d > best.world_m {
+            best.world_m = world_d;
+        }
+        if plat_d > best.platform_m {
+            best.platform_m = plat_d;
+        }
+    }
+    best
+}
+
+fn filter_remote_actions(
+    local_peer: &str,
+    peer_last_actions: &BTreeMap<String, Actions>,
+) -> BTreeMap<String, Actions> {
+    peer_last_actions
+        .iter()
+        .filter(|(peer, actions)| peer.as_str() != local_peer && !actions.is_empty())
+        .map(|(peer, actions)| (peer.clone(), actions.clone()))
+        .collect()
+}
+
 /// Device-side input history. It is deliberately separate from game saves;
 /// reconnect starts a new connection generation and fresh authoritative history.
 pub struct PredictedClient {
@@ -21,9 +240,16 @@ pub struct PredictedClient {
     epoch: u64,
     sequence: u64,
     lead: u64,
+    max_future_ticks: u64,
+    adaptive_lead: bool,
+    smoothed_rtt_ms: Option<f32>,
+    smoothed_jitter_ms: Option<f32>,
     last_tick: u64,
     last_checksum: String,
     pending: BTreeMap<u64, InputPacket>,
+    recent_inputs: VecDeque<InputPacket>,
+    peer_last_actions: BTreeMap<String, Actions>,
+    predict_remote_inputs: bool,
     corrections: u64,
     authoritative: ServerFrame,
 }
@@ -33,10 +259,18 @@ impl PredictedClient {
         if frame.identity != NetworkIdentity::of(sim) {
             return Err("Network simulation identity mismatch".into());
         }
-        if !(1..MAX_FUTURE_TICKS).contains(&lead) {
-            return Err("Prediction lead requires1..7 ticks".into());
+        let max_future_ticks = frame.max_future_ticks;
+        if !(1..max_future_ticks).contains(&lead) {
+            return Err(format!(
+                "Prediction lead requires 1..{} ticks",
+                max_future_ticks.saturating_sub(1)
+            ));
+        }
+        for actions in frame.peer_last_actions.values() {
+            registered_actions(sim, actions)?;
         }
         let candidate = sim.engine().restored_candidate(frame.checkpoint.clone())?;
+        let peer_last_actions = filter_remote_actions(&frame.peer, &frame.peer_last_actions);
         let client = Self {
             session: frame.session.clone(),
             identity: frame.identity.clone(),
@@ -45,9 +279,16 @@ impl PredictedClient {
             epoch: frame.ownership_epoch,
             sequence: frame.received_sequence,
             lead,
+            max_future_ticks,
+            adaptive_lead: false,
+            smoothed_rtt_ms: None,
+            smoothed_jitter_ms: None,
             last_tick: frame.checkpoint.tick,
             last_checksum: frame.checkpoint.checksum.clone(),
             pending: BTreeMap::new(),
+            recent_inputs: VecDeque::new(),
+            peer_last_actions,
+            predict_remote_inputs: true,
             corrections: 0,
             authoritative: frame,
         };
@@ -63,6 +304,119 @@ impl PredictedClient {
     pub fn session(&self) -> &str {
         &self.session
     }
+    pub fn lead(&self) -> u64 {
+        self.lead
+    }
+    pub fn max_future_ticks(&self) -> u64 {
+        self.max_future_ticks
+    }
+    pub fn set_lead(&mut self, lead: u64) -> Result<(), String> {
+        if !(1..self.max_future_ticks).contains(&lead) {
+            return Err(format!(
+                "Prediction lead {lead} requires 1..={}",
+                self.max_future_ticks.saturating_sub(1)
+            ));
+        }
+        self.lead = lead;
+        Ok(())
+    }
+    pub fn set_max_future_ticks(&mut self, max_future_ticks: u64) -> Result<(), String> {
+        if !(2..=MAX_CONFIGURABLE_FUTURE_TICKS).contains(&max_future_ticks) {
+            return Err(format!(
+                "Client max_future_ticks {max_future_ticks} requires 2..={MAX_CONFIGURABLE_FUTURE_TICKS}"
+            ));
+        }
+        self.max_future_ticks = max_future_ticks;
+        self.lead = self.lead.min(max_future_ticks.saturating_sub(1)).max(1);
+        Ok(())
+    }
+    pub fn adaptive_lead(&self) -> bool {
+        self.adaptive_lead
+    }
+    pub fn set_adaptive_lead(&mut self, enabled: bool) {
+        self.adaptive_lead = enabled;
+    }
+    pub fn smoothed_rtt_ms(&self) -> Option<f32> {
+        self.smoothed_rtt_ms
+    }
+    pub fn smoothed_jitter_ms(&self) -> Option<f32> {
+        self.smoothed_jitter_ms
+    }
+    /// Updates the prediction lead from a measured round-trip delay and jitter
+    /// (in milliseconds) using asymmetric EWMA smoothing and deadband hysteresis.
+    ///
+    /// Returns the active lead in ticks (`1..=max_future_ticks - 1`).
+    pub fn adapt_lead_for_rtt_ms(&mut self, rtt_ms: f32, jitter_ms: f32) -> Result<u64, String> {
+        if !rtt_ms.is_finite() || rtt_ms < 0.0 || !jitter_ms.is_finite() || jitter_ms < 0.0 {
+            return Err("RTT and jitter measurements must be finite and non-negative".into());
+        }
+        let first_sample = self.smoothed_rtt_ms.is_none();
+        let srtt = match self.smoothed_rtt_ms {
+            None => rtt_ms,
+            Some(prev) => {
+                let alpha = if rtt_ms > prev { 0.35 } else { 0.125 };
+                prev + alpha * (rtt_ms - prev)
+            }
+        };
+        let sjitter = match self.smoothed_jitter_ms {
+            None => jitter_ms,
+            Some(prev) => {
+                let alpha = if jitter_ms > prev { 0.35 } else { 0.125 };
+                prev + alpha * (jitter_ms - prev)
+            }
+        };
+        self.smoothed_rtt_ms = Some(srtt);
+        self.smoothed_jitter_ms = Some(sjitter);
+
+        let max_lead = self.max_future_ticks.saturating_sub(1).max(1);
+        // Full RTT + jitter + 2-tick phase/resend headroom.
+        let desired_f = (srtt + sjitter) * (crate::TICK_HZ as f32 / 1000.0) + 2.0;
+        let desired = (libm::ceilf(desired_f).max(1.0) as u64).clamp(1, max_lead);
+        let current = self.lead as f32;
+        if first_sample || desired_f > current + 0.25 {
+            self.lead = desired;
+        } else if desired_f < current - 1.25 {
+            self.lead = self.lead.saturating_sub(1).max(desired).clamp(1, max_lead);
+        }
+        Ok(self.lead)
+    }
+    /// Returns up to `redundancy` most recent local [`InputPacket`]s in ascending
+    /// chronological order so callers can resend recent ticks to recover from loss.
+    pub fn recent_input_packets(&self, redundancy: usize) -> Vec<InputPacket> {
+        if redundancy == 0 || self.recent_inputs.is_empty() {
+            return Vec::new();
+        }
+        let take = redundancy.min(self.recent_inputs.len());
+        let start = self.recent_inputs.len() - take;
+        self.recent_inputs.iter().skip(start).cloned().collect()
+    }
+    pub fn predict_remote_inputs(&self) -> bool {
+        self.predict_remote_inputs
+    }
+    pub fn set_predict_remote_inputs(&mut self, enabled: bool) {
+        self.predict_remote_inputs = enabled;
+    }
+    pub fn peer_last_actions(&self) -> &BTreeMap<String, Actions> {
+        &self.peer_last_actions
+    }
+    fn build_predicted_peers(
+        &self,
+        remote_actions: &BTreeMap<String, Actions>,
+        local_actions: Option<&Actions>,
+    ) -> BTreeMap<String, Actions> {
+        let mut peers = BTreeMap::new();
+        if self.predict_remote_inputs {
+            for (peer, actions) in remote_actions {
+                if peer != &self.peer && !actions.is_empty() {
+                    peers.insert(peer.clone(), actions.clone());
+                }
+            }
+        }
+        if let Some(actions) = local_actions {
+            peers.insert(self.peer.clone(), actions.clone());
+        }
+        peers
+    }
     pub fn predict(
         &mut self,
         sim: &mut Simulation,
@@ -76,8 +430,8 @@ impl PredictedClient {
             .engine()
             .tick()
             .max(self.last_tick.saturating_add(self.lead));
-        if target > self.last_tick.saturating_add(MAX_FUTURE_TICKS)
-            || self.pending.len() > MAX_FUTURE_TICKS as usize
+        if target > self.last_tick.saturating_add(self.max_future_ticks)
+            || self.pending.len() > self.max_future_ticks as usize
         {
             return Err("Prediction window full; poll or reconnect before advancing".into());
         }
@@ -101,19 +455,15 @@ impl PredictedClient {
         let stepped = (|| -> Result<(), String> {
             while sim.engine().tick() < target {
                 let tick = sim.engine().tick();
-                step_inputs(
-                    sim,
-                    NetworkInputs {
-                        tick,
-                        peers: BTreeMap::new(),
-                    },
-                )?;
+                let peers = self.build_predicted_peers(&self.peer_last_actions, None);
+                step_inputs(sim, NetworkInputs { tick, peers })?;
             }
+            let peers = self.build_predicted_peers(&self.peer_last_actions, Some(&packet.actions));
             step_inputs(
                 sim,
                 NetworkInputs {
                     tick: target,
-                    peers: BTreeMap::from([(self.peer.clone(), packet.actions.clone())]),
+                    peers,
                 },
             )
         })();
@@ -123,6 +473,10 @@ impl PredictedClient {
         }
         self.sequence = sequence;
         self.pending.insert(target, packet.clone());
+        self.recent_inputs.push_back(packet.clone());
+        while self.recent_inputs.len() > MAX_CONFIGURABLE_FUTURE_TICKS as usize {
+            self.recent_inputs.pop_front();
+        }
         Ok(packet)
     }
     pub fn acknowledged_frame(&self) -> Result<String, String> {
@@ -199,40 +553,60 @@ impl PredictedClient {
             if NetworkIdentity::of(&candidate) != frame.identity {
                 return Err("Hot-reloaded simulation identity mismatch".into());
             }
+            for actions in frame.peer_last_actions.values() {
+                registered_actions(&candidate, actions)?;
+            }
+            let distance = measure_peer_correction_distance(
+                sim.engine().world(),
+                candidate.engine().world(),
+                &self.peer,
+            );
+            let next_remote_actions = filter_remote_actions(&self.peer, &frame.peer_last_actions);
             *sim = candidate;
             self.identity = frame.identity.clone();
             self.epoch = frame.ownership_epoch;
+            self.max_future_ticks = frame.max_future_ticks;
+            self.lead = self
+                .lead
+                .min(self.max_future_ticks.saturating_sub(1))
+                .max(1);
             self.last_tick = frame.checkpoint.tick;
             self.last_checksum = frame.checkpoint.checksum.clone();
             self.pending.clear();
+            self.recent_inputs.clear();
+            self.peer_last_actions = next_remote_actions;
             self.corrections = self
                 .corrections
                 .saturating_add(1)
                 .min(engine_core::MAX_TICK);
             on_authoritative(sim.engine());
-            return Ok(self.report(sim, false, 0, true, true));
+            return Ok(self.report(sim, false, 0, true, true, distance));
+        }
+        for actions in frame.peer_last_actions.values() {
+            registered_actions(sim, actions)?;
         }
         if frame.ownership_epoch < self.epoch
             || (frame.ownership_epoch == self.epoch && frame.checkpoint.tick < self.last_tick)
         {
-            return Ok(self.report(sim, true, 0, false, false));
+            return Ok(self.report(sim, true, 0, false, false, CorrectionDistance::ZERO));
         }
         if frame.checkpoint.tick == self.last_tick
             && frame.ownership_epoch == self.epoch
             && frame.checkpoint.checksum == self.last_checksum
             && frame.checkpoint == self.authoritative.checkpoint
         {
-            return Ok(self.report(sim, true, 0, false, false));
+            return Ok(self.report(sim, true, 0, false, false, CorrectionDistance::ZERO));
         }
         let restored = sim.engine().restored_candidate(frame.checkpoint.clone())?;
         if frame.checkpoint.tick == self.last_tick && frame.ownership_epoch == self.epoch {
             if frame.checkpoint.checksum != self.last_checksum {
                 return Err("Conflicting authoritative checkpoint for the same tick/epoch".into());
             }
-            return Ok(self.report(sim, true, 0, false, false));
+            return Ok(self.report(sim, true, 0, false, false, CorrectionDistance::ZERO));
         }
         let same_source_reload =
             frame.ownership_epoch > self.epoch && frame.checkpoint.tick < self.last_tick;
+        let next_remote_actions = filter_remote_actions(&self.peer, &frame.peer_last_actions);
         let mut pending = self.pending.clone();
         if frame.ownership_epoch != self.epoch {
             pending.clear();
@@ -245,7 +619,8 @@ impl PredictedClient {
             .map_or(candidate.engine().tick(), |(tick, _)| {
                 tick.saturating_add(1)
             });
-        if end.saturating_sub(candidate.engine().tick()) > MAX_FUTURE_TICKS + 1 {
+        let replay_limit = self.max_future_ticks.max(frame.max_future_ticks) + 1;
+        if end.saturating_sub(candidate.engine().tick()) > replay_limit {
             return Err("Snapshot replay exceeds bounded prediction window".into());
         }
         let mut on_authoritative = Some(on_authoritative);
@@ -257,10 +632,8 @@ impl PredictedClient {
         }
         while candidate.engine().tick() < end {
             let tick = candidate.engine().tick();
-            let peers = pending
-                .get(&tick)
-                .map(|p| BTreeMap::from([(self.peer.clone(), p.actions.clone())]))
-                .unwrap_or_default();
+            let local_actions = pending.get(&tick).map(|p| &p.actions);
+            let peers = self.build_predicted_peers(&next_remote_actions, local_actions);
             step_inputs(&mut candidate, NetworkInputs { tick, peers })?;
         }
         // Local reconciliation equality check between the predicted engine and the
@@ -271,11 +644,32 @@ impl PredictedClient {
         let corrected = same_source_reload
             || (sim.engine().tick() == candidate.engine().tick()
                 && sim.engine().fast_state_hash()? != candidate.engine().fast_state_hash()?);
+        let distance = if corrected {
+            measure_peer_correction_distance(
+                sim.engine().world(),
+                candidate.engine().world(),
+                &self.peer,
+            )
+        } else {
+            CorrectionDistance::ZERO
+        };
         *sim.engine_mut() = candidate.engine;
         if let Some(observe) = on_authoritative.take() {
             observe(sim.engine());
         }
+        if frame.ownership_epoch != self.epoch {
+            self.recent_inputs.clear();
+        } else {
+            self.recent_inputs
+                .retain(|pkt| pkt.tick >= frame.checkpoint.tick);
+        }
         self.pending = pending;
+        self.max_future_ticks = frame.max_future_ticks;
+        self.lead = self
+            .lead
+            .min(self.max_future_ticks.saturating_sub(1))
+            .max(1);
+        self.peer_last_actions = next_remote_actions;
         self.last_tick = frame.checkpoint.tick;
         self.last_checksum = frame.checkpoint.checksum.clone();
         self.epoch = frame.ownership_epoch;
@@ -285,7 +679,14 @@ impl PredictedClient {
                 .saturating_add(1)
                 .min(engine_core::MAX_TICK);
         }
-        Ok(self.report(sim, false, replayed, corrected, same_source_reload))
+        Ok(self.report(
+            sim,
+            false,
+            replayed,
+            corrected,
+            same_source_reload,
+            distance,
+        ))
     }
     fn report(
         &self,
@@ -294,6 +695,7 @@ impl PredictedClient {
         replayed_ticks: u64,
         corrected: bool,
         reloaded_scene: bool,
+        distance: CorrectionDistance,
     ) -> PredictionReport {
         PredictionReport {
             ignored,
@@ -304,6 +706,8 @@ impl PredictedClient {
             corrections: self.corrections,
             pending: self.pending.len(),
             reloaded_scene,
+            world_correction_distance_m: distance.world_m,
+            platform_correction_distance_m: distance.platform_m,
         }
     }
 }
@@ -312,6 +716,7 @@ pub(super) fn frame_bounds(f: &ServerFrame) -> Result<(), String> {
         || !valid_peer(&f.peer)
         || f.identity.protocol != PROTOCOL
         || f.generation == 0
+        || !(1..=MAX_CONFIGURABLE_FUTURE_TICKS).contains(&f.max_future_ticks)
         || [
             f.generation,
             f.ownership_epoch,
@@ -326,9 +731,14 @@ pub(super) fn frame_bounds(f: &ServerFrame) -> Result<(), String> {
         || f.connected.len() > MAX_PEERS
         || f.connected.iter().any(|p| !valid_peer(p))
         || !f.connected.contains(&f.peer)
+        || f.peer_last_actions.len() > MAX_PEERS
+        || f.peer_last_actions.keys().any(|p| !valid_peer(p))
         || crate::encoded_json_len(f)? > MAX_STATE_BYTES
     {
         return Err("Invalid bounded server frame".into());
+    }
+    for actions in f.peer_last_actions.values() {
+        validate_actions(actions)?;
     }
     Ok(())
 }
@@ -869,5 +1279,222 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn configurable_future_window_adaptive_lead_and_resend_buffer_work_up_to_32_ticks() {
+        let alice_ticket = "alice-window32-ticket-0123456789abcdef0123456789";
+        let bob_ticket = "bob-window32-ticket-0123456789abcdef0123456789ab";
+        let tickets = BTreeMap::from([
+            ("alice".into(), alice_ticket.into()),
+            ("bob".into(), bob_ticket.into()),
+        ]);
+        let mut server = NetworkServer::new(prediction_sim(0), "win-32".into(), tickets)
+            .unwrap()
+            .with_max_future_ticks(MAX_CONFIGURABLE_FUTURE_TICKS)
+            .unwrap();
+        assert_eq!(server.max_future_ticks(), 32);
+        assert!(server.set_max_future_ticks(0).is_err());
+        assert!(
+            server
+                .set_max_future_ticks(MAX_CONFIGURABLE_FUTURE_TICKS + 1)
+                .is_err()
+        );
+
+        let mut alice_sim = prediction_sim(0);
+        let id = NetworkIdentity::of(&alice_sim);
+        let welcome = server.connect("alice", alice_ticket, &id).unwrap();
+        assert_eq!(welcome.max_future_ticks, 32);
+        // Lead 31 is valid when max_future_ticks == 32, while 32 is rejected.
+        assert!(PredictedClient::connect(&mut alice_sim, welcome.clone(), 32).is_err());
+        let mut alice = PredictedClient::connect(&mut alice_sim, welcome, 31).unwrap();
+        assert_eq!(alice.lead(), 31);
+        assert_eq!(alice.max_future_ticks(), 32);
+
+        // Adaptive lead tracks 150 ms RTT + 30 ms jitter cleanly with hysteresis.
+        alice.set_adaptive_lead(true);
+        assert!(alice.adaptive_lead());
+        let lead_150 = alice.adapt_lead_for_rtt_ms(150.0, 30.0).unwrap();
+        assert_eq!(lead_150, 13);
+        // Small variation inside deadband does not oscillate.
+        assert_eq!(alice.adapt_lead_for_rtt_ms(146.0, 29.0).unwrap(), 13);
+        assert_eq!(alice.adapt_lead_for_rtt_ms(152.0, 30.0).unwrap(), 13);
+        // Higher RTT raises lead quickly; lower RTT decays smoothly.
+        let lead_high = alice.adapt_lead_for_rtt_ms(260.0, 40.0).unwrap();
+        assert!(lead_high > 13 && lead_high <= 31);
+        let mut decayed = lead_high;
+        for _ in 0..25 {
+            decayed = alice.adapt_lead_for_rtt_ms(20.0, 5.0).unwrap();
+        }
+        assert!(decayed < lead_150);
+        assert!(alice.adapt_lead_for_rtt_ms(-1.0, 0.0).is_err());
+        assert!(alice.adapt_lead_for_rtt_ms(f32::NAN, 0.0).is_err());
+
+        // Recent input resend buffer recovers dropped packets cleanly.
+        alice.set_lead(13).unwrap();
+        let mut packets = Vec::new();
+        for i in 0..5 {
+            let p = alice
+                .predict(
+                    &mut alice_sim,
+                    BTreeMap::from([("move_x".into(), (i as f32 + 1.0) * 0.1)]),
+                )
+                .unwrap();
+            packets.push(p);
+        }
+        let resent = alice.recent_input_packets(3);
+        assert_eq!(resent.len(), 3);
+        assert_eq!(resent[0], packets[2]);
+        assert_eq!(resent[1], packets[3]);
+        assert_eq!(resent[2], packets[4]);
+        // Simulate dropping packets[3]: submit packets[0..=2] and packets[4], then recover via resend.
+        assert_eq!(
+            server.submit(alice_ticket, packets[0].clone()).unwrap(),
+            InputAdmission::Queued
+        );
+        assert_eq!(
+            server.submit(alice_ticket, packets[1].clone()).unwrap(),
+            InputAdmission::Queued
+        );
+        assert_eq!(
+            server.submit(alice_ticket, packets[2].clone()).unwrap(),
+            InputAdmission::Queued
+        );
+        assert_eq!(
+            server.submit(alice_ticket, packets[4].clone()).unwrap(),
+            InputAdmission::Queued
+        );
+        // Resending recent_input_packets(3) duplicates [2] and [4] and queues the dropped [3]!
+        assert_eq!(
+            server.submit(alice_ticket, resent[0].clone()).unwrap(),
+            InputAdmission::Duplicate
+        );
+        assert_eq!(
+            server.submit(alice_ticket, resent[1].clone()).unwrap(),
+            InputAdmission::Queued
+        );
+        assert_eq!(
+            server.submit(alice_ticket, resent[2].clone()).unwrap(),
+            InputAdmission::Duplicate
+        );
+    }
+
+    #[test]
+    fn world_and_platform_correction_distances_and_held_remote_input_prediction() {
+        const SHIP_ID: &str = "c11e0000-0000-4000-8000-0000000000aa";
+        let scene: engine_model::Scene = serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "c11e0000-0000-4000-8000-0000000000ff",
+            "label": "Shared Ship Correction Fixture",
+            "entities": {
+                SHIP_ID: {
+                    "label": "Ship",
+                    "components": {
+                        "engine.transform3d@1": Transform::default(),
+                        NETWORK_OWNER: { "peer": "bob" }
+                    }
+                },
+                ALICE_ID: {
+                    "label": "AliceRider",
+                    "parent": SHIP_ID,
+                    "components": {
+                        "engine.transform3d@1": Transform {
+                            translation: [1.0, 1.0, 0.0],
+                            ..Default::default()
+                        },
+                        NETWORK_OWNER: { "peer": "alice" }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let make_sim = || {
+            let mut b = EngineBuilder::new();
+            b.set_application_identity(&engine_core::canonical_hash(&"ship-corr-v1").unwrap())
+                .unwrap();
+            b.add_plugin(NetworkPlugin).unwrap();
+            b.register_action("helm_x", "Ship thrust", -1.0, 1.0)
+                .unwrap();
+            b.register_action("walk_x", "Deck walk", -1.0, 1.0).unwrap();
+            b.add_system(
+                SystemDescriptor::new("fixture.ship_and_rider")
+                    .reads(NETWORK_INPUTS)
+                    .reads(NETWORK_OWNER)
+                    .writes("engine.transform3d@1"),
+                |w, c| {
+                    let helm = owned_action(w, SHIP_ID, "helm_x");
+                    w.get_mut::<Transform>(SHIP_ID).unwrap().translation[0] += helm * c.dt * 12.0;
+                    let walk = owned_action(w, ALICE_ID, "walk_x");
+                    w.get_mut::<Transform>(ALICE_ID).unwrap().translation[0] += walk * c.dt * 3.0;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            Simulation::from_builder(b, scene.clone(), 9).unwrap()
+        };
+
+        let run_mode = |predict_remote: bool| {
+            let alice_ticket = "alice-ship-corr-ticket-0123456789abcdef012345678";
+            let bob_ticket = "bob-ship-corr-ticket-0123456789abcdef0123456789a";
+            let tickets = BTreeMap::from([
+                ("alice".into(), alice_ticket.into()),
+                ("bob".into(), bob_ticket.into()),
+            ]);
+            let mut server = NetworkServer::new(make_sim(), "ship-corr".into(), tickets)
+                .unwrap()
+                .with_max_future_ticks(20)
+                .unwrap();
+            let mut alice_sim = make_sim();
+            let mut bob_sim = make_sim();
+            let id = NetworkIdentity::of(&alice_sim);
+            let aw = server.connect("alice", alice_ticket, &id).unwrap();
+            let bw = server.connect("bob", bob_ticket, &id).unwrap();
+            let mut alice = PredictedClient::connect(&mut alice_sim, aw, 10).unwrap();
+            let mut bob = PredictedClient::connect(&mut bob_sim, bw, 10).unwrap();
+            alice.set_predict_remote_inputs(predict_remote);
+
+            let mut metrics = CorrectionMetrics::default();
+            for step in 0..40 {
+                let pa = alice
+                    .predict(&mut alice_sim, BTreeMap::from([("walk_x".into(), 0.5)]))
+                    .unwrap();
+                let pb = bob
+                    .predict(&mut bob_sim, BTreeMap::from([("helm_x".into(), 1.0)]))
+                    .unwrap();
+                server.submit(alice_ticket, pa).unwrap();
+                server.submit(bob_ticket, pb).unwrap();
+                server.tick().unwrap();
+                let fa = server
+                    .poll("alice", alice_ticket, alice.generation())
+                    .unwrap();
+                let fb = server.poll("bob", bob_ticket, bob.generation()).unwrap();
+                let rep = alice.receive(&mut alice_sim, fa).unwrap();
+                bob.receive(&mut bob_sim, fb).unwrap();
+                // Measure steady-state after the initial ramp when Bob's held helm is active.
+                if step >= 15 {
+                    metrics.record(&rep);
+                }
+            }
+            metrics
+        };
+
+        let idle_metrics = run_mode(false);
+        let held_metrics = run_mode(true);
+
+        // Without held remote input prediction, Alice snaps in world space every tick while
+        // her platform-local distance stays ~0 because she is parented to the ship!
+        assert!(
+            idle_metrics.max_world_correction_m > 0.15,
+            "expected large world correction without remote input prediction, got {idle_metrics:?}"
+        );
+        assert!(
+            idle_metrics.max_platform_correction_m < 1e-4,
+            "platform-local distance should stay ~0 for rider parented to ship, got {idle_metrics:?}"
+        );
+
+        // With held remote input prediction, steady-state corrections drop to zero!
+        assert_eq!(held_metrics.corrected_samples, 0);
+        assert_eq!(held_metrics.max_world_correction_m, 0.0);
+        assert_eq!(held_metrics.corrections_over_25cm, 0);
     }
 }
