@@ -69,7 +69,7 @@ mod material;
 mod material_cache;
 #[path = "renderer_material_gpu.rs"]
 mod material_gpu;
-#[path = "renderer_moldpack.rs"]
+#[path = "renderer_moldpack/mod.rs"]
 mod moldpack;
 pub use moldpack::{
     BoneLocalTransform, BoneSocketAttachment, ClipBlendLayer, EvaluatedPose, MoldPackAnimBlender,
