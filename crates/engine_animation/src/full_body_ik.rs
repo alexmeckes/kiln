@@ -261,7 +261,11 @@ pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
     world: &W,
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
+    tier_override: Option<crate::AnimationLodTier>,
 ) -> Result<Vec<(String, FullBodyIkState)>, String> {
+    if crate::animation_lod::secondary_solvers_disabled_with_tier(world, rig, tier_override)? {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::new();
     for (id, d) in selected(world)?.into_iter().filter(|(_, d)| d.rig == rig) {
         let inverse = world.world_matrix(rig)?.inverse();
@@ -303,6 +307,9 @@ pub(crate) fn replay<W: crate::world_read::AnimWorldRead>(
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<(), String> {
+    if crate::animation_lod::secondary_solvers_disabled(world, rig)? {
+        return Ok(());
+    }
     for (id, d) in selected(world)?.into_iter().filter(|(_, d)| d.rig == rig) {
         if let Some(state) = world.get::<FullBodyIkState>(&id)? {
             state_valid(state)?;

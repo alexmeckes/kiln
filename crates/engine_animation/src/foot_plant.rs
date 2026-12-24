@@ -170,7 +170,15 @@ pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
     world: &W,
     id: &str,
     ik: &mut TwoBoneIkState,
+    tier_override: Option<crate::AnimationLodTier>,
 ) -> Result<Option<FootPlantState>, String> {
+    if crate::animation_lod::secondary_solvers_disabled_with_tier(
+        world,
+        &ik.sampled.rig,
+        tier_override,
+    )? {
+        return Ok(None);
+    }
     let Some(definition) = world.get::<FootPlant>(id)? else {
         return Ok(None);
     };
@@ -280,6 +288,9 @@ pub(crate) fn validate_sample<W: crate::world_read::AnimWorldRead>(
     _definition: &TwoBoneIk,
     ik: &TwoBoneIkState,
 ) -> Result<(), String> {
+    if crate::animation_lod::secondary_solvers_disabled(world, &ik.sampled.rig)? {
+        return Ok(());
+    }
     if world.get::<FootPlant>(id)?.is_none() {
         return Ok(());
     }
