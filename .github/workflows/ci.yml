@@ -173,6 +173,8 @@ jobs:
           else
             echo "lld unavailable; falling back to default linker"
           fi
+      - name: Fetch Cargo dependencies
+        run: cargo fetch --locked
       - name: Workspace tests (excluding heavy platform_host and physics3d suites)
         run: cargo test --workspace --exclude engine_platform_host --exclude engine_physics --locked
       - name: Record final disk usage
@@ -212,6 +214,8 @@ jobs:
           else
             echo "lld unavailable; falling back to default linker"
           fi
+      - name: Fetch Cargo dependencies
+        run: cargo fetch --locked
       - name: Heavy workspace tests (engine_platform_host and engine_physics)
         run: cargo test -p engine_platform_host -p engine_physics --locked
       - name: Record final disk usage
