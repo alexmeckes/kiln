@@ -19,6 +19,15 @@ pub(super) fn pipeline(
     layouts: Layouts<'_>,
     configuration: Configuration<'_>,
 ) -> wgpu::RenderPipeline {
+    pipeline_samples(device, layouts, configuration, 1)
+}
+
+pub(super) fn pipeline_samples(
+    device: &wgpu::Device,
+    layouts: Layouts<'_>,
+    configuration: Configuration<'_>,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
     let Configuration {
         depth_test,
         additive,
@@ -30,18 +39,42 @@ pub(super) fn pipeline(
         label: Some("Transparent atlas sprites"),
         source: wgpu::ShaderSource::Wgsl(super::program_shader::sprite(program).into()),
     });
-    pipeline_with_shader(device, &shader, layouts, depth_test, additive, oit, format)
+    pipeline_with_shader_samples(
+        device,
+        &shader,
+        layouts,
+        ShaderPipelineOptions {
+            depth_test,
+            additive,
+            oit,
+            format,
+            sample_count,
+        },
+    )
 }
 
-pub(super) fn pipeline_with_shader(
+#[derive(Clone, Copy)]
+pub(super) struct ShaderPipelineOptions {
+    pub depth_test: bool,
+    pub additive: bool,
+    pub oit: Option<super::oit::Phase>,
+    pub format: wgpu::TextureFormat,
+    pub sample_count: u32,
+}
+
+pub(super) fn pipeline_with_shader_samples(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layouts: Layouts<'_>,
-    depth_test: bool,
-    additive: bool,
-    oit: Option<super::oit::Phase>,
-    format: wgpu::TextureFormat,
+    options: ShaderPipelineOptions,
 ) -> wgpu::RenderPipeline {
+    let ShaderPipelineOptions {
+        depth_test,
+        additive,
+        oit,
+        format,
+        sample_count,
+    } = options;
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Sprite camera and atlas"),
         bind_group_layouts: &[
@@ -118,7 +151,10 @@ pub(super) fn pipeline_with_shader(
             stencil: Default::default(),
             bias: Default::default(),
         }),
-        multisample: Default::default(),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
         multiview_mask: None,
         cache: None,
     })
@@ -144,19 +180,31 @@ pub(super) fn cutout_pipeline(
     format: wgpu::TextureFormat,
     program: &str,
 ) -> wgpu::RenderPipeline {
+    cutout_pipeline_samples(device, layouts, kind, format, program, 1)
+}
+
+pub(super) fn cutout_pipeline_samples(
+    device: &wgpu::Device,
+    layouts: Layouts<'_>,
+    kind: Cutout,
+    format: wgpu::TextureFormat,
+    program: &str,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Cutout atlas sprites"),
         source: wgpu::ShaderSource::Wgsl(super::program_shader::sprite(program).into()),
     });
-    cutout_pipeline_with_shader(device, &shader, layouts, kind, format)
+    cutout_pipeline_with_shader_samples(device, &shader, layouts, kind, format, sample_count)
 }
 
-pub(super) fn cutout_pipeline_with_shader(
+pub(super) fn cutout_pipeline_with_shader_samples(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layouts: Layouts<'_>,
     kind: Cutout,
     format: wgpu::TextureFormat,
+    sample_count: u32,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Cutout sprite camera and atlas"),
@@ -218,7 +266,10 @@ pub(super) fn cutout_pipeline_with_shader(
             stencil: Default::default(),
             bias: Default::default(),
         }),
-        multisample: Default::default(),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
         multiview_mask: None,
         cache: None,
     })

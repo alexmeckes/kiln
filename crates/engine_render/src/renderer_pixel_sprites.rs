@@ -195,6 +195,7 @@ impl SceneRenderer {
         let mut last_program: Option<Option<interner::ProgramId>> = None;
         let mut last_texture: Option<(Option<&str>, bool)> = None;
         let mut last_material_slot: Option<usize> = None;
+        let sample_count = self.post_passes.active_msaa_samples;
         for (batch, &material_index) in batches.iter().zip(materials) {
             let material = &material_table[material_index];
             if last_program != Some(material.program) {
@@ -204,10 +205,14 @@ impl SceneRenderer {
                         programs
                             .programs
                             .by_id(id)
-                            .sprite_cutout_pipeline(self.active_hdr),
+                            .sprite_cutout_pipeline_for(self.active_hdr, sample_count),
                     );
                 } else {
-                    pass.set_pipeline(&self.scene_pipelines().sprites_cutout);
+                    pass.set_pipeline(if sample_count == 4 {
+                        &self.msaa_scene_pipelines().sprites_cutout
+                    } else {
+                        &self.scene_pipelines().sprites_cutout
+                    });
                 }
                 last_program = Some(material.program);
             }

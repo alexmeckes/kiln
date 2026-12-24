@@ -175,11 +175,13 @@ impl SceneRenderer {
                 scanned.requirements(pixel_outlines)
             });
         let surface_size = [self.config.width, self.config.height];
+        let msaa_samples = self.effective_msaa_samples(config.msaa, accumulation);
         let prepared_query = post::PreparedQuery::new(
             &config,
             surface_size,
             hdr,
             accumulation,
+            msaa_samples,
             shadow_map_size,
             outlines,
         );
@@ -338,6 +340,10 @@ impl SceneRenderer {
         let primary_flags = (self.grid, self.gizmos);
         self.active_hdr = prepared.key.hdr;
         self.active_accumulation = prepared.key.accumulation;
+        self.post_passes.active_msaa_samples = prepared.key.msaa_samples;
+        if prepared.key.msaa_samples == 4 {
+            self.ensure_msaa_pipelines(prepared.key.accumulation);
+        }
         self.post_pass_count = 0;
         let mut view_receipt_count = 0usize;
         let result: Result<wgpu::CommandEncoder, RenderError> = (|| {

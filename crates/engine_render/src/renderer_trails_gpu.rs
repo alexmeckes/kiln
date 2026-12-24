@@ -19,6 +19,14 @@ pub(super) fn pipeline(
     layouts: Layouts<'_>,
     configuration: Configuration<'_>,
 ) -> wgpu::RenderPipeline {
+    pipeline_samples(device, layouts, configuration, 1)
+}
+pub(super) fn pipeline_samples(
+    device: &wgpu::Device,
+    layouts: Layouts<'_>,
+    configuration: Configuration<'_>,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
     let Configuration {
         depth_test,
         additive,
@@ -103,7 +111,10 @@ pub(super) fn pipeline(
             stencil: Default::default(),
             bias: Default::default(),
         }),
-        multisample: Default::default(),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
         multiview_mask: None,
         cache: None,
     })

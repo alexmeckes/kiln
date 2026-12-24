@@ -134,6 +134,12 @@ fn is_zero_f32(value: &f32) -> bool {
 fn is_false(value: &bool) -> bool {
     !*value
 }
+fn default_msaa() -> u32 {
+    1
+}
+fn is_msaa_off(value: &u32) -> bool {
+    *value == 1
+}
 fn bounded(value: f32, min: f32, max: f32) -> bool {
     value.is_finite() && (min..=max).contains(&value)
 }
@@ -340,10 +346,13 @@ impl EnvironmentSettings {
         Ok(())
     }
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct RenderPipeline {
     pub hdr: HdrMode,
+    /// Opt-in hardware multisample anti-aliasing sample count (`1` = off, `4` = 4x MSAA).
+    #[serde(default = "default_msaa", skip_serializing_if = "is_msaa_off")]
+    pub msaa: u32,
     /// Primary world resolution; omitted preserves full-surface rendering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution: Option<crate::RenderResolution>,
@@ -356,6 +365,20 @@ pub struct RenderPipeline {
     pub pixel: Option<PixelSettings>,
     /// Additional fixed-resolution targets, composited over the primary view.
     pub views: Vec<RenderView>,
+}
+impl Default for RenderPipeline {
+    fn default() -> Self {
+        Self {
+            hdr: HdrMode::default(),
+            msaa: default_msaa(),
+            resolution: None,
+            environment: None,
+            transparency: TransparencyMode::default(),
+            post: PostProcessSettings::default(),
+            pixel: None,
+            views: Vec::new(),
+        }
+    }
 }
 impl RenderPipeline {
     /// Validate authored numeric bounds before narrowing JSON numbers to f32.
@@ -373,6 +396,9 @@ impl RenderPipeline {
 
     pub fn validate(&self) -> Result<(), String> {
         self.post.validate()?;
+        if self.msaa != 1 && self.msaa != 4 {
+            return Err("Render pipeline msaa must be 1 or 4".into());
+        }
         if self.pixel.is_some() && self.resolution.is_some() {
             return Err("Choose either pixel mode or independent resolution, not both".into());
         }
@@ -384,9 +410,15 @@ impl RenderPipeline {
         }
         if let Some(pixel) = &self.pixel {
             pixel.validate()?;
+            if self.msaa != 1 {
+                return Err("Pixel mode requires msaa 1".into());
+            }
             if self.post.fxaa {
                 return Err("Pixel mode requires post.fxaa false".into());
             }
+        }
+        if self.transparency == TransparencyMode::Weighted && self.msaa != 1 {
+            return Err("Weighted transparency requires msaa 1".into());
         }
         if self.hdr == HdrMode::Off && self.post.bloom.enabled {
             return Err("Bloom requires hdr auto or required; auto fallback must be reported by the renderer".into());

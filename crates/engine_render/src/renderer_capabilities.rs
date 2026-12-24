@@ -382,6 +382,9 @@ impl SceneRenderer {
             .into();
             pipeline["hdr_supported"] = self.hdr_supported.into();
             pipeline["hdr_active"] = active.key.hdr.into();
+            pipeline["msaa_requested"] = live.msaa.into();
+            pipeline["msaa_samples"] = active.key.msaa_samples.into();
+            pipeline["msaa_x4_supported"] = self.msaa_x4_supported(active.key.accumulation).into();
             pipeline["fallback"] = if hdr_fallback {
                 "RGBA16Float render/blend unavailable; linear LDR clamps scene radiance before tone mapping, bloom disabled".into()
             } else {
@@ -412,6 +415,7 @@ impl SceneRenderer {
                 * u64::from(active.key.target[1])
                 * if active.key.hdr { 8 } else { 4 })
             .into();
+            value["msaa_samples"] = active.key.msaa_samples.into();
             value["tone"] = lut::receipt(
                 &live.post,
                 live.environment
@@ -419,6 +423,7 @@ impl SceneRenderer {
                     .map_or(self.exposure, |environment| environment.exposure as f32),
                 active.key.accumulation,
             );
+            value["tone"]["msaa_samples"] = active.key.msaa_samples.into();
             value["pixel"] = pixel::receipt(
                 [self.config.width, self.config.height],
                 live.pixel.as_ref(),

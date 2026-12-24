@@ -23,8 +23,9 @@ fn particle(
     format: wgpu::TextureFormat,
     additive: bool,
     phase: Option<oit::Phase>,
+    sample_count: u32,
 ) -> wgpu::RenderPipeline {
-    sprites_gpu::pipeline(
+    sprites_gpu::pipeline_samples(
         device,
         sprites_gpu::Layouts {
             camera: layouts.camera,
@@ -39,14 +40,16 @@ fn particle(
             format,
             program,
         },
+        sample_count,
     )
 }
 fn trail(
     device: &wgpu::Device,
     layouts: &Layouts<'_>,
     configuration: trails_gpu::Configuration<'_>,
+    sample_count: u32,
 ) -> wgpu::RenderPipeline {
-    trails_gpu::pipeline(
+    trails_gpu::pipeline_samples(
         device,
         trails_gpu::Layouts {
             camera: layouts.camera,
@@ -55,13 +58,15 @@ fn trail(
             soft: layouts.soft,
         },
         configuration,
+        sample_count,
     )
 }
-pub(super) fn color(
+pub(super) fn color_samples(
     device: &wgpu::Device,
     layouts: &Layouts<'_>,
     program: &str,
     format: wgpu::TextureFormat,
+    sample_count: u32,
 ) -> Color {
     let ribbon = |depth_test, additive| {
         trail(
@@ -74,11 +79,12 @@ pub(super) fn color(
                 format,
                 program,
             },
+            sample_count,
         )
     };
     Color {
-        particles: particle(device, layouts, program, format, false, None),
-        additive_particles: particle(device, layouts, program, format, true, None),
+        particles: particle(device, layouts, program, format, false, None, sample_count),
+        additive_particles: particle(device, layouts, program, format, true, None, sample_count),
         trails: ribbon(true, false),
         additive_trails: ribbon(true, true),
         trails_xy: ribbon(false, false),
@@ -99,9 +105,10 @@ pub(super) fn weighted(device: &wgpu::Device, layouts: &Layouts<'_>, program: &s
                         format,
                         program,
                     },
+                    1,
                 )
             } else {
-                particle(device, layouts, program, format, false, Some(phase))
+                particle(device, layouts, program, format, false, Some(phase), 1)
             }
         };
         oit::Pair {

@@ -366,3 +366,68 @@ fn wave43_lut_preset_defaults_roundtrip_and_mutual_exclusion() {
         "expected unambiguous conflict error, got: {conflict}"
     );
 }
+
+#[test]
+fn wave17_msaa_defaults_roundtrip_and_validation() {
+    let default_pipe = RenderPipeline::default();
+    assert_eq!(default_pipe.msaa, 1);
+    assert!(default_pipe.validate().is_ok());
+    let default_json = serde_json::to_value(&default_pipe).unwrap();
+    assert!(
+        default_json.get("msaa").is_none(),
+        "msaa == 1 must be omitted from serialized JSON"
+    );
+
+    let legacy = RenderPipeline::parse_value(json!({})).unwrap();
+    assert_eq!(legacy.msaa, 1);
+    assert!(serde_json::to_value(&legacy).unwrap().get("msaa").is_none());
+
+    let msaa1 = RenderPipeline::parse_value(json!({"msaa": 1})).unwrap();
+    assert_eq!(msaa1.msaa, 1);
+    assert!(serde_json::to_value(&msaa1).unwrap().get("msaa").is_none());
+
+    let msaa4 = RenderPipeline::parse_value(json!({"msaa": 4})).unwrap();
+    assert_eq!(msaa4.msaa, 4);
+    let msaa4_json = serde_json::to_value(&msaa4).unwrap();
+    assert_eq!(msaa4_json["msaa"], json!(4));
+    let roundtrip: RenderPipeline = serde_json::from_value(msaa4_json).unwrap();
+    assert_eq!(roundtrip, msaa4);
+
+    for bad in [
+        json!(0),
+        json!(2),
+        json!(8),
+        json!(16),
+        json!(-4),
+        json!("4x"),
+    ] {
+        assert!(
+            RenderPipeline::parse_value(json!({"msaa": bad})).is_err(),
+            "expected msaa={bad} to be rejected"
+        );
+    }
+
+    let pixel_err = RenderPipeline::parse_value(json!({
+        "msaa": 4,
+        "pixel": {
+            "pixel_world_size": 0.05,
+            "min_internal": [160, 90],
+            "max_internal": [320, 180]
+        }
+    }))
+    .unwrap_err();
+    assert!(
+        pixel_err.contains("Pixel mode requires msaa 1"),
+        "unexpected pixel+msaa error: {pixel_err}"
+    );
+
+    let oit_err = RenderPipeline::parse_value(json!({
+        "msaa": 4,
+        "transparency": "weighted"
+    }))
+    .unwrap_err();
+    assert!(
+        oit_err.contains("Weighted transparency requires msaa 1"),
+        "unexpected weighted+msaa error: {oit_err}"
+    );
+}

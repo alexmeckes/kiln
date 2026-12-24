@@ -96,13 +96,60 @@ impl SkyUniforms {
 pub(super) struct Sky {
     buffer: wgpu::Buffer,
     group: wgpu::BindGroup,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
     ldr: wgpu::RenderPipeline,
     hdr: Option<wgpu::RenderPipeline>,
     srgb: wgpu::RenderPipeline,
+    msaa_ldr: Option<wgpu::RenderPipeline>,
+    msaa_hdr: Option<wgpu::RenderPipeline>,
     last_uniforms: Cell<Option<[u32; SKY_UNIFORM_WORDS]>>,
 }
 
 impl Sky {
+    fn build_pipeline(
+        device: &wgpu::Device,
+        pipeline_layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Procedural 3D sky dome"),
+            layout: Some(pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("sky_vertex"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("sky_fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: sample_count,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
     pub fn new(device: &wgpu::Device, hdr_supported: bool) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Procedural sky uniforms"),
@@ -142,46 +189,53 @@ impl Sky {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let make = |format| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Procedural 3D sky dome"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("sky_vertex"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("sky_fragment"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth24Plus,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let make = |format| Self::build_pipeline(device, &pipeline_layout, &shader, format, 1);
+        let ldr = make(wgpu::TextureFormat::Rgba8Unorm);
+        let hdr = hdr_supported.then(|| make(wgpu::TextureFormat::Rgba16Float));
+        let srgb = make(wgpu::TextureFormat::Rgba8UnormSrgb);
         Self {
             buffer,
             group,
-            ldr: make(wgpu::TextureFormat::Rgba8Unorm),
-            hdr: hdr_supported.then(|| make(wgpu::TextureFormat::Rgba16Float)),
-            srgb: make(wgpu::TextureFormat::Rgba8UnormSrgb),
+            shader,
+            pipeline_layout,
+            ldr,
+            hdr,
+            srgb,
+            msaa_ldr: None,
+            msaa_hdr: None,
             last_uniforms: Cell::new(None),
+        }
+    }
+
+    pub fn ensure_msaa(&mut self, device: &wgpu::Device, accumulation: Accumulation) -> u32 {
+        match accumulation {
+            Accumulation::Rgba16Float if self.hdr.is_some() => {
+                if self.msaa_hdr.is_some() {
+                    return 0;
+                }
+                self.msaa_hdr = Some(Self::build_pipeline(
+                    device,
+                    &self.pipeline_layout,
+                    &self.shader,
+                    wgpu::TextureFormat::Rgba16Float,
+                    4,
+                ));
+                1
+            }
+            Accumulation::Rgba8Unorm | Accumulation::Rgba16Float => {
+                if self.msaa_ldr.is_some() {
+                    return 0;
+                }
+                self.msaa_ldr = Some(Self::build_pipeline(
+                    device,
+                    &self.pipeline_layout,
+                    &self.shader,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    4,
+                ));
+                1
+            }
+            Accumulation::Rgba8UnormSrgb => 0,
         }
     }
 
@@ -200,11 +254,31 @@ impl Sky {
         }
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, accumulation: Accumulation) {
-        let pipeline = match accumulation {
-            Accumulation::Rgba16Float => self.hdr.as_ref().unwrap_or(&self.ldr),
-            Accumulation::Rgba8UnormSrgb => &self.srgb,
-            Accumulation::Rgba8Unorm => &self.ldr,
+    pub fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        accumulation: Accumulation,
+        sample_count: u32,
+    ) {
+        let pipeline = if sample_count == 4 {
+            match accumulation {
+                Accumulation::Rgba16Float => self
+                    .msaa_hdr
+                    .as_ref()
+                    .or(self.msaa_ldr.as_ref())
+                    .expect("MSAA sky pipeline prepared before drawing"),
+                Accumulation::Rgba8Unorm => self
+                    .msaa_ldr
+                    .as_ref()
+                    .expect("MSAA sky pipeline prepared before drawing"),
+                Accumulation::Rgba8UnormSrgb => &self.srgb,
+            }
+        } else {
+            match accumulation {
+                Accumulation::Rgba16Float => self.hdr.as_ref().unwrap_or(&self.ldr),
+                Accumulation::Rgba8UnormSrgb => &self.srgb,
+                Accumulation::Rgba8Unorm => &self.ldr,
+            }
         };
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.group, &[]);

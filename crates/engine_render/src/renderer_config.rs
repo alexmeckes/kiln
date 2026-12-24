@@ -12,6 +12,109 @@ impl SceneRenderer {
             post::Accumulation::Rgba8Unorm => &self.scene_ldr,
         }
     }
+    pub(super) fn msaa_scene_pipelines(&self) -> &pipelines::MsaaScenePipelines {
+        match self.active_accumulation {
+            post::Accumulation::Rgba16Float => self
+                .post_passes
+                .msaa_hdr
+                .as_deref()
+                .or(self.post_passes.msaa_ldr.as_deref())
+                .expect("MSAA 4x scene pipelines are compiled when msaa 4 is admitted"),
+            post::Accumulation::Rgba8Unorm => self
+                .post_passes
+                .msaa_ldr
+                .as_deref()
+                .expect("MSAA 4x scene pipelines are compiled when msaa 4 is admitted"),
+            post::Accumulation::Rgba8UnormSrgb => {
+                unreachable!("pixel mode requires msaa 1")
+            }
+        }
+    }
+    /// Whether this adapter/backend supports 4x hardware MSAA + resolve for `accumulation`.
+    pub(super) fn msaa_x4_supported(&self, accumulation: post::Accumulation) -> bool {
+        if accumulation == post::Accumulation::Rgba8UnormSrgb {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(forced) = self.post_passes.msaa_x4_override {
+            return forced;
+        }
+        if self.backend_name == "Gl" || self.backend_name == "Noop" {
+            return false;
+        }
+        self.capabilities
+            .get("device_limits_profile")
+            .and_then(serde_json::Value::as_str)
+            == Some("webgpu_native")
+    }
+    pub(super) fn effective_msaa_samples(
+        &self,
+        requested: u32,
+        accumulation: post::Accumulation,
+    ) -> u32 {
+        post::effective_msaa_samples(requested, self.msaa_x4_supported(accumulation))
+    }
+    /// Lazily compile 4x MSAA scene, sky, custom-program, and GPU-particle pipelines on demand.
+    /// Scenes with default `msaa == 1` never invoke this and pay zero startup or per-frame cost.
+    pub(super) fn ensure_msaa_pipelines(&mut self, accumulation: post::Accumulation) -> u32 {
+        if accumulation == post::Accumulation::Rgba8UnormSrgb {
+            return 0;
+        }
+        let mut compiled = 0u32;
+        let use_hdr = accumulation == post::Accumulation::Rgba16Float && self.scene_hdr.is_some();
+        let need_scene = if use_hdr {
+            self.post_passes.msaa_hdr.is_none()
+        } else {
+            self.post_passes.msaa_ldr.is_none()
+        };
+        if need_scene {
+            let format = if use_hdr {
+                wgpu::TextureFormat::Rgba16Float
+            } else {
+                wgpu::TextureFormat::Rgba8Unorm
+            };
+            let built = Box::new(pipelines::build_msaa_scene_pipelines(
+                &pipelines::MsaaScenePipelineInputs {
+                    device: &self.device,
+                    camera_layout: &self.camera_layout,
+                    shadow_layout: &self.shadow_layout,
+                    material_layout: &self.material_layout,
+                    skin_layout: &self.skin_layout,
+                    texture_layout: &self.texture_layout,
+                    soft_layout: &self.soft_layout,
+                },
+                format,
+                4,
+            ));
+            if use_hdr {
+                self.post_passes.msaa_hdr = Some(built);
+            } else {
+                self.post_passes.msaa_ldr = Some(built);
+            }
+            compiled += pipelines::MsaaScenePipelines::PIPELINES;
+        }
+        compiled += self.sky_pass.ensure_msaa(&self.device, accumulation);
+        if !self.programs.borrow().programs.is_empty() {
+            let layouts = program_gpu::Layouts {
+                camera: &self.camera_layout,
+                shadows: &self.shadow_layout,
+                material: &self.material_layout,
+                skin: &self.skin_layout,
+                texture: &self.texture_layout,
+                post: &self.post_passes.effects,
+                soft: &self.soft_layout,
+            };
+            let device = &self.device;
+            let mut cache = self.programs.borrow_mut();
+            cache.programs.retain(|_, program| {
+                compiled += program.ensure_msaa(device, &layouts, use_hdr);
+                true
+            });
+        }
+        compiled += self.ensure_gpu_particles_msaa(use_hdr);
+        self.pipeline_prepares += compiled;
+        compiled
+    }
     pub fn set_burst_scale(&mut self, scale: f32) -> Result<(), RenderError> {
         if !scale.is_finite() || !(0. ..=1.).contains(&scale) {
             return Err(error("Burst quality scale must be within 0..1"));
@@ -262,7 +365,7 @@ impl SceneRenderer {
         &self,
         config: &engine_model::RenderPipeline,
     ) -> Result<post::AllocationKey, String> {
-        let key = post::AllocationKey::new(
+        let mut key = post::AllocationKey::new(
             config,
             [self.config.width, self.config.height],
             post::hdr_enabled(config, self.hdr_supported)?,
@@ -273,6 +376,7 @@ impl SceneRenderer {
                     .and_then(|environment| environment.shadow.as_ref()),
             ),
         );
+        key.msaa_samples = self.effective_msaa_samples(config.msaa, key.accumulation);
         // Custom post targets are linear8/float; do not silently lose palette
         // precision when combining that path with the explicit sRGB scene.
         if key.accumulation == post::Accumulation::Rgba8UnormSrgb && key.custom_effects {
@@ -498,6 +602,9 @@ impl SceneRenderer {
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         if key.accumulation == post::Accumulation::Rgba8UnormSrgb {
             self.ensure_srgb_pipelines();
+        }
+        if key.msaa_samples == 4 {
+            self.ensure_msaa_pipelines(key.accumulation);
         }
         let candidate = post::prepare(
             &self.device,
