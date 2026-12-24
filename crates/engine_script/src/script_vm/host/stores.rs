@@ -3,13 +3,63 @@
 
 use crate::script_vm::eval::HostValueTag;
 use crate::script_vm::{
-    MAX_SCRIPT_ENTITIES_WITH_VARS, MAX_SCRIPT_ENTITY_VARS, MAX_SCRIPT_GLOBALS,
-    MAX_SCRIPT_STRING_BYTES, ScriptState, ScriptValue, is_valid_script_name,
-    is_valid_script_string, validate_script_value,
+    MAX_SAFE_INT, MAX_SCRIPT_ENTITIES_WITH_VARS, MAX_SCRIPT_ENTITY_VARS, MAX_SCRIPT_GLOBALS,
+    MAX_SCRIPT_STRING_BYTES, ScriptState, ScriptValue, canonical_f64, is_finite_wire_f64,
+    is_valid_script_name, is_valid_script_string, validate_script_value,
 };
 use engine_core::{EngineWorld, EntityHandle};
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
+
+/// Fast, zero-dependency, deterministic non-cryptographic FxHash for internal caches/interners.
+#[derive(Clone, Copy, Default)]
+pub(super) struct FxBuildHasher;
+
+pub(super) struct FxHasher {
+    hash: u64,
+}
+
+impl BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+
+    #[inline(always)]
+    fn build_hasher(&self) -> Self::Hasher {
+        FxHasher { hash: 0 }
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut h = self.hash;
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            let word = u64::from_ne_bytes(chunk);
+            h = (h.rotate_left(5) ^ word).wrapping_mul(K);
+        }
+        if !rem.is_empty() {
+            let mut tail = 0u64;
+            for (i, &b) in rem.iter().enumerate() {
+                tail |= u64::from(b) << (i * 8);
+            }
+            h = (h.rotate_left(5) ^ tail).wrapping_mul(K);
+        }
+        self.hash = h;
+    }
+
+    #[inline(always)]
+    fn write_usize(&mut self, i: usize) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        self.hash = (self.hash.rotate_left(5) ^ (i as u64)).wrapping_mul(K);
+    }
+}
 
 /// Sentinel indicating a string literal could not be interned into a dense `u16` VarId.
 pub(super) const INVALID_VAR_ID: u16 = u16::MAX;
@@ -22,7 +72,7 @@ pub(super) struct VarInterner {
     valid_names: Vec<bool>,
     valid_global_keys: Vec<bool>,
     pub(super) is_cd_prefix: Vec<bool>,
-    lookup: HashMap<Arc<str>, u16>,
+    lookup: HashMap<Arc<str>, u16, FxBuildHasher>,
     pub(super) epoch: u64,
 }
 
@@ -159,6 +209,48 @@ impl DenseVal {
     }
 
     #[inline]
+    fn from_validated_tag(tag: HostValueTag) -> Result<Self, String> {
+        match tag {
+            HostValueTag::Null | HostValueTag::StrInBuf => Ok(Self::Null),
+            HostValueTag::Bool(b) => Ok(Self::Bool(b)),
+            HostValueTag::Int(i) => {
+                if (-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&i) {
+                    Ok(Self::Int(i))
+                } else {
+                    Err(format!(
+                        "Script integer {i} exceeds JS-safe wire range +/-{MAX_SAFE_INT}"
+                    ))
+                }
+            }
+            HostValueTag::Float(f) => {
+                if is_finite_wire_f64(f) {
+                    Ok(Self::Float(canonical_f64(f)))
+                } else {
+                    Err("Script float must be finite and within JS-safe wire bounds".into())
+                }
+            }
+            HostValueTag::Vec2([x, y]) => {
+                if is_finite_wire_f64(x) && is_finite_wire_f64(y) {
+                    Ok(Self::Vec2([canonical_f64(x), canonical_f64(y)]))
+                } else {
+                    Err("Script vec2 components must be finite and within wire bounds".into())
+                }
+            }
+            HostValueTag::Vec3([x, y, z]) => {
+                if is_finite_wire_f64(x) && is_finite_wire_f64(y) && is_finite_wire_f64(z) {
+                    Ok(Self::Vec3([
+                        canonical_f64(x),
+                        canonical_f64(y),
+                        canonical_f64(z),
+                    ]))
+                } else {
+                    Err("Script vec3 components must be finite and within wire bounds".into())
+                }
+            }
+        }
+    }
+
+    #[inline]
     fn load_from_script(val: &ScriptValue, str_buf: &mut String) -> Self {
         match val {
             ScriptValue::Null => Self::Null,
@@ -214,6 +306,7 @@ impl DenseGlobalsStore {
     pub(super) fn load_from_state(
         &mut self,
         world: &EngineWorld,
+        entity_handles: &[EntityHandle],
         state: &ScriptState,
         interner: &mut VarInterner,
     ) {
@@ -222,33 +315,60 @@ impl DenseGlobalsStore {
             return;
         }
         let mut last_cd: Option<(&str, u16)> = None;
+        let mut last_uuid: Option<(&str, EntityHandle)> = None;
+        let mut handle_cursor = 0usize;
         for (key, val) in &state.globals {
             if let Some(rest) = key.strip_prefix("__cd:")
                 && let Some((uuid, cd_name)) = rest.split_once(':')
-                && let Some(handle) = world.entity_handle(uuid)
                 && let ScriptValue::Int(last) = *val
                 && last >= 0
             {
-                let cd_id = if let Some((cached_name, cached_id)) = last_cd
-                    && cached_name == cd_name
+                let handle = if let Some((cached_uuid, cached_handle)) = last_uuid
+                    && cached_uuid == uuid
                 {
-                    cached_id
+                    Some(cached_handle)
                 } else {
-                    let id = interner.intern(cd_name);
-                    last_cd = Some((cd_name, id));
-                    id
+                    while handle_cursor < entity_handles.len() {
+                        let cand = entity_handles[handle_cursor];
+                        match world.entity_id(cand) {
+                            Some(cand_id) if cand_id < uuid => handle_cursor += 1,
+                            _ => break,
+                        }
+                    }
+                    let resolved = if handle_cursor < entity_handles.len()
+                        && world.entity_id(entity_handles[handle_cursor]) == Some(uuid)
+                    {
+                        Some(entity_handles[handle_cursor])
+                    } else {
+                        world.entity_handle(uuid)
+                    };
+                    if let Some(h) = resolved {
+                        last_uuid = Some((uuid, h));
+                    }
+                    resolved
                 };
-                if cd_id != INVALID_VAR_ID {
-                    let h_idx = handle.index();
-                    if self.cooldowns_by_handle.len() <= h_idx {
-                        self.cooldowns_by_handle.resize_with(h_idx + 1, Vec::new);
+                if let Some(handle) = handle {
+                    let cd_id = if let Some((cached_name, cached_id)) = last_cd
+                        && cached_name == cd_name
+                    {
+                        cached_id
+                    } else {
+                        let id = interner.intern(cd_name);
+                        last_cd = Some((cd_name, id));
+                        id
+                    };
+                    if cd_id != INVALID_VAR_ID {
+                        let h_idx = handle.index();
+                        if self.cooldowns_by_handle.len() <= h_idx {
+                            self.cooldowns_by_handle.resize_with(h_idx + 1, Vec::new);
+                        }
+                        let list = &mut self.cooldowns_by_handle[h_idx];
+                        if list.is_empty() {
+                            self.cooldown_handles_used.push(h_idx);
+                        }
+                        list.push((cd_id, last));
+                        continue;
                     }
-                    let list = &mut self.cooldowns_by_handle[h_idx];
-                    if list.is_empty() {
-                        self.cooldown_handles_used.push(h_idx);
-                    }
-                    list.push((cd_id, last));
-                    continue;
                 }
             }
             let var_id = interner.intern(key);
@@ -274,15 +394,64 @@ impl DenseGlobalsStore {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn read_by_id_into(
         &self,
         var_id: u16,
         out_str: &mut String,
     ) -> Option<HostValueTag> {
         let idx = var_id as usize;
-        let slot = *self.slots.get(idx)?;
-        slot.read_into(self.str_bufs[idx].as_str(), out_str)
+        match *self.slots.get(idx)? {
+            DenseVal::Empty => None,
+            DenseVal::Null => Some(HostValueTag::Null),
+            DenseVal::Bool(b) => Some(HostValueTag::Bool(b)),
+            DenseVal::Int(i) => Some(HostValueTag::Int(i)),
+            DenseVal::Float(f) => Some(HostValueTag::Float(f)),
+            DenseVal::Vec2(v) => Some(HostValueTag::Vec2(v)),
+            DenseVal::Vec3(v) => Some(HostValueTag::Vec3(v)),
+            DenseVal::Str => {
+                out_str.push_str(self.str_bufs[idx].as_str());
+                Some(HostValueTag::StrInBuf)
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn set_tag_by_id(
+        &mut self,
+        var_id: u16,
+        tag: HostValueTag,
+        interner: &VarInterner,
+    ) -> Result<(), String> {
+        let idx = var_id as usize;
+        if !interner.valid_global_keys[idx] {
+            return Err(format!(
+                "Invalid global variable name '{}'",
+                interner.names[idx]
+            ));
+        }
+        let next = DenseVal::from_validated_tag(tag)?;
+        if self.slots.len() <= idx {
+            self.ensure_var_capacity(idx + 1);
+        }
+        let cur = self.slots[idx];
+        if cur.is_empty() {
+            if self.total_count >= MAX_SCRIPT_GLOBALS {
+                return Err(format!(
+                    "ScriptState globals capacity ({MAX_SCRIPT_GLOBALS}) exceeded"
+                ));
+            }
+            self.total_count += 1;
+            self.loaded_ids.push(var_id);
+        } else if cur.bit_eq_scalar(next) {
+            return Ok(());
+        }
+        self.slots[idx] = next;
+        if !self.dirty_flags[idx] {
+            self.dirty_flags[idx] = true;
+            self.dirty_ids.push(var_id);
+        }
+        Ok(())
     }
 
     pub(super) fn set_by_id(
@@ -549,16 +718,20 @@ impl DenseEntityVarsStore {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn ensure_loaded(
         &mut self,
         entity_id: &str,
         state: &ScriptState,
         interner: &mut VarInterner,
     ) {
-        if self.loaded {
-            return;
+        if !self.loaded {
+            self.load_slow(entity_id, state, interner);
         }
+    }
+
+    #[inline(never)]
+    fn load_slow(&mut self, entity_id: &str, state: &ScriptState, interner: &mut VarInterner) {
         self.loaded = true;
         if let Some(map) = state.entity_vars.get(entity_id) {
             self.existed_in_state = true;
@@ -566,7 +739,9 @@ impl DenseEntityVarsStore {
             for (k, v) in map {
                 let id = interner.intern(k);
                 if id != INVALID_VAR_ID {
-                    self.ensure_capacity(id as usize + 1);
+                    if self.slots.len() <= id as usize {
+                        self.ensure_capacity(id as usize + 1);
+                    }
                     let idx = id as usize;
                     if self.slots[idx].is_empty() {
                         self.loaded_ids.push(id);
@@ -591,15 +766,74 @@ impl DenseEntityVarsStore {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn read_by_id_into(
         &self,
         var_id: u16,
         out_str: &mut String,
     ) -> Option<HostValueTag> {
         let idx = var_id as usize;
-        let slot = *self.slots.get(idx)?;
-        slot.read_into(self.str_bufs[idx].as_str(), out_str)
+        match *self.slots.get(idx)? {
+            DenseVal::Empty => None,
+            DenseVal::Null => Some(HostValueTag::Null),
+            DenseVal::Bool(b) => Some(HostValueTag::Bool(b)),
+            DenseVal::Int(i) => Some(HostValueTag::Int(i)),
+            DenseVal::Float(f) => Some(HostValueTag::Float(f)),
+            DenseVal::Vec2(v) => Some(HostValueTag::Vec2(v)),
+            DenseVal::Vec3(v) => Some(HostValueTag::Vec3(v)),
+            DenseVal::Str => {
+                out_str.push_str(self.str_bufs[idx].as_str());
+                Some(HostValueTag::StrInBuf)
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn set_tag_by_id(
+        &mut self,
+        entity_id: &str,
+        var_id: u16,
+        tag: HostValueTag,
+        entities_with_vars_len: usize,
+        interner: &VarInterner,
+    ) -> Result<(), String> {
+        let idx = var_id as usize;
+        if !interner.valid_names[idx] {
+            return Err(format!(
+                "Invalid entity variable name '{}'",
+                interner.names[idx]
+            ));
+        }
+        let next = DenseVal::from_validated_tag(tag)?;
+        if self.slots.len() <= idx {
+            self.ensure_capacity(idx + 1);
+        }
+        let cur = self.slots[idx];
+        if cur.is_empty() {
+            if !self.existed_in_state
+                && self.var_count == 0
+                && entities_with_vars_len >= MAX_SCRIPT_ENTITIES_WITH_VARS
+            {
+                return Err(format!(
+                    "ScriptState entity_vars entity limit ({MAX_SCRIPT_ENTITIES_WITH_VARS}) exceeded"
+                ));
+            }
+            if self.var_count >= MAX_SCRIPT_ENTITY_VARS {
+                return Err(format!(
+                    "Entity variable limit ({MAX_SCRIPT_ENTITY_VARS}) exceeded for {entity_id}"
+                ));
+            }
+            self.var_count += 1;
+            self.loaded_ids.push(var_id);
+        } else if cur.bit_eq_scalar(next) {
+            return Ok(());
+        }
+        self.slots[idx] = next;
+        if !self.dirty_flags[idx] {
+            self.dirty_flags[idx] = true;
+            self.dirty_ids.push(var_id);
+        }
+        Ok(())
     }
 
     pub(super) fn set_by_id(
@@ -768,6 +1002,74 @@ impl DenseEntityVarsStore {
     }
 
     pub(super) fn cap(&mut self) {
+        for s in &mut self.str_bufs {
+            if s.capacity() > MAX_SCRIPT_STRING_BYTES {
+                s.clear();
+                s.shrink_to_fit();
+            }
+        }
+    }
+}
+
+/// Reusable per-entity dense parameter table (`MAX_SCRIPT_PARAMS <= 32`) avoiding
+/// repeated ECS component fetches and `BTreeMap` string lookups on `get_param()`.
+#[derive(Default)]
+pub(super) struct DenseParamsStore {
+    entries: Vec<(u16, DenseVal)>,
+    str_bufs: Vec<String>,
+}
+
+impl DenseParamsStore {
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(super) fn load_from_map(
+        &mut self,
+        params: &BTreeMap<String, ScriptValue>,
+        interner: &mut VarInterner,
+    ) {
+        self.entries.clear();
+        if params.is_empty() {
+            return;
+        }
+        if self.str_bufs.len() < params.len() {
+            self.str_bufs.resize_with(params.len(), String::new);
+        }
+        for (slot_i, (k, v)) in params.iter().enumerate() {
+            let var_id = interner.intern(k);
+            if var_id != INVALID_VAR_ID {
+                let dv = DenseVal::load_from_script(v, &mut self.str_bufs[slot_i]);
+                self.entries.push((var_id, dv));
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn read_by_id_into(
+        &self,
+        var_id: u16,
+        out_str: &mut String,
+    ) -> Option<HostValueTag> {
+        for (slot_i, &(id, dv)) in self.entries.iter().enumerate() {
+            if id == var_id {
+                return dv.read_into(self.str_bufs[slot_i].as_str(), out_str);
+            }
+        }
+        None
+    }
+
+    pub(super) fn cap(&mut self) {
+        self.entries.clear();
+        if self.entries.capacity() > 64 {
+            self.entries.shrink_to_fit();
+        }
         for s in &mut self.str_bufs {
             if s.capacity() > MAX_SCRIPT_STRING_BYTES {
                 s.clear();

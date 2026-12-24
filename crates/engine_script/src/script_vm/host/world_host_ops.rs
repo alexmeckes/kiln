@@ -275,23 +275,18 @@ impl WorldScriptHost<'_> {
             canonical_f32(pos[1] as f32),
             canonical_f32(pos[2] as f32),
         ];
-        if let Some(existing) = self.world.get_by_handle::<Transform>(self.entity_handle) {
-            if existing.translation.map(f32::to_bits) == next.map(f32::to_bits) {
-                return Ok(());
-            }
-        } else {
+        let Some(transform) = self.cached_transform.as_mut() else {
             return Err(format!(
                 "set_pos requires {} on entity {}",
                 engine_model::TRANSFORM,
                 self.entity_id
             ));
+        };
+        if transform.translation.map(f32::to_bits) == next.map(f32::to_bits) {
+            return Ok(());
         }
-        if let Some(transform) = self
-            .world
-            .get_mut_by_handle::<Transform>(self.entity_handle)
-        {
-            transform.translation = next;
-        }
+        transform.translation = next;
+        self.transform_dirty = true;
         Ok(())
     }
 
@@ -305,19 +300,15 @@ impl WorldScriptHost<'_> {
                 "translate delta must be finite within +/-{MAX_SCRIPT_POSITION_ABS}"
             ));
         }
-        let current = self
-            .world
-            .get_by_handle::<Transform>(self.entity_handle)
-            .ok_or_else(|| {
-                format!(
-                    "translate requires {} on entity {}",
-                    engine_model::TRANSFORM,
-                    self.entity_id
-                )
-            })?
-            .translation;
+        let Some(transform) = self.cached_transform.as_mut() else {
+            return Err(format!(
+                "translate requires {} on entity {}",
+                engine_model::TRANSFORM,
+                self.entity_id
+            ));
+        };
         let mut next = [0.0_f32; 3];
-        for ((dst, cur), d) in next.iter_mut().zip(current).zip(delta) {
+        for ((dst, cur), d) in next.iter_mut().zip(transform.translation).zip(delta) {
             let val = f64::from(cur) + d;
             if !val.is_finite() || val.abs() > MAX_SCRIPT_POSITION_ABS {
                 return Err(format!(
@@ -326,12 +317,8 @@ impl WorldScriptHost<'_> {
             }
             *dst = canonical_f32(val as f32);
         }
-        if let Some(transform) = self
-            .world
-            .get_mut_by_handle::<Transform>(self.entity_handle)
-        {
-            transform.translation = next;
-        }
+        transform.translation = next;
+        self.transform_dirty = true;
         Ok(())
     }
 
@@ -345,14 +332,24 @@ impl WorldScriptHost<'_> {
                 "set_entity_pos coordinates must be finite within +/-{MAX_SCRIPT_POSITION_ABS}"
             ));
         }
-        let Some(handle) = self.resolve_handle(id) else {
-            return Ok(false);
-        };
         let next = [
             canonical_f32(pos[0] as f32),
             canonical_f32(pos[1] as f32),
             canonical_f32(pos[2] as f32),
         ];
+        if id == self.entity_id {
+            let Some(transform) = self.cached_transform.as_mut() else {
+                return Ok(false);
+            };
+            if transform.translation.map(f32::to_bits) != next.map(f32::to_bits) {
+                transform.translation = next;
+                self.transform_dirty = true;
+            }
+            return Ok(true);
+        }
+        let Some(handle) = self.world.entity_handle(id) else {
+            return Ok(false);
+        };
         let Some(existing) = self.world.get_by_handle::<Transform>(handle) else {
             return Ok(false);
         };
@@ -377,23 +374,18 @@ impl WorldScriptHost<'_> {
             0.0,
             canonical_f32(libm::cos(half) as f32),
         ];
-        if let Some(existing) = self.world.get_by_handle::<Transform>(self.entity_handle) {
-            if existing.rotation.map(f32::to_bits) == next.map(f32::to_bits) {
-                return Ok(());
-            }
-        } else {
+        let Some(transform) = self.cached_transform.as_mut() else {
             return Err(format!(
                 "set_rotation requires {} on entity {}",
                 engine_model::TRANSFORM,
                 self.entity_id
             ));
+        };
+        if transform.rotation.map(f32::to_bits) == next.map(f32::to_bits) {
+            return Ok(());
         }
-        if let Some(transform) = self
-            .world
-            .get_mut_by_handle::<Transform>(self.entity_handle)
-        {
-            transform.rotation = next;
-        }
+        transform.rotation = next;
+        self.transform_dirty = true;
         Ok(())
     }
 
@@ -407,11 +399,7 @@ impl WorldScriptHost<'_> {
         if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
             return Err("set_rotation_euler angles must be finite".into());
         }
-        if self
-            .world
-            .get_by_handle::<Transform>(self.entity_handle)
-            .is_none()
-        {
+        if self.cached_transform.is_none() {
             return Err(format!(
                 "set_rotation_euler requires {} on entity {}",
                 engine_model::TRANSFORM,
@@ -435,11 +423,9 @@ impl WorldScriptHost<'_> {
             canonical_f32((qz / norm) as f32),
             canonical_f32((qw / norm) as f32),
         ];
-        if let Some(transform) = self
-            .world
-            .get_mut_by_handle::<Transform>(self.entity_handle)
-        {
+        if let Some(transform) = self.cached_transform.as_mut() {
             transform.rotation = next;
+            self.transform_dirty = true;
         }
         Ok(())
     }
@@ -455,8 +441,8 @@ impl WorldScriptHost<'_> {
             ));
         }
         let translation = self
-            .world
-            .get_by_handle::<Transform>(self.entity_handle)
+            .cached_transform
+            .as_ref()
             .ok_or_else(|| {
                 format!(
                     "look_at requires {} on entity {}",
@@ -524,11 +510,9 @@ impl WorldScriptHost<'_> {
             canonical_f32((qz / norm) as f32),
             canonical_f32((qw / norm) as f32),
         ];
-        if let Some(transform) = self
-            .world
-            .get_mut_by_handle::<Transform>(self.entity_handle)
-        {
+        if let Some(transform) = self.cached_transform.as_mut() {
             transform.rotation = next;
+            self.transform_dirty = true;
         }
         Ok(())
     }
@@ -548,23 +532,18 @@ impl WorldScriptHost<'_> {
             canonical_f32(scale[1] as f32),
             canonical_f32(scale[2] as f32),
         ];
-        if let Some(existing) = self.world.get_by_handle::<Transform>(self.entity_handle) {
-            if existing.scale.map(f32::to_bits) == next.map(f32::to_bits) {
-                return Ok(());
-            }
-        } else {
+        let Some(transform) = self.cached_transform.as_mut() else {
             return Err(format!(
                 "set_scale requires {} on entity {}",
                 engine_model::TRANSFORM,
                 self.entity_id
             ));
+        };
+        if transform.scale.map(f32::to_bits) == next.map(f32::to_bits) {
+            return Ok(());
         }
-        if let Some(transform) = self
-            .world
-            .get_mut_by_handle::<Transform>(self.entity_handle)
-        {
-            transform.scale = next;
-        }
+        transform.scale = next;
+        self.transform_dirty = true;
         Ok(())
     }
 

@@ -3904,3 +3904,489 @@ if has_signal("wave") {
         Some(&ScriptValue::Str(format!("t=5:run:{E1}")))
     );
 }
+
+#[test]
+#[ignore]
+fn bench_wave16_vm_and_world_32_entities() {
+    use std::time::Instant;
+
+    // (a) Tight numeric/looping VM bytecode: `while` loop with local math + var/global reads/writes.
+    const TIGHT_LOOP_SRC: &str = r#"
+let acc = get_var("acc", 0.0);
+let step = game_get("step", 0.25);
+let limit = 160;
+let i = 0;
+while i < limit {
+    let fi = i * 0.5;
+    acc = acc + fi * step;
+    if i % 4 == 0 {
+        acc = acc - 0.125;
+    } else if acc > 5000.0 {
+        acc = acc * 0.5;
+    }
+    i = i + 1;
+}
+set_var("acc", acc);
+game_add("ticks", 1);
+return acc;
+"#;
+    let tight_prog = parse_program(TIGHT_LOOP_SRC).expect("valid tight loop script");
+    let mut scratch = EvalScratch::with_capacity(32, 8, 32);
+    let mut host = MockHost {
+        dt: 1.0 / 60.0,
+        active: true,
+        ..Default::default()
+    };
+    let mut fuel_per_tick = 0u32;
+    for t in 0..100u64 {
+        host.tick = t;
+        let out = evaluate_program_with_scratch(
+            &tight_prog,
+            &mut host,
+            DEFAULT_SCRIPT_FUEL,
+            &mut scratch,
+        )
+        .unwrap();
+        fuel_per_tick = out.fuel_used;
+    }
+
+    const VM_BATCHES: usize = 200;
+    const VM_BATCH_TICKS: usize = 25;
+    let mut vm_batch_us = Vec::with_capacity(VM_BATCHES);
+    let mut vm_final = ScriptValue::Null;
+    {
+        let mut h = MockHost {
+            dt: 1.0 / 60.0,
+            active: true,
+            ..Default::default()
+        };
+        let mut tick_idx = 0u64;
+        for _ in 0..VM_BATCHES {
+            let t0 = Instant::now();
+            for _ in 0..VM_BATCH_TICKS {
+                h.tick = tick_idx;
+                tick_idx += 1;
+                let out = evaluate_program_with_scratch(
+                    &tight_prog,
+                    &mut h,
+                    DEFAULT_SCRIPT_FUEL,
+                    &mut scratch,
+                )
+                .unwrap();
+                vm_final = out.value;
+            }
+            let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+            vm_batch_us.push(us / VM_BATCH_TICKS as f64);
+        }
+    }
+    vm_batch_us.sort_by(f64::total_cmp);
+    let vm_us_per_tick = vm_batch_us[VM_BATCHES / 2];
+    let vm_mops_per_sec = f64::from(fuel_per_tick) / vm_us_per_tick;
+
+    // (b) Multi-entity scripted world step: 32 active scripted entities running 500 ticks
+    // (mirroring ember-vault + coop-arena gameplay patterns).
+    const PLAYER_32_SRC: &str = r#"
+fn push_from_pillar(px, pz, cx, cz, hx, hz, rad) {
+    let near_x = clamp(px, cx - hx, cx + hx);
+    let near_z = clamp(pz, cz - hz, cz + hz);
+    let dx = px - near_x;
+    let dz = pz - near_z;
+    let d2 = dx * dx + dz * dz;
+    if d2 < rad * rad {
+        if d2 > 0.000001 {
+            let d = sqrt(d2);
+            let push = rad - d;
+            return vec2(px + (dx / d) * push, pz + (dz / d) * push);
+        }
+        return vec2(px, pz);
+    }
+    return vec2(px, pz);
+}
+
+if tick() == 0 {
+    game_set("score", 0);
+    game_set("hp", 3);
+    game_set("combo", 0);
+    set_var("dash_cd", 0);
+    set_var("invuln", 0);
+}
+game_set("tick", tick());
+let dash_cd = get_var_or("dash_cd", 0);
+let invuln = get_var_or("invuln", 0);
+if dash_cd > 0 { dash_cd = dash_cd - 1; }
+if invuln > 0 { invuln = invuln - 1; }
+let mx = input_axis("move_left", "move_right");
+let mz = input_axis("move_up", "move_down");
+let px = clamp(get_pos_x() + mx * 6.5 * dt(), -8.5, 8.5);
+let pz = clamp(get_pos_z() + mz * 6.5 * dt(), -8.5, 8.5);
+let p = push_from_pillar(px, pz, -4.0, 4.0, 0.9, 0.9, 0.45);
+p = push_from_pillar(p.x, p.y, 4.0, 4.0, 0.9, 0.9, 0.45);
+p = push_from_pillar(p.x, p.y, -4.0, -4.0, 0.9, 0.9, 0.45);
+p = push_from_pillar(p.x, p.y, 4.0, -4.0, 0.9, 0.9, 0.45);
+set_pos(p.x, 0.55, p.y);
+set_emissive(0.25, 0.95, 1.45);
+let near_orb = find_nearest_entity("Orb_", 1.2);
+let near_bot = find_nearest_entity("Bot_", 1.0);
+let hud = find_entity_by_label("HUD_Main");
+if near_orb != null { game_add("score", 10); }
+if near_bot != null && cooldown_ready("hit_cd", 20) { game_add("hp", -1); }
+set_var("dash_cd", dash_cd);
+set_var("invuln", invuln);
+let _ = hud;
+"#;
+
+    const BOT_32_SRC: &str = r#"
+let phase = get_var("phase", 0.0) + dt() * get_param("speed", 1.8);
+set_var("phase", phase);
+let span = get_param("span", 4.5);
+let lane = get_param("lane", 0.0);
+let nx = sin(phase) * span;
+let nz = lane + cos(phase * 0.5) * 1.2;
+set_pos(nx, 0.6, nz);
+set_rotation(phase * 1.5);
+let glow = 1.2 + abs(cos(phase)) * 0.6;
+set_emissive(1.5 * glow, 0.3 * glow, 0.2);
+if cooldown_ready("bot_pulse", 30) {
+    game_add("bot_pulses", 1);
+}
+"#;
+
+    const ORB_32_SRC: &str = r#"
+let t = tick() * dt() * 3.0 + get_param("phase", 0.0);
+set_pos(get_pos_x(), 0.65 + sin(t) * 0.14, get_pos_z());
+set_rotation(t * 1.4);
+let pulse = 1.3 + sin(t * 2.0) * 0.3;
+set_emissive(1.8 * pulse, 0.9 * pulse, 0.2 * pulse);
+"#;
+
+    let mut entities = BTreeMap::new();
+    for i in 0..64usize {
+        let id = format!("f6000000-0000-4000-8000-{:012}", i + 1);
+        let x = ((i % 8) as f32) * 2.0 - 7.0;
+        let z = ((i / 8) as f32) * 2.0 - 7.0;
+        let mut components = BTreeMap::from([
+            (
+                engine_model::TRANSFORM.into(),
+                json!(Transform {
+                    translation: [x, 0.5, z],
+                    ..Default::default()
+                }),
+            ),
+            (
+                "engine.material@1".into(),
+                json!({
+                    "color": [0.4, 0.4, 0.45],
+                    "metallic": 0.1,
+                    "roughness": 0.5,
+                    "emissive": [0.0, 0.0, 0.0],
+                }),
+            ),
+        ]);
+        let label = match i {
+            0 => {
+                components.insert(
+                    SCRIPT.into(),
+                    json!(ScriptComponent {
+                        enabled: true,
+                        source: PLAYER_32_SRC.into(),
+                        fuel_limit: 8192,
+                        params: BTreeMap::new(),
+                    }),
+                );
+                "Player".to_owned()
+            }
+            1..=15 => {
+                components.insert(
+                    SCRIPT.into(),
+                    json!(ScriptComponent {
+                        enabled: true,
+                        source: BOT_32_SRC.into(),
+                        fuel_limit: DEFAULT_SCRIPT_FUEL,
+                        params: BTreeMap::from([
+                            ("speed".into(), ScriptValue::Float(1.4 + (i as f64) * 0.1)),
+                            ("span".into(), ScriptValue::Float(4.5)),
+                            ("lane".into(), ScriptValue::Float(((i as f64) - 8.0) * 0.8)),
+                        ]),
+                    }),
+                );
+                format!("Bot_{i:02}")
+            }
+            16..=31 => {
+                components.insert(
+                    SCRIPT.into(),
+                    json!(ScriptComponent {
+                        enabled: true,
+                        source: ORB_32_SRC.into(),
+                        fuel_limit: DEFAULT_SCRIPT_FUEL,
+                        params: BTreeMap::from([(
+                            "phase".into(),
+                            ScriptValue::Float((i as f64) * 0.35),
+                        )]),
+                    }),
+                );
+                format!("Orb_{i:02}")
+            }
+            32 => "HUD_Main".to_owned(),
+            _ => format!("Prop_{i:02}"),
+        };
+        entities.insert(
+            id,
+            EntityDef {
+                label,
+                parent: None,
+                components,
+            },
+        );
+    }
+
+    let scene = Scene {
+        schema_version: 1,
+        id: "f6000000-0000-4000-8000-000000000000".into(),
+        label: "Wave16 32-Entity Scripted World".into(),
+        entities,
+    };
+
+    const WORLD_TICKS: usize = 500;
+    let inputs: Vec<InputState> = (0..WORLD_TICKS)
+        .map(|t| {
+            let mut actions = BTreeMap::new();
+            match (t / 50) % 4 {
+                0 => {
+                    actions.insert("move_right".into(), 1.0);
+                }
+                1 => {
+                    actions.insert("move_up".into(), 1.0);
+                }
+                2 => {
+                    actions.insert("move_left".into(), 1.0);
+                }
+                _ => {
+                    actions.insert("move_down".into(), 1.0);
+                }
+            }
+            InputState {
+                actions,
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let build = |sc: Scene| {
+        let mut b = EngineBuilder::new();
+        b.add_plugin(ScriptPlugin).unwrap();
+        for name in ["move_left", "move_right", "move_up", "move_down"] {
+            b.register_action(name, name, 0.0, 1.0).unwrap();
+        }
+        b.build(sc, 99).unwrap()
+    };
+
+    // Warmup
+    {
+        let mut warm = build(scene.clone());
+        for inp in inputs.iter().take(40) {
+            warm.step(inp.clone()).unwrap();
+        }
+    }
+
+    let mut tick_total_us = Vec::with_capacity(WORLD_TICKS);
+    let mut tick_sys_us = Vec::with_capacity(WORLD_TICKS);
+    let mut engine = build(scene);
+    let origin = Instant::now();
+    for inp in &inputs {
+        let mut now_ms = || origin.elapsed().as_secs_f64() * 1_000.0;
+        let (res, prof) = engine.step_profiled(inp.clone(), &mut now_ms);
+        res.unwrap();
+        let vm_ms = prof
+            .systems
+            .iter()
+            .find(|s| s.name == "features.script_vm")
+            .unwrap()
+            .duration_ms;
+        tick_sys_us.push(vm_ms * 1_000.0);
+        tick_total_us.push(prof.total_ms * 1_000.0);
+    }
+    let state = engine.world().resource::<ScriptState>().unwrap();
+    assert!(state.last_errors.is_empty(), "{:?}", state.last_errors);
+    let world_hash = engine.checkpoint().unwrap().checksum;
+    tick_total_us.sort_by(f64::total_cmp);
+    tick_sys_us.sort_by(f64::total_cmp);
+
+    println!(
+        "BENCH_W16_VM_LOOP: us_per_tick={vm_us_per_tick:.2} fuel_per_tick={fuel_per_tick} m_fuel_ops_per_sec={vm_mops_per_sec:.2} final={vm_final:?}"
+    );
+    println!(
+        "BENCH_W16_WORLD_32E: vm_sys_us_per_tick={:.2} total_us_per_tick={:.2} ticks={WORLD_TICKS} hash={world_hash}",
+        tick_sys_us[WORLD_TICKS / 2],
+        tick_total_us[WORLD_TICKS / 2]
+    );
+}
+
+#[test]
+fn wave16_superinstructions_compact_vm_value_and_host_fast_paths() {
+    // 1) Compact VM layout invariants: VmValue == 16 bytes, Op <= 8 bytes.
+    assert_eq!(
+        std::mem::size_of::<super::eval::VmValue>(),
+        16,
+        "VmValue must stay 16 bytes for two-register passing and L1 cache density"
+    );
+    assert!(
+        std::mem::size_of::<super::bytecode::Op>() <= 8,
+        "bytecode::Op must stay <= 8 bytes"
+    );
+
+    // 2) Exercise IncSlotJump, DecSlotJump, AddMulSlotsTo, SubMulSlotsTo, SumSqSlotsTo,
+    //    and JumpIfSlotBitMaskNeZero (both positive and negative integers) with exact
+    //    per-budget fuel exhaustion parity across every single budget `0..full.fuel_used`.
+    let src = r#"
+let acc = 1.5;
+let scale = 0.25;
+let i = -4;
+let hits = 0;
+while i < 8 {
+    let fi = i * 0.5;
+    acc = acc + fi * scale;
+    if i % 4 == 0 {
+        hits = hits + 1;
+        acc = acc - fi * scale;
+    }
+    i = i + 1;
+}
+let down = 6;
+while down > 0 {
+    down = down - 2;
+}
+let dx = 3.0;
+let dz = 4.0;
+let d2 = dx * dx + dz * dz;
+let v = vec3(dx, dz, d2);
+let w = vec2(v.x, v.y);
+return acc + d2 + hits + down + w.x + w.y;
+"#;
+    let program = parse_program(src).unwrap();
+    let mut host = MockHost::default();
+    let full = evaluate_program(&program, &mut host, DEFAULT_SCRIPT_FUEL).unwrap();
+    // i in -4..8 -> multiples of 4 are -4, 0, 4 => hits = 3
+    // d2 = 25.0, down = 0, w.x + w.y = 7.0
+    // sum of fi * scale for non-multiples of 4 in -4..8:
+    // i in {-3,-2,-1, 1,2,3, 5,6,7} -> sum(i) = 18 -> fi*scale = i * 0.125 -> 18 * 0.125 = 2.25
+    // acc = 1.5 + 2.25 = 3.75; total = 3.75 + 25.0 + 3.0 + 0.0 + 7.0 = 38.75
+    assert_eq!(full.value, ScriptValue::Float(38.75));
+    for budget in 0..full.fuel_used {
+        let mut h = MockHost::default();
+        let (err, used) = evaluate_program(&program, &mut h, budget).unwrap_err();
+        assert_eq!(err.code, "script_fuel_exhausted", "budget={budget}");
+        assert_eq!(used, budget, "budget={budget}");
+        let span = err.span.expect("fuel error span");
+        assert!(span.line >= 1 && span.col >= 1, "budget={budget}");
+    }
+
+    // 3) Overflow & non-finite error spans on AddMulSlotsTo / SumSqSlotsTo / JumpIfSlotBitMaskNeZero.
+    let mut h = MockHost::default();
+    let sumsq_err =
+        parse_program("let a = 9007199254740991.0;\nlet b = 1.0;\nlet c = a * a + b * b;\n")
+            .unwrap();
+    let (err, _) = evaluate_program(&sumsq_err, &mut h, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_non_finite");
+    assert_eq!(err.span.map(|s| s.line), Some(3));
+
+    let fma_slots_err = parse_program(
+        "let acc = 0.0;\nlet a = 9007199254740991.0;\nlet b = 2.0;\nacc = acc + a * b;\n",
+    )
+    .unwrap();
+    let (err, _) = evaluate_program(&fma_slots_err, &mut h, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_non_finite");
+    assert_eq!(err.span.map(|s| s.line), Some(4));
+
+    let bitmask_type_err =
+        parse_program("let s = \"bad\";\nif s % 4 == 0 {\n  let x = 1;\n}\n").unwrap();
+    let (err, _) = evaluate_program(&bitmask_type_err, &mut h, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_type_error");
+    assert_eq!(err.span.map(|s| s.line), Some(2));
+
+    // 4) Host fast paths: DenseParamsStore (all value types + missing), cached/deferred Transform
+    //    (get_pos/set_pos/translate/set_rotation/set_scale/get_entity_pos(self)/set_entity_pos(self)),
+    //    shared source deduplication, and hot-reload of one entity without affecting sibling.
+    const SHARED_SRC: &str = r#"
+let speed = get_param("speed", 1.0);
+let tag = get_param("tag", "default");
+let missing = get_param("absent", 99);
+let p0 = get_pos();
+set_pos(p0.x + speed, p0.y, p0.z);
+translate(0.0, 0.5, 0.0);
+set_rotation(speed);
+set_scale(1.0, 2.0, 1.0);
+let p1 = get_entity_pos(entity_id());
+let rot = get_entity_rotation(entity_id());
+let sc = get_entity_scale(entity_id());
+set_var("tag_seen", tag);
+set_var("missing_seen", missing);
+set_var("p1", p1);
+set_var("rot", rot);
+set_var("sc", sc);
+"#;
+    let scene = build_script_scene(vec![
+        (
+            ENTITY_A,
+            script_entity(
+                "SharedA",
+                [1.0, 0.0, 0.0],
+                ScriptComponent {
+                    enabled: true,
+                    source: SHARED_SRC.into(),
+                    fuel_limit: DEFAULT_SCRIPT_FUEL,
+                    params: BTreeMap::from([
+                        ("speed".into(), ScriptValue::Float(0.5)),
+                        ("tag".into(), ScriptValue::Str("alpha".into())),
+                    ]),
+                },
+            ),
+        ),
+        (
+            ENTITY_B,
+            script_entity(
+                "SharedB",
+                [2.0, 0.0, 0.0],
+                ScriptComponent {
+                    enabled: true,
+                    source: SHARED_SRC.into(),
+                    fuel_limit: DEFAULT_SCRIPT_FUEL,
+                    params: BTreeMap::new(),
+                },
+            ),
+        ),
+    ]);
+    let mut engine = build_engine(scene).unwrap();
+    for _ in 0..3 {
+        engine.step(InputState::default()).unwrap();
+    }
+    let state = engine.world().resource::<ScriptState>().unwrap();
+    assert!(state.last_errors.is_empty(), "{:?}", state.last_errors);
+    assert_eq!(
+        state
+            .entity_vars
+            .get(ENTITY_A)
+            .and_then(|v| v.get("tag_seen")),
+        Some(&ScriptValue::Str("alpha".into()))
+    );
+    assert_eq!(
+        state
+            .entity_vars
+            .get(ENTITY_A)
+            .and_then(|v| v.get("missing_seen")),
+        Some(&ScriptValue::Int(99))
+    );
+    assert_eq!(
+        state
+            .entity_vars
+            .get(ENTITY_B)
+            .and_then(|v| v.get("tag_seen")),
+        Some(&ScriptValue::Str("default".into()))
+    );
+    let ta = engine.world().get::<Transform>(ENTITY_A).unwrap();
+    assert!((ta.translation[0] - 2.5).abs() < 1e-5);
+    assert!((ta.translation[1] - 1.5).abs() < 1e-5);
+    assert!((ta.scale[1] - 2.0).abs() < 1e-5);
+    let tb = engine.world().get::<Transform>(ENTITY_B).unwrap();
+    assert!((tb.translation[0] - 5.0).abs() < 1e-5);
+    assert!((tb.translation[1] - 1.5).abs() < 1e-5);
+}

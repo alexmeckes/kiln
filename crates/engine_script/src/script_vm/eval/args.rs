@@ -1,14 +1,14 @@
 //! Value comparison and builtin argument validation helpers for the script VM evaluator.
 
-use super::{EvalError, VmValue};
+use super::{EvalError, EvalScratch, VmValue};
 use crate::script_vm::parser::Span;
 
+#[inline]
 pub(super) fn values_equal(
     a: &VmValue,
     b: &VmValue,
     strings: &[Box<str>],
-    str_arena: &str,
-    str_spans: &[(u32, u32)],
+    scratch: &EvalScratch,
 ) -> bool {
     match (*a, *b) {
         (VmValue::Null, VmValue::Null) => true,
@@ -18,24 +18,33 @@ pub(super) fn values_equal(
         (VmValue::Int(x), VmValue::Float(y)) => (x as f64) == y,
         (VmValue::Float(x), VmValue::Int(y)) => x == (y as f64),
         (VmValue::LitStr(x), VmValue::LitStr(y)) => x == y,
+        (VmValue::StaticStr(x), VmValue::StaticStr(y)) => x == y,
         (x, y)
-            if x.as_str(strings, str_arena, str_spans).is_some()
-                && y.as_str(strings, str_arena, str_spans).is_some() =>
+            if x.as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                .is_some()
+                && y.as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                    .is_some() =>
         {
-            x.as_str(strings, str_arena, str_spans) == y.as_str(strings, str_arena, str_spans)
+            x.as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                == y.as_str(strings, &scratch.str_arena, &scratch.str_spans)
         }
-        (VmValue::Vec2(x), VmValue::Vec2(y)) => x == y,
-        (VmValue::Vec3(x), VmValue::Vec3(y)) => x == y,
+        (VmValue::Vec2(x), VmValue::Vec2(y)) => {
+            scratch.vec2_arena[x as usize] == scratch.vec2_arena[y as usize]
+        }
+        (VmValue::Vec3(x), VmValue::Vec3(y)) => {
+            scratch.vec3_arena[x as usize] == scratch.vec3_arena[y as usize]
+        }
         _ => false,
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn compare_values(
     a: &VmValue,
     b: &VmValue,
     strings: &[Box<str>],
-    str_arena: &str,
-    str_spans: &[(u32, u32)],
+    scratch: &EvalScratch,
     span: Span,
 ) -> Result<std::cmp::Ordering, EvalError> {
     match (*a, *b) {
@@ -44,12 +53,17 @@ pub(super) fn compare_values(
             Ok(x.as_f64().unwrap().total_cmp(&y.as_f64().unwrap()))
         }
         (x, y)
-            if x.as_str(strings, str_arena, str_spans).is_some()
-                && y.as_str(strings, str_arena, str_spans).is_some() =>
+            if x.as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                .is_some()
+                && y.as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                    .is_some() =>
         {
-            Ok(x.as_str(strings, str_arena, str_spans)
+            Ok(x.as_str(strings, &scratch.str_arena, &scratch.str_spans)
                 .unwrap()
-                .cmp(y.as_str(strings, str_arena, str_spans).unwrap()))
+                .cmp(
+                    y.as_str(strings, &scratch.str_arena, &scratch.str_spans)
+                        .unwrap(),
+                ))
         }
         _ => Err(EvalError::type_error(
             format!("cannot compare {} and {}", a.type_name(), b.type_name()),
@@ -261,11 +275,12 @@ pub(super) fn shortest_angle_delta(
 pub(super) fn expect_vec3_or_3_nums(
     name: &str,
     args: &[VmValue],
+    vec3_arena: &[[f64; 3]],
     span: Span,
 ) -> Result<[f64; 3], EvalError> {
     if args.len() == 1 {
-        if let VmValue::Vec3(v) = args[0] {
-            return Ok(v);
+        if let VmValue::Vec3(idx) = args[0] {
+            return Ok(vec3_arena[idx as usize]);
         }
         return Err(EvalError::type_error(
             format!(

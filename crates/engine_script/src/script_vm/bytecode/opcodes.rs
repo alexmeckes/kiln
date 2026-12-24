@@ -120,14 +120,16 @@ impl WorldSetKind {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FusedFuelSpans {
     pub(crate) op_ip: u16,
-    pub(crate) spans: [Span; 6],
+    pub(crate) spans: [Span; 8],
 }
 
 #[inline]
-pub(super) fn spans2(s0: Span, s1: Span) -> [Span; 6] {
+pub(super) fn spans2(s0: Span, s1: Span) -> [Span; 8] {
     [
         s0,
         s1,
+        Span::default(),
+        Span::default(),
         Span::default(),
         Span::default(),
         Span::default(),
@@ -136,7 +138,7 @@ pub(super) fn spans2(s0: Span, s1: Span) -> [Span; 6] {
 }
 
 #[inline]
-pub(super) fn spans3(s0: Span, s1: Span, s2: Span) -> [Span; 6] {
+pub(super) fn spans3(s0: Span, s1: Span, s2: Span) -> [Span; 8] {
     [
         s0,
         s1,
@@ -144,17 +146,47 @@ pub(super) fn spans3(s0: Span, s1: Span, s2: Span) -> [Span; 6] {
         Span::default(),
         Span::default(),
         Span::default(),
+        Span::default(),
+        Span::default(),
     ]
 }
 
 #[inline]
-pub(super) fn spans4(s0: Span, s1: Span, s2: Span, s3: Span) -> [Span; 6] {
-    [s0, s1, s2, s3, Span::default(), Span::default()]
+pub(super) fn spans4(s0: Span, s1: Span, s2: Span, s3: Span) -> [Span; 8] {
+    [
+        s0,
+        s1,
+        s2,
+        s3,
+        Span::default(),
+        Span::default(),
+        Span::default(),
+        Span::default(),
+    ]
 }
 
 #[inline]
-pub(super) fn spans5(s0: Span, s1: Span, s2: Span, s3: Span, s4: Span) -> [Span; 6] {
-    [s0, s1, s2, s3, s4, Span::default()]
+pub(super) fn spans5(s0: Span, s1: Span, s2: Span, s3: Span, s4: Span) -> [Span; 8] {
+    [
+        s0,
+        s1,
+        s2,
+        s3,
+        s4,
+        Span::default(),
+        Span::default(),
+        Span::default(),
+    ]
+}
+
+#[inline]
+pub(super) fn spans6(s0: Span, s1: Span, s2: Span, s3: Span, s4: Span, s5: Span) -> [Span; 8] {
+    [s0, s1, s2, s3, s4, s5, Span::default(), Span::default()]
+}
+
+#[inline]
+pub(super) fn spans8(spans: [Span; 8]) -> [Span; 8] {
+    spans
 }
 
 /// Compact bytecode instruction (8 bytes, `Copy`, zero heap pointers).
@@ -217,6 +249,18 @@ pub(crate) enum Op {
     IncSlot(u16, i16),
     /// 3-fuel `slot = slot - Int(imm)`.
     DecSlot(u16, i16),
+    /// 3-fuel `slot = slot + Int(imm); jump target` (peephole-fused loop back-edge).
+    IncSlotJump {
+        slot: u16,
+        imm: i16,
+        target: u16,
+    },
+    /// 3-fuel `slot = slot - Int(imm); jump target` (peephole-fused loop back-edge).
+    DecSlotJump {
+        slot: u16,
+        imm: i16,
+        target: u16,
+    },
     /// 3-fuel `dst = slot <kind> floats[float_idx]`.
     StoreBinSlotFloat {
         kind: BinKind,
@@ -265,6 +309,26 @@ pub(crate) enum Op {
         acc: u8,
         mul_slot: u8,
         float_idx: u16,
+    },
+    /// 6-fuel `dst = acc + (mul_lhs * mul_rhs)` (exact two-step IEEE 754 rounding).
+    AddMulSlotsTo {
+        dst: u8,
+        acc: u8,
+        mul_lhs: u8,
+        mul_rhs: u8,
+    },
+    /// 6-fuel `dst = acc - (mul_lhs * mul_rhs)` (exact two-step IEEE 754 rounding).
+    SubMulSlotsTo {
+        dst: u8,
+        acc: u8,
+        mul_lhs: u8,
+        mul_rhs: u8,
+    },
+    /// 8-fuel `dst = (x * x) + (y * y)` (exact IEEE 754 rounding).
+    SumSqSlotsTo {
+        dst: u8,
+        x: u8,
+        y: u8,
     },
     /// 0-fuel pop rhs & lhs from stack, add/sub/mul, write directly to `dst`.
     AddStoreSlot(u16),
@@ -363,6 +427,12 @@ pub(crate) enum Op {
     JumpIfSlotModNeZero {
         slot: u16,
         divisor: i16,
+        target: u16,
+    },
+    /// 4-fuel `if slot % (mask + 1) == 0 { ... }` for power-of-2 divisor, jumping if `(slot & mask) != 0`.
+    JumpIfSlotBitMaskNeZero {
+        slot: u16,
+        mask: i16,
         target: u16,
     },
     /// 0-fuel pop rhs, compare `var[lhs] <kind> rhs`, jump to `target` if false.
