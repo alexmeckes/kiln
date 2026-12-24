@@ -358,6 +358,7 @@ fn visit(
                 vertices.push(Vertex {
                     uv,
                     joints: [0; 4],
+                    color: [u16::MAX; 4],
                     weights: [1., 0., 0., 0.],
                     tangent: [0., 0., 0., 1.],
                     position: position.to_array(),

@@ -308,6 +308,7 @@ pub(crate) fn material_runtime_eligible(m: &Material) -> bool {
         emissive,
         emissive_texture: _,
         double_sided: _,
+        use_vertex_color: _,
         occlusion_texture: _,
         occlusion_strength,
         clearcoat,

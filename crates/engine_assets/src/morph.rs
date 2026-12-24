@@ -195,6 +195,7 @@ mod tests {
                     normal: [0.0, 1.0, 0.0],
                     uv: [(i % 16) as f32 / 16.0, (i / 16) as f32 / 256.0],
                     uv1: [0.0, 0.0],
+                    color: DEFAULT_VERTEX_COLOR,
                     joints: [0; 4],
                     weights: [1.0, 0.0, 0.0, 0.0],
                     tangent: [1.0, 0.0, 0.0, 1.0],

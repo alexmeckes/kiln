@@ -38,6 +38,8 @@ pub struct Material {
     pub emissive_texture: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub double_sided: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub use_vertex_color: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occlusion_texture: Option<String>,
     #[serde(default = "one", skip_serializing_if = "is_one")]
@@ -87,6 +89,12 @@ fn is_black(v: &[f32; 3]) -> bool {
 fn is_false(v: &bool) -> bool {
     !v
 }
+fn default_true() -> bool {
+    true
+}
+fn is_true(v: &bool) -> bool {
+    *v
+}
 impl Material {
     #[inline]
     pub(crate) fn has_non_default_features(&self) -> bool {
@@ -102,6 +110,7 @@ impl Material {
             || self.emissive != [0.0; 3]
             || self.emissive_texture.is_some()
             || self.double_sided
+            || !self.use_vertex_color
             || self.occlusion_texture.is_some()
             || self.occlusion_strength != 1.0
             || self.clearcoat != 0.0
@@ -131,6 +140,7 @@ impl Material {
             emissive: self.emissive,
             emissive_texture: self.emissive_texture.clone(),
             double_sided: self.double_sided,
+            use_vertex_color: self.use_vertex_color,
             occlusion_texture: self.occlusion_texture.clone(),
             occlusion_strength: self.occlusion_strength,
             clearcoat: self.clearcoat,
@@ -178,6 +188,7 @@ impl Material {
                 self.emissive_texture.as_ref(),
             );
             existing.double_sided = self.double_sided;
+            existing.use_vertex_color = self.use_vertex_color;
             update_opt_str(
                 &mut existing.occlusion_texture,
                 self.occlusion_texture.as_ref(),
@@ -325,5 +336,39 @@ mod tests {
         let roundtrip: Material =
             serde_json::from_value(serde_json::to_value(&scrolling).unwrap()).unwrap();
         assert_eq!(roundtrip, scrolling);
+    }
+
+    #[test]
+    fn material_use_vertex_color_defaults_and_features_propagation() {
+        let legacy: Material = serde_json::from_value(json!({
+            "color": [0.8, 0.8, 0.8],
+            "roughness": 0.5,
+            "metallic": 0.0
+        }))
+        .unwrap();
+        assert!(legacy.use_vertex_color);
+        assert!(legacy.features().is_none());
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("use_vertex_color")
+                .is_none()
+        );
+
+        let disabled: Material = serde_json::from_value(json!({
+            "color": [0.8, 0.8, 0.8],
+            "roughness": 0.5,
+            "metallic": 0.0,
+            "use_vertex_color": false
+        }))
+        .unwrap();
+        assert!(!disabled.use_vertex_color);
+        let features = disabled
+            .features()
+            .expect("use_vertex_color=false must emit features");
+        assert!(!features.use_vertex_color);
+        let roundtrip: Material =
+            serde_json::from_value(serde_json::to_value(&disabled).unwrap()).unwrap();
+        assert_eq!(roundtrip, disabled);
     }
 }

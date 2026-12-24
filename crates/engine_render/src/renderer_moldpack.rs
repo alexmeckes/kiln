@@ -67,6 +67,7 @@ fn pack_material_to_values(mat: &PackMaterial) -> material::Values {
         alpha_mode,
         alpha_cutoff: mat.alpha_cutoff,
         double_sided: mat.double_sided,
+        use_vertex_color: true,
         occlusion_strength: mat.occlusion_strength.unwrap_or(1.0),
         clearcoat,
         clearcoat_roughness,
@@ -257,6 +258,7 @@ pub(super) fn convert_pack_asset(
     let has_uv = mesh.uvs.len() == mesh.positions.len();
     let has_normals = mesh.normals.len() == mesh.positions.len();
     let has_tangents = mesh.tangents.len() == mesh.positions.len();
+    let has_colors = mesh.colors.len() == mesh.positions.len();
 
     let bone_count = skins.first().map_or(0, |s| s.joints.len());
     let mut all_vertices = Vec::with_capacity(mesh.positions.len());
@@ -282,6 +284,11 @@ pub(super) fn convert_pack_asset(
             },
             uv: if has_uv { mesh.uvs[i] } else { [0.0, 0.0] },
             joints,
+            color: if has_colors {
+                super::pack_vertex_color(mesh.colors[i])
+            } else {
+                super::DEFAULT_VERTEX_COLOR
+            },
             weights,
             tangent: if has_tangents {
                 mesh.tangents[i]
@@ -2301,6 +2308,93 @@ mod tests {
             delta.changed_pixels > 50,
             "hot-reloaded material color must visibly update rendered pixels: {delta:?}"
         );
+        assert!(renderer.fault.lock().unwrap().is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn per_vertex_color_renders_and_respects_material_use_vertex_color_toggle() {
+        let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([96, 96]))
+        else {
+            return;
+        };
+        renderer
+            .configure_moldpack_capture(&MoldPackCaptureConfig {
+                target: [0.0, 0.5, 0.0],
+                yaw: 0.0,
+                pitch: 0.1,
+                distance: 3.0,
+                fov_y: 0.8,
+                shadows: false,
+            })
+            .unwrap();
+        let mut red_asset = make_weapon_pack_asset([1.0, 1.0, 1.0, 1.0]);
+        red_asset.lods[0].colors = vec![[0.95, 0.05, 0.05, 1.0]; red_asset.lods[0].positions.len()];
+        let mut blue_asset = make_weapon_pack_asset([1.0, 1.0, 1.0, 1.0]);
+        blue_asset.lods[0].colors =
+            vec![[0.05, 0.10, 0.95, 1.0]; blue_asset.lods[0].positions.len()];
+        let white_asset = make_weapon_pack_asset([1.0, 1.0, 1.0, 1.0]);
+
+        let red_id = "e".repeat(64);
+        let blue_id = "f".repeat(64);
+        let white_id = "1".repeat(64);
+        renderer
+            .import_moldpack_asset(&red_id, &red_asset, 0, &[])
+            .unwrap();
+        renderer
+            .import_moldpack_asset(&blue_id, &blue_asset, 0, &[])
+            .unwrap();
+        renderer
+            .import_moldpack_asset(&white_id, &white_asset, 0, &[])
+            .unwrap();
+
+        let tf = engine_assets::NodeTransform {
+            translation: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let red_entities = [base_moldpack_render_entity("prop", &red_id, &tf, None)];
+        let blue_entities = [base_moldpack_render_entity("prop", &blue_id, &tf, None)];
+        let white_entities = [base_moldpack_render_entity("prop", &white_id, &tf, None)];
+
+        pollster::block_on(
+            renderer
+                .prepare_scene_render_pipeline(&red_entities)
+                .unwrap(),
+        )
+        .unwrap();
+        let cap_red = renderer.capture_moldpack_frame(&red_entities).unwrap();
+        let cap_blue = renderer.capture_moldpack_frame(&blue_entities).unwrap();
+        let cap_white = renderer.capture_moldpack_frame(&white_entities).unwrap();
+        assert!(cap_red.non_background_pixels > 50);
+        let delta_rb = compare_moldpack_captures(&cap_red, &cap_blue).unwrap();
+        assert!(
+            delta_rb.changed_pixels > 50,
+            "red vs blue per-vertex colors must produce visibly different renders: {delta_rb:?}"
+        );
+        assert_ne!(cap_red.pixel_sha256, cap_white.pixel_sha256);
+
+        // Setting an authored material with `use_vertex_color: false` ignores baked vertex colors
+        // and renders bit-for-bit identically to an uncolored white mesh with the same material.
+        let mut white_authored = base_moldpack_render_entity("prop", &white_id, &tf, None);
+        white_authored.material_override = true;
+        let mut red_ignored = base_moldpack_render_entity("prop", &red_id, &tf, None);
+        red_ignored.material_override = true;
+        red_ignored.material_features = Some(Box::new(engine_core::RenderMaterialFeatures {
+            use_vertex_color: false,
+            ..Default::default()
+        }));
+        let mut blue_ignored = base_moldpack_render_entity("prop", &blue_id, &tf, None);
+        blue_ignored.material_override = true;
+        blue_ignored.material_features = Some(Box::new(engine_core::RenderMaterialFeatures {
+            use_vertex_color: false,
+            ..Default::default()
+        }));
+        let cap_white_authored = renderer.capture_moldpack_frame(&[white_authored]).unwrap();
+        let cap_red_off = renderer.capture_moldpack_frame(&[red_ignored]).unwrap();
+        let cap_blue_off = renderer.capture_moldpack_frame(&[blue_ignored]).unwrap();
+        assert_eq!(cap_red_off.pixel_sha256, cap_blue_off.pixel_sha256);
+        assert_eq!(cap_red_off.pixel_sha256, cap_white_authored.pixel_sha256);
         assert!(renderer.fault.lock().unwrap().is_none());
     }
 }

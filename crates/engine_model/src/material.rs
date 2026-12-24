@@ -270,6 +270,8 @@ pub struct MaterialFeatures {
     pub emissive: [f32; 3],
     pub emissive_texture: Option<String>,
     pub double_sided: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub use_vertex_color: bool,
     pub occlusion_texture: Option<String>,
     pub occlusion_strength: f32,
     #[serde(skip_serializing_if = "is_zero_f32")]
@@ -289,6 +291,12 @@ pub struct MaterialFeatures {
 fn is_zero_f32(value: &f32) -> bool {
     *value == 0.
 }
+fn default_true() -> bool {
+    true
+}
+fn is_true(value: &bool) -> bool {
+    *value
+}
 fn is_zero_vec2(value: &[f32; 2]) -> bool {
     *value == [0., 0.]
 }
@@ -307,6 +315,7 @@ impl Default for MaterialFeatures {
             emissive: [0.; 3],
             emissive_texture: None,
             double_sided: false,
+            use_vertex_color: true,
             occlusion_texture: None,
             occlusion_strength: 1.,
             clearcoat: 0.,
@@ -428,6 +437,7 @@ fn is_known_material_field(name: &str) -> bool {
             | "alpha_mode"
             | "alpha_cutoff"
             | "double_sided"
+            | "use_vertex_color"
             | "occlusion_texture"
             | "occlusion_strength"
             | "clearcoat"
@@ -640,6 +650,15 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
             "Expected a boolean",
         ));
     }
+    if let Some(value) = object.get("use_vertex_color")
+        && !value.is_boolean()
+    {
+        errors.push(Diagnostic::new(
+            "invalid_material_channel",
+            format!("{path}/use_vertex_color"),
+            "Expected a boolean",
+        ));
+    }
     if let Some(value) = object.get("texture_transforms") {
         // Retain the authored f64 bounds before serde narrows fields to f32.
         // Values just outside a limit must not round into valid GPU uniforms.
@@ -710,6 +729,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "alpha_mode":{"enum":["opaque","mask","blend"],"default":"opaque"},
             "alpha_cutoff":{"type":"number","minimum":0,"maximum":1,"default":0.5},
             "double_sided":{"type":"boolean","default":false},
+            "use_vertex_color":{"type":"boolean","default":true,"description":"Multiply mesh COLOR_0 per-vertex linear RGBA into base color (glTF default); set false to ignore baked vertex colors."},
             "occlusion_texture":{"type":"string_or_null","format":"sha256","optional":true},
             "occlusion_strength":{"type":"number","minimum":0,"maximum":1,"default":1},
             "clearcoat":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Dielectric clearcoat layer strength (F0=0.04) over PBR base layer; 0 disables."},
@@ -1037,6 +1057,43 @@ mod tests {
             assert!(
                 diags.iter().any(|d| d.path == "/material/uv_scroll"),
                 "expected diagnostic on /material/uv_scroll, got {diags:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn material_use_vertex_color_defaults_roundtrip_and_validation() {
+        let legacy: MaterialFeatures = serde_json::from_value(json!({})).unwrap();
+        assert!(legacy.use_vertex_color);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(
+            serialized.get("use_vertex_color").is_none(),
+            "default true use_vertex_color must be omitted when serialized"
+        );
+
+        let disabled: MaterialFeatures =
+            serde_json::from_value(json!({ "use_vertex_color": false })).unwrap();
+        assert!(!disabled.use_vertex_color);
+        let encoded = serde_json::to_value(&disabled).unwrap();
+        assert_eq!(encoded["use_vertex_color"], json!(false));
+        let roundtrip: MaterialFeatures = serde_json::from_value(encoded).unwrap();
+        assert_eq!(roundtrip, disabled);
+
+        let valid_doc = json!({
+            "color": [0.8, 0.8, 0.8],
+            "roughness": 0.5,
+            "metallic": 0.0,
+            "use_vertex_color": false
+        });
+        assert!(validate_material(&valid_doc, "/material").is_empty());
+
+        for bad in [json!(1), json!("false"), json!(null)] {
+            let mut doc = valid_doc.clone();
+            doc["use_vertex_color"] = bad;
+            let diags = validate_material(&doc, "/material");
+            assert!(
+                diags.iter().any(|d| d.path == "/material/use_vertex_color"),
+                "expected diagnostic on /material/use_vertex_color, got {diags:?}"
             );
         }
     }
