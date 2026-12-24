@@ -925,7 +925,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.6",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3105,7 +3105,7 @@ dependencies = [
 [[package]]
 name = "mold-runtime"
 version = "0.1.0"
-source = "git+https://github.com/alexmeckes/mold?tag=v0.3.0#b42d1a24b8845a9a0803f58196eb61135d212476"
+source = "git+https://github.com/alexmeckes/mold?tag=v0.4.1#34158d70f578562351fc1dab333fc520074ff96c"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
