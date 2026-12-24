@@ -76,6 +76,84 @@ impl SsaoSettings {
         Ok(())
     }
 }
+/// Bokeh depth-of-field post-processing driven by the view's portable packed opaque depth buffer.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DofSettings {
+    pub enabled: bool,
+    /// Camera-space focus plane distance in metres (`0.1..=10000.0`, default `8.0`).
+    pub focus_distance: f32,
+    /// Depth band width around `focus_distance` that remains sharp (`0.1..=10000.0`, default `4.0`).
+    pub focus_range: f32,
+    /// Maximum bokeh blur radius in pixels (`0.0..=16.0`, default `4.0`).
+    pub max_blur: f32,
+}
+impl Default for DofSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            focus_distance: 8.0,
+            focus_range: 4.0,
+            max_blur: 4.0,
+        }
+    }
+}
+impl DofSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if !bounded(self.focus_distance, 0.1, 10000.)
+            || !bounded(self.focus_range, 0.1, 10000.)
+            || !bounded(self.max_blur, 0., 16.)
+        {
+            return Err(
+                "DoF requires focus_distance 0.1..10000, focus_range 0.1..10000, and max_blur 0..16"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+/// Depth-raymarched screen-space contact shadows driven by the view's packed opaque depth buffer.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ContactShadowSettings {
+    pub enabled: bool,
+    /// World-space raymarch length toward the sun in metres (`0.05..=4.0`, default `0.45`).
+    pub length: f32,
+    /// World-space depth thickness tolerance for occluders in metres (`0.005..=1.0`, default `0.08`).
+    pub thickness: f32,
+    /// Contact shadow darkening intensity (`0.0..=1.0`, default `0.75`).
+    pub intensity: f32,
+}
+impl Default for ContactShadowSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            length: 0.45,
+            thickness: 0.08,
+            intensity: 0.75,
+        }
+    }
+}
+impl ContactShadowSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if !bounded(self.length, 0.05, 4.)
+            || !bounded(self.thickness, 0.005, 1.)
+            || !bounded(self.intensity, 0., 1.)
+        {
+            return Err(
+                "Contact shadows require length 0.05..4, thickness 0.005..1, and intensity 0..1"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PostProcessSettings {
@@ -91,6 +169,12 @@ pub struct PostProcessSettings {
     /// Depth-buffer screen-space ambient occlusion; omitted when default (`enabled: false`).
     #[serde(skip_serializing_if = "SsaoSettings::is_default")]
     pub ssao: SsaoSettings,
+    /// Depth-buffer bokeh depth of field; omitted when default (`enabled: false`).
+    #[serde(skip_serializing_if = "DofSettings::is_default")]
+    pub dof: DofSettings,
+    /// Depth-raymarched screen-space contact shadows; omitted when default (`enabled: false`).
+    #[serde(skip_serializing_if = "ContactShadowSettings::is_default")]
+    pub contact_shadows: ContactShadowSettings,
     pub saturation: f32,
     pub contrast: f32,
     pub tint: [f32; 3],
@@ -128,6 +212,8 @@ impl Default for PostProcessSettings {
             exposure: 1.,
             bloom: BloomSettings::default(),
             ssao: SsaoSettings::default(),
+            dof: DofSettings::default(),
+            contact_shadows: ContactShadowSettings::default(),
             saturation: 1.,
             contrast: 1.,
             tint: [1.; 3],
@@ -153,6 +239,8 @@ impl PostProcessSettings {
         }
         self.bloom.validate()?;
         self.ssao.validate()?;
+        self.dof.validate()?;
+        self.contact_shadows.validate()?;
         if !bounded(self.exposure, 0., 16.)
             || !bounded(self.saturation, 0., 4.)
             || !bounded(self.contrast, 0., 4.)
