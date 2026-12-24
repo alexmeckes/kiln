@@ -24,9 +24,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  sdk-rust:
+  sdk-lint:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -102,7 +102,6 @@ jobs:
       - run: npm run format:check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
-      - run: cargo test --workspace --locked
       - run: npm run test:host
       - run: node scripts/verify/check-build-publication.mjs
       - run: node scripts/browser/check-capture-state.mjs
@@ -132,7 +131,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: sdk-rust-evidence
+          name: sdk-lint-evidence
           path: |
             target/*acceptance.json
             test-results/
@@ -140,6 +139,84 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results 2>/dev/null || true
+
+  sdk-tests-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: sdk-tests-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            sdk-rust-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            sdk-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            sdk-tests-downloads-v2-${{ runner.os }}-
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Configure fast Linux linker (lld)
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq clang lld >/dev/null 2>&1 || true
+          fi
+          if command -v clang >/dev/null 2>&1 && clang -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled clang + lld for x86_64-unknown-linux-gnu links"
+          elif command -v cc >/dev/null 2>&1 && cc -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled cc + lld for x86_64-unknown-linux-gnu links"
+          else
+            echo "lld unavailable; falling back to default linker"
+          fi
+      - name: Workspace tests (excluding heavy platform_host and physics3d suites)
+        run: cargo test --workspace --exclude engine_platform_host --exclude engine_physics --locked
+      - name: Record final disk usage
+        if: always()
+        run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
+
+  sdk-tests-heavy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: sdk-tests-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            sdk-rust-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            sdk-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            sdk-tests-downloads-v2-${{ runner.os }}-
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Configure fast Linux linker (lld)
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq clang lld >/dev/null 2>&1 || true
+          fi
+          if command -v clang >/dev/null 2>&1 && clang -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled clang + lld for x86_64-unknown-linux-gnu links"
+          elif command -v cc >/dev/null 2>&1 && cc -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled cc + lld for x86_64-unknown-linux-gnu links"
+          else
+            echo "lld unavailable; falling back to default linker"
+          fi
+      - name: Heavy workspace tests (engine_platform_host and engine_physics)
+        run: cargo test -p engine_platform_host -p engine_physics --locked
+      - name: Record final disk usage
+        if: always()
+        run: df -h . "$RUNNER_TEMP" && du -sh target 2>/dev/null || true
 
   build-cli:
     runs-on: ubuntu-24.04
@@ -539,22 +616,6 @@ jobs:
         run: >-
           node scripts/browser/check-lab-browser.mjs --project examples/engine-lab
           --output test-results/lab-browser --backend webgl --software
-      - name: Navigation controls and overlay
-        if: matrix.game == 'action-game'
-        run: >-
-          node scripts/browser/check-navigation-browser.mjs
-          --output test-results/navigation-browser --backend webgl --software
-      - name: Signal Run physical animation controls
-        if: matrix.game == 'action-game'
-        run: >-
-          node scripts/browser/check-animation-controller-browser.mjs
-          --output test-results/animation-controller-browser --backend webgl --software
-      - name: Campaign browser lifecycle and save admission
-        if: matrix.game == 'action-game'
-        run: >-
-          node scripts/browser/check-world-browser.mjs --project examples/action-game
-          --export test-results/player --output test-results/world-browser
-          --backend webgl --software
       - name: Standalone player smoke and measurement artifact
         run: >-
           node scripts/performance-player.mjs --export test-results/player
@@ -588,3 +649,103 @@ jobs:
       - name: Record final disk usage
         if: always()
         run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/${{ matrix.game }}/.engine 2>/dev/null || true
+
+  action-game-browser:
+    needs: [build-cli]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: rustup show
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .tools
+          key: game-downloads-v2-action-game-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+          restore-keys: |
+            game-downloads-v2-action-game-${{ runner.os }}-
+            sdk-browser-downloads-v2-${{ runner.os }}-
+            sdk-downloads-v2-${{ runner.os }}-
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Configure fast Linux linker (lld)
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq clang lld >/dev/null 2>&1 || true
+          fi
+          if command -v clang >/dev/null 2>&1 && clang -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled clang + lld for x86_64-unknown-linux-gnu links"
+          elif command -v cc >/dev/null 2>&1 && cc -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled cc + lld for x86_64-unknown-linux-gnu links"
+          else
+            echo "lld unavailable; falling back to default linker"
+          fi
+      - name: Record fresh runner disk budget
+        run: df -h . "$RUNNER_TEMP"
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Install matching Wasm binding generator
+        run: |
+          if [[ ! -x .tools/bin/wasm-bindgen ]] || [[ "$(.tools/bin/wasm-bindgen --version)" != "wasm-bindgen 0.2.129" ]]; then
+            cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools --force
+          fi
+      - name: Download shared engine_cli binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-cli-linux-x86_64
+          path: target/debug
+      - name: Prepare shared engine_cli executables
+        run: |
+          chmod +x target/debug/engine
+          ln -f target/debug/engine target/debug/kiln
+          test -x target/debug/engine && test -x target/debug/kiln
+      - name: Build and export action-game for browser suites
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re, subprocess
+          root = pathlib.Path.cwd()
+          project = root / 'examples' / 'action-game'
+          engine = root / 'target/debug/engine'
+          manifest = (project / 'engine.toml').read_text(encoding='utf-8')
+          match = re.search(r'^entry_scene\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
+          assert match, f'Missing entry_scene in {project / "engine.toml"}'
+          scene = match.group(1)
+          for args in [
+              ['build', '--project', str(project), '--profile', 'dev'],
+              ['export', '--project', str(project), '--scene', scene, '--output', str(root / 'test-results/player')],
+          ]:
+              output = subprocess.check_output([str(engine), *args], text=True)
+              print(output)
+              result = json.loads(output)
+              assert result['ok'], result
+          PY
+      - name: Navigation controls and overlay
+        run: >-
+          node scripts/browser/check-navigation-browser.mjs
+          --output test-results/navigation-browser --backend webgl --software
+      - name: Signal Run physical animation controls
+        run: >-
+          node scripts/browser/check-animation-controller-browser.mjs
+          --output test-results/animation-controller-browser --backend webgl --software
+      - name: Campaign browser lifecycle and save admission
+        run: >-
+          node scripts/browser/check-world-browser.mjs --project examples/action-game
+          --export test-results/player --output test-results/world-browser
+          --backend webgl --software
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: game-action-game-browser-evidence
+          path: test-results/
+          if-no-files-found: ignore
+      - name: Record final disk usage
+        if: always()
+        run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/action-game/.engine 2>/dev/null || true
