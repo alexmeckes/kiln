@@ -7,13 +7,13 @@
 
 use crate::Result;
 use engine_desktop_ui::{
-    GPU_UI_ATLAS_DEFAULT_SIZE, GPU_UI_ATLAS_MAX_SIZE, GPU_UI_QUAD_BYTES, GpuAtlasUpload, GpuUiQuad,
-    pack_gpu_ui_quads_le,
+    GPU_UI_ATLAS_DEFAULT_SIZE, GPU_UI_ATLAS_MAX_SIZE, GPU_UI_MAX_QUADS, GPU_UI_QUAD_BYTES,
+    GpuAtlasUpload, GpuUiDrawListView, GpuUiQuad, pack_gpu_ui_quads_le,
 };
+use engine_render::SceneRenderer;
 use std::sync::Arc;
 
 const INITIAL_INSTANCE_CAPACITY: usize = 256;
-const MAX_UI_QUADS: usize = 65_536;
 
 /// WGSL shader source for the GPU-native instanced UI quad + glyph atlas pass.
 pub const GPU_UI_WGSL: &str = include_str!("gpu_ui.wgsl");
@@ -54,6 +54,8 @@ pub struct GpuUiRenderer {
     quad_staging: Vec<u8>,
     atlas_staging: Vec<u8>,
     offscreen: Option<OffscreenTarget>,
+    /// The paint resident in the scene renderer's overlay canvas.
+    presented: Option<([u8; 32], [u32; 2])>,
 }
 
 impl GpuUiRenderer {
@@ -239,11 +241,56 @@ impl GpuUiRenderer {
             quad_staging: Vec::with_capacity(INITIAL_INSTANCE_CAPACITY * GPU_UI_QUAD_BYTES),
             atlas_staging: Vec::new(),
             offscreen: None,
+            presented: None,
         }
     }
 
+    /// A UI renderer on `renderer`'s own device, so its pixels can reach that renderer's surface.
+    pub fn for_renderer(renderer: &SceneRenderer) -> Self {
+        let (device, queue) = renderer.gpu_handles();
+        Self::new(
+            Arc::new(device),
+            Arc::new(queue),
+            wgpu::TextureFormat::Rgba8Unorm,
+            [GPU_UI_ATLAS_DEFAULT_SIZE, GPU_UI_ATLAS_DEFAULT_SIZE],
+        )
+    }
+
+    /// Paint `draw_list` into `renderer`'s overlay, which its next frame composites over the
+    /// scene. An unchanged list reuses the resident pixels. Requires [`Self::for_renderer`].
+    pub fn present(
+        &mut self,
+        renderer: &mut SceneRenderer,
+        draw_list: &GpuUiDrawListView<'_>,
+    ) -> Result<GpuUiUploadStats> {
+        let size = [draw_list.width, draw_list.height];
+        let (canvas, fresh) = renderer.ui_overlay_canvas(size)?;
+        renderer.set_ui_overlay_nearest(false);
+        let stats = self.upload_frame(
+            size,
+            draw_list.quads,
+            draw_list.atlas_uploads,
+            draw_list.atlas_reset,
+            draw_list.atlas_size,
+            Some(draw_list.paint_key),
+        );
+        let paint = Some((draw_list.paint_key, size));
+        if fresh || self.presented != paint {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Desktop GPU UI Encoder"),
+                });
+            self.encode_pass(&mut encoder, &canvas, Some(wgpu::Color::TRANSPARENT));
+            self.queue.submit([encoder.finish()]);
+            self.presented = paint;
+        }
+        renderer.record_ui_overlay_canvas(stats.bytes_uploaded as usize);
+        Ok(stats)
+    }
+
     /// Create a standalone headless `wgpu` instance/adapter/device for offscreen UI rendering,
-    /// tests, and native desktop GPU-native UI execution.
+    /// tests and benchmarks. Its pixels cannot reach a window: see [`Self::for_renderer`].
     pub fn create_headless(
         target_format: wgpu::TextureFormat,
         atlas_size: [u32; 2],
@@ -312,6 +359,7 @@ impl GpuUiRenderer {
         self.last_paint_key = None;
         self.last_viewport = [0, 0];
         self.quad_count = 0;
+        self.presented = None;
     }
 
     fn create_atlas_resources(
@@ -382,7 +430,7 @@ impl GpuUiRenderer {
         }
         let next_cap = required
             .next_power_of_two()
-            .clamp(INITIAL_INSTANCE_CAPACITY, MAX_UI_QUADS);
+            .clamp(INITIAL_INSTANCE_CAPACITY, GPU_UI_MAX_QUADS);
         self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Desktop GPU UI Quad Instances"),
             size: (next_cap * GPU_UI_QUAD_BYTES) as wgpu::BufferAddress,
@@ -482,7 +530,7 @@ impl GpuUiRenderer {
             stats.bytes_uploaded = stats.bytes_uploaded.saturating_add(16);
         }
 
-        let clamped_count = quads.len().min(MAX_UI_QUADS);
+        let clamped_count = quads.len().min(GPU_UI_MAX_QUADS);
         let unchanged = paint_key.is_some()
             && self.last_paint_key == paint_key
             && !atlas_reset
@@ -811,6 +859,213 @@ mod tests {
         assert_eq!(stats2.bytes_uploaded, GPU_UI_QUAD_BYTES as u64);
         let off_moved = ((74 * viewport[0] + 84) * 4) as usize;
         assert_eq!(&rgba2[off_moved..off_moved + 4], &[255, 255, 255, 255]);
+    }
+
+    fn ui_engine(scene: serde_json::Value) -> engine_core::Engine {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        // The actions the example projects register.
+        for action in ["dash", "move_x", "move_y", "move_z"] {
+            builder.register_action(action, "Test", -1., 1.).unwrap();
+        }
+        builder
+            .build(serde_json::from_value(scene).unwrap(), 1)
+            .unwrap()
+    }
+
+    /// Rounded and bordered panels, a masked progress bar, translucent stacking and text.
+    fn hud_scene(label: &str, font_size: f32) -> serde_json::Value {
+        let id = |n: u32| format!("f5500000-0000-4000-8000-{n:012x}");
+        json!({"schema_version": 1, "id": id(0), "label": "HUD", "entities": {
+            id(1): {"label": "Header", "parent": null, "components": {
+                UI: {"kind": "panel", "text": label, "rect": [12, 10, 300, 44],
+                    "background": [0.06, 0.1, 0.16, 0.6], "color": [1.0, 0.8, 0.3, 1.0],
+                    "font_size": font_size},
+                UI_TEXT: {}}},
+            id(2): {"label": "Health", "parent": null, "components": {
+                UI: {"kind": "panel", "text": "", "rect": [20, 70, 200, 28],
+                    "background": [0.5, 0.06, 0.08, 0.9]},
+                UI_MASK: {"kind": "rounded_rect", "radius": 12.0},
+                UI_PROGRESS: {"value": 78.0, "min": 0.0, "max": 100.0,
+                    "color": [0.2, 0.85, 0.35, 1.0]}}},
+            id(3): {"label": "Overlapping", "parent": null, "components": {
+                UI: {"kind": "panel", "text": "", "rect": [150, 40, 120, 90],
+                    "background": [0.1, 0.3, 0.9, 0.5]}}}
+        }})
+    }
+
+    struct Screen {
+        renderer: SceneRenderer,
+        gpu: GpuUiRenderer,
+        upload: DesktopUiUpload,
+        size: [u32; 2],
+        world_key: u64,
+    }
+
+    impl Screen {
+        fn new(size: [u32; 2], surface: [u32; 2]) -> Self {
+            let mut renderer =
+                pollster::block_on(SceneRenderer::create_native_offscreen(surface)).unwrap();
+            renderer.set_grid(false);
+            renderer.set_gizmos(false);
+            let gpu = GpuUiRenderer::for_renderer(&renderer);
+            Self {
+                renderer,
+                gpu,
+                upload: DesktopUiUpload::default(),
+                size,
+                world_key: 1,
+            }
+        }
+
+        fn frame(&mut self) -> Vec<u8> {
+            pollster::block_on(self.renderer.prepare_scene_render_pipeline(&[]).unwrap()).unwrap();
+            self.renderer
+                .draw_entities_with_trails(&[], &[], &[])
+                .unwrap();
+            self.renderer.capture_rgba().unwrap().rgba
+        }
+
+        /// What the window shows when the UI is drawn on the GPU; `None` when it is ineligible.
+        fn gpu(&mut self, ui: &mut NativeUi, engine: &engine_core::Engine) -> Option<Vec<u8>> {
+            let list = ui
+                .emit_gpu_draw_list_cached(
+                    engine.world(),
+                    self.size[0],
+                    self.size[1],
+                    &NativeUiImages::new(),
+                    &BTreeMap::new(),
+                    Some(self.world_key),
+                )
+                .unwrap();
+            if !list.eligible {
+                return None;
+            }
+            self.gpu.present(&mut self.renderer, &list).unwrap();
+            Some(self.frame())
+        }
+
+        fn cpu(&mut self, ui: &mut NativeUi, engine: &engine_core::Engine) -> Vec<u8> {
+            self.upload.invalidate();
+            let images = NativeUiImages::new();
+            let (frame, _) = ui
+                .render_with_projected_images_cached_dirty(
+                    engine.world(),
+                    self.size,
+                    &images,
+                    &BTreeMap::new(),
+                    self.world_key,
+                    None,
+                )
+                .unwrap();
+            self.renderer
+                .set_ui_overlay(frame.width, frame.height, &frame.rgba)
+                .unwrap();
+            self.frame()
+        }
+    }
+
+    /// Pixels differing by more than `tolerance` in any channel, and the largest difference.
+    fn difference(a: &[u8], b: &[u8], tolerance: u8) -> (usize, u8) {
+        assert_eq!(a.len(), b.len());
+        let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+        a.iter().zip(b).fold((0, 0), |(count, most), (a, b)| {
+            let d = (0..4).map(|i| a[i].abs_diff(b[i])).max().unwrap();
+            (count + usize::from(d > tolerance), most.max(d))
+        })
+    }
+
+    /// Pixels of `a` outside the colours `b` has within one pixel. The two rasters smooth edges
+    /// differently, so an edge pixel may take any shade between its neighbours.
+    fn misplaced(a: &[u8], b: &[u8], width: usize) -> usize {
+        let height = a.len() / 4 / width;
+        let mut count = 0;
+        for y in 0..height {
+            for x in 0..width {
+                let outside = (0..3).any(|channel| {
+                    let (mut low, mut high) = (255, 0);
+                    for ny in y.saturating_sub(1)..(y + 2).min(height) {
+                        for nx in x.saturating_sub(1)..(x + 2).min(width) {
+                            let value = b[(ny * width + nx) * 4 + channel];
+                            low = low.min(value);
+                            high = high.max(value);
+                        }
+                    }
+                    let value = a[(y * width + x) * 4 + channel];
+                    value.saturating_add(24) < low || value > high.saturating_add(24)
+                });
+                count += usize::from(outside);
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn gpu_ui_reaches_the_scene_surface_and_matches_the_cpu_raster() {
+        let example = |name: &str| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+            serde_json::from_slice(&std::fs::read(root.join(name)).unwrap()).unwrap()
+        };
+        for (name, scene) in [
+            ("hud", hud_scene("SCORE 1234", 22.)),
+            ("ui", example("ui.scene.json")),
+            ("focus", example("ui-focus.scene.json")),
+            ("drag", example("ui-drag.scene.json")),
+            ("intrinsic", example("ui-intrinsic.scene.json")),
+        ] {
+            let engine = ui_engine(scene);
+            for scale in [1, 2] {
+                let size = [640, 360];
+                let mut screen = Screen::new(size, size.map(|side| side * scale));
+                let empty = screen.frame();
+                let Some(gpu) = screen.gpu(&mut NativeUi::new(), &engine) else {
+                    panic!("{name} is drawn by the CPU raster");
+                };
+                let cpu = screen.cpu(&mut NativeUi::new(), &engine);
+                let (shown, _) = difference(&gpu, &empty, 8);
+                let (expected, _) = difference(&cpu, &empty, 8);
+                let (_, most) = difference(&gpu, &cpu, 24);
+                let wrong = misplaced(&gpu, &cpu, (size[0] * scale) as usize);
+                eprintln!("{name} x{scale}: gpu {shown} cpu {expected} differ {wrong} max {most}");
+                if let Ok(dir) = std::env::var("GPU_UI_DUMP") {
+                    for (kind, rgba) in [("gpu", &gpu), ("cpu", &cpu)] {
+                        std::fs::write(format!("{dir}/{name}_{scale}_{kind}.rgba"), rgba).unwrap();
+                    }
+                }
+                assert!(expected > 1000, "{name}: the CPU raster shows a UI");
+                assert!(
+                    shown * 100 > expected * 98,
+                    "{name}: the GPU UI is on screen"
+                );
+                assert!(
+                    wrong * 200 < expected,
+                    "{name} x{scale}: {wrong} of {expected} pixels differ"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn switching_between_gpu_and_cpu_ui_never_shows_stale_pixels() {
+        let size = [320, 180];
+        let first = ui_engine(hud_scene("FIRST", 22.));
+        let second = ui_engine(hud_scene("SECOND", 22.));
+        let mut screen = Screen::new(size, size);
+        let expected = screen.cpu(&mut NativeUi::new(), &second);
+        let expected_gpu = screen.gpu(&mut NativeUi::new(), &second).unwrap();
+
+        // CPU, then GPU with new content, then the CPU again at the same world key.
+        let mut ui = NativeUi::new();
+        screen.gpu.invalidate();
+        screen.cpu(&mut ui, &first);
+        screen.world_key = 2;
+        assert_eq!(screen.gpu(&mut ui, &second).unwrap(), expected_gpu);
+        assert_eq!(screen.gpu(&mut ui, &second).unwrap(), expected_gpu);
+        assert_eq!(screen.cpu(&mut ui, &second), expected);
+        assert_eq!(screen.gpu(&mut ui, &second).unwrap(), expected_gpu);
+        // A cleared overlay is repainted although the draw list did not change.
+        screen.renderer.clear_ui_overlay();
+        assert_eq!(screen.gpu(&mut ui, &second).unwrap(), expected_gpu);
     }
 
     #[test]

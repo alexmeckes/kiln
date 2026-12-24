@@ -651,6 +651,7 @@ pub(super) fn run(
     let capture_trace = script.is_some() || options.report.is_some();
     let strict_trace = script.is_some();
     let fixed_step_only = options.fixed_step_only || script.is_some();
+    let gpu_ui = Some(gpu_ui::GpuUiRenderer::for_renderer(&renderer));
     let mut player = Player {
         resources,
         pages,
@@ -684,7 +685,7 @@ pub(super) fn run(
         audio,
         ui: NativeUi::new(),
         ui_upload: DesktopUiUpload::default(),
-        gpu_ui: gpu_ui::GpuUiRenderer::default_headless().ok(),
+        gpu_ui,
         gpu_ui_active: false,
         input: NativeInput::default(),
         gamepads: crate::native_gamepad::NativeGamepads::new()?,

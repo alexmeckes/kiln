@@ -22,9 +22,9 @@ use engine_features::{
 };
 pub use gpu_ui::{
     GPU_UI_ATLAS_DEFAULT_SIZE, GPU_UI_ATLAS_MAX_SIZE, GPU_UI_FLAG_ALIASED, GPU_UI_FLAG_BORDER,
-    GPU_UI_FLAG_GLYPH_MASK, GPU_UI_FLAG_ROUNDED, GPU_UI_FLAG_SOLID, GPU_UI_QUAD_BYTES,
-    GpuAtlasEntry, GpuAtlasUpload, GpuGlyphAtlas, GpuGlyphAtlasStats, GpuUiDrawListView,
-    GpuUiFallbackReason, GpuUiQuad, pack_gpu_ui_quads_le,
+    GPU_UI_FLAG_GLYPH_MASK, GPU_UI_FLAG_MASKED, GPU_UI_FLAG_ROUNDED, GPU_UI_FLAG_SOLID,
+    GPU_UI_MAX_QUADS, GPU_UI_QUAD_BYTES, GpuAtlasEntry, GpuAtlasUpload, GpuGlyphAtlas,
+    GpuGlyphAtlasStats, GpuUiDrawListView, GpuUiFallbackReason, GpuUiQuad, pack_gpu_ui_quads_le,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use ttf_parser::{Face, OutlineBuilder, Tag};

@@ -453,7 +453,7 @@ impl Player {
         self.surface_size = physical;
         self.ui_upload.invalidate();
         self.ui.invalidate_gpu_atlas();
-        self.gpu_ui = gpu_ui::GpuUiRenderer::default_headless().ok();
+        self.gpu_ui = Some(gpu_ui::GpuUiRenderer::for_renderer(&self.renderer));
         self.gpu_ui_active = false;
         self.last_ui_views_key = None;
         self.pixel_fit_stale = true;
@@ -577,20 +577,8 @@ impl Player {
                     self.last_ui_views_key = Some(ui_views_key);
                 }
                 if let Some(gpu_ui) = &mut self.gpu_ui {
-                    let stats = gpu_ui.render_offscreen(
-                        [draw_list.width, draw_list.height],
-                        draw_list.quads,
-                        draw_list.atlas_uploads,
-                        draw_list.atlas_reset,
-                        draw_list.atlas_size,
-                        Some(draw_list.paint_key),
-                    )?;
-                    if !self.gpu_ui_active {
-                        self.renderer.clear_ui_overlay();
-                        self.gpu_ui_active = true;
-                    } else {
-                        self.renderer.mark_ui_overlay_skipped();
-                    }
+                    let stats = gpu_ui.present(&mut self.renderer, &draw_list)?;
+                    self.gpu_ui_active = true;
                     self.ui_upload.record_gpu_ui_frame(
                         stats.quads,
                         stats.atlas_uploads,

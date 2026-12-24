@@ -7,6 +7,8 @@ struct Image {
     texture: wgpu::Texture,
     bindings: [wgpu::BindGroup; 2],
     size: [u32; 2],
+    /// Painted on the GPU by the host (premultiplied, sRGB-encoded) instead of uploaded.
+    canvas: bool,
 }
 
 /// Where the overlay texture sits on the surface: its top-left at `origin` (surface pixels),
@@ -18,7 +20,8 @@ struct Placement {
 }
 
 pub(super) struct Overlay {
-    pipeline: wgpu::RenderPipeline,
+    /// Uploaded straight-alpha pixels, then a GPU-painted canvas.
+    pipelines: [wgpu::RenderPipeline; 2],
     layout: wgpu::BindGroupLayout,
     samplers: [wgpu::Sampler; 2],
     nearest: bool,
@@ -51,37 +54,40 @@ impl Overlay {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Native UI composition"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("fullscreen_vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(if surface.is_srgb() {
-                    "ui_fragment"
-                } else {
-                    "ui_encoded_fragment"
+        let entries = if surface.is_srgb() {
+            ["ui_fragment", "ui_canvas_fragment"]
+        } else {
+            ["ui_encoded_fragment", "ui_canvas_encoded_fragment"]
+        };
+        let pipelines = entries.map(|entry| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Native UI composition"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("fullscreen_vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: surface,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                 }),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
         });
         Self {
-            pipeline,
+            pipelines,
             layout,
             samplers,
             nearest: false,
@@ -99,50 +105,18 @@ impl Overlay {
         rgba: &[u8],
     ) -> Result<(), String> {
         validate_image(size, rgba.len())?;
-        if size
-            .iter()
-            .any(|dimension| *dimension > device.limits().max_texture_dimension_2d)
-        {
-            return Err("UI overlay exceeds adapter texture dimensions".into());
-        }
+        self.validate_adapter(size)?;
         let extent = wgpu::Extent3d {
             width: size[0],
             height: size[1],
             depth_or_array_layers: 1,
         };
-        if self.image.as_ref().is_none_or(|image| image.size != size) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Host UI RGBA pixels"),
-                size: extent,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&Default::default());
-            let bindings = std::array::from_fn(|index| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Host UI pixels"),
-                    layout: &self.layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.samplers[index]),
-                        },
-                    ],
-                })
-            });
-            self.image = Some(Image {
-                texture,
-                bindings,
-                size,
-            });
+        if self
+            .image
+            .as_ref()
+            .is_none_or(|image| image.canvas || image.size != size)
+        {
+            self.allocate(device, size, false);
         }
         let image = self
             .image
@@ -166,6 +140,84 @@ impl Overlay {
         Ok(())
     }
 
+    fn validate_adapter(&self, size: [u32; 2]) -> Result<(), String> {
+        if size.iter().any(|dimension| *dimension > self.max_viewport) {
+            return Err("UI overlay exceeds adapter texture dimensions".into());
+        }
+        Ok(())
+    }
+
+    fn allocate(&mut self, device: &wgpu::Device, size: [u32; 2], canvas: bool) {
+        let (format, usage) = if canvas {
+            (
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            )
+        } else {
+            (
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+                wgpu::TextureUsages::COPY_DST,
+            )
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Host UI RGBA pixels"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | usage,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let bindings = std::array::from_fn(|index| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Host UI pixels"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.samplers[index]),
+                    },
+                ],
+            })
+        });
+        self.image = Some(Image {
+            texture,
+            bindings,
+            size,
+            canvas,
+        });
+    }
+
+    /// The overlay as a render target of `size`, and whether it is new (its content undefined).
+    pub fn canvas(
+        &mut self,
+        device: &wgpu::Device,
+        size: [u32; 2],
+    ) -> Result<(wgpu::TextureView, bool), String> {
+        validate_size(size)?;
+        self.validate_adapter(size)?;
+        let fresh = self
+            .image
+            .as_ref()
+            .is_none_or(|image| !image.canvas || image.size != size);
+        if fresh {
+            self.allocate(device, size, true);
+        }
+        self.placement = None;
+        let image = self.image.as_ref().expect("UI canvas is allocated");
+        Ok((image.texture.create_view(&Default::default()), fresh))
+    }
+
     /// Replace a rectangle of the resident texture. The region is validated against the texture
     /// before any device call.
     pub fn upload_region(
@@ -179,6 +231,9 @@ impl Overlay {
             .image
             .as_ref()
             .ok_or("UI overlay region needs an uploaded texture")?;
+        if image.canvas {
+            return Err("UI overlay region needs an uploaded texture".into());
+        }
         validate_region(image.size, origin, size, rgba.len())?;
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -259,7 +314,7 @@ impl Overlay {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&self.pipelines[usize::from(image.canvas)]);
         if let Some(([x, y, w, h], scissor)) = placed {
             // A placed rectangle beyond the adapter's viewport limit keeps the stretch.
             if w <= self.max_viewport as f32 && h <= self.max_viewport as f32 {
@@ -272,15 +327,22 @@ impl Overlay {
     }
 }
 
-fn validate_image(size: [u32; 2], bytes: usize) -> Result<(), String> {
+fn validate_size(size: [u32; 2]) -> Result<(), String> {
     if size
         .iter()
         .any(|dimension| *dimension == 0 || *dimension > MAX_DIMENSION)
     {
         return Err("UI overlay dimensions must be within 1..4096".into());
     }
-    let required = size[0] as usize * size[1] as usize * 4;
-    if required > MAX_BYTES || bytes != required {
+    if size[0] as usize * size[1] as usize * 4 > MAX_BYTES {
+        return Err("UI overlay requires exact RGBA8 bytes within 32 MiB".into());
+    }
+    Ok(())
+}
+
+fn validate_image(size: [u32; 2], bytes: usize) -> Result<(), String> {
+    validate_size(size)?;
+    if bytes != size[0] as usize * size[1] as usize * 4 {
         return Err("UI overlay requires exact RGBA8 bytes within 32 MiB".into());
     }
     Ok(())

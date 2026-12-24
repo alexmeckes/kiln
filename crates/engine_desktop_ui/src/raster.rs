@@ -39,9 +39,13 @@ impl NativeUi {
             }
         });
         let img_fp = images_fingerprint(images);
+        // After a GPU-drawn frame `rgba` no longer holds this frame's pixels.
+        let pixels_current =
+            self.frame.rgba.len() == self.frame.width as usize * self.frame.height as usize * 4;
         // Zero-UI O(1) fast path: when the world has no UI elements/text and no prior UI state
         // or drag ghost exists, reuse the blank frame without running layout or validation.
-        if !world.has_component_type::<UiElement>()
+        if pixels_current
+            && !world.has_component_type::<UiElement>()
             && !world.has_component_type::<UiText>()
             && self.nodes.is_empty()
             && self.drag.feedback.is_none()
@@ -67,6 +71,7 @@ impl NativeUi {
         // draw frames with identical world key, interactions, viewport, and projections), skip
         // redundant layout resolution, widget reconciliation, and deep node comparisons.
         if let Some(world_key) = world_cache_key
+            && pixels_current
             && steady_timers_idle
             && self.steady_cache.as_ref().is_some_and(|cached| {
                 cached.world_key == world_key
