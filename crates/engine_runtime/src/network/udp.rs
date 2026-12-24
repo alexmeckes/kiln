@@ -1334,7 +1334,9 @@ impl UdpRoomRelayConfig {
             return Err("UDP relay max_rooms must be within 1..=64".into());
         }
         if self.max_peers_per_room == 0 || self.max_peers_per_room > MAX_UDP_RELAY_PEERS_PER_ROOM {
-            return Err("UDP relay max_peers_per_room must be within 1..=8".into());
+            return Err(format!(
+                "UDP relay max_peers_per_room must be within 1..={MAX_UDP_RELAY_PEERS_PER_ROOM}"
+            ));
         }
         if self.room_timeout.is_zero() {
             return Err("UDP relay room_timeout must be nonzero".into());
