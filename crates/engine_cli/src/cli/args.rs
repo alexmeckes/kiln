@@ -94,6 +94,12 @@ pub struct NetworkServeArgs {
     /// Optional RFC 6455 WebSocket ENGF v1 bind address (loopback or LAN IP:PORT).
     #[arg(long)]
     pub ws_bind: Option<String>,
+    /// Watch `--scene` for live edits and push synchronized hot-reloads to connected native TCP co-op peers.
+    #[arg(long)]
+    pub hot_reload: bool,
+    /// Polling interval in milliseconds for `--hot-reload` scene watching (`1..=60000`, default `250`).
+    #[arg(long, default_value_t = 250)]
+    pub hot_reload_poll_ms: u64,
 }
 
 #[derive(Debug, clap::Args)]

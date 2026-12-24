@@ -214,8 +214,9 @@ UI/input/resource validation) before swapping `PlayerRuntime::Scene` and snappin
 `PresentationHistory`. Invalid JSON or schema failures roll back cleanly—keeping
 the running simulation intact, reporting a bounded error in the title bar and
 the F3 HUD line (`HOTRELOAD OK:<ok> ERR:<err>`), and recovering on the next
-valid save. `--hot-reload` is rejected with `--target web`, `--coop-join`, and
-`--offscreen`.
+valid save. Combining `--hot-reload` with TCP `--coop-join` enables live
+`--hot-reload-assets` admission for synchronized host-driven co-op reloads; it
+is rejected with `--target web`, `--udp-join`/`--udp-relay`, and `--offscreen`.
 
 ## Check behavior, then the paired build
 

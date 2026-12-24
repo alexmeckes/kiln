@@ -69,6 +69,8 @@ pub struct NetworkServeConfig<'a> {
     pub native_bind: Option<&'a str>,
     pub udp_bind: Option<&'a str>,
     pub ws_bind: Option<&'a str>,
+    pub hot_reload: bool,
+    pub hot_reload_poll_ms: u64,
 }
 
 pub fn serve_project(
@@ -91,6 +93,8 @@ pub fn serve_project(
         native_bind: None,
         udp_bind: None,
         ws_bind: None,
+        hot_reload: false,
+        hot_reload_poll_ms: 250,
     })
 }
 
@@ -108,6 +112,8 @@ pub fn serve_project_with_all_transports(
         native_bind,
         udp_bind,
         ws_bind,
+        hot_reload,
+        hot_reload_poll_ms,
     } = config;
     let selected_transports = usize::from(native_bind.is_some())
         + usize::from(udp_bind.is_some())
@@ -116,6 +122,18 @@ pub fn serve_project_with_all_transports(
         return Err(failure(
             "--native-bind, --udp-bind, and --ws-bind cannot be combined in a single network-serve listener",
         ));
+    }
+    if hot_reload {
+        if native_bind.is_none() {
+            return Err(failure(
+                "--hot-reload on network-serve requires --native-bind (authoritative native TCP co-op)",
+            ));
+        }
+        if !(1..=60_000).contains(&hot_reload_poll_ms) {
+            return Err(failure(
+                "--hot-reload-poll-ms must be between 1 and 60000 milliseconds",
+            ));
+        }
     }
     if let Some(bind) = native_bind {
         crate::network_native::NativeCoopHostSpec::parse(bind, tickets.to_path_buf(), None)?;
@@ -212,20 +230,31 @@ pub fn serve_project_with_all_transports(
                 "--proxy applies only to the HTTP transport and cannot be combined with --native-bind",
             ));
         }
-        let native_server = host.bind(server, source, 1)?;
+        let mut native_server = host.bind(server, source, 1)?;
+        if hot_reload {
+            native_server
+                .set_hot_reload_scene(path.clone(), Duration::from_millis(hot_reload_poll_ms))
+                .map_err(failure)?;
+        }
         let local_addr = native_server.local_addr();
         eprintln!(
-            "Multiplayer native co-op server: {} (max_connections={})",
-            local_addr, host.spec.max_connections
+            "Multiplayer native co-op server: {} (max_connections={}, hot_reload={})",
+            local_addr, host.spec.max_connections, hot_reload
         );
         native_server
             .serve_until(Arc::new(AtomicBool::new(false)))
             .map_err(failure)?;
-        return Ok(json!({
+        let mut receipt = json!({
             "transport": "native_tcp",
             "addr": local_addr.to_string(),
             "max_connections": host.spec.max_connections,
-        }));
+            "hot_reload": hot_reload,
+        });
+        if hot_reload {
+            receipt["hot_reload_scene"] = json!(path);
+            receipt["hot_reload_poll_ms"] = json!(hot_reload_poll_ms);
+        }
+        return Ok(receipt);
     }
     if let Some(host) = udp_host {
         if proxy.is_some() {

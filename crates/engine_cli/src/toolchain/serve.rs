@@ -56,6 +56,8 @@ pub fn serve_network_project(
         native_bind: None,
         udp_bind: None,
         ws_bind: None,
+        hot_reload: false,
+        hot_reload_poll_ms: 250,
     })
 }
 
@@ -73,6 +75,8 @@ pub fn serve_network_project_with_all_transports(
         native_bind,
         udp_bind,
         ws_bind,
+        hot_reload,
+        hot_reload_poll_ms,
     } = config;
     let tickets = fs::canonicalize(tickets).map_err(|error| CliError::io(tickets, error))?;
     let view = view
@@ -114,6 +118,8 @@ pub fn serve_network_project_with_all_transports(
             native_bind,
             udp_bind,
             ws_bind,
+            hot_reload,
+            hot_reload_poll_ms,
         },
     )?;
     let exit = child.wait()?;

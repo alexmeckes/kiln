@@ -284,12 +284,16 @@ fn mcp_collab_tools_schema_and_live_two_agent_dispatch() {
         allow_lan: false,
         entry_scene: Some("scenes/main.scene.json".to_owned()),
         print_ticket: false,
+        relay: None,
+        relay_workers: engine_cli_network::collab::DEFAULT_RELAY_BRIDGE_WORKERS,
     })
     .unwrap();
 
     crate::collab::run_join_until(
         crate::collab::CollabJoinArgs {
-            url: started.url.clone(),
+            url: Some(started.url.clone()),
+            relay: None,
+            room_code: None,
             ticket_file: started.ticket_file.clone(),
             project: mirror_dir.path().to_path_buf(),
             actor: "sam-agent".to_owned(),

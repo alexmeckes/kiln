@@ -130,14 +130,15 @@ target/debug/kiln serve --project . --port 4180 --web web
 
 ## Collaborative Authoring (2 Humans + 2 Agents)
 
-Co-develop a `runtime = "scripted"` game in near-realtime with a friend and both of your AI agents over LAN or Tailscale. Non-overlapping scene edits auto-rebase cleanly on the host, soft entity claims keep agents from stepping on each other, and newly generated SHA-256 assets hot-swap live into running `kiln play --hot-reload` windows without restarting:
+Co-develop a `runtime = "scripted"` game in near-realtime with a friend and both of your AI agents over LAN, Tailscale, or a **zero-port-forwarding internet room-code relay** (`kiln collab relay` or the one-command Cloudflare Workers Durable Object in [`deploy/collab-relay-worker/`](deploy/collab-relay-worker/README.md)). Non-overlapping scene edits auto-rebase cleanly on the host, soft entity claims keep agents from stepping on each other, and newly generated SHA-256 assets hot-swap live into solo or **synchronized native TCP co-op** (`--coop-join --hot-reload`) windows without restarting:
 
 ```sh
-# 1. Host (your machine): start the authoritative collab hub + live player
+# 1. Host (your machine): start the collab hub (add `--relay <URL> --room-code <CODE>` for internet play)
 target/debug/kiln collab host --project ../my-scripted-game --actor alex --allow-lan
 target/debug/kiln play --project ../my-scripted-game --hot-reload
 
 # 2. Friend's machine: copy .engine/collab.ticket out-of-band, join & mirror live
+#    (or use `--relay <URL> --room-code <CODE>` instead of `--url`)
 target/debug/kiln collab join \
   --url http://<host-ip>:<port> \
   --ticket-file collab.ticket \
@@ -145,7 +146,13 @@ target/debug/kiln collab join \
   --actor sam
 target/debug/kiln play --project ./mirror --hot-reload
 
-# 3. Agents on either side coordinate via CLI or MCP (`kiln_collab_*` tools):
+# 3. Live co-op while editing: watch the hosted scene and hot-reload both players in lockstep
+target/debug/kiln network-serve --project ../my-scripted-game --scene scenes/main.scene.json \
+  --tickets coop-tickets.json --native-bind 0.0.0.0:7777 --hot-reload
+target/debug/kiln play --project ./mirror --coop-join <host-ip>:7777 --coop-peer sam \
+  --coop-ticket-file sam.ticket --hot-reload
+
+# 4. Agents on either side coordinate via CLI or MCP (`kiln_collab_*` tools):
 target/debug/kiln collab status --project .
 target/debug/kiln collab claim --project . --scene scenes/main.scene.json --entities <id> --intent "tuning boss AI"
 target/debug/kiln collab apply --project . --path scenes/main.scene.json --request patch.json --summary "tune dash"

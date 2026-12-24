@@ -204,6 +204,8 @@ pub struct NetworkServiceOptions<'a> {
     pub native_bind: Option<&'a str>,
     pub udp_bind: Option<&'a str>,
     pub ws_bind: Option<&'a str>,
+    pub hot_reload: bool,
+    pub hot_reload_poll_ms: u64,
 }
 
 impl ServiceChild {
@@ -251,6 +253,12 @@ impl ServiceChild {
         }
         if let Some(ws_bind) = options.ws_bind {
             command.arg("--ws-bind").arg(ws_bind);
+        }
+        if options.hot_reload {
+            command.arg("--hot-reload").args([
+                "--hot-reload-poll-ms",
+                &options.hot_reload_poll_ms.to_string(),
+            ]);
         }
         super::dylib::apply_child_library_path(&mut command, request.project, request.native);
         Self::spawn_command(command, ServiceMode::Serve, io::stderr())
