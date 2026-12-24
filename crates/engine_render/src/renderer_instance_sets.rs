@@ -28,6 +28,7 @@ pub(super) struct CachedSet {
     pub key: [u8; 32],
     pub geometry_generation: u64,
     pub parts: Vec<CachedPart>,
+    /// World-space AABB across all instances (rebuilt whenever `entity_mat` changes via `key`).
     pub bounds: (Vec3, Vec3),
     pub bytes: usize,
 }
@@ -662,9 +663,9 @@ impl SceneRenderer {
                             .vertex
                             .is_some()
                     });
-                    let world_bounds = (!has_vertex_program).then(|| {
-                        gpu_bounds::transform_aabb(cached.bounds.0, cached.bounds.1, entity_mat)
-                    });
+                    // `cached.bounds` is already in world space (`model = entity_mat * local`);
+                    // do not transform it by `entity_mat` a second time.
+                    let world_bounds = (!has_vertex_program).then_some(cached.bounds);
                     let attached_material = self.attach_environment(material, e, selected_env)?;
                     let cull_back = part.cull_back && attached_material.parameters[4] == 0;
                     if let Some(chain) = part.lod_chain {
@@ -984,6 +985,256 @@ mod tests {
             original,
             instance_buffer_key(&entity, &set, mat),
             "instance alpha lives in the static vertex buffer"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn translated_instance_set_is_not_double_transformed_or_frustum_culled() {
+        use engine_assets::moldpack::{PackAsset, PackMaterial, PackMesh, PackSubMesh};
+
+        let Ok(mut renderer) = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        else {
+            return;
+        };
+        renderer.set_grid(false);
+        renderer.set_gizmos(false);
+
+        let mesh_id = format!("{:064x}", 0x2190_u64);
+        let positions = vec![
+            [-1.0, -1.0, -1.0],
+            [1.0, -1.0, -1.0],
+            [1.0, 1.0, -1.0],
+            [-1.0, 1.0, -1.0],
+            [-1.0, -1.0, 1.0],
+            [1.0, -1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [-1.0, 1.0, 1.0],
+        ];
+        let indices = vec![
+            0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1, 2, 6, 7, 2, 7, 3, 0, 3, 7, 0, 7,
+            4, 1, 5, 6, 1, 6, 2,
+        ];
+        let vcount = positions.len();
+        let icount = indices.len() as u32;
+        let mesh_asset = PackAsset {
+            name: "box_unit".into(),
+            materials: vec![PackMaterial {
+                name: Some("box_mat".into()),
+                base_color: [0.9, 0.25, 0.2, 1.0],
+                metallic: 0.0,
+                roughness: 0.5,
+                ..PackMaterial::default()
+            }],
+            textures: Vec::new(),
+            lods: vec![PackMesh {
+                name: "box_unit_mesh".into(),
+                lod_level: 0,
+                positions,
+                normals: vec![[0.0, 1.0, 0.0]; vcount],
+                uvs: vec![[0.0, 0.0]; vcount],
+                tangents: vec![[1.0, 0.0, 0.0, 1.0]; vcount],
+                colors: Vec::new(),
+                indices,
+                submeshes: vec![PackSubMesh {
+                    material_index: 0,
+                    material_slot: 0,
+                    index_offset: 0,
+                    index_count: icount,
+                }],
+                bounds: ([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]),
+                max_distance_error: 0.0,
+                max_normal_error_deg: 0.0,
+            }],
+            colliders: Vec::new(),
+            skin: None,
+        };
+        renderer
+            .import_moldpack_asset(&mesh_id, &mesh_asset, 0, &[])
+            .unwrap();
+
+        let table = InstanceTable {
+            min: [-1.5, 0.0, 0.0],
+            max: [1.5, 0.0, 0.0],
+            records: vec![
+                engine_model::instances::InstanceRecord {
+                    position: [-1.5, 0.0, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: 1.0,
+                    palette_row: 0,
+                    reveal_key: 0,
+                },
+                engine_model::instances::InstanceRecord {
+                    position: [1.5, 0.0, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: 1.0,
+                    palette_row: 0,
+                    reveal_key: 0,
+                },
+            ],
+        };
+        let table_bytes = table.encode().unwrap();
+        let table_hash = format!("{:x}", sha2::Sha256::digest(&table_bytes));
+        renderer
+            .import_instance_table(&table_hash, &table_bytes)
+            .unwrap();
+
+        let empty_scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "id": "e2190000-0000-4000-8000-000000000000",
+            "label": "Empty baseline",
+            "entities": {
+                "e2190000-0000-4000-8000-000000000099": {
+                    "label": "Pipeline",
+                    "parent": null,
+                    "components": {
+                        "engine.render_pipeline@1": {
+                            "hdr": "off",
+                            "environment": { "shadows": false },
+                            "views": []
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let empty_engine = engine_core::EngineBuilder::new()
+            .build(empty_scene, 1)
+            .unwrap();
+        let empty_entities = empty_engine.presentation_ref();
+
+        let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "id": "e2190000-0000-4000-8000-000000000001",
+            "label": "Translated instance set regression (#219)",
+            "entities": {
+                "e2190000-0000-4000-8000-000000000010": {
+                    "label": "FarScatter",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {
+                            "translation": [48.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        "engine.presentation@1": { "role": "decoration", "active": true },
+                        "engine.material@1": {
+                            "color": [0.95, 0.2, 0.2],
+                            "roughness": 0.5,
+                            "metallic": 0.0
+                        },
+                        "engine.instance_set@1": {
+                            "table": table_hash,
+                            "mesh": mesh_id,
+                            "mesh_node": 0,
+                            "visible": [0, 2],
+                            "shadows": "none"
+                        },
+                        "engine.render_pipeline@1": {
+                            "hdr": "off",
+                            "environment": { "shadows": false },
+                            "views": []
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let engine = engine_core::EngineBuilder::new().build(scene, 1).unwrap();
+        let entities = engine.presentation_ref();
+        pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+
+        // Point camera directly at [48, 0, 0]. Before #219 fix, batch world_bounds were
+        // double-transformed to ~[96, 0, 0] and main-camera frustum culling discarded the draw.
+        renderer
+            .set_camera(
+                &serde_json::json!({
+                    "projection": "perspective",
+                    "target": [48.0, 0.0, 0.0],
+                    "yaw": 0.0,
+                    "pitch": 0.25,
+                    "distance": 10.0,
+                    "ortho_height": 10.0,
+                    "fov_y": 0.85,
+                    "near": 0.1,
+                    "far": 80.0
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+        let env = environment::Frame::default();
+        let mut instances = Vec::new();
+        let mut instance_world_bounds = Vec::new();
+        let mut batches = Vec::new();
+        renderer
+            .append_instance_sets(
+                entities,
+                &env,
+                &mut instances,
+                &mut instance_world_bounds,
+                &mut batches,
+            )
+            .unwrap();
+        assert_eq!(renderer.instance_set_receipts.len(), 1);
+        assert!(
+            !renderer.instance_set_receipts[0].culled,
+            "translated instance set in front of camera must not be culled"
+        );
+        assert_eq!(batches.len(), 1);
+        let (bmin, bmax) = batches[0].world_bounds.expect("world bounds present");
+        let center_x = 0.5 * (bmin.x + bmax.x);
+        assert!(
+            (center_x - 48.0).abs() < 0.01,
+            "world_bounds center_x should be ~48.0, not double-transformed to ~96.0 (got {center_x}, bounds=({bmin:?}, {bmax:?}))"
+        );
+        let frustum =
+            gpu_bounds::FrustumPlanes::new(renderer.effective_camera().matrix(renderer.aspect()));
+        assert_ne!(
+            frustum.classify_aabb(bmin, bmax),
+            gpu_bounds::FrustumContainment::Outside,
+            "batch world_bounds must intersect camera frustum"
+        );
+
+        renderer.set_gpu_culling_enabled(false);
+        renderer.draw_entities(empty_entities, &[]).unwrap();
+        let empty_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+        renderer.draw_entities(entities, &[]).unwrap();
+        let visible_sha = renderer.capture_rgba().unwrap().pixel_sha256();
+        assert_ne!(
+            visible_sha, empty_sha,
+            "translated instance set in front of camera must render visible pixels"
+        );
+
+        // Move camera so [48, 0, 0] is behind/outside the frustum; it must now be culled.
+        renderer
+            .set_camera(
+                &serde_json::json!({
+                    "projection": "perspective",
+                    "target": [-48.0, 0.0, 0.0],
+                    "yaw": 0.0,
+                    "pitch": 0.25,
+                    "distance": 10.0,
+                    "ortho_height": 10.0,
+                    "fov_y": 0.85,
+                    "near": 0.1,
+                    "far": 40.0
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let behind_frustum =
+            gpu_bounds::FrustumPlanes::new(renderer.effective_camera().matrix(renderer.aspect()));
+        assert_eq!(
+            behind_frustum.classify_aabb(bmin, bmax),
+            gpu_bounds::FrustumContainment::Outside,
+            "translated instance set behind camera must be outside frustum"
+        );
+        renderer.draw_entities(entities, &[]).unwrap();
+        assert_eq!(renderer.instance_set_receipts.len(), 1);
+        assert!(
+            renderer.instance_set_receipts[0].culled,
+            "translated instance set behind camera must be marked culled"
         );
     }
 }

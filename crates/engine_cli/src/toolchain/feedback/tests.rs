@@ -821,3 +821,116 @@ fn parallel_and_serial_feedback_batches_produce_identical_results_and_ordering()
         }
     }
 }
+
+#[test]
+fn parallel_feedback_batch_propagates_application_factory_to_workers() {
+    // Run on a dedicated thread so thread-local APPLICATION never leaks into other tests.
+    std::thread::spawn(|| {
+        #[derive(
+            engine_core::Component, Clone, Debug, Default, serde::Serialize, serde::Deserialize,
+        )]
+        #[serde(default, deny_unknown_fields)]
+        struct CustomBatchCounter {
+            count: u32,
+        }
+
+        const CUSTOM_COMPONENT: &str = "test_batch.custom_counter@1";
+
+        fn custom_application() -> Result<engine_core::EngineBuilder, String> {
+            let mut builder = engine_core::EngineBuilder::new();
+            builder.register_component::<CustomBatchCounter>(
+                CUSTOM_COMPONENT,
+                json!({
+                    "description": "Regression test custom game component for #218",
+                    "fields": { "count": { "type": "integer", "default": 0 } }
+                }),
+                |_| Ok(()),
+            )?;
+            Ok(builder)
+        }
+
+        engine_runtime::install_application(custom_application).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let entity_id = "e2180000-0000-4000-8000-000000000001";
+        let scene = json!({
+            "schema_version": 1,
+            "id": "e2180000-0000-4000-8000-000000000000",
+            "label": "Custom Component Batch Fixture (#218)",
+            "entities": {
+                entity_id: {
+                    "label": "CounterHolder",
+                    "parent": null,
+                    "components": {
+                        CUSTOM_COMPONENT: { "count": 7 }
+                    }
+                }
+            }
+        });
+        fs::write(
+            dir.path().join("main.scene.json"),
+            serde_json::to_vec(&scene).unwrap(),
+        )
+        .unwrap();
+
+        let project = Project::open(dir.path()).unwrap();
+        let cases = vec![
+            FeedbackCase {
+                id: "case_one".into(),
+                scenario: serde_json::from_value(json!({
+                    "path": "main.scene.json",
+                    "ticks": 2,
+                    "assertions": [
+                        {"path": "/tick", "op": "eq", "value": 2},
+                        {"path": format!("/scene/entities/{entity_id}/components/{CUSTOM_COMPONENT}/count"), "op": "eq", "value": 7}
+                    ]
+                }))
+                .unwrap(),
+            },
+            FeedbackCase {
+                id: "case_two".into(),
+                scenario: serde_json::from_value(json!({
+                    "path": "main.scene.json",
+                    "ticks": 3,
+                    "assertions": [
+                        {"path": "/tick", "op": "eq", "value": 3},
+                        {"path": format!("/scene/entities/{entity_id}/components/{CUSTOM_COMPONENT}/count"), "op": "eq", "value": 7}
+                    ]
+                }))
+                .unwrap(),
+            },
+        ];
+        let (prepared, _) = prepare_cases(
+            &project,
+            cases.iter().map(|c| c.scenario.clone()),
+            ValidationPolicy::Full,
+        )
+        .unwrap();
+
+        for compact_passing in [false, true] {
+            let mut obs = capture::Observer::new_disabled();
+            let mut prog = WorkerProgressWriter::new(None, cases.len());
+            let reports = execute_cases_observed_with_workers(
+                &cases,
+                &prepared,
+                true,
+                compact_passing,
+                2,
+                &mut obs,
+                &mut prog,
+            )
+            .unwrap();
+            assert_eq!(reports.len(), 2);
+            for (report, expected_id) in reports.iter().zip(["case_one", "case_two"]) {
+                assert_eq!(report["id"], expected_id);
+                assert_eq!(
+                    report["outcome"], "passed",
+                    "parallel worker must preserve installed ApplicationFactory (report={report})"
+                );
+                assert_eq!(report["result"]["passed"], true);
+            }
+        }
+    })
+    .join()
+    .unwrap();
+}

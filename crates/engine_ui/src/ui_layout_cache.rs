@@ -1068,6 +1068,7 @@ fn compute_world_ui_input_digest(
                     || !h.write_f32(progress.min)
                     || !h.write_f32(progress.max)
                     || !h.write_f32_slice(&progress.color)
+                    || !h.write_f32_slice(&progress.fill_inset)
                 {
                     return (None, typed_hits, json_fallbacks);
                 }
