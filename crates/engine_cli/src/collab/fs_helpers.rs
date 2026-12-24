@@ -6,9 +6,11 @@ use engine_cli_core::{confined_path, is_scene_path, relative_string};
 use engine_cli_network::collab::{StatusResponse, collab_relay_join_url};
 use serde_json::json;
 use std::fs;
+#[cfg(unix)]
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use uuid::Uuid;
 
 const MAX_SCENE_DISCOVERY_DEPTH: usize = 8;
@@ -75,7 +77,6 @@ pub(super) fn write_secret_file_0600(
 
     #[cfg(not(unix))]
     {
-        let _ = (Write::flush, Uuid::new_v4);
         engine_cli_core::atomic_write(path, bytes)
     }
 }

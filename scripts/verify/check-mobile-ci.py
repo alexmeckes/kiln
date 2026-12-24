@@ -11,7 +11,9 @@ Standard library only (Python 3.9+). Run `--self-test` for fast offline unit che
 """
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -23,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -574,6 +577,18 @@ def _run_cmd(cmd, env=None, cwd=ROOT, timeout=900):
     return proc
 
 
+def _run_cmd_best_effort(cmd, env=None, cwd=ROOT, timeout=60):
+    """Run a best-effort command, logging a warning and returning None on timeout."""
+    try:
+        return _run_cmd(cmd, env=env, cwd=cwd, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(
+            f"warning: best-effort command timed out after {timeout}s: {' '.join(str(c) for c in cmd)}",
+            file=sys.stderr,
+        )
+        return None
+
+
 def _parse_json_output(text):
     text = (text or "").strip()
     if not text:
@@ -769,8 +784,8 @@ def run_ios_smoke_launch(bundle_path, app_id, simulator, output_dir, settle_seco
             if status.returncode != 0:
                 raise RuntimeError(f"simctl bootstatus failed: {(status.stderr or status.stdout).strip()}")
 
-        _run_cmd(["xcrun", "simctl", "terminate", udid, app_id], timeout=30)
-        _run_cmd(["xcrun", "simctl", "uninstall", udid, app_id], timeout=60)
+        _run_cmd_best_effort(["xcrun", "simctl", "terminate", udid, app_id], timeout=30)
+        _run_cmd_best_effort(["xcrun", "simctl", "uninstall", udid, app_id], timeout=60)
 
         install = _run_cmd(["xcrun", "simctl", "install", udid, str(bundle_path)], timeout=120)
         if install.returncode != 0:
@@ -811,11 +826,11 @@ def run_ios_smoke_launch(bundle_path, app_id, simulator, output_dir, settle_seco
         result["error"] = str(exc)
         return result
     finally:
-        _run_cmd(["xcrun", "simctl", "terminate", udid, app_id], timeout=30)
+        _run_cmd_best_effort(["xcrun", "simctl", "terminate", udid, app_id], timeout=30)
         if installed:
-            _run_cmd(["xcrun", "simctl", "uninstall", udid, app_id], timeout=60)
+            _run_cmd_best_effort(["xcrun", "simctl", "uninstall", udid, app_id], timeout=60)
         if booted_by_us:
-            _run_cmd(["xcrun", "simctl", "shutdown", udid], timeout=60)
+            _run_cmd_best_effort(["xcrun", "simctl", "shutdown", udid], timeout=60)
 
 
 def _run_kiln_verify_package(kiln_bin, export_dir, target, env_map):
@@ -1146,6 +1161,44 @@ def run_self_test():
         broken_report.pop("checks")
         assert validate_report_schema(broken_report) is not None
 
+        # 7. iOS Simulator smoke launch tolerates best-effort terminate timeouts
+        smoke_out = tmp_path / "ios-smoke-timeout"
+        smoke_out.mkdir()
+        terminate_calls = 0
+
+        def fake_run_cmd(cmd, env=None, cwd=ROOT, timeout=900):
+            nonlocal terminate_calls
+            if cmd[:3] == ["xcrun", "simctl", "terminate"]:
+                terminate_calls += 1
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout)
+            if cmd[:3] == ["xcrun", "simctl", "launch"]:
+                return subprocess.CompletedProcess(cmd, 0, "com.kiln.mobileci: 4242\n", "")
+            if cmd[:4] == ["xcrun", "simctl", "io", "SIM-TEST-UDID"] and cmd[4] == "screenshot":
+                Path(cmd[5]).write_bytes(_build_synthetic_png(390, 844))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(sys.modules[__name__], "_run_cmd", side_effect=fake_run_cmd),
+            mock.patch.object(sys.modules[__name__], "_pid_alive", return_value=True),
+            contextlib.redirect_stderr(stderr_buf),
+        ):
+            smoke_res = run_ios_smoke_launch(
+                tmp_path / "Game.app",
+                "com.kiln.mobileci",
+                {"udid": "SIM-TEST-UDID", "name": "iPhone 16", "already_booted": True},
+                smoke_out,
+                settle_seconds=0.0,
+            )
+        assert smoke_res["passed"] is True, smoke_res
+        assert smoke_res["error"] is None, smoke_res
+        assert smoke_res["pid"] == 4242, smoke_res
+        assert smoke_res["process_alive_after_settle"] is True, smoke_res
+        assert smoke_res["png"] and smoke_res["png"]["passed"] is True, smoke_res
+        assert terminate_calls == 2, f"expected 2 terminate attempts, got {terminate_calls}"
+        assert "timed out" in stderr_buf.getvalue(), stderr_buf.getvalue()
+
     print(
         json.dumps(
             {
@@ -1158,6 +1211,7 @@ def run_self_test():
                     "elf_16kb_alignment_and_apk",
                     "png_validation",
                     "report_schema",
+                    "ios_smoke_launch_best_effort_timeout",
                 ],
             },
             indent=2,
