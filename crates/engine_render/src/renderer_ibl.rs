@@ -9,7 +9,9 @@ use std::f32::consts::{PI, TAU};
 
 /// Default side length for the 2D Split-Sum GGX BRDF integration LUT.
 pub const BRDF_LUT_SIZE: u32 = 64;
-const BRDF_LUT_SAMPLES: u32 = 64;
+// 32 Hammersley samples per texel preserve RGBA8 Split-Sum accuracy while halving
+// cold Wasm `SceneRenderer::new()` CPU startup cost.
+const BRDF_LUT_SAMPLES: u32 = 32;
 const MAX_F16_FINITE: f32 = 65504.0;
 const PARALLEL_PREFILTER_PIXELS: usize = 4096;
 
@@ -150,23 +152,19 @@ fn geometry_schlick_ggx_ibl(ndotx: f32, k: f32) -> f32 {
     ndotx / (ndotx * (1.0 - k) + k).max(1e-6)
 }
 
-#[inline]
-fn geometry_smith_ibl(ndotv: f32, ndotl: f32, roughness: f32) -> f32 {
-    let a = roughness * roughness;
-    let k = a * 0.5;
-    geometry_schlick_ggx_ibl(ndotv, k) * geometry_schlick_ggx_ibl(ndotl, k)
-}
-
 /// Deterministically precompute the 2D Split-Sum GGX BRDF integration LUT (`NoV` x `roughness`)
 /// packed into `Rgba8Unorm` (`[scale, bias, 0, 255]`) for full WebGPU + WebGL2 portability.
 pub fn generate_brdf_lut_rgba8(size: u32) -> Vec<u8> {
     let side = size.max(2) as usize;
+    let inv_n = 1.0 / BRDF_LUT_SAMPLES as f32;
     let mut out = vec![0u8; side * side * 4];
     for y in 0..side {
         let roughness = ((y as f32 + 0.5) / side as f32).clamp(0.02, 1.0);
+        let k = (roughness * roughness) * 0.5;
         for x in 0..side {
             let ndotv = ((x as f32 + 0.5) / side as f32).clamp(0.001, 1.0);
             let v = Vec3::new((1.0 - ndotv * ndotv).max(0.0).sqrt(), 0.0, ndotv);
+            let g_v = geometry_schlick_ggx_ibl(ndotv, k);
             let mut scale = 0.0f32;
             let mut bias = 0.0f32;
             for i in 0..BRDF_LUT_SAMPLES {
@@ -177,7 +175,7 @@ pub fn generate_brdf_lut_rgba8(size: u32) -> Vec<u8> {
                 let ndoth = h.z.max(0.0);
                 let vdoth = v.dot(h).max(0.0);
                 if ndotl > 0.0 {
-                    let g = geometry_smith_ibl(ndotv, ndotl, roughness);
+                    let g = g_v * geometry_schlick_ggx_ibl(ndotl, k);
                     let g_vis = (g * vdoth) / (ndoth * ndotv).max(1e-6);
                     let omt = 1.0 - vdoth;
                     let omt2 = omt * omt;
@@ -186,7 +184,6 @@ pub fn generate_brdf_lut_rgba8(size: u32) -> Vec<u8> {
                     bias += fc * g_vis;
                 }
             }
-            let inv_n = 1.0 / BRDF_LUT_SAMPLES as f32;
             let s = (scale * inv_n).clamp(0.0, 1.0);
             let b = (bias * inv_n).clamp(0.0, 1.0);
             let idx = (y * side + x) * 4;

@@ -29,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOCS = ("README.md", "docs/guides/agent-quickstart.md")
 
-# Subcommands that start servers, interactive windows, or heavy Cargo/Wasm builds.
+# Subcommands that start servers, interactive windows, networked sessions, or heavy Cargo/Wasm builds.
 SKIPPED_SUBCOMMANDS = frozenset(
     {
         "play",
@@ -38,6 +38,8 @@ SKIPPED_SUBCOMMANDS = frozenset(
         "mcp",
         "network-serve",
         "cloud-progress-serve",
+        # Interactive/networked collaboration commands require a live hub or relay.
+        "collab",
         "build",
         "test",
         "verify",
@@ -510,6 +512,7 @@ printf '%s\\n' '{"operation":"list","kind":"component"}' | \\
   "$KILN" --compact discover --project "$PROJECT" --request -
 target/debug/kiln new ../my-game --template 3d-action # comment
 target/debug/kiln play --project ../my-game --hot-reload
+target/debug/kiln collab status --url http://127.0.0.1:4242
 /absolute/kiln/target/debug/kiln mcp --project /absolute/my-game
 git clone https://example.com/repo.git
 ```
@@ -525,6 +528,7 @@ git clone https://example.com/repo.git
 
     reasons = {s["reason"] for s in skipped}
     assert "skipped_subcommand:play" in reasons
+    assert "skipped_subcommand:collab" in reasons
     assert "placeholder_arguments" in reasons
     assert "non_kiln_command" in reasons
 

@@ -42,13 +42,31 @@ const report = {
     'Actual standalone game, physical keyboard and UI audio/save controls, real AudioContext with nonzero analyser PCM, exact complete save/reload snapshots and a failed-asset negative control. Read-only player observation; no gameplay mutation hooks. Isolated output routing/envelope/phase checks are in check-audio-browser; no physical-speaker or perceptual-quality claim.',
 };
 let server, browser;
-async function ready(page) {
-  await page.waitForFunction(() => Boolean(window.enginePlayer));
-  await withTimeout(
-    page.evaluate(() => window.enginePlayer.ready),
-    120000,
-    'Standalone audio game boot',
-  );
+async function ready(page, pageErrors = []) {
+  if (pageErrors.length > 0) {
+    throw new Error(`Page error during standalone audio game boot: ${pageErrors.join('; ')}`);
+  }
+  let onPageError;
+  const pageErrorPromise = new Promise((_, reject) => {
+    onPageError = (error) =>
+      reject(new Error(`Page error during standalone audio game boot: ${error.message || error}`));
+    page.on('pageerror', onPageError);
+  });
+  const bootPromise = (async () => {
+    await page.waitForFunction(() => Boolean(window.enginePlayer));
+    await withTimeout(
+      page.evaluate(() => window.enginePlayer.ready),
+      120000,
+      'Standalone audio game boot',
+    );
+  })();
+  bootPromise.catch(() => {});
+  pageErrorPromise.catch(() => {});
+  try {
+    await Promise.race([bootPromise, pageErrorPromise]);
+  } finally {
+    page.off('pageerror', onPageError);
+  }
 }
 async function ticks(page, amount) {
   const before = await page.evaluate(() => window.enginePlayer.progress().tick);
@@ -131,7 +149,7 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`${server.url}/?backend=${backend}&measure=1`);
-  await ready(page);
+  await ready(page, errors);
   const initial = await state(page);
   assert(mixerOf(initial)?.music, 'Shipped authored music is active');
   await page.locator('#sound').click();
@@ -281,7 +299,7 @@ try {
   );
 
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await ready(page);
+  await ready(page, errors);
   await load(page, slot);
   assert.deepEqual(
     await state(page),
@@ -313,6 +331,10 @@ try {
     'standalone verified assets, requested GPU backend, no authoring API calls or browser errors',
   );
   report.renderer = observed.backend;
+  // Close the primary page before opening the isolated failure-control context
+  // so software-rendered CI runners do not run two live WebGL2/Wasm instances
+  // simultaneously.
+  await page.close();
 
   // A network/device failure is an observation, never a simulation stop. Fail one
   // required music stem in a separate fresh page; do not touch authored state.
@@ -323,6 +345,8 @@ try {
   const blockedAsset = sourceMixer.cues[firstLayer.cue].variants[0].asset;
   const failureContext = await browser.newContext();
   const failurePage = await failureContext.newPage();
+  const failureErrors = [];
+  failurePage.on('pageerror', (error) => failureErrors.push(error.message));
   try {
     await failurePage.route(
       (url) => url.pathname === `/assets/${blockedAsset}`,
@@ -334,7 +358,7 @@ try {
         }),
     );
     await failurePage.goto(`${server.url}/?backend=${backend}&measure=1`);
-    await ready(failurePage);
+    await ready(failurePage, failureErrors);
     await failurePage.locator('#sound').click();
     await failurePage.waitForFunction(() =>
       window.enginePlayer
@@ -354,6 +378,7 @@ try {
     };
     assert(report.device_failure_control.after_tick >= beforeFailureTicks + 30);
     assert.equal(await failurePage.locator('#error').isVisible(), false);
+    assert.deepEqual(failureErrors, []);
     assert.equal(report.device_failure_control.warning, 'Sound warning');
     report.checks.push(
       'failed music asset reports a sound warning while the actual game keeps advancing',
