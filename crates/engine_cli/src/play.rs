@@ -57,6 +57,29 @@ impl PlayPresentMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum PlayCoopCameraMode {
+    /// Automatically follow the local peer's `engine.network_owner@1` entity in third-person, falling back to the scene camera.
+    Auto,
+    /// Third-person local camera behind the local peer's owned entity.
+    ThirdPerson,
+    /// First-person local camera at eye height of the local peer's owned entity.
+    FirstPerson,
+    /// Use the shared authored scene camera.
+    Scene,
+}
+
+impl PlayCoopCameraMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::ThirdPerson => "third-person",
+            Self::FirstPerson => "first-person",
+            Self::Scene => "scene",
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct PlayOptions {
     #[arg(long, default_value = ".")]
@@ -119,7 +142,16 @@ pub struct PlayOptions {
     /// Client input lead in simulation ticks (1..=7, default 2).
     #[arg(long)]
     pub coop_lead: Option<u8>,
-    /// Watch the authored scene file and hot-reload valid edits in the native player (dev-only; incompatible with --target web, --coop-join, and --udp-join).
+    /// Local presentation-only co-op camera mode (`auto`, `third-person`, `first-person`, `scene`; cycle live with F4).
+    #[arg(long, value_enum)]
+    pub coop_camera: Option<PlayCoopCameraMode>,
+    /// Third-person follow distance in meters (`0.5..=64.0`, default `6.0`; requires co-op).
+    #[arg(long)]
+    pub coop_camera_distance: Option<f32>,
+    /// Rotate the local co-op camera with the platform/deck yaw the player is riding (requires co-op).
+    #[arg(long)]
+    pub coop_camera_follow_platform_yaw: bool,
+    /// Watch the authored scene file and hot-reload valid edits (or forward `--hot-reload-assets` alongside `--coop-join`; incompatible with --target web and --udp-join).
     #[arg(long)]
     pub hot_reload: bool,
     /// Native desktop swapchain presentation mode (`auto` prefers `mailbox` -> `fifo`, default `auto`).
@@ -399,6 +431,9 @@ fn has_desktop_only_flags(options: &PlayOptions) -> bool {
         || options.coop_peer.is_some()
         || options.coop_ticket_file.is_some()
         || options.coop_lead.is_some()
+        || options.coop_camera.is_some()
+        || options.coop_camera_distance.is_some()
+        || options.coop_camera_follow_platform_yaw
         || options.hot_reload
         || options.present_mode.is_some()
         || options.fps_overlay
@@ -493,6 +528,25 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
             )?;
             (tcp, None)
         };
+        let has_coop_camera_flags = options.coop_camera.is_some()
+            || options.coop_camera_distance.is_some()
+            || options.coop_camera_follow_platform_yaw;
+        if has_coop_camera_flags && coop.is_none() && udp_coop.is_none() {
+            return Err(CliError::new(
+                "invalid_play_options",
+                "--coop-camera, --coop-camera-distance, and --coop-camera-follow-platform-yaw require --coop-join, --udp-join, or --udp-relay",
+                json!({}),
+            ));
+        }
+        if let Some(distance) = options.coop_camera_distance
+            && (!distance.is_finite() || !(0.5..=64.0).contains(&distance))
+        {
+            return Err(CliError::new(
+                "invalid_play_options",
+                "--coop-camera-distance must be finite and within 0.5..=64.0 meters",
+                json!({ "coop_camera_distance": distance }),
+            ));
+        }
         if options.hot_reload && udp_coop.is_some() {
             return Err(CliError::new(
                 "invalid_play_options",
@@ -528,6 +582,9 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
         || options.coop_peer.is_some()
         || options.coop_ticket_file.is_some()
         || options.coop_lead.is_some()
+        || options.coop_camera.is_some()
+        || options.coop_camera_distance.is_some()
+        || options.coop_camera_follow_platform_yaw
         || options.hot_reload
         || options.present_mode.is_some()
         || options.fps_overlay

@@ -303,6 +303,20 @@ pub(super) fn append_hot_reload_args(
     }
 }
 
+pub(super) fn append_coop_camera_args(command: &mut Command, options: &PlayOptions) {
+    if let Some(mode) = options.coop_camera {
+        command.arg("--coop-camera").arg(mode.as_str());
+    }
+    if let Some(distance) = options.coop_camera_distance {
+        command
+            .arg("--coop-camera-distance")
+            .arg(distance.to_string());
+    }
+    if options.coop_camera_follow_platform_yaw {
+        command.arg("--coop-camera-follow-platform-yaw");
+    }
+}
+
 pub(super) fn append_performance_args(command: &mut Command, options: &PlayOptions) {
     command
         .arg("--present-mode")
@@ -444,6 +458,7 @@ pub(super) fn run(
     if let Some(spec) = udp_coop {
         command.args(spec.player_args());
     }
+    append_coop_camera_args(&mut command, options);
     append_hot_reload_args(
         &mut command,
         hot_reload_scene.as_deref(),
