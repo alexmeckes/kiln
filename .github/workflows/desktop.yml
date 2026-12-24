@@ -45,6 +45,8 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  SCCACHE_GHA_ENABLED: 'true'
+  RUSTC_WRAPPER: 'sccache'
   # Match Linux/macOS 8 MiB test thread stack on Windows MSVC debug builds
   # (clap::Parser::try_parse_from over the full Cli enum exceeds 1 MiB unoptimized).
   RUST_MIN_STACK: '8388608'
@@ -79,6 +81,10 @@ jobs:
             ~/.cargo/git
             .tools
           key: desktop-downloads-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            desktop-downloads-${{ runner.os }}-
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - run: npm ci
       - run: node scripts/host/check-desktop-storage.mjs
       - name: Package, request and persistence contracts

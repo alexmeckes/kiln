@@ -37,6 +37,8 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  SCCACHE_GHA_ENABLED: 'true'
+  RUSTC_WRAPPER: 'sccache'
 
 jobs:
   ios-simulator:
@@ -59,6 +61,8 @@ jobs:
           key: mobile-ios-downloads-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
             mobile-ios-downloads-${{ runner.os }}-
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Check iOS scene host crate
         run: cargo check -p engine_ios_scene --target aarch64-apple-ios-sim --locked
       - name: Build kiln CLI
@@ -96,6 +100,22 @@ jobs:
           key: mobile-android-downloads-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
             mobile-android-downloads-${{ runner.os }}-
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Configure fast Linux linker (lld)
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq clang lld >/dev/null 2>&1 || true
+          fi
+          if command -v clang >/dev/null 2>&1 && clang -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled clang + lld for x86_64-unknown-linux-gnu links"
+          elif command -v cc >/dev/null 2>&1 && cc -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Enabled cc + lld for x86_64-unknown-linux-gnu links"
+          else
+            echo "lld unavailable; falling back to default linker"
+          fi
       - name: Configure Java 17 and Android SDK/NDK
         run: |
           set -euo pipefail
