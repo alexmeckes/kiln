@@ -35,6 +35,8 @@ pub mod character;
 #[cfg(feature = "full-cli")]
 pub mod cloud_progress;
 #[cfg(feature = "full-cli")]
+pub mod collab;
+#[cfg(feature = "full-cli")]
 pub mod collider;
 #[cfg(feature = "full-cli")]
 pub mod content;

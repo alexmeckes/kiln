@@ -71,7 +71,7 @@ pub(super) fn inspect_scene(scene: &Path, include_runtime: bool) -> Result<Value
     Ok(inspection.finish(include_runtime))
 }
 
-pub(super) fn read_request_bytes_for_project(
+pub(crate) fn read_request_bytes_for_project(
     project: &Path,
     path: &Path,
     max_bytes: u64,

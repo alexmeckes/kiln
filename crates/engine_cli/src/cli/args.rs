@@ -1,6 +1,6 @@
 use crate::{
-    asset_audit, bitmap_font, context, doctor, export, find, health, play, playtest, scene_diff,
-    scene_tree, scripted_runtime, see, self_teach, set, toolchain, verification, why,
+    asset_audit, bitmap_font, collab, context, doctor, export, find, health, play, playtest,
+    scene_diff, scene_tree, scripted_runtime, see, self_teach, set, toolchain, verification, why,
 };
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -388,6 +388,8 @@ pub enum Command {
     },
     /// Run an authoritative loopback multiplayer session with per-peer invitations.
     NetworkServe(Box<NetworkServeArgs>),
+    /// Host, join, and coordinate collaborative multi-agent/human editing sessions.
+    Collab(Box<collab::CollabArgs>),
     /// Serve authenticated durable progress slots (optional HTTPS proxy ingress).
     CloudProgressServe(Box<CloudProgressServeArgs>),
     /// Serve the project API and browser editor on loopback.

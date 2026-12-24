@@ -26,7 +26,7 @@ pub use protocol::{
     validate_asset_relative_path, validate_asset_sha256, validate_scene_relative_path,
 };
 pub use server::{
-    CollabServer, CollabServerConfig, CollabShutdownHandle, DirectStoreApplier, SceneApplier,
-    SceneApplyOutcome, extract_referenced_assets, outcome_from_receipt,
+    CollabServer, CollabServerConfig, CollabShutdownHandle, DirectStoreApplier, RebaseStoreApplier,
+    SceneApplier, SceneApplyOutcome, extract_referenced_assets, outcome_from_receipt,
 };
 pub use state::{CollabHubState, CommitHistoryEntry, SceneCommitRecord};

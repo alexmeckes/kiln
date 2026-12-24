@@ -43,7 +43,7 @@ pub(super) fn discover_operation_name(tool_name: &str) -> Option<&'static str> {
         "navigation2d" => "navigation2d",
         "character" => "character",
         "debug" => "debug",
-        "apply" => "apply",
+        "apply" | "collab_apply" => "apply",
         "scenario" => "scenario",
         "feedback" => "feedback",
         "feedback_batch" => "feedback-batch",
@@ -154,7 +154,24 @@ pub(super) fn compact_tool_definition(tool: &Value) -> Value {
         };
         let mut slim = slim_property_map(properties);
         slim.insert("request".into(), compact_request);
-        compact["inputSchema"]["properties"] = Value::Object(slim);
+        if let Some(schema_obj) = compact["inputSchema"].as_object_mut() {
+            schema_obj.remove("additionalProperties");
+            schema_obj.insert("properties".into(), Value::Object(slim));
+        }
+        return compact;
+    }
+    if let Some(collab_op) = name.strip_prefix("kiln_collab_") {
+        let required = tool["inputSchema"]["required"].clone();
+        let mut schema = serde_json::Map::new();
+        schema.insert("type".into(), json!("object"));
+        if required.as_array().is_some_and(|arr| !arr.is_empty()) {
+            schema.insert("required".into(), required);
+        }
+        schema.insert(
+            "description".into(),
+            json!(format!("kiln collab {}", collab_op.replace('_', "-"))),
+        );
+        compact["inputSchema"] = Value::Object(schema);
         return compact;
     }
     if let Some(prefab_op) = name.strip_prefix("kiln_prefab_") {
@@ -757,6 +774,81 @@ pub(super) fn build_tool_definitions() -> Vec<Value> {
             }),
             vec![],
             true,
+        ),
+        (
+            "kiln_collab_status",
+            "Fetch live collaborative hub status. Returns connected actors, active soft claims, asset jobs, scene revisions, and head seq",
+            json!({}),
+            vec![],
+            true,
+        ),
+        (
+            "kiln_collab_claim",
+            "Acquire a soft advisory entity claim. Returns the lease plus any overlapping actor warnings from the collaborative hub",
+            json!({
+                "scene": path,
+                "entities": {
+                    "type": "array",
+                    "maxItems": 256,
+                    "items": {"type": "string"},
+                    "description": "Entity UUIDs to claim"
+                },
+                "intent": {"type": "string", "description": "Short description of planned edits"},
+                "area": {"type": "string", "description": "Optional human-readable area label"},
+                "ttl_secs": {"type": "integer", "minimum": 1, "maximum": 600, "default": 120}
+            }),
+            vec!["scene", "entities", "intent"],
+            false,
+        ),
+        (
+            "kiln_collab_release",
+            "Release an active soft entity claim. Frees the lease on the collaborative hub",
+            json!({
+                "claim_id": {"type": "string", "description": "Claim ID to release"}
+            }),
+            vec!["claim_id"],
+            false,
+        ),
+        (
+            "kiln_collab_apply",
+            "Apply a guarded collaborative scene edit. Automatically rebases disjoint edits over concurrent commits on the hub",
+            json!({
+                "path": path,
+                "request": apply_request_schema(),
+                "summary": {"type": "string", "description": "Optional human-readable commit summary"}
+            }),
+            vec!["path", "request"],
+            false,
+        ),
+        (
+            "kiln_collab_asset_job",
+            "Register or update an async asset job. Optionally uploads a generated asset file and auto-swaps it live into the scene",
+            json!({
+                "job_id": {"type": "string", "description": "Stable asset job identifier"},
+                "scene": path,
+                "entity": {"type": "string", "description": "Target entity UUID"},
+                "component": {"type": "string", "description": "Target component kind"},
+                "pointer": {"type": "string", "description": "RFC 6901 component pointer"},
+                "kind": {"type": "string", "description": "Asset kind (mesh, texture, audio, sprite)"},
+                "label": {"type": "string", "description": "Human-readable asset label"},
+                "status": {"type": "string", "enum": ["pending", "generating", "ready", "failed"]},
+                "placeholder": {"type": "string", "description": "Optional placeholder description"},
+                "asset_file": {"type": "string", "description": "Optional project-relative generated asset file to hash and upload"},
+                "asset_sha256": {"type": "string", "description": "Optional pre-uploaded 64-hex SHA-256 digest"},
+                "error": {"type": "string", "description": "Optional failure reason when status is failed"},
+                "auto_swap": {"type": "boolean", "default": false, "description": "Submit a guarded ComponentSet swap op once ready"}
+            }),
+            vec![
+                "job_id",
+                "scene",
+                "entity",
+                "component",
+                "pointer",
+                "kind",
+                "label",
+                "status",
+            ],
+            false,
         ),
     ];
     let mut tools: Vec<Value> = definitions

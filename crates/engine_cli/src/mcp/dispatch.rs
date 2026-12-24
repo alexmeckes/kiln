@@ -564,6 +564,115 @@ impl McpAdapter {
                     &node,
                 )
             }
+            "kiln_collab_status" => crate::collab::status(self.project.root()),
+            "kiln_collab_claim" => {
+                let scene = text(&args, "scene")?;
+                let entities: Vec<String> = take_field(&mut args, "entities")
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or_default();
+                let intent = text(&args, "intent")?;
+                let area = take_field(&mut args, "area")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let ttl_secs = take_field(&mut args, "ttl_secs")
+                    .map(serde_json::from_value::<u64>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                crate::collab::claim(
+                    self.project.root(),
+                    crate::collab::CollabClaimInput {
+                        scene,
+                        entities,
+                        intent,
+                        area,
+                        ttl_secs,
+                    },
+                )
+            }
+            "kiln_collab_release" => {
+                let claim_id = text(&args, "claim_id")?;
+                crate::collab::release(self.project.root(), &claim_id)
+            }
+            "kiln_collab_apply" => {
+                let path = text(&args, "path")?;
+                let request_val = take_field(&mut args, "request").ok_or_else(|| {
+                    CliError::new(
+                        "invalid_arguments",
+                        "request is required",
+                        json!({"tool": name}),
+                    )
+                })?;
+                let request: engine_cli_sim::store::ApplyRequest =
+                    serde_json::from_value(request_val)
+                        .map_err(|e| req_err("invalid_arguments", "apply", e))?;
+                let summary = take_field(&mut args, "summary")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                crate::collab::apply_request(self.project.root(), &path, request, summary)
+            }
+            "kiln_collab_asset_job" => {
+                let job_id = text(&args, "job_id")?;
+                let scene = text(&args, "scene")?;
+                let entity = text(&args, "entity")?;
+                let component = text(&args, "component")?;
+                let pointer = text(&args, "pointer")?;
+                let kind = text(&args, "kind")?;
+                let label = text(&args, "label")?;
+                let status_val = take_field(&mut args, "status").ok_or_else(|| {
+                    CliError::new(
+                        "invalid_arguments",
+                        "status is required",
+                        json!({"tool": name}),
+                    )
+                })?;
+                let status: engine_cli_sim::pending_assets::PendingAssetStatus =
+                    serde_json::from_value(status_val).map_err(crate::serialization_error)?;
+                let placeholder = take_field(&mut args, "placeholder")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let asset_file = take_field(&mut args, "asset_file")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .map(PathBuf::from);
+                let asset_sha256 = take_field(&mut args, "asset_sha256")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let error = take_field(&mut args, "error")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let auto_swap = take_field(&mut args, "auto_swap")
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(false);
+                crate::collab::asset_job(
+                    self.project.root(),
+                    crate::collab::CollabAssetJobInput {
+                        job_id,
+                        scene,
+                        entity,
+                        component,
+                        pointer,
+                        kind,
+                        label,
+                        status,
+                        placeholder,
+                        asset_file,
+                        asset_sha256,
+                        error,
+                        auto_swap,
+                        confine_asset_file_to_project: true,
+                    },
+                )
+            }
             _ => Err(CliError::new("unknown_tool", "Unknown tool", json!({}))),
         }
     }
