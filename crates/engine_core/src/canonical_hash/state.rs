@@ -337,6 +337,7 @@ impl ComponentWriter {
             let has_double_sided = m.double_sided;
             let has_emissive = m.emissive != [0.; 3];
             let has_emissive_texture = m.emissive_texture.is_some();
+            let has_ior = m.ior != 1.5;
             let has_mr_texture = m.metallic_roughness_texture.is_some();
             let has_normal_scale = m.normal_scale != 1.;
             let has_normal_texture = m.normal_texture.is_some();
@@ -347,6 +348,8 @@ impl ComponentWriter {
             let has_shading = !m.shading.is_pbr();
             let has_sheen = m.sheen != 0.;
             let has_sheen_roughness = m.sheen_roughness != 0.;
+            let has_translucency = m.translucency != 0.;
+            let has_transmission = m.transmission != 0.;
             let has_uv_scroll = m.uv_scroll != [0.; 2];
             let field_count = 3
                 + usize::from(has_alpha_cutoff)
@@ -357,6 +360,7 @@ impl ComponentWriter {
                 + usize::from(has_double_sided)
                 + usize::from(has_emissive)
                 + usize::from(has_emissive_texture)
+                + usize::from(has_ior)
                 + usize::from(has_mr_texture)
                 + usize::from(has_normal_scale)
                 + usize::from(has_normal_texture)
@@ -367,6 +371,8 @@ impl ComponentWriter {
                 + usize::from(has_shading)
                 + usize::from(has_sheen)
                 + usize::from(has_sheen_roughness)
+                + usize::from(has_translucency)
+                + usize::from(has_transmission)
                 + usize::from(has_uv_scroll);
             encoder.write_key(name);
             encoder.write_object_header(field_count);
@@ -399,6 +405,9 @@ impl ComponentWriter {
             }
             if let Some(tex) = m.emissive_texture.as_deref() {
                 encoder.write_str_field("emissive_texture", tex);
+            }
+            if has_ior {
+                encoder.write_f32_field("ior", m.ior);
             }
             encoder.write_f32_field("metallic", m.metallic);
             if let Some(tex) = m.metallic_roughness_texture.as_deref() {
@@ -436,6 +445,12 @@ impl ComponentWriter {
             }
             if has_sheen_roughness {
                 encoder.write_f32_field("sheen_roughness", m.sheen_roughness);
+            }
+            if has_translucency {
+                encoder.write_f32_field("translucency", m.translucency);
+            }
+            if has_transmission {
+                encoder.write_f32_field("transmission", m.transmission);
             }
             if has_uv_scroll {
                 encoder.write_f32_array_field("uv_scroll", &m.uv_scroll);

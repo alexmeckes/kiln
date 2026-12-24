@@ -1133,6 +1133,9 @@ fn update_opt_material_features(
             existing.sheen = val.sheen;
             existing.sheen_roughness = val.sheen_roughness;
             existing.rim = val.rim;
+            existing.translucency = val.translucency;
+            existing.transmission = val.transmission;
+            existing.ior = val.ior;
             existing.uv_scroll = val.uv_scroll;
             existing.texture_transforms = val.texture_transforms;
         }

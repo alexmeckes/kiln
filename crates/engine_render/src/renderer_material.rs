@@ -18,6 +18,9 @@ pub(super) struct Values {
     pub sheen: f32,
     pub sheen_roughness: f32,
     pub rim: f32,
+    pub translucency: f32,
+    pub transmission: f32,
+    pub ior: f32,
     pub shading: engine_model::MaterialShading,
     pub transforms: [engine_model::TextureTransform; 5],
 }
@@ -39,6 +42,9 @@ impl Default for Values {
             sheen: 0.,
             sheen_roughness: 0.,
             rim: 0.,
+            translucency: 0.,
+            transmission: 0.,
+            ior: DEFAULT_IOR,
             shading: engine_model::MaterialShading::Pbr,
             transforms: [engine_model::TextureTransform::default(); 5],
         }
@@ -47,6 +53,37 @@ impl Default for Values {
 const ZERO_BITS: u32 = 0.0f32.to_bits();
 const ONE_BITS: u32 = 1.0f32.to_bits();
 const HALF_BITS: u32 = 0.5f32.to_bits();
+const DEFAULT_IOR: f32 = 1.5;
+const PACK_SCALE: f32 = 65535.0;
+
+/// Pack a 1-bit `tex_coord` (`0` or `1`) together with a `[0, 1]` scalar (`translucency` or
+/// `transmission`) into an exact integer `f32` (`(q << 1) | tc`), keeping `0.0` / `1.0` bit-exact
+/// when `value == 0.0`.
+#[inline]
+fn pack_tex_coord_and_unit(tex_coord: u32, value: f32) -> f32 {
+    let tc = tex_coord & 1;
+    let clamped = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let q = (clamped * PACK_SCALE).round() as u32;
+    ((q << 1) | tc) as f32
+}
+
+/// Pack a 1-bit `tex_coord` (`0` or `1`) together with dielectric IOR in `[1.0, 2.5]` into an
+/// exact integer `f32`, using code `0` as the sentinel for default `1.5` so default parameters
+/// remain bit-identical (`0.0` / `1.0`).
+#[inline]
+fn pack_tex_coord_and_ior(tex_coord: u32, ior: f32) -> f32 {
+    let tc = tex_coord & 1;
+    if !ior.is_finite() || ior == DEFAULT_IOR {
+        return tc as f32;
+    }
+    let t = ((ior.clamp(1.0, 2.5) - 1.0) / 1.5).clamp(0.0, 1.0);
+    let q = (t * PACK_SCALE).round() as u32 + 1;
+    ((q << 1) | tc) as f32
+}
 
 /// Precomputed bit representation of 5 identity `TextureTransform` slots (offset=0, scale=1,
 /// cos(0)=1, sin(0)=0, tex_coord=0, extra=0), avoiding 10 trig calls per material on the hot path.
@@ -128,6 +165,9 @@ impl Values {
             sheen: value.sheen,
             sheen_roughness: value.sheen_roughness,
             rim: value.rim,
+            translucency: value.translucency,
+            transmission: value.transmission,
+            ior: value.ior,
             shading: value.shading,
             transforms,
         }
@@ -154,6 +194,9 @@ impl Values {
             sheen: 0.,
             sheen_roughness: 0.,
             rim: 0.,
+            translucency: 0.,
+            transmission: 0.,
+            ior: DEFAULT_IOR,
             // Shared GLB import preserves its existing PBR contract.
             shading: engine_model::MaterialShading::Pbr,
             transforms: value
@@ -200,6 +243,9 @@ impl Values {
         };
         if all_default_transforms {
             bits[12..52].copy_from_slice(&DEFAULT_TRANSFORM_BITS);
+            bits[18] = pack_tex_coord_and_unit(0, self.translucency).to_bits();
+            bits[26] = pack_tex_coord_and_unit(0, self.transmission).to_bits();
+            bits[34] = pack_tex_coord_and_ior(0, self.ior).to_bits();
             bits[19] = self.clearcoat.to_bits();
             bits[27] = self.clearcoat_roughness.to_bits();
             bits[35] = self.sheen.to_bits();
@@ -228,7 +274,13 @@ impl Values {
             bits[start + 3] = map.scale[1].to_bits();
             bits[start + 4] = cos_r.to_bits();
             bits[start + 5] = sin_r.to_bits();
-            bits[start + 6] = (map.tex_coord as f32).to_bits();
+            let packed_z = match index {
+                0 => pack_tex_coord_and_unit(map.tex_coord, self.translucency),
+                1 => pack_tex_coord_and_unit(map.tex_coord, self.transmission),
+                2 => pack_tex_coord_and_ior(map.tex_coord, self.ior),
+                _ => map.tex_coord as f32,
+            };
+            bits[start + 6] = packed_z.to_bits();
             bits[start + 7] = extra.to_bits();
         }
         bits
@@ -245,4 +297,57 @@ pub(super) fn admit_instances(current: usize, additional: usize) -> Result<usize
         .checked_add(additional)
         .filter(|count| *count <= 50_000)
         .ok_or_else(|| "Renderer exceeds the 50,000 primitive-instance budget".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wave17_translucency_transmission_ior_pack_cleanly_and_keep_defaults_bit_exact() {
+        let default = Values::default().parameters(false);
+        assert_eq!(default, DEFAULT_PARAMETERS);
+        assert_eq!(default[18], ZERO_BITS);
+        assert_eq!(default[26], ZERO_BITS);
+        assert_eq!(default[34], ZERO_BITS);
+
+        let mut custom = RenderMaterialFeatures {
+            translucency: 0.75,
+            transmission: 0.9,
+            ior: 1.333,
+            ..Default::default()
+        };
+        custom.texture_transforms.color.tex_coord = 1;
+        custom.texture_transforms.normal.tex_coord = 0;
+        custom.texture_transforms.metallic_roughness.tex_coord = 1;
+        let params = Values::authored(&custom).parameters(false);
+        assert_ne!(params[18], default[18]);
+        assert_ne!(params[26], default[26]);
+        assert_ne!(params[34], default[34]);
+
+        // Unpack using exact WGSL formula and verify both tex_coord and PBR scalar precision.
+        let p0 = f32::from_bits(params[18]).round() as u32;
+        assert_eq!(p0 & 1, 1);
+        let translucency = (p0 >> 1) as f32 / PACK_SCALE;
+        assert!((translucency - 0.75).abs() < 1e-4);
+
+        let p1 = f32::from_bits(params[26]).round() as u32;
+        assert_eq!(p1 & 1, 0);
+        let transmission = (p1 >> 1) as f32 / PACK_SCALE;
+        assert!((transmission - 0.9).abs() < 1e-4);
+
+        let p2 = f32::from_bits(params[34]).round() as u32;
+        assert_eq!(p2 & 1, 1);
+        let ior_code = p2 >> 1;
+        assert!(ior_code > 0);
+        let ior = 1.0 + (ior_code - 1) as f32 * (1.5 / PACK_SCALE);
+        assert!((ior - 1.333).abs() < 1e-4);
+
+        // Distinct values must never collide in parameter keys.
+        let other = RenderMaterialFeatures {
+            ior: 1.52,
+            ..custom
+        };
+        assert_ne!(Values::authored(&other).parameters(false), params);
+    }
 }

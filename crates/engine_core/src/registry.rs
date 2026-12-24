@@ -233,6 +233,9 @@ pub(crate) fn is_valid_builtin_material<'a>(
         || !(0.0..=1.0).contains(&m.sheen)
         || !(0.0..=1.0).contains(&m.sheen_roughness)
         || !(0.0..=4.0).contains(&m.rim)
+        || !(0.0..=1.0).contains(&m.translucency)
+        || !(0.0..=1.0).contains(&m.transmission)
+        || !(1.0..=2.5).contains(&m.ior)
         || !(-100.0..=100.0).contains(&u)
         || !(-100.0..=100.0).contains(&v)
     {

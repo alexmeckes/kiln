@@ -5,6 +5,8 @@
 //! Its source can therefore change independently of simulation compatibility.
 #![forbid(unsafe_code)]
 
+#[path = "renderer_ibl.rs"]
+pub mod ibl;
 pub mod parallel;
 mod source_stamp;
 #[path = "renderer_sprite_programs.rs"]

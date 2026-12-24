@@ -284,9 +284,22 @@ pub struct MaterialFeatures {
     pub sheen_roughness: f32,
     #[serde(skip_serializing_if = "is_zero_f32")]
     pub rim: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub translucency: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub transmission: f32,
+    #[serde(default = "default_ior", skip_serializing_if = "is_default_ior")]
+    pub ior: f32,
     #[serde(skip_serializing_if = "is_zero_vec2")]
     pub uv_scroll: [f32; 2],
     pub texture_transforms: MaterialTextureTransforms,
+}
+const DEFAULT_IOR: f32 = 1.5;
+fn default_ior() -> f32 {
+    DEFAULT_IOR
+}
+fn is_default_ior(value: &f32) -> bool {
+    *value == DEFAULT_IOR
 }
 fn is_zero_f32(value: &f32) -> bool {
     *value == 0.
@@ -323,6 +336,9 @@ impl Default for MaterialFeatures {
             sheen: 0.,
             sheen_roughness: 0.,
             rim: 0.,
+            translucency: 0.,
+            transmission: 0.,
+            ior: DEFAULT_IOR,
             uv_scroll: [0., 0.],
             texture_transforms: MaterialTextureTransforms::default(),
         }
@@ -445,6 +461,9 @@ fn is_known_material_field(name: &str) -> bool {
             | "sheen"
             | "sheen_roughness"
             | "rim"
+            | "translucency"
+            | "transmission"
+            | "ior"
             | "uv_scroll"
             | "texture_transforms"
     )
@@ -500,6 +519,8 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
         ("sheen", 1., false),
         ("sheen_roughness", 1., false),
         ("rim", 4., false),
+        ("translucency", 1., false),
+        ("transmission", 1., false),
     ] {
         if !required && !object.contains_key(name) {
             continue;
@@ -511,6 +532,15 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
                 format!("Expected a finite number in [0,{maximum}]"),
             ));
         }
+    }
+    if let Some(value) = object.get("ior")
+        && !number_in(value, 1., 2.5)
+    {
+        errors.push(Diagnostic::new(
+            "invalid_material_channel",
+            format!("{path}/ior"),
+            "Expected a finite number in [1,2.5]",
+        ));
     }
     if let Some(value) = object.get("uv_scroll") {
         let valid = value
@@ -737,6 +767,9 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "sheen":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Charlie grazing fabric/velvet sheen strength in [0,1]; 0 disables."},
             "sheen_roughness":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Charlie sheen microfacet roughness in [0,1] (clamped to 0.07..1 in shader)."},
             "rim":{"type":"number","minimum":0,"maximum":4,"default":0,"description":"Fresnel grazing silhouette rim lighting intensity in [0,4]; 0 disables."},
+            "translucency":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Backlit subsurface translucency strength in [0,1] for foliage, skin, wax, and crystals; 0 disables."},
+            "transmission":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Physical glass/water refraction and light transmission in [0,1]; 0 disables."},
+            "ior":{"type":"number","minimum":1,"maximum":2.5,"default":1.5,"description":"Dielectric index of refraction in [1,2.5] controlling Fresnel F0 and refracted ray angle; default 1.5 (F0=0.04)."},
             "uv_scroll":{"type":"number_array","length":2,"minimum":-100,"maximum":100,"default":[0,0],"description":"Deterministic animated UV scroll velocity [u,v] in UV cycles per second driven by presentation time; [0,0] disables."},
             "texture_transforms":{"type":"object","optional":true,"maps":["color","normal","metallic_roughness","emissive","occlusion"],"map_fields":{"offset":{"type":"number_array","length":2,"default":[0,0]},"scale":{"type":"number_array","length":2,"default":[1,1]},"rotation":{"type":"number","default":0},"tex_coord":{"enum":[0,1],"default":0}},"numeric_absolute_maximum":10000}
         }
@@ -1094,6 +1127,65 @@ mod tests {
             assert!(
                 diags.iter().any(|d| d.path == "/material/use_vertex_color"),
                 "expected diagnostic on /material/use_vertex_color, got {diags:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wave17_material_translucency_transmission_and_ior_defaults_roundtrip_and_bounds() {
+        let legacy: MaterialFeatures = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(legacy.translucency, 0.0);
+        assert_eq!(legacy.transmission, 0.0);
+        assert_eq!(legacy.ior, DEFAULT_IOR);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("translucency").is_none());
+        assert!(serialized.get("transmission").is_none());
+        assert!(serialized.get("ior").is_none());
+
+        let glass: MaterialFeatures = serde_json::from_value(json!({
+            "translucency": 0.65,
+            "transmission": 0.9,
+            "ior": 1.333
+        }))
+        .unwrap();
+        assert_eq!(glass.translucency, 0.65);
+        assert_eq!(glass.transmission, 0.9);
+        assert_eq!(glass.ior, 1.333);
+        let encoded = serde_json::to_value(&glass).unwrap();
+        assert_eq!(encoded["translucency"], json!(0.65_f32));
+        assert_eq!(encoded["transmission"], json!(0.9_f32));
+        assert_eq!(encoded["ior"], json!(1.333_f32));
+        let roundtrip: MaterialFeatures = serde_json::from_value(encoded).unwrap();
+        assert_eq!(roundtrip, glass);
+
+        let valid_doc = json!({
+            "color": [0.85, 0.95, 1.0],
+            "roughness": 0.05,
+            "metallic": 0.0,
+            "translucency": 0.5,
+            "transmission": 0.9,
+            "ior": 1.5
+        });
+        assert!(validate_material(&valid_doc, "/material").is_empty());
+
+        for field in ["translucency", "transmission"] {
+            for bad in [json!(-0.01), json!(1.01), json!("thin")] {
+                let mut doc = valid_doc.clone();
+                doc[field] = bad;
+                let diags = validate_material(&doc, "/material");
+                assert!(
+                    diags.iter().any(|d| d.path == format!("/material/{field}")),
+                    "expected diagnostic on /material/{field}, got {diags:?}"
+                );
+            }
+        }
+        for bad in [json!(0.99), json!(2.51), json!("diamond")] {
+            let mut doc = valid_doc.clone();
+            doc["ior"] = bad;
+            let diags = validate_material(&doc, "/material");
+            assert!(
+                diags.iter().any(|d| d.path == "/material/ior"),
+                "expected diagnostic on /material/ior, got {diags:?}"
             );
         }
     }

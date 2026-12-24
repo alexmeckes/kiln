@@ -7,6 +7,8 @@ pub(super) struct ImageLighting {
     pub coefficients: [[f32; 4]; 9],
     pub max_mip: f32,
     pub equirectangular: bool,
+    pub prefiltered_ggx: bool,
+    pub rgbm_range: f32,
 }
 pub(super) fn basis(n: Vec3) -> [f32; 9] {
     [
@@ -31,6 +33,8 @@ pub(super) fn analyze(image: &Image) -> ImageLighting {
             coefficients: [[0.; 4]; 9],
             max_mip: (image.levels.len() - 1) as f32,
             equirectangular,
+            prefiltered_ggx: false,
+            rgbm_range: 0.0,
         };
     }
     let mip = image
@@ -73,6 +77,94 @@ pub(super) fn analyze(image: &Image) -> ImageLighting {
         coefficients,
         max_mip: (image.levels.len() - 1) as f32,
         equirectangular,
+        prefiltered_ggx: false,
+        rgbm_range: 0.0,
+    }
+}
+
+/// Integrate 64x32 solid-angle cells directly from linear floating-point HDR radiance,
+/// preserving high dynamic range sun intensities (> 1.0) without sRGB clamping.
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+pub(super) fn analyze_hdr(
+    hdr: &engine_assets::hdr::HdrImage,
+    max_mip: f32,
+    rgbm_range: f32,
+) -> ImageLighting {
+    let equirectangular = hdr.width == hdr.height * 2 && hdr.height >= 2;
+    if !equirectangular {
+        return ImageLighting {
+            coefficients: [[0.; 4]; 9],
+            max_mip,
+            equirectangular: false,
+            prefiltered_ggx: false,
+            rgbm_range: 0.0,
+        };
+    }
+    let w = hdr.width as usize;
+    let h = hdr.height as usize;
+    let mut coefficients = [[0.; 4]; 9];
+    for y in 0..32usize {
+        let t0 = y as f32 / 32. * std::f32::consts::PI;
+        let t1 = (y + 1) as f32 / 32. * std::f32::consts::PI;
+        let theta = (t0 + t1) * 0.5;
+        let omega = (t0.cos() - t1.cos()) * std::f32::consts::TAU / 64.;
+        let sy0 = y * h / 32;
+        let sy1 = ((y + 1) * h / 32).max(sy0 + 1).min(h);
+        for x in 0..64usize {
+            let phi = ((x as f32 + 0.5) / 64. - 0.5) * std::f32::consts::TAU;
+            let n = Vec3::new(
+                theta.sin() * phi.cos(),
+                theta.cos(),
+                theta.sin() * phi.sin(),
+            );
+            let sx0 = x * w / 64;
+            let sx1 = ((x + 1) * w / 64).max(sx0 + 1).min(w);
+            let mut color = Vec3::ZERO;
+            let mut count = 0.0f32;
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let px = hdr.rgb[sy * w + sx];
+                    color += Vec3::new(
+                        if px[0].is_finite() && px[0] > 0.0 {
+                            px[0]
+                        } else {
+                            0.0
+                        },
+                        if px[1].is_finite() && px[1] > 0.0 {
+                            px[1]
+                        } else {
+                            0.0
+                        },
+                        if px[2].is_finite() && px[2] > 0.0 {
+                            px[2]
+                        } else {
+                            0.0
+                        },
+                    );
+                    count += 1.0;
+                }
+            }
+            color /= count.max(1.0);
+            for (i, weight) in basis(n).into_iter().enumerate() {
+                let convolution = if i == 0 {
+                    1.
+                } else if i < 4 {
+                    2. / 3.
+                } else {
+                    0.25
+                };
+                for c in 0..3 {
+                    coefficients[i][c] += color[c] * weight * omega * convolution;
+                }
+            }
+        }
+    }
+    ImageLighting {
+        coefficients,
+        max_mip,
+        equirectangular: true,
+        prefiltered_ggx: true,
+        rgbm_range,
     }
 }
 #[derive(Clone, Copy)]
@@ -250,5 +342,25 @@ mod tests {
                 .is_none()
         );
         assert!(frame(&vec![b; 9]).is_err());
+    }
+    #[test]
+    fn hdr_sh_integration_preserves_radiance_above_one() {
+        let hdr = engine_assets::hdr::HdrImage {
+            width: 32,
+            height: 16,
+            rgb: vec![[10.0, 5.0, 2.5]; 32 * 16],
+        };
+        let analyzed = analyze_hdr(&hdr, 5.0, 0.0);
+        assert!(analyzed.equirectangular);
+        assert!(analyzed.prefiltered_ggx);
+        for direction in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_Y] {
+            let color = irradiance(&analyzed, direction);
+            assert!(
+                (color.x - 10.0).abs() < 0.05
+                    && (color.y - 5.0).abs() < 0.05
+                    && (color.z - 2.5).abs() < 0.05,
+                "HDR SH irradiance should preserve >1.0 radiance, got {color:?}"
+            );
+        }
     }
 }

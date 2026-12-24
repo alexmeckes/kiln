@@ -117,6 +117,22 @@ pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         },
         count: None,
     });
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 27,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    });
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 28,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    });
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("PBR five-map material"),
         entries: &entries,
@@ -182,6 +198,7 @@ pub(super) struct MaterialBindInputs<'a> {
     pub(super) program_parameters: [[f32; 4]; 16],
     pub(super) toon: ToonBinding<'a>,
     pub(super) environment: EnvironmentBinding<'a>,
+    pub(super) brdf_lut: (&'a wgpu::TextureView, &'a wgpu::Sampler),
 }
 
 pub(super) fn bind(
@@ -196,6 +213,7 @@ pub(super) fn bind(
         program_parameters,
         toon,
         environment,
+        brdf_lut,
     } = inputs;
     let buffer = uniform_buffer(
         device,
@@ -325,6 +343,14 @@ pub(super) fn bind(
         wgpu::BindGroupEntry {
             binding: 26,
             resource: toon_buffer.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 27,
+            resource: wgpu::BindingResource::TextureView(brdf_lut.0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 28,
+            resource: wgpu::BindingResource::Sampler(brdf_lut.1),
         },
     ];
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {

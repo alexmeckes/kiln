@@ -241,6 +241,109 @@ impl SceneRenderer {
     pub fn import_texture(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, RenderError> {
         self.import_prepared_texture(asset_id, PreparedTexture::decode(bytes).map_err(error)?)
     }
+    /// Decode a Radiance `.hdr` (RGBE) equirectangular environment, compute linear HDR
+    /// spherical-harmonics irradiance and a GGX importance-sampled roughness mip chain,
+    /// and upload as `Rgba16Float` (or RGBM `Rgba8Unorm` fallback on restricted adapters).
+    pub fn admit_hdr_environment(&mut self, id: &str, bytes: &[u8]) -> Result<String, RenderError> {
+        self.require_upload_idle()?;
+        if id.len() != 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(error(
+                "HDR environment ID must be a 64-character lowercase SHA-256 identifier",
+            ));
+        }
+        let hdr = engine_assets::hdr::decode_hdr(bytes).map_err(error)?;
+        if hdr.width != hdr.height * 2 || hdr.height < 2 {
+            return Err(error(
+                "HDR environment images require 2:1 equirectangular dimensions and height at least 2",
+            ));
+        }
+        if hdr.width > self.max_dimension || hdr.height > self.max_dimension {
+            return Err(error(
+                "HDR environment exceeds this adapter's maximum texture dimension",
+            ));
+        }
+        let prefiltered = ibl::prefilter_ggx_equirect(&hdr);
+        let mip_levels = prefiltered.levels.len();
+        let max_mip = prefiltered.max_mip();
+        let (view, gpu_bytes, rgbm_range, format_label) = if self.hdr_filterable {
+            let mips = prefiltered.to_rgba16f_mips();
+            let gpu_bytes: usize = mips.iter().map(|(_, _, data)| data.len()).sum();
+            self.check_texture_budget(gpu_bytes, 3)?;
+            let view = texture_gpu::upload_rgba16f_mips(&self.device, &self.queue, &mips);
+            (view, gpu_bytes, 0.0f32, "Rgba16Float GGX prefiltered HDR")
+        } else {
+            let range = prefiltered.peak_radiance().clamp(1.0, 1024.0);
+            let mips = prefiltered.to_rgbm_rgba8_mips(range);
+            let gpu_bytes: usize = mips.iter().map(|(_, _, data)| data.len()).sum();
+            self.check_texture_budget(gpu_bytes, 3)?;
+            let view = texture_gpu::upload_rgba8_mips(
+                &self.device,
+                &self.queue,
+                &mips,
+                "Prefiltered HDR equirectangular environment (RGBM fallback)",
+            );
+            (
+                view,
+                gpu_bytes,
+                range,
+                "Rgba8Unorm RGBM GGX prefiltered HDR fallback",
+            )
+        };
+        let env = environment::analyze_hdr(&hdr, max_mip, rgbm_range);
+        let sprite_nearest = texture_gpu::bind(
+            &self.device,
+            &self.texture_layout,
+            &view,
+            texture::Sampler::sprite(false),
+        );
+        let sprite_linear = texture_gpu::bind(
+            &self.device,
+            &self.texture_layout,
+            &view,
+            texture::Sampler::sprite(true),
+        );
+        let asset = TextureAsset {
+            size: [hdr.width, hdr.height],
+            environment: env,
+            bytes: gpu_bytes,
+            maps: GpuTexture {
+                srgb: view.clone(),
+                linear: view,
+                sampler: texture_gpu::create_sampler(
+                    &self.device,
+                    texture::Sampler {
+                        v: texture::Wrap::Clamp,
+                        ..Default::default()
+                    },
+                    1,
+                ),
+            },
+            sprite_nearest,
+            sprite_linear,
+        };
+        self.textures.insert(id.to_owned(), asset);
+        self.textures_generation = self.textures_generation.wrapping_add(1);
+        self.material_alpha_test_generation = self.material_alpha_test_generation.wrapping_add(1);
+        self.materials.clear();
+        self.shadow_cache.invalidate_all();
+        Ok(serde_json::json!({
+            "asset_id": id,
+            "width": hdr.width,
+            "height": hdr.height,
+            "mip_levels": mip_levels,
+            "gpu_bytes": gpu_bytes,
+            "format": format_label,
+            "hdr": true,
+            "prefiltered_ggx": true,
+            "rgbm_range": rgbm_range,
+            "warnings": []
+        })
+        .to_string())
+    }
     pub fn import_prepared_texture(
         &mut self,
         asset_id: &str,
@@ -1024,6 +1127,7 @@ impl SceneRenderer {
                         ],
                         parameters: key.environment_parameters.map(f32::from_bits),
                     },
+                    brdf_lut: (&self.brdf_lut_view, &self.brdf_lut_sampler),
                 },
             );
             self.material_binding_creations = self.material_binding_creations.saturating_add(1);
@@ -1185,6 +1289,12 @@ impl SceneRenderer {
                 selected.rotation.sin(),
                 image.max_mip,
             ]);
+            values[42] = if image.prefiltered_ggx {
+                if image.rgbm_range > 0.0 { 2.0 } else { 1.0 }
+            } else {
+                0.0
+            };
+            values[43] = image.rgbm_range;
         }
         if let Some(map) = &entity.lightmap {
             key.lightmap_texture = self.external_texture(Some(&map.texture))?;

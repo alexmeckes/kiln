@@ -1,5 +1,5 @@
 //! Shared native/WebGPU/WebGL2 scene presentation, independent of game rules.
-use crate::{Admission, RenderError, error, platform};
+use crate::{Admission, RenderError, error, ibl, platform};
 use bytemuck::{Pod, Zeroable};
 use engine_core::RenderEntity;
 use glam::{Mat4, Vec2, Vec3};
@@ -487,6 +487,7 @@ pub struct SceneRenderer {
     post_passes: post::Passes,
     render_cache: Rc<RefCell<post::Cache>>,
     hdr_supported: bool,
+    hdr_filterable: bool,
     view_formats_supported: bool,
     bc_textures_supported: bool,
     etc2_textures_supported: bool,
@@ -573,6 +574,8 @@ pub struct SceneRenderer {
     texture_layout: wgpu::BindGroupLayout,
     soft_layout: wgpu::BindGroupLayout,
     white_texture: GpuTexture,
+    brdf_lut_view: wgpu::TextureView,
+    brdf_lut_sampler: wgpu::Sampler,
     environment_sampler: wgpu::Sampler,
     view_texture_sampler: wgpu::Sampler,
     environment_receipts: diagnostics::EnvironmentDraws,
