@@ -6,6 +6,10 @@ use super::dense::{
 };
 use super::validation::{validate_pose, validate_rig, validate_rig_state};
 use super::{MAX_JOINTS, Rig, RigBlend, RigJoints, RigState};
+use crate::animation_lod::{
+    AnimationLod, AnimationLodDecision, AnimationLodFocus, AnimationLodState, AnimationLodTier,
+    evaluate_rig_lod, next_lod_state, validate_animation_lod, validate_animation_lod_focus,
+};
 use crate::behavior_animation::{
     self, AnimationOccurrence, AnimationOccurrenceKind, AnimationProducer,
 };
@@ -61,6 +65,7 @@ struct PendingRigStep {
     blend_elapsed_ticks: Option<u32>,
     blend_duration_ticks: u32,
     clear_blend: bool,
+    evaluate_pose: bool,
     events: PendingRigEvents,
 }
 
@@ -68,6 +73,7 @@ struct ParallelRigStage<'a, 'b> {
     rig_states: &'a mut Vec<(String, RigState)>,
     transforms: &'a mut Vec<(String, Transform)>,
     out: &'a mut engine_core::ParallelWriteBuffer<'b>,
+    has_ik: bool,
 }
 
 fn has_any_ik<W: AnimWorldRead>(world: &W) -> bool {
@@ -75,6 +81,50 @@ fn has_any_ik<W: AnimWorldRead>(world: &W) -> bool {
         || world.has_component_type::<crate::FullBodyIk>()
         || world.has_component_type::<crate::FootPlant>()
         || world.has_component_type::<crate::JointConstraint>()
+}
+
+fn rig_world_position(
+    world: &EngineWorld,
+    handle: EntityHandle,
+    id: &str,
+) -> Result<[f32; 3], String> {
+    if world.parent_handle(handle).is_none()
+        && let Some(t) = world.get_by_handle::<Transform>(handle)
+    {
+        return Ok(t.translation);
+    }
+    Ok(world.world_transform(id)?.translation)
+}
+
+fn rig_world_position_read(
+    world: &engine_core::ReadWorld<'_>,
+    handle: EntityHandle,
+    id: &str,
+) -> Result<[f32; 3], String> {
+    if world.parent(id)?.is_none()
+        && let Some(t) = world.get_by_handle::<Transform>(handle)?
+    {
+        return Ok(t.translation);
+    }
+    Ok(world.world_transform(id)?.translation)
+}
+
+fn write_lod_state_engine(
+    world: &mut EngineWorld,
+    handle: EntityHandle,
+    id: &str,
+    state: AnimationLodState,
+) -> Result<(), String> {
+    if let Some(existing) = world.get_by_handle::<AnimationLodState>(handle) {
+        if *existing != state {
+            *world
+                .get_mut_by_handle::<AnimationLodState>(handle)
+                .unwrap() = state;
+        }
+    } else {
+        world.insert(id, state)?;
+    }
+    Ok(())
 }
 
 fn collect_standalone_rig_handles<W: AnimWorldRead>(
@@ -190,6 +240,7 @@ fn compute_rig_step(
         blend_elapsed_ticks,
         blend_duration_ticks,
         clear_blend,
+        evaluate_pose: true,
         events: PendingRigEvents {
             handle,
             markers,
@@ -569,6 +620,22 @@ pub fn seek_rig(world: &mut EngineWorld, id: &str, tick: u32) -> Result<(), Stri
 /// Physics bridges may call this before their bodies are initialized; ordinary rigs
 /// remain admitted by FeaturesPlugin after grounding has sampled its targets.
 pub fn initialize_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    if world.has_component_type::<AnimationLod>()
+        && let Some(lod) = world.get::<AnimationLod>(id).cloned()
+    {
+        validate_animation_lod(&lod)?;
+        if world.get::<AnimationLodState>(id).is_none()
+            && let Some(focus) = world.resource::<AnimationLodFocus>().cloned()
+            && !focus.points.is_empty()
+        {
+            validate_animation_lod_focus(&focus)?;
+            let pos = world.world_transform(id)?.translation;
+            let tick = world.tick();
+            let decision = evaluate_rig_lod(&lod, pos, Some(&focus), None, id, tick);
+            let initial_state = next_lod_state(None, decision, tick, true, false, false);
+            world.insert(id, initial_state)?;
+        }
+    }
     ensure_state(world, id)?;
     behavior_animation::ensure_stream(world, id, AnimationProducer::Rig)
 }
@@ -775,6 +842,16 @@ pub(crate) fn update_parallel(
         return Ok(());
     }
     let has_ik = has_any_ik(world);
+    let has_lod = world.has_component_type::<AnimationLod>();
+    let lod_focus = if has_lod && world.is_resource_registered::<AnimationLodFocus>() {
+        let focus = world.resource::<AnimationLodFocus>()?;
+        if let Some(f) = focus {
+            validate_animation_lod_focus(f)?;
+        }
+        focus
+    } else {
+        None
+    };
     let mut rig_handles = Vec::new();
     collect_standalone_rig_handles(world, &mut rig_handles)?;
     if rig_handles.is_empty() {
@@ -784,9 +861,11 @@ pub(crate) fn update_parallel(
     let dense_table = take_dense_rig_table_read(world)?;
     let result = (|| -> Result<(), String> {
         let mut rig_state_writes = Vec::new();
+        let mut lod_state_writes = Vec::new();
         let mut transform_writes = Vec::new();
         let mut obs_writes = Vec::new();
         let mut poses = Vec::new();
+        let tick = world.tick();
 
         for handle in rig_handles {
             let id = world.entity_id(handle)?.ok_or("Unknown rig entity")?;
@@ -794,6 +873,22 @@ pub(crate) fn update_parallel(
                 .get_by_handle::<Rig>(handle)?
                 .ok_or("Entity has no rig")?;
             let dense = dense_table.rig_view_for_handle(handle);
+
+            let lod_eval: Option<(Option<&AnimationLodState>, AnimationLodDecision)> = if has_lod {
+                if let Some(lod) = world.get_by_handle::<AnimationLod>(handle)? {
+                    validate_animation_lod(lod)?;
+                    let pos = rig_world_position_read(world, handle, id)?;
+                    let prev_lod = world.get_by_handle::<AnimationLodState>(handle)?;
+                    let decision =
+                        evaluate_rig_lod(lod, pos, lod_focus, prev_lod.map(|s| s.tier), id, tick);
+                    Some((prev_lod, decision))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let lod_tier = lod_eval.map(|(_, d)| d.tier);
 
             let (state_cow, freshly_initialized) = match world.get_by_handle::<RigState>(handle)? {
                 Some(existing) => (std::borrow::Cow::Borrowed(existing), false),
@@ -823,14 +918,15 @@ pub(crate) fn update_parallel(
             let mut obs_dirty = behavior_animation::begin_frame_in_place(
                 &mut obs,
                 AnimationProducer::Rig,
-                world.tick(),
+                tick,
                 &source_hash,
             );
 
             validate_rig_state(state_cow.as_ref())?;
             let active = world.is_entity_active(id)?;
             if !state_cow.playing || !active {
-                if freshly_initialized {
+                let force_eval = active && lod_eval.is_some_and(|(_, d)| d.tier_upgraded);
+                if freshly_initialized || force_eval {
                     let clip_idx = state_cow
                         .clip
                         .as_deref()
@@ -839,13 +935,17 @@ pub(crate) fn update_parallel(
                         clip_name: state_cow.clip.as_deref(),
                         clip_idx,
                         position_ticks: state_cow.position_ticks,
-                        blend: None,
+                        blend: state_cow
+                            .blend
+                            .as_ref()
+                            .map(|b| (b, b.elapsed_ticks, b.duration_ticks)),
                     };
                     evaluate_rig_poses_dense(rig, target, dense, &mut poses, true)?;
                     let mut stage = ParallelRigStage {
                         rig_states: &mut rig_state_writes,
                         transforms: &mut transform_writes,
                         out,
+                        has_ik,
                     };
                     stage_rig_commit_parallel(
                         world,
@@ -853,11 +953,26 @@ pub(crate) fn update_parallel(
                         state_cow.into_owned(),
                         &poses,
                         dense.joints,
-                        has_ik,
+                        lod_tier,
                         &mut stage,
                     )?;
                 } else {
                     validate_rig_with_dense(rig, dense.joints, dense.clip_bindings)?;
+                }
+                if let Some((prev_lod, decision)) = lod_eval {
+                    let rig_has_modifiers = has_ik && crate::ik::has_modifiers_read(world, id)?;
+                    let evaluated = freshly_initialized || force_eval;
+                    let next_lod = next_lod_state(
+                        prev_lod,
+                        decision,
+                        tick,
+                        evaluated,
+                        false,
+                        force_eval && rig_has_modifiers && !decision.evaluate_secondary_solvers,
+                    );
+                    if prev_lod != Some(&next_lod) {
+                        lod_state_writes.push((id.to_owned(), next_lod));
+                    }
                 }
                 if obs_dirty {
                     obs_writes.push((id.to_owned(), obs));
@@ -866,44 +981,100 @@ pub(crate) fn update_parallel(
             }
 
             let step = compute_rig_step(handle, rig, state_cow.as_ref())?;
-            let blend_arg = step.blend_elapsed_ticks.and_then(|elapsed| {
-                state_cow
-                    .blend
-                    .as_ref()
-                    .map(|b| (b, elapsed, step.blend_duration_ticks))
-            });
-            let target = RigEvalTarget {
-                clip_name: state_cow.clip.as_deref(),
-                clip_idx: step.clip_idx,
-                position_ticks: step.position_ticks,
-                blend: blend_arg,
-            };
-            evaluate_rig_poses_dense(rig, target, dense, &mut poses, true)?;
+            let evaluate_pose = lod_eval.is_none_or(|(_, d)| d.evaluate_pose);
 
-            let mut next_state = state_cow.into_owned();
-            apply_step_to_state(&mut next_state, &step);
+            if let Some((prev_lod, decision)) = lod_eval {
+                let rig_has_modifiers = has_ik && crate::ik::has_modifiers_read(world, id)?;
+                let next_lod = next_lod_state(
+                    prev_lod,
+                    decision,
+                    tick,
+                    evaluate_pose || freshly_initialized,
+                    !evaluate_pose,
+                    rig_has_modifiers && !decision.evaluate_secondary_solvers,
+                );
+                if prev_lod != Some(&next_lod) {
+                    lod_state_writes.push((id.to_owned(), next_lod));
+                }
+            }
 
-            let clip_name = next_state.clip.clone();
-            let mut stage = ParallelRigStage {
-                rig_states: &mut rig_state_writes,
-                transforms: &mut transform_writes,
-                out,
-            };
-            stage_rig_commit_parallel(
-                world,
-                id,
-                next_state,
-                &poses,
-                dense.joints,
-                has_ik,
-                &mut stage,
-            )?;
+            if evaluate_pose {
+                let blend_arg = step.blend_elapsed_ticks.and_then(|elapsed| {
+                    state_cow
+                        .blend
+                        .as_ref()
+                        .map(|b| (b, elapsed, step.blend_duration_ticks))
+                });
+                let target = RigEvalTarget {
+                    clip_name: state_cow.clip.as_deref(),
+                    clip_idx: step.clip_idx,
+                    position_ticks: step.position_ticks,
+                    blend: blend_arg,
+                };
+                evaluate_rig_poses_dense(rig, target, dense, &mut poses, true)?;
 
+                let mut next_state = state_cow.into_owned();
+                apply_step_to_state(&mut next_state, &step);
+
+                let mut stage = ParallelRigStage {
+                    rig_states: &mut rig_state_writes,
+                    transforms: &mut transform_writes,
+                    out,
+                    has_ik,
+                };
+                stage_rig_commit_parallel(
+                    world,
+                    id,
+                    next_state,
+                    &poses,
+                    dense.joints,
+                    lod_tier,
+                    &mut stage,
+                )?;
+            } else {
+                validate_rig_with_dense(rig, dense.joints, dense.clip_bindings)?;
+                if freshly_initialized {
+                    let clip_idx = state_cow
+                        .clip
+                        .as_deref()
+                        .and_then(|name| rig.clips.keys().position(|k| k.as_str() == name));
+                    let init_target = RigEvalTarget {
+                        clip_name: state_cow.clip.as_deref(),
+                        clip_idx,
+                        position_ticks: state_cow.position_ticks,
+                        blend: None,
+                    };
+                    evaluate_rig_poses_dense(rig, init_target, dense, &mut poses, true)?;
+                    let mut next_state = state_cow.into_owned();
+                    apply_step_to_state(&mut next_state, &step);
+                    let mut stage = ParallelRigStage {
+                        rig_states: &mut rig_state_writes,
+                        transforms: &mut transform_writes,
+                        out,
+                        has_ik,
+                    };
+                    stage_rig_commit_parallel(
+                        world,
+                        id,
+                        next_state,
+                        &poses,
+                        dense.joints,
+                        lod_tier,
+                        &mut stage,
+                    )?;
+                } else {
+                    let mut next_state = state_cow.into_owned();
+                    apply_step_to_state(&mut next_state, &step);
+                    rig_state_writes.push((id.to_owned(), next_state));
+                }
+            }
+
+            let clip_name = step.events.clip_name;
             for marker in step.events.markers {
                 behavior_animation::record_in_place(
                     &mut obs,
                     AnimationProducer::Rig,
-                    world.tick(),
+                    tick,
                     &source_hash,
                     AnimationOccurrence {
                         clip: clip_name.clone().unwrap(),
@@ -919,7 +1090,7 @@ pub(crate) fn update_parallel(
                 behavior_animation::record_in_place(
                     &mut obs,
                     AnimationProducer::Rig,
-                    world.tick(),
+                    tick,
                     &source_hash,
                     AnimationOccurrence {
                         clip: name.clone(),
@@ -935,7 +1106,7 @@ pub(crate) fn update_parallel(
                 behavior_animation::record_in_place(
                     &mut obs,
                     AnimationProducer::Rig,
-                    world.tick(),
+                    tick,
                     &source_hash,
                     AnimationOccurrence {
                         clip: name.clone(),
@@ -953,6 +1124,9 @@ pub(crate) fn update_parallel(
 
         if !rig_state_writes.is_empty() {
             out.set_components(rig_state_writes)?;
+        }
+        if !lod_state_writes.is_empty() {
+            out.set_components(lod_state_writes)?;
         }
         if !transform_writes.is_empty() {
             out.set_components(transform_writes)?;
@@ -972,16 +1146,23 @@ fn stage_rig_commit_parallel(
     state: RigState,
     poses: &[Transform],
     joints: &[DenseJoint],
-    has_ik: bool,
+    lod_tier: Option<AnimationLodTier>,
     stage: &mut ParallelRigStage<'_, '_>,
 ) -> Result<(), String> {
-    if has_ik && crate::ik::owns_rig_read(world, id)? {
+    let run_ik = if let Some(tier) = lod_tier {
+        stage.has_ik
+            && tier.secondary_solvers_enabled()
+            && crate::ik::has_modifiers_read(world, id)?
+    } else {
+        stage.has_ik && crate::ik::owns_rig_read(world, id)?
+    };
+    if run_ik {
         let mut pose_map: BTreeMap<String, Transform> = joints
             .iter()
             .zip(poses.iter().cloned())
             .map(|(j, pose)| (j.name.to_string(), pose))
             .collect();
-        let modifiers = crate::ik::prepare_sample(world, id, &mut pose_map)?;
+        let modifiers = crate::ik::prepare_sample_with_tier(world, id, &mut pose_map, lod_tier)?;
         for joint in joints {
             if world.get_by_handle::<Transform>(joint.handle)?.is_none() {
                 return Err("Joint transform is missing".into());
@@ -1146,13 +1327,53 @@ fn commit_rig_step_in_place_dense(
     Ok(())
 }
 
+struct RigStepFlags<'a> {
+    has_activation: bool,
+    has_ik: bool,
+    has_lod: bool,
+    lod_focus: Option<&'a AnimationLodFocus>,
+}
+
 fn prepare_rig_step_dense(
     world: &mut EngineWorld,
     handle: EntityHandle,
     dense: DenseRigView<'_>,
     poses: &mut Vec<Transform>,
-    has_activation: bool,
+    flags: &RigStepFlags<'_>,
 ) -> Result<Option<PendingRigStep>, String> {
+    let was_uninitialized = world.get_by_handle::<RigState>(handle).is_none();
+    let tick = world.tick();
+    let lod_eval: Option<(String, Option<AnimationLodState>, AnimationLodDecision)> = if flags
+        .has_lod
+    {
+        if let Some(lod) = world.get_by_handle::<AnimationLod>(handle).cloned() {
+            validate_animation_lod(&lod)?;
+            let id = world
+                .entity_id(handle)
+                .ok_or("Unknown rig entity")?
+                .to_owned();
+            let pos = rig_world_position(world, handle, &id)?;
+            let prev_lod = world.get_by_handle::<AnimationLodState>(handle).cloned();
+            let decision = evaluate_rig_lod(
+                &lod,
+                pos,
+                flags.lod_focus,
+                prev_lod.as_ref().map(|s| s.tier),
+                &id,
+                tick,
+            );
+            if was_uninitialized {
+                let seed = next_lod_state(prev_lod.as_ref(), decision, tick, true, false, false);
+                write_lod_state_engine(world, handle, &id, seed)?;
+            }
+            Some((id, prev_lod, decision))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     ensure_state_with_dense_joints(world, handle, dense, poses)?;
     behavior_animation::begin_frame_by_handle(world, handle, AnimationProducer::Rig)?;
     let state = world.get_by_handle::<RigState>(handle).unwrap();
@@ -1160,13 +1381,72 @@ fn prepare_rig_step_dense(
     let rig = world
         .get_by_handle::<Rig>(handle)
         .ok_or("Rig state requires Rig")?;
-    let active = !has_activation || world.is_entity_active(world.entity_id(handle).unwrap());
+    let active = !flags.has_activation || world.is_entity_active(world.entity_id(handle).unwrap());
     if !state.playing || !active {
+        let force_eval = active && lod_eval.as_ref().is_some_and(|(_, _, d)| d.tier_upgraded);
+        if let Some((id, prev_lod, decision)) = lod_eval {
+            let rig_has_modifiers = flags.has_ik && crate::ik::has_modifiers_read(world, &id)?;
+            let evaluated = was_uninitialized || force_eval;
+            let next_lod = next_lod_state(
+                prev_lod.as_ref(),
+                decision,
+                tick,
+                evaluated,
+                false,
+                force_eval && rig_has_modifiers && !decision.evaluate_secondary_solvers,
+            );
+            write_lod_state_engine(world, handle, &id, next_lod)?;
+            if force_eval {
+                let state_clone = world.get_by_handle::<RigState>(handle).unwrap().clone();
+                let rig = world.get_by_handle::<Rig>(handle).unwrap();
+                let clip_idx = state_clone
+                    .clip
+                    .as_deref()
+                    .and_then(|name| rig.clips.keys().position(|k| k.as_str() == name));
+                let target = RigEvalTarget {
+                    clip_name: state_clone.clip.as_deref(),
+                    clip_idx,
+                    position_ticks: state_clone.position_ticks,
+                    blend: state_clone
+                        .blend
+                        .as_ref()
+                        .map(|b| (b, b.elapsed_ticks, b.duration_ticks)),
+                };
+                evaluate_rig_poses_dense(rig, target, dense, poses, true)?;
+                commit_rig_state_insert_dense(world, handle, state_clone, poses, dense.joints)?;
+                return Ok(None);
+            }
+        }
         // Still validate live rig on inactive/paused rigs to preserve strict validation parity.
+        let rig = world.get_by_handle::<Rig>(handle).unwrap();
         validate_rig_with_dense(rig, dense.joints, dense.clip_bindings)?;
         return Ok(None);
     }
-    Ok(Some(compute_rig_step(handle, rig, state)?))
+
+    let mut step = compute_rig_step(handle, rig, state)?;
+    if let Some((id, prev_lod, decision)) = lod_eval {
+        step.evaluate_pose = decision.evaluate_pose;
+        let rig_has_modifiers = flags.has_ik && crate::ik::has_modifiers_read(world, &id)?;
+        let next_lod = next_lod_state(
+            prev_lod.as_ref(),
+            decision,
+            tick,
+            decision.evaluate_pose || was_uninitialized,
+            !decision.evaluate_pose,
+            rig_has_modifiers && !decision.evaluate_secondary_solvers,
+        );
+        write_lod_state_engine(world, handle, &id, next_lod)?;
+        if !step.evaluate_pose {
+            let rig = world.get_by_handle::<Rig>(handle).unwrap();
+            validate_rig_with_dense(rig, dense.joints, dense.clip_bindings)?;
+        }
+    }
+    Ok(Some(step))
+}
+
+fn commit_rig_step_skipped_dense(world: &mut EngineWorld, step: &PendingRigStep) {
+    let current = world.get_mut_by_handle::<RigState>(step.handle).unwrap();
+    apply_step_to_state(current, step);
 }
 
 fn eval_step_target<'a>(cur_state: &'a RigState, step: &PendingRigStep) -> RigEvalTarget<'a> {
@@ -1189,6 +1469,22 @@ pub(super) fn update_with_mode(world: &mut EngineWorld, parallel: bool) -> Resul
     }
     let has_activation = world.has_activation_overrides();
     let has_ik = has_any_ik(world);
+    let has_lod = world.has_component_type::<AnimationLod>();
+    let lod_focus = if has_lod {
+        let focus = world.resource::<AnimationLodFocus>().cloned();
+        if let Some(f) = &focus {
+            validate_animation_lod_focus(f)?;
+        }
+        focus
+    } else {
+        None
+    };
+    let flags = RigStepFlags {
+        has_activation,
+        has_ik,
+        has_lod,
+        lod_focus: lod_focus.as_ref(),
+    };
     let mut update_scratch = RIG_UPDATE_SCRATCH.with(|cell| {
         cell.try_borrow_mut()
             .map(|mut s| std::mem::take(&mut *s))
@@ -1217,24 +1513,34 @@ pub(super) fn update_with_mode(world: &mut EngineWorld, parallel: bool) -> Resul
                     handle,
                     dense,
                     &mut update_scratch.poses,
-                    has_activation,
+                    &flags,
                 )?
                 else {
                     continue;
                 };
-                {
-                    let rig = world.get_by_handle::<Rig>(handle).unwrap();
-                    let cur_state = world.get_by_handle::<RigState>(handle).unwrap();
-                    let target = eval_step_target(cur_state, &step);
-                    evaluate_rig_poses_dense(rig, target, dense, &mut update_scratch.poses, true)?;
+                if step.evaluate_pose {
+                    {
+                        let rig = world.get_by_handle::<Rig>(handle).unwrap();
+                        let cur_state = world.get_by_handle::<RigState>(handle).unwrap();
+                        let target = eval_step_target(cur_state, &step);
+                        evaluate_rig_poses_dense(
+                            rig,
+                            target,
+                            dense,
+                            &mut update_scratch.poses,
+                            true,
+                        )?;
+                    }
+                    commit_rig_step_in_place_dense(
+                        world,
+                        &step,
+                        &update_scratch.poses,
+                        dense.joints,
+                        has_ik,
+                    )?;
+                } else {
+                    commit_rig_step_skipped_dense(world, &step);
                 }
-                commit_rig_step_in_place_dense(
-                    world,
-                    &step,
-                    &update_scratch.poses,
-                    dense.joints,
-                    has_ik,
-                )?;
                 finish_rig_events(world, step.events)?;
             }
             return Ok(());
@@ -1244,64 +1550,75 @@ pub(super) fn update_with_mode(world: &mut EngineWorld, parallel: bool) -> Resul
         let mut pending = Vec::with_capacity(rig_count);
         for &handle in rig_handles {
             let dense = dense_table.rig_view_for_handle(handle);
-            if let Some(step) = prepare_rig_step_dense(
-                world,
-                handle,
-                dense,
-                &mut update_scratch.poses,
-                has_activation,
-            )? {
+            if let Some(step) =
+                prepare_rig_step_dense(world, handle, dense, &mut update_scratch.poses, &flags)?
+            {
                 pending.push(step);
             }
         }
         if pending.is_empty() {
             return Ok(());
         }
-        if pending.len() < PARALLEL_RIG_THRESHOLD {
+        let eval_indices: Vec<usize> = pending
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, step)| step.evaluate_pose.then_some(idx))
+            .collect();
+        if eval_indices.len() < PARALLEL_RIG_THRESHOLD {
             for step in pending {
-                let dense = dense_table.rig_view_for_handle(step.handle);
-                {
-                    let rig = world.get_by_handle::<Rig>(step.handle).unwrap();
-                    let cur_state = world.get_by_handle::<RigState>(step.handle).unwrap();
-                    let target = eval_step_target(cur_state, &step);
-                    evaluate_rig_poses_dense(rig, target, dense, &mut update_scratch.poses, true)?;
+                if step.evaluate_pose {
+                    let dense = dense_table.rig_view_for_handle(step.handle);
+                    {
+                        let rig = world.get_by_handle::<Rig>(step.handle).unwrap();
+                        let cur_state = world.get_by_handle::<RigState>(step.handle).unwrap();
+                        let target = eval_step_target(cur_state, &step);
+                        evaluate_rig_poses_dense(
+                            rig,
+                            target,
+                            dense,
+                            &mut update_scratch.poses,
+                            true,
+                        )?;
+                    }
+                    commit_rig_step_in_place_dense(
+                        world,
+                        &step,
+                        &update_scratch.poses,
+                        dense.joints,
+                        has_ik,
+                    )?;
+                } else {
+                    commit_rig_step_skipped_dense(world, &step);
                 }
-                commit_rig_step_in_place_dense(
-                    world,
-                    &step,
-                    &update_scratch.poses,
-                    dense.joints,
-                    has_ik,
-                )?;
                 finish_rig_events(world, step.events)?;
             }
             return Ok(());
         }
 
-        // Phase 2: validate and evaluate independent rig poses concurrently into reused pose_slots.
-        if update_scratch.pose_slots.len() < pending.len() {
+        // Phase 2: validate and evaluate active rig poses concurrently into reused pose_slots.
+        if update_scratch.pose_slots.len() < eval_indices.len() {
             update_scratch
                 .pose_slots
-                .resize_with(pending.len(), Vec::new);
+                .resize_with(eval_indices.len(), Vec::new);
         }
         {
-            let mut inputs = Vec::with_capacity(pending.len());
-            for step in &pending {
+            let mut inputs = Vec::with_capacity(eval_indices.len());
+            for &idx in &eval_indices {
+                let step = &pending[idx];
                 let rig = world
                     .get_by_handle::<Rig>(step.handle)
                     .ok_or("Entity has no rig")?;
                 let cur_state = world.get_by_handle::<RigState>(step.handle).unwrap();
                 let dense = dense_table.rig_view_for_handle(step.handle);
-                inputs.push((rig, cur_state, dense));
+                inputs.push((idx, rig, cur_state, dense));
             }
             crate::parallel::try_for_each_chunk_mut(
-                &mut update_scratch.pose_slots[..pending.len()],
+                &mut update_scratch.pose_slots[..eval_indices.len()],
                 1,
                 |start, out_chunk| {
                     for (offset, poses) in out_chunk.iter_mut().enumerate() {
-                        let idx = start + offset;
+                        let (idx, rig, cur_state, dense) = inputs[start + offset];
                         let step = &pending[idx];
-                        let (rig, cur_state, dense) = inputs[idx];
                         let target = eval_step_target(cur_state, step);
                         evaluate_rig_poses_dense(rig, target, dense, poses, true)?;
                     }
@@ -1311,10 +1628,16 @@ pub(super) fn update_with_mode(world: &mut EngineWorld, parallel: bool) -> Resul
         }
 
         // Phase 3: sequential IK modifiers, world writes, and event emission in canonical handle order.
-        for (idx, step) in pending.into_iter().enumerate() {
-            let dense = dense_table.rig_view_for_handle(step.handle);
-            let poses = &update_scratch.pose_slots[idx];
-            commit_rig_step_in_place_dense(world, &step, poses, dense.joints, has_ik)?;
+        let mut eval_cursor = 0usize;
+        for step in pending {
+            if step.evaluate_pose {
+                let dense = dense_table.rig_view_for_handle(step.handle);
+                let poses = &update_scratch.pose_slots[eval_cursor];
+                eval_cursor += 1;
+                commit_rig_step_in_place_dense(world, &step, poses, dense.joints, has_ik)?;
+            } else {
+                commit_rig_step_skipped_dense(world, &step);
+            }
             finish_rig_events(world, step.events)?;
         }
         Ok(())

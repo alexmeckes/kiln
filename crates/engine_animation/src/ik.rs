@@ -500,6 +500,15 @@ pub(crate) struct PreparedModifiers {
     body: Vec<(String, crate::FullBodyIkState)>,
 }
 impl PreparedModifiers {
+    pub(crate) fn empty() -> Self {
+        Self {
+            ik: Vec::new(),
+            feet: Vec::new(),
+            constraints: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
     pub(crate) fn commit(self, world: &mut EngineWorld) -> Result<(), String> {
         for (id, state) in self.body {
             world.insert(&id, state)?;
@@ -540,16 +549,23 @@ pub(crate) fn prepare_sample<W: crate::world_read::AnimWorldRead>(
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<PreparedModifiers, String> {
+    prepare_sample_with_tier(world, rig, poses, None)
+}
+
+pub(crate) fn prepare_sample_with_tier<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    rig: &str,
+    poses: &mut BTreeMap<String, Transform>,
+    tier_override: Option<crate::AnimationLodTier>,
+) -> Result<PreparedModifiers, String> {
+    if crate::animation_lod::secondary_solvers_disabled_with_tier(world, rig, tier_override)? {
+        return Ok(PreparedModifiers::empty());
+    }
     let has_two_bone = world.has_component_type::<TwoBoneIk>();
     let has_full_body = world.has_component_type::<crate::FullBodyIk>();
     let has_constraints = world.has_component_type::<crate::JointConstraint>();
     if !has_two_bone && !has_full_body && !has_constraints {
-        return Ok(PreparedModifiers {
-            ik: Vec::new(),
-            feet: Vec::new(),
-            constraints: Vec::new(),
-            body: Vec::new(),
-        });
+        return Ok(PreparedModifiers::empty());
     }
     let mut ik = Vec::new();
     let mut feet = Vec::new();
@@ -563,7 +579,9 @@ pub(crate) fn prepare_sample<W: crate::world_read::AnimWorldRead>(
             let mut inputs = Vec::with_capacity(definitions.len());
             for (id, definition) in definitions {
                 let mut input = sample_input(world, &definition)?;
-                if let Some(foot) = crate::foot_plant::prepare(world, &id, &mut input)? {
+                if let Some(foot) =
+                    crate::foot_plant::prepare(world, &id, &mut input, tier_override)?
+                {
                     feet.push((id.clone(), foot));
                 }
                 inputs.push((id, input));
@@ -575,12 +593,12 @@ pub(crate) fn prepare_sample<W: crate::world_read::AnimWorldRead>(
         }
     }
     let body = if has_full_body {
-        crate::full_body_ik::prepare(world, rig, poses)?
+        crate::full_body_ik::prepare(world, rig, poses, tier_override)?
     } else {
         Vec::new()
     };
     let constraints = if has_constraints {
-        crate::pose_constraints::prepare(world, rig, poses)?
+        crate::pose_constraints::prepare(world, rig, poses, tier_override)?
     } else {
         Vec::new()
     };
@@ -598,6 +616,9 @@ pub(crate) fn validate_sample<W: crate::world_read::AnimWorldRead>(
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<(), String> {
+    if crate::animation_lod::secondary_solvers_disabled(world, rig)? {
+        return Ok(());
+    }
     let has_two_bone = world.has_component_type::<TwoBoneIk>();
     let has_full_body = world.has_component_type::<crate::FullBodyIk>();
     let has_constraints = world.has_component_type::<crate::JointConstraint>();
@@ -653,10 +674,7 @@ pub fn sample_pose_modifiers(world: &mut EngineWorld, rig: &str) -> Result<(), S
         crate::sample_rig(world, rig)
     }
 }
-pub(crate) fn owns_rig(world: &EngineWorld, rig: &str) -> bool {
-    owns_rig_read(world, rig).unwrap_or(false)
-}
-pub(crate) fn owns_rig_read<W: crate::world_read::AnimWorldRead>(
+pub(crate) fn has_modifiers_read<W: crate::world_read::AnimWorldRead>(
     world: &W,
     rig: &str,
 ) -> Result<bool, String> {
@@ -675,6 +693,18 @@ pub(crate) fn owns_rig_read<W: crate::world_read::AnimWorldRead>(
         }
     })?;
     Ok(found)
+}
+pub(crate) fn owns_rig(world: &EngineWorld, rig: &str) -> bool {
+    owns_rig_read(world, rig).unwrap_or(false)
+}
+pub(crate) fn owns_rig_read<W: crate::world_read::AnimWorldRead>(
+    world: &W,
+    rig: &str,
+) -> Result<bool, String> {
+    if crate::animation_lod::secondary_solvers_disabled(world, rig)? {
+        return Ok(false);
+    }
+    has_modifiers_read(world, rig)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if world.has_component_type::<TwoBoneIk>() {

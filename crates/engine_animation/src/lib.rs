@@ -5,6 +5,7 @@
 pub mod animation;
 pub mod animation_blend;
 pub mod animation_controller;
+pub mod animation_lod;
 pub mod animation_machine;
 pub mod animation_observations;
 pub mod foot_plant;
@@ -28,6 +29,7 @@ pub(crate) mod parallel {
 pub use animation::*;
 pub use animation_blend::*;
 pub use animation_controller::*;
+pub use animation_lod::*;
 pub use animation_machine::*;
 pub use animation_observations::{
     ANIMATION_OBSERVATIONS, AnimationObservationFrame, AnimationObservationStream,
@@ -120,6 +122,12 @@ pub mod __animation_internal {
     }
     pub fn rig_validate_world(world: &EngineWorld) -> Result<(), String> {
         crate::rig::validate_world(world)
+    }
+    pub fn animation_lod_register(builder: &mut EngineBuilder) -> Result<(), String> {
+        crate::animation_lod::register(builder)
+    }
+    pub fn animation_lod_validate_world(world: &EngineWorld) -> Result<(), String> {
+        crate::animation_lod::validate_world(world)
     }
     pub fn morph_animation_register(builder: &mut EngineBuilder) -> Result<(), String> {
         crate::morph_animation::register(builder)

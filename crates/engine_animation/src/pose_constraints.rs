@@ -326,7 +326,11 @@ pub(crate) fn prepare<W: crate::world_read::AnimWorldRead>(
     world: &W,
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
+    tier_override: Option<crate::AnimationLodTier>,
 ) -> Result<Vec<(String, JointConstraintState)>, String> {
+    if crate::animation_lod::secondary_solvers_disabled_with_tier(world, rig, tier_override)? {
+        return Ok(Vec::new());
+    }
     let definitions = definitions(world)?;
     if !definitions.iter().any(|(_, c)| c.rig == rig) {
         return Ok(Vec::new());
@@ -377,6 +381,9 @@ pub(crate) fn replay<W: crate::world_read::AnimWorldRead>(
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<(), String> {
+    if crate::animation_lod::secondary_solvers_disabled(world, rig)? {
+        return Ok(());
+    }
     let definitions = definitions(world)?;
     if !definitions.iter().any(|(_, c)| c.rig == rig) {
         return Ok(());
