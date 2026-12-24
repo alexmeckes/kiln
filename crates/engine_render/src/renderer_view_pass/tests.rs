@@ -3586,4 +3586,38 @@ fn wave17_msaa_4x_hdr_sky_shadows_ssao_and_outlines_zero_validation_errors() {
         renderer.fault.lock().unwrap().is_none(),
         "resizing with 4x MSAA active must emit zero wgpu validation errors"
     );
+
+    // Pass 4: Combine all Wave 17 features together: 4x MSAA + HDR + sky + shadows + SSAO
+    // + Bokeh DoF + depth-raymarched contact shadows + backlit translucency + refractive transmission.
+    {
+        let rp = entities[0].render_pipeline.as_mut().unwrap();
+        rp.post.dof = engine_model::DofSettings {
+            enabled: true,
+            focus_distance: 6.0,
+            focus_range: 3.0,
+            max_blur: 4.0,
+        };
+        rp.post.contact_shadows = engine_model::ContactShadowSettings {
+            enabled: true,
+            length: 0.6,
+            thickness: 0.1,
+            intensity: 0.8,
+        };
+    }
+    entities[1].material_features.as_mut().unwrap().translucency = 0.65;
+    {
+        let glass_mat = entities[2].material_features.as_mut().unwrap();
+        glass_mat.transmission = 0.85;
+        glass_mat.ior = 1.52;
+    }
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let frame4 = renderer.capture_rgba().unwrap();
+    assert_ne!(
+        frame4.rgba, frame3.rgba,
+        "enabling DoF, contact shadows, translucency, and transmission must visibly update the frame"
+    );
+    assert!(
+        renderer.fault.lock().unwrap().is_none(),
+        "all Wave 17 features combined must emit zero wgpu validation errors"
+    );
 }

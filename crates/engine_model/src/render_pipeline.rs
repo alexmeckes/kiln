@@ -11,7 +11,9 @@ mod views;
 
 use crate::pixel_mode::{PixelSettings, validate_pixel_rect};
 use authored_validation::validate_authored_numbers;
-pub use post_process::{BloomSettings, PostProcessSettings, SsaoSettings};
+pub use post_process::{
+    BloomSettings, ContactShadowSettings, DofSettings, PostProcessSettings, SsaoSettings,
+};
 pub(crate) use registration::register;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

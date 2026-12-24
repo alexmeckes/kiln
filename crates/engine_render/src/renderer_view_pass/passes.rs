@@ -140,6 +140,8 @@ impl SceneRenderer {
             self.draw_cutout_prepass(&mut pass, ctx.cutout_batches, outlines.normals.is_some());
             self.outline_pass_count += 1;
         } else if (ctx.settings.ssao.enabled && ctx.settings.ssao.intensity > 0.)
+            || (ctx.settings.dof.enabled && ctx.settings.dof.max_blur > 0.)
+            || (ctx.settings.contact_shadows.enabled && ctx.settings.contact_shadows.intensity > 0.)
             || ctx.target.effects.is_some()
             || (ctx.target.depth_msaa.is_some() && ctx.has_debug_lines)
             || ctx.trail_needs_soft_depth
@@ -792,14 +794,24 @@ impl SceneRenderer {
             }
             self.post_pass_count += post_materials.len();
         }
-        let ssao_camera = (settings.ssao.enabled && settings.ssao.intensity > 0.).then(|| {
-            tone::SsaoCamera::from_view(
-                &self.effective_camera(),
-                target.size,
-                self.soft_depth_projection(target.size),
+        let needs_depth_post = (settings.ssao.enabled && settings.ssao.intensity > 0.)
+            || (settings.dof.enabled && settings.dof.max_blur > 0.)
+            || (settings.contact_shadows.enabled && settings.contact_shadows.intensity > 0.);
+        let (ssao_camera, post_vp) = if needs_depth_post {
+            let projection = self.soft_depth_projection(target.size);
+            (
+                Some(tone::SsaoCamera::from_view(
+                    &self.effective_camera(),
+                    target.size,
+                    projection,
+                )),
+                Some(projection.to_cols_array_2d()),
             )
-        });
-        self.post_pass_count += self.post_passes.tone.process(
+        } else {
+            (None, None)
+        };
+        let sun_dir = (-self.light_direction).normalize_or_zero().to_array();
+        self.post_pass_count += self.post_passes.tone.process_with_lighting(
             &self.queue,
             encoder,
             &target.post,
@@ -811,6 +823,8 @@ impl SceneRenderer {
                 grade: self.grade.as_ref(),
                 ssao_camera,
             },
+            sun_dir,
+            post_vp,
         );
         let has_overlay_lines = line_counts.debug_depth_end > line_counts.editor_count
             || line_counts.editor_count > line_counts.grid_count
