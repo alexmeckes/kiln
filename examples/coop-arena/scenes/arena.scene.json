@@ -1,0 +1,560 @@
+{
+  "schema_version": 1,
+  "id": "70000000-0000-4000-8000-000000000000",
+  "label": "Co-op Crystal Arena",
+  "entities": {
+    "70000000-0000-4000-8000-000000000001": {
+      "label": "Arena Director",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, 0.0, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [1.0, 1.0, 1.0]
+        },
+        "engine.follow_camera@1": {
+          "target": "70000000-0000-4000-8000-000000000002",
+          "distance": 19.5,
+          "pitch": 0.78,
+          "yaw": 0.0,
+          "offset": [0.0, 0.85, 0.0],
+          "follow_factor": 0.2,
+          "enabled": true
+        },
+        "engine.camera_shake3d@1": {
+          "active": true,
+          "decay": 2.6,
+          "frequency": 22.0,
+          "max_angle": 0.02,
+          "max_offset": [0.25, 0.18, 0.14],
+          "seed": 42,
+          "trauma": 0.0
+        },
+        "engine.input_map@1": {
+          "bindings": [
+            { "action": "move_left", "code": "KeyA", "kind": "keyboard", "value": 1 },
+            { "action": "move_right", "code": "KeyD", "kind": "keyboard", "value": 1 },
+            { "action": "move_up", "code": "KeyW", "kind": "keyboard", "value": 1 },
+            { "action": "move_down", "code": "KeyS", "kind": "keyboard", "value": 1 },
+            { "action": "dash", "code": "Space", "kind": "keyboard", "value": 1 },
+            { "action": "dash", "code": "ShiftLeft", "kind": "keyboard", "value": 1 },
+            { "action": "p2_move_left", "code": "ArrowLeft", "kind": "keyboard", "value": 1 },
+            { "action": "p2_move_right", "code": "ArrowRight", "kind": "keyboard", "value": 1 },
+            { "action": "p2_move_up", "code": "ArrowUp", "kind": "keyboard", "value": 1 },
+            { "action": "p2_move_down", "code": "ArrowDown", "kind": "keyboard", "value": 1 },
+            { "action": "p2_dash", "code": "ShiftRight", "kind": "keyboard", "value": 1 },
+            { "action": "p2_dash", "code": "Enter", "kind": "keyboard", "value": 1 }
+          ]
+        },
+        "engine.render_pipeline@1": {
+          "environment": {
+            "ambient": [0.2, 0.24, 0.36],
+            "clear_color": [0.05, 0.08, 0.15],
+            "exposure": 1.1,
+            "fog": {
+              "base_height": -0.5,
+              "height_falloff": 0.22,
+              "sun_scatter": 0.5
+            },
+            "fog_color": [0.14, 0.22, 0.4],
+            "fog_density": 0.015,
+            "hemisphere_ambient": 0.6,
+            "ibl_specular": 1.15,
+            "light_color": [4.3, 4.0, 3.7],
+            "light_direction": [-0.38, 0.86, 0.34],
+            "shadow": {
+              "bounds": { "center": [0.0, 1.0, 0.0], "radius": 16.0 },
+              "cascade_blend": 0.1,
+              "cascade_split": 0.35,
+              "cascades": 2,
+              "map_size": 1024,
+              "pcf_radius": 2.0,
+              "snap": true
+            },
+            "shadows": true,
+            "sky": {
+              "cloud_coverage": 0.28,
+              "cloud_density": 0.65,
+              "cloud_speed": 0.08,
+              "enabled": true,
+              "ground_color": [0.07, 0.1, 0.17],
+              "horizon_color": [0.2, 0.36, 0.64],
+              "sun_disc_intensity": 3.6,
+              "sun_disc_size": 1.35,
+              "zenith_color": [0.05, 0.11, 0.28]
+            },
+            "specular_aa": 0.75
+          },
+          "hdr": "auto",
+          "post": {
+            "bloom": {
+              "enabled": true,
+              "knee": 0.35,
+              "radius": 3.0,
+              "strength": 0.42,
+              "threshold": 1.0
+            },
+            "contrast": 1.05,
+            "dither": true,
+            "exposure": 1.05,
+            "fxaa": true,
+            "lut_preset": "cinematic_warm",
+            "saturation": 1.08,
+            "sharpen": 0.16,
+            "ssao": {
+              "bias": 0.025,
+              "enabled": true,
+              "intensity": 1.05,
+              "radius": 0.65
+            },
+            "tint": [1.0, 1.0, 1.0],
+            "tone_mapping": "agx",
+            "vignette": 0.18
+          },
+          "transparency": "sorted",
+          "views": []
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000002": {
+      "label": "Arena Floor",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, -0.35, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [18.0, 0.5, 14.0]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [0.1, 0.13, 0.21]
+        },
+        "engine.material@1": {
+          "color": [0.1, 0.13, 0.21],
+          "emissive": [0.01, 0.02, 0.04],
+          "metallic": 0.22,
+          "roughness": 0.72
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000003": {
+      "label": "North Wall",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, 0.45, -7.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [18.2, 0.9, 0.35]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [0.15, 0.58, 0.88]
+        },
+        "engine.material@1": {
+          "color": [0.15, 0.58, 0.88],
+          "emissive": [0.18, 0.65, 1.15],
+          "metallic": 0.35,
+          "roughness": 0.32
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000004": {
+      "label": "South Wall",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, 0.45, 7.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [18.2, 0.9, 0.35]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [0.15, 0.58, 0.88]
+        },
+        "engine.material@1": {
+          "color": [0.15, 0.58, 0.88],
+          "emissive": [0.18, 0.65, 1.15],
+          "metallic": 0.35,
+          "roughness": 0.32
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000005": {
+      "label": "West Wall",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [-9.0, 0.45, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.35, 0.9, 14.0]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [0.18, 0.78, 0.95]
+        },
+        "engine.material@1": {
+          "color": [0.18, 0.78, 0.95],
+          "emissive": [0.2, 0.85, 1.2],
+          "metallic": 0.35,
+          "roughness": 0.3
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000006": {
+      "label": "East Wall",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [9.0, 0.45, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.35, 0.9, 14.0]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [0.95, 0.46, 0.24]
+        },
+        "engine.material@1": {
+          "color": [0.95, 0.46, 0.24],
+          "emissive": [1.15, 0.48, 0.2],
+          "metallic": 0.35,
+          "roughness": 0.3
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000007": {
+      "label": "Center_Bridge",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, 0.08, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [3.2, 0.22, 3.6]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [0.32, 0.38, 0.56]
+        },
+        "engine.material@1": {
+          "color": [0.32, 0.38, 0.56],
+          "emissive": [0.22, 0.44, 0.85],
+          "metallic": 0.45,
+          "roughness": 0.35
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "environment"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "span": 3.4, "speed": 1.1 },
+          "source": "let t = tick() * dt() * get_param(\"speed\", 1.1);\nlet z = sin(t) * get_param(\"span\", 3.4);\nset_pos(0.0, 0.08, z);\nlet pulse = 0.2 + abs(sin(t)) * 0.45;\nset_emissive(0.18, 0.42 + pulse * 0.4, 0.85 + pulse * 0.5);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000010": {
+      "label": "Player_Host",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [-4.0, 0.75, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.85, 1.0, 0.85]
+        },
+        "engine.shape@1": {
+          "kind": "capsule",
+          "color": [0.18, 0.92, 1.0]
+        },
+        "engine.material@1": {
+          "color": [0.18, 0.92, 1.0],
+          "emissive": [0.25, 0.95, 1.45],
+          "metallic": 0.25,
+          "roughness": 0.28
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "player"
+        },
+        "engine.network_owner@1": {
+          "peer": "host"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 4096,
+          "params": {
+            "speed": 6.5,
+            "dash_mult": 2.6,
+            "bound_x": 8.1,
+            "bound_z": 6.1
+          },
+          "source": "if tick() == 0 {\n  game_set(\"score\", 0);\n  game_set(\"host_score\", 0);\n  game_set(\"guest_score\", 0);\n  game_set(\"beacons_collected\", 0);\n  game_set(\"beacons_target\", 6);\n  game_set(\"status\", \"playing\");\n  set_var(\"dash_ticks\", 0);\n}\ngame_set(\"tick\", tick());\nlet dash_ticks = get_var_or(\"dash_ticks\", 0);\nif input_pressed(\"dash\") && cooldown_ready(\"host_dash\", 24) {\n  dash_ticks = 7;\n  trigger_camera_shake(0.18);\n  emit_event(\"host_dash\", tick());\n}\nlet speed = get_param(\"speed\", 6.5);\nlet mult = 1.0;\nif dash_ticks > 0 {\n  mult = get_param(\"dash_mult\", 2.6);\n  dash_ticks = dash_ticks - 1;\n  set_emissive(0.7, 2.2, 2.6);\n} else {\n  set_emissive(0.25, 0.95, 1.45);\n}\nset_var(\"dash_ticks\", dash_ticks);\nlet mx = input_axis(\"move_left\", \"move_right\");\nlet mz = input_axis(\"move_up\", \"move_down\");\nlet len_sq = mx * mx + mz * mz;\nif len_sq > 1.0 {\n  let inv = 1.0 / sqrt(len_sq);\n  mx = mx * inv;\n  mz = mz * inv;\n}\nmove_by(mx * speed * mult * dt(), 0.0, mz * speed * mult * dt());\nlet bx = get_param(\"bound_x\", 8.1);\nlet bz = get_param(\"bound_z\", 6.1);\nset_pos(clamp(get_pos_x(), -bx, bx), 0.75, clamp(get_pos_z(), -bz, bz));\nlet beacon = find_nearest_entity(\"Beacon_\", 1.15);\nif beacon != null && is_active(beacon) {\n  set_visible(beacon, false);\n  set_active(beacon, false);\n  let collected = game_add(\"beacons_collected\", 1);\n  game_add(\"host_score\", 100);\n  game_add(\"score\", 100);\n  emit_event(\"beacon_collected\", collected);\n  if collected >= game_get(\"beacons_target\", 6) {\n    game_set(\"status\", \"cleared\");\n    emit_event(\"arena_cleared\", game_get(\"score\", 0));\n  }\n}\nlet hud = find_entity_by_label(\"HUD_Status\");\nif hud != null {\n  let line = \"CO-OP ARENA | TEAM: \" + str(game_get(\"score\", 0)) + \" (HOST \" + str(game_get(\"host_score\", 0)) + \" / GUEST \" + str(game_get(\"guest_score\", 0)) + \") | BEACONS: \" + str(game_get(\"beacons_collected\", 0)) + \"/6 | \" + str(game_get(\"status\", \"playing\"));\n  set_ui_text(hud, line);\n}\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000011": {
+      "label": "Player_Guest",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [4.0, 0.75, 0.0],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.85, 1.0, 0.85]
+        },
+        "engine.shape@1": {
+          "kind": "capsule",
+          "color": [1.0, 0.56, 0.22]
+        },
+        "engine.material@1": {
+          "color": [1.0, 0.56, 0.22],
+          "emissive": [1.45, 0.62, 0.22],
+          "metallic": 0.25,
+          "roughness": 0.28
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "player"
+        },
+        "engine.network_owner@1": {
+          "peer": "guest"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 4096,
+          "params": {
+            "speed": 6.5,
+            "dash_mult": 2.6,
+            "bound_x": 8.1,
+            "bound_z": 6.1
+          },
+          "source": "if tick() == 0 {\n  set_var(\"dash_ticks\", 0);\n}\nlet dash_ticks = get_var_or(\"dash_ticks\", 0);\nif input_pressed(\"p2_dash\") && cooldown_ready(\"guest_dash\", 24) {\n  dash_ticks = 7;\n  trigger_camera_shake(0.18);\n  emit_event(\"guest_dash\", tick());\n}\nlet speed = get_param(\"speed\", 6.5);\nlet mult = 1.0;\nif dash_ticks > 0 {\n  mult = get_param(\"dash_mult\", 2.6);\n  dash_ticks = dash_ticks - 1;\n  set_emissive(2.5, 1.15, 0.35);\n} else {\n  set_emissive(1.45, 0.62, 0.22);\n}\nset_var(\"dash_ticks\", dash_ticks);\nlet mx = input_axis(\"p2_move_left\", \"p2_move_right\");\nlet mz = input_axis(\"p2_move_up\", \"p2_move_down\");\nlet len_sq = mx * mx + mz * mz;\nif len_sq > 1.0 {\n  let inv = 1.0 / sqrt(len_sq);\n  mx = mx * inv;\n  mz = mz * inv;\n}\nmove_by(mx * speed * mult * dt(), 0.0, mz * speed * mult * dt());\nlet bx = get_param(\"bound_x\", 8.1);\nlet bz = get_param(\"bound_z\", 6.1);\nset_pos(clamp(get_pos_x(), -bx, bx), 0.75, clamp(get_pos_z(), -bz, bz));\nlet beacon = find_nearest_entity(\"Beacon_\", 1.15);\nif beacon != null && is_active(beacon) {\n  set_visible(beacon, false);\n  set_active(beacon, false);\n  let collected = game_add(\"beacons_collected\", 1);\n  game_add(\"guest_score\", 100);\n  game_add(\"score\", 100);\n  emit_event(\"beacon_collected\", collected);\n  if collected >= game_get(\"beacons_target\", 6) {\n    game_set(\"status\", \"cleared\");\n    emit_event(\"arena_cleared\", game_get(\"score\", 0));\n  }\n}\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000021": {
+      "label": "Beacon_1",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [-5.5, 0.65, -3.6],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.55, 0.9, 0.55]
+        },
+        "engine.shape@1": {
+          "kind": "cylinder",
+          "color": [0.35, 1.0, 0.78]
+        },
+        "engine.material@1": {
+          "color": [0.35, 1.0, 0.78],
+          "emissive": [0.45, 1.5, 1.1],
+          "metallic": 0.4,
+          "roughness": 0.2
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "phase": 0.0 },
+          "source": "let t = tick() * dt() * 2.8 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.65 + sin(t) * 0.14, get_pos_z());\nset_rotation(t);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000022": {
+      "label": "Beacon_2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [-5.5, 0.65, 3.6],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.55, 0.9, 0.55]
+        },
+        "engine.shape@1": {
+          "kind": "cylinder",
+          "color": [0.35, 1.0, 0.78]
+        },
+        "engine.material@1": {
+          "color": [0.35, 1.0, 0.78],
+          "emissive": [0.45, 1.5, 1.1],
+          "metallic": 0.4,
+          "roughness": 0.2
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "phase": 1.0 },
+          "source": "let t = tick() * dt() * 2.8 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.65 + sin(t) * 0.14, get_pos_z());\nset_rotation(t);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000023": {
+      "label": "Beacon_3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, 0.75, -4.4],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.6, 0.95, 0.6]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [1.0, 0.88, 0.28]
+        },
+        "engine.material@1": {
+          "color": [1.0, 0.88, 0.28],
+          "emissive": [1.55, 1.25, 0.3],
+          "metallic": 0.45,
+          "roughness": 0.18
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "phase": 2.0 },
+          "source": "let t = tick() * dt() * 2.8 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.75 + sin(t) * 0.16, get_pos_z());\nset_rotation(t);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000024": {
+      "label": "Beacon_4",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0.0, 0.75, 4.4],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.6, 0.95, 0.6]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [1.0, 0.88, 0.28]
+        },
+        "engine.material@1": {
+          "color": [1.0, 0.88, 0.28],
+          "emissive": [1.55, 1.25, 0.3],
+          "metallic": 0.45,
+          "roughness": 0.18
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "phase": 3.0 },
+          "source": "let t = tick() * dt() * 2.8 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.75 + sin(t) * 0.16, get_pos_z());\nset_rotation(t);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000025": {
+      "label": "Beacon_5",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [5.5, 0.65, -3.6],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.55, 0.9, 0.55]
+        },
+        "engine.shape@1": {
+          "kind": "cylinder",
+          "color": [1.0, 0.44, 0.82]
+        },
+        "engine.material@1": {
+          "color": [1.0, 0.44, 0.82],
+          "emissive": [1.5, 0.5, 1.15],
+          "metallic": 0.4,
+          "roughness": 0.2
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "phase": 4.0 },
+          "source": "let t = tick() * dt() * 2.8 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.65 + sin(t) * 0.14, get_pos_z());\nset_rotation(t);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000026": {
+      "label": "Beacon_6",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [5.5, 0.65, 3.6],
+          "rotation": [0.0, 0.0, 0.0, 1.0],
+          "scale": [0.55, 0.9, 0.55]
+        },
+        "engine.shape@1": {
+          "kind": "cylinder",
+          "color": [1.0, 0.44, 0.82]
+        },
+        "engine.material@1": {
+          "color": [1.0, 0.44, 0.82],
+          "emissive": [1.5, 0.5, 1.15],
+          "metallic": 0.4,
+          "roughness": 0.2
+        },
+        "engine.presentation@1": {
+          "active": true,
+          "role": "collectible"
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 512,
+          "params": { "phase": 5.0 },
+          "source": "let t = tick() * dt() * 2.8 + get_param(\"phase\", 0.0);\nset_pos(get_pos_x(), 0.65 + sin(t) * 0.14, get_pos_z());\nset_rotation(t);\n"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000040": {
+      "label": "HUD_Status",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "text",
+          "text": "CO-OP ARENA | TEAM: 0 (HOST 0 / GUEST 0) | BEACONS: 0/6 | playing",
+          "rect": [16.0, 16.0, 680.0, 34.0],
+          "anchor": "top_left",
+          "color": [0.96, 0.99, 1.0, 1.0],
+          "background": [0.05, 0.08, 0.15, 0.78],
+          "font_size": 18.0,
+          "visible": true,
+          "z_index": 20,
+          "action": null,
+          "binding": null,
+          "fit_viewport": true
+        }
+      }
+    }
+  }
+}

@@ -27,8 +27,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+#[path = "collab_jam.rs"]
+pub mod collab_jam;
+pub use collab_jam::{
+    CollabJamArgs, CollabPlayArgs, StartedCollabJam, derive_coop_ticket, run_jam_until,
+    run_play_until, start_jam, write_peer_coop_ticket_file,
+};
+
 const DEFAULT_TICKET_RELATIVE_PATH: &str = ".engine/collab.ticket";
-const PRESENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+pub(crate) const PRESENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, clap::Args)]
 pub struct CollabArgs {
@@ -44,6 +51,10 @@ pub enum CollabCommand {
     Relay(CollabRelayArgs),
     /// Join a collaborative hub and mirror scenes and SHA-256 assets locally.
     Join(CollabJoinArgs),
+    /// Start a 1-command co-op jam host (collab hub + optional relay + hot-reload co-op server + `kiln play`).
+    Jam(CollabJamArgs),
+    /// Join a 1-command co-op jam as a guest (live mirror sync + derived co-op ticket + `kiln play`).
+    Play(CollabPlayArgs),
     /// Fetch live collaborative hub status (connected actors, claims, asset jobs, scenes, head seq).
     Status(CollabStatusArgs),
     /// Acquire a soft advisory entity claim on the collaborative hub.
@@ -277,6 +288,10 @@ pub fn run(args: CollabArgs) -> Result<Value, CliError> {
         }
         CollabCommand::Join(join_args) => {
             run_join_until(join_args, Arc::new(AtomicBool::new(false)))
+        }
+        CollabCommand::Jam(jam_args) => run_jam_until(jam_args, Arc::new(AtomicBool::new(false))),
+        CollabCommand::Play(play_args) => {
+            run_play_until(play_args, Arc::new(AtomicBool::new(false)))
         }
         CollabCommand::Status(status_args) => status(&status_args.project),
         CollabCommand::Claim(claim_args) => claim(
