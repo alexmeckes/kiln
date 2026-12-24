@@ -480,6 +480,29 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
         },
     );
 
+    // Co-op camera mode badge appends compact cam=3P / cam=1P / cam=SCENE on the HUD line
+    for tag in ["3P", "1P", "SCENE"] {
+        let mut hud = PreparedPerfHud::default();
+        assert!(hud.prepare_into(
+            size,
+            &perf,
+            12,
+            PerfHudStats {
+                coop: Some(&stats),
+                coop_camera: Some(tag),
+                ..Default::default()
+            },
+        ));
+        let expected_suffix = format!(" cam={tag}");
+        assert!(
+            hud.active_lines()
+                .iter()
+                .any(|l| l.starts_with("COOP ALICE_01 ") && l.ends_with(&expected_suffix)),
+            "expected TCP co-op HUD line ending with {expected_suffix}, got {:?}",
+            hud.active_lines()
+        );
+    }
+
     // UDP + rollback HUD lines format cleanly and stamp additional glyph pixels
     let udp_stats = super::super::UdpCoopStats {
         connected: true,
@@ -526,6 +549,25 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
             udp_coop: Some(&udp_stats),
             ..Default::default()
         },
+    );
+    let mut udp_cam_hud = PreparedPerfHud::default();
+    assert!(udp_cam_hud.prepare_into(
+        size,
+        &perf,
+        12,
+        PerfHudStats {
+            udp_coop: Some(&udp_stats),
+            coop_camera: Some("1P"),
+            ..Default::default()
+        },
+    ));
+    assert!(
+        udp_cam_hud
+            .active_lines()
+            .iter()
+            .any(|l| l == "PKT S:125 R:121 OK cam=1P"),
+        "expected UDP co-op HUD line with cam=1P, got {:?}",
+        udp_cam_hud.active_lines()
     );
 
     // Hot-reload HUD line formats cleanly and stamps additional glyph pixels
@@ -1007,6 +1049,7 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
         frame: Some(render_stats),
         coop: Some(&coop),
         udp_coop: Some(&udp),
+        coop_camera: Some("3P"),
         hot_reload: Some(&reload),
     };
     assert!(hud.prepare_into([1280, 720], &perf, 64, full_stats));
@@ -1089,10 +1132,17 @@ fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and
         let u_stats = use_optional.then_some(&cur_udp);
         let r_stats = use_optional.then_some(&cur_reload);
 
+        let cam_tag = use_optional.then_some(match frame % 3 {
+            0 => "3P",
+            1 => "1P",
+            _ => "SCENE",
+        });
+
         let hud_stats = PerfHudStats {
             frame: f_stats,
             coop: c_stats,
             udp_coop: u_stats,
+            coop_camera: cam_tag,
             hot_reload: r_stats,
         };
         assert!(hud.prepare_into([1280, 720], &perf, (32 + frame) as usize, hud_stats));

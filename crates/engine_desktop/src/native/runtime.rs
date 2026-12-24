@@ -129,6 +129,13 @@ impl PlayerRuntime {
     pub fn is_coop(&self) -> bool {
         matches!(self, Self::Coop(_) | Self::UdpCoop(_))
     }
+    pub fn coop_peer(&self) -> Option<&str> {
+        match self {
+            Self::Coop(session) => Some(session.stats().peer.as_str()),
+            Self::UdpCoop(session) => Some(session.stats().peer.as_str()),
+            _ => None,
+        }
+    }
     pub fn coop_stats(&self) -> Option<&CoopStats> {
         match self {
             Self::Coop(session) => Some(session.stats()),

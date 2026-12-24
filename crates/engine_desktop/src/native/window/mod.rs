@@ -1,9 +1,9 @@
 use super::{
-    DesktopHostStats, DesktopVisualInterpolator, HotReloadStats, InterpolationConfig, Options,
-    PageLoader, PlayerRuntime, PresentModeOption, SceneHotReloader, TraceMode, WindowMode,
-    compute_alpha, count_events_at_tick, data_dir, dispatch_desktop_host_requests,
-    hot_reload::write_hot_reload_hud_line, resources::Resources, sprite_batch_texture_ids,
-    ui_upload::DesktopUiUpload,
+    CoopCameraController, DesktopHostStats, DesktopVisualInterpolator, HotReloadStats,
+    InterpolationConfig, Options, PageLoader, PlayerRuntime, PresentModeOption, SceneHotReloader,
+    TraceMode, WindowMode, compute_alpha, count_events_at_tick, data_dir,
+    dispatch_desktop_host_requests, hot_reload::write_hot_reload_hud_line, resources::Resources,
+    sprite_batch_texture_ids, ui_upload::DesktopUiUpload,
 };
 use crate::{
     Result, SaveStore, VerifiedPackage,
@@ -389,6 +389,7 @@ struct Player {
     pending: Option<PendingAdmission>,
     pending_record: Option<PendingRecord>,
     runtime: PlayerRuntime,
+    coop_camera: CoopCameraController,
     presentation: engine_runtime::presentation::PresentationHistory,
     interpolator: DesktopVisualInterpolator,
     presentation_alpha: f32,
@@ -657,6 +658,7 @@ pub(super) fn run(
     let capture_trace = script.is_some() || options.report.is_some();
     let strict_trace = script.is_some();
     let fixed_step_only = options.fixed_step_only || script.is_some();
+    let coop_camera = CoopCameraController::new(options.coop_camera.unwrap_or_default())?;
     let gpu_ui = Some(gpu_ui::GpuUiRenderer::for_renderer(&renderer));
     let mut player = Player {
         resources,
@@ -665,6 +667,7 @@ pub(super) fn run(
         pending: None,
         pending_record: None,
         runtime,
+        coop_camera,
         presentation: Default::default(),
         interpolator: DesktopVisualInterpolator::new(InterpolationConfig {
             fixed_step_only,

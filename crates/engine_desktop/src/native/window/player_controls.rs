@@ -257,6 +257,7 @@ impl Player {
         NativeUi::validate(self.runtime.engine().world())?;
         NativeInput::validate(self.runtime.engine().world())?;
         self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
+        self.coop_camera.reset_tracking();
         self.pixel_fit_stale = true;
         self.particle_trail_cache.clear_retaining_capacity();
         self.last_validated_input_key = None;
@@ -303,6 +304,10 @@ impl Player {
         }
         if down && !repeat && code == "F3" && !self.strict_trace {
             self.perf_overlay.toggle();
+            return Ok(());
+        }
+        if down && !repeat && code == "F4" && !self.strict_trace && self.runtime.is_coop() {
+            self.coop_camera.cycle_mode();
             return Ok(());
         }
         if down && !repeat && code == "F6" && !self.strict_trace && self.hot_reloader.is_some() {
@@ -545,7 +550,7 @@ impl Player {
             .world()
             .has_component_type::<engine_features::UiWorldAnchor>();
         let coop_presentation = self.runtime.coop_presentation();
-        let (coop_entities, coop_matrices, camera) = if let Some(coop) = coop_presentation {
+        let (coop_entities, coop_matrices, mut camera) = if let Some(coop) = coop_presentation {
             let camera = coop.camera(engine, self.presentation_alpha)?;
             if has_anchors {
                 let sample = coop.sample(engine, self.presentation_alpha, true)?;
@@ -581,6 +586,14 @@ impl Player {
             self.interpolator
                 .sample_entities(engine, self.presentation_alpha)?
         };
+        if let Some(local_peer) = self.runtime.coop_peer() {
+            camera = self.coop_camera.resolve_for_world(
+                engine.world(),
+                Some(entities),
+                local_peer,
+                camera.as_ref(),
+            )?;
+        }
         self.renderer.set_scene_camera(entities, camera);
         let projections = if has_anchors {
             let matrices_ref = coop_matrices.as_ref().or(local_matrices.as_ref());
@@ -657,6 +670,7 @@ impl Player {
                         frame: Some(stats),
                         coop: self.runtime.coop_stats(),
                         udp_coop: self.runtime.udp_coop_stats(),
+                        coop_camera: self.runtime.is_coop().then(|| self.coop_camera.hud_tag()),
                         hot_reload: self.hot_reloader.as_ref().map(SceneHotReloader::stats),
                     },
                 );
