@@ -11,6 +11,8 @@ pub(super) struct Rows {
     pub(super) base: Vec<RenderEntity>,
     pub(super) base_mirrors_published: bool,
     pub(super) index: DependencyIndex,
+    /// `EngineWorld::topology_token` at the commit for O(1) fast-restore topology checks.
+    pub(super) topology_token: Arc<crate::fast_snapshot::TopologyToken>,
     /// `EngineWorld::presentation_reset_epoch` at the commit.
     pub(super) reset_epoch: u64,
     /// `World` modifiers that ran at the commit: their output must be re-derived next step.
@@ -53,6 +55,8 @@ pub(super) struct PresentationScratch {
     pub(super) reuse_pool: Vec<RenderEntity>,
     /// Double-buffered `PerTick` staging rows for fail-atomic in-place rebuilds.
     pub(super) per_tick_staging: Vec<RenderEntity>,
+    /// Reusable entity-position scratch buffer for O(dirty) `Engine::fast_restore`.
+    pub(super) restore_positions: Vec<u32>,
 }
 
 impl Clone for PresentationScratch {
@@ -135,6 +139,7 @@ impl PresentationScratch {
             self.per_tick_staging.clear();
             self.per_tick_staging.shrink_to_fit();
         }
+        cap_presentation_vec(&mut self.restore_positions, cap);
     }
 
     /// Pop a pooled `RenderEntity` slot, preferring an exact entity-id match from the

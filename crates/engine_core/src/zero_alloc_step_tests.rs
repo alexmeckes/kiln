@@ -401,3 +401,134 @@ fn entity_affine_presentation_pool_keeps_heterogeneous_direct_compute_zero_alloc
     );
     assert_eq!(bytes, 0);
 }
+
+#[test]
+fn fast_snapshot_ring_steady_state_capture_is_zero_alloc_and_delta_restore_is_bit_exact() {
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_system(
+            SystemDescriptor::new("move_subset"),
+            |world: &mut EngineWorld, ctx: &TickContext| {
+                let phase = (ctx.tick as f32) * 0.125;
+                for idx in 0..8 {
+                    let h = world.handles()[idx];
+                    if let Some(t) = world.get_mut_by_handle::<Transform>(h) {
+                        t.translation[0] += 0.25 + idx as f32 * 0.01;
+                        t.translation[1] = phase;
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    let mesh_hash = "a".repeat(64);
+    let mut entities = BTreeMap::new();
+    for i in 0..128usize {
+        entities.insert(
+            format!("b1000000-0000-4000-8000-{:012}", i + 1),
+            EntityDef {
+                label: format!("Arena_{i:03}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        engine_model::TRANSFORM.to_owned(),
+                        json!(Transform {
+                            translation: [(i % 16) as f32, 0.0, (i / 16) as f32],
+                            ..Default::default()
+                        }),
+                    ),
+                    ("engine.mesh@1".to_owned(), json!({"asset": mesh_hash})),
+                    (
+                        "engine.material@1".to_owned(),
+                        json!({"color": [0.3, 0.5, 0.7], "roughness": 0.4, "metallic": 0.2}),
+                    ),
+                ]),
+            },
+        );
+    }
+    let scene = Scene {
+        schema_version: 1,
+        id: "b1000000-0000-4000-8000-000000000000".into(),
+        label: "FastSnapshotRingZeroAlloc".into(),
+        entities,
+    };
+    let mut engine = builder.build(scene, 99).unwrap();
+    engine
+        .set_validation_policy(ValidationPolicy::Periodic { every: 600 })
+        .unwrap();
+
+    let mut ring = FastSnapshotRing::new(8);
+    let mut expected_hashes = BTreeMap::new();
+    let mut expected_pres = BTreeMap::new();
+
+    // Fill ring and warm up past initial keyframe eviction so all ring slots hold recycled Deltas.
+    for _ in 0..18 {
+        let tick = ring.capture(&engine).unwrap();
+        expected_hashes.insert(tick, engine.state_hash().unwrap());
+        expected_pres.insert(tick, engine.presentation_ref().to_vec());
+        engine.step(InputState::default()).unwrap();
+    }
+
+    // Steady-state capture in a full ring must perform 0 heap allocations.
+    let (res, allocs, bytes) = count_thread_allocs(|| ring.capture(&engine));
+    res.unwrap();
+    assert_eq!(
+        allocs, 0,
+        "steady-state FastSnapshotRing::capture must perform 0 allocs (saw {allocs} allocs, {bytes} bytes)"
+    );
+    assert_eq!(bytes, 0);
+
+    // Measure across 8 consecutive step + capture cycles (counting only capture).
+    let mut total_capture_allocs = 0u64;
+    let mut total_capture_bytes = 0u64;
+    for _ in 0..8 {
+        engine.step(InputState::default()).unwrap();
+        let (tick_res, c_allocs, c_bytes) = count_thread_allocs(|| ring.capture(&engine));
+        let tick = tick_res.unwrap();
+        total_capture_allocs += c_allocs;
+        total_capture_bytes += c_bytes;
+        expected_hashes.insert(tick, engine.state_hash().unwrap());
+        expected_pres.insert(tick, engine.presentation_ref().to_vec());
+    }
+    assert_eq!(
+        total_capture_allocs, 0,
+        "8 consecutive steady-state FastSnapshotRing::capture calls must perform 0 allocs (saw {total_capture_allocs} allocs, {total_capture_bytes} bytes)"
+    );
+    assert_eq!(total_capture_bytes, 0);
+
+    // Scrub backwards and forwards across delta snapshots with DirtyRows presentation active.
+    let oldest = ring.oldest().unwrap().tick();
+    let latest = ring.latest().unwrap().tick();
+    for tick in [oldest, latest - 2, oldest + 1, latest] {
+        ring.restore_tick(&mut engine, tick).unwrap();
+        assert_eq!(engine.tick(), tick);
+        assert_eq!(engine.state_hash().unwrap(), expected_hashes[&tick]);
+        assert_eq!(
+            engine.state_hash_uncached().unwrap(),
+            expected_hashes[&tick]
+        );
+        assert_eq!(engine.presentation_ref(), expected_pres[&tick].as_slice());
+        assert_eq!(
+            engine.presentation_ref(),
+            engine.world().presentation().unwrap().as_slice()
+        );
+    }
+
+    // Rewind and resimulate forward to verify determinism and post-restore fast log tracking.
+    let rewind_target = oldest + 2;
+    ring.rewind_to(&mut engine, rewind_target).unwrap();
+    for expected_tick in (rewind_target + 1)..=latest {
+        engine.step(InputState::default()).unwrap();
+        let captured = ring.capture(&engine).unwrap();
+        assert_eq!(captured, expected_tick);
+        assert_eq!(
+            engine.state_hash().unwrap(),
+            expected_hashes[&expected_tick]
+        );
+        assert_eq!(
+            engine.presentation_ref(),
+            expected_pres[&expected_tick].as_slice()
+        );
+    }
+}

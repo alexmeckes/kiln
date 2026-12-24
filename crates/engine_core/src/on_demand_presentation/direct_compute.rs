@@ -80,8 +80,9 @@ impl OnDemandPresentation {
         }
         let base_rows = rows.base_slice(published);
         debug_assert_eq!(base_rows.len(), world.entities.len());
-        let world_has_skins =
-            world.has_component_type::<Skin>() || world.has_component_type::<SpriteSkin2d>();
+        let world_has_skins = changes.world_has_skins;
+        let ordered_handles = world.entities.ordered_handles();
+        let mut arch_masks: Option<Arc<[u64]>> = None;
         if has_graph {
             let result = (|| {
                 const PARALLEL_PRESENTATION_THRESHOLD: usize = 512;
@@ -283,6 +284,7 @@ impl OnDemandPresentation {
                         let dirty_full = &scratch.dirty_full_pos;
                         let seen_marks = &scratch.seen_marks;
                         let topo_mats = &scratch.topo_mats;
+                        let masks = world.presentation_arch_masks();
                         let chunks: Vec<Result<PatchChunk, String>> = parallel::map_chunks(
                             dirty_all.len(),
                             PARALLEL_PRESENTATION_MIN_CHUNK,
@@ -322,9 +324,11 @@ impl OnDemandPresentation {
                                         }
                                     } else {
                                         chunk.full_rebuilt += 1;
-                                        let id = cached.id.as_str();
-                                        let meta = &world.entities[id];
-                                        let row = world.presentation_row(id, meta)?;
+                                        let handle = ordered_handles[position];
+                                        let id = world.entities.id_by_handle_live(handle);
+                                        let meta = world.entities.meta_by_handle_live(handle);
+                                        let row =
+                                            world.presentation_row_with_masks(id, meta, &masks)?;
                                         if row_needs_modifier {
                                             chunk.gated_positions.push(position);
                                             chunk.gated_fresh.push(row);
@@ -404,13 +408,18 @@ impl OnDemandPresentation {
                             }
                         } else {
                             full_rebuilt += 1;
-                            let id = cached.id.as_str();
-                            let meta = &world.entities[id];
+                            let masks =
+                                arch_masks.get_or_insert_with(|| world.presentation_arch_masks());
+                            let handle = ordered_handles[position];
+                            let id = world.entities.id_by_handle_live(handle);
+                            let meta = world.entities.meta_by_handle_live(handle);
                             let row = if let Some(mut slot) = scratch.take_reusable(id) {
-                                world.update_presentation_row_in_place(id, meta, &mut slot)?;
+                                world.update_presentation_row_in_place_with_masks(
+                                    id, meta, &mut slot, masks,
+                                )?;
                                 slot
                             } else {
-                                world.presentation_row(id, meta)?
+                                world.presentation_row_with_masks(id, meta, masks)?
                             };
                             if row_needs_modifier {
                                 scratch.gated_positions.push(position);
@@ -418,8 +427,9 @@ impl OnDemandPresentation {
                             } else {
                                 let base_opt = (!rows.base_mirrors_published).then(|| {
                                     if let Some(mut slot) = scratch.take_reusable(id) {
-                                        let _ = world
-                                            .update_presentation_row_in_place(id, meta, &mut slot);
+                                        let _ = world.update_presentation_row_in_place_with_masks(
+                                            id, meta, &mut slot, masks,
+                                        );
                                         slot
                                     } else {
                                         row.clone()
@@ -544,6 +554,7 @@ impl OnDemandPresentation {
                 } else if dirty_count >= PARALLEL_PRESENTATION_THRESHOLD {
                     let gate_ids = &scratch.active_gate_ids;
                     let collapsed = &scratch.collapsed;
+                    let masks = world.presentation_arch_masks();
                     let chunks: Vec<Result<PatchChunk, String>> = parallel::map_chunks(
                         collapsed.len(),
                         PARALLEL_PRESENTATION_MIN_CHUNK,
@@ -584,9 +595,11 @@ impl OnDemandPresentation {
                                     }
                                 } else {
                                     chunk.full_rebuilt += 1;
-                                    let id = cached.id.as_str();
-                                    let meta = &world.entities[id];
-                                    let row = world.presentation_row(id, meta)?;
+                                    let handle = ordered_handles[position];
+                                    let id = world.entities.id_by_handle_live(handle);
+                                    let meta = world.entities.meta_by_handle_live(handle);
+                                    let row =
+                                        world.presentation_row_with_masks(id, meta, &masks)?;
                                     if row_needs_modifier {
                                         chunk.gated_positions.push(position);
                                         chunk.gated_fresh.push(row);
@@ -657,15 +670,20 @@ impl OnDemandPresentation {
                             }
                         } else {
                             full_rebuilt += 1;
-                            let id = base_rows[position].id.as_str();
-                            let meta = &world.entities[id];
+                            let masks =
+                                arch_masks.get_or_insert_with(|| world.presentation_arch_masks());
+                            let handle = ordered_handles[position];
+                            let id = world.entities.id_by_handle_live(handle);
+                            let meta = world.entities.meta_by_handle_live(handle);
                             let row = if let Some(mut slot) =
                                 super::scratch::take_reusable_from(&mut scratch.reuse_pool, id)
                             {
-                                world.update_presentation_row_in_place(id, meta, &mut slot)?;
+                                world.update_presentation_row_in_place_with_masks(
+                                    id, meta, &mut slot, masks,
+                                )?;
                                 slot
                             } else {
-                                world.presentation_row(id, meta)?
+                                world.presentation_row_with_masks(id, meta, masks)?
                             };
                             if row_needs_modifier {
                                 scratch.gated_positions.push(position);
@@ -676,8 +694,9 @@ impl OnDemandPresentation {
                                         &mut scratch.reuse_pool,
                                         id,
                                     ) {
-                                        let _ = world
-                                            .update_presentation_row_in_place(id, meta, &mut slot);
+                                        let _ = world.update_presentation_row_in_place_with_masks(
+                                            id, meta, &mut slot, masks,
+                                        );
                                         slot
                                     } else {
                                         row.clone()
@@ -748,13 +767,18 @@ impl OnDemandPresentation {
                         }
                     } else {
                         full_rebuilt += 1;
-                        let id = base_rows[position].id.as_str();
-                        let meta = &world.entities[id];
+                        let masks =
+                            arch_masks.get_or_insert_with(|| world.presentation_arch_masks());
+                        let handle = ordered_handles[position];
+                        let id = world.entities.id_by_handle_live(handle);
+                        let meta = world.entities.meta_by_handle_live(handle);
                         let row = if let Some(mut slot) = scratch.take_reusable(id) {
-                            world.update_presentation_row_in_place(id, meta, &mut slot)?;
+                            world.update_presentation_row_in_place_with_masks(
+                                id, meta, &mut slot, masks,
+                            )?;
                             slot
                         } else {
-                            world.presentation_row(id, meta)?
+                            world.presentation_row_with_masks(id, meta, masks)?
                         };
                         if row_needs_modifier {
                             scratch.gated_positions.push(position);
@@ -762,8 +786,9 @@ impl OnDemandPresentation {
                         } else {
                             let base_opt = (!rows.base_mirrors_published).then(|| {
                                 if let Some(mut slot) = scratch.take_reusable(id) {
-                                    let _ =
-                                        world.update_presentation_row_in_place(id, meta, &mut slot);
+                                    let _ = world.update_presentation_row_in_place_with_masks(
+                                        id, meta, &mut slot, masks,
+                                    );
                                     slot
                                 } else {
                                     row.clone()

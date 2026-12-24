@@ -598,8 +598,11 @@ impl EngineBuilder {
                         .entity_mut(to)
                         .insert(source.get::<T>(from).expect("Prepared component").clone());
                 },
-                snapshot_column: fast_snapshot::snapshot_column_typed::<T>,
-                restore_column_in_place: fast_snapshot::restore_column_in_place_typed::<T>,
+                snapshot_column_into: fast_snapshot::snapshot_column_into_typed::<T>,
+                snapshot_column_delta: fast_snapshot::snapshot_column_delta_typed::<T>,
+                restore_column_in_place_delta: fast_snapshot::restore_column_in_place_delta_typed::<
+                    T,
+                >,
                 restore_column_insert: fast_snapshot::restore_column_insert_typed::<T>,
                 normalize: |value| {
                     let value: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
@@ -926,6 +929,18 @@ impl EngineBuilder {
                             .expect("Resource type mismatch")
                             .clone(),
                     )
+                },
+                clone_arc: |v| {
+                    Arc::new(
+                        v.downcast_ref::<T>()
+                            .expect("Resource type mismatch")
+                            .clone(),
+                    )
+                },
+                clone_into: |src, dst| {
+                    dst.downcast_mut::<T>()
+                        .expect("Resource type mismatch")
+                        .clone_from(src.downcast_ref::<T>().expect("Resource type mismatch"));
                 },
                 decode: |v| Ok(Box::new(T::deserialize(v).map_err(|e| e.to_string())?)),
                 encode: |v| {

@@ -1,12 +1,12 @@
 //! Exact snapshot digest without building a temporary scene. Scene fields,
 //! entity UUIDs, entity component maps, resources, and events have known counts
 //! and canonical order, streaming straight into SHA-256 without buffering maps.
-use super::{CanonicalEncoder, CanonicalError, CanonicalSerializer, WIRE_ERROR};
+use super::{CanonicalEncoder, CanonicalError, CanonicalSerializer, SAFE_INT_F64, WIRE_ERROR};
 use crate::{
-    AlphaMode, Body, CORE_VERSION, Camera2d, Component, Engine, EngineWorld, EntityMeta, GameEvent,
-    Material, Mesh, Presentation, PreviousActions, Projection, ResourceBinding, Scene, SceneCodecs,
-    Shape, Sprite, SpriteBatches2d, Surface, Tilemap, Transform, entity_lifecycle,
-    scene_projection,
+    AlphaMode, Body, CORE_VERSION, Camera2d, Component, ComponentBinding, Engine, EngineWorld,
+    EntityMeta, GameEvent, Material, Mesh, Presentation, PreviousActions, Projection,
+    ResourceBinding, RuntimeComponentEligibility, Scene, SceneCodecs, Shape, Sprite,
+    SpriteBatches2d, Surface, Tilemap, Transform, entity_lifecycle, scene_projection,
 };
 use bevy_ecs::{change_detection::Tick, component::ComponentId, world::WorldId};
 use engine_model::{SpriteAlpha, SpriteBlend, SpriteDepth, SpriteOrientation};
@@ -43,7 +43,8 @@ impl ComponentWriter {
     }
 
     /// Direct zero-`MapEncoder` lexical writer for built-in `Transform`:
-    /// streams `rotation`, `scale`, `translation` directly into the buffered digest.
+    /// formats finite wire-safe transforms into a single 202-byte stack buffer
+    /// and streams `rotation`, `scale`, `translation` directly into the digest.
     pub(crate) fn for_transform() -> Option<Self> {
         if !Self::f32_exact_json() {
             return None;
@@ -52,6 +53,51 @@ impl ComponentWriter {
             let value = borrowed
                 .downcast_ref::<Transform>()
                 .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            if name == engine_model::TRANSFORM
+                && value
+                    .rotation
+                    .iter()
+                    .chain(&value.scale)
+                    .chain(&value.translation)
+                    .all(|&v| v.is_finite() && f64::from(v).abs() <= SAFE_INT_F64)
+            {
+                const HEADER: [u8; 62] = [
+                    0, 0, 0, 0, 0, 0, 0, 20, b'e', b'n', b'g', b'i', b'n', b'e', b'.', b't', b'r',
+                    b'a', b'n', b's', b'f', b'o', b'r', b'm', b'3', b'd', b'@', b'1', b'o', 0, 0,
+                    0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 8, b'r', b'o', b't', b'a', b't', b'i',
+                    b'o', b'n', b'a', 0, 0, 0, 0, 0, 0, 0, 4,
+                ];
+                const SCALE_HDR: [u8; 22] = [
+                    0, 0, 0, 0, 0, 0, 0, 5, b's', b'c', b'a', b'l', b'e', b'a', 0, 0, 0, 0, 0, 0,
+                    0, 3,
+                ];
+                const TRANS_HDR: [u8; 28] = [
+                    0, 0, 0, 0, 0, 0, 0, 11, b't', b'r', b'a', b'n', b's', b'l', b'a', b't', b'i',
+                    b'o', b'n', b'a', 0, 0, 0, 0, 0, 0, 0, 3,
+                ];
+                #[inline]
+                fn write_f32_slot(buf: &mut [u8], off: usize, v: f32) {
+                    let f = f64::from(v);
+                    let bits = if f == 0.0 { 0u64 } else { f.to_bits() };
+                    buf[off] = b'n';
+                    buf[off + 1..off + 9].copy_from_slice(&bits.to_be_bytes());
+                }
+                let mut buf = [0u8; 202];
+                buf[0..62].copy_from_slice(&HEADER);
+                for (i, &v) in value.rotation.iter().enumerate() {
+                    write_f32_slot(&mut buf, 62 + i * 9, v);
+                }
+                buf[98..120].copy_from_slice(&SCALE_HDR);
+                for (i, &v) in value.scale.iter().enumerate() {
+                    write_f32_slot(&mut buf, 120 + i * 9, v);
+                }
+                buf[147..175].copy_from_slice(&TRANS_HDR);
+                for (i, &v) in value.translation.iter().enumerate() {
+                    write_f32_slot(&mut buf, 175 + i * 9, v);
+                }
+                encoder.write_bytes(&buf);
+                return Ok(());
+            }
             encoder.write_key(name);
             encoder.write_object_header(3);
             encoder.write_f32_array_field("rotation", &value.rotation);
@@ -562,6 +608,14 @@ struct CachedResourceEntry {
     digest_valid: bool,
 }
 
+struct CachedDigestCodec {
+    id: ComponentId,
+    name: String,
+    binding: ComponentBinding,
+    live_hash: Option<(RuntimeComponentEligibility, ComponentWriter)>,
+    asset_refs: bool,
+}
+
 /// Per-world incremental canonical byte & Merkle-chunk digest cache for
 /// `Engine::state_hash()` and `Engine::fast_state_hash()`.
 /// Never serialized and never participates in checkpoints or snapshots.
@@ -578,6 +632,9 @@ pub(crate) struct StateHashCache {
     last_hash_step_seq: u64,
     handle_to_pos: Vec<u32>,
     arch_comp_ids: Vec<Vec<ComponentId>>,
+    digest_codecs: Vec<CachedDigestCodec>,
+    arch_digest_ranges: Vec<Option<(usize, usize, bool)>>,
+    arch_digest_indices: Vec<usize>,
     chunks: Vec<EntityHashChunk>,
     resources: Vec<CachedResourceEntry>,
     dirty_positions: Vec<u32>,
@@ -1056,26 +1113,58 @@ fn rebuild_state_hash_cache(world: &EngineWorld, cache: &mut StateHashCache) -> 
         cache.handle_to_pos[handle.index()] = pos as u32;
     }
 
-    let registered_comp_ids: Vec<ComponentId> = world
-        .registry
-        .components
-        .values()
-        .filter_map(|binding| world.ecs.components().get_id(binding.ty))
-        .collect();
+    cache.digest_codecs.clear();
+    let registry = &world.registry;
+    let components = world.ecs.components();
+    for (name, binding) in &registry.components {
+        let Some(id) = components.get_id(binding.ty) else {
+            continue;
+        };
+        let live_hash = binding
+            .runtime_eligible
+            .as_ref()
+            .filter(|adapter| {
+                adapter.hash.is_some()
+                    && registry.model.runtime_validation_type(name) == Some(binding.ty)
+                    && registry
+                        .model
+                        .runtime_component_registration_matches(name, &adapter.registration)
+            })
+            .and_then(|adapter| Some((Arc::clone(&adapter.eligible), adapter.hash?)));
+        cache.digest_codecs.push(CachedDigestCodec {
+            id,
+            name: name.clone(),
+            binding: binding.clone(),
+            live_hash,
+            asset_refs: registry.model.component_has_asset_references(name),
+        });
+    }
     let arch_count = world.ecs.archetypes().len();
     if cache.arch_comp_ids.len() < arch_count {
         cache.arch_comp_ids.resize_with(arch_count, Vec::new);
     }
+    cache.arch_digest_ranges.clear();
+    cache.arch_digest_ranges.resize(arch_count, None);
+    cache.arch_digest_indices.clear();
     for archetype in world.ecs.archetypes().iter() {
         let arch_idx = archetype.id().index();
         let ids = &mut cache.arch_comp_ids[arch_idx];
         ids.clear();
         if !archetype.is_empty() {
-            for &comp_id in &registered_comp_ids {
-                if archetype.contains(comp_id) {
-                    ids.push(comp_id);
+            let start = cache.arch_digest_indices.len();
+            let mut asset_components = 0usize;
+            for (codec_idx, codec) in cache.digest_codecs.iter().enumerate() {
+                if archetype.contains(codec.id) {
+                    ids.push(codec.id);
+                    cache.arch_digest_indices.push(codec_idx);
+                    asset_components += usize::from(codec.asset_refs);
                 }
             }
+            cache.arch_digest_ranges[arch_idx] = Some((
+                start,
+                cache.arch_digest_indices.len(),
+                asset_components >= 2,
+            ));
         }
     }
 
@@ -1089,17 +1178,13 @@ fn rebuild_state_hash_cache(world: &EngineWorld, cache: &mut StateHashCache) -> 
         cache.chunks.truncate(chunk_count);
     }
 
-    let mut scratch_guard = world.scene_codecs_scratch.try_lock().ok();
-    let mut fallback_scratch = crate::scene_projection::SceneCodecsScratch::default();
-    let codecs_scratch = match scratch_guard.as_deref_mut() {
-        Some(scratch) => scratch,
-        None => &mut fallback_scratch,
-    };
-    let mut codecs = SceneCodecs::with_scratch(world, Projection::Digest, codecs_scratch);
     let mut buf_encoder = CanonicalEncoder::new_buffered();
     let mut any_wire_error = false;
 
     let handles = world.entities.ordered_handles();
+    let digest_codecs = &cache.digest_codecs;
+    let arch_digest_ranges = &cache.arch_digest_ranges;
+    let arch_digest_indices = &cache.arch_digest_indices;
     for (chunk_idx, chunk) in cache.chunks.iter_mut().enumerate() {
         chunk.bytes.clear();
         chunk.spans.clear();
@@ -1114,8 +1199,16 @@ fn rebuild_state_hash_cache(world: &EngineWorld, cache: &mut StateHashCache) -> 
                 .get_by_handle(handle)
                 .expect("ordered handle is live");
             buf_encoder.reset_buffered();
-            write_entity_entry(&mut buf_encoder, world, &mut codecs, id, meta)
-                .map_err(|error| error.0)?;
+            write_entity_entry_cached(
+                &mut buf_encoder,
+                world,
+                digest_codecs,
+                arch_digest_ranges,
+                arch_digest_indices,
+                id,
+                meta,
+            )
+            .map_err(|error| error.0)?;
             if buf_encoder.has_wire_error() {
                 any_wire_error = true;
                 continue;
@@ -1173,13 +1266,6 @@ fn patch_state_hash_cache(world: &EngineWorld, cache: &mut StateHashCache) -> Re
     let mut any_wire_error = false;
 
     if !cache.dirty_positions.is_empty() {
-        let mut scratch_guard = world.scene_codecs_scratch.try_lock().ok();
-        let mut fallback_scratch = crate::scene_projection::SceneCodecsScratch::default();
-        let codecs_scratch = match scratch_guard.as_deref_mut() {
-            Some(scratch) => scratch,
-            None => &mut fallback_scratch,
-        };
-        let mut codecs = SceneCodecs::with_scratch(world, Projection::Digest, codecs_scratch);
         let handles = world.entities.ordered_handles();
         for i in 0..cache.dirty_positions.len() {
             let pos = cache.dirty_positions[i] as usize;
@@ -1189,8 +1275,16 @@ fn patch_state_hash_cache(world: &EngineWorld, cache: &mut StateHashCache) -> Re
                 .get_by_handle(handle)
                 .expect("ordered handle is live");
             buf_encoder.reset_buffered();
-            write_entity_entry(&mut buf_encoder, world, &mut codecs, id, meta)
-                .map_err(|error| error.0)?;
+            write_entity_entry_cached(
+                &mut buf_encoder,
+                world,
+                &cache.digest_codecs,
+                &cache.arch_digest_ranges,
+                &cache.arch_digest_indices,
+                id,
+                meta,
+            )
+            .map_err(|error| error.0)?;
             if buf_encoder.has_wire_error() {
                 any_wire_error = true;
                 continue;
@@ -1270,6 +1364,57 @@ fn stream_cached_state(
         })?;
     }
     tuple.end()
+}
+
+#[inline]
+fn write_entity_entry_cached(
+    encoder: &mut CanonicalEncoder,
+    world: &EngineWorld,
+    digest_codecs: &[CachedDigestCodec],
+    arch_digest_ranges: &[Option<(usize, usize, bool)>],
+    arch_digest_indices: &[usize],
+    id: &str,
+    meta: &EntityMeta,
+) -> Result<(), CanonicalError> {
+    encoder.write_key(id);
+    encoder.write_object_header(3);
+    encoder.write_key("components");
+    let entity_ref = world.ecs.entity(meta.entity);
+    let arch_idx = entity_ref.archetype().id().index();
+    let (start, end, mixed_assets) =
+        arch_digest_ranges[arch_idx].expect("StateHashCache precomputed every non-empty archetype");
+    let indices = &arch_digest_indices[start..end];
+    encoder.write_object_header(indices.len());
+    for &codec_idx in indices {
+        let codec = &digest_codecs[codec_idx];
+        let name = codec.name.as_str();
+        let borrowed = (codec.binding.read_ref)(entity_ref);
+        if let Some((eligible, writer)) = &codec.live_hash
+            && (!codec.asset_refs || !mixed_assets)
+            && let Some(val) = borrowed
+            && (eligible)(val)
+        {
+            (writer.0)(encoder, name, val)?;
+        } else if let Some(writer) = codec.binding.stream_hash
+            && let Some(val) = borrowed
+        {
+            let saved = encoder.take_flags();
+            let res = (writer.0)(encoder, name, val);
+            let (comp_wire_error, _comp_non_finite) = encoder.restore_flags(saved);
+            res?;
+            if comp_wire_error {
+                return Err(CanonicalError(format!("Component {name}: {WIRE_ERROR}")));
+            }
+        } else {
+            let value = (codec.binding.encode_checked)(&world.ecs, meta.entity, name)
+                .map_err(CanonicalError)?
+                .expect("Archetype member component present");
+            encoder.field(name, &value)?;
+        }
+    }
+    encoder.write_str_field("label", &meta.label);
+    encoder.write_optional_str_field("parent", meta.parent.as_deref());
+    Ok(())
 }
 
 #[inline]

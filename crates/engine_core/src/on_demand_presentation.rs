@@ -398,6 +398,122 @@ impl OnDemandPresentation {
         }
     }
 
+    pub(crate) fn take_restore_positions_scratch(&mut self) -> Vec<u32> {
+        let mut buf = std::mem::take(&mut self.scratch.restore_positions);
+        buf.clear();
+        buf
+    }
+
+    pub(crate) fn return_restore_positions_scratch(&mut self, mut buf: Vec<u32>) {
+        buf.clear();
+        let cap = self
+            .published
+            .len()
+            .saturating_mul(2)
+            .clamp(256, engine_model::MAX_ENTITIES * 2);
+        if buf.capacity() > cap {
+            buf.shrink_to_fit();
+        }
+        self.scratch.restore_positions = buf;
+    }
+
+    /// Refresh presentation after `Engine::fast_restore`, patching only the O(dirty)
+    /// restored rows in-place when topology, hierarchy, and modifiers allow, or reusing
+    /// existing `RenderEntity` allocations in-place on same-topology restores.
+    pub(crate) fn restore_from_fast_snapshot(
+        &mut self,
+        world: &EngineWorld,
+        delta: crate::fast_snapshot::FastRestoreDelta,
+        positions: &mut Vec<u32>,
+    ) -> Result<(), String> {
+        if self.mode == PresentationMode::Disabled {
+            return Ok(());
+        }
+        if delta.same_topology
+            && self.mode == PresentationMode::DirtyRows
+            && let Some(rows) = self.rows.as_ref()
+            && Arc::ptr_eq(&rows.topology_token, &world.topology_token)
+            && self.published.len() == world.entities.len()
+        {
+            let has_modifiers = !world.registry.presentation_modifiers.is_empty();
+            if delta.transform_only
+                && delta.has_exact_positions
+                && !rows.index.has_graph()
+                && !has_modifiers
+                && !world.has_component_type::<Skin>()
+                && !world.has_component_type::<SpriteSkin2d>()
+            {
+                if positions.len() > 1 {
+                    positions.sort_unstable();
+                    positions.dedup();
+                }
+                self.scratch.transforms.clear();
+                self.scratch.transforms.reserve(positions.len());
+                for &pos in positions.iter() {
+                    let pos_usize = pos as usize;
+                    let entity = rows.index.entities[pos_usize];
+                    let (transform, world_matrix) =
+                        world.root_presentation_transform_entity(entity)?;
+                    self.scratch.transforms.push(scratch::TransformPatch {
+                        position: pos_usize,
+                        translation: transform.translation,
+                        rotation: transform.rotation,
+                        scale: transform.scale,
+                        world_matrix,
+                    });
+                }
+                let rows = self.rows.as_mut().expect("Dirty-row cache present");
+                if rows.base_mirrors_published {
+                    for patch in self.scratch.transforms.drain(..) {
+                        patch.apply(&mut self.published[patch.position]);
+                    }
+                } else {
+                    for patch in self.scratch.transforms.drain(..) {
+                        patch.apply(&mut rows.base[patch.position]);
+                        patch.apply(&mut self.published[patch.position]);
+                    }
+                }
+                rows.reset_epoch = world.presentation_reset_epoch();
+                self.dirty_rows_last_step = positions.len();
+                self.transform_patched_last_step = positions.len();
+                self.full_rebuilt_last_step = 0;
+                self.modifiers_run_last_step = 0;
+                self.full_passes += 1;
+                self.last_full_reason = Some(FullPresentationReason::Restore);
+                #[cfg(debug_assertions)]
+                check_divergence(
+                    world,
+                    |index| self.published.get(index).map(std::borrow::Cow::Borrowed),
+                    self.published.len(),
+                )?;
+                return Ok(());
+            }
+            if !has_modifiers && !delta.skin_changed && rows.base_mirrors_published {
+                let masks = world.presentation_arch_masks();
+                for (slot, (id, meta)) in self.published.iter_mut().zip(&world.entities) {
+                    world.update_presentation_row_in_place_with_masks(id, meta, slot, &masks)?;
+                }
+                let rows = self.rows.as_mut().expect("Dirty-row cache present");
+                rows.reset_epoch = world.presentation_reset_epoch();
+                self.dirty_rows_last_step = self.published.len();
+                self.transform_patched_last_step = 0;
+                self.full_rebuilt_last_step = self.published.len();
+                self.modifiers_run_last_step = 0;
+                self.full_passes += 1;
+                self.last_full_reason = Some(FullPresentationReason::Restore);
+                #[cfg(debug_assertions)]
+                check_divergence(
+                    world,
+                    |index| self.published.get(index).map(std::borrow::Cow::Borrowed),
+                    self.published.len(),
+                )?;
+                return Ok(());
+            }
+        }
+        *self = self.rebuilt(world, FullPresentationReason::Restore)?;
+        Ok(())
+    }
+
     /// Every row of `world` rebuilt, keeping this cache's mode and counters. Fallible and
     /// side-effect free: callers assign the result only when their whole admission succeeds.
     pub(crate) fn rebuilt(
@@ -423,13 +539,14 @@ impl OnDemandPresentation {
             let ran = if self.scratch.per_tick_staging.len() == entity_count && entity_count > 0 {
                 // Fail-atomic in-place rebuild into staging buffer, reusing `String`
                 // and `Box<T>` heap allocations across steady-state PerTick frames.
+                let masks = world.presentation_arch_masks();
                 for (slot, (id, meta)) in self
                     .scratch
                     .per_tick_staging
                     .iter_mut()
                     .zip(&world.entities)
                 {
-                    world.update_presentation_row_in_place(id, meta, slot)?;
+                    world.update_presentation_row_in_place_with_masks(id, meta, slot, &masks)?;
                 }
                 let ran = world
                     .run_presentation_modifiers(&mut self.scratch.per_tick_staging, |_, _| true)?;
@@ -477,6 +594,7 @@ impl OnDemandPresentation {
                 base: base_vec,
                 base_mirrors_published,
                 index: DependencyIndex::build(world),
+                topology_token: Arc::clone(&world.topology_token),
                 reset_epoch: world.presentation_reset_epoch(),
                 world_modifiers,
             });
@@ -612,6 +730,7 @@ impl OnDemandPresentation {
                 let next_count = published.len();
                 rows.base = base;
                 rows.base_mirrors_published = base_mirrors_published;
+                rows.topology_token = Arc::clone(&world.topology_token);
                 self.published = published;
                 self.scratch.clear_and_cap(next_count);
             }
@@ -719,6 +838,8 @@ struct StepChanges<'w> {
     structural: Vec<&'w str>,
     /// The registered `Transform` name.
     transform: Option<&'w str>,
+    /// Whether any live entity carries `Skin` or `SpriteSkin2d` (cached once per step).
+    world_has_skins: bool,
     /// The dependency index after this step, when its inputs changed.
     index: Option<DependencyIndex>,
     /// `World` modifiers whose gate holds now.
@@ -728,9 +849,9 @@ struct StepChanges<'w> {
 impl<'w> StepChanges<'w> {
     fn read(world: &'w EngineWorld, rows: &Rows) -> Self {
         let structural: Vec<_> = world.structural_changes().collect();
-        let has_skin_or_deformers = rows.index.has_deformers()
-            || world.has_component_type::<Skin>()
-            || world.has_component_type::<SpriteSkin2d>();
+        let world_has_skins =
+            world.has_component_type::<Skin>() || world.has_component_type::<SpriteSkin2d>();
+        let has_skin_or_deformers = rows.index.has_deformers() || world_has_skins;
         let index = if !structural.is_empty() {
             Some(DependencyIndex::build(world))
         } else if has_skin_or_deformers
@@ -749,6 +870,7 @@ impl<'w> StepChanges<'w> {
                 .component_names_by_type
                 .get(&TypeId::of::<Transform>())
                 .map(String::as_str),
+            world_has_skins,
             index,
             world_modifiers: world.active_world_modifiers(),
         }

@@ -73,6 +73,7 @@ pub(crate) struct TickDirty {
     // Incremental canonical state_hash and validation tracking (never serialized or part of checkpoints).
     world_swap_epoch: u64,
     hash_step_seq: u64,
+    scan_mark_seq: u64,
     mutation_seq: u64,
     prev_mutation_seq: u64,
     resource_versions: Vec<u64>,
@@ -100,6 +101,7 @@ impl TickDirty {
             computed: false,
             world_swap_epoch: 1,
             hash_step_seq: 0,
+            scan_mark_seq: 0,
             mutation_seq: 0,
             prev_mutation_seq: 0,
             resource_versions: Vec::new(),
@@ -115,6 +117,7 @@ impl TickDirty {
         self.cache.valid = false;
         self.computed = false;
         self.world_swap_epoch = self.world_swap_epoch.wrapping_add(1);
+        self.scan_mark_seq = self.scan_mark_seq.wrapping_add(1);
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
         self.curr_hash_needs_ecs_scan = true;
     }
@@ -158,6 +161,7 @@ impl TickDirty {
     }
     #[inline]
     pub(crate) fn mark_hash_needs_ecs_scan(&mut self) {
+        self.scan_mark_seq = self.scan_mark_seq.wrapping_add(1);
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
         self.curr_hash_needs_ecs_scan = true;
     }
@@ -168,6 +172,10 @@ impl TickDirty {
     #[inline]
     pub(crate) fn hash_step_seq(&self) -> u64 {
         self.hash_step_seq
+    }
+    #[inline]
+    pub(crate) fn scan_mark_seq(&self) -> u64 {
+        self.scan_mark_seq
     }
     #[inline]
     pub(crate) fn mutation_seq(&self) -> u64 {

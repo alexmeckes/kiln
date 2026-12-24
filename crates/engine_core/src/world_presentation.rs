@@ -2,10 +2,120 @@ use crate::{
     Camera2d, DebugDraw, Decal, DitherFade, EngineWorld, Entity, EntityMeta, EnvironmentLighting,
     GpuParticleEmitter, GpuParticleState, Light, Light2d, Light2dEnvironment, Light2dOccluder,
     Light2dReceiver, Lightmap, Lod, Material, Mesh, MeshLod, MorphWeights, PixelSnap, Presentation,
-    ProceduralMesh, ReflectionProbe, RenderEntity, RenderPipeline, Shape, Sprite, Surface, Terrain,
-    Tilemap, Transform, ViewTexture, instances, parallel, skin, sprite_skin2d, typed_queries,
+    ProceduralMesh, ReflectionProbe, RenderEntity, RenderPipeline, Shape, Skin, Sprite,
+    SpriteSkin2d, Surface, Terrain, Tilemap, Transform, ViewTexture, instances, parallel, skin,
+    sprite_skin2d, typed_queries,
 };
 use glam::{Mat4, Quat, Vec3};
+use std::{any::TypeId, sync::Arc};
+
+const BIT_SHAPE: u64 = 1 << 0;
+const BIT_MATERIAL: u64 = 1 << 1;
+const BIT_MESH: u64 = 1 << 2;
+const BIT_PRESENTATION: u64 = 1 << 3;
+const BIT_SPRITE: u64 = 1 << 4;
+const BIT_SKIN: u64 = 1 << 5;
+const BIT_SPRITE_SKIN2D: u64 = 1 << 6;
+const BIT_PROCEDURAL_MESH: u64 = 1 << 7;
+const BIT_INSTANCE_SET: u64 = 1 << 8;
+const BIT_INSTANCE_BURST: u64 = 1 << 9;
+const BIT_GPU_PARTICLE_EMITTER: u64 = 1 << 10;
+const BIT_GPU_PARTICLE_STATE: u64 = 1 << 11;
+const BIT_TERRAIN: u64 = 1 << 12;
+const BIT_DECAL: u64 = 1 << 13;
+const BIT_ENV_LIGHTING: u64 = 1 << 14;
+const BIT_REFLECTION_PROBE: u64 = 1 << 15;
+const BIT_LIGHTMAP: u64 = 1 << 16;
+const BIT_DEBUG_DRAW: u64 = 1 << 17;
+const BIT_MORPH_WEIGHTS: u64 = 1 << 18;
+const BIT_SURFACE: u64 = 1 << 19;
+const BIT_VIEW_TEXTURE: u64 = 1 << 20;
+const BIT_RENDER_PIPELINE: u64 = 1 << 21;
+const BIT_LIGHT: u64 = 1 << 22;
+const BIT_LIGHT2D: u64 = 1 << 23;
+const BIT_LIGHT2D_ENV: u64 = 1 << 24;
+const BIT_LIGHT2D_RECEIVER: u64 = 1 << 25;
+const BIT_LIGHT2D_OCCLUDER: u64 = 1 << 26;
+const BIT_LOD: u64 = 1 << 27;
+const BIT_MESH_LOD: u64 = 1 << 28;
+const BIT_PIXEL_SNAP: u64 = 1 << 29;
+const BIT_DITHER_FADE: u64 = 1 << 30;
+const BIT_TILEMAP: u64 = 1 << 31;
+const BIT_CAMERA2D: u64 = 1 << 32;
+
+const EXOTIC_PRESENTATION_BITS: u64 = !((1u64 << 5) - 1);
+
+/// Cached per-archetype bitmask of present presentation components on an [`EngineWorld`].
+/// Rebuilt lazily only when the ECS world ID, archetype count, or component count changes.
+#[derive(Default)]
+pub(crate) struct PresentationArchCache {
+    ecs_id: Option<bevy_ecs::world::WorldId>,
+    archetype_count: usize,
+    component_count: usize,
+    masks: Arc<[u64]>,
+}
+
+fn build_presentation_arch_masks(ecs: &crate::EcsWorld) -> Arc<[u64]> {
+    let components = ecs.components();
+    let specs: [(TypeId, u64); 33] = [
+        (TypeId::of::<Shape>(), BIT_SHAPE),
+        (TypeId::of::<Material>(), BIT_MATERIAL),
+        (TypeId::of::<Mesh>(), BIT_MESH),
+        (TypeId::of::<Presentation>(), BIT_PRESENTATION),
+        (TypeId::of::<Sprite>(), BIT_SPRITE),
+        (TypeId::of::<Skin>(), BIT_SKIN),
+        (TypeId::of::<SpriteSkin2d>(), BIT_SPRITE_SKIN2D),
+        (TypeId::of::<ProceduralMesh>(), BIT_PROCEDURAL_MESH),
+        (TypeId::of::<instances::InstanceSet>(), BIT_INSTANCE_SET),
+        (TypeId::of::<instances::InstanceBurst>(), BIT_INSTANCE_BURST),
+        (TypeId::of::<GpuParticleEmitter>(), BIT_GPU_PARTICLE_EMITTER),
+        (TypeId::of::<GpuParticleState>(), BIT_GPU_PARTICLE_STATE),
+        (TypeId::of::<Terrain>(), BIT_TERRAIN),
+        (TypeId::of::<Decal>(), BIT_DECAL),
+        (TypeId::of::<EnvironmentLighting>(), BIT_ENV_LIGHTING),
+        (TypeId::of::<ReflectionProbe>(), BIT_REFLECTION_PROBE),
+        (TypeId::of::<Lightmap>(), BIT_LIGHTMAP),
+        (TypeId::of::<DebugDraw>(), BIT_DEBUG_DRAW),
+        (TypeId::of::<MorphWeights>(), BIT_MORPH_WEIGHTS),
+        (TypeId::of::<Surface>(), BIT_SURFACE),
+        (TypeId::of::<ViewTexture>(), BIT_VIEW_TEXTURE),
+        (TypeId::of::<RenderPipeline>(), BIT_RENDER_PIPELINE),
+        (TypeId::of::<Light>(), BIT_LIGHT),
+        (TypeId::of::<Light2d>(), BIT_LIGHT2D),
+        (TypeId::of::<Light2dEnvironment>(), BIT_LIGHT2D_ENV),
+        (TypeId::of::<Light2dReceiver>(), BIT_LIGHT2D_RECEIVER),
+        (TypeId::of::<Light2dOccluder>(), BIT_LIGHT2D_OCCLUDER),
+        (TypeId::of::<Lod>(), BIT_LOD),
+        (TypeId::of::<MeshLod>(), BIT_MESH_LOD),
+        (TypeId::of::<PixelSnap>(), BIT_PIXEL_SNAP),
+        (TypeId::of::<DitherFade>(), BIT_DITHER_FADE),
+        (TypeId::of::<Tilemap>(), BIT_TILEMAP),
+        (TypeId::of::<Camera2d>(), BIT_CAMERA2D),
+    ];
+    let mut present_specs = Vec::with_capacity(specs.len());
+    for (ty, bit) in specs {
+        if let Some(comp_id) = components.get_id(ty) {
+            present_specs.push((comp_id, bit));
+        }
+    }
+    let arch_len = ecs.archetypes().len();
+    let mut masks = vec![0u64; arch_len];
+    if !present_specs.is_empty() {
+        for archetype in ecs.archetypes().iter() {
+            if archetype.is_empty() {
+                continue;
+            }
+            let mut mask = 0u64;
+            for &(comp_id, bit) in &present_specs {
+                if archetype.contains(comp_id) {
+                    mask |= bit;
+                }
+            }
+            masks[archetype.id().index()] = mask;
+        }
+    }
+    Arc::from(masks)
+}
 
 impl EngineWorld {
     pub fn world_matrix(&self, id: &str) -> Result<Mat4, String> {
@@ -36,11 +146,34 @@ impl EngineWorld {
         let _ = self.run_presentation_modifiers(&mut entities, |_, _| true)?;
         Ok(entities)
     }
+    /// Cached archetype bitmask table for fast presentation component extraction.
+    pub(crate) fn presentation_arch_masks(&self) -> Arc<[u64]> {
+        let ecs_id = self.ecs.id();
+        let arch_count = self.ecs.archetypes().len();
+        let comp_count = self.ecs.components().len();
+        if let Ok(mut cache) = self.presentation_arch_cache.try_lock() {
+            if cache.ecs_id == Some(ecs_id)
+                && cache.archetype_count == arch_count
+                && cache.component_count == comp_count
+            {
+                return Arc::clone(&cache.masks);
+            }
+            let masks = build_presentation_arch_masks(&self.ecs);
+            cache.ecs_id = Some(ecs_id);
+            cache.archetype_count = arch_count;
+            cache.component_count = comp_count;
+            cache.masks = Arc::clone(&masks);
+            return masks;
+        }
+        build_presentation_arch_masks(&self.ecs)
+    }
+
     /// Every row before any modifier, in id order.
     pub(crate) fn base_presentation_rows(&self) -> Result<Vec<RenderEntity>, String> {
         const PARALLEL_PRESENTATION_THRESHOLD: usize = 512;
         const PARALLEL_PRESENTATION_MIN_CHUNK: usize = 64;
 
+        let masks = self.presentation_arch_masks();
         if self.entities.len() >= PARALLEL_PRESENTATION_THRESHOLD && parallel::worker_count() > 1 {
             let handles = self.entities.ordered_handles();
             let chunks: Vec<Result<Vec<RenderEntity>, String>> =
@@ -49,7 +182,7 @@ impl EngineWorld {
                     for &handle in &handles[range] {
                         let id = self.entities.id_by_handle_live(handle);
                         let meta = self.entities.meta_by_handle_live(handle);
-                        rows.push(self.presentation_row(id, meta)?);
+                        rows.push(self.presentation_row_with_masks(id, meta, &masks)?);
                     }
                     Ok(rows)
                 });
@@ -61,7 +194,7 @@ impl EngineWorld {
         }
         self.entities
             .iter()
-            .map(|(id, meta)| self.presentation_row(id, meta))
+            .map(|(id, meta)| self.presentation_row_with_masks(id, meta, &masks))
             .collect()
     }
     /// Root-entity fast path for presentation transform calculation: skips
@@ -215,19 +348,55 @@ impl EngineWorld {
     /// Update an existing `RenderEntity` slot in-place, reusing `String` and `Box<T>`
     /// allocations across steady-state refreshes while producing bit-identical output
     /// to [`Self::presentation_row`].
+    #[cfg(test)]
     pub(crate) fn update_presentation_row_in_place(
         &self,
         id: &str,
         meta: &EntityMeta,
         dst: &mut RenderEntity,
     ) -> Result<(), String> {
+        let masks = self.presentation_arch_masks();
+        self.update_presentation_row_in_place_with_masks(id, meta, dst, &masks)
+    }
+
+    pub(crate) fn update_presentation_row_in_place_with_masks(
+        &self,
+        id: &str,
+        meta: &EntityMeta,
+        dst: &mut RenderEntity,
+        masks: &[u64],
+    ) -> Result<(), String> {
         let entity = self.ecs.entity(meta.entity);
+        let mask = masks
+            .get(entity.archetype().id().index())
+            .copied()
+            .unwrap_or(u64::MAX);
         let (transform, world_matrix) = self.presentation_transform(id, meta)?;
-        skin::presentation_into(self, id, &mut dst.skin)?;
-        sprite_skin2d::presentation_into(self, id, &mut dst.sprite_skin)?;
-        let shape = entity.get::<Shape>();
-        let material = entity.get::<Material>();
-        let mesh = entity.get::<Mesh>();
+        if (mask & BIT_SKIN) != 0 {
+            skin::presentation_into(self, id, &mut dst.skin)?;
+        } else if dst.skin.is_some() {
+            dst.skin = None;
+        }
+        if (mask & BIT_SPRITE_SKIN2D) != 0 {
+            sprite_skin2d::presentation_into(self, id, &mut dst.sprite_skin)?;
+        } else if dst.sprite_skin.is_some() {
+            dst.sprite_skin = None;
+        }
+        let shape = if (mask & BIT_SHAPE) != 0 {
+            entity.get::<Shape>()
+        } else {
+            None
+        };
+        let material = if (mask & BIT_MATERIAL) != 0 {
+            entity.get::<Material>()
+        } else {
+            None
+        };
+        let mesh = if (mask & BIT_MESH) != 0 {
+            entity.get::<Mesh>()
+        } else {
+            None
+        };
 
         dst.id.clear();
         dst.id.push_str(id);
@@ -241,7 +410,9 @@ impl EngineWorld {
             .map(|m| m.color)
             .or_else(|| shape.map(|s| s.color))
             .unwrap_or([1.0; 3]);
-        if let Some(p) = entity.get::<Presentation>() {
+        if (mask & BIT_PRESENTATION) != 0
+            && let Some(p) = entity.get::<Presentation>()
+        {
             dst.role.clone_from(&p.role);
             dst.active = p.active;
         } else {
@@ -250,37 +421,7 @@ impl EngineWorld {
             dst.active = true;
         }
         update_opt_string(&mut dst.mesh_id, mesh.map(|m| &m.asset));
-        update_opt_box(&mut dst.procedural_mesh, entity.get::<ProceduralMesh>());
-        update_opt_box(
-            &mut dst.instance_set,
-            entity.get::<instances::InstanceSet>().map(|v| &v.0),
-        );
-        update_opt_box(
-            &mut dst.instance_burst,
-            entity.get::<instances::InstanceBurst>().map(|v| &v.0),
-        );
-        update_opt_box(
-            &mut dst.gpu_particle_emitter,
-            entity.get::<GpuParticleEmitter>().map(|v| &v.0),
-        );
-        update_opt_box(
-            &mut dst.gpu_particle_state,
-            entity.get::<GpuParticleState>().map(|v| &v.0),
-        );
-        update_opt_box(&mut dst.terrain, entity.get::<Terrain>().map(|t| &t.0));
-        update_opt_box(&mut dst.decal, entity.get::<Decal>().map(|t| &t.0));
-        update_opt_box(
-            &mut dst.environment_lighting,
-            entity.get::<EnvironmentLighting>().map(|t| &t.0),
-        );
-        update_opt_box(
-            &mut dst.reflection_probe,
-            entity.get::<ReflectionProbe>().map(|t| &t.0),
-        );
-        update_opt_box(&mut dst.lightmap, entity.get::<Lightmap>().map(|t| &t.0));
-        update_opt_box(&mut dst.debug_draw, entity.get::<DebugDraw>().map(|t| &t.0));
         dst.mesh_node = mesh.and_then(|m| m.node_index);
-        update_opt_box(&mut dst.morph_weights, entity.get::<MorphWeights>());
         dst.roughness = material.map_or(0.65, |m| m.roughness);
         dst.metallic = material.map_or(0., |m| m.metallic);
         dst.material_override = material.is_some();
@@ -290,40 +431,221 @@ impl EngineWorld {
         );
         if let Some(mat) = material {
             mat.write_features_into(&mut dst.material_features);
-        } else {
+        } else if dst.material_features.is_some() {
             dst.material_features = None;
         }
-        update_opt_box(&mut dst.surface, entity.get::<Surface>().map(|s| &s.0));
-        update_opt_box(
-            &mut dst.view_texture,
-            entity.get::<ViewTexture>().map(|v| &v.0),
-        );
-        update_opt_box(
-            &mut dst.render_pipeline,
-            entity.get::<RenderPipeline>().map(|p| &p.0),
-        );
-        update_opt_box(&mut dst.light, entity.get::<Light>().map(|l| &l.0));
-        update_opt_box(&mut dst.light2d, entity.get::<Light2d>().map(|v| &v.0));
-        update_opt_box(
-            &mut dst.light2d_environment,
-            entity.get::<Light2dEnvironment>().map(|v| &v.0),
-        );
-        update_opt_box(
-            &mut dst.light2d_receiver,
-            entity.get::<Light2dReceiver>().map(|v| &v.0),
-        );
-        update_opt_clone_from(
-            &mut dst.light2d_occluder,
-            entity.get::<Light2dOccluder>().map(|v| &v.0),
-        );
-        update_opt_clone_from(&mut dst.lod, entity.get::<Lod>().map(|lod| &lod.0));
-        update_opt_box(&mut dst.mesh_lod, entity.get::<MeshLod>().map(|lod| &lod.0));
-        update_opt_box(&mut dst.pixel_snap, entity.get::<PixelSnap>().map(|v| &v.0));
-        dst.dither_fade = entity.get::<DitherFade>().map(|v| v.0);
         dst.world_matrix = Some(world_matrix);
-        update_opt_sprite(&mut dst.sprite, entity.get::<Sprite>());
-        update_opt_tilemap(&mut dst.tilemap, entity.get::<Tilemap>());
-        update_opt_box(&mut dst.camera2d, entity.get::<Camera2d>());
+        if (mask & BIT_SPRITE) != 0 {
+            update_opt_sprite(&mut dst.sprite, entity.get::<Sprite>());
+        } else if dst.sprite.is_some() {
+            dst.sprite = None;
+        }
+        if (mask & EXOTIC_PRESENTATION_BITS) == 0 {
+            clear_exotic_fields(dst);
+        } else {
+            update_opt_box(
+                &mut dst.procedural_mesh,
+                if (mask & BIT_PROCEDURAL_MESH) != 0 {
+                    entity.get::<ProceduralMesh>()
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.instance_set,
+                if (mask & BIT_INSTANCE_SET) != 0 {
+                    entity.get::<instances::InstanceSet>().map(|v| &v.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.instance_burst,
+                if (mask & BIT_INSTANCE_BURST) != 0 {
+                    entity.get::<instances::InstanceBurst>().map(|v| &v.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.gpu_particle_emitter,
+                if (mask & BIT_GPU_PARTICLE_EMITTER) != 0 {
+                    entity.get::<GpuParticleEmitter>().map(|v| &v.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.gpu_particle_state,
+                if (mask & BIT_GPU_PARTICLE_STATE) != 0 {
+                    entity.get::<GpuParticleState>().map(|v| &v.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.terrain,
+                if (mask & BIT_TERRAIN) != 0 {
+                    entity.get::<Terrain>().map(|t| &t.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.decal,
+                if (mask & BIT_DECAL) != 0 {
+                    entity.get::<Decal>().map(|t| &t.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.environment_lighting,
+                if (mask & BIT_ENV_LIGHTING) != 0 {
+                    entity.get::<EnvironmentLighting>().map(|t| &t.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.reflection_probe,
+                if (mask & BIT_REFLECTION_PROBE) != 0 {
+                    entity.get::<ReflectionProbe>().map(|t| &t.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.lightmap,
+                if (mask & BIT_LIGHTMAP) != 0 {
+                    entity.get::<Lightmap>().map(|t| &t.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.debug_draw,
+                if (mask & BIT_DEBUG_DRAW) != 0 {
+                    entity.get::<DebugDraw>().map(|t| &t.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.morph_weights,
+                if (mask & BIT_MORPH_WEIGHTS) != 0 {
+                    entity.get::<MorphWeights>()
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.surface,
+                if (mask & BIT_SURFACE) != 0 {
+                    entity.get::<Surface>().map(|s| &s.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.view_texture,
+                if (mask & BIT_VIEW_TEXTURE) != 0 {
+                    entity.get::<ViewTexture>().map(|v| &v.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.render_pipeline,
+                if (mask & BIT_RENDER_PIPELINE) != 0 {
+                    entity.get::<RenderPipeline>().map(|p| &p.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.light,
+                if (mask & BIT_LIGHT) != 0 {
+                    entity.get::<Light>().map(|l| &l.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.light2d,
+                if (mask & BIT_LIGHT2D) != 0 {
+                    entity.get::<Light2d>().map(|v| &v.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.light2d_environment,
+                if (mask & BIT_LIGHT2D_ENV) != 0 {
+                    entity.get::<Light2dEnvironment>().map(|v| &v.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.light2d_receiver,
+                if (mask & BIT_LIGHT2D_RECEIVER) != 0 {
+                    entity.get::<Light2dReceiver>().map(|v| &v.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_clone_from(
+                &mut dst.light2d_occluder,
+                if (mask & BIT_LIGHT2D_OCCLUDER) != 0 {
+                    entity.get::<Light2dOccluder>().map(|v| &v.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_clone_from(
+                &mut dst.lod,
+                if (mask & BIT_LOD) != 0 {
+                    entity.get::<Lod>().map(|lod| &lod.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.mesh_lod,
+                if (mask & BIT_MESH_LOD) != 0 {
+                    entity.get::<MeshLod>().map(|lod| &lod.0)
+                } else {
+                    None
+                },
+            );
+            update_opt_box(
+                &mut dst.pixel_snap,
+                if (mask & BIT_PIXEL_SNAP) != 0 {
+                    entity.get::<PixelSnap>().map(|v| &v.0)
+                } else {
+                    None
+                },
+            );
+            dst.dither_fade = if (mask & BIT_DITHER_FADE) != 0 {
+                entity.get::<DitherFade>().map(|v| v.0)
+            } else {
+                None
+            };
+            if (mask & BIT_TILEMAP) != 0 {
+                update_opt_tilemap(&mut dst.tilemap, entity.get::<Tilemap>());
+            } else if dst.tilemap.is_some() {
+                dst.tilemap = None;
+            }
+            update_opt_box(
+                &mut dst.camera2d,
+                if (mask & BIT_CAMERA2D) != 0 {
+                    entity.get::<Camera2d>()
+                } else {
+                    None
+                },
+            );
+        }
         Ok(())
     }
     /// One entity's row before any modifier: a pure function of its own components, its
@@ -334,14 +656,53 @@ impl EngineWorld {
         id: &str,
         meta: &EntityMeta,
     ) -> Result<RenderEntity, String> {
+        let masks = self.presentation_arch_masks();
+        self.presentation_row_with_masks(id, meta, &masks)
+    }
+
+    pub(crate) fn presentation_row_with_masks(
+        &self,
+        id: &str,
+        meta: &EntityMeta,
+        masks: &[u64],
+    ) -> Result<RenderEntity, String> {
         // Resolve this immutable entity once. Reuse the exact composed
         // matrix for decomposition and geometry; never round or regroup
         // hierarchy multiplication to manufacture matching snapshots.
         let entity = self.ecs.entity(meta.entity);
+        let mask = masks
+            .get(entity.archetype().id().index())
+            .copied()
+            .unwrap_or(u64::MAX);
         let (transform, world_matrix) = self.presentation_transform(id, meta)?;
-        let shape = entity.get::<Shape>();
-        let material = entity.get::<Material>();
-        let presentation = entity.get::<Presentation>().cloned().unwrap_or_default();
+        let shape = if (mask & BIT_SHAPE) != 0 {
+            entity.get::<Shape>()
+        } else {
+            None
+        };
+        let material = if (mask & BIT_MATERIAL) != 0 {
+            entity.get::<Material>()
+        } else {
+            None
+        };
+        let mesh = if (mask & BIT_MESH) != 0 {
+            entity.get::<Mesh>()
+        } else {
+            None
+        };
+        let (role, active) = if (mask & BIT_PRESENTATION) != 0
+            && let Some(p) = entity.get::<Presentation>()
+        {
+            (p.role.clone(), p.active)
+        } else {
+            ("object".into(), true)
+        };
+        let sprite = if (mask & BIT_SPRITE) != 0 {
+            entity.get::<Sprite>().map(|v| Box::new(v.clone()))
+        } else {
+            None
+        };
+        let has_exotic = (mask & EXOTIC_PRESENTATION_BITS) != 0;
         Ok(RenderEntity {
             id: id.to_owned(),
             label: meta.label.clone(),
@@ -355,68 +716,262 @@ impl EngineWorld {
                 .map(|m| m.color)
                 .or_else(|| shape.map(|s| s.color))
                 .unwrap_or([1.0; 3]),
-            role: presentation.role,
-            active: presentation.active,
-            mesh_id: entity.get::<Mesh>().map(|m| m.asset.clone()),
-            procedural_mesh: entity.get::<ProceduralMesh>().map(|v| Box::new(v.clone())),
-            instance_set: entity
-                .get::<instances::InstanceSet>()
-                .map(|v| Box::new(v.0.clone())),
-            instance_burst: entity
-                .get::<instances::InstanceBurst>()
-                .map(|v| Box::new(v.0.clone())),
-            gpu_particle_emitter: entity
-                .get::<GpuParticleEmitter>()
-                .map(|v| Box::new(v.0.clone())),
-            gpu_particle_state: entity
-                .get::<GpuParticleState>()
-                .map(|v| Box::new(v.0.clone())),
-            terrain: entity.get::<Terrain>().map(|t| Box::new(t.0.clone())),
-            decal: entity.get::<Decal>().map(|t| Box::new(t.0.clone())),
-            environment_lighting: entity
-                .get::<EnvironmentLighting>()
-                .map(|t| Box::new(t.0.clone())),
-            reflection_probe: entity
-                .get::<ReflectionProbe>()
-                .map(|t| Box::new(t.0.clone())),
-            lightmap: entity.get::<Lightmap>().map(|t| Box::new(t.0.clone())),
-            debug_draw: entity.get::<DebugDraw>().map(|t| Box::new(t.0.clone())),
-            mesh_node: entity.get::<Mesh>().and_then(|m| m.node_index),
-            skin: skin::presentation(self, id)?.map(Box::new),
-            sprite_skin: sprite_skin2d::presentation(self, id)?.map(Box::new),
-            morph_weights: entity.get::<MorphWeights>().map(|v| Box::new(v.clone())),
+            role,
+            active,
+            mesh_id: mesh.map(|m| m.asset.clone()),
+            mesh_node: mesh.and_then(|m| m.node_index),
             roughness: material.map_or(0.65, |m| m.roughness),
             metallic: material.map_or(0., |m| m.metallic),
             material_override: material.is_some(),
             color_texture: material.and_then(|m| m.color_texture.clone()),
             material_features: material.and_then(Material::features).map(Box::new),
-            surface: entity
-                .get::<Surface>()
-                .map(|surface| Box::new(surface.0.clone())),
-            view_texture: entity
-                .get::<ViewTexture>()
-                .map(|binding| Box::new(binding.0.clone())),
-            render_pipeline: entity
-                .get::<RenderPipeline>()
-                .map(|pipeline| Box::new(pipeline.0.clone())),
-            light: entity.get::<Light>().map(|light| Box::new(light.0.clone())),
-            light2d: entity.get::<Light2d>().map(|v| Box::new(v.0.clone())),
-            light2d_environment: entity
-                .get::<Light2dEnvironment>()
-                .map(|v| Box::new(v.0.clone())),
-            light2d_receiver: entity
-                .get::<Light2dReceiver>()
-                .map(|v| Box::new(v.0.clone())),
-            light2d_occluder: entity.get::<Light2dOccluder>().map(|v| v.0.clone()),
-            lod: entity.get::<Lod>().map(|lod| lod.0.clone()),
-            mesh_lod: entity.get::<MeshLod>().map(|lod| Box::new(lod.0.clone())),
-            pixel_snap: entity.get::<PixelSnap>().map(|v| Box::new(v.0.clone())),
-            dither_fade: entity.get::<DitherFade>().map(|v| v.0),
             world_matrix: Some(world_matrix),
-            sprite: entity.get::<Sprite>().map(|v| Box::new(v.clone())),
-            tilemap: entity.get::<Tilemap>().map(|v| Box::new(v.clone())),
-            camera2d: entity.get::<Camera2d>().map(|v| Box::new(v.clone())),
+            sprite,
+            procedural_mesh: if has_exotic && (mask & BIT_PROCEDURAL_MESH) != 0 {
+                entity.get::<ProceduralMesh>().map(|v| Box::new(v.clone()))
+            } else {
+                None
+            },
+            instance_set: if has_exotic && (mask & BIT_INSTANCE_SET) != 0 {
+                entity
+                    .get::<instances::InstanceSet>()
+                    .map(|v| Box::new(v.0.clone()))
+            } else {
+                None
+            },
+            instance_burst: if has_exotic && (mask & BIT_INSTANCE_BURST) != 0 {
+                entity
+                    .get::<instances::InstanceBurst>()
+                    .map(|v| Box::new(v.0.clone()))
+            } else {
+                None
+            },
+            gpu_particle_emitter: if has_exotic && (mask & BIT_GPU_PARTICLE_EMITTER) != 0 {
+                entity
+                    .get::<GpuParticleEmitter>()
+                    .map(|v| Box::new(v.0.clone()))
+            } else {
+                None
+            },
+            gpu_particle_state: if has_exotic && (mask & BIT_GPU_PARTICLE_STATE) != 0 {
+                entity
+                    .get::<GpuParticleState>()
+                    .map(|v| Box::new(v.0.clone()))
+            } else {
+                None
+            },
+            terrain: if has_exotic && (mask & BIT_TERRAIN) != 0 {
+                entity.get::<Terrain>().map(|t| Box::new(t.0.clone()))
+            } else {
+                None
+            },
+            decal: if has_exotic && (mask & BIT_DECAL) != 0 {
+                entity.get::<Decal>().map(|t| Box::new(t.0.clone()))
+            } else {
+                None
+            },
+            environment_lighting: if has_exotic && (mask & BIT_ENV_LIGHTING) != 0 {
+                entity
+                    .get::<EnvironmentLighting>()
+                    .map(|t| Box::new(t.0.clone()))
+            } else {
+                None
+            },
+            reflection_probe: if has_exotic && (mask & BIT_REFLECTION_PROBE) != 0 {
+                entity
+                    .get::<ReflectionProbe>()
+                    .map(|t| Box::new(t.0.clone()))
+            } else {
+                None
+            },
+            lightmap: if has_exotic && (mask & BIT_LIGHTMAP) != 0 {
+                entity.get::<Lightmap>().map(|t| Box::new(t.0.clone()))
+            } else {
+                None
+            },
+            debug_draw: if has_exotic && (mask & BIT_DEBUG_DRAW) != 0 {
+                entity.get::<DebugDraw>().map(|t| Box::new(t.0.clone()))
+            } else {
+                None
+            },
+            skin: if has_exotic && (mask & BIT_SKIN) != 0 {
+                skin::presentation(self, id)?.map(Box::new)
+            } else {
+                None
+            },
+            sprite_skin: if has_exotic && (mask & BIT_SPRITE_SKIN2D) != 0 {
+                sprite_skin2d::presentation(self, id)?.map(Box::new)
+            } else {
+                None
+            },
+            morph_weights: if has_exotic && (mask & BIT_MORPH_WEIGHTS) != 0 {
+                entity.get::<MorphWeights>().map(|v| Box::new(v.clone()))
+            } else {
+                None
+            },
+            surface: if has_exotic && (mask & BIT_SURFACE) != 0 {
+                entity
+                    .get::<Surface>()
+                    .map(|surface| Box::new(surface.0.clone()))
+            } else {
+                None
+            },
+            view_texture: if has_exotic && (mask & BIT_VIEW_TEXTURE) != 0 {
+                entity
+                    .get::<ViewTexture>()
+                    .map(|binding| Box::new(binding.0.clone()))
+            } else {
+                None
+            },
+            render_pipeline: if has_exotic && (mask & BIT_RENDER_PIPELINE) != 0 {
+                entity
+                    .get::<RenderPipeline>()
+                    .map(|pipeline| Box::new(pipeline.0.clone()))
+            } else {
+                None
+            },
+            light: if has_exotic && (mask & BIT_LIGHT) != 0 {
+                entity.get::<Light>().map(|light| Box::new(light.0.clone()))
+            } else {
+                None
+            },
+            light2d: if has_exotic && (mask & BIT_LIGHT2D) != 0 {
+                entity.get::<Light2d>().map(|v| Box::new(v.0.clone()))
+            } else {
+                None
+            },
+            light2d_environment: if has_exotic && (mask & BIT_LIGHT2D_ENV) != 0 {
+                entity
+                    .get::<Light2dEnvironment>()
+                    .map(|v| Box::new(v.0.clone()))
+            } else {
+                None
+            },
+            light2d_receiver: if has_exotic && (mask & BIT_LIGHT2D_RECEIVER) != 0 {
+                entity
+                    .get::<Light2dReceiver>()
+                    .map(|v| Box::new(v.0.clone()))
+            } else {
+                None
+            },
+            light2d_occluder: if has_exotic && (mask & BIT_LIGHT2D_OCCLUDER) != 0 {
+                entity.get::<Light2dOccluder>().map(|v| v.0.clone())
+            } else {
+                None
+            },
+            lod: if has_exotic && (mask & BIT_LOD) != 0 {
+                entity.get::<Lod>().map(|lod| lod.0.clone())
+            } else {
+                None
+            },
+            mesh_lod: if has_exotic && (mask & BIT_MESH_LOD) != 0 {
+                entity.get::<MeshLod>().map(|lod| Box::new(lod.0.clone()))
+            } else {
+                None
+            },
+            pixel_snap: if has_exotic && (mask & BIT_PIXEL_SNAP) != 0 {
+                entity.get::<PixelSnap>().map(|v| Box::new(v.0.clone()))
+            } else {
+                None
+            },
+            dither_fade: if has_exotic && (mask & BIT_DITHER_FADE) != 0 {
+                entity.get::<DitherFade>().map(|v| v.0)
+            } else {
+                None
+            },
+            tilemap: if has_exotic && (mask & BIT_TILEMAP) != 0 {
+                entity.get::<Tilemap>().map(|v| Box::new(v.clone()))
+            } else {
+                None
+            },
+            camera2d: if has_exotic && (mask & BIT_CAMERA2D) != 0 {
+                entity.get::<Camera2d>().map(|v| Box::new(v.clone()))
+            } else {
+                None
+            },
         })
+    }
+}
+
+#[inline]
+fn clear_exotic_fields(dst: &mut RenderEntity) {
+    if dst.procedural_mesh.is_some() {
+        dst.procedural_mesh = None;
+    }
+    if dst.instance_set.is_some() {
+        dst.instance_set = None;
+    }
+    if dst.instance_burst.is_some() {
+        dst.instance_burst = None;
+    }
+    if dst.gpu_particle_emitter.is_some() {
+        dst.gpu_particle_emitter = None;
+    }
+    if dst.gpu_particle_state.is_some() {
+        dst.gpu_particle_state = None;
+    }
+    if dst.terrain.is_some() {
+        dst.terrain = None;
+    }
+    if dst.decal.is_some() {
+        dst.decal = None;
+    }
+    if dst.environment_lighting.is_some() {
+        dst.environment_lighting = None;
+    }
+    if dst.reflection_probe.is_some() {
+        dst.reflection_probe = None;
+    }
+    if dst.lightmap.is_some() {
+        dst.lightmap = None;
+    }
+    if dst.debug_draw.is_some() {
+        dst.debug_draw = None;
+    }
+    if dst.morph_weights.is_some() {
+        dst.morph_weights = None;
+    }
+    if dst.surface.is_some() {
+        dst.surface = None;
+    }
+    if dst.view_texture.is_some() {
+        dst.view_texture = None;
+    }
+    if dst.render_pipeline.is_some() {
+        dst.render_pipeline = None;
+    }
+    if dst.light.is_some() {
+        dst.light = None;
+    }
+    if dst.light2d.is_some() {
+        dst.light2d = None;
+    }
+    if dst.light2d_environment.is_some() {
+        dst.light2d_environment = None;
+    }
+    if dst.light2d_receiver.is_some() {
+        dst.light2d_receiver = None;
+    }
+    if dst.light2d_occluder.is_some() {
+        dst.light2d_occluder = None;
+    }
+    if dst.lod.is_some() {
+        dst.lod = None;
+    }
+    if dst.mesh_lod.is_some() {
+        dst.mesh_lod = None;
+    }
+    if dst.pixel_snap.is_some() {
+        dst.pixel_snap = None;
+    }
+    if dst.dither_fade.is_some() {
+        dst.dither_fade = None;
+    }
+    if dst.tilemap.is_some() {
+        dst.tilemap = None;
+    }
+    if dst.camera2d.is_some() {
+        dst.camera2d = None;
     }
 }
 
