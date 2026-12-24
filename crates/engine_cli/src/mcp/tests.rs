@@ -196,3 +196,266 @@ fn shorthand_aliases_and_suffix_typo_suggestions_work() {
         );
     }
 }
+
+#[test]
+fn mcp_collab_tools_schema_and_live_two_agent_dispatch() {
+    // 1. Verify all 5 collab tools are registered in tool_definitions and compact_tool_definitions.
+    let full = tool_definitions();
+    let compact = compact_tool_definitions();
+    for tool_name in [
+        "kiln_collab_status",
+        "kiln_collab_claim",
+        "kiln_collab_release",
+        "kiln_collab_apply",
+        "kiln_collab_asset_job",
+    ] {
+        assert!(
+            full.iter().any(|t| t["name"] == tool_name),
+            "expected {tool_name} in full tool_definitions"
+        );
+        assert!(
+            compact.iter().any(|t| t["name"] == tool_name),
+            "expected {tool_name} in compact_tool_definitions"
+        );
+    }
+
+    // 2. Start a real collaborative hub with 2 entities and join a peer mirror.
+    let host_dir = tempfile::tempdir().unwrap();
+    let mirror_dir = tempfile::tempdir().unwrap();
+    let scene_id = uuid::Uuid::new_v4().to_string();
+    let entity_a = uuid::Uuid::new_v4().to_string();
+    let entity_b = uuid::Uuid::new_v4().to_string();
+    let placeholder_bytes = b"placeholder-mesh-bytes";
+    let placeholder_sha = engine_cli_core::digest(placeholder_bytes);
+    std::fs::create_dir_all(host_dir.path().join("assets")).unwrap();
+    std::fs::write(
+        host_dir.path().join("assets").join(&placeholder_sha),
+        placeholder_bytes,
+    )
+    .unwrap();
+    let scene_json = json!({
+        "schema_version": 1,
+        "id": scene_id,
+        "label": "MCP Collab Scene",
+        "entities": {
+            entity_a.clone(): {
+                "label": "Player",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {
+                        "translation": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    },
+                    "engine.sprite@1": {
+                        "texture": placeholder_sha,
+                        "orientation": "xy"
+                    }
+                }
+            },
+            entity_b.clone(): {
+                "label": "Goal",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {
+                        "translation": [8.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    }
+                }
+            }
+        }
+    });
+    std::fs::create_dir_all(host_dir.path().join("scenes")).unwrap();
+    let host_scene_path = host_dir.path().join("scenes/main.scene.json");
+    std::fs::write(
+        &host_scene_path,
+        serde_json::to_vec_pretty(&scene_json).unwrap(),
+    )
+    .unwrap();
+
+    let started = crate::collab::start_host(&crate::collab::CollabHostArgs {
+        project: host_dir.path().to_path_buf(),
+        bind: "127.0.0.1:0".to_owned(),
+        room_code: Some("mcp-room".to_owned()),
+        ticket_file: None,
+        actor: "alex-agent".to_owned(),
+        agent: true,
+        allow_lan: false,
+        entry_scene: Some("scenes/main.scene.json".to_owned()),
+        print_ticket: false,
+    })
+    .unwrap();
+
+    crate::collab::run_join_until(
+        crate::collab::CollabJoinArgs {
+            url: started.url.clone(),
+            ticket_file: started.ticket_file.clone(),
+            project: mirror_dir.path().to_path_buf(),
+            actor: "sam-agent".to_owned(),
+            display_name: Some("Sam Agent".to_owned()),
+            agent: true,
+            owner: Some("sam".to_owned()),
+            scene: None,
+            once: true,
+            poll_ms: 5_000,
+        },
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    )
+    .unwrap();
+
+    let mut alex_mcp = McpAdapter::new(host_dir.path(), host_dir.path()).unwrap();
+    let mut sam_mcp = McpAdapter::new(mirror_dir.path(), mirror_dir.path()).unwrap();
+    for adapter in [&mut alex_mcp, &mut sam_mcp] {
+        adapter
+            .handle(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25"}
+            }))
+            .unwrap();
+        adapter.handle(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    }
+
+    let call = |adapter: &mut McpAdapter, tool: &str, arguments: Value| -> Value {
+        let resp = adapter
+            .handle(json!({
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments}
+            }))
+            .unwrap();
+        assert!(
+            resp.get("error").is_none(),
+            "JSON-RPC error on {tool}: {resp}"
+        );
+        assert_eq!(
+            resp["result"]["isError"], false,
+            "tool {tool} returned error: {resp}"
+        );
+        resp["result"]["structuredContent"]["result"].clone()
+    };
+
+    // Status via bare alias `collab_status` and canonical `kiln_collab_status`.
+    let status_out = call(&mut sam_mcp, "collab_status", json!({}));
+    assert_eq!(status_out["room_code"], "mcp-room");
+    assert_eq!(status_out["presence"].as_array().unwrap().len(), 2);
+
+    // Alex claims entity_a via `kiln_collab_claim`.
+    let claim_out = call(
+        &mut alex_mcp,
+        "kiln_collab_claim",
+        json!({
+            "scene": "scenes/main.scene.json",
+            "entities": [entity_a],
+            "intent": "Adjust player spawn",
+            "area": "Start",
+            "ttl_secs": 120
+        }),
+    );
+    let claim_id = claim_out["claim"]["claim_id"].as_str().unwrap().to_owned();
+
+    // Shared base revision R1.
+    let r1 = engine_cli_core::digest(&std::fs::read(&host_scene_path).unwrap());
+
+    // Alex applies edit to entity_a via `collab_apply`.
+    let alex_apply = call(
+        &mut alex_mcp,
+        "collab_apply",
+        json!({
+            "path": "scenes/main.scene.json",
+            "summary": "Move player",
+            "request": {
+                "protocol_version": "1.0",
+                "request_id": uuid::Uuid::new_v4().to_string(),
+                "method": "project.apply",
+                "params": {
+                    "documents": { scene_id.clone(): r1.clone() },
+                    "operations": [{
+                        "op": "component.set",
+                        "document_id": scene_id.clone(),
+                        "entity_id": entity_a.clone(),
+                        "component": "engine.transform3d@1",
+                        "pointer": "/translation/0",
+                        "expected": 0.0,
+                        "value": 3.0
+                    }],
+                    "dry_run": false
+                }
+            }
+        }),
+    );
+    assert_eq!(alex_apply["rebased"], false);
+
+    // Sam applies edit to entity_b still anchored at R1 via `kiln_collab_apply` -> auto-rebased!
+    let sam_apply = call(
+        &mut sam_mcp,
+        "kiln_collab_apply",
+        json!({
+            "path": "scenes/main.scene.json",
+            "summary": "Move goal",
+            "request": {
+                "protocol_version": "1.0",
+                "request_id": uuid::Uuid::new_v4().to_string(),
+                "method": "project.apply",
+                "params": {
+                    "documents": { scene_id.clone(): r1 },
+                    "operations": [{
+                        "op": "component.set",
+                        "document_id": scene_id,
+                        "entity_id": entity_b,
+                        "component": "engine.transform3d@1",
+                        "pointer": "/translation/0",
+                        "expected": 8.0,
+                        "value": 16.0
+                    }],
+                    "dry_run": false
+                }
+            }
+        }),
+    );
+    assert_eq!(sam_apply["rebased"], true);
+    assert_eq!(sam_apply["rebased_over_commits"], 1);
+
+    // Sam writes generated asset inside mirror and uploads + auto-swaps via `collab_asset_job`.
+    let gen_bytes = b"mcp-generated-player-sprite";
+    let gen_sha = engine_cli_core::digest(gen_bytes);
+    std::fs::create_dir_all(mirror_dir.path().join("generated")).unwrap();
+    std::fs::write(mirror_dir.path().join("generated/player.png"), gen_bytes).unwrap();
+
+    let job_out = call(
+        &mut sam_mcp,
+        "collab_asset_job",
+        json!({
+            "job_id": "mcp-job-1",
+            "scene": "scenes/main.scene.json",
+            "entity": entity_a,
+            "component": "engine.sprite@1",
+            "pointer": "/texture",
+            "kind": "texture",
+            "label": "Player HD",
+            "status": "ready",
+            "placeholder": "Low-res placeholder",
+            "asset_file": "generated/player.png",
+            "auto_swap": true
+        }),
+    );
+    assert_eq!(job_out["asset_sha256"], gen_sha);
+    assert_eq!(job_out["hub_status"], "applied");
+    assert_eq!(
+        job_out["swap"]["claim_warnings"][0]["holder_actor_id"],
+        "alex-agent"
+    );
+
+    // Alex releases claim via `collab_release`.
+    let release_out = call(
+        &mut alex_mcp,
+        "collab_release",
+        json!({"claim_id": claim_id}),
+    );
+    assert_eq!(release_out["released_claim_ids"], json!([claim_id]));
+
+    started.server.shutdown();
+}

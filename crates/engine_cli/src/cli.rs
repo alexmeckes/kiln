@@ -11,4 +11,6 @@ pub use args::{
 pub use dispatch::execute;
 pub(crate) use replay_release::resolve_replay_evidence_path;
 pub use replay_release::run_replay_release;
-pub(crate) use support::{SceneInspection, request_deserialization_error_with_tool};
+pub(crate) use support::{
+    SceneInspection, read_request_bytes_for_project, request_deserialization_error_with_tool,
+};

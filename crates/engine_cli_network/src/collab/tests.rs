@@ -244,7 +244,8 @@ fn instant_long_poll_wakeup_on_peer_commit() {
     let sam_handle = thread::spawn(move || {
         let start = Instant::now();
         let events = sam_client.events(0, 10_000).unwrap();
-        (start.elapsed(), events)
+        let finished = Instant::now();
+        (start.elapsed(), finished, events)
     });
 
     // Give sam-agent's long-poll a moment to park on the hub Condvar.
@@ -267,11 +268,13 @@ fn instant_long_poll_wakeup_on_peer_commit() {
             summary: Some("Spawn hero entity".to_owned()),
         })
         .unwrap();
+    let commit_done = Instant::now();
 
-    let (elapsed, poll_resp) = sam_handle.join().unwrap();
+    let (elapsed, poll_done, poll_resp) = sam_handle.join().unwrap();
+    let wakeup_lag = poll_done.saturating_duration_since(commit_done);
     assert!(
-        elapsed < Duration::from_millis(250),
-        "long-poll should wake almost immediately on commit, took {elapsed:?}"
+        elapsed < Duration::from_millis(2_000) && wakeup_lag < Duration::from_millis(250),
+        "long-poll should wake almost immediately on commit (total={elapsed:?}, lag={wakeup_lag:?})"
     );
     assert!(!poll_resp.truncated);
     assert_eq!(poll_resp.seq, apply_resp.seq);
@@ -755,4 +758,151 @@ fn http_client_parses_chunked_encoding_and_enforces_bounds() {
     let cl_raw = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort";
     let cl_overflow = read_http_response(Cursor::new(cl_raw.as_bytes()), 16).unwrap_err();
     assert_eq!(cl_overflow.code, "size_limit");
+}
+
+#[test]
+fn live_multi_agent_auto_rebase_and_conflict_reporting() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene_id = Uuid::new_v4().to_string();
+    let entity_a = Uuid::new_v4().to_string();
+    let entity_b = Uuid::new_v4().to_string();
+    let initial_scene = json!({
+        "schema_version": 1,
+        "id": scene_id,
+        "label": "Multi-Agent Rebase Scene",
+        "entities": {
+            entity_a.clone(): {
+                "label": "EntityA",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {
+                        "translation": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    }
+                }
+            },
+            entity_b.clone(): {
+                "label": "EntityB",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {
+                        "translation": [5.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    }
+                }
+            }
+        }
+    });
+    let scene_path = dir.path().join("scenes/arena.scene.json");
+    fs::create_dir_all(scene_path.parent().unwrap()).unwrap();
+    let initial_bytes = serde_json::to_vec_pretty(&initial_scene).unwrap();
+    fs::write(&scene_path, &initial_bytes).unwrap();
+
+    let ticket = CollabTicket::generate();
+    let hub = start_loopback_hub(dir.path(), ticket.clone(), Some("scenes/arena.scene.json"));
+    let alex = CollabClient::new(&hub.url(), ticket.clone()).unwrap();
+    let sam = CollabClient::new(&hub.url(), ticket).unwrap();
+
+    // Both alex-agent and sam-agent read the same base_revision R1.
+    let alex_snap = alex.snapshot("scenes/arena.scene.json").unwrap();
+    let sam_snap = sam.snapshot("scenes/arena.scene.json").unwrap();
+    assert_eq!(alex_snap.document_revision, sam_snap.document_revision);
+    let r1 = alex_snap.document_revision;
+
+    // alex-agent commits an edit to Entity A (R1 -> R2).
+    let alex_resp = alex
+        .apply(&ApplyCollabRequest {
+            path: "scenes/arena.scene.json".to_owned(),
+            actor: actor_alex(),
+            request: make_apply_request(
+                &scene_id,
+                &r1,
+                vec![AuthoringOperation::ComponentSet {
+                    document_id: scene_id.clone(),
+                    entity_id: entity_a.clone(),
+                    component: "engine.transform3d@1".to_owned(),
+                    pointer: "/translation/0".to_owned(),
+                    expected: json!(0.0),
+                    value: json!(10.0),
+                }],
+            ),
+            summary: Some("Move EntityA to x=10".to_owned()),
+        })
+        .unwrap();
+    assert!(!alex_resp.rebased);
+    assert_eq!(alex_resp.rebased_from, None);
+    assert_eq!(alex_resp.rebased_over_commits, 0);
+    assert_eq!(alex_resp.before_revision, r1);
+    let r2 = alex_resp.after_revision;
+    assert_ne!(r2, r1);
+
+    // sam-agent submits an edit to Entity B still anchored at stale R1 -> auto-rebased onto R2 -> R3!
+    let sam_resp = sam
+        .apply(&ApplyCollabRequest {
+            path: "scenes/arena.scene.json".to_owned(),
+            actor: actor_sam(),
+            request: make_apply_request(
+                &scene_id,
+                &r1,
+                vec![AuthoringOperation::ComponentSet {
+                    document_id: scene_id.clone(),
+                    entity_id: entity_b.clone(),
+                    component: "engine.transform3d@1".to_owned(),
+                    pointer: "/translation/0".to_owned(),
+                    expected: json!(5.0),
+                    value: json!(20.0),
+                }],
+            ),
+            summary: Some("Move EntityB to x=20".to_owned()),
+        })
+        .unwrap();
+    assert!(sam_resp.rebased);
+    assert_eq!(sam_resp.rebased_from.as_deref(), Some(r1.as_str()));
+    assert_eq!(sam_resp.rebased_over_commits, 1);
+    assert_eq!(sam_resp.before_revision, r2);
+    let r3 = sam_resp.after_revision;
+    assert_ne!(r3, r2);
+
+    // Verify BOTH edits are preserved on disk!
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&fs::read(&scene_path).unwrap()).unwrap();
+    assert_eq!(
+        on_disk["entities"][&entity_a]["components"]["engine.transform3d@1"]["translation"][0],
+        json!(10.0)
+    );
+    assert_eq!(
+        on_disk["entities"][&entity_b]["components"]["engine.transform3d@1"]["translation"][0],
+        json!(20.0)
+    );
+
+    // Conflicting edit to the SAME field on Entity A anchored at R1 returns collab_conflict with alex-agent!
+    let conflict = sam
+        .apply(&ApplyCollabRequest {
+            path: "scenes/arena.scene.json".to_owned(),
+            actor: actor_sam(),
+            request: make_apply_request(
+                &scene_id,
+                &r1,
+                vec![AuthoringOperation::ComponentSet {
+                    document_id: scene_id.clone(),
+                    entity_id: entity_a,
+                    component: "engine.transform3d@1".to_owned(),
+                    pointer: "/translation/0".to_owned(),
+                    expected: json!(0.0),
+                    value: json!(99.0),
+                }],
+            ),
+            summary: Some("Conflicting edit to EntityA".to_owned()),
+        })
+        .unwrap_err();
+    assert_eq!(conflict.code, "collab_conflict");
+    assert_eq!(conflict.details["http_status"], 409);
+    assert_eq!(
+        conflict.details["conflicting_actors"],
+        json!(["alex-agent"])
+    );
+
+    hub.shutdown();
 }

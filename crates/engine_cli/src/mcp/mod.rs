@@ -131,6 +131,18 @@ fn registry() -> &'static ToolRegistry {
                 index.entry(format!("engine_{alias}")).or_insert(idx);
             }
         }
+        // Bare collab_* aliases so agents can invoke either `kiln_collab_*` or `collab_*`.
+        for collab_alias in [
+            "collab_status",
+            "collab_claim",
+            "collab_release",
+            "collab_apply",
+            "collab_asset_job",
+        ] {
+            if let Some(&idx) = index.get(&format!("kiln_{collab_alias}")) {
+                index.entry(collab_alias.to_owned()).or_insert(idx);
+            }
+        }
         tool_names.sort_unstable();
         ToolRegistry {
             definitions,

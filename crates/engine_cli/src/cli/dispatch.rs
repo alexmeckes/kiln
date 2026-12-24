@@ -5,10 +5,10 @@ use super::support::{
     read_request_bytes, read_request_bytes_for_project, request_deserialization_error,
 };
 use crate::{
-    CliError, asset_audit, asset_pipeline, bitmap_font, budget, changes, cloud_progress, context,
-    debug, discovery, export, find, health, image_diff, mcp, network, perf_fix, platform, play,
-    profile, progress, project, query, scenario, scene_diff, scene_tree, schema, script_check,
-    serialization_error, service,
+    CliError, asset_audit, asset_pipeline, bitmap_font, budget, changes, cloud_progress, collab,
+    context, debug, discovery, export, find, health, image_diff, mcp, network, perf_fix, platform,
+    play, profile, progress, project, query, scenario, scene_diff, scene_tree, schema,
+    script_check, serialization_error, service,
     store::{self, MAX_DOCUMENT_BYTES, catalog_revision},
     toolchain, transaction, validate_scenes, verification, verify_package, world,
 };
@@ -542,6 +542,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 ws_bind: args.ws_bind.as_deref(),
             })
         }
+        Command::Collab(args) => collab::run(*args),
         Command::CloudProgressServe(args) => cloud_progress::serve(
             &args.store,
             &args.credentials,

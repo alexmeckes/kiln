@@ -393,6 +393,7 @@ pub(crate) fn execute_with_application(
             | Command::PerfFix { .. }
             | Command::Schema { full: false, .. }
             | Command::ValidateScenes { .. }
+            | Command::Collab(_)
     ) {
         return execute(cli);
     }

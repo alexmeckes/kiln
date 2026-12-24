@@ -373,6 +373,10 @@ pub struct ApplyCollabResponse {
     pub seq: u64,
     pub path: String,
     pub rebased: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebased_from: Option<String>,
+    #[serde(default)]
+    pub rebased_over_commits: usize,
     pub before_revision: String,
     pub after_revision: String,
     pub scene_revision: String,

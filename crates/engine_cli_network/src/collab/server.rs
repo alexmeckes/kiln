@@ -17,6 +17,7 @@ use engine_cli_core::{
     MAX_DOCUMENT_BYTES, atomic_write, confined_path, digest, is_scene_path, read_bounded,
     relative_string,
 };
+use engine_cli_sim::collab_rebase::{CommittedOpRecord, apply_with_rebase};
 use engine_cli_sim::store::{ApplyRequest, AuthoringOperation, SceneStore, load_scene_model};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -59,6 +60,8 @@ pub struct SceneApplyOutcome {
     pub after_revision: String,
     pub scene_revision: String,
     pub rebased: bool,
+    pub rebased_from: Option<String>,
+    pub rebased_over_commits: usize,
     pub operations: Vec<AuthoringOperation>,
     pub dry_run: bool,
 }
@@ -94,6 +97,48 @@ impl SceneApplier for DirectStoreApplier {
     }
 }
 
+/// Default semantic auto-rebase applier powered by `engine_cli_sim::collab_rebase`.
+#[derive(Default)]
+pub struct RebaseStoreApplier;
+
+impl SceneApplier for RebaseStoreApplier {
+    fn apply(
+        &self,
+        store: &mut SceneStore,
+        request: &ApplyRequest,
+        history: &[CommitHistoryEntry],
+    ) -> Result<SceneApplyOutcome, CliError> {
+        if request.params.dry_run {
+            let receipt = store.apply(request.clone())?;
+            return outcome_from_receipt(receipt, request.params.operations.clone(), false, true);
+        }
+        let committed: Vec<CommittedOpRecord> = history
+            .iter()
+            .map(|entry| CommittedOpRecord {
+                seq: entry.seq,
+                actor_id: entry.actor_id.clone(),
+                before_revision: entry.before_revision.clone(),
+                after_revision: entry.after_revision.clone(),
+                operations: entry.operations.clone(),
+            })
+            .collect();
+        let outcome = apply_with_rebase(store, request, &committed)?;
+        let receipt_value =
+            serde_json::to_value(&outcome.receipt).map_err(crate::serialization_error)?;
+        Ok(SceneApplyOutcome {
+            before_revision: outcome.receipt.before_revision,
+            after_revision: outcome.receipt.after_revision,
+            scene_revision: outcome.receipt.scene_revision,
+            receipt: receipt_value,
+            rebased: outcome.rebased,
+            rebased_from: outcome.rebased_from,
+            rebased_over_commits: outcome.rebased_over_commits,
+            operations: request.params.operations.clone(),
+            dry_run: false,
+        })
+    }
+}
+
 pub fn outcome_from_receipt(
     receipt: Value,
     operations: Vec<AuthoringOperation>,
@@ -119,6 +164,8 @@ pub fn outcome_from_receipt(
         scene_revision: field("scene_revision")?,
         receipt,
         rebased,
+        rebased_from: None,
+        rebased_over_commits: 0,
         operations,
         dry_run,
     })
@@ -196,7 +243,7 @@ pub struct CollabServer {
 
 impl CollabServer {
     pub fn start(config: CollabServerConfig) -> Result<Self, CliError> {
-        Self::start_with_applier(config, Arc::new(DirectStoreApplier))
+        Self::start_with_applier(config, Arc::new(RebaseStoreApplier))
     }
 
     pub fn start_with_applier(
@@ -535,6 +582,8 @@ fn handle_apply(ctx: &HubContext, request: &mut Request) -> Result<RouteOutput, 
         seq,
         path: normalized_path,
         rebased: outcome.rebased,
+        rebased_from: outcome.rebased_from,
+        rebased_over_commits: outcome.rebased_over_commits,
         before_revision: outcome.before_revision,
         after_revision: outcome.after_revision,
         scene_revision: outcome.scene_revision,
@@ -952,7 +1001,8 @@ fn json_error_response(error: &CliError) -> Response<std::io::Cursor<Vec<u8>>> {
         "claim_forbidden" => 403,
         "not_found" | "asset_not_found" | "scene_not_found" => 404,
         "method_not_allowed" => 405,
-        "revision_conflict"
+        "collab_conflict"
+        | "revision_conflict"
         | "catalog_conflict"
         | "value_conflict"
         | "entity_exists"
