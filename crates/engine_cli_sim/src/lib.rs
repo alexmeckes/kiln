@@ -10,7 +10,11 @@ pub use engine_cli_core::{
 };
 
 #[cfg(feature = "full")]
+pub mod collab_rebase;
+#[cfg(feature = "full")]
 pub mod debug;
+#[cfg(feature = "full")]
+pub mod pending_assets;
 #[cfg(feature = "full")]
 pub mod profile;
 #[cfg(feature = "full")]
