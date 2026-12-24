@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod protocol;
+pub mod relay;
 pub mod server;
 pub mod state;
 
@@ -11,7 +12,7 @@ mod tests;
 
 pub use client::{
     CLIENT_CONFIG_RELATIVE_PATH, CollabClient, CollabClientConfig, HttpResponse, MirrorSyncReport,
-    apply_event_to_mirror, ensure_mirror_assets, sync_snapshot_to_mirror,
+    apply_event_to_mirror, collab_relay_join_url, ensure_mirror_assets, sync_snapshot_to_mirror,
 };
 pub use protocol::{
     ActorIdentity, ActorKind, ApplyCollabRequest, ApplyCollabResponse, AssetJobResponse,
@@ -24,6 +25,11 @@ pub use protocol::{
     ReleaseClaimRequest, ReleaseClaimResponse, SceneHeadSummary, SnapshotResponse, StatusResponse,
     UpsertAssetJobRequest, is_sha256_hex, now_ms, resolve_asset_path, resolve_scene_path,
     validate_asset_relative_path, validate_asset_sha256, validate_scene_relative_path,
+};
+pub use relay::{
+    CollabRelayBridge, CollabRelayServer, DEFAULT_RELAY_BRIDGE_WORKERS, MAX_PENDING_PER_ROOM,
+    MAX_RELAY_BODY_BYTES, MAX_RELAY_ROOMS, MAX_RELAY_WAIT_MS, PendingRelayRequest,
+    ROOM_IDLE_TTL_SECS, base64_decode, base64_encode, validate_relay_room_code,
 };
 pub use server::{
     CollabServer, CollabServerConfig, CollabShutdownHandle, DirectStoreApplier, RebaseStoreApplier,

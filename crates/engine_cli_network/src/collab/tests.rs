@@ -1,4 +1,7 @@
-use super::client::read_http_response;
+use super::client::{
+    CURL_STATIC_ARGS, CurlStdinConfig, HubScheme, ParsedHubUrl, build_curl_stdin_config,
+    parse_curl_header_dump, read_http_response,
+};
 use super::*;
 use engine_cli_core::digest;
 use engine_cli_sim::store::{ApplyParams, ApplyRequest, AuthoringOperation};
@@ -8,6 +11,7 @@ use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -905,4 +909,480 @@ fn live_multi_agent_auto_rebase_and_conflict_reporting() {
     );
 
     hub.shutdown();
+}
+
+#[test]
+fn base64_roundtrip_and_invalid_input_rejection() {
+    assert_eq!(base64_encode(b""), "");
+    assert_eq!(base64_decode("").unwrap(), b"");
+
+    let known_vectors: &[(&[u8], &str)] = &[
+        (b"f", "Zg=="),
+        (b"fo", "Zm8="),
+        (b"foo", "Zm9v"),
+        (b"foob", "Zm9vYg=="),
+        (b"fooba", "Zm9vYmE="),
+        (b"foobar", "Zm9vYmFy"),
+    ];
+    for &(raw, expected_b64) in known_vectors {
+        let encoded = base64_encode(raw);
+        assert_eq!(encoded, expected_b64);
+        assert_eq!(base64_decode(&encoded).unwrap(), raw);
+    }
+
+    // All 256 byte values plus arbitrary binary lengths (0..=67 and larger).
+    let all_bytes: Vec<u8> = (0u8..=255u8).collect();
+    assert_eq!(
+        base64_decode(&base64_encode(&all_bytes)).unwrap(),
+        all_bytes
+    );
+    for len in [1usize, 2, 3, 4, 5, 17, 63, 64, 65, 1024, 4097] {
+        let payload: Vec<u8> = (0..len)
+            .map(|i| ((i.wrapping_mul(37).wrapping_add(13)) & 0xff) as u8)
+            .collect();
+        let encoded = base64_encode(&payload);
+        assert_eq!(base64_decode(&encoded).unwrap(), payload, "len={len}");
+    }
+
+    for invalid in [
+        "a", "ab", "abc", "ab$d", "Zm9v\n", "=abc", "a=bc", "ab=c", "a===", "====", "Zg==Zg==",
+        // Non-zero trailing pad bits must be rejected.
+        "AB==", "AAB=",
+    ] {
+        assert!(
+            base64_decode(invalid).is_err(),
+            "should reject invalid base64: {invalid:?}"
+        );
+    }
+}
+
+#[test]
+fn relay_room_code_validation() {
+    for valid in [
+        "KILN",
+        "KILN-42",
+        "room_alpha_01",
+        "A1b2-C3d4_E5f6",
+        "a123456789012345678901234567890z",
+    ] {
+        validate_relay_room_code(valid).unwrap_or_else(|e| panic!("valid `{valid}` failed: {e}"));
+    }
+
+    for invalid in [
+        "",
+        "abc",
+        "a12345678901234567890123456789012",
+        "-KILN",
+        "KILN-",
+        "_KILN",
+        "KILN_",
+        "KILN 42",
+        "KILN/42",
+        "KILN\n42",
+        "KILN.42",
+    ] {
+        assert_eq!(
+            validate_relay_room_code(invalid).unwrap_err().code,
+            "invalid_room_code",
+            "should reject `{invalid:?}`"
+        );
+    }
+}
+
+#[test]
+fn collab_client_path_prefix_url_parsing_and_https_curl_stdin_security() {
+    let http_prefixed = ParsedHubUrl::parse("http://127.0.0.1:7790/r/ROOM-1").unwrap();
+    assert_eq!(http_prefixed.scheme, HubScheme::Http);
+    assert_eq!(http_prefixed.connect_host, "127.0.0.1");
+    assert_eq!(http_prefixed.port, 7790);
+    assert_eq!(http_prefixed.base_path, "/r/ROOM-1");
+
+    let https_prefixed =
+        ParsedHubUrl::parse("https://kiln-relay.example.workers.dev/r/KILN-42/").unwrap();
+    assert_eq!(https_prefixed.scheme, HubScheme::Https);
+    assert_eq!(
+        https_prefixed.connect_host,
+        "kiln-relay.example.workers.dev"
+    );
+    assert_eq!(https_prefixed.port, 443);
+    assert_eq!(https_prefixed.base_path, "/r/KILN-42");
+
+    assert_eq!(
+        collab_relay_join_url("https://kiln-relay.example.workers.dev/", "KILN-42").unwrap(),
+        "https://kiln-relay.example.workers.dev/r/KILN-42"
+    );
+    assert_eq!(
+        collab_relay_join_url("http://127.0.0.1:7790", "ROOM-1").unwrap(),
+        "http://127.0.0.1:7790/r/ROOM-1"
+    );
+    assert!(collab_relay_join_url("https://kiln-relay.example.workers.dev", "bad").is_err());
+    assert!(collab_relay_join_url("ftp://example.com", "KILN-42").is_err());
+
+    // Verify curl argv is strictly static and never carries secrets or URLs.
+    assert_eq!(
+        CURL_STATIC_ARGS,
+        ["--silent", "--show-error", "--config", "-"]
+    );
+    let ticket = CollabTicket::generate();
+    let auth_header = format!("Bearer {}", ticket.as_str());
+    let header_path = Path::new("/tmp/kiln-test-headers.tmp");
+    let config = build_curl_stdin_config(&CurlStdinConfig {
+        method: "GET",
+        url: "https://kiln-relay.example.workers.dev/r/KILN-42/collab/v1/status",
+        authorization: Some(&auth_header),
+        content_type: None,
+        extra_headers: &[],
+        connect_timeout_secs: 5,
+        max_time_secs: 20,
+        header_dump_path: header_path,
+        body_file_path: None,
+        send_empty_body: false,
+    })
+    .unwrap();
+    assert!(
+        config.contains(
+            "url = \"https://kiln-relay.example.workers.dev/r/KILN-42/collab/v1/status\""
+        )
+    );
+    assert!(config.contains(&format!(
+        "header = \"Authorization: Bearer {}\"",
+        ticket.as_str()
+    )));
+    assert!(config.contains("proto = \"=https\""));
+
+    // Control characters and CRLF injection in URL or headers must be rejected.
+    let bad_url = build_curl_stdin_config(&CurlStdinConfig {
+        method: "GET",
+        url: "https://kiln-relay.example.workers.dev/r/KILN-42\nurl = \"https://evil.example\"",
+        authorization: Some(&auth_header),
+        content_type: None,
+        extra_headers: &[],
+        connect_timeout_secs: 5,
+        max_time_secs: 20,
+        header_dump_path: header_path,
+        body_file_path: None,
+        send_empty_body: false,
+    });
+    assert!(bad_url.is_err());
+
+    let bad_auth = build_curl_stdin_config(&CurlStdinConfig {
+        method: "GET",
+        url: "https://kiln-relay.example.workers.dev/r/KILN-42/collab/v1/status",
+        authorization: Some("Bearer ok\r\nX-Injected: yes"),
+        content_type: None,
+        extra_headers: &[],
+        connect_timeout_secs: 5,
+        max_time_secs: 20,
+        header_dump_path: header_path,
+        body_file_path: None,
+        send_empty_body: false,
+    });
+    assert!(bad_auth.is_err());
+
+    let non_https = build_curl_stdin_config(&CurlStdinConfig {
+        method: "GET",
+        url: "http://127.0.0.1:7790/r/KILN-42/collab/v1/status",
+        authorization: Some(&auth_header),
+        content_type: None,
+        extra_headers: &[],
+        connect_timeout_secs: 5,
+        max_time_secs: 20,
+        header_dump_path: header_path,
+        body_file_path: None,
+        send_empty_body: false,
+    });
+    assert!(non_https.is_err());
+
+    // Multi-block curl header dump (100 Continue + HTTP/2 200) parses final status & headers.
+    let dump = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/2 200\r\ncontent-type: application/json\r\ncache-control: no-store\r\n\r\n";
+    let (status, headers) = parse_curl_header_dump(dump).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(headers.len(), 2);
+    assert_eq!(
+        headers[0],
+        ("content-type".to_owned(), "application/json".to_owned())
+    );
+}
+
+#[test]
+fn relay_server_controls_redaction_and_duplicate_room_rejection() {
+    let ticket = CollabTicket::generate();
+    let pending = PendingRelayRequest {
+        req_id: "req-1".to_owned(),
+        method: "GET".to_owned(),
+        path_and_query: "/collab/v1/status".to_owned(),
+        authorization: Some(format!("Bearer {}", ticket.as_str())),
+        content_type: None,
+        body_base64: String::new(),
+    };
+    let debug_text = format!("{pending:?}");
+    assert!(debug_text.contains("[REDACTED]"));
+    assert!(!debug_text.contains(ticket.as_str()));
+
+    let relay = CollabRelayServer::start(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .expect("start relay");
+
+    let send_raw = |method: &str, path: &str, extra_headers: &str| -> (u16, String) {
+        let mut stream = TcpStream::connect(relay.addr()).unwrap();
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Length: 0\r\n{extra_headers}Connection: close\r\n\r\n",
+            relay.addr()
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let resp = read_http_response(stream, 64 * 1024).unwrap();
+        (resp.status, String::from_utf8(resp.body).unwrap())
+    };
+
+    let (health_status, health_body) = send_raw("GET", "/relay/v1/health", "");
+    assert_eq!(health_status, 200);
+    let health_json: serde_json::Value = serde_json::from_str(&health_body).unwrap();
+    assert_eq!(health_json, json!({ "ok": true, "rooms": 0 }));
+
+    // Register room -> 200 with 64-hex host_token.
+    let (reg_status, reg_body) = send_raw("POST", "/relay/v1/rooms/KILN-99/register", "");
+    assert_eq!(reg_status, 200);
+    let reg_json: serde_json::Value = serde_json::from_str(&reg_body).unwrap();
+    let host_token = reg_json["result"]["host_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(host_token.len(), 64);
+    assert_eq!(reg_json["result"]["join_path"], "/r/KILN-99");
+
+    // Duplicate active room -> 409.
+    let (dup_status, _) = send_raw("POST", "/relay/v1/rooms/KILN-99/register", "");
+    assert_eq!(dup_status, 409);
+
+    // Wrong host token -> 401 on pull and unregister.
+    let (bad_pull, _) = send_raw(
+        "GET",
+        "/relay/v1/rooms/KILN-99/pull?wait_ms=0",
+        "X-Kiln-Relay-Host-Token: wrong-token\r\n",
+    );
+    assert_eq!(bad_pull, 401);
+    let (bad_unreg, _) = send_raw(
+        "POST",
+        "/relay/v1/rooms/KILN-99/unregister",
+        "X-Kiln-Relay-Host-Token: wrong-token\r\n",
+    );
+    assert_eq!(bad_unreg, 401);
+
+    // Unknown room peer request -> 404.
+    let (missing_status, _) = send_raw("GET", "/r/NOPE-00/collab/v1/status", "");
+    assert_eq!(missing_status, 404);
+
+    // Unregister wakes a waiting peer immediately with 503.
+    let relay_addr = relay.addr();
+    let peer_handle = thread::spawn(move || {
+        let mut stream = TcpStream::connect(relay_addr).unwrap();
+        let req = format!(
+            "GET /r/KILN-99/collab/v1/status HTTP/1.1\r\nHost: {relay_addr}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        read_http_response(stream, 64 * 1024).unwrap().status
+    });
+    thread::sleep(Duration::from_millis(40));
+
+    let (unreg_status, _) = send_raw(
+        "POST",
+        "/relay/v1/rooms/KILN-99/unregister",
+        &format!("X-Kiln-Relay-Host-Token: {host_token}\r\n"),
+    );
+    assert_eq!(unreg_status, 200);
+    assert_eq!(peer_handle.join().unwrap(), 503);
+
+    relay.shutdown();
+}
+
+#[test]
+fn end_to_end_internet_relay_auth_rebase_long_poll_and_binary_assets() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene_id = Uuid::new_v4().to_string();
+    let entity_a = Uuid::new_v4().to_string();
+    let entity_b = Uuid::new_v4().to_string();
+    let initial_scene = json!({
+        "schema_version": 1,
+        "id": scene_id,
+        "label": "Relayed Multi-Agent Scene",
+        "entities": {
+            entity_a.clone(): {
+                "label": "TowerA",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {
+                        "translation": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    }
+                }
+            },
+            entity_b.clone(): {
+                "label": "TowerB",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {
+                        "translation": [5.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    }
+                }
+            }
+        }
+    });
+    let scene_path = dir.path().join("scenes/relay.scene.json");
+    fs::create_dir_all(scene_path.parent().unwrap()).unwrap();
+    fs::write(
+        &scene_path,
+        serde_json::to_vec_pretty(&initial_scene).unwrap(),
+    )
+    .unwrap();
+
+    let ticket = CollabTicket::generate();
+    let relay = CollabRelayServer::start(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .expect("start collab relay server");
+    let server = Arc::new(start_loopback_hub(
+        dir.path(),
+        ticket.clone(),
+        Some("scenes/relay.scene.json"),
+    ));
+    let bridge = CollabRelayBridge::connect(&relay.url(), "KILN-42", Arc::clone(&server), 4)
+        .expect("connect host bridge to relay");
+    assert_eq!(bridge.room_code(), "KILN-42");
+    assert_eq!(bridge.join_url(), format!("{}/r/KILN-42", relay.url()));
+    let bridge_debug = format!("{bridge:?}");
+    assert!(bridge_debug.contains("RelayHostToken([REDACTED])"));
+
+    // 1. Wrong ticket is rejected 401 end-to-end by host without leaking either secret.
+    let wrong_ticket = CollabTicket::generate();
+    let bad_client = CollabClient::new(&bridge.join_url(), wrong_ticket.clone()).unwrap();
+    let err = bad_client.status().unwrap_err();
+    assert_eq!(err.code, "unauthorized");
+    assert_eq!(err.details["http_status"], 401);
+    let err_rendered = format!("{err:?}");
+    assert!(!err_rendered.contains(ticket.as_str()));
+    assert!(!err_rendered.contains(wrong_ticket.as_str()));
+
+    // Both alex-agent and sam-agent connect ONLY through the relay join URL.
+    let alex = CollabClient::new(&bridge.join_url(), ticket.clone()).unwrap();
+    let sam = CollabClient::new(&bridge.join_url(), ticket).unwrap();
+
+    // 2. Concurrent edits at the same base_revision auto-rebase cleanly through the relay.
+    let alex_snap = alex.snapshot("scenes/relay.scene.json").unwrap();
+    let sam_snap = sam.snapshot("scenes/relay.scene.json").unwrap();
+    assert_eq!(alex_snap.document_revision, sam_snap.document_revision);
+    let r1 = alex_snap.document_revision;
+
+    let alex_resp = alex
+        .apply(&ApplyCollabRequest {
+            path: "scenes/relay.scene.json".to_owned(),
+            actor: actor_alex(),
+            request: make_apply_request(
+                &scene_id,
+                &r1,
+                vec![AuthoringOperation::ComponentSet {
+                    document_id: scene_id.clone(),
+                    entity_id: entity_a.clone(),
+                    component: "engine.transform3d@1".to_owned(),
+                    pointer: "/translation/0".to_owned(),
+                    expected: json!(0.0),
+                    value: json!(12.0),
+                }],
+            ),
+            summary: Some("Move TowerA via relay".to_owned()),
+        })
+        .unwrap();
+    assert!(!alex_resp.rebased);
+
+    let sam_resp = sam
+        .apply(&ApplyCollabRequest {
+            path: "scenes/relay.scene.json".to_owned(),
+            actor: actor_sam(),
+            request: make_apply_request(
+                &scene_id,
+                &r1,
+                vec![AuthoringOperation::ComponentSet {
+                    document_id: scene_id.clone(),
+                    entity_id: entity_b.clone(),
+                    component: "engine.transform3d@1".to_owned(),
+                    pointer: "/translation/0".to_owned(),
+                    expected: json!(5.0),
+                    value: json!(25.0),
+                }],
+            ),
+            summary: Some("Move TowerB via relay".to_owned()),
+        })
+        .unwrap();
+    assert!(sam_resp.rebased);
+    assert_eq!(sam_resp.rebased_from.as_deref(), Some(r1.as_str()));
+    assert_eq!(sam_resp.rebased_over_commits, 1);
+
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&fs::read(&scene_path).unwrap()).unwrap();
+    assert_eq!(
+        on_disk["entities"][&entity_a]["components"]["engine.transform3d@1"]["translation"][0],
+        json!(12.0)
+    );
+    assert_eq!(
+        on_disk["entities"][&entity_b]["components"]["engine.transform3d@1"]["translation"][0],
+        json!(25.0)
+    );
+
+    // 3. Instant long-poll wakeup through the relay (< 500 ms) while concurrent apply runs in parallel!
+    let cursor_seq = sam_resp.seq;
+    let sam_poll_client = sam.clone();
+    let poll_handle = thread::spawn(move || {
+        let events = sam_poll_client.events(cursor_seq, 15_000).unwrap();
+        (Instant::now(), events)
+    });
+    // Allow sam's long-poll to pass through the relay and park on the host Condvar.
+    thread::sleep(Duration::from_millis(60));
+
+    let spawned_id = Uuid::new_v4().to_string();
+    let commit_start = Instant::now();
+    let parallel_apply = alex
+        .apply(&ApplyCollabRequest {
+            path: "scenes/relay.scene.json".to_owned(),
+            actor: actor_alex(),
+            request: make_apply_request(
+                &scene_id,
+                &sam_resp.after_revision,
+                vec![AuthoringOperation::EntityCreate {
+                    document_id: scene_id.clone(),
+                    entity_id: spawned_id,
+                    entity: plain_entity("RelayedProp"),
+                }],
+            ),
+            summary: Some("Parallel edit while long-poll is parked".to_owned()),
+        })
+        .unwrap();
+    let (poll_done, poll_events) = poll_handle.join().unwrap();
+    let wakeup_elapsed = poll_done.saturating_duration_since(commit_start);
+    assert!(
+        wakeup_elapsed < Duration::from_millis(500),
+        "relayed long-poll should wake in < 500ms, got {wakeup_elapsed:?}"
+    );
+    assert_eq!(poll_events.seq, parallel_apply.seq);
+    assert_eq!(poll_events.events.len(), 1);
+
+    // 4. Binary SHA-256 asset upload + download through the relay with exact digest verification.
+    let mut binary_asset = Vec::with_capacity(256 * 16);
+    for _ in 0..16 {
+        binary_asset.extend(0u8..=255u8);
+    }
+    let asset_sha = digest(&binary_asset);
+    let upload = alex
+        .upload_asset(&asset_sha, &binary_asset, Some(&actor_alex()))
+        .unwrap();
+    assert_eq!(upload.sha256, asset_sha);
+    assert_eq!(upload.bytes, binary_asset.len() as u64);
+    assert!(!upload.already_present);
+
+    let downloaded = sam.download_asset(&asset_sha).unwrap();
+    assert_eq!(downloaded, binary_asset);
+    assert_eq!(digest(&downloaded), asset_sha);
+
+    // 5. Clean shutdown of bridge, relay, and server.
+    bridge.shutdown();
+    relay.shutdown();
+    server.shutdown();
 }

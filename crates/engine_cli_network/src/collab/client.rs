@@ -9,6 +9,7 @@ use super::protocol::{
     UpsertAssetJobRequest, canonical_directory, resolve_asset_path, resolve_scene_path,
     validate_asset_sha256, validate_room_code, validate_scene_relative_path,
 };
+use super::relay::validate_relay_room_code;
 use crate::CliError;
 use engine_cli_core::{
     MAX_DOCUMENT_BYTES, atomic_write, bounded_file_digest, digest, read_bounded,
@@ -17,50 +18,68 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
 use std::time::Duration;
+use uuid::Uuid;
 
 pub const CLIENT_CONFIG_RELATIVE_PATH: &str = ".engine/collab-client.json";
 const MAX_CLIENT_CONFIG_BYTES: u64 = 64 * 1024;
 const MAX_RESPONSE_HEADER_BYTES: usize = 64 * 1024;
 const MAX_JSON_RESPONSE_BYTES: usize = 20 * 1024 * 1024;
+const MAX_CURL_STDERR_BYTES: u64 = 8 * 1024;
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Debug)]
-struct ParsedHubUrl {
-    host_header: String,
-    connect_host: String,
-    port: u16,
-    base_path: String,
+pub(crate) const CURL_STATIC_ARGS: [&str; 4] = ["--silent", "--show-error", "--config", "-"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HubScheme {
+    Http,
+    Https,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ParsedHubUrl {
+    pub(crate) scheme: HubScheme,
+    pub(crate) canonical_base: String,
+    pub(crate) host_header: String,
+    pub(crate) connect_host: String,
+    pub(crate) port: u16,
+    pub(crate) base_path: String,
 }
 
 impl ParsedHubUrl {
-    fn parse(raw: &str) -> Result<Self, CliError> {
+    pub(crate) fn parse(raw: &str) -> Result<Self, CliError> {
         if raw.is_empty()
             || raw.len() > 512
             || raw.chars().any(|ch| ch.is_control() || ch.is_whitespace())
         {
             return Err(CliError::new(
                 "invalid_hub_url",
-                "Hub URL must be a valid http://host:port URL without whitespace or control chars",
+                "Hub URL must be a valid http:// or https:// URL without whitespace or control chars",
                 json!({}),
             ));
         }
-        let rest = raw.strip_prefix("http://").ok_or_else(|| {
-            CliError::new(
-                "invalid_hub_url",
-                "Collab client currently supports http:// hub URLs",
-                json!({}),
-            )
-        })?;
-        if rest.contains('?') || rest.contains('#') {
+        let (scheme, default_port, rest) = if let Some(rest) = raw.strip_prefix("http://") {
+            (HubScheme::Http, 80u16, rest)
+        } else if let Some(rest) = raw.strip_prefix("https://") {
+            (HubScheme::Https, 443u16, rest)
+        } else {
             return Err(CliError::new(
                 "invalid_hub_url",
-                "Hub URL must not contain query parameters or fragments",
+                "Collab client supports http:// and https:// hub URLs",
+                json!({}),
+            ));
+        };
+        if rest.contains('?') || rest.contains('#') || rest.contains('\\') {
+            return Err(CliError::new(
+                "invalid_hub_url",
+                "Hub URL must not contain query parameters, fragments, or backslashes",
                 json!({}),
             ));
         }
@@ -86,9 +105,16 @@ impl ParsedHubUrl {
                     )
                 })?;
                 let host = &after_open[..close];
+                if host.is_empty() {
+                    return Err(CliError::new(
+                        "invalid_hub_url",
+                        "Empty IPv6 host in hub URL",
+                        json!({}),
+                    ));
+                }
                 let suffix = &after_open[close + 1..];
                 let port = if suffix.is_empty() {
-                    80
+                    default_port
                 } else if let Some(port_str) = suffix.strip_prefix(':') {
                     parse_port(port_str)?
                 } else {
@@ -110,17 +136,42 @@ impl ParsedHubUrl {
                 let port = parse_port(port_str)?;
                 (host.to_owned(), port, format!("{host}:{port}"))
             } else {
-                (authority.to_owned(), 80, format!("{authority}:80"))
+                (
+                    authority.to_owned(),
+                    default_port,
+                    format!("{authority}:{default_port}"),
+                )
             };
 
         let base_path = path_part.trim_end_matches('/').to_owned();
+        if base_path
+            .split('/')
+            .any(|segment| segment == ".." || segment == ".")
+        {
+            return Err(CliError::new(
+                "invalid_hub_url",
+                "Hub URL path prefix must not contain dot segments",
+                json!({}),
+            ));
+        }
+
         Ok(Self {
+            scheme,
+            canonical_base: raw.trim_end_matches('/').to_owned(),
             host_header,
             connect_host,
             port,
             base_path,
         })
     }
+}
+
+/// Build the peer join URL (`<relay_url>/r/<room_code>`) after validating both
+/// the relay base URL (`http://` or `https://`) and the relay room code.
+pub fn collab_relay_join_url(relay_url: &str, room_code: &str) -> Result<String, CliError> {
+    let parsed = ParsedHubUrl::parse(relay_url)?;
+    validate_relay_room_code(room_code)?;
+    Ok(format!("{}/r/{room_code}", parsed.canonical_base))
 }
 
 fn parse_port(port_str: &str) -> Result<u16, CliError> {
@@ -157,14 +208,17 @@ impl HttpResponse {
     }
 }
 
-struct RawRequestOptions<'a> {
-    method: &'a str,
-    path_and_query: &'a str,
-    content_type: Option<&'a str>,
-    extra_headers: &'a [(String, String)],
-    body: &'a [u8],
-    max_response_bytes: usize,
-    read_timeout: Duration,
+pub(crate) struct RawRequestOptions<'a> {
+    pub(crate) method: &'a str,
+    pub(crate) path_and_query: &'a str,
+    pub(crate) authorization: Option<&'a str>,
+    pub(crate) content_type: Option<&'a str>,
+    pub(crate) extra_headers: &'a [(String, String)],
+    pub(crate) body: &'a [u8],
+    pub(crate) max_response_bytes: usize,
+    pub(crate) connect_timeout: Duration,
+    pub(crate) io_timeout: Duration,
+    pub(crate) read_timeout: Duration,
 }
 
 #[derive(Clone)]
@@ -264,13 +318,17 @@ impl CollabClient {
     pub fn download_asset(&self, sha256: &str) -> Result<Vec<u8>, CliError> {
         validate_asset_sha256(sha256)?;
         let path = format!("/collab/v1/assets/{sha256}");
+        let auth = format!("Bearer {}", self.ticket.as_str());
         let response = self.send_raw(RawRequestOptions {
             method: "GET",
             path_and_query: &path,
+            authorization: Some(&auth),
             content_type: None,
             extra_headers: &[],
             body: &[],
             max_response_bytes: MAX_ASSET_BYTES,
+            connect_timeout: self.connect_timeout,
+            io_timeout: self.io_timeout,
             read_timeout: self.io_timeout,
         })?;
         if response.status != 200 {
@@ -316,13 +374,17 @@ impl CollabClient {
             }
         }
         let path = format!("/collab/v1/assets/{sha256}");
+        let auth = format!("Bearer {}", self.ticket.as_str());
         let response = self.send_raw(RawRequestOptions {
             method: "PUT",
             path_and_query: &path,
+            authorization: Some(&auth),
             content_type: Some("application/octet-stream"),
             extra_headers: &extra_headers,
             body: bytes,
             max_response_bytes: MAX_JSON_RESPONSE_BYTES,
+            connect_timeout: self.connect_timeout,
+            io_timeout: self.io_timeout,
             read_timeout: self.io_timeout,
         })?;
         decode_json_envelope(response.status, &response.body)
@@ -335,13 +397,17 @@ impl CollabClient {
         path_and_query: &str,
         max_response_bytes: usize,
     ) -> Result<HttpResponse, CliError> {
+        let auth = format!("Bearer {}", self.ticket.as_str());
         self.send_raw(RawRequestOptions {
             method: "GET",
             path_and_query,
+            authorization: Some(&auth),
             content_type: None,
             extra_headers: &[],
             body: &[],
             max_response_bytes,
+            connect_timeout: self.connect_timeout,
+            io_timeout: self.io_timeout,
             read_timeout: self.io_timeout,
         })
     }
@@ -354,13 +420,17 @@ impl CollabClient {
         body: &[u8],
         max_response_bytes: usize,
     ) -> Result<HttpResponse, CliError> {
+        let auth = format!("Bearer {}", self.ticket.as_str());
         self.send_raw(RawRequestOptions {
             method: "PUT",
             path_and_query,
+            authorization: Some(&auth),
             content_type: Some("application/octet-stream"),
             extra_headers: &[],
             body,
             max_response_bytes,
+            connect_timeout: self.connect_timeout,
+            io_timeout: self.io_timeout,
             read_timeout: self.io_timeout,
         })
     }
@@ -370,13 +440,17 @@ impl CollabClient {
         path_and_query: &str,
         read_timeout: Duration,
     ) -> Result<T, CliError> {
+        let auth = format!("Bearer {}", self.ticket.as_str());
         let response = self.send_raw(RawRequestOptions {
             method: "GET",
             path_and_query,
+            authorization: Some(&auth),
             content_type: None,
             extra_headers: &[],
             body: &[],
             max_response_bytes: MAX_JSON_RESPONSE_BYTES,
+            connect_timeout: self.connect_timeout,
+            io_timeout: self.io_timeout,
             read_timeout,
         })?;
         decode_json_envelope(response.status, &response.body)
@@ -388,110 +462,493 @@ impl CollabClient {
         body: &B,
     ) -> Result<T, CliError> {
         let bytes = serde_json::to_vec(body).map_err(crate::serialization_error)?;
+        let auth = format!("Bearer {}", self.ticket.as_str());
         let response = self.send_raw(RawRequestOptions {
             method: "POST",
             path_and_query,
+            authorization: Some(&auth),
             content_type: Some("application/json"),
             extra_headers: &[],
             body: &bytes,
             max_response_bytes: MAX_JSON_RESPONSE_BYTES,
+            connect_timeout: self.connect_timeout,
+            io_timeout: self.io_timeout,
             read_timeout: self.io_timeout,
         })?;
         decode_json_envelope(response.status, &response.body)
     }
 
     fn send_raw(&self, options: RawRequestOptions<'_>) -> Result<HttpResponse, CliError> {
-        if options
-            .path_and_query
-            .chars()
-            .any(|ch| ch.is_control() || ch == '\r' || ch == '\n')
-        {
+        send_http_request(&self.parsed, &options)
+    }
+}
+
+pub(crate) fn send_http_request(
+    parsed: &ParsedHubUrl,
+    options: &RawRequestOptions<'_>,
+) -> Result<HttpResponse, CliError> {
+    if options
+        .path_and_query
+        .chars()
+        .any(|ch| ch.is_control() || ch == '\r' || ch == '\n')
+    {
+        return Err(CliError::new(
+            "invalid_request",
+            "Request path contains invalid control characters",
+            json!({}),
+        ));
+    }
+    match parsed.scheme {
+        HubScheme::Http => send_http_via_tcp(parsed, options),
+        HubScheme::Https => send_https_via_curl(parsed, options),
+    }
+}
+
+fn send_http_via_tcp(
+    parsed: &ParsedHubUrl,
+    options: &RawRequestOptions<'_>,
+) -> Result<HttpResponse, CliError> {
+    let target = format!("{}{}", parsed.base_path, options.path_and_query);
+    let addr = (parsed.connect_host.as_str(), parsed.port)
+        .to_socket_addrs()
+        .map_err(|error| {
+            CliError::new(
+                "collab_connect",
+                error.to_string(),
+                json!({ "hub_url": parsed.canonical_base }),
+            )
+        })?
+        .next()
+        .ok_or_else(|| {
+            CliError::new(
+                "collab_connect",
+                "Hub hostname resolved to no socket addresses",
+                json!({ "hub_url": parsed.canonical_base }),
+            )
+        })?;
+
+    let mut stream =
+        TcpStream::connect_timeout(&addr, options.connect_timeout).map_err(|error| {
+            CliError::new(
+                "collab_connect",
+                error.to_string(),
+                json!({ "hub_url": parsed.canonical_base }),
+            )
+        })?;
+    stream
+        .set_write_timeout(Some(options.io_timeout))
+        .map_err(|error| CliError::new("collab_io", error.to_string(), json!({})))?;
+    stream
+        .set_read_timeout(Some(options.read_timeout))
+        .map_err(|error| CliError::new("collab_io", error.to_string(), json!({})))?;
+
+    let mut head = String::with_capacity(256);
+    head.push_str(options.method);
+    head.push(' ');
+    head.push_str(&target);
+    head.push_str(" HTTP/1.1\r\n");
+    head.push_str("Host: ");
+    head.push_str(&parsed.host_header);
+    head.push_str("\r\n");
+    if let Some(auth) = options.authorization {
+        if auth.chars().any(char::is_control) {
             return Err(CliError::new(
-                "invalid_request",
-                "Request path contains invalid control characters",
+                "invalid_header",
+                "Authorization header contains control characters",
                 json!({}),
             ));
         }
-
-        let target = format!("{}{}", self.parsed.base_path, options.path_and_query);
-        let addr = (self.parsed.connect_host.as_str(), self.parsed.port)
-            .to_socket_addrs()
-            .map_err(|error| {
-                CliError::new(
-                    "collab_connect",
-                    error.to_string(),
-                    json!({ "hub_url": self.hub_url }),
-                )
-            })?
-            .next()
-            .ok_or_else(|| {
-                CliError::new(
-                    "collab_connect",
-                    "Hub hostname resolved to no socket addresses",
-                    json!({ "hub_url": self.hub_url }),
-                )
-            })?;
-
-        let mut stream =
-            TcpStream::connect_timeout(&addr, self.connect_timeout).map_err(|error| {
-                CliError::new(
-                    "collab_connect",
-                    error.to_string(),
-                    json!({ "hub_url": self.hub_url }),
-                )
-            })?;
-        stream
-            .set_write_timeout(Some(self.io_timeout))
-            .map_err(|error| CliError::new("collab_io", error.to_string(), json!({})))?;
-        stream
-            .set_read_timeout(Some(options.read_timeout))
-            .map_err(|error| CliError::new("collab_io", error.to_string(), json!({})))?;
-
-        let mut head = String::with_capacity(256);
-        head.push_str(options.method);
-        head.push(' ');
-        head.push_str(&target);
-        head.push_str(" HTTP/1.1\r\n");
-        head.push_str("Host: ");
-        head.push_str(&self.parsed.host_header);
+        head.push_str("Authorization: ");
+        head.push_str(auth);
         head.push_str("\r\n");
-        head.push_str("Authorization: Bearer ");
-        head.push_str(self.ticket.as_str());
-        head.push_str("\r\n");
-        head.push_str("Connection: close\r\n");
-        if let Some(content_type) = options.content_type {
-            head.push_str("Content-Type: ");
-            head.push_str(content_type);
-            head.push_str("\r\n");
-        }
-        if !options.body.is_empty() || matches!(options.method, "POST" | "PUT") {
-            head.push_str("Content-Length: ");
-            head.push_str(&options.body.len().to_string());
-            head.push_str("\r\n");
-        }
-        for (name, value) in options.extra_headers {
-            if name.chars().any(char::is_control) || value.chars().any(char::is_control) {
-                return Err(CliError::new(
-                    "invalid_header",
-                    "Header contains control characters",
-                    json!({}),
-                ));
-            }
-            head.push_str(name);
-            head.push_str(": ");
-            head.push_str(value);
-            head.push_str("\r\n");
-        }
-        head.push_str("\r\n");
-
-        stream
-            .write_all(head.as_bytes())
-            .and_then(|()| stream.write_all(options.body))
-            .and_then(|()| stream.flush())
-            .map_err(|error| CliError::new("collab_io", error.to_string(), json!({})))?;
-
-        read_http_response(stream, options.max_response_bytes)
     }
+    head.push_str("Connection: close\r\n");
+    if let Some(content_type) = options.content_type {
+        if content_type.chars().any(char::is_control) {
+            return Err(CliError::new(
+                "invalid_header",
+                "Content-Type header contains control characters",
+                json!({}),
+            ));
+        }
+        head.push_str("Content-Type: ");
+        head.push_str(content_type);
+        head.push_str("\r\n");
+    }
+    if !options.body.is_empty() || matches!(options.method, "POST" | "PUT") {
+        head.push_str("Content-Length: ");
+        head.push_str(&options.body.len().to_string());
+        head.push_str("\r\n");
+    }
+    for (name, value) in options.extra_headers {
+        if name.chars().any(char::is_control) || value.chars().any(char::is_control) {
+            return Err(CliError::new(
+                "invalid_header",
+                "Header contains control characters",
+                json!({}),
+            ));
+        }
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|()| stream.write_all(options.body))
+        .and_then(|()| stream.flush())
+        .map_err(|error| CliError::new("collab_io", error.to_string(), json!({})))?;
+
+    read_http_response(stream, options.max_response_bytes)
+}
+
+pub(crate) struct CurlStdinConfig<'a> {
+    pub(crate) method: &'a str,
+    pub(crate) url: &'a str,
+    pub(crate) authorization: Option<&'a str>,
+    pub(crate) content_type: Option<&'a str>,
+    pub(crate) extra_headers: &'a [(String, String)],
+    pub(crate) connect_timeout_secs: u64,
+    pub(crate) max_time_secs: u64,
+    pub(crate) header_dump_path: &'a Path,
+    pub(crate) body_file_path: Option<&'a Path>,
+    pub(crate) send_empty_body: bool,
+}
+
+/// Build a `curl --config -` stdin payload so URLs and secrets (such as
+/// `Authorization: Bearer <ticket>`) NEVER appear on the command line (`ps`).
+/// Rejects control characters, newlines, and invalid HTTP methods/headers.
+pub(crate) fn build_curl_stdin_config(cfg: &CurlStdinConfig<'_>) -> Result<String, CliError> {
+    if !matches!(cfg.method, "GET" | "POST" | "PUT" | "DELETE" | "HEAD") {
+        return Err(CliError::new(
+            "invalid_request",
+            "Unsupported HTTP method for HTTPS transport",
+            json!({ "method": cfg.method }),
+        ));
+    }
+    if !cfg.url.starts_with("https://")
+        || cfg
+            .url
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(CliError::new(
+            "invalid_hub_url",
+            "HTTPS transport URL must start with https:// and contain no whitespace or control chars",
+            json!({}),
+        ));
+    }
+
+    let mut out = String::with_capacity(256);
+    out.push_str("proto = \"=https\"\n");
+    out.push_str("connect-timeout = ");
+    out.push_str(&cfg.connect_timeout_secs.max(1).to_string());
+    out.push('\n');
+    out.push_str("max-time = ");
+    out.push_str(&cfg.max_time_secs.max(1).to_string());
+    out.push('\n');
+    out.push_str("request = ");
+    out.push_str(&escape_curl_config_str(cfg.method)?);
+    out.push('\n');
+    out.push_str("url = ");
+    out.push_str(&escape_curl_config_str(cfg.url)?);
+    out.push('\n');
+    let dump_str = cfg.header_dump_path.to_str().ok_or_else(|| {
+        CliError::new(
+            "invalid_path",
+            "Temporary header path is not valid UTF-8",
+            json!({}),
+        )
+    })?;
+    out.push_str("dump-header = ");
+    out.push_str(&escape_curl_config_str(dump_str)?);
+    out.push('\n');
+    // Disable HTTP/1.1 Expect: 100-continue stalls on larger uploads.
+    out.push_str("header = \"Expect:\"\n");
+
+    if let Some(auth) = cfg.authorization {
+        validate_header_value("Authorization", auth)?;
+        out.push_str("header = ");
+        out.push_str(&escape_curl_config_str(&format!("Authorization: {auth}"))?);
+        out.push('\n');
+    }
+    if let Some(content_type) = cfg.content_type {
+        validate_header_value("Content-Type", content_type)?;
+        out.push_str("header = ");
+        out.push_str(&escape_curl_config_str(&format!(
+            "Content-Type: {content_type}"
+        ))?);
+        out.push('\n');
+    }
+    for (name, value) in cfg.extra_headers {
+        validate_header_name(name)?;
+        validate_header_value(name, value)?;
+        out.push_str("header = ");
+        out.push_str(&escape_curl_config_str(&format!("{name}: {value}"))?);
+        out.push('\n');
+    }
+
+    if let Some(body_path) = cfg.body_file_path {
+        let body_str = body_path.to_str().ok_or_else(|| {
+            CliError::new(
+                "invalid_path",
+                "Temporary body path is not valid UTF-8",
+                json!({}),
+            )
+        })?;
+        out.push_str("data-binary = ");
+        out.push_str(&escape_curl_config_str(&format!("@{body_str}"))?);
+        out.push('\n');
+    } else if cfg.send_empty_body {
+        out.push_str("data-binary = \"\"\n");
+    }
+
+    Ok(out)
+}
+
+fn validate_header_name(name: &str) -> Result<(), CliError> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != b':' && b != b'"' && b != b'\\')
+    {
+        return Err(CliError::new(
+            "invalid_header",
+            "HTTP header name contains invalid characters",
+            json!({}),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_header_value(name: &str, value: &str) -> Result<(), CliError> {
+    if value.chars().any(char::is_control) {
+        return Err(CliError::new(
+            "invalid_header",
+            format!("HTTP header `{name}` contains control characters"),
+            json!({}),
+        ));
+    }
+    Ok(())
+}
+
+fn escape_curl_config_str(value: &str) -> Result<String, CliError> {
+    if value.chars().any(char::is_control) {
+        return Err(CliError::new(
+            "invalid_request",
+            "HTTPS transport configuration value contains control characters",
+            json!({}),
+        ));
+    }
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            other => escaped.push(other),
+        }
+    }
+    escaped.push('"');
+    Ok(escaped)
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+}
+
+impl TempFileGuard {
+    fn create(prefix: &str, contents: Option<&[u8]>) -> Result<Self, CliError> {
+        let path = std::env::temp_dir().join(format!("{prefix}-{}.tmp", Uuid::new_v4().simple()));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&path)
+            .map_err(|error| CliError::io(&path, error))?;
+        if let Some(bytes) = contents {
+            file.write_all(bytes)
+                .and_then(|()| file.flush())
+                .map_err(|error| CliError::io(&path, error))?;
+        }
+        Ok(Self { path })
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn send_https_via_curl(
+    parsed: &ParsedHubUrl,
+    options: &RawRequestOptions<'_>,
+) -> Result<HttpResponse, CliError> {
+    let url = format!("{}{}", parsed.canonical_base, options.path_and_query);
+    let header_file = TempFileGuard::create("kiln-collab-hdr", None)?;
+    let body_file = if !options.body.is_empty() {
+        Some(TempFileGuard::create(
+            "kiln-collab-body",
+            Some(options.body),
+        )?)
+    } else {
+        None
+    };
+
+    let connect_timeout_secs = options.connect_timeout.as_secs().max(1);
+    let max_time_secs = connect_timeout_secs
+        .saturating_add(options.read_timeout.as_secs().max(1))
+        .saturating_add(5);
+    let stdin_config = build_curl_stdin_config(&CurlStdinConfig {
+        method: options.method,
+        url: &url,
+        authorization: options.authorization,
+        content_type: options.content_type,
+        extra_headers: options.extra_headers,
+        connect_timeout_secs,
+        max_time_secs,
+        header_dump_path: &header_file.path,
+        body_file_path: body_file.as_ref().map(|guard| guard.path.as_path()),
+        send_empty_body: options.body.is_empty() && matches!(options.method, "POST" | "PUT"),
+    })?;
+
+    let mut child = Command::new("curl")
+        .args(CURL_STATIC_ARGS)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            CliError::new(
+                "collab_connect",
+                format!("Failed to spawn curl for HTTPS transport: {error}"),
+                json!({}),
+            )
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(stdin_config.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|error| CliError::new("collab_io", error.to_string(), json!({})))?;
+    }
+
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.take(MAX_CURL_STDERR_BYTES).read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).trim().to_owned()
+        })
+    });
+
+    let mut body = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take((options.max_response_bytes as u64).saturating_add(1))
+            .read_to_end(&mut body)
+            .map_err(|error| CliError::new("collab_io", error.to_string(), json!({})))?;
+    }
+    if body.len() > options.max_response_bytes {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(handle) = stderr_handle {
+            let _ = handle.join();
+        }
+        return Err(CliError::new(
+            "size_limit",
+            "HTTPS response body exceeds allowed byte limit",
+            json!({ "maximum": options.max_response_bytes }),
+        ));
+    }
+
+    let exit_status = child
+        .wait()
+        .map_err(|error| CliError::new("collab_io", error.to_string(), json!({})))?;
+    let stderr_text = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    if !exit_status.success() {
+        let message = if stderr_text.is_empty() {
+            format!("HTTPS request failed with curl exit status {exit_status}")
+        } else {
+            format!("HTTPS request failed: {stderr_text}")
+        };
+        return Err(CliError::new("collab_connect", message, json!({})));
+    }
+
+    let header_bytes = read_bounded(&header_file.path, MAX_RESPONSE_HEADER_BYTES as u64)?;
+    let (status, headers) = parse_curl_header_dump(&header_bytes)?;
+    Ok(HttpResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+pub(crate) fn parse_curl_header_dump(raw: &[u8]) -> Result<(u16, Vec<(String, String)>), CliError> {
+    let text = std::str::from_utf8(raw).map_err(|_| {
+        CliError::new(
+            "collab_protocol",
+            "HTTPS response headers are not valid UTF-8",
+            json!({}),
+        )
+    })?;
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            if !current.is_empty() {
+                blocks.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(trimmed);
+        }
+    }
+    if !current.is_empty() {
+        blocks.push(current);
+    }
+
+    let final_block = blocks
+        .into_iter()
+        .rev()
+        .find(|block| block.first().is_some_and(|line| line.starts_with("HTTP/")))
+        .ok_or_else(|| {
+            CliError::new(
+                "collab_protocol",
+                "HTTPS response missing HTTP status line",
+                json!({}),
+            )
+        })?;
+
+    let mut lines = final_block.into_iter();
+    let status_line = lines.next().unwrap_or("");
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| {
+            CliError::new(
+                "collab_protocol",
+                "Invalid HTTP status code in HTTPS response",
+                json!({}),
+            )
+        })?;
+
+    let mut headers = Vec::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_owned(), value.trim().to_owned()));
+        }
+    }
+    Ok((status, headers))
 }
 
 pub(crate) fn read_http_response<R: Read>(

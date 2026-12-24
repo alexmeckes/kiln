@@ -238,7 +238,8 @@ pub struct CollabServer {
     http: Arc<Server>,
     state: CollabHubState,
     stop: Arc<AtomicBool>,
-    workers: Vec<JoinHandle<()>>,
+    context: Arc<HubContext>,
+    workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl CollabServer {
@@ -300,7 +301,8 @@ impl CollabServer {
             http,
             state,
             stop,
-            workers,
+            context,
+            workers: Mutex::new(workers),
         })
     }
 
@@ -323,6 +325,34 @@ impl CollabServer {
         &self.state
     }
 
+    /// Execute a relayed HTTP request through the exact same authentication,
+    /// confinement, rebase, asset, and Condvar long-poll handlers as direct
+    /// HTTP traffic. Returns `(http_status, content_type, raw_body_bytes)`.
+    pub fn handle_relayed_request(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        authorization: Option<&str>,
+        body: &[u8],
+    ) -> (u16, String, Vec<u8>) {
+        if self.stop.load(Ordering::Acquire) {
+            return encode_error_tuple(&CliError::new(
+                "hub_shutting_down",
+                "Collab hub is shutting down",
+                json!({}),
+            ));
+        }
+        let mut incoming = IncomingRequest {
+            method,
+            path_and_query,
+            authorization,
+            duplicate_authorization: false,
+            actor_headers: ActorHeaders::default(),
+            body: RequestBodySource::Buffered(body),
+        };
+        route_result_to_tuple(dispatch_incoming(&self.context, &mut incoming))
+    }
+
     pub fn shutdown_handle(&self) -> CollabShutdownHandle {
         CollabShutdownHandle {
             stop: Arc::clone(&self.stop),
@@ -331,17 +361,24 @@ impl CollabServer {
         }
     }
 
-    pub fn shutdown(mut self) {
+    pub fn shutdown(&self) {
         self.stop_and_join();
     }
 
-    fn stop_and_join(&mut self) {
+    fn stop_and_join(&self) {
         self.stop.store(true, Ordering::Release);
         self.state.signal_shutdown();
-        for _ in 0..self.workers.len().max(WORKER_THREAD_COUNT) {
+        let handles: Vec<JoinHandle<()>> = {
+            let mut guard = self
+                .workers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.drain(..).collect()
+        };
+        for _ in 0..handles.len().max(WORKER_THREAD_COUNT) {
             self.http.unblock();
         }
-        for handle in self.workers.drain(..) {
+        for handle in handles {
             let _ = handle.join();
         }
     }
@@ -382,19 +419,131 @@ fn worker_loop(http: Arc<Server>, stop: Arc<AtomicBool>, ctx: Arc<HubContext>) {
     }
 }
 
-fn dispatch_request(ctx: &HubContext, request: &mut Request) -> Result<RouteOutput, CliError> {
-    authenticate_request(&ctx.ticket, request)?;
+#[derive(Default)]
+struct ActorHeaders {
+    actor_id: Option<String>,
+    actor_name: Option<String>,
+    actor_kind: Option<String>,
+    actor_owner: Option<String>,
+}
 
+enum RequestBodySource<'a> {
+    Direct(&'a mut Request),
+    Buffered(&'a [u8]),
+}
+
+impl RequestBodySource<'_> {
+    fn read_json_bounded<T: serde::de::DeserializeOwned>(
+        &mut self,
+        maximum: u64,
+    ) -> Result<T, CliError> {
+        match self {
+            Self::Direct(request) => read_json_bounded(request, maximum),
+            Self::Buffered(bytes) => parse_json_bytes_bounded(bytes, maximum),
+        }
+    }
+
+    fn read_bytes_bounded(&mut self, maximum: u64) -> Result<Vec<u8>, CliError> {
+        match self {
+            Self::Direct(request) => read_body(request, maximum),
+            Self::Buffered(bytes) => {
+                if bytes.len() as u64 > maximum {
+                    return Err(CliError::new(
+                        "size_limit",
+                        "Request body exceeds its limit",
+                        json!({ "maximum": maximum }),
+                    ));
+                }
+                Ok(bytes.to_vec())
+            }
+        }
+    }
+}
+
+struct IncomingRequest<'a> {
+    method: &'a str,
+    path_and_query: &'a str,
+    authorization: Option<&'a str>,
+    duplicate_authorization: bool,
+    actor_headers: ActorHeaders,
+    body: RequestBodySource<'a>,
+}
+
+fn parse_json_bytes_bounded<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    maximum: u64,
+) -> Result<T, CliError> {
+    if bytes.len() as u64 > maximum {
+        return Err(CliError::new(
+            "size_limit",
+            "Request body exceeds its limit",
+            json!({ "maximum": maximum }),
+        ));
+    }
+    let source = std::str::from_utf8(bytes)
+        .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
+    let value = engine_model::parse_unique_json(source, maximum as usize)
+        .map_err(|error| CliError::new("invalid_request", error, json!({})))?;
+    serde_json::from_value(value)
+        .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))
+}
+
+fn dispatch_request(ctx: &HubContext, request: &mut Request) -> Result<RouteOutput, CliError> {
+    let mut auth_headers = request
+        .headers()
+        .iter()
+        .filter(|header| header.field.equiv("Authorization"));
+    let authorization = auth_headers
+        .next()
+        .map(|header| header.value.as_str().to_owned());
+    let duplicate_authorization = auth_headers.next().is_some();
+    let header_value = |name: &'static str| -> Option<String> {
+        request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv(name))
+            .map(|h| h.value.as_str().to_owned())
+    };
+    let actor_headers = ActorHeaders {
+        actor_id: header_value("X-Collab-Actor-Id"),
+        actor_name: header_value("X-Collab-Actor-Name"),
+        actor_kind: header_value("X-Collab-Actor-Kind"),
+        actor_owner: header_value("X-Collab-Actor-Owner"),
+    };
     let raw_url = request.url().to_owned();
-    let (raw_path, raw_query) = raw_url
-        .split_once('?')
-        .map_or((raw_url.as_str(), ""), |(p, q)| (p, q));
     let method = request.method().as_str().to_owned();
 
+    let mut incoming = IncomingRequest {
+        method: &method,
+        path_and_query: &raw_url,
+        authorization: authorization.as_deref(),
+        duplicate_authorization,
+        actor_headers,
+        body: RequestBodySource::Direct(request),
+    };
+    dispatch_incoming(ctx, &mut incoming)
+}
+
+fn dispatch_incoming(
+    ctx: &HubContext,
+    incoming: &mut IncomingRequest<'_>,
+) -> Result<RouteOutput, CliError> {
+    authenticate_authorization(
+        &ctx.ticket,
+        incoming.authorization,
+        incoming.duplicate_authorization,
+    )?;
+
+    let (raw_path, raw_query) = incoming
+        .path_and_query
+        .split_once('?')
+        .map_or((incoming.path_and_query, ""), |(p, q)| (p, q));
+    let method = incoming.method;
+
     if let Some(asset_id) = raw_path.strip_prefix("/collab/v1/assets/") {
-        return match method.as_str() {
+        return match method {
             "GET" => handle_asset_get(ctx, asset_id),
-            "PUT" => handle_asset_put(ctx, request, asset_id),
+            "PUT" => handle_asset_put(ctx, incoming, asset_id),
             _ => Err(CliError::new(
                 "method_not_allowed",
                 "Use GET or PUT on /collab/v1/assets/<sha256>",
@@ -403,16 +552,16 @@ fn dispatch_request(ctx: &HubContext, request: &mut Request) -> Result<RouteOutp
         };
     }
 
-    match (method.as_str(), raw_path) {
+    match (method, raw_path) {
         ("GET", "/collab/v1/status") => handle_status(ctx),
         ("GET", "/collab/v1/snapshot") => handle_snapshot(ctx, raw_query),
         ("GET", "/collab/v1/events") => handle_events(ctx, raw_query),
-        ("POST", "/collab/v1/apply") => handle_apply(ctx, request),
-        ("POST", "/collab/v1/presence") => handle_presence(ctx, request),
-        ("POST", "/collab/v1/claim") => handle_claim(ctx, request),
-        ("POST", "/collab/v1/release") => handle_release(ctx, request),
+        ("POST", "/collab/v1/apply") => handle_apply(ctx, &mut incoming.body),
+        ("POST", "/collab/v1/presence") => handle_presence(ctx, &mut incoming.body),
+        ("POST", "/collab/v1/claim") => handle_claim(ctx, &mut incoming.body),
+        ("POST", "/collab/v1/release") => handle_release(ctx, &mut incoming.body),
         ("GET", "/collab/v1/asset-jobs") => handle_asset_jobs_get(ctx),
-        ("POST", "/collab/v1/asset-jobs") => handle_asset_jobs_post(ctx, request),
+        ("POST", "/collab/v1/asset-jobs") => handle_asset_jobs_post(ctx, &mut incoming.body),
         (_, path) if path.starts_with("/collab/v1/") => Err(CliError::new(
             "not_found",
             "Unknown collab endpoint or unsupported HTTP method",
@@ -426,17 +575,15 @@ fn dispatch_request(ctx: &HubContext, request: &mut Request) -> Result<RouteOutp
     }
 }
 
-fn authenticate_request(ticket: &CollabTicket, request: &Request) -> Result<(), CliError> {
-    let mut auth_headers = request
-        .headers()
-        .iter()
-        .filter(|header| header.field.equiv("Authorization"));
-    let first = auth_headers.next().map(|header| header.value.as_str());
-    let duplicate = auth_headers.next().is_some();
+fn authenticate_authorization(
+    ticket: &CollabTicket,
+    authorization: Option<&str>,
+    duplicate: bool,
+) -> Result<(), CliError> {
     if duplicate {
         return Err(unauthorized_error());
     }
-    let Some(token) = first.and_then(|value| value.strip_prefix("Bearer ")) else {
+    let Some(token) = authorization.and_then(|value| value.strip_prefix("Bearer ")) else {
         return Err(unauthorized_error());
     };
     if !ticket.constant_time_eq(token) {
@@ -537,8 +684,11 @@ fn handle_events(ctx: &HubContext, raw_query: &str) -> Result<RouteOutput, CliEr
     to_json_output(&response)
 }
 
-fn handle_apply(ctx: &HubContext, request: &mut Request) -> Result<RouteOutput, CliError> {
-    let body: ApplyCollabRequest = read_json_bounded(request, MAX_OP_REQUEST_BYTES as u64)?;
+fn handle_apply(
+    ctx: &HubContext,
+    body_source: &mut RequestBodySource<'_>,
+) -> Result<RouteOutput, CliError> {
+    let body: ApplyCollabRequest = body_source.read_json_bounded(MAX_OP_REQUEST_BYTES as u64)?;
     body.actor.validate()?;
     if let Some(summary) = &body.summary {
         validate_text_field("summary", summary, MAX_SUMMARY_CHARS)?;
@@ -594,14 +744,20 @@ fn handle_apply(ctx: &HubContext, request: &mut Request) -> Result<RouteOutput, 
     to_json_output(&response)
 }
 
-fn handle_presence(ctx: &HubContext, request: &mut Request) -> Result<RouteOutput, CliError> {
-    let body: PresenceUpdateRequest = read_json_bounded(request, MAX_CONTROL_JSON_BYTES)?;
+fn handle_presence(
+    ctx: &HubContext,
+    body_source: &mut RequestBodySource<'_>,
+) -> Result<RouteOutput, CliError> {
+    let body: PresenceUpdateRequest = body_source.read_json_bounded(MAX_CONTROL_JSON_BYTES)?;
     let (seq, presence) = ctx.state.upsert_presence(body, now_ms())?;
     to_json_output(&PresenceUpdateResponse { seq, presence })
 }
 
-fn handle_claim(ctx: &HubContext, request: &mut Request) -> Result<RouteOutput, CliError> {
-    let body: ClaimRequest = read_json_bounded(request, MAX_CONTROL_JSON_BYTES)?;
+fn handle_claim(
+    ctx: &HubContext,
+    body_source: &mut RequestBodySource<'_>,
+) -> Result<RouteOutput, CliError> {
+    let body: ClaimRequest = body_source.read_json_bounded(MAX_CONTROL_JSON_BYTES)?;
     let (seq, claim, warnings) = ctx.state.upsert_claim(body, now_ms())?;
     to_json_output(&ClaimResponse {
         seq,
@@ -610,8 +766,11 @@ fn handle_claim(ctx: &HubContext, request: &mut Request) -> Result<RouteOutput, 
     })
 }
 
-fn handle_release(ctx: &HubContext, request: &mut Request) -> Result<RouteOutput, CliError> {
-    let body: ReleaseClaimRequest = read_json_bounded(request, MAX_CONTROL_JSON_BYTES)?;
+fn handle_release(
+    ctx: &HubContext,
+    body_source: &mut RequestBodySource<'_>,
+) -> Result<RouteOutput, CliError> {
+    let body: ReleaseClaimRequest = body_source.read_json_bounded(MAX_CONTROL_JSON_BYTES)?;
     let (seq, released_claim_ids) = ctx.state.release_claim(body, now_ms())?;
     to_json_output(&ReleaseClaimResponse {
         seq,
@@ -626,9 +785,9 @@ fn handle_asset_jobs_get(ctx: &HubContext) -> Result<RouteOutput, CliError> {
 
 fn handle_asset_jobs_post(
     ctx: &HubContext,
-    request: &mut Request,
+    body_source: &mut RequestBodySource<'_>,
 ) -> Result<RouteOutput, CliError> {
-    let body: UpsertAssetJobRequest = read_json_bounded(request, MAX_CONTROL_JSON_BYTES)?;
+    let body: UpsertAssetJobRequest = body_source.read_json_bounded(MAX_CONTROL_JSON_BYTES)?;
     let (seq, job) = ctx.state.upsert_asset_job(body, now_ms())?;
     to_json_output(&AssetJobResponse { seq, job })
 }
@@ -665,12 +824,12 @@ fn handle_asset_get(ctx: &HubContext, asset_id: &str) -> Result<RouteOutput, Cli
 
 fn handle_asset_put(
     ctx: &HubContext,
-    request: &mut Request,
+    incoming: &mut IncomingRequest<'_>,
     asset_id: &str,
 ) -> Result<RouteOutput, CliError> {
     validate_asset_sha256(asset_id)?;
-    let actor = actor_from_headers(request)?;
-    let bytes = read_body(request, MAX_ASSET_BYTES as u64)?;
+    let actor = actor_from_headers(&incoming.actor_headers)?;
+    let bytes = incoming.body.read_bytes_bounded(MAX_ASSET_BYTES as u64)?;
     let actual = digest(&bytes);
     if actual != asset_id {
         return Err(CliError::new(
@@ -711,15 +870,8 @@ fn handle_asset_put(
     })
 }
 
-fn actor_from_headers(request: &Request) -> Result<ActorIdentity, CliError> {
-    let header_value = |name: &'static str| -> Option<String> {
-        request
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv(name))
-            .map(|h| h.value.as_str().to_owned())
-    };
-    let Some(actor_id) = header_value("X-Collab-Actor-Id") else {
+fn actor_from_headers(headers: &ActorHeaders) -> Result<ActorIdentity, CliError> {
+    let Some(actor_id) = headers.actor_id.clone() else {
         return Ok(ActorIdentity {
             actor_id: "peer".to_owned(),
             display_name: "peer".to_owned(),
@@ -727,8 +879,11 @@ fn actor_from_headers(request: &Request) -> Result<ActorIdentity, CliError> {
             owner: None,
         });
     };
-    let display_name = header_value("X-Collab-Actor-Name").unwrap_or_else(|| actor_id.clone());
-    let kind = match header_value("X-Collab-Actor-Kind").as_deref() {
+    let display_name = headers
+        .actor_name
+        .clone()
+        .unwrap_or_else(|| actor_id.clone());
+    let kind = match headers.actor_kind.as_deref() {
         Some("human") => ActorKind::Human,
         Some("agent") | None => ActorKind::Agent,
         Some(other) => {
@@ -739,7 +894,7 @@ fn actor_from_headers(request: &Request) -> Result<ActorIdentity, CliError> {
             ));
         }
     };
-    let owner = header_value("X-Collab-Actor-Owner");
+    let owner = headers.actor_owner.clone();
     let actor = ActorIdentity {
         actor_id,
         display_name,
@@ -976,27 +1131,13 @@ fn to_json_output(value: &impl Serialize) -> Result<RouteOutput, CliError> {
     Ok(RouteOutput::Json(encoded))
 }
 
-fn json_ok_response(result: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
-    let bytes = serde_json::to_vec(&json!({ "ok": true, "result": result }))
-        .expect("collab response JSON encodes");
-    Response::from_data(bytes)
-        .with_status_code(StatusCode(200))
-        .with_header(http_header("Content-Type", "application/json"))
-        .with_header(http_header("Cache-Control", "no-store"))
-        .with_header(http_header("X-Content-Type-Options", "nosniff"))
+fn encode_ok_json(result: &Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "ok": true, "result": result }))
+        .expect("collab response JSON encodes")
 }
 
-fn binary_response(bytes: Vec<u8>, sha256: &str) -> Response<std::io::Cursor<Vec<u8>>> {
-    Response::from_data(bytes)
-        .with_status_code(StatusCode(200))
-        .with_header(http_header("Content-Type", "application/octet-stream"))
-        .with_header(http_header("X-Content-Sha256", sha256))
-        .with_header(http_header("Cache-Control", "no-store"))
-        .with_header(http_header("X-Content-Type-Options", "nosniff"))
-}
-
-fn json_error_response(error: &CliError) -> Response<std::io::Cursor<Vec<u8>>> {
-    let status = match error.code.as_str() {
+fn error_status_code(error: &CliError) -> u16 {
+    match error.code.as_str() {
         "unauthorized" => 401,
         "claim_forbidden" => 403,
         "not_found" | "asset_not_found" | "scene_not_found" => 404,
@@ -1014,8 +1155,11 @@ fn json_error_response(error: &CliError) -> Response<std::io::Cursor<Vec<u8>>> {
         "hub_shutting_down" => 503,
         "asset_corrupt" | "io_error" => 500,
         _ => 400,
-    };
-    let bytes = serde_json::to_vec(&json!({
+    }
+}
+
+fn encode_error_json(error: &CliError) -> Vec<u8> {
+    serde_json::to_vec(&json!({
         "ok": false,
         "error": {
             "code": error.code,
@@ -1023,7 +1167,50 @@ fn json_error_response(error: &CliError) -> Response<std::io::Cursor<Vec<u8>>> {
             "details": error.details,
         }
     }))
-    .expect("collab error JSON encodes");
+    .expect("collab error JSON encodes")
+}
+
+fn encode_error_tuple(error: &CliError) -> (u16, String, Vec<u8>) {
+    (
+        error_status_code(error),
+        "application/json".to_owned(),
+        encode_error_json(error),
+    )
+}
+
+fn route_result_to_tuple(result: Result<RouteOutput, CliError>) -> (u16, String, Vec<u8>) {
+    match result {
+        Ok(RouteOutput::Json(value)) => {
+            (200, "application/json".to_owned(), encode_ok_json(&value))
+        }
+        Ok(RouteOutput::Binary { bytes, .. }) => {
+            (200, "application/octet-stream".to_owned(), bytes)
+        }
+        Err(error) => encode_error_tuple(&error),
+    }
+}
+
+fn json_ok_response(result: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    let bytes = encode_ok_json(result);
+    Response::from_data(bytes)
+        .with_status_code(StatusCode(200))
+        .with_header(http_header("Content-Type", "application/json"))
+        .with_header(http_header("Cache-Control", "no-store"))
+        .with_header(http_header("X-Content-Type-Options", "nosniff"))
+}
+
+fn binary_response(bytes: Vec<u8>, sha256: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_data(bytes)
+        .with_status_code(StatusCode(200))
+        .with_header(http_header("Content-Type", "application/octet-stream"))
+        .with_header(http_header("X-Content-Sha256", sha256))
+        .with_header(http_header("Cache-Control", "no-store"))
+        .with_header(http_header("X-Content-Type-Options", "nosniff"))
+}
+
+fn json_error_response(error: &CliError) -> Response<std::io::Cursor<Vec<u8>>> {
+    let status = error_status_code(error);
+    let bytes = encode_error_json(error);
     Response::from_data(bytes)
         .with_status_code(StatusCode(status))
         .with_header(http_header("Content-Type", "application/json"))
