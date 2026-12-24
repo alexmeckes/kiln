@@ -1,6 +1,7 @@
 //! Native desktop entrypoint: Rust simulation, shared wgpu renderer and OS devices.
 mod admission;
 pub mod coop;
+pub mod coop_camera;
 pub mod hot_reload;
 pub mod interpolation;
 #[cfg(feature = "native")]
@@ -10,6 +11,9 @@ mod presentation_faults;
 mod resources;
 pub mod udp_coop;
 pub use coop::{CoopJoinConfig, CoopStats, CoopTransport, NativeCoopSession};
+pub use coop_camera::{
+    CoopCameraConfig, CoopCameraController, CoopCameraMode, CoopCameraState, resolve_coop_camera,
+};
 pub use hot_reload::{HotReloadConfig, HotReloadStats, SceneHotReloader};
 pub use interpolation::{
     DEFAULT_CAMERA_TELEPORT_THRESHOLD, DEFAULT_TELEPORT_DISTANCE_THRESHOLD,
@@ -97,6 +101,7 @@ pub struct Options {
     pub fixed_step_only: bool,
     pub coop: Option<CoopJoinConfig>,
     pub udp_coop: Option<UdpCoopJoinConfig>,
+    pub coop_camera: Option<CoopCameraConfig>,
     pub hot_reload: Option<HotReloadConfig>,
     pub hot_reload_assets: Option<PathBuf>,
 }
@@ -124,6 +129,9 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
     let mut coop_peer: Option<String> = None;
     let mut coop_ticket_file: Option<PathBuf> = None;
     let mut coop_lead: Option<u8> = None;
+    let mut coop_camera_mode: Option<CoopCameraMode> = None;
+    let mut coop_camera_distance: Option<f32> = None;
+    let mut coop_camera_follow_platform_yaw = false;
     let mut hot_reload_path: Option<PathBuf> = None;
     let mut hot_reload_assets: Option<PathBuf> = None;
     let mut hot_reload_poll_ms: Option<u64> = None;
@@ -260,6 +268,36 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
                     .map_err(|_| format!("Invalid --coop-lead '{value}': expected integer 1..7"))?;
                 coop_lead = Some(lead);
             }
+            "--coop-camera" => {
+                if coop_camera_mode.is_some() {
+                    return Err("Duplicate --coop-camera argument".into());
+                }
+                let value = args.next().ok_or(
+                    "Missing --coop-camera mode (expected auto, third-person, first-person, or scene)",
+                )?;
+                coop_camera_mode = Some(CoopCameraMode::parse(&value)?);
+            }
+            "--coop-camera-distance" => {
+                if coop_camera_distance.is_some() {
+                    return Err("Duplicate --coop-camera-distance argument".into());
+                }
+                let value = args.next().ok_or(format!(
+                    "Missing --coop-camera-distance value (expected {}..={})",
+                    coop_camera::MIN_THIRD_PERSON_DISTANCE,
+                    coop_camera::MAX_THIRD_PERSON_DISTANCE
+                ))?;
+                let distance: f32 = value.parse().map_err(|_| {
+                    format!(
+                        "Invalid --coop-camera-distance '{value}': expected finite number in {}..={}",
+                        coop_camera::MIN_THIRD_PERSON_DISTANCE,
+                        coop_camera::MAX_THIRD_PERSON_DISTANCE
+                    )
+                })?;
+                coop_camera_distance = Some(distance);
+            }
+            "--coop-camera-follow-platform-yaw" => {
+                coop_camera_follow_platform_yaw = true;
+            }
             "--hot-reload" => {
                 if hot_reload_path.is_some() {
                     return Err("Duplicate --hot-reload argument".into());
@@ -356,6 +394,26 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
             &ticket_file,
             lead,
         )?);
+    }
+    let has_coop_camera_flags = coop_camera_mode.is_some()
+        || coop_camera_distance.is_some()
+        || coop_camera_follow_platform_yaw;
+    if options.coop.is_some() || options.udp_coop.is_some() {
+        let mut cam = CoopCameraConfig::default();
+        if let Some(mode) = coop_camera_mode {
+            cam.mode = mode;
+        }
+        if let Some(distance) = coop_camera_distance {
+            cam.third_person_distance = distance;
+        }
+        cam.follow_platform_yaw = coop_camera_follow_platform_yaw;
+        cam.validate()?;
+        options.coop_camera = Some(cam);
+    } else if has_coop_camera_flags {
+        return Err(
+            "--coop-camera, --coop-camera-distance, and --coop-camera-follow-platform-yaw require --coop-join or --udp-join"
+                .into(),
+        );
     }
     if saw_fullscreen && saw_borderless {
         return Err("--fullscreen and --borderless cannot be combined".into());
@@ -1155,6 +1213,178 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn parse_args_validates_coop_camera_flags_and_defaults() {
+        let temp = tempfile::tempdir().unwrap();
+        let ticket_path = temp.path().join("alice.ticket");
+        std::fs::write(
+            &ticket_path,
+            "desktop-cli-coop-cam-alice-000000000000000000\n",
+        )
+        .unwrap();
+        let ticket = ticket_path.to_str().unwrap();
+
+        // Offline run leaves coop_camera as None
+        assert!(parse(&[]).unwrap().coop_camera.is_none());
+
+        // TCP co-op defaults to Auto camera config
+        let tcp_default = parse(&[
+            "--coop-join",
+            "127.0.0.1:45100",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket,
+        ])
+        .unwrap();
+        assert_eq!(tcp_default.coop_camera, Some(CoopCameraConfig::default()));
+
+        // Explicit mode, distance, and follow-platform-yaw on TCP co-op
+        let tcp_custom = parse(&[
+            "--coop-join",
+            "127.0.0.1:45100",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket,
+            "--coop-camera",
+            "first-person",
+            "--coop-camera-distance",
+            "12.5",
+            "--coop-camera-follow-platform-yaw",
+        ])
+        .unwrap();
+        assert_eq!(
+            tcp_custom.coop_camera,
+            Some(CoopCameraConfig {
+                mode: CoopCameraMode::FirstPerson,
+                third_person_distance: 12.5,
+                follow_platform_yaw: true,
+                ..Default::default()
+            })
+        );
+
+        // UDP co-op supports all co-op camera flags too
+        let udp_custom = parse(&[
+            "--udp-join",
+            "127.0.0.1:7779",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket,
+            "--coop-camera",
+            "third-person",
+            "--coop-camera-distance",
+            "8.0",
+        ])
+        .unwrap();
+        assert_eq!(
+            udp_custom.coop_camera,
+            Some(CoopCameraConfig {
+                mode: CoopCameraMode::ThirdPerson,
+                third_person_distance: 8.0,
+                ..Default::default()
+            })
+        );
+
+        let scene_mode = parse(&[
+            "--coop-join",
+            "127.0.0.1:45100",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket,
+            "--coop-camera",
+            "scene",
+        ])
+        .unwrap();
+        assert_eq!(scene_mode.coop_camera.unwrap().mode, CoopCameraMode::Scene);
+
+        // Standalone co-op camera flags without --coop-join / --udp-join rejected
+        assert!(parse(&["--coop-camera", "auto"]).is_err());
+        assert!(parse(&["--coop-camera-distance", "6.0"]).is_err());
+        assert!(parse(&["--coop-camera-follow-platform-yaw"]).is_err());
+
+        // Invalid values, missing values, duplicates rejected
+        for bad in [
+            &[
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+                "--coop-camera",
+                "invalid",
+            ][..],
+            &[
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+                "--coop-camera",
+            ][..],
+            &[
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+                "--coop-camera",
+                "auto",
+                "--coop-camera",
+                "scene",
+            ][..],
+            &[
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+                "--coop-camera-distance",
+                "0.4",
+            ][..],
+            &[
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+                "--coop-camera-distance",
+                "64.5",
+            ][..],
+            &[
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+                "--coop-camera-distance",
+                "NaN",
+            ][..],
+            &[
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+                "--coop-camera-distance",
+                "6.0",
+                "--coop-camera-distance",
+                "8.0",
+            ][..],
+        ] {
+            assert!(parse(bad).is_err(), "expected error for {bad:?}");
+        }
     }
 
     #[test]

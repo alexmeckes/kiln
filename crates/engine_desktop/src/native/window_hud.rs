@@ -363,6 +363,7 @@ pub(super) struct PerfHudStats<'a> {
     pub(super) frame: Option<engine_render::RenderFrameStats>,
     pub(super) coop: Option<&'a crate::native::CoopStats>,
     pub(super) udp_coop: Option<&'a crate::native::UdpCoopStats>,
+    pub(super) coop_camera: Option<&'static str>,
     pub(super) hot_reload: Option<&'a HotReloadStats>,
 }
 
@@ -414,6 +415,7 @@ impl PreparedPerfHud {
             frame: frame_stats,
             coop: coop_stats,
             udp_coop: udp_coop_stats,
+            coop_camera: coop_camera_tag,
             hot_reload: hot_reload_stats,
         } = stats;
 
@@ -478,11 +480,18 @@ impl PreparedPerfHud {
             }
         }
         if let Some(coop) = coop_stats {
-            write_coop_hud_line(self.next_line_slot(), coop);
+            let line = self.next_line_slot();
+            write_coop_hud_line(line, coop);
+            if let Some(cam_tag) = coop_camera_tag {
+                let _ = write!(line, " cam={cam_tag}");
+            }
         }
         if let Some(udp) = udp_coop_stats {
             let (line_a, line_b) = self.ensure_two_line_slots();
             write_udp_coop_hud_lines(line_a, line_b, udp);
+            if let Some(cam_tag) = coop_camera_tag {
+                let _ = write!(line_b, " cam={cam_tag}");
+            }
         }
         if let Some(reload) = hot_reload_stats {
             write_hot_reload_hud_line(self.next_line_slot(), reload);
