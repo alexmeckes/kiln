@@ -72,6 +72,8 @@ pub mod presentation_on_demand;
 pub mod recovery_test;
 #[path = "relative_motion.rs"]
 pub mod relative_motion;
+#[path = "rider_platform_sync.rs"]
+pub mod rider_platform_sync;
 #[path = "rotation_move.rs"]
 pub mod rotation_move;
 #[path = "rotation_sweep.rs"]

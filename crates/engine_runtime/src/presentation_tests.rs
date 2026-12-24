@@ -26,6 +26,8 @@ fn frame(tick: u64, entries: &[(&str, Option<&str>, Transform)]) -> PoseFrame {
         sprite_skins: BTreeMap::new(),
         sprite_batches: None,
         owners: BTreeMap::new(),
+        rides: BTreeMap::new(),
+        platforms: BTreeSet::new(),
         camera_id: None,
         camera_override: false,
         camera_protected: false,
@@ -1177,4 +1179,344 @@ fn observe_reuses_pose_frame_vec_allocation_in_steady_state() {
     history.observe(&engine);
     assert_eq!(history.previous.as_ref().unwrap().poses.as_ptr(), ptr_a);
     assert_eq!(history.current.as_ref().unwrap().poses.as_ptr(), ptr_b);
+}
+
+#[test]
+fn local_rider_on_remotely_owned_moving_rotating_platform_has_zero_slip_across_alphas() {
+    let foot_offset = [0.0, -0.5, 0.0];
+    let local_foot = Vec3::new(3.5, 0.5, -1.25);
+    let local_yaw = 0.35f32;
+    let make_tick = |tick: u64| {
+        let t = tick as f32;
+        let plat_pos = Vec3::new(t * 1.2, 0.2 * t, -t * 0.5);
+        let plat_rot = Quat::from_rotation_y(t * 0.22);
+        let rider_pos = plat_pos + plat_rot * local_foot - Vec3::from_array(foot_offset);
+        let rider_rot = plat_rot * Quat::from_rotation_y(local_yaw);
+        let mut f = frame(
+            tick,
+            &[
+                (
+                    "platform",
+                    None,
+                    Transform {
+                        translation: plat_pos.to_array(),
+                        rotation: plat_rot.to_array(),
+                        scale: [12.0, 1.0, 12.0],
+                    },
+                ),
+                (
+                    "local_rider",
+                    None,
+                    Transform {
+                        translation: rider_pos.to_array(),
+                        rotation: rider_rot.to_array(),
+                        scale: [0.8, 1.8, 0.8],
+                    },
+                ),
+            ],
+        );
+        f.owners = BTreeMap::from([
+            ("platform".into(), "bob".into()),
+            ("local_rider".into(), "alice".into()),
+        ]);
+        f.platforms.insert("platform".into());
+        f.rides.insert(
+            "local_rider".into(),
+            RideBinding {
+                platform: "platform".into(),
+                foot_offset,
+                upright: true,
+            },
+        );
+        f
+    };
+
+    // Network buffer lags 3+ ticks behind the local predicted bracket (ticks 5..6).
+    let network = NetworkPresentation {
+        frames: VecDeque::from([make_tick(1), make_tick(2), make_tick(3)]),
+        peer: "alice".into(),
+        epoch: 0,
+        cursor: 2.4,
+        local_reset_epoch: 0,
+    };
+    let prev = make_tick(5);
+    let curr = make_tick(6);
+    let mask = prev.sampling_mask_vec(&curr);
+
+    for alpha in [0.0f32, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
+        let mut sampled = curr.clone();
+        if alpha < 1.0 {
+            for (idx, (id, pose)) in sampled.poses.0.iter_mut().enumerate() {
+                if mask[idx] == 2
+                    && let (Some(a), Some(b)) = (
+                        prev.poses.get_hinted(id, idx),
+                        curr.poses.get_hinted(id, idx),
+                    )
+                {
+                    pose.transform = local_transform(&a.transform, &b.transform, alpha);
+                }
+            }
+            apply_local_platform_rides(&prev, &curr, &mut sampled, &mask, alpha);
+        }
+        network.sample(&mut sampled);
+
+        // Platform must stay on the shared predicted timeline (around x = 6.0..7.2),
+        // NOT pulled back to network cursor 2.4 (around x = 2.88).
+        let expected_plat_x = lerp(5.0 * 1.2, 6.0 * 1.2, alpha);
+        let plat = &sampled.poses["platform"].transform;
+        let rider = &sampled.poses["local_rider"].transform;
+        assert!(
+            (plat.translation[0] - expected_plat_x).abs() < 1e-4,
+            "alpha={alpha}: platform was delayed to x={} instead of predicted {expected_plat_x}",
+            plat.translation[0]
+        );
+
+        let p_pos = Vec3::from_array(plat.translation);
+        let p_rot = Quat::from_array(plat.rotation).normalize();
+        let r_pos = Vec3::from_array(rider.translation);
+        let r_rot = Quat::from_array(rider.rotation).normalize();
+        let measured_foot = p_rot.conjugate() * (r_pos + Vec3::from_array(foot_offset) - p_pos);
+        assert!(
+            (measured_foot - local_foot).length() < 1e-4,
+            "alpha={alpha}: local rider slipped on remote platform: got {measured_foot:?}, expected {local_foot:?}"
+        );
+        let rel_rot = (p_rot.conjugate() * r_rot).normalize();
+        let expected_rel = Quat::from_rotation_y(local_yaw);
+        assert!(
+            rel_rot.dot(expected_rel).abs() > 0.999_99,
+            "alpha={alpha}: local rider yaw drifted relative to platform"
+        );
+    }
+}
+
+#[test]
+fn remote_rider_on_local_remote_and_unowned_tilting_platforms_has_zero_slip() {
+    let foot_offset = [0.0, -0.5, 0.0];
+    let stand_foot = Vec3::new(-2.0, 0.5, 1.75);
+    let stand_yaw = -0.4f32;
+
+    for platform_owner in [Some("alice"), Some("bob"), None] {
+        let make_tick = |tick: u64, far_offset: f32| {
+            let t = tick as f32;
+            let plat_pos = Vec3::new(far_offset + t * 1.5, 0.1 * t, t * 0.8);
+            // Combined yaw + pitch + roll tilt.
+            let plat_rot = Quat::from_rotation_y(t * 0.2)
+                * Quat::from_rotation_x(0.08 * t)
+                * Quat::from_rotation_z(-0.05 * t);
+            let plat_heading = heading_quat(plat_rot);
+
+            let stand_pos = plat_pos + plat_rot * stand_foot - Vec3::from_array(foot_offset);
+            let stand_rot = plat_heading * Quat::from_rotation_y(stand_yaw);
+
+            // Second remote rider walks linearly along +X in platform-local space.
+            let walk_foot = Vec3::new(0.5 * t, 0.5, -1.0);
+            let walk_pos = plat_pos + plat_rot * walk_foot - Vec3::from_array(foot_offset);
+            let walk_rot = plat_heading * Quat::from_rotation_y(0.1 * t);
+
+            let mut f = frame(
+                tick,
+                &[
+                    (
+                        "local_observer",
+                        None,
+                        Transform {
+                            translation: [0.0, 0.0, 0.0],
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "platform",
+                        None,
+                        Transform {
+                            translation: plat_pos.to_array(),
+                            rotation: plat_rot.to_array(),
+                            scale: [14.0, 1.0, 14.0],
+                        },
+                    ),
+                    (
+                        "remote_stand",
+                        None,
+                        Transform {
+                            translation: stand_pos.to_array(),
+                            rotation: stand_rot.to_array(),
+                            scale: [0.8, 1.8, 0.8],
+                        },
+                    ),
+                    (
+                        "remote_walk",
+                        None,
+                        Transform {
+                            translation: walk_pos.to_array(),
+                            rotation: walk_rot.to_array(),
+                            scale: [0.8, 1.8, 0.8],
+                        },
+                    ),
+                ],
+            );
+            f.owners.insert("local_observer".into(), "alice".into());
+            if let Some(owner) = platform_owner {
+                f.owners.insert("platform".into(), owner.into());
+            }
+            f.owners.insert("remote_stand".into(), "charlie".into());
+            f.owners.insert("remote_walk".into(), "dave".into());
+            f.platforms.insert("platform".into());
+            let binding = RideBinding {
+                platform: "platform".into(),
+                foot_offset,
+                upright: true,
+            };
+            f.rides.insert("remote_stand".into(), binding.clone());
+            f.rides.insert("remote_walk".into(), binding);
+            f
+        };
+
+        // Test both nearby (shared predicted time) and distant (delayed remote platform).
+        for (far_offset, expect_delayed_platform) in
+            [(0.0f32, false), (250.0f32, platform_owner == Some("bob"))]
+        {
+            let network = NetworkPresentation {
+                frames: VecDeque::from([make_tick(1, far_offset), make_tick(2, far_offset)]),
+                peer: "alice".into(),
+                epoch: 0,
+                cursor: 1.5,
+                local_reset_epoch: 0,
+            };
+            let mut live = make_tick(5, far_offset);
+            let live_plat_x = live.poses["platform"].transform.translation[0];
+            network.sample(&mut live);
+
+            let plat = &live.poses["platform"].transform;
+            if expect_delayed_platform {
+                let expected_x = far_offset + 1.5 * 1.5;
+                assert!(
+                    (plat.translation[0] - expected_x).abs() < 1e-4,
+                    "distant remote platform should use delayed network buffer"
+                );
+            } else {
+                assert!(
+                    (plat.translation[0] - live_plat_x).abs() < 1e-4,
+                    "owner={platform_owner:?} nearby platform must stay on predicted time"
+                );
+            }
+
+            let p_pos = Vec3::from_array(plat.translation);
+            let p_rot = Quat::from_array(plat.rotation).normalize();
+
+            // Standing remote rider has zero platform-local foot slip and stays upright.
+            let stand = &live.poses["remote_stand"].transform;
+            let s_pos = Vec3::from_array(stand.translation);
+            let s_rot = Quat::from_array(stand.rotation).normalize();
+            let measured_stand =
+                p_rot.conjugate() * (s_pos + Vec3::from_array(foot_offset) - p_pos);
+            assert!(
+                (measured_stand - stand_foot).length() < 1e-4,
+                "owner={platform_owner:?} far={far_offset}: remote standing rider slipped: {measured_stand:?} vs {stand_foot:?}"
+            );
+            assert!(
+                (s_rot * Vec3::Y).y > 0.9999,
+                "upright remote character must not tilt sideways on pitching/rolling deck"
+            );
+
+            // Walking remote rider interpolates its deck-local foot to midpoint (0.75, 0.5, -1.0)
+            // composed onto the platform's drawn pose.
+            let walk = &live.poses["remote_walk"].transform;
+            let w_pos = Vec3::from_array(walk.translation);
+            let measured_walk = p_rot.conjugate() * (w_pos + Vec3::from_array(foot_offset) - p_pos);
+            let expected_walk = Vec3::new(0.75, 0.5, -1.0);
+            assert!(
+                (measured_walk - expected_walk).length() < 1e-4,
+                "owner={platform_owner:?} far={far_offset}: remote walking rider drifted: {measured_walk:?} vs {expected_walk:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mount_dismount_and_absent_platform_fallback_to_world_space_without_nan_or_pop() {
+    let make = |tick: u64, rider_x: f32, riding: Option<&str>| {
+        let mut f = frame(
+            tick,
+            &[
+                (
+                    "platform",
+                    None,
+                    Transform {
+                        translation: [tick as f32 * 2.0, 0.0, 0.0],
+                        rotation: Quat::from_rotation_y(tick as f32 * 0.25).to_array(),
+                        scale: [10.0, 1.0, 10.0],
+                    },
+                ),
+                (
+                    "rider",
+                    None,
+                    Transform {
+                        translation: [rider_x, 1.0, 0.0],
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+        f.owners.insert("platform".into(), "bob".into());
+        f.owners.insert("rider".into(), "charlie".into());
+        f.platforms.insert("platform".into());
+        if let Some(pid) = riding {
+            f.rides.insert(
+                "rider".into(),
+                RideBinding {
+                    platform: pid.into(),
+                    foot_offset: [0.0, -0.5, 0.0],
+                    upright: true,
+                },
+            );
+        }
+        f
+    };
+
+    // 1. Mount transition: None -> Some("platform") falls back cleanly to world-space midpoint.
+    let mount_net = NetworkPresentation {
+        frames: VecDeque::from([make(1, 1.0, None), make(2, 3.0, Some("platform"))]),
+        peer: "alice".into(),
+        epoch: 0,
+        cursor: 1.5,
+        local_reset_epoch: 0,
+    };
+    let mut live_mount = make(3, 5.0, Some("platform"));
+    mount_net.sample(&mut live_mount);
+    let mount_t = &live_mount.poses["rider"].transform;
+    assert!(mount_t.translation.iter().all(|v| v.is_finite()));
+    assert!(mount_t.rotation.iter().all(|v| v.is_finite()));
+    assert!((mount_t.translation[0] - 2.0).abs() < 1e-5);
+
+    // 2. Dismount transition: Some("platform") -> None falls back cleanly to world-space midpoint.
+    let dismount_net = NetworkPresentation {
+        frames: VecDeque::from([make(2, 3.0, Some("platform")), make(3, 5.0, None)]),
+        peer: "alice".into(),
+        epoch: 0,
+        cursor: 2.5,
+        local_reset_epoch: 0,
+    };
+    let mut live_dismount = make(4, 7.0, None);
+    dismount_net.sample(&mut live_dismount);
+    let dismount_t = &live_dismount.poses["rider"].transform;
+    assert!(dismount_t.translation.iter().all(|v| v.is_finite()));
+    assert!(dismount_t.rotation.iter().all(|v| v.is_finite()));
+    assert!((dismount_t.translation[0] - 4.0).abs() < 1e-5);
+
+    // 3. Discontinuous/absent platform in live frame falls back cleanly to world-space midpoint.
+    let absent_net = NetworkPresentation {
+        frames: VecDeque::from([
+            make(1, 2.0, Some("platform")),
+            make(2, 4.0, Some("platform")),
+        ]),
+        peer: "alice".into(),
+        epoch: 0,
+        cursor: 1.5,
+        local_reset_epoch: 0,
+    };
+    let mut live_absent = make(3, 6.0, Some("platform"));
+    live_absent.poses.remove("platform");
+    absent_net.sample(&mut live_absent);
+    let absent_t = &live_absent.poses["rider"].transform;
+    assert!(absent_t.translation.iter().all(|v| v.is_finite()));
+    assert!((absent_t.translation[0] - 3.0).abs() < 1e-5);
 }
