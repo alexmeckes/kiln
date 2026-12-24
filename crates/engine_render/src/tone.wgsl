@@ -12,6 +12,10 @@ struct ToneSettings {
     ssao_eye: vec4<f32>, // eye.xyz, post.sharpen (CAS-lite strength 0..1)
     ssao_forward: vec4<f32>, // forward.xyz, post.dither (1.0 enabled, 0.0 off)
     ssao_inv_vp: mat4x4<f32>,
+    dof: vec4<f32>, // focus_distance, focus_range, max_blur, enabled
+    contact: vec4<f32>, // length, thickness, intensity, enabled
+    contact_sun: vec4<f32>, // sun_dir.xyz pointing toward sun, 0.0 pad
+    ssao_vp: mat4x4<f32>, // view-projection matrix for contact shadow raymarching
 };
 @group(0) @binding(2) var<uniform> settings: ToneSettings;
 @group(0) @binding(3) var depth_image: texture_2d<f32>;
@@ -111,6 +115,73 @@ fn sample_ssao_raw(
     }
     return clamp(1.0 - (occ * (1.0 / 6.0)) * intensity * 1.8, 0.0, 1.0);
 }
+fn sample_contact_shadow(
+    pixel: vec2<i32>,
+    dims: vec2<i32>,
+    inv_dims: vec2<f32>,
+    p0: vec3<f32>,
+    n0: vec3<f32>,
+    forward: vec3<f32>,
+) -> f32 {
+    let ray_len = settings.contact.x;
+    let thickness = settings.contact.y;
+    let intensity = settings.contact.z;
+    let sun_raw = settings.contact_sun.xyz;
+    let sun_len_sq = dot(sun_raw, sun_raw);
+    if sun_len_sq < 1e-8 {
+        return 1.0;
+    }
+    let sun_dir = sun_raw * inverseSqrt(sun_len_sq);
+    let has_normal = dot(n0, n0) >= 0.5;
+    let ndl_fade = select(1.0, smoothstep(0.0, 0.1, dot(n0, sun_dir)), has_normal);
+    if ndl_fade <= 0.001 {
+        return 1.0;
+    }
+    let origin = select(p0, p0 + n0 * min(thickness * 0.1, 0.01), has_normal);
+    let jitter = ign_noise(vec2<f32>(pixel) + vec2<f32>(3.7, 9.1));
+    let min_dz = thickness * 0.05;
+    var occ = 0.0;
+    for (var i = 0u; i < 8u; i += 1u) {
+        let frac = (f32(i) + 0.25 + 0.75 * jitter) * (1.0 / 8.0);
+        let p_step = origin + sun_dir * (ray_len * frac);
+        let clip = settings.ssao_vp * vec4<f32>(p_step, 1.0);
+        if clip.w <= 1e-5 {
+            break;
+        }
+        let ndc = clip.xyz / clip.w;
+        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0 {
+            break;
+        }
+        let sample_px = clamp(
+            vec2<i32>(floor(uv * vec2<f32>(dims))),
+            vec2<i32>(0),
+            dims - vec2<i32>(1),
+        );
+        if sample_px.x == pixel.x && sample_px.y == pixel.y {
+            continue;
+        }
+        let ds = unpack_depth(sample_px, dims);
+        if ds >= 0.99998 {
+            continue;
+        }
+        let ps = reconstruct_world(sample_px, ds, inv_dims);
+        let step_z = dot(p_step - settings.ssao_eye.xyz, forward);
+        let surf_z = dot(ps - settings.ssao_eye.xyz, forward);
+        let dz = step_z - surf_z;
+        if dz > min_dz && dz < thickness {
+            let dist_fade = 1.0 - smoothstep(0.65, 1.0, frac);
+            let edge_fade = smoothstep(
+                0.0,
+                0.05,
+                min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)),
+            );
+            let thick_fade = 1.0 - smoothstep(thickness * 0.6, thickness, dz);
+            occ = max(occ, dist_fade * edge_fade * thick_fade);
+        }
+    }
+    return clamp(1.0 - occ * intensity * ndl_fade, 0.0, 1.0);
+}
 fn unpack_packed_depth(packed: vec3<f32>) -> f32 {
     return dot(packed, vec3<f32>(65536.0, 256.0, 1.0)) * (255.0 / 16777215.0);
 }
@@ -130,10 +201,13 @@ fn unpack_packed_depth(packed: vec3<f32>) -> f32 {
     let forward = settings.ssao_forward.xyz;
     let p0 = reconstruct_world(fp, d0, inv_dims);
     let n0 = reconstruct_normal(fp, full_dims, inv_dims, d0, p0, forward);
-    if dot(n0, n0) < 0.5 {
-        return vec4<f32>(1.0, packed);
+    var ao = 1.0;
+    if settings.ssao.w > 0.5 && settings.ssao.z > 0.0 && dot(n0, n0) >= 0.5 {
+        ao = sample_ssao_raw(fp, full_dims, inv_dims, p0, n0, forward);
     }
-    let ao = sample_ssao_raw(fp, full_dims, inv_dims, p0, n0, forward);
+    if settings.contact.w > 0.5 && settings.contact.z > 0.0 {
+        ao *= sample_contact_shadow(fp, full_dims, inv_dims, p0, n0, forward);
+    }
     return vec4<f32>(ao, packed);
 }
 fn ssao_bilateral_blur(half_pixel: vec2<i32>, axis: vec2<i32>) -> vec4<f32> {
@@ -158,7 +232,8 @@ fn ssao_bilateral_blur(half_pixel: vec2<i32>, axis: vec2<i32>) -> vec4<f32> {
     }
     var ao_sum = center.r * 2.0;
     var w_sum = 2.0;
-    let sigma = max(settings.ssao.x * 0.2, 0.04);
+    let base_radius = select(settings.contact.x, settings.ssao.x, settings.ssao.w > 0.5);
+    let sigma = max(base_radius * 0.2, 0.04);
     for (var tap = -2; tap <= 2; tap += 1) {
         if tap == 0 {
             continue;
@@ -214,7 +289,8 @@ fn sample_ssao_upsample(pixel: vec2<i32>) -> f32 {
     let p0 = reconstruct_world(pixel, d0, inv_dims);
     let n0 = reconstruct_normal(pixel, full_dims, inv_dims, d0, p0, forward);
     let has_normal = dot(n0, n0) >= 0.5;
-    let sigma = max(settings.ssao.x * 0.2, 0.04);
+    let base_radius = select(settings.contact.x, settings.ssao.x, settings.ssao.w > 0.5);
+    let sigma = max(base_radius * 0.2, 0.04);
     let hpos = vec2<f32>(pixel) * 0.5;
     let base = vec2<i32>(floor(hpos));
     let frac = hpos - vec2<f32>(base);
@@ -265,6 +341,66 @@ fn sample_ssao_upsample(pixel: vec2<i32>) -> f32 {
     return 1.0;
 }
 fn source(uv: vec2<f32>) -> vec3<f32> { return sample_image(source_image,uv).rgb; }
+fn dof_cam_depth(pixel: vec2<i32>, dims: vec2<i32>, inv_dims: vec2<f32>) -> f32 {
+    let d = unpack_depth(pixel, dims);
+    if d >= 0.99998 {
+        return 1e6;
+    }
+    let p = reconstruct_world(pixel, d, inv_dims);
+    return max(dot(p - settings.ssao_eye.xyz, settings.ssao_forward.xyz), 0.01);
+}
+fn dof_coc(cam_depth: f32) -> f32 {
+    let focus_dist = settings.dof.x;
+    let focus_range = max(settings.dof.y, 0.1);
+    let max_blur = settings.dof.z;
+    let delta = abs(cam_depth - focus_dist) - focus_range * 0.5;
+    return clamp(delta / focus_range, 0.0, 1.0) * max_blur;
+}
+fn sample_bokeh_dof(pixel: vec2<i32>, uv: vec2<f32>, center_color: vec3<f32>) -> vec3<f32> {
+    let depth_dims = vec2<i32>(textureDimensions(depth_image, 0));
+    let src_dims = vec2<i32>(textureDimensions(source_image, 0));
+    if depth_dims.x <= 1 || depth_dims.y <= 1 || src_dims.x <= 1 || src_dims.y <= 1 {
+        return center_color;
+    }
+    let inv_depth_dims = vec2<f32>(1.0) / vec2<f32>(depth_dims);
+    let inv_src_dims = vec2<f32>(1.0) / vec2<f32>(src_dims);
+    let center_px = clamp(
+        vec2<i32>(floor(uv * vec2<f32>(depth_dims))),
+        vec2<i32>(0),
+        depth_dims - vec2<i32>(1),
+    );
+    let center_depth = dof_cam_depth(center_px, depth_dims, inv_depth_dims);
+    let center_coc = dof_coc(center_depth);
+    if center_coc <= 0.25 {
+        return center_color;
+    }
+    let angle0 = ign_noise(vec2<f32>(pixel)) * 6.2831853;
+    var accum = center_color;
+    var w_sum = 1.0;
+    for (var i = 0u; i < 12u; i += 1u) {
+        let r_norm = sqrt((f32(i) + 0.5) * (1.0 / 12.0));
+        let theta = angle0 + f32(i) * 2.3999632;
+        let r_px = r_norm * center_coc;
+        let offset_px = vec2<f32>(cos(theta), sin(theta)) * r_px;
+        let tap_uv = clamp(uv + offset_px * inv_src_dims, vec2<f32>(0.0), vec2<f32>(1.0));
+        let tap_px = clamp(
+            vec2<i32>(floor(tap_uv * vec2<f32>(depth_dims))),
+            vec2<i32>(0),
+            depth_dims - vec2<i32>(1),
+        );
+        let tap_depth = dof_cam_depth(tap_px, depth_dims, inv_depth_dims);
+        let tap_coc = dof_coc(tap_depth);
+        var w = 1.0;
+        if tap_depth < center_depth - 0.05 {
+            w = clamp(tap_coc / max(r_px, 0.5), 0.0, 1.0);
+        }
+        if w > 0.001 {
+            accum += sample_image(source_image, tap_uv).rgb * w;
+            w_sum += w;
+        }
+    }
+    return accum / w_sum;
+}
 fn cas_tap(pixel: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
     let p = clamp(pixel, vec2<i32>(0), dims - vec2<i32>(1));
     return finite_texel(textureLoad(source_image, p, 0)).rgb;
@@ -376,12 +512,18 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     return blur(input.uv,vec2(0.,1.));
 }
 @fragment fn tone_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(floor(input.position.xy));
     var color = source(input.uv);
     if settings.ssao_eye.w > 0.0 {
-        color = cas_sharpen(vec2<i32>(floor(input.position.xy)), settings.ssao_eye.w);
+        color = cas_sharpen(pixel, settings.ssao_eye.w);
     }
-    if settings.ssao.w > 0.5 && settings.ssao.z > 0.0 {
-        color *= sample_ssao_upsample(vec2<i32>(floor(input.position.xy)));
+    if settings.dof.w > 0.5 && settings.dof.z > 0.0 {
+        color = sample_bokeh_dof(pixel, input.uv, color);
+    }
+    if (settings.ssao.w > 0.5 && settings.ssao.z > 0.0)
+        || (settings.contact.w > 0.5 && settings.contact.z > 0.0)
+    {
+        color *= sample_ssao_upsample(pixel);
     }
     if settings.feel.y > 0.0 {
         let centered = input.uv - vec2(0.5);

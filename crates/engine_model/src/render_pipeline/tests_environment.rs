@@ -675,3 +675,142 @@ fn wave48_contact_shadow_defaults_roundtrip_and_bounds() {
         );
     }
 }
+
+#[test]
+fn wave17_post_dof_and_contact_shadows_defaults_roundtrip_and_bounds() {
+    // Legacy JSON omits post.dof and post.contact_shadows identically.
+    let legacy = RenderPipeline::parse_value(json!({})).unwrap();
+    assert!(!legacy.post.dof.enabled);
+    assert_eq!(legacy.post.dof.focus_distance, 8.0);
+    assert_eq!(legacy.post.dof.focus_range, 4.0);
+    assert_eq!(legacy.post.dof.max_blur, 4.0);
+    assert!(legacy.post.dof.is_default());
+    assert!(!legacy.post.contact_shadows.enabled);
+    assert_eq!(legacy.post.contact_shadows.length, 0.45);
+    assert_eq!(legacy.post.contact_shadows.thickness, 0.08);
+    assert_eq!(legacy.post.contact_shadows.intensity, 0.75);
+    assert!(legacy.post.contact_shadows.is_default());
+    let serialized = serde_json::to_value(&legacy).unwrap();
+    assert!(
+        serialized["post"].get("dof").is_none(),
+        "default post.dof must be omitted when serialized"
+    );
+    assert!(
+        serialized["post"].get("contact_shadows").is_none(),
+        "default post.contact_shadows must be omitted when serialized"
+    );
+
+    // Explicit defaults serialize identically to omitted defaults.
+    let explicit_default = RenderPipeline::parse_value(json!({
+        "post": {
+            "dof": {
+                "enabled": false,
+                "focus_distance": 8.0,
+                "focus_range": 4.0,
+                "max_blur": 4.0
+            },
+            "contact_shadows": {
+                "enabled": false,
+                "length": 0.45,
+                "thickness": 0.08,
+                "intensity": 0.75
+            }
+        }
+    }))
+    .unwrap();
+    assert_eq!(explicit_default, legacy);
+    assert_eq!(serde_json::to_value(&explicit_default).unwrap(), serialized);
+
+    // Non-default DoF and contact shadow settings round-trip cleanly.
+    let configured = RenderPipeline::parse_value(json!({
+        "post": {
+            "dof": {
+                "enabled": true,
+                "focus_distance": 12.5,
+                "focus_range": 3.0,
+                "max_blur": 6.5
+            },
+            "contact_shadows": {
+                "enabled": true,
+                "length": 0.8,
+                "thickness": 0.12,
+                "intensity": 0.9
+            }
+        }
+    }))
+    .unwrap();
+    assert!(configured.post.dof.enabled);
+    assert_eq!(configured.post.dof.focus_distance, 12.5);
+    assert_eq!(configured.post.dof.focus_range, 3.0);
+    assert_eq!(configured.post.dof.max_blur, 6.5);
+    assert!(configured.post.contact_shadows.enabled);
+    assert_eq!(configured.post.contact_shadows.length, 0.8);
+    assert_eq!(configured.post.contact_shadows.thickness, 0.12);
+    assert_eq!(configured.post.contact_shadows.intensity, 0.9);
+    let cfg_json = serde_json::to_value(&configured).unwrap();
+    assert!(cfg_json["post"].get("dof").is_some());
+    assert!(cfg_json["post"].get("contact_shadows").is_some());
+    let roundtrip: RenderPipeline = serde_json::from_value(cfg_json).unwrap();
+    assert_eq!(roundtrip, configured);
+
+    // Unknown fields are rejected by deny_unknown_fields.
+    assert!(RenderPipeline::parse_value(json!({"post": {"dof": {"aperture": 2.8}}})).is_err());
+    assert!(
+        RenderPipeline::parse_value(json!({"post": {"contact_shadows": {"steps": 16}}})).is_err()
+    );
+
+    // Range validation via JSON parsing.
+    for doc in [
+        json!({"post": {"dof": {"focus_distance": 0.05}}}),
+        json!({"post": {"dof": {"focus_distance": 10001.0}}}),
+        json!({"post": {"dof": {"focus_range": 0.05}}}),
+        json!({"post": {"dof": {"focus_range": 10001.0}}}),
+        json!({"post": {"dof": {"max_blur": -0.1}}}),
+        json!({"post": {"dof": {"max_blur": 16.5}}}),
+        json!({"post": {"contact_shadows": {"length": 0.01}}}),
+        json!({"post": {"contact_shadows": {"length": 4.5}}}),
+        json!({"post": {"contact_shadows": {"thickness": 0.001}}}),
+        json!({"post": {"contact_shadows": {"thickness": 1.2}}}),
+        json!({"post": {"contact_shadows": {"intensity": -0.05}}}),
+        json!({"post": {"contact_shadows": {"intensity": 1.1}}}),
+    ] {
+        assert!(
+            RenderPipeline::parse_value(doc.clone()).is_err(),
+            "expected out-of-range doc to fail validation: {doc}"
+        );
+    }
+
+    // Direct struct validation rejects NaN and Inf.
+    for bad in [
+        post_process::DofSettings {
+            focus_distance: f32::NAN,
+            ..Default::default()
+        },
+        post_process::DofSettings {
+            focus_range: f32::INFINITY,
+            ..Default::default()
+        },
+        post_process::DofSettings {
+            max_blur: f32::NEG_INFINITY,
+            ..Default::default()
+        },
+    ] {
+        assert!(bad.validate().is_err());
+    }
+    for bad in [
+        post_process::ContactShadowSettings {
+            length: f32::NAN,
+            ..Default::default()
+        },
+        post_process::ContactShadowSettings {
+            thickness: f32::INFINITY,
+            ..Default::default()
+        },
+        post_process::ContactShadowSettings {
+            intensity: f32::NAN,
+            ..Default::default()
+        },
+    ] {
+        assert!(bad.validate().is_err());
+    }
+}
